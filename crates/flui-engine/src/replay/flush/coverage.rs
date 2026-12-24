@@ -40,19 +40,19 @@ pub(super) fn run_needs_portable(
 ) -> bool {
     match &run.kind {
         DrawRun::CachedImage(range) => {
-            run.clip.has_antialias()
+            run.is_cut_smoothly()
                 && segment.cached_images[range.clone()]
                     .iter()
                     .any(|draw| image_needs_portable(draw.mode))
         }
         DrawRun::Tess(range) => {
-            run.clip.has_antialias()
+            run.is_cut_smoothly()
                 && segment.tess_batches[range.clone()]
                     .iter()
                     .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
         }
         DrawRun::ResidentMesh(range) => {
-            run.clip.has_antialias()
+            run.is_cut_smoothly()
                 && segment.resident_mesh_batches[range.clone()]
                     .iter()
                     .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))

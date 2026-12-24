@@ -255,6 +255,17 @@ impl RSuperellipse {
         self.rect.is_empty()
     }
 
+    /// Whether the box and the corners are finite (not infinity or NaN).
+    #[inline]
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.rect.is_finite()
+            && self.tl_radius.is_finite()
+            && self.tr_radius.is_finite()
+            && self.br_radius.is_finite()
+            && self.bl_radius.is_finite()
+    }
+
     // ========================================================================
     // Safe inner rectangles
     // ========================================================================

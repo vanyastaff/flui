@@ -409,6 +409,20 @@ fn opaque_places() -> Vec<Case> {
                 text(canvas);
             });
         }),
+        case(
+            "a card under a rounded clip",
+            transparent(),
+            Stripes,
+            |page| {
+                page.picture(|canvas, text| {
+                    canvas.save();
+                    canvas.clip_rrect(RRect::from_rect_circular(card(), 20.0));
+                    canvas.draw_rect(card(), &paper());
+                    canvas.restore();
+                    text(canvas);
+                });
+            },
+        ),
         case("a hole closed again", opaque(), Stripes, |page| {
             page.picture(|canvas, text| {
                 canvas.draw_rect(
@@ -486,13 +500,29 @@ fn other_places() -> Vec<Case> {
             });
         }),
         case(
-            "a card under a rounded clip",
+            "a rounded clip's corner over a card",
+            transparent(),
+            Grays,
+            |page| {
+                page.picture(|canvas, text| {
+                    let clip = Rect::from_ltrb(28.0, 30.0, 80.0, 72.0);
+                    canvas.save();
+                    canvas.clip_rrect(RRect::from_rect_circular(clip, 20.0));
+                    canvas.draw_rect(card(), &paper());
+                    canvas.restore();
+                    text(canvas);
+                });
+            },
+        ),
+        case(
+            "a card under two rounded clips",
             transparent(),
             Grays,
             |page| {
                 page.picture(|canvas, text| {
                     canvas.save();
-                    canvas.clip_rrect(RRect::from_rect_circular(card(), 24.0));
+                    canvas.clip_rrect(RRect::from_rect_circular(card(), 8.0));
+                    canvas.clip_rrect(RRect::from_rect_circular(card(), 6.0));
                     canvas.draw_rect(card(), &paper());
                     canvas.restore();
                     text(canvas);

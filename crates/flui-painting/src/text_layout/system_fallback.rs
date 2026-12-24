@@ -228,29 +228,20 @@ const LETTERS: &[(ScriptCode, &str)] = &[
 ///
 /// The query is the platform layer's code calling the operating system; a
 /// panic in it must not take the scanned faces and FLUI's tables with it
-/// (ADR-0271 §3). The panic is logged; its payload is then discarded under
+/// (ADR-0271 §3). The panic is logged, and its payload discarded under
 /// containment, since its destructor is code of the query's too (ADR-0281).
 pub(crate) fn ask_contained(
     ask: impl FnOnce(&str) -> SystemFallback,
     locale: &str,
 ) -> SystemFallback {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a system fallback query's panic is logged and answers no fallback"
-    )]
-    match catch_unwind(AssertUnwindSafe(|| ask(locale))) {
+    match flui_foundation::panic::catch(|| ask(locale)) {
         Ok(answer) => answer,
-        Err(payload) => {
-            let text = flui_foundation::panic::payload_text(&*payload)
-                .unwrap_or("non-string panic payload");
+        Err(panic) => {
             tracing::error!(
-                panic = text,
+                panic = panic.text().unwrap_or("non-string panic payload"),
                 locale,
                 "the host's fallback query panicked; FLUI's tables alone"
             );
-            flui_foundation::panic::discard_payload(payload);
             SystemFallback::none(locale)
         }
     }

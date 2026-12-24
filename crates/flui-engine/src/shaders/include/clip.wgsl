@@ -105,6 +105,18 @@ fn clipShapeCoverage(shape: ClipShape, position: vec2<f32>) -> f32 {
     return coverage;
 }
 
+/// Where a point of the screen lies from the `middle` of a shape of these `axes`: within 1 of 0
+/// on both, it is in the middle (`isInMiddle`).
+fn placeInShape(axes: vec4<f32>, middle: vec4<f32>, position: vec2<f32>) -> vec2<f32> {
+    return (axes.xy * position.x + axes.zw * position.y) * middle.xy + middle.zw;
+}
+
+/// Whether a pixel is in the middle of its clip, which covers it whole. Most of what a clip
+/// holds is, and none of it needs the shape. A place that is no number is not within 1.
+fn isInMiddle(place: vec2<f32>) -> bool {
+    return all(abs(place) < vec2<f32>(1.0));
+}
+
 /// Coverage of the clip bound to a draw, or of the shape it carries; 1 under
 /// neither.
 ///
@@ -122,7 +134,7 @@ fn clipAlpha(attachment_pos: vec2<f32>, world_pos: vec2<f32>, shape: ClipShape) 
     var coverage = 1.0;
     if readsClipMask() {
         coverage = finalClipCoverage(attachment_pos);
-    } else if (shape.kind & CLIP_ROUNDED) != 0u {
+    } else if !isInMiddle(placeInShape(shape.axes, shape.middle, world_pos)) {
         coverage = clipShapeCoverage(shape, world_pos);
     }
     if coverage <= 0.0 {

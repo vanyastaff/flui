@@ -32,6 +32,7 @@ struct VertexOutput {
     @location(3) world_pos: vec2<f32>,
     @location(4) @interpolate(flat) clip_id: u32,
     @location(5) @interpolate(flat) edge_bias: f32,
+    @location(6) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -65,6 +66,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.color = instance.color;
 
     out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.clip_id, world_pos);
     out.clip_id = instance.clip_id;
     out.edge_bias = instance.atlas.w;
 
@@ -73,6 +75,6 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
 fn glyphFragment(in: VertexOutput) -> GlyphFragment {
     let uv_fwidth = fwidth(in.uv);
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     return GlyphFragment(in.page, in.uv, uv_fwidth, in.edge_bias, in.color, clip_alpha);
 }

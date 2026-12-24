@@ -393,20 +393,14 @@ fn decoration_rrect(rect: Rect<f64>, decoration: &BoxDecoration) -> Option<RRect
 /// authored ones, each would be fitted by a factor of its own and leave the outer curve. A rect
 /// or a radius that is not finite stays as authored, for the canvas to refuse.
 pub(super) fn fitted_rrect(rect: Rect<f64>, radius: BorderRadius) -> RRect {
-    let corners = [
+    let authored = RRect::from_rect_and_corners(
+        rect,
         radius.top_left,
         radius.top_right,
         radius.bottom_right,
         radius.bottom_left,
-    ];
-    let [top_left, top_right, bottom_right, bottom_left] = corners;
-    let authored =
-        RRect::from_rect_and_corners(rect, top_left, top_right, bottom_right, bottom_left);
-    let finite = rect.is_finite()
-        && corners
-            .iter()
-            .all(|corner| corner.x.is_finite() && corner.y.is_finite());
-    if finite {
+    );
+    if authored.is_finite() {
         authored.normalized()
     } else {
         authored

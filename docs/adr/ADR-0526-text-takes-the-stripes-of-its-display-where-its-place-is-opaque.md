@@ -79,9 +79,9 @@ scissor, lies inside the opaque place takes them; any other is drawn from green.
   anew, so each `PartialRectRun` is walked by itself and begins with its rectangle;
 - gains each filled box in an opaque solid colour that stands upright, cut by its scissor. Of a box with
   rounded corners it gains the box that touches each corner's arc at its middle, 0.293 of the radius in
-  from each side; one with elliptical corners adds nothing. The clip is asked of the run, not of the
-  instance: under `ClipForm::Slot` and `ClipForm::Mask` a box adds nothing, since a mask leaves no trace in
-  the instance;
+  from each side; one with elliptical corners adds nothing. A box under a rounded
+  clip its instance names (`ClipForm::Slot`) adds what the clip holds of it whole (`ClipSlot::part_held`), and
+  one under a mask (`ClipForm::Mask`, asked of the run, since the instance does not tell) nothing;
 - loses the reach of what may lower the destination's alpha: a draw or a group in a blend mode of the
   classes `Replacing` and `Masking`, in `DstOut` or `Xor`, and a backdrop filter, unless the whole target is
   opaque and the filter only blurs, and not with `TileMode::Decal`, which reads nothing past the edge. An
@@ -170,9 +170,9 @@ snapshot of a window is a copy of the image it shows, stripes and all.
 - `the_left_stripe_covers_what_lies_left`: an edge that covers the left third of a pixel fills red first.
 - `text_takes_stripes_where_its_place_is_opaque`, in both orders, against the CPU's blend by channel. Stripes:
   an opaque window, a card in a transparent one, a rounded card, a sheet under more boxes than are kept, text
-  under a rounded clip, a hole closed again, a group with a background, a filtered backdrop beside the text,
+  under a rounded clip, a card under one, a hole closed again, a group with a background, a filtered backdrop beside the text,
   and of two glyphs the one that is not across the card's edge. Grays: a transparent window, a translucent
-  card, a ring, a card under a rounded clip and under a path clip, a hole cut by `Clear` and by a group, a
+  card, a ring, a rounded clip's corner over a card, a card under two such clips and under a path clip, a hole cut by `Clear` and by a group, a
   group without a background, one in `Hue`, a filtered one, a blurred one, text under a colour backdrop filter
   and under a shape in `Hue`, a turned text. The text's channels lie in three rows of the correction.
 - `each_glyph_shader_draws_the_stripes`: the two compact shaders and the gradients'.

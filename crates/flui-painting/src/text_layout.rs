@@ -15,6 +15,7 @@ use flui_foundation::geometry::{Rect, Size};
 use crate::display_list::{GlyphFill, UNFILLED};
 use crate::typography::{TextFill, TextStyle};
 
+mod collection;
 mod context;
 pub(crate) mod error;
 pub(crate) mod fallback_chain;
@@ -25,10 +26,11 @@ pub(crate) mod font_resolve;
 mod host;
 mod system_fallback;
 
+pub(crate) use collection::FontsKey;
+pub use collection::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
 pub(crate) use context::AuthoredSpans;
-pub(crate) use context::FontsKey;
 pub(crate) use context::SPARE_SPAN_TEXT;
-pub use context::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed, TextContext};
+pub use context::TextContext;
 pub use error::TextLayoutError;
 pub use host::HostFonts;
 pub use system_fallback::{FaceRef, ScriptCode, SystemFallback};

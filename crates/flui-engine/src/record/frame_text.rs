@@ -253,14 +253,20 @@ impl DrawSegment {
             let (kind, form) = (recorded.kind.clone(), recorded.clip.form());
             match &kind {
                 DrawRun::Rect(range) if in_the_root => {
-                    // A slot or a mask leaves a part of the box, and the instance does not tell.
-                    if !matches!(form, ClipForm::Unclipped | ClipForm::Scissor) {
+                    // A mask leaves a part of the box that nothing here tells.
+                    if form == ClipForm::Mask {
                         continue;
                     }
                     for (piece, region) in spans_within(&self.rect_scissors, range.clone()) {
                         for rect in &self.rect_batch.instances[piece] {
-                            if let Some(held) = painted_opaque(rect) {
-                                place.paint(held.within(region.scissor));
+                            let held = painted_opaque(rect).map(|on| on.within(region.scissor));
+                            // The clip, where the box names one.
+                            let shown = match self.clip_table.get(rect.clip_id) {
+                                Some(slot) => held.and_then(|held| slot.part_held(held)),
+                                None => held,
+                            };
+                            if let Some(shown) = shown {
+                                place.paint(shown);
                             }
                         }
                     }

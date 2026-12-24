@@ -882,7 +882,7 @@ fn check_coverage_blends(
         Ok(())
     };
     for run in &segment.runs {
-        let antialiased = run.clip.has_antialias();
+        let antialiased = run.is_cut_smoothly();
         match &run.kind {
             DrawRun::CachedImage(range) if antialiased => {
                 for draw in &segment.cached_images[range.clone()] {

@@ -11,6 +11,8 @@
   (what cuts a draw is a scissor or a slot it carries, so draws under different clips fit one run),
   [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
   §2 (the depth steps one run may count)
+- **Revised:** 2026-12-24: §4 says what a stretch of plain draws costs and saves, measured on two cards
+  for a larger `MAX_PLAIN_AREA`
 - **Sources:** `google/skia@0442877 src/gpu/graphite/geom/BoundsManager.h`;
   `servo/webrender@e1c924e webrender/src/batch.rs:341`
   (`AlphaBatchList::set_params_and_get_batch`)
@@ -96,8 +98,9 @@ scissor, and no longer send the segment to the ordered pass for having one.
 The code that reads a slot slows a fill down where it cuts nothing too. So a run that holds both
 kinds of draws is split into stretches (`clip_stretch::split`), one for each pipeline, by one rule for
 both passes: draws in a row that name no slot draw apart where they come to more than
-`MAX_PLAIN_AREA` pixels, and with the draws beside them where they come to less, since a call costs
-more than their pixels then. The opaque rectangles of the early-Z pass are in neither.
+`MAX_PLAIN_AREA` pixels, and with the draws beside them where they come to less. That saves the
+processor the 2 to 4 us of a call, more than their pixels cost a discrete card, and costs an integrated
+one up to 16 us. The opaque rectangles of the early-Z pass are in neither.
 
 ### Consequences
 

@@ -501,11 +501,12 @@ device pixels, where the scene maps a scope out:
 - A paragraph's row takes two roundings (§4) and can land one device pixel from its unsnapped
   place: a content that holds a paragraph has a kernel of at least one.
 - A moving translation adds a rounding to everything below it. The link the scene maps through
-  holds the motion, `Link::Matrix(&Matrix4, Motion)` (`geometry.rs:39`, built at `:689`), and
-  the two functions that walk links, `Scope::through` (`:168`) and `map_out_spread` (`:392`),
-  add one device pixel for each moving translation they cross. Every path that maps out reads
-  the links: the cull, a placement's damage, and `entry_reach` (`:978`) of a child boundary
-  that is repainted alone. Nothing is stored on the layer, so a flip leaves nothing stale; an
+  borrows the layer, which states the motion (`Link::Matrix`, `scene/geometry/links.rs`), and the
+  two functions that walk links, `Scope::through` (`scene/geometry/scope.rs`) and
+  `map_out_spread` (`scene/geometry/chain.rs`), add one device pixel for each moving translation
+  they cross. Every path that maps out reads the links: the cull, a placement's damage, and
+  `entry_reach` of a child boundary that is repainted alone. Nothing is stored on the layer, so a
+  flip leaves nothing stale; an
   ancestor's stored kernel follows from the version, as ADR-0304 §4 has it, so it loses the pixel
   when the motion ends.
 
