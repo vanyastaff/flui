@@ -142,6 +142,37 @@ fn assert_refused(refused: &ErrorObject, code: ErrorCode, names: &str) {
     );
 }
 
+/// The ticks of motion tracks are the host's to count: a span reports those between its start and
+/// its stop, apart from the frames, and none where the host says nothing.
+///
+/// Red-check: report the host's count at the stop alone, or put the ticks among the frames.
+#[test]
+fn a_perf_span_counts_the_ticks_of_motion_tracks_apart() {
+    let (mut ui_runtime, window, mut sink) = shown();
+    let lease = lease_on(&ui_runtime, &window);
+    start(&ui_runtime, &lease).expect("the span starts");
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    assert_eq!(report.track_ticks, None, "no host counts them");
+
+    let counted = Rc::new(Cell::new(flui_layer::TrackTicks {
+        shown: 40,
+        passed_over: 2,
+    }));
+    let (host, own) = (Rc::clone(&counted), ui_runtime.presentation_id());
+    ui_runtime.track_ticks = Some(Rc::new(move |address| {
+        (address.presentation_id == own).then(|| host.get())
+    }));
+    start(&ui_runtime, &lease).expect("the span starts");
+    presented_frame(&ui_runtime, &mut sink);
+    counted.set(flui_layer::TrackTicks {
+        shown: 47,
+        passed_over: 3,
+    });
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let ticks = report.track_ticks.expect("the host counts them");
+    assert_eq!((report.frames, ticks.shown, ticks.passed_over), (1, 7, 1));
+}
+
 /// A span over a known number of presented frames counts exactly them, its worst frames are
 /// the slowest first, and dropped and janky frames are judged against a known refresh period
 /// and left unjudged without one.

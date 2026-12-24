@@ -185,6 +185,9 @@ struct ExecutorSlot {
     window: bool,
     /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
     tracked: Option<tracks::TrackedScene>,
+    /// What the window shows of a moving scene; `None` for one at rest or with no track, and
+    /// while nobody sees the window.
+    tracks_seen: Option<tracks::TracksSeen>,
     /// The settle time of the tracks the owner was told last rest on the screen.
     rest_told: Option<TrackTime>,
     /// The slot's frames that settled with a GPU fault in a row (ADR-0460 §2).
@@ -727,6 +730,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 warned_size: None,
                 window,
                 tracked: None,
+                tracks_seen: None,
                 rest_told: None,
                 faults: verdict::FaultStreak::default(),
             });
@@ -1299,6 +1303,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if !slot.visibility.is_shown() && visibility.is_shown() {
                 slot.owe_full(RESET);
             }
+            if !visibility.is_shown() {
+                slot.tracks_seen = None;
+            }
             slot.visibility = visibility;
             if !died() {
                 let mut caught = FirstPanic::new();
@@ -1454,6 +1461,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A frame that carries tracks is drawn in full while a track moved since the slot's last
         // draw: that motion is in no damage the owner sent (ADR-0439 §3, §5).
         let sampling = tracks::Sampling::of(&frame, slot.shows_tick(), ticks, &**clock, first);
+
         let previous = slot.forget_tracks();
         let sampled = previous.is_some() || sampling.moving.is_some();
         let drawn = if died() {
@@ -1589,6 +1597,17 @@ impl<B: RasterBackend> RasterExecutor<B> {
             ),
         };
         let granted = granted.flatten();
+        let passed_over = match (verdict, frame.cadence, sampling.settles) {
+            (FrameStatus::Presented, Some(cadence), Some(settles)) => {
+                slot.shows_tracks(cadence, sampling.at, settles)
+            }
+            // A scene with no track has no time on their timeline.
+            (FrameStatus::Presented, ..) => {
+                slot.tracks_seen = None;
+                0
+            }
+            _ => 0,
+        };
         let extra = {
             let mut state = slot.inbox.lock();
             // The answer counts only while no newer size was sent since the
@@ -1605,6 +1624,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // Held before the settlement, which carries the mark of every
             // panic held since the slot's last one.
             let extra = failure.and_then(|failure| state.hold_failure(failure));
+            state.count_ticks(0, passed_over);
             state.tracks_cut &= !presented;
             state.settle(&frame, verdict, counters.as_ref(), fault, granted);
             extra

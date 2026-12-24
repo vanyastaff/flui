@@ -1141,12 +1141,14 @@ pub(super) fn window_placed(
     ui_runtime
         .attach_root_widget(root)
         .expect("the root attaches");
-    let at = PresentationAddress {
-        ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
-    };
     let slots = ScriptedSlots::new();
     let shared = SharedRasterHost::new(RasterFactory::Scripted(slots.clone()), placement);
+    let slot = slot_of(&ui_runtime, shared);
+    (ui_runtime, slot, slots)
+}
+
+/// Give the window at `at` a slot on `shared`'s executor.
+pub(super) fn attach_window(shared: &SharedRasterHost, at: PresentationAddress) {
     shared
         .try_with(|host| {
             host.attach_target(
@@ -1160,14 +1162,25 @@ pub(super) fn window_placed(
         })
         .expect("the host is idle")
         .expect("the scripted backend attaches any window");
-    let slot = RasterSlot {
+}
+
+/// The first slot of `shared`, for `ui_runtime`'s window.
+pub(super) fn slot_of(
+    ui_runtime: &crate::app::ui_runtime::UiRuntime,
+    shared: SharedRasterHost,
+) -> RasterSlot {
+    let at = PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: ui_runtime.active_presentation_for_test(),
+    };
+    attach_window(&shared, at);
+    RasterSlot {
         host: shared,
         address: at,
         size: SIZE,
         device: DeviceHealth::Healthy,
         renderer_dead: false,
-    };
-    (ui_runtime, slot, slots)
+    }
 }
 
 /// One frame of `slot`'s window, in full; a panic it resumes (a scripted

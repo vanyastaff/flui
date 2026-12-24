@@ -15,8 +15,8 @@ use crate::{EventTime, RefreshPeriod};
 /// many refreshes before it as for the frame before, so an animation moves on by as much as the
 /// display does however late in its refresh each frame starts. A host that shows each frame for
 /// several refreshes, on a machine that saves energy (ADR-0518), says for how long:
-/// [`interval`](Self::interval).
-/// [`presented`](Self::presented) is the
+/// [`interval`](Self::interval), or [`track_interval`](Self::track_interval) alone with a frame
+/// that keeps to no refresh. [`presented`](Self::presented) is the
 /// platform's newest report, since the window's last request, of an earlier frame shown, naming
 /// that frame (ADR-0347), so a request and the input before it are measured on one timeline.
 ///
@@ -37,6 +37,8 @@ use crate::{EventTime, RefreshPeriod};
 ///
 /// let each_second = RefreshPeriod::from_hz(72.0).expect("a cadence");
 /// assert_eq!(FrameRequest::new(vsync).interval(each_second).interval, Some(each_second));
+/// let at_once = FrameRequest::new(vsync).track_interval(each_second);
+/// assert_eq!((at_once.interval, at_once.track_interval), (None, Some(each_second)));
 /// assert!(!FrameRequest::new(vsync).content_lost);
 /// assert!(FrameRequest::new(vsync).content_lost().content_lost);
 /// assert!(!FrameRequest::new(vsync).resize_step);
@@ -67,6 +69,11 @@ pub struct FrameRequest {
     /// more than a refresh. `None` is a frame at each refresh, or a host that does not decide
     /// it. What counts the time between two frames of the window goes by it.
     pub interval: Option<RefreshPeriod>,
+    /// The time from one draw of the window's motion tracks to the next (ADR-0439 §3), where
+    /// that is not the time between its frames. The renderer draws the tracks by itself, so on a
+    /// machine that saves energy they keep to its pace also while the window's frames keep to
+    /// none, as those under a menu. `None` is as the frames.
+    pub track_interval: Option<RefreshPeriod>,
     /// The platform's newest report, since the window's last request, of an earlier frame shown,
     /// if it made one. A window whose capabilities say it reports no presentation
     /// ([`WindowCapabilities::reports_presentation`](crate::WindowCapabilities::reports_presentation))
@@ -105,6 +112,7 @@ impl FrameRequest {
             vsync,
             target_present: None,
             interval: None,
+            track_interval: None,
             presented: None,
             content_lost: false,
             present_grant: None,
@@ -131,6 +139,14 @@ impl FrameRequest {
     #[must_use]
     pub const fn interval(mut self, interval: RefreshPeriod) -> Self {
         self.interval = Some(interval);
+        self
+    }
+
+    /// The same request, of a window whose motion tracks are drawn every `interval`, whatever
+    /// the time between its frames is.
+    #[must_use]
+    pub const fn track_interval(mut self, interval: RefreshPeriod) -> Self {
+        self.track_interval = Some(interval);
         self
     }
 

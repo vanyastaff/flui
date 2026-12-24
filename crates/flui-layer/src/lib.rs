@@ -126,7 +126,7 @@ pub use texture_registry::{
 };
 pub use track::{
     CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackCadence, TrackError,
-    TrackSample, TrackSettled, TrackTime, TransformTrack,
+    TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

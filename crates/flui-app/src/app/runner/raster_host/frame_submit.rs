@@ -536,6 +536,19 @@ impl RasterHost {
         }
     }
 
+    /// The ticks `address`'s window drew its motion tracks at, over every slot it had.
+    pub(super) fn track_ticks(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_layer::TrackTicks> {
+        let placed = self.placed.as_ref();
+        let slot = placed.and_then(|placed| Some((placed.slots.get(&address)?, &placed.sender)));
+        match slot {
+            Some((slot, sender)) => Some(slot.track_ticks(sender)),
+            None => self.carried.get(&address).map(|carried| carried.ticks),
+        }
+    }
+
     /// Take the executor's report that `address`'s slot drew its scene with every track
     /// settled (ADR-0439 §6), once.
     pub(super) fn take_track_settled(

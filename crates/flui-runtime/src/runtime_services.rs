@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use flui_foundation::generation::Generation;
 use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId};
+use flui_layer::TrackTicks;
 use flui_painting::{FontCollection, TextContext};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::transfer::drag::ProcessNonce;
@@ -39,6 +40,7 @@ pub struct RuntimeHostServices<'a> {
     pub(crate) composes_host_half: bool,
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
+    pub(crate) track_ticks: Option<TrackTicksSource>,
 }
 
 impl fmt::Debug for RuntimeHostServices<'_> {
@@ -86,6 +88,7 @@ impl<'a> RuntimeHostServices<'a> {
             composes_host_half: false,
             floor_owed: None,
             window_snapshot: None,
+            track_ticks: None,
         }
     }
 
@@ -181,6 +184,19 @@ impl<'a> RuntimeHostServices<'a> {
         self
     }
 
+    /// Installs the host's count of the ticks the raster side drew a window's motion tracks at,
+    /// by its presentation's address, for `perf.stop` ([`TrackTicks`]). It is read as a span
+    /// begins and as it ends, on the owner thread. Without it a report has no
+    /// ticks.
+    #[must_use]
+    pub fn with_track_ticks(
+        mut self,
+        ticks: impl Fn(PresentationAddress) -> Option<TrackTicks> + 'static,
+    ) -> Self {
+        self.track_ticks = Some(Rc::new(ticks));
+        self
+    }
+
     /// Installs the host's live window snapshot handler for `window.screenshot`
     /// (ADR-0472 §4). Without it (for example on the headless host),
     /// `window.screenshot` answers `not_supported`.
@@ -251,7 +267,12 @@ pub(crate) struct RuntimeServices {
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
     /// Live window snapshot handler ([`RuntimeHostServices::with_window_snapshot`]).
     pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
+    /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
+    pub(crate) track_ticks: Option<TrackTicksSource>,
 }
+
+/// The count [`RuntimeHostServices::with_track_ticks`] installs.
+pub(crate) type TrackTicksSource = Rc<dyn Fn(PresentationAddress) -> Option<TrackTicks>>;
 
 impl RuntimeServices {
     /// Builds a brand-new `UpdateScheduler` for a UI runtime about to be
@@ -277,6 +298,7 @@ impl RuntimeServices {
             composes_host_half,
             floor_owed,
             window_snapshot,
+            track_ticks,
         } = host;
         // Frame times come from `clock`, so the scheduler measures frames on it.
         let scheduler = flui_scheduler::SchedulerBuilder::new()
@@ -304,6 +326,7 @@ impl RuntimeServices {
             composes_host_half,
             floor_owed,
             window_snapshot,
+            track_ticks,
         }
     }
 }
