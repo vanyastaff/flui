@@ -524,15 +524,7 @@ impl DrawBatcher {
     fn fit_shadow_rrect(
         rrect: &flui_foundation::geometry::RRect,
     ) -> Option<flui_foundation::geometry::RRect> {
-        [
-            rrect.top_left,
-            rrect.top_right,
-            rrect.bottom_right,
-            rrect.bottom_left,
-        ]
-        .into_iter()
-        .all(|corner| corner.x.is_finite() && corner.y.is_finite())
-        .then(|| rrect.normalized())
+        rrect.is_finite().then(|| rrect.normalized())
     }
 
     /// The radii of `fitted` along x and along y, `[top_left, top_right, bottom_right,

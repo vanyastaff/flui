@@ -9,7 +9,7 @@
 //! their paint's mask filter (ADR-0455 §2), with no wildcard either.
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 
 use super::box_shadow::BoxShadowSide;
 use super::command::DrawOp;
@@ -419,11 +419,9 @@ fn point_finite(point: &Point<f64>) -> bool {
 pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
     match payload {
         StoredPayload::Path(path) => path.is_finite(),
-        StoredPayload::RRect(rrect) => rrect_finite(rrect),
-        StoredPayload::RSuperellipse(rse) => rsuperellipse_finite(rse),
-        StoredPayload::NestedRRects(rrects) => {
-            rrect_finite(&rrects.outer) && rrect_finite(&rrects.inner)
-        }
+        StoredPayload::RRect(rrect) => rrect.is_finite(),
+        StoredPayload::RSuperellipse(rse) => rse.is_finite(),
+        StoredPayload::NestedRRects(rrects) => rrects.outer.is_finite() && rrects.inner.is_finite(),
         StoredPayload::ImageRegion(region) => {
             rect_finite(&region.src)
                 && rect_finite(&region.dst)
@@ -461,24 +459,4 @@ fn offset_finite(offset: &Offset<f64>) -> bool {
 
 fn rect_finite(rect: &Rect<f64>) -> bool {
     point_finite(&rect.min) && point_finite(&rect.max)
-}
-
-fn radius_finite(radius: Radius<f64>) -> bool {
-    radius.x.is_finite() && radius.y.is_finite()
-}
-
-fn rrect_finite(rrect: &RRect) -> bool {
-    rect_finite(&rrect.rect)
-        && radius_finite(rrect.top_left)
-        && radius_finite(rrect.top_right)
-        && radius_finite(rrect.bottom_right)
-        && radius_finite(rrect.bottom_left)
-}
-
-fn rsuperellipse_finite(shape: &RSuperellipse) -> bool {
-    rect_finite(&shape.outer_rect())
-        && radius_finite(shape.tl_radius())
-        && radius_finite(shape.tr_radius())
-        && radius_finite(shape.br_radius())
-        && radius_finite(shape.bl_radius())
 }

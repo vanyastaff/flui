@@ -30,7 +30,7 @@
   either icon family is fed, embedded or not).
 - **Superseded-by:** [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for §10
   step 6a only (its "`parking_lot` leaves flui-painting": the host face cache, off the text path,
-  locks with `parking_lot`).
+  locks; with a `CrossThreadMutex` since ADR-0418).
 - **Superseded-by:** [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) for §5 only
   (its `swash` rasterizer choice: `FontRasterizer` draws outlines, `COLRv0`/`COLRv1`, bitmap
   strikes and 3-channel MSDF over `skrifa` and `zeno`).
@@ -769,14 +769,14 @@ that wires what it adds.
      and by the existing selection, tap, drag and double-tap tests and `text_store_kit`,
      passing unchanged; gate 4's `complex-scripts` decision above; gate 5 by the row
      `a_missing_family_never_takes_its_space_from_an_emoji_face` of `family_resolution`
-     (flui-painting `src/text_layout/context.rs`), which shapes on Parley and turns red when
+     (flui-painting `src/text_layout/collection/tests.rs`), which shapes on Parley and turns red when
      the family reaches Parley unresolved. Gates 2 (`arabic_mixed`), 6 and 7 stayed open until
      step 6a.
 6. **cosmic-text removed; `FONT_SYSTEM` leaves.** Split in three on 2026-09-30: removing the
    crate, moving discovery off the owner thread and moving the editor to ICU4X touch different
    crates and fail in different ways, so each is its own change.
    - (6a) Landed. cosmic-text and `unicode-script` leave the workspace, and the text path takes
-     no lock (the host face cache, off it, locks with `parking_lot`, ADR-0408). Host discovery is fontdb's, a direct dependency: `HostFonts::scan` scans once
+     no lock (the host face cache, off it, takes a `CrossThreadMutex`, ADR-0418). Host discovery is fontdb's, a direct dependency: `HostFonts::scan` scans once
      and picks the generic families and the fallback lists for the host locale (`sys-locale`),
      and the app's shared engine services feed the collection from it
      (`FontCollection::with_host_fonts`), still synchronously. FLUI owns the per-platform
@@ -941,15 +941,15 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   `the_sans_serif_family_ends_every_script_fallback` and
   `the_emoji_generic_starts_with_the_colour_faces`; in `crates/flui-painting/src/parley_text/shape.rs`,
   `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`; the row
-  `a_style_resolves_by_the_family_rule` of `family_resolution` (`context.rs`);
-  `a_missing_path_is_skipped_and_the_feed_completes` (`context.rs`); in
+  `a_style_resolves_by_the_family_rule` of `family_resolution` (`collection/tests.rs`);
+  `a_missing_path_is_skipped_and_the_feed_completes` (`collection/tests.rs`); in
   flui-app, `the_runtime_launches_one_host_feed_for_every_ui_runtime` (`runtime.rs`).
 - Registration re-lays out text (§10 step 3b): in flui-runtime's `font_registration_matrix`,
   `a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_next_frame`,
   `a_face_registered_before_the_ui_runtime_is_built_measures_on_its_first_frame` and
   `a_font_change_notice_requests_a_redraw_for_every_presentation`; flui-rendering's
   `font_change_contract` (`tests/text_context.rs`); flui-painting's `registration_contract`
-  (`context.rs`); in flui-app's `owner_dispatch_matrix`,
+  (`collection/tests.rs`); in flui-app's `owner_dispatch_matrix`,
   `a_registration_notifies_every_ui_runtime_window`,
   `a_duplicate_registration_is_refused_and_notifies_nothing`,
   `bytes_with_no_face_are_refused_and_notify_nothing` and
@@ -978,7 +978,7 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   `the_first_frame_renders_bundled_text_before_the_host_feed_lands` and
   `text_in_a_host_only_family_re_lays_out_when_the_feed_lands`; flui-painting's
   `host_feed_contract` (`tests/font_registration.rs`) and
-  `a_source_that_panics_is_skipped_and_the_collection_stays_usable` (`context.rs`); in
+  `a_source_that_panics_is_skipped_and_the_collection_stays_usable` (`collection/tests.rs`); in
   flui-app, `the_host_feed_runs_off_the_owner_thread_and_wakes_once` (`runtime.rs`) and
   `a_landed_host_feed_wakes_every_ui_runtime_window` (`owner_dispatch_matrix`).
 - Parley measures in the default build (§10 step 4a): the rows of `text_context_contract`
@@ -988,7 +988,7 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   `a_ui_runtime_measures_text_with_the_faces_of_its_own_collection`; the default-family, monospace
   and bold rows of `parley_metrics_round_to_todays_baseline`, which fail if any of them
   measures in a face other than the bundled Roboto Regular;
-  `a_host_copy_of_a_bundled_family_is_not_fed` (`crates/flui-painting/src/text_layout/context.rs`); every row
+  `a_host_copy_of_a_bundled_family_is_not_fed` (`crates/flui-painting/src/text_layout/collection/tests.rs`); every row
   of `measured_lines_are_painted_lines` (`crates/flui-painting/tests/parley_metrics_oracle.rs`)
   and `an_empty_paragraph_measures_a_line_of_its_style`; and,
   for the merge gate's face agreement, every row of
@@ -1030,7 +1030,7 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   `platform_tables_match_the_recorded_lists` (every platform's table against the lists recorded
   from cosmic-text 0.19, on any host) and `a_platform_chain_picks_han_by_locale` (a regional
   tag such as `ja-JP` picks its language's Han list); in
-  `crates/flui-painting/src/text_layout/context.rs`, `a_host_copy_of_a_bundled_family_is_not_fed`
+  `crates/flui-painting/src/text_layout/collection/tests.rs`, `a_host_copy_of_a_bundled_family_is_not_fed`
   and `a_missing_path_is_skipped_and_the_feed_completes`, which fail if the feed adds a host copy
   of a held family or rebinds a bound generic; `rasterizer_matches_the_recorded_reference`; the demo
   layer snapshots ([`cargo xtask demo-snapshots`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/tasks.rs)) and the perf counts, unchanged with the font

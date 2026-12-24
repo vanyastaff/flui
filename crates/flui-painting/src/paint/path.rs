@@ -88,7 +88,7 @@ impl ShapeHint {
         match self {
             Self::RRect(rrect) if rrect.is_rect() => Self::Rect(rrect.rect),
             Self::RSuperellipse(rse) if rse.is_rect() => Self::Rect(rse.outer_rect()),
-            Self::RRect(rrect) if has_outline(rrect.rect, rrect_corners(&rrect)) => {
+            Self::RRect(rrect) if rrect.is_finite() => {
                 let rrect = rrect.normalized();
                 if rrect.is_rect() {
                     Self::Rect(rrect.rect)
@@ -96,9 +96,7 @@ impl ShapeHint {
                     Self::RRect(rrect)
                 }
             }
-            Self::RSuperellipse(rse)
-                if has_outline(rse.outer_rect(), rsuperellipse_corners(&rse)) =>
-            {
+            Self::RSuperellipse(rse) if rse.is_finite() => {
                 let rse = rse.normalized();
                 if rse.is_rect() {
                     Self::Rect(rse.outer_rect())
@@ -145,10 +143,7 @@ impl ShapeHint {
         match self {
             Self::None => true,
             Self::Rect(_) | Self::Oval(_) => false,
-            Self::RRect(rrect) => {
-                extent(rrect.bounding_rect()).is_some()
-                    && has_outline(rrect.rect, rrect_corners(&rrect))
-            }
+            Self::RRect(rrect) => extent(rrect.bounding_rect()).is_some() && rrect.is_finite(),
             Self::RSuperellipse(rse) => {
                 let Some((width, height)) = extent(rse.outer_rect()) else {
                     return false;
@@ -634,7 +629,7 @@ impl Path {
     /// each corner an elliptical quarter arc joined to the edges around it.
     fn add_rrect_contour(&mut self, rrect: RRect) {
         use std::f64::consts::{FRAC_PI_2, PI};
-        if !has_outline(rrect.rect, rrect_corners(&rrect)) {
+        if !rrect.is_finite() {
             self.move_to(Point::new(f64::NAN, f64::NAN));
             return;
         }
@@ -684,7 +679,7 @@ impl Path {
     /// Hermite cubic halves so neither endpoint suffers a tangent singularity and every control
     /// point stays inside `outer_rect()`.
     fn add_rsuperellipse_contour(&mut self, shape: RSuperellipse) {
-        if !has_outline(shape.outer_rect(), rsuperellipse_corners(&shape)) {
+        if !shape.is_finite() {
             self.move_to(Point::new(f64::NAN, f64::NAN));
             return;
         }
@@ -1643,16 +1638,6 @@ fn append_conic(
     append_conic(path, mid, right_ctrl, p2, sub_weight, depth + 1);
 }
 
-/// The corners of `rrect`, clockwise from the top left.
-fn rrect_corners(rrect: &RRect) -> [Radius<f64>; 4] {
-    [
-        rrect.top_left,
-        rrect.top_right,
-        rrect.bottom_right,
-        rrect.bottom_left,
-    ]
-}
-
 /// The corners of `shape`, clockwise from the top left.
 fn rsuperellipse_corners(shape: &RSuperellipse) -> [Radius<f64>; 4] {
     [
@@ -1661,15 +1646,6 @@ fn rsuperellipse_corners(shape: &RSuperellipse) -> [Radius<f64>; 4] {
         shape.br_radius(),
         shape.bl_radius(),
     ]
-}
-
-/// Whether a rounded shape has an outline: a box and corners with a value that is not finite
-/// have none.
-fn has_outline(rect: Rect<f64>, corners: [Radius<f64>; 4]) -> bool {
-    rect.is_finite()
-        && corners
-            .into_iter()
-            .all(|corner| corner.x.is_finite() && corner.y.is_finite())
 }
 
 /// Whether every point of `elements` is finite.

@@ -1,5 +1,6 @@
 //! The radii a rounded shape is drawn with (`RRect::normalized`, `RSuperellipse::normalized`): a
-//! corner square on one axis is square on both and takes no room, and the others fit their edges.
+//! corner square on one axis is square on both and takes no room, and the others fit their edges;
+//! and whether it is finite at all (`is_finite`).
 
 use flui_foundation::geometry::{Point, RRect, RSuperellipse, Radius, Rect};
 
@@ -110,6 +111,36 @@ fn an_infinite_radius_is_no_curve_in_an_infinite_box() {
     }
 }
 
+fn a_rounded_shape_is_finite_when_its_box_and_every_radius_are() {
+    // The box's four edges, then the eight radii.
+    let finite = [
+        10.0, 20.0, 110.0, 60.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+    ];
+    let shapes = |values: [f64; 12]| {
+        let [left, top, right, bottom, radii @ ..] = values;
+        let rect = Rect::from_ltrb(left, top, right, bottom);
+        let [a, b, c, d] = [0, 2, 4, 6].map(|at| Radius::new(radii[at], radii[at + 1]));
+        (
+            RRect::from_rect_and_corners(rect, a, b, c, d),
+            RSuperellipse::from_rect_and_corners(rect, a, b, c, d),
+        )
+    };
+    let (rounded, superellipse) = shapes(finite);
+    assert!(rounded.is_finite() && superellipse.is_finite());
+    for at in 0..finite.len() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut values = finite;
+            values[at] = value;
+            let (rounded, superellipse) = shapes(values);
+            assert!(!rounded.is_finite(), "a rounded rect with {value} at {at}");
+            assert!(
+                !superellipse.is_finite(),
+                "a rounded superellipse with {value} at {at}"
+            );
+        }
+    }
+}
+
 #[test]
 fn drawn_corners() {
     crate::run_table(&[
@@ -128,6 +159,10 @@ fn drawn_corners() {
         (
             "an_infinite_radius_is_no_curve_in_an_infinite_box",
             an_infinite_radius_is_no_curve_in_an_infinite_box,
+        ),
+        (
+            "a_rounded_shape_is_finite_when_its_box_and_every_radius_are",
+            a_rounded_shape_is_finite_when_its_box_and_every_radius_are,
         ),
     ]);
 }
