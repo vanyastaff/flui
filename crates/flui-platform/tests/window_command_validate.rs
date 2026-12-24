@@ -3,7 +3,7 @@
 
 use flui_foundation::geometry::{EdgeInsets, Point, Size, WindowMetrics};
 use flui_platform::{
-    AdmissionError, AdmittedCommand, AppTitleBar, ApplyError, AspectRatio, Availability,
+    AdmissionError, AdmittedCommand, AppTitleBar, ApplyError, AspectRatio, Attention, Availability,
     Brightness, CapabilityAbsence, CapabilityParts, ControlsOffset, CursorGrab, DisplayId,
     DisplayKey, DisplayRegistry, IconImage, InvalidControlsOffset, InvalidGeometry,
     KeyboardPlacement, SizeConstraints, SoftKeyboard, SystemControls, Unsupported,
@@ -319,7 +319,18 @@ fn admits(
 }
 
 fn admit_refuses_exactly_when_the_capability_is_unavailable() {
-    let rows: [(WindowCommand, Capability); 26] = [
+    let rows: [(WindowCommand, Capability); 29] = [
+        (
+            WindowCommand::RequestAttention(Some(Attention::Once)),
+            |c| &mut c.requests_attention,
+        ),
+        (
+            WindowCommand::RequestAttention(Some(Attention::UntilSeen)),
+            |c| &mut c.requests_attention,
+        ),
+        (WindowCommand::ExcludeFromCapture(true), |c| {
+            &mut c.excludes_from_capture
+        }),
         (WindowCommand::SetCursorGrab(CursorGrab::Confined), |c| {
             &mut c.confines_cursor
         }),
@@ -547,6 +558,8 @@ fn restoring_normal_needs_no_capability() {
         WindowCommand::SetMode(WindowMode::Normal),
         WindowCommand::SetLevel(WindowLevel::Normal),
         WindowCommand::SetCursorGrab(CursorGrab::None),
+        WindowCommand::RequestAttention(None),
+        WindowCommand::ExcludeFromCapture(false),
     ] {
         assert_eq!(
             admits(&command, &WindowCapabilities::NONE),

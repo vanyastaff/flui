@@ -363,7 +363,7 @@ and returns, which nextest reports as a pass; `FLUI_REQUIRE_INPUT_DESKTOP=1` mak
 
 | Case | Needs |
 |------|-------|
-| `windows_foreground::an_activation_takes_the_foreground_only_when_it_is_handed_over` | the foreground lock between two processes, the shell's flash notice, `SendInput` |
+| `windows_foreground::an_activation_takes_the_foreground_only_when_it_is_handed_over`, `windows_foreground::a_window_asks_for_attention_from_behind_alone` | the foreground lock between two processes, the shell's flash notice, `SendInput` |
 | the contract rows in `NEED_THE_INPUT_DESKTOP` (`crates/flui-native/tests/contract.rs`) | a window brought to the foreground, then injected touch, pen, mouse or wheel input and the cursor |
 | `a_drag_into_a_window_of_this_process_drops_through_the_loop`, a row of `drag::windows::tests::ole_drag_and_drop_on_real_windows` | the window OLE's `DoDragDrop` loop finds under the pointer: off the input desktop on Windows Server 2025 the loop enters no window under the posted move's position; on its input desktop the drop went through, the system pointer untouched, and on Windows 11 build 26300 it goes through on either desktop |
 

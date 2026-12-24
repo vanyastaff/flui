@@ -43,6 +43,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -75,6 +76,10 @@ use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::{self, ZwpTa
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_v2::{self, ZwpTabletV2};
 use wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::server::wp_viewporter::{self, WpViewporter};
+use wayland_protocols::xdg::activation::v1::server::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use wayland_protocols::xdg::activation::v1::server::xdg_activation_v1::{self, XdgActivationV1};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exported_v2::{self, ZxdgExportedV2};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exporter_v2::{self, ZxdgExporterV2};
 use wayland_protocols::xdg::shell::server::xdg_positioner::{self, XdgPositioner};
@@ -209,6 +214,7 @@ pub struct Offer {
     withhold_frame_callbacks: bool,
     hang_up: Option<HangUp>,
     exporter: bool,
+    activation: bool,
     tablet: bool,
     icon_sizes: Option<Vec<i32>>,
     refreshes: Option<Refreshes>,
@@ -229,6 +235,7 @@ impl Default for Offer {
             withhold_frame_callbacks: false,
             hang_up: None,
             exporter: false,
+            activation: false,
             tablet: false,
             icon_sizes: None,
             refreshes: None,
@@ -340,6 +347,14 @@ impl Offer {
     #[must_use]
     pub fn exporter(mut self) -> Self {
         self.exporter = true;
+        self
+    }
+
+    /// Offer `xdg_activation_v1`: every token is granted, and
+    /// [`Heard::activations`] says what each one handed back named.
+    #[must_use]
+    pub fn activation(mut self) -> Self {
+        self.activation = true;
         self
     }
 
@@ -655,6 +670,10 @@ pub struct Heard {
     /// The handles of the exports the client has not destroyed yet, oldest
     /// first.
     pub exported: Vec<String>,
+    /// Each token the client handed back with a surface to activate, in
+    /// order: whether it named the input the request comes from. One that
+    /// named none asks for the user's attention.
+    pub activations: Vec<bool>,
     /// The pictures of the icon the toplevel's last commit left it with, in
     /// the order they were added; none while it shows its desktop entry's.
     pub icon: Vec<IconPicture>,
@@ -1012,6 +1031,9 @@ impl Compositor {
         }
         if offer.icon_sizes.is_some() {
             display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ());
+        }
+        if offer.activation {
+            display.create_global::<Self, XdgActivationV1, ()>(1, ());
         }
         if offer.exporter {
             display.create_global::<Self, ZxdgExporterV2, ()>(1, ());
@@ -1873,6 +1895,72 @@ impl Dispatch<XdgToplevelIconV1, ()> for Compositor {
 
     fn destroyed(state: &mut Self, _: ClientId, icon: &XdgToplevelIconV1, (): &()) {
         state.icons.retain(|held| held.icon.id() != icon.id());
+    }
+}
+
+impl GlobalDispatch<XdgActivationV1, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<XdgActivationV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+/// The token of a request that named the input it comes from, and of one that
+/// named none.
+const TOKENS: [(bool, &str); 2] = [(true, "from an input"), (false, "from nothing")];
+
+impl Dispatch<XdgActivationV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &XdgActivationV1,
+        request: xdg_activation_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_activation_v1::Request::GetActivationToken { id } => {
+                data_init.init(id, AtomicBool::new(false));
+            }
+            xdg_activation_v1::Request::Activate { token, .. } => {
+                if let Some((named, _)) = TOKENS.iter().find(|(_, granted)| *granted == token) {
+                    state.shared.note(|heard| heard.activations.push(*named));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, AtomicBool> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        token: &XdgActivationTokenV1,
+        request: xdg_activation_token_v1::Request,
+        names_input: &AtomicBool,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_activation_token_v1::Request::SetSerial { .. } => {
+                names_input.store(true, Ordering::Relaxed);
+            }
+            xdg_activation_token_v1::Request::Commit => {
+                let named = names_input.load(Ordering::Relaxed);
+                for (_, granted) in TOKENS.iter().filter(|(names, _)| *names == named) {
+                    token.done((*granted).to_owned());
+                }
+            }
+            _ => {}
+        }
     }
 }
 

@@ -2688,7 +2688,9 @@ impl PlatformWindow for IOSWindow {
                 Ok(())
             }
             WindowCommand::SetMode(flui_platform::WindowMode::Normal)
-            | WindowCommand::SetLevel(flui_platform::WindowLevel::Normal) => Ok(()),
+            | WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
+            | WindowCommand::RequestAttention(None)
+            | WindowCommand::ExcludeFromCapture(false) => Ok(()),
             other => Err(crate::window::state::not_carried_out(&other)),
         }
     }
