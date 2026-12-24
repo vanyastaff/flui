@@ -1,4 +1,4 @@
-// What a rounded clip leaves of a pixel, by the shape its draw carries or by
+// What a clip leaves of a pixel, by the shape its draw carries or by
 // the mask bound to it. Every primitive that can be clipped reads this one
 // definition, so all of them agree on what a clip means.
 

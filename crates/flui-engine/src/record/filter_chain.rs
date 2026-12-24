@@ -21,6 +21,7 @@ use smallvec::SmallVec;
 
 use crate::{
     error::{Error, GeometryError},
+    record::clip_geometry::axis_roundoff,
     record::command_ir::{ImageFilterPass, MorphOp, RecordError},
     record::resample::{ResampleFilter, device_map},
 };
@@ -338,12 +339,6 @@ fn device_radii(radius: f64, lengths: DMat2) -> Result<[f32; 2], Refusal> {
         packed(across, "image filter radius")?,
         packed(down, "image filter radius")?,
     ])
-}
-
-/// Whether `off_axis` is only rounding beside `on_axis`. Compared within one
-/// column, so a large scale in the other column cannot hide a shear.
-fn axis_roundoff(off_axis: f64, on_axis: f64) -> bool {
-    off_axis.abs() <= 8.0 * f64::EPSILON * on_axis.abs()
 }
 
 #[cfg(test)]

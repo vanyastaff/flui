@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{RRect, Rect};
 use flui_painting::paint::PathCommand;
-use glam::DAffine2;
+use glam::{DAffine2, DVec2, Vec2, dvec2};
 
 use crate::{
     error::{GeometryError, Result},
     record::{
         budget::RecordingBudget,
-        clip_contour::ClipContours,
+        clip_contour::{ClipContours, on_grid},
         clip_geometry::{ValidatedAffine, ValidatedClip},
         clip_slot::ClipSlot,
         command_ir::RecordError,
@@ -92,8 +92,10 @@ impl ClipForm {
 /// upright there, and is hard, which keeps the pixels whose centre it holds, or
 /// has every edge between two pixels. `None` for every other.
 ///
-/// Geometry and scissors are packed into the `f32` lattice, so an `f64`
-/// rounding of a device pixel ratio does not take an edge off the pixels'.
+/// A centre on the left or the top edge is held and one on the right or the
+/// bottom is not, as in a mask, and told on a mask's grid ([`on_grid`]): an edge
+/// at 25 scaled by 1.1 stands at 27.500000000000004. An antialiased edge is told
+/// in the `f32` its geometry is drawn by.
 pub(crate) fn held_pixels(
     rect: Rect<f64>,
     affine: ValidatedAffine,
@@ -106,12 +108,16 @@ pub(crate) fn held_pixels(
         return None;
     }
     let bounds = affine.map_bounds(rect).ok()??;
-    let edges = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
-    if !hard && edges.iter().any(|edge| (*edge as f32).fract() != 0.0) {
+    let corners = [
+        dvec2(bounds.left(), bounds.top()),
+        dvec2(bounds.right(), bounds.bottom()),
+    ];
+    let whole = |corner: &DVec2| corner.as_vec2().fract() == Vec2::ZERO;
+    if !hard && !corners.iter().all(whole) {
         return None;
     }
-    let [left, top, right, bottom] = edges.map(|edge| (edge - 0.5).ceil());
-    Some(Rect::from_ltrb(left, top, right, bottom))
+    let [first, last] = corners.map(|corner| (on_grid(corner) - 0.5).ceil());
+    Some(Rect::from_ltrb(first.x, first.y, last.x, last.y))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -167,7 +173,7 @@ impl ClipLink {
             return Ok(held);
         }
         let bounds = self.root_bounds()?;
-        // On the lattice of [`held_pixels`].
+        // In the `f32` [`held_pixels`] tells an antialiased edge in.
         let [left, top] = [bounds.left(), bounds.top()].map(|low| (low as f32).floor());
         let [right, bottom] = [bounds.right(), bounds.bottom()].map(|high| (high as f32).ceil());
         Ok(Rect::from_ltrb(

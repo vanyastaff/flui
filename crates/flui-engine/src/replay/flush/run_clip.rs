@@ -27,7 +27,7 @@ pub(super) fn run_clip(
         }
         debug_assert!(
             segment.draws_carry_a_slot(&run.kind),
-            "BUG: a draw recorded under one rounded clip carries its slot"
+            "BUG: a draw recorded under a chain of the form Slot carries it"
         );
     }
     form

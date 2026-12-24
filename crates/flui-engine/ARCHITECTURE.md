@@ -790,10 +790,11 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
   `integral_hard_rect_clip_needs_no_mask_texture`,
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
-- **One value is the rounded clip a draw carries.** `ClipSlot` is the entry of a segment's clip table
+- **One value is the clip a draw carries.** `ClipSlot` is the entry of a segment's clip table
   and the uniform of a path batch, in the layout the shader's `ClipShape` has. It is made from the
   shape and its mapping in one place (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`), which answers
-  for every rounded rectangle and superellipse it is near. The state stack holds that answer and
+  for every rounded rectangle and superellipse it is near, and for a rectangle no scissor holds
+  (`ClipForm::slot_of`). The state stack holds that answer and
   `ClipForm` asks for it. A draw under any other chain has no slot
   (`GpuStateStack::active_clip`): it reads the chain's mask, or nothing where the clip contains it
   (`a_rounded_clip_installs_the_slot_of_its_shape`,

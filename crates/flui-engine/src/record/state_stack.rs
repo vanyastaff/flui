@@ -47,7 +47,7 @@ pub(crate) struct GpuStateStack {
     /// `None` means no axis-aligned scissor clip is active.
     current_scissor: crate::record::command_ir::ScissorRect,
 
-    /// The slot of the innermost rounded clip around a draw recorded now,
+    /// The slot of the innermost clip no scissor holds around a draw recorded now,
     /// [`ClipSlot::NONE`] without one ([`Self::active_clip`]).
     sdf_clip: ClipSlot,
 
@@ -600,12 +600,10 @@ impl GpuStateStack {
 
     /// Set an axis-aligned scissor clip rounded OUTWARD to the pixel grid.
     ///
-    /// The sibling of [`Self::clip_rect`] for a clip that is the whole of its
-    /// own enforcement. `FramePainter::clip_path` approximates an arbitrary path
-    /// by its bounding box, and the property that makes that safe is that the
-    /// box is a SUPERSET of the shape — truncating its right and bottom edges
-    /// takes the superset away and with it up to a column and a row of content
-    /// the path genuinely keeps.
+    /// For a clip whose shape a slot or a mask cuts by, and whose scissor only
+    /// bounds the pixels that are asked. The box is therefore a superset of the
+    /// shape: an edge rounded inward would take away a column or a row the shape
+    /// covers in part.
     ///
     /// The growth happens HERE, after the transform, and cannot be done by the
     /// caller: the scissor is derived from the transformed corners
@@ -737,17 +735,15 @@ mod tests {
     /// Red-check: truncating every edge gives `(0, 0, 10, 10)` for the identity
     /// row, keeping column 0 whose centre is outside and dropping column 10
     /// whose centre is inside; a scissor that covers the rectangle keeps column
-    /// 10 of the row that ends at 10.4.
+    /// 10 of the row that ends at 10.4; edges told in `f64` and not on a mask's
+    /// grid begin the row from 27.500000000000004 at column 28; with the
+    /// rounding of a cosine left in the matrix, the quarter turned row is no
+    /// scissor.
     #[test]
     fn a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside() {
         use flui_foundation::geometry::Matrix4;
         use flui_layer::Motion::{AtRest, Moving};
 
-        let quarter_turn = Matrix4 {
-            m: [
-                0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-            ],
-        };
         let rows = [
             (
                 "at rest",
@@ -792,6 +788,13 @@ mod tests {
                 RootRect::new(4, 4, 3, 3),
             ),
             (
+                "in motion, from 27.500000000000004 to 49.50000000000001",
+                Matrix4::scaling(1.1, 1.1, 1.0),
+                Moving,
+                Rect::from_ltrb(25.0, 25.0, 45.0, 45.0),
+                RootRect::new(27, 27, 22, 22),
+            ),
+            (
                 "mirrored, from -10.75 to -0.75",
                 Matrix4::scaling(-1.0, 1.0, 1.0),
                 AtRest,
@@ -800,7 +803,7 @@ mod tests {
             ),
             (
                 "a quarter turned",
-                quarter_turn,
+                Matrix4::rotation_z(std::f64::consts::FRAC_PI_2),
                 AtRest,
                 Rect::from_ltrb(2.0, 3.25, 6.0, 9.75),
                 RootRect::new(-10, 2, 7, 4),
@@ -840,7 +843,7 @@ mod tests {
     }
 
     /// A rounded clip installs the slot of its shape where a slot is near it. A
-    /// chain of one such link, hard rectangles on whole pixels aside, is the
+    /// chain of one such link, rectangles a scissor holds aside, is the
     /// chain whose draws need no mask (ADR-0489).
     #[test]
     fn a_rounded_clip_installs_the_slot_of_its_shape() {

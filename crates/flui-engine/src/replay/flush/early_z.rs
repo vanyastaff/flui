@@ -14,9 +14,9 @@
 //! before the other the segment takes the ordered path.
 //!
 //! A run under a clip is admitted when its draws carry the clip and no
-//! coverage mask is read for it (`run_clip`): their scissor holds the hard
-//! rectangles on whole pixels, and the slot they name in the clip table one
-//! rounded shape among them. Compact rounded and glyph instances carry both,
+//! coverage mask is read for it (`run_clip`): their scissor holds the
+//! rectangles that leave whole pixels, and the slot they name in the clip table
+//! one other shape among them. Compact rounded and glyph instances carry both,
 //! so runs under different clips share one draw.
 
 use super::{DrawRun, DrawSegment, GpuResources, ScissorRect, run_clip::run_clip, scissor_texels};

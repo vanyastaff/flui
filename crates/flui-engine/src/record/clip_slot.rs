@@ -1,5 +1,5 @@
-//! The rounded shape a draw carries in its clip slot, in the form its shader
-//! reads (`shaders/include/clip_shape.wgsl`, ADR-0489).
+//! The shape a draw carries in its clip slot, a box of round or square corners,
+//! in the form its shader reads (`shaders/include/clip_shape.wgsl`, ADR-0489).
 
 use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
@@ -160,6 +160,13 @@ impl ClipSlot {
         const LONGEST: f64 = (1_u64 << 62) as f64;
         /// The product of two sides is within eleven levels of their corner.
         const LEAN: f64 = 0.2;
+        /// How far a hard shape is moved left and up, in pixels. A pixel whose
+        /// centre lies on one of its sides is then held by the shape right of
+        /// that side or below it, and by no other, as the rasterizer and a
+        /// mask have it. It is over what an `f32` rounds off within 8192 pixels
+        /// of the origin. No side runs along it through two centres: the two
+        /// parts are in no ratio of whole numbers.
+        const TIE: DVec2 = dvec2(1.0 / 512.0, 0.618_033_988_749_895 / 512.0);
 
         let (a, b) = (transform.x_axis.x, transform.x_axis.y);
         let (c, d) = (transform.y_axis.x, transform.y_axis.y);
@@ -233,7 +240,12 @@ impl ClipSlot {
             return None;
         }
         let half = 0.5 * size * (1.0 - left_out / size.element_product()).sqrt();
-        let (first, last) = (centre - half, centre + half);
+        let tie = if hard {
+            dvec2(axes[0].dot(TIE), axes[1].dot(TIE))
+        } else {
+            DVec2::ZERO
+        };
+        let (first, last) = (centre - half - tie, centre + half - tie);
         let [top_left, top_right, bottom_right, bottom_left] = radii;
         let turn = |from: f64, to: f64| from.midpoint(to) as f32;
         let slot = Self {

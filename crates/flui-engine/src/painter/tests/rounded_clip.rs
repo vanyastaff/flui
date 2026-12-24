@@ -945,7 +945,9 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     const CORNER: Radius<f64> = Radius::elliptical(30.0, 10.0);
     const ROUND: Radius<f64> = Radius::circular(24.0);
     const BACKDROP: &str = "a backdrop";
+    const A_RECTANGLE: &str = "a rectangle";
     const TURNED: &str = "turned and stretched";
+    const IN_A_ZOOM: &str = "in a zoom";
     /// Levels a pixel of the edge may be off its contour on average: a chord of
     /// the contour lies inside the curve by two thirds of its tenth of a pixel.
     const DRIFT: i32 = 17;
@@ -976,7 +978,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     ]));
     let draws: [(&str, Draw<'_>); 11] = [
         (
-            "a rectangle",
+            A_RECTANGLE,
             Box::new(|painter, card| painter.draw_rect(card, &Paint::fill(Color::RED))),
         ),
         (
@@ -1072,7 +1074,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
             painter.rotate(0.2);
             painter.scale(1.5, 1.2);
         }),
-        ("in a zoom", |painter| {
+        (IN_A_ZOOM, |painter| {
             painter.state.concat(
                 &Matrix4::scaling(1.31, 1.27, 1.0),
                 flui_layer::Motion::Moving,
@@ -1129,7 +1131,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
             &|painter, card| contour(painter, Path::from_rrect(rrect(card))),
         ),
         (
-            "a rectangle",
+            A_RECTANGLE,
             [true, true, true],
             &|painter, card| painter.clip_rect(card.inset(6.0), Clip::AntiAlias),
             &|painter, card| contour(painter, Path::from_rrect(RRect::from_rect(card.inset(6.0)))),
@@ -1150,7 +1152,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     for (kind, draw) in &draws {
         for (at, (placement, place)) in placements.into_iter().enumerate() {
             for count in [1, CARDS.len()] {
-                let mut cards = |clip: ClipTo<'_>| {
+                let mut cards = |clip: ClipTo<'_>, draw: &Draw<'_>| {
                     stage
                         .frame(|painter| {
                             place(painter);
@@ -1163,11 +1165,22 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
                         })
                         .expect("the frame of cards renders")
                 };
-                let bounds = cards(&|painter, card| painter.clip_rect(card, Clip::AntiAlias));
+                let bounds = cards(
+                    &|painter, card| painter.clip_rect(card, Clip::AntiAlias),
+                    draw,
+                );
                 for (shape, in_a_slot, clip, at_its_contour) in clips {
                     let what = format!("{kind} under {shape}, {placement}, {count} in the frame");
-                    let reference = cards(at_its_contour);
-                    let clipped = cards(clip);
+                    // A backdrop of one colour is a rectangle of it, whose pixels
+                    // no plan of a filter's passes cuts. Where their box passes the
+                    // clip, the clip is all that ends either.
+                    let drawn = if *kind == BACKDROP && shape == A_RECTANGLE {
+                        &draws[0].1
+                    } else {
+                        draw
+                    };
+                    let reference = cards(at_its_contour, drawn);
+                    let clipped = cards(clip, draw);
                     // A backdrop's own box is a clip too, turned with the rest.
                     let slotted = in_a_slot[at] && (*kind, placement) != (BACKDROP, TURNED);
                     assert_eq!(
@@ -1176,9 +1189,11 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
                         "{what}: {:?}",
                         clipped.work
                     );
-                    // A mask counts samples of the curve, and the contour's
-                    // counts those of chords a tenth of a pixel inside it.
-                    let apart = if slotted { SAMPLED } else { SAMPLED + 25 };
+                    // Two masks beside each other: one counts samples of the curve,
+                    // and the contour's those of chords a tenth of a pixel inside it.
+                    // They tell most apart where the clip stands between pixels.
+                    let between = placement == IN_A_ZOOM || *kind == BACKDROP;
+                    let apart = SAMPLED + if !slotted && between { 25 } else { 0 };
                     let (mut cut, mut fringe, mut drift) = (0, 0, 0);
                     for pixel in 0..(SIZE.0 * SIZE.1) as usize {
                         let (x, y) = (pixel % SIZE.0 as usize, pixel / SIZE.0 as usize);
@@ -1366,6 +1381,91 @@ fn a_group_is_cut_by_the_clip_it_owns() {
             [drawn(28, 8), drawn(28, 30), drawn(14, 20), drawn(41, 20)],
             [0; 4],
             "{clip}: the group ends where its clip does"
+        );
+    }
+}
+
+/// Hard clips that share a side share no pixel and leave none out, whatever
+/// turns them: a pixel whose centre lies on the side is held by one of the two.
+/// Each turn here is scaled so that the sides pass through the centres of
+/// pixels, and each strip is drawn with half its colour, so a pixel drawn twice
+/// is brighter than one drawn once.
+///
+/// Red-check: with a hard slot's sides left where they stand, the strips of
+/// every turn but the quarter one draw the pixels of their common sides twice.
+#[test]
+fn hard_clips_side_by_side_draw_each_pixel_once() {
+    const SIZE: (u32, u32) = (96, 96);
+    // The strips lie from 0 to 12 across and from -20 to 20 down.
+    const SIDES: [f64; 4] = [0.0, 3.0, 5.0, 12.0];
+    let half = Color::rgba(255, 255, 255, 128);
+    let mut stage = Stage::new(SIZE);
+    let once = stage
+        .frame(|painter| painter.draw_rect(Rect::from_ltrb(0.0, 0.0, 9.0, 9.0), &Paint::fill(half)))
+        .expect("the frame of one square renders")
+        .pixels[0];
+    // Where the strips' first axis points on the screen, in whole pixels.
+    for (what, across) in [
+        ("upright, from the middle of a pixel", (1.0, 0.0)),
+        ("a quarter turned", (0.0, 1.0)),
+        ("a quarter turned back", (0.0, -1.0)),
+        ("an eighth turned", (1.0, 1.0)),
+        ("three eighths turned", (-1.0, 1.0)),
+        ("one in two", (2.0, 1.0)),
+        ("two in one, back", (1.0, -2.0)),
+        ("one in three, half round", (-3.0, -1.0)),
+    ] {
+        let (across_x, across_y): (f64, f64) = across;
+        let length = across_x.hypot(across_y);
+        // A step of one whole line of centres, and at least two pixels wide.
+        let scale = (2.0 * length).ceil() / length;
+        let turn = Matrix4::translation(48.5, 48.5, 0.0)
+            * Matrix4::rotation_z(across_y.atan2(across_x))
+            * Matrix4::scaling(scale, scale, 1.0);
+        let strips = stage
+            .frame(|painter| {
+                painter.state.concat(&turn, flui_layer::Motion::Moving);
+                for sides in SIDES.windows(2) {
+                    painter.save();
+                    let strip = Rect::from_ltrb(sides[0], -20.0, sides[1], 20.0);
+                    painter.clip_rect(strip, Clip::HardEdge);
+                    painter.draw_rect(
+                        Rect::from_ltrb(-60.0, -60.0, 60.0, 60.0),
+                        &Paint::fill(half).with_anti_alias(false),
+                    );
+                    painter.restore();
+                }
+            })
+            .expect("the frame of the strips renders");
+        assert_eq!(strips.work.clip_masks, 0, "{what}");
+        let back = turn.try_inverse().expect("a turn has an inverse");
+        let (mut held, mut on_a_side) = (0, 0);
+        for (at, drawn) in strips.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
+            let (across, down) = back.transform_point(x as f64 + 0.5, y as f64 + 0.5);
+            let from_a_side = |sides: &[f64], at: f64| {
+                sides
+                    .iter()
+                    .map(|side| (side - at).abs())
+                    .fold(f64::INFINITY, f64::min)
+            };
+            // One of the two shapes beside an outer side is not drawn here.
+            let outer = from_a_side(&[0.0, 12.0], across).min(from_a_side(&[-20.0, 20.0], down));
+            if outer < 1e-3 {
+                continue;
+            }
+            let inside = (0.0..12.0).contains(&across) && (-20.0..20.0).contains(&down);
+            held += usize::from(inside);
+            on_a_side += usize::from(inside && from_a_side(&[3.0, 5.0], across) < 1e-9);
+            assert_eq!(
+                drawn[0],
+                if inside { once } else { 0 },
+                "{what}, pixel ({x}, {y}), {across} across and {down} down"
+            );
+        }
+        assert!(
+            held > 300 && on_a_side > 20,
+            "{what}: {held} pixels in the strips, {on_a_side} on their sides"
         );
     }
 }

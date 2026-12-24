@@ -64,7 +64,7 @@ extends, so a chain answers from its last link:
 | Form | Chain |
 |---|---|
 | `Unclipped` | no link |
-| `Scissor` | upright rectangles that leave each pixel whole, which the draw's scissor is: a hard one keeps the pixels whose centre it holds, wherever its edges stand, and an antialiased one has them all between two pixels (`held_pixels`) |
+| `Scissor` | rectangles that stand upright, a quarter turn and its rounding included, and leave each pixel whole, which the draw's scissor is: a hard one keeps the pixels whose centre it holds, wherever its edges stand, and an antialiased one has them all between two pixels (`held_pixels`) |
 | `Slot` | the same, and one other intersecting shape that has a slot: a rounded rectangle or a superellipse (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`), or a rectangle that is turned or ends inside a pixel, as one of square corners |
 | `Mask` | every other |
 
@@ -96,6 +96,11 @@ the shape in pixels along the shape's own two axes, worked out once a clip in `f
 of each side, the radii of each corner, and how both coordinates change by a pixel of the screen. A
 fragment then finds its place by two dot products, with no inverse and no derivative, and a side in
 view is held to a thousandth of a pixel however large the shape is and however far its centre.
+
+A hard slot is moved by a five hundredth of a pixel left and up. Its shader counts a centre on a side
+as inside, whichever side it is, and moved so a centre is on none: it belongs to the shape right of
+the side or below it, as the rasterizer, a scissor and a mask have it, and two hard clips that share
+a side at any angle share no pixel.
 
 **Coverage** (`clipShapeCoverage`, `shaders/include/clip.wgsl`) runs at every pixel of a clipped
 draw, most of them inside the shape, so its cost is fill rate and it takes the shape once a pixel:
