@@ -55,7 +55,8 @@ frame's `PassStamps`, lent by the slot's ring, and gives each pass the next pair
 
 - **The time** is the latest end less the earliest begin over the frame's pairs.
 - **It is absent when a stamp it rests on is missing.** Every pass owes its begin, and a pass that issued a draw owes its
-  end; a pass that only clears writes no end on the M1, so it may lack one. `CountedPass` knows whether its pass drew.
+  end; a pass that only clears writes no end on the M1, so it may lack one, and a frame in which nothing drew then has no
+  time. `CountedPass` knows whether its pass drew.
   Without this rule a lost end of the last pass would publish the end of the one before it.
 - **A stamp is one the GPU wrote for this frame.** 0 is not, nor is `u64::MAX` (`MTLCounterErrorValue`), nor the value the
   query held at the entry's last readback: `wgpu-hal` resets no query on Metal and Direct3D 12, so a query a driver
