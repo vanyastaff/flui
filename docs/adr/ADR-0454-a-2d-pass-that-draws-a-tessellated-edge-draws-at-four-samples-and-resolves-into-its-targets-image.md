@@ -27,6 +27,10 @@
     target's size (of the damage rect's in a partial frame). A pass draws at four samples over up to
     four rects that hold its edges where they cost less, and a rect whose scratch the ledger refuses
     is a downgrade, not a refused frame.
+  - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
+    for §4's solid anti-aliased fill in an absorbing mode only: such a fill is tiles of its contour
+    covered by area in a pass at one sample, and two of them that meet leave at most a quarter of
+    the background along their edge. A fill whose paint sets `Paint::shares_edges` keeps §4.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of
@@ -546,8 +550,9 @@ it stays as it is.
   `Color::blend` interpolated by the oracle's coverage, within the same tolerance. The `Plus` rows
   use a source and backdrop whose red channels sum above 1, in the target's pass and through the
   isolation, so clamping before and after coverage give different pixels.
-- `paths_that_meet_leave_no_seam`: two paths drawn in one pass, in `SrcOver` and in `Src` with
-  dual-source, sharing a fractional edge read back the fill colour along it.
+- `paths_that_say_they_share_an_edge_leave_no_seam`: two paths drawn in one pass, in `SrcOver` and
+  in `Src` with dual-source, whose paints set `Paint::shares_edges` (ADR-0512 §5) and which share
+  a fractional edge, read back the fill colour along it.
 - `every_run_kind_draws_in_a_four_sample_pass`: for each `DrawRun` kind, matched with no wildcard
   arm so a new kind fails to compile until it has a row, a frame draws one draw of that kind in
   the pass of a path and again with no path. Both present; the second reports

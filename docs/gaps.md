@@ -1224,6 +1224,40 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
 
+### A path's fill as tiles: what is left
+
+> **Environments:** all · **Who it hurts:** An application that draws many paths: icons, charts, illustrations · **Parity:** none (the engine)
+
+A solid anti-aliased fill of a path is drawn as tiles of its contour at one sample
+([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
+What still draws from `lyon`'s triangles in a four-sample pass, and what the tiles cost:
+
+- a stroke and a dashed stroke, a path filled with a gradient, an image or a fragment program, a
+  path's shadow, a masked fill and an aliased one. `lyon` leaves the engine when these are tiles;
+- a fill in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and `Masking` modes,
+  the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
+- a crowded fill, more than eight pieces to a tile of its box (`CROWDED` in
+  `record/path_tiles.rs`): a letter drawn as a path, a shape of a few pixels with many edges. The
+  bound is set from one run on two adapters and no perf scenario holds it;
+- a fill whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
+  samples (ADR-0512, option 7) would fill a shared edge without triangles;
+- fills of different shapes in one run are a draw each, where triangles of several paths were one:
+  an illustration of 500 shapes is 500 draws. A vertex-rate twin of the tile pipeline, fed the
+  small fills of a run in one buffer, would draw them once;
+- under a turn or an uneven scale a pixel's box is taken along the path's axes, and a pixel is off
+  by up to an eighth. The box of the pixel itself needs the winding of its corner by a ray in tile
+  space and the area in device space, two predicates that must agree to the bit;
+- a pixel in which a contour crosses itself or another is given the fill rule of its mean winding,
+  not the mean of the rule;
+- the tiles of a large fill hold about fifty times its mesh (157 kB at 900 px), most of it the quads
+  of covered cells, which a row of cells could share. Pages are not compacted: a page with one
+  fill left in it stays;
+- a placement the pages have no room for is remembered as a refusal until the entry ages out;
+- the times of the route in the engine's own frames, beside its four-sample pass bounded to rects
+  (ADR-0482), are not measured on a device: the numbers of ADR-0512 are of a bench outside it.
+
+The entry closes when each line is built, measured, or stated as the rule in an ADR.
+
 ### The engine's limits its code does not lift yet
 
 > **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device · **Parity:** none (the engine)

@@ -2,9 +2,9 @@
 # counts, not timings.
 
 [path_heavy_frame]
-draws = 80
-multisample_passes = 2
-render_passes = 7
+draws = 83
+multisample_passes = 1
+render_passes = 8
 sample_downgrades = 0
-texture_copies = 2
+texture_copies = 3
 texture_creations = 0
