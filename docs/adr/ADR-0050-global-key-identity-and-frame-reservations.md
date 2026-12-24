@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-08-24)
 - **Date:** 2026-08-24
-- **Revised:** 2026-12-24: §2 and §3 say that a child that left the tree keeps its record, which the verification passes over, where the text had a withdrawal of the reservation; §2b says that a robbery is passed over there too when its victim declared the child, in whichever order
+- **Revised:** 2026-12-24: §2 and §3 say that a child that left the tree keeps its record, which the verification passes over, where the text had a withdrawal of the reservation; §2b says that a robbery is passed over there too when its victim declared the key, in whichever order
 - **Supersedes in part:** ADR-0043 §2 (hash-keyed `GlobalKey` authorities become key-identity-keyed)
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md) (the two `GlobalKey` authorities — this ADR corrects its "key hash → …" wording to "key → …" and adds the per-frame ledgers alongside them); [ADR-0027](ADR-0027-owner-affine-ui-realms.md) (owner-affine UI runtimes)
 - **Issue:** #531 — verify GlobalKey reservations by identity at frame finalization
@@ -61,7 +61,7 @@ So `retake_active_global_key` records the robbery against A, and **A rebuilding 
 
 A rebuild clears a parent's *reservations* at the same point, for the same reason: a parent's newest build is the whole truth about what it declares, so an earlier build in the same frame that named a keyed child it has since dropped must not linger as a competing claim.
 
-The two ledgers do not double-report: the verification passes over a robbery whose victim reserved that child itself in the frame, before it lost it or after, because the reservation walk reports that conflict. The order matters for lazy lists, which declare in the passes of the layout: one that held the child from an earlier frame is robbed first and declares it in the next pass.
+The two ledgers do not double-report: the verification passes over a robbery whose victim reserved the key itself in the frame, before it lost the child or after, and for that child or another, because the reservation walk reports that conflict. The order matters for lazy lists, which declare in the passes of the layout: one that held the child from an earlier frame is robbed first and declares the key in the next pass.
 
 ### 3. Verification, repair, then report — at the frame boundary
 

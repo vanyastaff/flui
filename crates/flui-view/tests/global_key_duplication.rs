@@ -621,3 +621,42 @@ fn two_lazy_lists_that_hold_one_key_are_reported_once_a_frame() {
         lists.run_frame();
     }
 }
+
+/// A list robbed of the element that goes by a key, which builds a view of another type by the same
+/// key in that frame, has made one mistake with the list that robbed it.
+#[test]
+fn a_robbed_list_that_uses_its_key_again_is_reported_once() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let key = GlobalKey::new();
+    let holder = {
+        let key = key.clone();
+        list_of(1, move |_| {
+            Keyed {
+                key: key.clone(),
+                tag: 1,
+            }
+            .boxed()
+        })
+    };
+    let leaf = list_of(1, move |_| KeyedLeaf { key: key.clone() }.boxed());
+    let empty = || list_of(0, |_| unreachable!("the list has no items"));
+    for robbed_is_first in [true, false] {
+        let page = |robbed, other| LazyViewport {
+            slivers: if robbed_is_first {
+                vec![robbed, other]
+            } else {
+                vec![other, robbed]
+            },
+        };
+        let mut lists = LazyList::over(&page(holder.clone(), empty()));
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+
+        lists.show(&page(leaf.clone(), holder.clone()));
+        lists.owner.finalize_tree(&mut lists.tree);
+        let reports = lists.owner.take_global_key_diagnostics();
+        assert_eq!(reports.len(), 1, "{robbed_is_first}: {reports:?}");
+    }
+}

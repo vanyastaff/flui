@@ -351,6 +351,18 @@ impl<'a> SeenKeys<'a> {
         seen.others.push(claim);
         Some(seen.first)
     }
+
+    /// Whether `parent` has claimed `key`, for whichever child.
+    fn is_claimant(&self, parent: ElementId, key: &dyn ViewKey) -> bool {
+        let Some(bucket) = self.buckets.get(&key.key_hash()) else {
+            return false;
+        };
+        let Some(seen) = bucket.iter().find(|seen| seen.key.key_eq(key)) else {
+            return false;
+        };
+        let mut claims = std::iter::once(&seen.first).chain(&seen.others);
+        claims.any(|(claimant, _)| *claimant == parent)
+    }
 }
 
 /// Verify the frame's reservations, repairing any duplicate and adding its
@@ -419,17 +431,19 @@ pub(crate) fn verify(
         }
     }
 
-    verify_displacements(reservations, tree, reports, failure);
+    verify_displacements(reservations, &seen, tree, reports, failure);
 }
 
 /// Report every parent that was robbed of a keyed child and never rebuilt to
 /// consent to it (see [`Displacement`]).
 ///
-/// A parent that declared the child in this frame too, before it lost it or
-/// after, is a claimant [`verify`] has compared already, and reporting it here
-/// would report one mistake twice.
+/// A parent that declared the key in this frame too, before it lost the child or
+/// after, and for that child or another, is a claimant [`verify`] has compared
+/// already: reporting it here would report one mistake twice. A key that panics
+/// here is reported, since the robbery stands without a comparison.
 fn verify_displacements(
     reservations: &GlobalKeyReservations,
+    seen: &SeenKeys<'_>,
     tree: &mut ElementTree,
     reports: &mut Vec<DuplicateGlobalKey>,
     failure: &mut FirstPanic,
@@ -438,11 +452,7 @@ fn verify_displacements(
         if !tree.contains(losing_parent) {
             continue;
         }
-        let declared = reservations.declared.of(losing_parent);
         for entry in reservations.displaced.of(losing_parent) {
-            if declared.iter().any(|made| made.child == entry.child) {
-                continue;
-            }
             let Some(child_node) = tree.get(entry.child) else {
                 continue;
             };
@@ -454,9 +464,13 @@ fn verify_displacements(
             if child_node.parent().is_none() {
                 continue;
             }
+            let key = entry.key.as_ref();
+            if failure.contain(|| seen.is_claimant(losing_parent, key)) == Some(true) {
+                continue;
+            }
             reports.push(report_duplicate(
                 tree,
-                entry.key.as_ref(),
+                key,
                 (losing_parent, entry.child),
                 (entry.taken_by, entry.child),
                 failure,
