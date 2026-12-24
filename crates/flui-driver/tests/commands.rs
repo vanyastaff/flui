@@ -160,28 +160,29 @@ fn an_exploration_does_commands() {
     assert!(test.contains(".command(\"Archive Bob\")"), "{test}");
 }
 
+fn is_named(node: &Node, role: Role, name: &str) -> bool {
+    node.role == role && node.name.as_deref() == Some(name)
+}
+
 /// What is left alone is reached by no command: neither that of a row that holds it, nor one named as the
 /// button is that would do the same.
 #[test]
 fn a_command_of_what_is_avoided_is_not_done() {
     let by_the_row = explore().avoid(|node| node.name.as_deref() == Some("Bob"));
-    let by_its_button = explore()
-        .avoid(|node| node.role == Role::Button && node.name.as_deref() == Some("Archive Bob"));
+    let by_its_button = explore().avoid(|node| is_named(node, Role::Button, "Archive Bob"));
     for explore in [by_the_row, by_its_button] {
         let explored = explore.run().expect("the inbox is explored");
         assert!(explored.is_clean(), "{explored}");
     }
 
     let signed_out = Arc::<AtomicU32>::default();
-    let is_named =
-        |node: &Node, role, name: &str| node.role == role && node.name.as_deref() == Some(name);
-    let avoids: [(&dyn Fn(&Node) -> bool, bool); 5] = [
-        (&|_| false, false),
-        (&|node| is_named(node, Role::Button, "Sign out"), true),
-        (&|node| is_named(node, Role::MenuItem, "Sign out"), true),
+    let avoids: [(fn(&Node) -> bool, bool); 5] = [
+        (|_| false, false),
+        (|node| is_named(node, Role::Button, "Sign out"), true),
+        (|node| is_named(node, Role::MenuItem, "Sign out"), true),
         // It stands within what offers the command.
-        (&|node| node.identifier.as_deref() == Some("balance"), true),
-        (&|node| node.identifier.as_deref() == Some("help"), false),
+        (|node| node.identifier.as_deref() == Some("balance"), true),
+        (|node| node.identifier.as_deref() == Some("help"), false),
     ];
     for (at, (avoid, is_left_alone)) in avoids.into_iter().enumerate() {
         signed_out.store(0, Ordering::Relaxed);
