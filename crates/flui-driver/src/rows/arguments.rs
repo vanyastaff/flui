@@ -5,8 +5,6 @@
 //! ([`Qualified`]), and takes it off again here: a call is made in the run its handles are of, or
 //! nowhere.
 
-use std::sync::LazyLock;
-
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind};
 use flui_protocol::method::Change;
 use flui_protocol::session::{Qualified, RunMark};
@@ -16,9 +14,6 @@ use serde_json::Value;
 use super::Row;
 use crate::call_repeats;
 use crate::trace::{WireSchema, kind_of};
-
-/// Where each method's parameters and answer hold a handle.
-static SCHEMA: LazyLock<WireSchema> = LazyLock::new(WireSchema::of_the_protocol);
 
 /// The field of an answer that quotes an element's line, whose handle the schema does not tell from
 /// the text beside it.
@@ -112,7 +107,7 @@ impl Row {
     /// runs, or a place of a run they do not name.
     pub fn read(&self, mut params: Value) -> Result<Arguments, String> {
         let mut meant: Option<Meant> = None;
-        for place in SCHEMA.handles(self.name, false, &params) {
+        for place in WireSchema::of_the_protocol().handles(self.name, false, &params) {
             let Some(Value::String(place)) = params.pointer_mut(&place) else {
                 continue;
             };
@@ -149,9 +144,10 @@ impl Row {
         self.name_window(&mut named, Some(ANY_WINDOW));
         let (change, as_read) = self.change(&named)?;
         // Read, an object may be a list of its fields, whose places the schema does not have.
+        let schema = WireSchema::of_the_protocol();
         let places = |params: &Value| {
-            let handles = SCHEMA.handles(self.name, false, params).len();
-            handles + SCHEMA.points(self.name, params).len()
+            let handles = schema.handles(self.name, false, params).len();
+            handles + schema.points(self.name, params).len()
         };
         if places(&as_read) > places(&named) {
             return Err(
@@ -174,7 +170,7 @@ impl Row {
     /// none.
     pub fn qualify(&self, answer: &mut Value, run: Option<RunMark>) {
         let Some(run) = run else { return };
-        for place in SCHEMA.handles(self.name, true, answer) {
+        for place in WireSchema::of_the_protocol().handles(self.name, true, answer) {
             if let Some(Value::String(handle)) = answer.pointer_mut(&place) {
                 *handle = Qualified::new(&*handle, run).to_string();
             }
@@ -192,7 +188,8 @@ impl Row {
         if is_given(params.get(SINCE)) && self.counts_since() {
             return Some("`since`");
         }
-        (!SCHEMA.points(self.name, params).is_empty()).then_some("a point")
+        let points = WireSchema::of_the_protocol().points(self.name, params);
+        (!points.is_empty()).then_some("a point")
     }
 }
 

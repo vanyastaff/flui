@@ -132,8 +132,9 @@ fn leave_out(home: Option<WindowId>, locator: &mut Locator) {
 
 fn leave_out_of_condition(home: Option<WindowId>, condition: &mut Condition) {
     match condition {
-        Condition::Appears(locator) | Condition::Gone(locator) => leave_out(home, locator),
-        Condition::Matches { locator, .. } => leave_out(home, locator),
+        Condition::Appears(locator)
+        | Condition::Gone(locator)
+        | Condition::Matches { locator, .. } => leave_out(home, locator),
         Condition::All(conditions) | Condition::Any(conditions) => {
             for condition in conditions {
                 leave_out_of_condition(home, condition);

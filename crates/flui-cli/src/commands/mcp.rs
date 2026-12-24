@@ -67,7 +67,7 @@ pub(crate) struct McpArgs {
     #[arg(long, requires = "traces")]
     keep_text: bool,
 
-    /// Keep the screenshots the calls take, and a picture of the window before and after each act, in
+    /// Keep the screenshots the calls take, and pictures of the window around each act and wait, in
     /// the traces, its text still left out
     #[arg(long, requires = "traces")]
     keep_captures: bool,

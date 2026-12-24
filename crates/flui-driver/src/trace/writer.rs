@@ -94,15 +94,17 @@ impl TraceOptions {
     }
 
     /// Keeping the captures the session takes, and the window's pixels around each command that
-    /// acts, as evidence when `keep_captures`, the text of the rows still redacted: for an app whose screen shows nothing to withhold (a password field
-    /// draws its text obscured) while what is typed into it is. A trace that keeps text keeps
-    /// them anyway; any other says in a result's `withheld` how many it left out.
+    /// acts, waits or failed, as evidence when `keep_captures`, the text of the rows still redacted: for
+    /// an app whose screen shows nothing to withhold (a password field draws its text obscured) while what
+    /// is typed into it is. A trace that keeps text keeps them anyway; any other says in a result's
+    /// `withheld` how many captures of the session it left out.
     pub fn keep_captures(mut self, keep_captures: bool) -> Self {
         self.keep_captures = keep_captures;
         self
     }
 
-    /// Keeping at most `bytes` of evidence.
+    /// Keeping at most `bytes` of evidence, the captures the session takes and what the window showed
+    /// around each command alike, whichever comes first.
     pub fn evidence_budget(mut self, bytes: u64) -> Self {
         self.evidence_budget = bytes;
         self
@@ -152,7 +154,7 @@ pub(crate) struct TraceWriter {
     dir: PathBuf,
     mode: TraceMode,
     /// What the protocol's rows hold, which a redaction and a search for a command's targets go along.
-    schema: WireSchema,
+    schema: &'static WireSchema,
     /// Whether the trace keeps the text of the app and the person.
     keeps_text: bool,
     keep_captures: bool,
@@ -183,8 +185,7 @@ pub(crate) struct TraceWriter {
 /// What a look at a window found.
 #[derive(Debug)]
 struct Looked {
-    window: WindowId,
-    tree: Option<String>,
+    shown: Shown,
     /// Its pixels, which are not encoded again while they stay the same, and the file they are in.
     picture: Option<(Image, String)>,
 }
@@ -351,12 +352,18 @@ impl TraceWriter {
         method: &str,
         params: &Value,
     ) -> Vec<(String, ElementRef)> {
-        aimed::elements(&self.schema, method, params)
+        aimed::elements(self.schema, method, params)
     }
 
     /// The window the call to `method` with `params` names, itself or by an element of it.
     pub(crate) fn window_named_by(&self, method: &str, params: &Value) -> Option<WindowId> {
-        aimed::window(&self.schema, method, params)
+        aimed::window(self.schema, method, false, params)
+    }
+
+    /// The window that `answer`, one of `method`, is of: an act through a locator that names none says
+    /// which element it found.
+    pub(crate) fn window_answered_by(&self, method: &str, answer: &Value) -> Option<WindowId> {
+        aimed::window(self.schema, method, true, answer)
     }
 
     /// The window the trace is of: the main one as it began.
@@ -382,7 +389,7 @@ impl TraceWriter {
     ) -> u64 {
         self.write_gap();
         if !self.keeps_text {
-            redact::params(&self.schema, method, &mut params);
+            redact::params(self.schema, method, &mut params);
         }
         let locators = locators
             .into_iter()
@@ -390,7 +397,7 @@ impl TraceWriter {
                 let mut answer = serde_json::to_value(derived).ok()?;
                 // A derived locator quotes the app, where one the caller wrote quotes the test.
                 if !self.keeps_text {
-                    redact::output(&self.schema, ElementLocator::NAME, &mut answer);
+                    redact::output(self.schema, ElementLocator::NAME, &mut answer);
                 }
                 Some((place, answer.get_mut("locator")?.take()))
             })
@@ -440,7 +447,7 @@ impl TraceWriter {
             Ok(mut value) => {
                 leave_out_trail(&mut value);
                 if !self.keeps_text {
-                    redact::output(&self.schema, method, &mut value);
+                    redact::output(self.schema, method, &mut value);
                 }
                 (Some(value), None)
             }
@@ -544,7 +551,7 @@ impl TraceWriter {
             return;
         };
         if !self.keeps_text {
-            redact::event(&self.schema, &mut value);
+            redact::event(self.schema, &mut value);
         }
         let name = value
             .get("event")
@@ -608,7 +615,7 @@ impl TraceWriter {
     /// the trace keeps text, so its name says nothing of that either.
     pub(crate) fn keep_tree(&mut self, mut tree: Value) -> Option<String> {
         if !self.keeps_text {
-            redact::output(&self.schema, WindowSnapshot::NAME, &mut tree);
+            redact::output(self.schema, WindowSnapshot::NAME, &mut tree);
         }
         let Ok(bytes) = serde_json::to_vec(&tree) else {
             self.lose_evidence();
@@ -617,12 +624,9 @@ impl TraceWriter {
         self.keep_evidence(&bytes, TREE)
     }
 
-    /// Whether the last look found `window` with the elements of the file `tree`.
-    pub(crate) fn showed_last(&self, window: WindowId, tree: Option<&str>) -> bool {
-        let looked = self.looked.as_ref();
-        looked.is_some_and(|looked| {
-            looked.window == window && tree.is_some() && looked.tree.as_deref() == tree
-        })
+    /// What the last look found.
+    pub(crate) fn showed_last(&self) -> Option<Shown> {
+        self.looked.as_ref().map(|looked| looked.shown.clone())
     }
 
     /// Keeps what a look at `window` found: the elements of the file `tree`, and its `picture`.
@@ -642,12 +646,11 @@ impl TraceWriter {
         });
         let shown = Shown {
             window,
-            tree: tree.clone(),
+            tree,
             picture: picture.as_ref().map(|(_, name)| name.clone()),
         };
         self.looked = Some(Looked {
-            window,
-            tree,
+            shown: shown.clone(),
             picture,
         });
         shown
@@ -773,7 +776,6 @@ impl TraceWriter {
     }
 
     /// Whether a write failed: no row after it is written.
-    #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) const fn has_failed(&self) -> bool {
         self.failure.is_some()
     }

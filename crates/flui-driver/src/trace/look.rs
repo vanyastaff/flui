@@ -2,16 +2,18 @@
 //! the command is sent and after it (ADR-0241 §2).
 //!
 //! A look is the driver's own reading, no row of the trace, as the locators beside a handle are. The
-//! app may refuse any part of it, and the command goes on: the trace then holds the rest.
+//! app may refuse any part of it, and the command goes on: the trace then holds the rest, and which
+//! window it was.
 
 use std::time::Duration;
 
 use flui_protocol::method::{
-    self, Method as _, MethodEffect, WaitFrames, WaitSettled, WaitUntil, WindowList,
-    WindowScreenshot, WindowSnapshot,
+    self, Method as _, WaitFrames, WaitSettled, WaitUntil, WindowList, WindowScreenshot,
+    WindowSnapshot,
 };
 use flui_protocol::session::Empty;
-use flui_protocol::tree::{ReadParams, WindowId};
+use flui_protocol::snapshot::SNAPSHOT_NODES;
+use flui_protocol::tree::{ReadParams, ReadQuery, WindowId};
 use flui_protocol::window::ScreenshotParams;
 use serde::Serialize;
 use serde_json::Value;
@@ -24,14 +26,14 @@ use crate::pixels::Image;
 /// The longest the app has to answer each part of a look: a trace holds a session up by no more.
 const BUDGET: Duration = Duration::from_secs(2);
 
-/// Whether a call to `method` acts on what a window shows.
+/// Whether a call to `method` changes what a window shows.
 pub(crate) fn acts(method: &str) -> bool {
-    method::find(method).is_some_and(|row| row.effect == MethodEffect::Acts)
+    method::find(method).is_some_and(|row| row.effect.changes_app())
 }
 
 /// Whether a window is looked at after `method` came to `outcome`: where it acts, waits or failed. A
 /// reading that succeeded holds what it found, and left the window as the row before it says.
-fn is_looked_at_after<T>(method: &str, outcome: &Result<T>) -> bool {
+fn is_looked_at_after<T>(method: &str, outcome: std::result::Result<T, &Error>) -> bool {
     let waits = || [WaitFrames::NAME, WaitSettled::NAME, WaitUntil::NAME].contains(&method);
     match outcome {
         Ok(_) => acts(method) || waits(),
@@ -43,58 +45,74 @@ fn is_looked_at_after<T>(method: &str, outcome: &Result<T>) -> bool {
 
 impl Driver {
     /// What the window a command is about shows as the command is sent, `named` by it or not; `None`
-    /// where the trace's last look says that already.
+    /// where that is what the trace's last look found.
     pub(crate) fn look_before(&mut self, named: Option<WindowId>) -> Option<Shown> {
-        let (window, tree) = self.published(named)?;
-        let trace = self.tracing()?;
-        let tree = trace.keep_tree(tree);
-        if trace.showed_last(window, tree.as_deref()) {
-            return None;
-        }
-        self.keep_look(window, tree)
+        let last = self.tracing()?.showed_last();
+        self.look_at_window(named)
+            .filter(|shown| Some(shown) != last.as_ref())
     }
 
     /// What the window that `method` is about shows once it came to `outcome`, if that is looked at.
-    pub(crate) fn look_after<T>(
+    /// That is the window the command `named`, or the one of the element it found.
+    pub(crate) fn look_after(
         &mut self,
         named: Option<WindowId>,
         method: &str,
-        outcome: &Result<T>,
+        outcome: std::result::Result<&Value, &Error>,
     ) -> Option<Shown> {
         if !is_looked_at_after(method, outcome) {
             return None;
         }
-        let (window, tree) = self.published(named)?;
-        let tree = self.tracing()?.keep_tree(tree);
-        self.keep_look(window, tree)
+        let trace = self.tracing()?;
+        let answered = outcome.ok();
+        let window = named.or_else(|| trace.window_answered_by(method, answered?));
+        self.look_at_window(window)
     }
 
-    /// The elements of the window a command is about: the one it `named`, else the trace's, else the
-    /// app's first.
-    fn published(&mut self, named: Option<WindowId>) -> Option<(WindowId, Value)> {
-        let home = self.tracing()?.window();
-        for window in [named, home].into_iter().flatten() {
-            match self.look_at::<WindowSnapshot>(ReadParams::new(window)) {
-                Ok((tree, _)) => return Some((window, tree)),
-                // It closed, as a dialog does at the tap of its button.
-                Err(Error::Gone { .. } | Error::NotFound { .. }) => {}
-                Err(_) => return None,
-            }
+    /// The window a command is about, as it is now; `None` where the app publishes no elements at all, and
+    /// where the trace holds nothing more.
+    fn look_at_window(&mut self, named: Option<WindowId>) -> Option<Shown> {
+        if !self.serves(WindowSnapshot::NAME) || self.tracing()?.has_failed() {
+            return None;
         }
-        let (listed, _) = self.look_at::<WindowList>(Empty {}).ok()?;
-        let first = *received::<WindowList>(listed, None).ok()?.windows.first()?;
-        let first_read = self.look_at::<WindowSnapshot>(ReadParams::new(first));
-        first_read.ok().map(|(tree, _)| (first, tree))
-    }
-
-    /// Keeps the pixels of `window`, whose elements are kept as `tree`.
-    fn keep_look(&mut self, window: WindowId, tree: Option<String>) -> Option<Shown> {
-        let picture = if self.tracing()?.keeps_captures() {
+        let (window, tree) = self.published(named)?;
+        // One whose elements did not come in time is not waited for a second time.
+        let picture = if tree.is_some() && self.tracing()?.keeps_captures() {
             self.picture_of(window)
         } else {
             None
         };
-        Some(self.tracing()?.keep_look(window, tree, picture))
+        let trace = self.tracing()?;
+        let tree = tree.and_then(|tree| trace.keep_tree(tree));
+        Some(trace.keep_look(window, tree, picture))
+    }
+
+    /// The window a command is about: the one it `named`, else the trace's, else the app's first. With
+    /// its elements, where it gave them.
+    fn published(&mut self, named: Option<WindowId>) -> Option<(WindowId, Option<Value>)> {
+        let home = self.tracing()?.window();
+        for window in [named, home].into_iter().flatten() {
+            match self.elements_of(window) {
+                Ok(tree) => return Some((window, Some(tree))),
+                // It closed, as a dialog does at the tap of its button.
+                Err(Error::Gone { .. } | Error::NotFound { .. }) => {}
+                Err(_) => return Some((window, None)),
+            }
+        }
+        let listed = self.look_at::<WindowList>(Empty {}).ok();
+        let listed = listed.and_then(|(listed, _)| received::<WindowList>(listed, None).ok());
+        match listed.and_then(|listed| listed.windows.first().copied()) {
+            Some(first) => Some((first, self.elements_of(first).ok())),
+            None => Some((named.or(home)?, None)),
+        }
+    }
+
+    /// The elements `window` publishes, as many as two of its trees are compared by: a window may hold
+    /// more than an answer has room for.
+    fn elements_of(&mut self, window: WindowId) -> Result<Value> {
+        let query = ReadQuery::new().max_nodes(SNAPSHOT_NODES);
+        let read = self.look_at::<WindowSnapshot>(ReadParams::new(window).query(query));
+        read.map(|(tree, _)| tree)
     }
 
     /// The pixels of `window`, where the app gives them: one in process draws none, and a covered

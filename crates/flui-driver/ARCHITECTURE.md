@@ -614,9 +614,9 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A command's rows hold what its window showed** (`trace::look`, ADR-0241 §2). `Driver::command` reads the
   window's elements, and its pixels where the trace keeps captures, before a command that acts and after
   one that acts, waits or failed, inside the command as the locators are, so a look is no row. The app may
-  refuse any part, or close the window under it: the look is then of what is left, or none, and the command
-  goes on. A tree is redacted before the hash that names it is taken, and one that the trace's last look
-  holds already is not said again (`Step::before` finds it).
+  refuse any part, or close the window under it: the look is then of what is left, or names the window alone,
+  and the command goes on. A tree is redacted before the hash that names it is taken, and a look before an
+  act that found what the last one did is not said again (`Step::before` finds it).
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
   files before it sends `recording.start`, and every way out after it (a recording file that cannot
   be made, a panic) sends `recording.stop` and removes what it made, never what was there: each

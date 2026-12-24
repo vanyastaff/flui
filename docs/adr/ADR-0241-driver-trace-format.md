@@ -55,13 +55,17 @@ versioned header (ADR-0215 §3).
    `shown` is `{window, tree?, picture?}`: the elements a window published (the answer of `window.snapshot`)
    and its pixels, each an evidence file. The driver reads them around the commands whose effect a reader
    asks about, and the readings are no rows:
-   - before a command that acts, unless the row before it that shows a window says the same;
+   - before a command that acts, unless the last look found the same elements and pixels;
    - after a command that acts, one that waits, and one that failed, the failure of an app that stopped
      answering aside. A reading that succeeded holds what it found.
 
-   The window is the one the command names, else the trace's, else the app's first. The app has two seconds
-   for each part; one that it does not give is left out, and one the budget has no room for is a `gap`. The
-   driver takes them, and not the caller, so a trace of a run that nobody expected to fail has them.
+   The window is the one the command names, after an act the one of the element it found where it names
+   none, else the trace's, else the app's first. A tree is read up to 4096 elements, so that a look at a
+   window of any size does not pass what a connection takes, and says that it is `truncated`. The app has
+   two seconds for each part. One that it does not give, or that an interrupted session does not ask for, is
+   left out and the window still named, so that a reader does not take the look before for this one; one the
+   budget has no room for is a `gap`. The driver takes them, and not the caller, so a trace of a run that
+   nobody expected to fail has them.
 3. A trace is complete only when it ends with `end`. A writer that fails mid-run leaves an
    incomplete trace that readers report as incomplete. A full disk fails the write and never
    rewrites earlier rows. Evidence over the trace's budget (default 256 MiB), or that could not be read or
@@ -92,7 +96,9 @@ versioned header (ADR-0215 §3).
      carries `withheld`, how many it left out. `keep_captures` keeps the captures alone, for an
      app whose screen shows nothing to withhold while what is typed into it is. A picture of `shown`
      is kept by the same rule, and not counted in `withheld`, since no command took it.
-   - A tree of `shown` is redacted before it is named, so its name says nothing of a text it left out.
+   - A tree of `shown` is redacted before it is named, so its name says nothing of a text it left out. Its
+     elements keep where they are and how large, as an inspected node does, and the width of a label says
+     about how long its text is.
    - Captures cover the target's windows only.
 5. The format version is `flui_trace`, 2 since a handle is written as its place (ADR-0238 §4). A change
    that is not additive bumps it and names its ADR. A reader reads the version it writes and refuses
@@ -146,7 +152,8 @@ versioned header (ADR-0215 §3).
   of one step the elements before it and the lines of those it changed. An agent that is given a failed run
   reads that: eleven commands in the gallery are 475 bytes, and 16 KB of rows.
 - A trace asks the app for a window's elements twice an act and, where it keeps captures, for its picture
-  once: in a headless counter an act takes 1.4 ms with a trace and 0.85 ms without.
+  twice: in a headless counter an act takes 1.4 ms with a trace and 0.85 ms without. What is looked at shares
+  the evidence budget with the captures the caller takes.
 
 ## Alternatives considered
 
@@ -179,7 +186,9 @@ hold keys and captures
 
 Its `trace_shown` tests hold what `shown` says and when
 (`a_step_holds_the_window_before_and_after_it`, `a_command_that_failed_holds_the_window_it_failed_in`,
-`an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it`, `a_look_past_the_budget_is_a_gap`,
+`an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it`,
+`a_look_the_app_refuses_is_not_taken_for_the_last_one`, `an_app_that_hangs_is_not_looked_at_after`,
+`a_command_in_another_window_is_shown_there`, `a_look_past_the_budget_is_a_gap`,
 `a_tree_is_named_after_its_text_is_redacted`), its `trace_words` tests how a command reads, and
 `flui-cli`'s `cli_drive_trace_show` tests what is printed of a trace.
 

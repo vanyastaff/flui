@@ -131,8 +131,9 @@ pub enum Row {
 pub struct Shown {
     /// The window.
     pub window: WindowId,
-    /// The elements it published, `evidence/<sha256>.json`: the answer of `window.snapshot`, its text
-    /// redacted unless the trace keeps text. None past the trace's evidence budget.
+    /// The elements it published, `evidence/<sha256>.json`: the answer of `window.snapshot`, at most
+    /// [`SNAPSHOT_NODES`](flui_protocol::snapshot::SNAPSHOT_NODES) of them, its text redacted unless the
+    /// trace keeps text. None where the app did not give them, and past the trace's evidence budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
     /// Its pixels, `evidence/<sha256>.png`. None where the trace keeps no captures, the app draws

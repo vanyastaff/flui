@@ -166,7 +166,7 @@ fn a_trace_is_listed_step_by_step() {
 "#;
     assert_eq!(list, expected);
     for told in [
-        "1 commands that only read",
+        "Not listed: 1 that only read the app",
         "--step 3",
         "ends before its session",
         "3 events",
@@ -322,4 +322,59 @@ fn a_step_that_changed_nothing_says_so() {
         !beside.contains("missing") && !beside.contains("ends before"),
         "{beside}"
     );
+}
+
+/// A window with more elements than a trace reads says so: an element beyond the last one read did not
+/// go. One that has another role is another element, though its handle is the same.
+#[test]
+fn a_step_says_what_the_trace_did_not_read() {
+    let project = project();
+    let trace = project.path().join(TRACE);
+    let tree = |role: &str| {
+        let nodes = [node(0, "e1", role, json!({ "name": "Same" }))];
+        json!({ "truncated": true, "nodes": nodes }).to_string()
+    };
+    std::fs::write(trace.join(BEFORE), tree("button")).expect("the first tree");
+    std::fs::write(trace.join(AFTER), tree("label")).expect("the second tree");
+    let (step, _) = shown(project.path(), &["--step", "1"]);
+    let before = "- button \"Same\" [ref=e1]\n(the window held more elements";
+    assert!(step.contains(before), "{step}");
+    let changed = "- button \"Same\" [ref=e1]\n+ label \"Same\" [ref=e1]\n(the window held more";
+    assert!(step.contains(changed), "{step}");
+}
+
+/// A trace may come from elsewhere, with counts nobody counted.
+#[test]
+fn a_trace_that_lost_more_than_can_be_counted_is_shown() {
+    let project = tempfile::tempdir().expect("a directory");
+    let gap = |rows: u64| json!({ "gap": { "rows": rows, "reason": "events_dropped" } });
+    write_trace(
+        project.path(),
+        &[gap(u64::MAX), gap(2), json!({ "end": {} })],
+    );
+    let (_, beside) = shown(project.path(), &[]);
+    assert!(beside.contains(&format!("{} events", u64::MAX)), "{beside}");
+}
+
+/// A directory's name need not be Unicode, and an event's text is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_trace_in_a_directory_of_any_name_is_shown_as_an_event() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let project = project();
+    let name = OsStr::from_bytes(b"buy-\xff.flui-trace");
+    std::fs::rename(project.path().join(TRACE), project.path().join(name)).expect("another name");
+    for step in [&[][..], &["--step", "1"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_flui"))
+            .current_dir(project.path())
+            .args(["--json", "drive", "trace", "show"])
+            .arg(name)
+            .args(step)
+            .output()
+            .expect("flui runs");
+        assert!(output.status.success(), "{}", said(&output.stderr));
+        assert!(said(&output.stdout).contains("buy-\u{fffd}.flui-trace"));
+    }
 }

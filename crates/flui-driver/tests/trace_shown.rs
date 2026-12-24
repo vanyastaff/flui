@@ -2,17 +2,18 @@
 //! is sent and after it.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::method::{self, Method as _};
+use flui_driver::protocol::snapshot::SNAPSHOT_NODES;
 use flui_driver::protocol::window::{Pixels, Screenshot};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::{GapReason, Row, Shown, Step, Trace, TraceOptions};
-use flui_driver::{Driver, Locator};
+use flui_driver::{Driver, Error, Locator};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -136,6 +137,12 @@ struct Screen {
     color: Option<u8>,
     /// How often it was asked for its pixels.
     pictures: usize,
+    /// The most elements it was asked for at once.
+    asked_for: Value,
+    /// Whether it refuses to say what its windows hold.
+    is_busy: bool,
+    /// Whether it leaves an act unanswered.
+    hangs: bool,
 }
 
 /// An app whose screen a test changes, which acts by setting its clock.
@@ -152,6 +159,9 @@ impl App {
             revision: 1,
             color: Some(10),
             pictures: 0,
+            asked_for: Value::Null,
+            is_busy: false,
+            hangs: false,
         }));
         let shown = Arc::clone(&screen);
         let agent = ScriptedAgent::start(
@@ -162,10 +172,18 @@ impl App {
                 method::WindowScreenshot::NAME,
                 method::WindowLog::NAME,
                 method::ClockSet::NAME,
+                method::ElementPerformAction::NAME,
             ],
             Box::new(move |name, params| {
                 let mut screen = shown.lock().unwrap_or_else(PoisonError::into_inner);
-                screen.answer(name, params)
+                let hangs = screen.hangs && name == method::ClockSet::NAME;
+                let reply = screen.answer(name, params);
+                drop(screen);
+                if hangs {
+                    // Past the driver's budget, and the second a withdrawn call has.
+                    std::thread::sleep(Duration::from_millis(1_300));
+                }
+                reply
             }),
         )
         .expect("the stand-in binds its endpoint");
@@ -189,11 +207,8 @@ impl App {
         })
     }
 
-    fn pictures(&self) -> usize {
-        self.screen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pictures
+    fn lock(&self) -> MutexGuard<'_, Screen> {
+        self.screen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -207,20 +222,27 @@ impl Screen {
         let is_there = |window: &Value| self.windows.iter().any(|there| window == there);
         Reply::Result(match name {
             "window.list" => json!({ "windows": self.windows }),
-            _ if !is_there(&params["window"]) => {
+            _ if params["window"].is_string() && !is_there(&params["window"]) => {
                 return Reply::Error(ErrorObject::new(ErrorCode::Gone, "the window closed"));
             }
             "window.placement" => json!({
                 "window": params["window"], "size": { "width": 2.0, "height": 1.0 }, "scale": 1.0,
                 "visible": true, "focused": true,
             }),
-            "window.snapshot" => json!({
-                "revision": self.revision,
-                "nodes": [{
-                    "depth": 0, "id": "e1", "role": "window", "native_role": "Window",
-                }],
-                "truncated": false,
-            }),
+            "window.snapshot" if self.is_busy => {
+                let busy = "the runtime is busy";
+                return Reply::Error(ErrorObject::new(ErrorCode::Timeout, busy));
+            }
+            "window.snapshot" => {
+                self.asked_for = params["query"]["max_nodes"].clone();
+                json!({
+                    "revision": self.revision,
+                    "nodes": [{
+                        "depth": 0, "id": "e1", "role": "window", "native_role": "Window",
+                    }],
+                    "truncated": false,
+                })
+            }
             "window.screenshot" => {
                 self.pictures += 1;
                 let Some(color) = self.color else {
@@ -239,6 +261,11 @@ impl Screen {
                 json!({ "time_scale": 1.0, "at_ms": 0.0, "paused": false })
             }
             "window.log" => json!({ "entries": [] }),
+            // Its one button is in the second window.
+            "element.perform_action" => json!({
+                "element": "w2/e4", "via": "semantics", "effect": { "kind": "ran" },
+                "observed": { "from": 1, "to": 1 },
+            }),
             other => panic!("nobody asks this of the app: {other}"),
         })
     }
@@ -251,6 +278,28 @@ fn files(dir: &Path, extension: &str) -> usize {
             .filter(|path| path.extension() == Some(extension.as_ref()))
             .count()
     })
+}
+
+/// A look asks for so many elements and no more: an answer longer than a connection takes ends the
+/// session, which without the trace would have gone on. What is not a file is not opened, since a pipe
+/// would hold its reader.
+#[test]
+fn a_look_is_bounded_as_it_is_taken_and_as_it_is_read() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "bounded");
+    let mut app = App::new();
+    let trace = app.trace(&dir, TraceOptions::new(&dir), &[NOTHING]);
+    assert_eq!(app.lock().asked_for, SNAPSHOT_NODES);
+
+    let shown = trace.steps()[0].before.expect("a look");
+    let file = dir.join(shown.tree.as_ref().expect("a tree"));
+    std::fs::remove_file(&file).expect("the file was there");
+    std::fs::create_dir(&file).expect("a directory of its name");
+    let refused = trace.tree(shown);
+    assert!(
+        matches!(refused, Err(Error::Unreadable { .. })),
+        "{refused:?}"
+    );
 }
 
 /// Before an act the window is looked at again: a row holds it where it is not as the row before said,
@@ -280,7 +329,96 @@ fn an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it() {
         .collect();
     assert_eq!(around, [(10, 10), (10, 10), (20, 20)]);
     assert_eq!((files(&dir, "png"), files(&dir, "json")), (2, 2));
-    assert_eq!(app.pictures(), 5, "none for a window that stands still");
+
+    // Pixels change where no element does, as a picture that loads.
+    let dir = trace_dir(&root, "recoloured");
+    let recoloured: Change = |screen| screen.color = Some(30);
+    let options = TraceOptions::new(&dir).keep_captures(true);
+    let trace = App::new().trace(&dir, options, &[NOTHING, recoloured]);
+    let last = trace.steps()[1];
+    let before = last.before.expect("a look");
+    let picture = trace.picture(before).expect("it reads").expect("a picture");
+    assert_eq!(picture.pixel(0, 0).expect("a pixel")[0], 30);
+    assert_eq!((files(&dir, "png"), files(&dir, "json")), (2, 1));
+}
+
+/// A look the app refuses says which window it was and no more: what an earlier look found is not what
+/// the act found. The act goes on.
+#[test]
+fn a_look_the_app_refuses_is_not_taken_for_the_last_one() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "refused");
+    let busy: Change = |screen| (screen.revision, screen.is_busy) = (2, true);
+    let mut app = App::new();
+    let options = TraceOptions::new(&dir).keep_captures(true);
+    let trace = app.trace(&dir, options, &[NOTHING, busy]);
+    let steps = trace.steps();
+    assert!(steps[1].result.is_some_and(|result| result.ok.is_some()));
+    for shown in [steps[1].before, steps[1].after()] {
+        let shown = shown.expect("the window it was");
+        assert_eq!(shown.window.to_string(), "w1");
+        assert_eq!((&shown.tree, &shown.picture), (&None, &None));
+    }
+    let gaps = trace.rows().iter().any(|row| matches!(row, Row::Gap(_)));
+    assert!(!gaps, "the trace lost nothing it was given");
+}
+
+/// An app that leaves a command unanswered is not asked what it shows: it would leave that so too.
+#[test]
+fn an_app_that_hangs_is_not_looked_at_after() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "hangs");
+    let mut app = App::new();
+    app.driver.set_reply_budget(Duration::from_millis(50));
+    app.lock().hangs = true;
+    let trace = record(&mut app.driver, &dir, TraceOptions::new(&dir), |driver| {
+        let unanswered = driver.call_value("clock.set", json!({ "window": "w1" }));
+        assert!(unanswered.is_err(), "{unanswered:?}");
+        Ok(())
+    });
+    let step = step(&trace, method::ClockSet::NAME);
+    assert!(step.before.is_some(), "it answered until then");
+    assert!(step.result.is_some_and(|result| result.error.is_some()));
+    assert_eq!(step.after(), None);
+}
+
+/// A command is shown with the window it is about: the one it names, in a trace of another, and the
+/// one of the element that it found where it names none.
+#[test]
+fn a_command_in_another_window_is_shown_there() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "other");
+    let mut app = App::new();
+    app.lock().windows = vec!["w1", "w2"];
+    let trace = record(&mut app.driver, &dir, TraceOptions::new(&dir), |driver| {
+        driver.call_value("clock.set", json!({ "window": "w2" }))?;
+        driver.call_value("window.log", json!({ "window": "w1" }))?;
+        driver.call_value("clock.set", json!({ "window": "w1" }))?;
+        driver.call_value("window.log", json!({ "window": "w2" }))?;
+        let named = json!({ "name": { "match": "exact", "text": "Buy" } });
+        driver.call_value(
+            "element.perform_action",
+            json!({
+                "target": { "locator": named }, "action": "invoke",
+            }),
+        )?;
+        Ok(())
+    });
+    let window = |shown: Option<&Shown>| shown.map(|shown| shown.window.to_string());
+    let windows: Vec<_> = trace
+        .steps()
+        .iter()
+        .map(|step| (window(step.before), window(step.after())))
+        .collect();
+    let (w1, w2) = (|| Some("w1".to_owned()), || Some("w2".to_owned()));
+    let expected = [
+        (w2(), w2()),
+        (None, None),
+        (w1(), w1()),
+        (w2(), None),
+        (w1(), w2()),
+    ];
+    assert_eq!(windows, expected);
 }
 
 /// Pictures are kept as captures are: not unless the person asked, and none of a covered window, whose
@@ -300,7 +438,7 @@ fn a_window_that_gives_no_picture_is_shown_by_its_elements() {
         assert!(trace.tree(shown).expect("it reads").is_some());
         let gaps = trace.rows().iter().any(|row| matches!(row, Row::Gap(_)));
         assert!(!gaps, "{name}: nothing was lost");
-        assert_eq!(app.pictures() > 0, keeps, "{name}");
+        assert_eq!(app.lock().pictures > 0, keeps, "{name}");
     }
 }
 

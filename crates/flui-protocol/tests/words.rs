@@ -129,6 +129,14 @@ fn a_condition_reads_as_what_is_waited_for() {
             r#"element "Saved" matches 3 elements"#,
         ),
         (
+            expects(Expectation::Count(1)),
+            r#"element "Saved" matches 1 element"#,
+        ),
+        (
+            expects(Expectation::State(StateFilter::default())),
+            r#"element "Saved" is in any state"#,
+        ),
+        (
             expects(Expectation::Focused),
             r#"element "Saved" is focused"#,
         ),

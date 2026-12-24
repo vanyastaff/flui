@@ -345,7 +345,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             Ok(mut actual) => {
                 leave_out_trail(&mut actual);
                 if redacted {
-                    redact::output(&schema, row.name, &mut actual);
+                    redact::output(schema, row.name, &mut actual);
                 }
                 Ok(actual)
             }
@@ -360,7 +360,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
         // holds what the replay's answer has lost.
         let mut expected = recorded.ok.clone().map(|mut ok| {
             if redacted {
-                redact::output(&schema, row.name, &mut ok);
+                redact::output(schema, row.name, &mut ok);
             }
             ok
         });

@@ -424,7 +424,7 @@ impl Uses {
 
 /// The recorded run, as far as its commands are written from it.
 struct Run {
-    schema: WireSchema,
+    schema: &'static WireSchema,
     /// Its text is redacted.
     redacted: bool,
     /// The main window's handle: the first of the last list of windows the app answered, or of

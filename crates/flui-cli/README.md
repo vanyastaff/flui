@@ -495,7 +495,7 @@ Without `--keep-text` a trace holds none of the text the app shows and none that
 typed, but it keeps the names a command itself gives, as in
 `--appears name=Saved`. An element named by its handle is then found only by its
 identifier or its role. `--keep-captures` keeps the pictures alone: the screenshots that were
-taken, and the window before and after each act.
+taken, and the window around each act, wait and failure.
 
 #### Finding what nobody tried
 

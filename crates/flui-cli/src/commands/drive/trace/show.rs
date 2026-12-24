@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use flui_driver::trace::{GapRow, Privacy, Row, Shown, Step, Trace, TraceError};
-use flui_protocol::method::{self, MethodEffect};
+use flui_protocol::method;
 use flui_protocol::snapshot::{ChangedField, SnapshotDelta, TreeSnapshot};
 use flui_protocol::tree::{ElementId, Node, TextLimit, Tree, element_line, outline};
 use serde_json::{Value, json};
@@ -51,20 +51,17 @@ impl Show {
     }
 
     fn list(&self, trace: &Trace, steps: &[Step<'_>]) -> CliResult<()> {
-        let missing: u64 = trace
-            .rows()
-            .iter()
-            .map(|row| match row {
-                Row::Gap(GapRow { rows, .. }) => *rows,
-                _ => 0,
-            })
-            .sum();
+        let gaps = trace.rows().iter().map(|row| match row {
+            Row::Gap(GapRow { rows, .. }) => *rows,
+            _ => 0,
+        });
+        let missing = gaps.fold(0, u64::saturating_add);
         if ui::is_json() {
             let steps: Vec<Value> = steps.iter().map(|step| summary(trace, step)).collect();
             ui::emit(
                 "drive.trace",
                 &json!({
-                    "dir": trace.dir(), "target": trace.header().target,
+                    "dir": trace.dir().display().to_string(), "target": trace.header().target,
                     "complete": trace.is_complete(), "missing": missing, "steps": steps,
                 }),
             );
@@ -96,7 +93,7 @@ impl Show {
         let reads = steps.len() - listed.len();
         if reads > 0 {
             ui::info(format!(
-                "{reads} commands that only read the app are not listed; `--all` lists them"
+                "Not listed: {reads} that only read the app, which `--all` lists too"
             ))?;
         }
         if let Some(step) = failed.or(listed.last().map(|step| step.command.seq)) {
@@ -113,7 +110,7 @@ impl Show {
 /// Whether `step` read the app and did no more: it neither acted nor checked, and did not fail.
 fn only_read(step: &Step<'_>) -> bool {
     let method = &step.command.method;
-    let acts = method::find(method).is_none_or(|row| row.effect == MethodEffect::Acts);
+    let acts = method::find(method).is_none_or(|row| row.effect.changes_app());
     !acts && !answer::is_check(method) && why_not(step).is_none()
 }
 
@@ -208,16 +205,21 @@ impl<'a> Moment<'a> {
         json!({
             "window": self.shown.window,
             "outline": self.tree.as_ref().map(|tree| outline(&tree.nodes)),
-            "picture": self.picture,
+            "picture": self.picture.as_ref().map(|file| file.display().to_string()),
             "unread": self.unread,
         })
     }
 
     /// The elements, then [`beside`](Self::beside) them.
     fn text(&self) -> String {
-        let elements = self.tree.as_ref().map(|tree| outline(&tree.nodes));
-        let none = || "(the trace holds none of its elements)\n".to_owned();
-        elements.unwrap_or_else(none) + &self.beside()
+        let Some(tree) = &self.tree else {
+            return "(the trace holds none of its elements)\n".to_owned() + &self.beside();
+        };
+        let mut text = outline(&tree.nodes);
+        if tree.truncated {
+            text.push_str("(the window held more elements, which the trace did not read)\n");
+        }
+        text + &self.beside()
     }
 
     /// Where its picture is, and what of it does not read.
@@ -346,6 +348,10 @@ impl<'a> Difference<'a> {
             }
         }
         for node in &elements.appeared {
+            // One of another role is another element under the same handle.
+            if let Some(was) = was.get(&node.id) {
+                let _ = writeln!(text, "- {}", of(was));
+            }
             let _ = writeln!(text, "+ {}", of(node));
         }
         for now in offer {
@@ -355,13 +361,19 @@ impl<'a> Difference<'a> {
             let same = if before.shown.tree == after.shown.tree {
                 "nothing"
             } else {
-                "nothing of an element's line, but where some of them stand"
+                "nothing an element's line says, as where it stands"
             };
             let unseen = match privacy {
                 Privacy::Redact => "; a text may have changed, which this trace leaves out",
                 _ => "",
             };
-            return format!("({same}{unseen})\n");
+            let _ = writeln!(text, "({same}{unseen})");
+        }
+        if elements.truncated {
+            text.push_str(
+                "(the window held more elements than the trace read: one that is said to have gone or \
+                 come may only have moved past the last it read)\n",
+            );
         }
         text
     }

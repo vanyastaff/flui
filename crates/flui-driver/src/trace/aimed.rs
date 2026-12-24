@@ -26,16 +26,20 @@ pub(crate) fn elements(
         .collect()
 }
 
-/// The window a call to `method` with `params` names: itself, or by the handle of an element in it.
-pub(crate) fn window(schema: &WireSchema, method: &str, params: &Value) -> Option<WindowId> {
-    let handles = schema.handles(method, false, params).into_iter();
-    handles
-        .filter_map(|place| {
-            let handle = params.pointer(&place)?.as_str()?;
-            let of_element = || Some(handle.parse::<ElementRef>().ok()?.window);
-            handle.parse().ok().or_else(of_element)
-        })
-        .next()
+/// The window `value` names, itself or by the handle of an element in it: the parameters of a call to
+/// `method`, or its answer where `is_answer`.
+pub(crate) fn window(
+    schema: &WireSchema,
+    method: &str,
+    is_answer: bool,
+    value: &Value,
+) -> Option<WindowId> {
+    let mut handles = schema.handles(method, is_answer, value).into_iter();
+    handles.find_map(|place| {
+        let handle = value.pointer(&place)?.as_str()?;
+        let of_element = || Some(handle.parse::<ElementRef>().ok()?.window);
+        handle.parse().ok().or_else(of_element)
+    })
 }
 
 /// The element `target` names by its handle.

@@ -7,10 +7,13 @@ use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
 
 use flui_protocol::record::RecordLayer;
-use flui_protocol::tree::Tree;
+use flui_protocol::tree::{Tree, WindowId};
 
+use super::aimed;
 use super::format::{CommandRow, FORMAT_VERSION, Header, ResultRow, Row, Shown};
+use super::handles::WireSchema;
 use super::lines::{BoundedLines, LineRead};
+use super::look::acts;
 use super::native::{self, NativeRecording};
 use crate::error::{Error, Result};
 use crate::pixels::{Image, codec};
@@ -95,8 +98,29 @@ pub struct Step<'a> {
     /// Its result; none when the trace ends before it answered.
     pub result: Option<&'a ResultRow>,
     /// What the window showed as the command was sent, as far as the trace knows: before a command that
-    /// acts, that is what it acted on; before another, what the last row that shows one says.
+    /// acts, that is what it acted on; before another, what the last look at the window it names found,
+    /// or the last look at any where it names none.
     pub before: Option<&'a Shown>,
+}
+
+/// What the rows read so far say of the windows.
+#[derive(Default)]
+struct LastShown<'a> {
+    last: Option<&'a Shown>,
+    by_window: BTreeMap<WindowId, &'a Shown>,
+}
+
+impl<'a> LastShown<'a> {
+    fn note(&mut self, shown: Option<&'a Shown>) {
+        if let Some(shown) = shown {
+            self.last = Some(shown);
+            self.by_window.insert(shown.window, shown);
+        }
+    }
+
+    fn of(&self, window: WindowId) -> Option<&'a Shown> {
+        self.by_window.get(&window).copied()
+    }
 }
 
 impl<'a> Step<'a> {
@@ -300,19 +324,25 @@ impl Trace {
             .collect();
         let was_refused_by_another_run =
             |result: &ResultRow| result.error.as_ref().is_some_and(|error| error.another_run);
-        let mut showed = None;
+        let schema = WireSchema::of_the_protocol();
+        let mut showed = LastShown::default();
         let mut steps = Vec::new();
         for row in &self.rows {
             match row {
                 Row::Command(command) => {
-                    showed = command.shown.as_ref().or(showed);
+                    showed.note(command.shown.as_ref());
+                    // An act is looked at before it is sent: where its row shows nothing, the last look
+                    // found the same. A reading is not, and may be of another window than that look.
+                    let CommandRow { method, params, .. } = command;
+                    let named = aimed::window(schema, method, false, params);
+                    let named = named.filter(|_| !acts(method));
                     steps.push(Step {
                         command,
                         result: results.get(&command.seq).copied(),
-                        before: showed,
+                        before: named.map_or(showed.last, |named| showed.of(named)),
                     });
                 }
-                Row::Result(result) => showed = result.shown.as_ref().or(showed),
+                Row::Result(result) => showed.note(result.shown.as_ref()),
                 _ => {}
             }
         }
@@ -465,8 +495,8 @@ impl Trace {
     /// [`Error::InvalidArgument`] for a name that is neither `evidence/<sha256>.png` nor
     /// `evidence/<sha256>.json`, and
     /// [`Error::Unreadable`] for an `evidence/` directory or a file that is a symbolic link or a
-    /// junction, so a trace from elsewhere names no file outside its directory; [`Error::Io`]
-    /// when the file is not there.
+    /// junction, so a trace from elsewhere names no file outside its directory, and for what is no
+    /// file; [`Error::Io`] when it is not there.
     pub fn evidence(&self, name: &str) -> Result<PathBuf> {
         let file = name
             .strip_prefix("evidence/")
@@ -487,6 +517,10 @@ impl Trace {
         no_link(&folder)?;
         let path = folder.join(file);
         no_link(&path)?;
+        // A pipe of the name, say, would hold its reader for good.
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(Error::unreadable(&path, "no file, which evidence is"));
+        }
         Ok(path)
     }
 }

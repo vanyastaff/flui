@@ -877,12 +877,14 @@ impl Driver {
         let result = self.inside_a_command(|driver| run(driver, params));
         self.drain_into_trace();
         let now = self.clock();
-        let shown = self.inside_a_command(|driver| driver.look_after(window, method, &result));
+        let outcome = match &result {
+            Ok(output) => Ok(serde_json::to_value(output).unwrap_or(Value::Null)),
+            Err(error) => Err(error),
+        };
+        let shown = self.inside_a_command(|driver| {
+            driver.look_after(window, method, outcome.as_ref().map_err(|error| *error))
+        });
         if let Some(trace) = self.trace.as_mut() {
-            let outcome = match &result {
-                Ok(output) => Ok(serde_json::to_value(output).unwrap_or(Value::Null)),
-                Err(error) => Err(error),
-            };
             trace.result(seq, method, outcome, shown, now);
         }
         result
