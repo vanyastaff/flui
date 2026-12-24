@@ -700,6 +700,53 @@ mod tests {
         }
     }
 
+    /// A ramp drawn again gives the points it was given, from either generation, and two ramps with
+    /// one hash each their own.
+    #[test]
+    fn a_ramp_drawn_again_is_not_laid_out_again() {
+        let mut ramps = Ramps::default();
+        let (first, second) = (Color::BLACK, Color::WHITE);
+        let (one, other) = (
+            ColorRamp::from([first, second]),
+            ColorRamp::from([second, first]),
+        );
+        let laid = |ramps: &mut Ramps, ramp| ramps.points(ramp, MOST_STEPS).expect("points").0;
+        let points = laid(&mut ramps, &one);
+        assert!(Arc::ptr_eq(&points, &laid(&mut ramps, &one)));
+        ramps.old = std::mem::take(&mut ramps.young);
+        assert!(Arc::ptr_eq(&points, &laid(&mut ramps, &one)));
+        assert!(ramps.old.ramps.is_empty() && ramps.young.ramps.contains_key(&hash_of(&one)));
+
+        let known = ramps
+            .young
+            .ramps
+            .remove(&hash_of(&one))
+            .expect("it is known");
+        ramps.young.ramps.insert(hash_of(&other), known);
+        let bytes = |points: &[GradientStop]| bytemuck::cast_slice::<_, u8>(points).to_vec();
+        assert_ne!(bytes(&laid(&mut ramps, &other)), bytes(&points));
+    }
+
+    /// Where a premultiplied ramp has no alpha its point has the colour it fades to there, at an
+    /// end and between its stops, and that of a straight one the stop's own.
+    #[test]
+    fn a_fade_keeps_its_hue_to_the_end() {
+        let (pink, gone) = (Color::rgb(236, 72, 153), Color::rgba(0, 0, 0, 0));
+        let hue = |color: Vec4| Vec3A::from_vec4(color);
+        let pink_hue = hue(Vec4::from(pink.to_rgba_f32_array()));
+        for (ramp, at) in [
+            (ColorRamp::from([pink, gone]), 1.0),
+            (ColorRamp::from([gone, pink]), 0.0),
+            (ColorRamp::from([pink, gone, pink]), 0.5),
+        ] {
+            let point = |ramp: &ColorRamp| Sampler::new(ramp).point(at);
+            let faded = point(&ramp);
+            assert_eq!(faded.w, 0.0);
+            assert!(hue(faded).abs_diff_eq(pink_hue, 0.01), "{faded}");
+            assert_eq!(point(&ramp.in_alpha(GradientAlpha::Straight)), Vec4::ZERO);
+        }
+    }
+
     /// What a draw shows does not depend on what was drawn before it: a ramp seen for the first time
     /// has the points of one that is known, whatever was asked of it then.
     #[test]
