@@ -342,6 +342,7 @@ mod tests {
         // The device holds the limits it was asked for: what the engine
         // wants of it falls short exactly where the report says.
         let granted = GpuCapabilities {
+            backend: device.adapter.get_info().backend,
             features: device.device.features(),
             limits: device.device.limits(),
         };

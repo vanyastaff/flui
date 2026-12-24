@@ -7,6 +7,8 @@
 pub(crate) mod adapter;
 pub(crate) mod backend;
 pub(crate) mod built_once;
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+pub(crate) mod bytecode;
 pub(crate) mod clear;
 pub(crate) mod color;
 pub(crate) mod debug_group;
@@ -16,6 +18,7 @@ pub(crate) mod encoder;
 pub(crate) mod error_scopes;
 pub(crate) mod frame_errors;
 pub(crate) mod phases;
+pub(crate) mod pipeline_descriptor;
 pub(crate) mod pipeline_device;
 pub(crate) mod pipeline_table;
 pub(crate) mod readback;
@@ -24,7 +27,7 @@ pub(crate) mod render_target;
 pub(crate) mod report;
 pub(crate) mod request;
 pub(crate) mod samples;
-pub(crate) mod shader_modules;
+pub(crate) mod shader;
 pub(crate) mod slot;
 pub(crate) mod timestamps;
 #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]

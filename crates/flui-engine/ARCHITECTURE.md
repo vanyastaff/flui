@@ -82,10 +82,10 @@ the same row do not import each other.
 | Row | Modules | What lives there |
 |---|---|---|
 | 0 | `error`, `pixel_space`, `pulse`, `shaders` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces, the signs of life a thread gives an owner that waits for it. `shaders`: WGSL shader sources (`ShaderText`) and `PipelineKey` / geometry constants |
-| 1 | `device` | Adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `PipelineTable` and `ShaderModules` (ADR-0513), readback helpers, slot/request ids |
+| 1 | `device` | Adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `PipelineTable`, `Shaders` and the kept bytecode (`Bytecode`; ADR-0513, ADR-0519), readback helpers, slot/request ids |
 | 2 | `resources` | `GpuResources`, `MemoryLedger`, texture/buffer/uniform pools, image `TextureCache`, KTX2 uploads, external textures and imported surfaces, glyph atlas, `SampleAttachments` |
 | 3 | `record` | Command IR (`DrawItem`, `DrawSegment`, `StageId`), `DrawBatcher`, `GpuStateStack` and `Ctm`, clip chains, `RecordingCache`, `PathCache`, `LayerCompositor`, backdrop and blur/shadow stage geometry, `IsolatedSurface` / `SpatialOp` |
-| 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, stored pipeline cache, fragment programs and the table of the registered ones (`ProgramTable`), external YUV pipelines |
+| 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, what is kept of them between runs (`PipelineStore`), fragment programs and the table of the registered ones (`ProgramTable`), external YUV pipelines |
 | 5 | `graph` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429) |
 | 6 | `filters` | Blur, morphology, resample, colour matrices, `LutCache`, destination-reading blends, fragment-program filter passes |
 | 7 | `replay` | `GpuReplay` (Command IR to wgpu encoding), `ReplayResources` (owning `FrameGraph`, `LutCache`, `Scene3dResources` and `SceneImageHolder`), `PipelineSet`, `PipelineLibrary`, the list of what a warm-up builds (`DeferredPipeline`, ADR-0513), `RenderTargetPass`, filter/layer/backdrop/path-shadow replay, 3D scene replay (`replay/scene3d/`, ADR-0432, ADR-0434, ADR-0435, ADR-0473) |
@@ -106,11 +106,11 @@ One text of each shader serves every backend, so each is written for the narrowe
 and WebGL2: no query of a texture's level count (the instance or the uniform carries it) and uniform
 blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
 several targets gives them all one blend state and write mask for the same reason, which
-`PipelineDevice::create` asserts in a debug build on every backend. The
+`PipelineRequest::create` asserts in a debug build on every backend. The
 second-source texts are apart: only a device with dual-source blending builds them.
 
 Every application links the text of every shader, so what several shaders share is linked once: a
-`ShaderText` of several files names them, and `ShaderModules` joins them where a device compiles the
+`ShaderText` of several files names them, and `Shader::wgsl` joins them where a device compiles the
 module (`a_piece_of_a_shader_is_linked_once`).
 
 ## The frame path
@@ -142,8 +142,8 @@ present                           the pre-present hook runs only for a frame tha
 
 - **A frame is synchronous.** A slot's frame runs on the executor's one mutator; `async` appears
   only at acquisition (`GpuContext::bootstrap`, `DeviceProbe::probe`, a device rebuild,
-  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are, and where a
-  stored pipeline cache is read (`GpuContext::load_pipeline_cache`).
+  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are, and where
+  what an earlier run kept is read (`GpuContext::load_pipeline_cache`).
 - **The walk is iterative.** Window slots and `HeadlessRenderer` share the explicit-stack
   traversal of `layers/walk.rs` over a `SceneVisitor` (`enter` answers `Descend` or
   `SkipSubtree`, `exit` cleans up), since a stack overflow aborts the process
@@ -222,15 +222,17 @@ end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 | `GpuContext::requested` | `Option<DeviceWorker<…>>` over an `mpsc::Receiver` | The worker hands its device, or its panic, over once and is not joined, so a hung driver holds no owner; dropping the request leaves the worker to drop a device nobody takes |
 | `GpuContext::warmup` | `Option<PipelineWarmup>` over an `Arc` of its queue (`CrossThreadMutex`, `CrossThreadCondvar`) | The context orders what a slot's frames can ask for, at its attach and with each frame, and the threads take one entry at a time and ask a `PipelineSet` of their own for it, which leaves the pipeline in the device's table: nothing is handed over. The queue's lock is held for a look at the lists, never while a pipeline is built. A dropped warm-up empties the queue and joins its threads, so no build outlives the device and none starts for a context that has gone. A panic in a build costs that entry. Where the system refused every thread, and on wasm32, `GpuContext::step_warmup` takes entries of the same queue on the caller's thread, in budgeted calls (ADR-0456 §4) |
 | `GpuContext::programs` | `ProgramTable`: an `Arc` over a `CrossThreadMutex` of the list, at most `MAX_REGISTERED_PROGRAMS`, and what the device built of it, with an atomic version | One table for the context, the painter's sets and the warm-up's threads. A pipeline is found by the target's format and the program's key; a set keeps the handles it found and drops them when the version moved. A key the list no longer asks for goes at once, the rest stay through a trim; a rebuilt device starts with the same list and nothing built (ADR-0513 §5) |
-| `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves the cache after the likely pipelines, after each 64 and when nothing is left; a rebuild reseeds the new device's cache from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
-| `DeviceDomain::pipeline_table` | `PipelineTable`: shader modules by source text, bind group layouts by entries, pipeline layouts by groups and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
+| `GpuContext::pipeline_store` | `Option<PipelineStore>` | What is kept between runs: the driver's cache on Vulkan, the bytecode of the shaders on Direct3D 12 (ADR-0519), nothing elsewhere. Every pipeline is created with it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves it after the likely pipelines, after each 64 and when nothing is left. A rebuilt device keeps the bytecode as it is, and has its driver's cache reseeded from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation. `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
+| `DeviceDomain::pipeline_table` | `PipelineTable`: shaders by source text, bind group layouts by entries, pipeline layouts by groups and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
-- **Five production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
+- **Seven production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
   `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
   envelope, which names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a
   torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
-  on as an `unsafe fn`); `surface::layers::surface_on` (Windows) makes a surface from the
+  on as an `unsafe fn`); `device::bytecode` (Windows) calls the system's shader compiler
+  (`bytecode::fxc`) and hands wgpu what it answered, in this run or, from the same envelope, in an
+  earlier one (`Stages::modules`, ADR-0519); `surface::layers::surface_on` (Windows) makes a surface from the
   composition handle a `LayerSurface` owns, which the surface is dropped before (ADR-0500);
   `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
   statistics through `Surface::as_hal`, and `surface::swap_chain::dxgi_room` duplicates the swap

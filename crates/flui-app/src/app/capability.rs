@@ -495,7 +495,8 @@ impl CapabilityProvider<StorageCapability> for HostStorageProvider {
 
 /// The host's storage as widgets reach it: every name but the engine's
 /// pipeline cache, [`flui_engine::PIPELINE_CACHE`], which the driver reads
-/// back as it was stored and so only the engine may write.
+/// back as it was stored (on Direct3D 12 as the code of shaders) and so only
+/// the engine may write.
 #[cfg(not(target_arch = "wasm32"))]
 fn widget_storage(storage: &Arc<dyn Storage>) -> Arc<dyn Storage> {
     Arc::new(WidgetStorage(Arc::clone(storage)))

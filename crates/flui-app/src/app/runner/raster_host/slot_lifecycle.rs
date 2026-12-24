@@ -456,9 +456,10 @@ impl RasterHost {
 
     /// The application's GPU context over `first`, the first window,
     /// bootstrapped on the owner thread, which waits for it, its pipeline
-    /// cache loaded from the host's storage before any window attaches, so
-    /// a driver without a disk cache of its own does not compile every
-    /// pipeline again at each launch.
+    /// cache loaded from the host's storage before any window attaches: a
+    /// driver without a disk cache of its own would compile every pipeline
+    /// again at each launch, and the shader compiler of Direct3D 12 every
+    /// shader.
     #[cfg(not(target_arch = "wasm32"))]
     #[expect(
         unsafe_code,
