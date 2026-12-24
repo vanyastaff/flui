@@ -129,9 +129,24 @@ impl PlacedBoxes {
 pub(crate) struct RunOrder {
     boxes: PlacedBoxes,
     copies: copies::CopyOrder,
+    /// The boxes of one run's draws.
+    drawn: Vec<PixelBox>,
+    /// Leaves [`Self::uncut_held_draws`] out.
+    #[cfg(test)]
+    pub(crate) keeps_every_slot: bool,
 }
 
 impl RunOrder {
+    /// Has the draws of `segment` that their clip holds whole name no slot
+    /// ([`DrawSegment::uncut_held_draws`]), while each run is still under one chain.
+    pub(crate) fn uncut_held_draws(&mut self, segment: &mut DrawSegment) {
+        #[cfg(test)]
+        if self.keeps_every_slot {
+            return;
+        }
+        segment.uncut_held_draws(&mut self.drawn);
+    }
+
     /// Joins each run of `segment` with the last run of its kind where one of
     /// the two meets none of the runs drawn between them, so the segment draws
     /// the same pixels in fewer runs.
@@ -140,9 +155,8 @@ impl RunOrder {
             segment
                 .runs
                 .iter()
-                .all(|run| run.clip.form() != ClipForm::Slot
-                    || segment.draws_carry_a_slot(&run.kind)),
-            "BUG: a draw recorded under a chain of the form Slot carries it"
+                .all(|run| !has_a_slot(run) || segment.draws_carry_a_slot(&run.kind)),
+            "BUG: a draw recorded under a chain of the form Slot carries it, but one the clip holds"
         );
         if !repeats_a_kind(&segment.runs) {
             return;
@@ -244,6 +258,7 @@ fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
     first.reach_further(Some(ink));
     if let Some(clip) = slot {
         first.clip = clip;
+        first.uncut = false;
     }
 }
 
@@ -329,8 +344,9 @@ fn cut_alike(segment: &DrawSegment, last: &RecordedRun, next: &RecordedRun) -> b
     last.clip == next.clip || (in_its_draws(last) && in_its_draws(next))
 }
 
+/// Whether a draw of `run` may name a slot.
 fn has_a_slot(run: &RecordedRun) -> bool {
-    run.clip.form() == ClipForm::Slot
+    run.clip.form() == ClipForm::Slot && !run.uncut
 }
 
 #[cfg(test)]

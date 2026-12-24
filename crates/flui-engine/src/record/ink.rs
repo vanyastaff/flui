@@ -90,7 +90,7 @@ impl PixelBox {
     }
 
     /// The whole pixels the box touches.
-    fn rounded_out(self) -> Self {
+    pub(crate) fn rounded_out(self) -> Self {
         Self {
             left: self.left.floor(),
             top: self.top.floor(),

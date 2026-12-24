@@ -86,6 +86,16 @@ yet, since scissors and slots are in root pixels. The early-Z pass, the ordered 
 of four samples and the runs between coverage operations all ask this function. Only runs of the
 form `Mask` resolve one, over the pixels those runs write.
 
+**A draw that its clip holds whole is not cut.** Most draws under a rounded clip lie inside it, the
+rows of a card and the text of a dialog, and a slot would have each of their pixels ask for a shape that
+cuts none. A rounded box is convex, so it holds a box of pixels whose four corners it holds
+(`ClipSlot::holds`). As a frame is recorded, each run under a slot is asked this of the pixels it reaches, which
+the order of runs measures in any case (ADR-0510), and then each draw of a run the edge meets, but for the
+letters of a text, which are many and small (`DrawSegment::uncut_held_draws`). A draw that is held names no
+slot and is drawn as one under a scissor is; a run of them is of the form `Scissor`, so one that isolates its
+coverage takes no mask either and a shadow or a gradient may be drawn in the early-Z pass. A group that the
+shape holds is composited the same way.
+
 **The form of a group's composite** (`GpuReplay::composite_group_texture`, `replay/composite.rs`) is
 the chain it owns (ADR-0102 §4), asked the same way. The composite is one quad, so it is cut to the
 whole pixels the chain can leave a part of (`ClipChain::root_pixels`), which is all a chain of the

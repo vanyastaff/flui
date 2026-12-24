@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
 use glam::{DMat4, DVec2, Vec2Swizzles, dvec2};
 
-use crate::record::clip_contour::on_grid;
+use crate::record::{clip_contour::on_grid, ink::PixelBox};
 
 /// One rounded box, or [`ClipSlot::NONE`]: an entry of a segment's clip table,
 /// and the uniform of a path batch.
@@ -304,6 +304,75 @@ impl ClipSlot {
         self.kind & Self::ROUNDED == 0
     }
 
+    /// Whether the shape covers each pixel of `drawn`, a box of whole pixels, so
+    /// that it cuts nothing drawn within: a rounded box is convex, so it holds
+    /// a box whose corners it holds. `false` for a box with an edge that is not finite.
+    pub(crate) fn holds(&self, drawn: PixelBox) -> bool {
+        let PixelBox {
+            left,
+            top,
+            right,
+            bottom,
+        } = drawn;
+        [[left, top], [right, top], [right, bottom], [left, bottom]]
+            .into_iter()
+            .all(|corner| self.holds_point(corner))
+    }
+
+    /// Whether `point` of the root lies in the shape, told as
+    /// `clipShapeCoverage` tells it.
+    fn holds_point(&self, [x, y]: [f32; 2]) -> bool {
+        /// A row as wide as the clip it is in may pass its side by the
+        /// rounding of its place, which leaves a pixel one level short.
+        const PAST_A_SIDE: f32 = 1.0 / 256.0;
+
+        let [across_x, down_x, across_y, down_y] = self.axes;
+        let at = [across_x * x + across_y * y, down_x * x + down_y * y];
+        let within_first = [at[0] - self.first[0], at[1] - self.first[1]];
+        let within_last = [self.last[0] - at[0], self.last[1] - at[1]];
+        // A NaN is within no side.
+        let is_within = [within_first, within_last]
+            .into_iter()
+            .flatten()
+            .all(|within| within >= -PAST_A_SIDE);
+        if !is_within {
+            return false;
+        }
+        let is_last = at[0] > self.turn_across;
+        let is_below = at[1] > self.turn_down[usize::from(is_last)];
+        // Clockwise from the corner of both first sides.
+        let corner = match (is_last, is_below) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+            (false, true) => 3,
+        };
+        let radii = [self.radii_x[corner], self.radii_y[corner]];
+        let past = [
+            radii[0]
+                - if is_last {
+                    within_last[0]
+                } else {
+                    within_first[0]
+                },
+            radii[1]
+                - if is_below {
+                    within_last[1]
+                } else {
+                    within_first[1]
+                },
+        ];
+        if radii[0] <= 0.0 || past[0] <= 0.0 || past[1] <= 0.0 {
+            return true;
+        }
+        let [across, down] = [past[0] / radii[0], past[1] / radii[1]].map(|part| part * part);
+        if self.kind & Self::SUPERELLIPSE == 0 {
+            across + down <= 1.0
+        } else {
+            across * across + down * down <= 1.0
+        }
+    }
+
     /// The coordinates of the first side along each axis, in which two shapes
     /// that differ in their place alone differ.
     #[inline]
@@ -589,5 +658,80 @@ mod tests {
             assert!(held >= part, "{held} of a box of {width} by {height}, corners of {radius}");
         }
         assert!(is_in_middle(&ClipSlot::NONE, 1e6, -1e6), "no clip cuts nothing");
+    }
+
+    /// A shape holds a box of pixels exactly where it holds each point of it, whatever its
+    /// corners are and however it is turned: told against the shape itself, at the points a
+    /// tenth of a pixel inside the box and as far outside it.
+    ///
+    /// Red-check: without the corners a box in one is held; with both corners of a side parted
+    /// at one height, or the last ones measured from the first side, boxes beside them are told
+    /// wrong.
+    #[test]
+    fn a_shape_holds_a_box_it_covers_whole_and_no_other() {
+        use crate::tests::support::Numbers;
+        use flui_foundation::geometry::Point;
+
+        const NEAR: f64 = 0.1;
+        let mut told = [0_u32; 2];
+        for seed in 1..=4000 {
+            let mut random = Numbers::new(seed);
+            let mut real = |bound: u32| f64::from(random.below(bound * 16)) / 16.0;
+            let size = [20.0 + real(60), 20.0 + real(60)];
+            let bounds = Rect::from_ltrb(-size[0] / 2.0, -size[1] / 2.0, size[0] / 2.0, size[1] / 2.0);
+            let corners = [(); 4].map(|()| Radius::elliptical(real(24), real(24)));
+            let squircle = real(2) < 0.5;
+            let turn = if real(2) < 1.0 { 0.0 } else { real(6) };
+            let transform = DMat4::from_translation(glam::dvec3(50.0 + real(1), 50.0, 0.0))
+                * DMat4::from_rotation_z(turn);
+            let [tl, tr, br, bl] = corners;
+            let rounded = RRect::from_rect_and_corners(bounds, tl, tr, br, bl).normalized();
+            let curved =
+                RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl).normalized();
+            let slot = if squircle {
+                ClipSlot::rsuperellipse(curved, &transform, false)
+            } else {
+                ClipSlot::rrect(rounded, &transform, false)
+            };
+            let Some(slot) = slot else {
+                continue;
+            };
+            let to_local = transform.inverse();
+            let has = |x: f64, y: f64| {
+                let at = to_local.transform_point3(glam::dvec3(x, y, 0.0));
+                let at = Point::new(at.x, at.y);
+                if squircle {
+                    curved.contains(at)
+                } else {
+                    rounded.contains(at)
+                }
+            };
+            for _ in 0..24 {
+                let [left, top] = [real(80).floor() + 10.0, real(80).floor() + 10.0];
+                let [right, bottom] = [left + 1.0 + real(30).floor(), top + 1.0 + real(30).floor()];
+                let holds = |by: f64| {
+                    let (left, top) = (left + by, top + by);
+                    let (right, bottom) = (right - by, bottom - by);
+                    (0..=32).map(|at| f64::from(at) / 32.0).all(|at| {
+                        let (x, y) = (left + (right - left) * at, top + (bottom - top) * at);
+                        has(x, top) && has(x, bottom) && has(left, y) && has(right, y)
+                    })
+                };
+                let drawn = [left, top, right, bottom].map(|edge| edge as f32);
+                let held = slot.holds(PixelBox::from(drawn));
+                assert!(
+                    if held { holds(NEAR) } else { !holds(-NEAR) },
+                    "seed {seed}: {drawn:?} held {held} by {rounded:?} turned {turn}, squircle {squircle}"
+                );
+                told[usize::from(held)] += 1;
+            }
+        }
+        assert!(told.iter().all(|&told| told > 5000), "both answers: {told:?}");
+        let card = RRect::from_rect_circular(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0), 8.0);
+        let slot = ClipSlot::rrect(card, &DMat4::IDENTITY, false).expect("a card has a slot");
+        assert!(slot.holds(PixelBox::from([0.0, 8.0, 40.0, 32.0])), "a row as wide as the card");
+        assert!(!slot.holds(PixelBox::from([0.0, 0.0, 40.0, 32.0])), "one in its corners");
+        assert!(!slot.holds(PixelBox::from([0.0, 8.0, f32::INFINITY, 32.0])));
+        assert!(!slot.holds(PixelBox::from([f32::NAN; 4])));
     }
 }

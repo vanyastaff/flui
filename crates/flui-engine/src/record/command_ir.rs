@@ -608,8 +608,10 @@ impl SealedSegment {
         self.0
     }
 
-    /// Joins the segment's runs, which nothing recorded after may name.
+    /// Has its draws read no clip that holds them whole, then joins its runs, which
+    /// nothing recorded after may name.
     pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
+        order.uncut_held_draws(&mut self.0);
         order.join(&mut self.0);
         order.gather_copies(&mut self.0);
     }
@@ -656,6 +658,10 @@ pub(crate) struct RecordedRun {
     /// from hold them; `None` for a run whose draws were recorded here,
     /// measured when the segment is sealed.
     pub(crate) ink: Option<PixelBox>,
+    /// Whether the clip holds each of its draws whole, so that none names a slot
+    /// though the chain is of the form [`ClipForm::Slot`](crate::record::clip_chain::ClipForm::Slot)
+    /// ([`DrawSegment::uncut_held_draws`]).
+    pub(crate) uncut: bool,
 }
 
 impl RecordedRun {
@@ -1313,6 +1319,7 @@ impl DrawSegment {
                     single_coverage_steps: incoming_steps.min(SingleCoverage::MAX_STEPS_PER_PASS)
                         as u16,
                     ink,
+                    uncut: false,
                 },
             );
         }

@@ -60,6 +60,14 @@ impl ClipTable {
             .rposition(|held| held.first_sides() == clip.first_sides() && held == clip)
     }
 
+    /// The entry `id`; `None` for no clip.
+    pub(crate) fn get(&self, id: u32) -> Option<ClipSlot> {
+        self.entries
+            .get(id as usize)
+            .copied()
+            .filter(|clip| !clip.is_none())
+    }
+
     /// Whether `clip` is already interned or can be inserted without sealing the segment.
     #[inline]
     pub(crate) fn can_intern(&self, clip: ClipSlot) -> bool {

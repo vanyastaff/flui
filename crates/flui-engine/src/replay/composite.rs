@@ -9,6 +9,7 @@ use crate::{
         clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
         command_ir::GroupClip,
+        ink::PixelBox,
         instancing::TextureInstance,
     },
     resources::uniform_pool::RingBlock,
@@ -56,15 +57,27 @@ impl GpuReplay {
         } = spec;
         let unclipped = ClipChain::default();
         let chain = clip.map_or(&unclipped, |clip| &clip.chain);
+        let form = match chain.form_through(attachment_to_root) {
+            // A clip that holds the group whole cuts none of its pixels.
+            ClipForm::Slot
+                if chain
+                    .slot()
+                    .is_some_and(|slot| slot.holds(pixels_of(bounds))) =>
+            {
+                ClipForm::Scissor
+            }
+            form => form,
+        };
         // With fractional coverage these modes cannot express
         // mix(destination, blend(source, destination), coverage) by folding
         // coverage into source alpha. Binary masks instead discard the outside
         // and use fixed-function blending, including on view-only targets.
+        let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
         let reads_destination = mode.is_advanced()
-            || ((foreground_is_coverage || chain.has_antialias())
+            || ((foreground_is_coverage || (is_cut && chain.has_antialias()))
                 && crate::pipelines::variants::coverage_must_not_fold(mode));
         // The shader that reads the destination knows no slot.
-        let form = match chain.form_through(attachment_to_root) {
+        let form = match form {
             ClipForm::Slot if reads_destination => ClipForm::Mask,
             form => form,
         };
@@ -174,6 +187,12 @@ impl GpuReplay {
         }
         composite_result
     }
+}
+
+/// The whole pixels a quad over `bounds` may write.
+fn pixels_of(bounds: Rect<f64>) -> PixelBox {
+    let edges = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
+    PixelBox::from(edges.map(|edge| edge as f32)).rounded_out()
 }
 
 /// The part of a quad over `bounds` showing `uv` that lies in `cut`, `None`

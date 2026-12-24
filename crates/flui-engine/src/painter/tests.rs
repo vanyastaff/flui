@@ -20,6 +20,7 @@ mod glyph_page_growth;
 mod glyph_route;
 mod gradient_path;
 mod gradient_text;
+mod held_draws;
 mod image_boundary;
 mod image_mip_chain;
 mod image_routes;
