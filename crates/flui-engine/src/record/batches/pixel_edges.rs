@@ -107,10 +107,12 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
             let mut segment = Box::new(segment());
             let mut order = Vec::<DrawItem>::new();
             let mut pool = SegmentPool::new();
+            let mut ramps = crate::record::ramps::Ramps::default();
             let mut target = RecordTarget {
                 segment: &mut segment,
                 order: &mut order,
                 pool: &mut pool,
+                ramps: &mut ramps,
             };
 
             // A rectangle fill, anti-aliased and not, and the box beside it.
@@ -274,10 +276,12 @@ fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
     let mut segment = Box::new(segment());
     let mut order = Vec::<DrawItem>::new();
     let mut pool = SegmentPool::new();
+    let mut ramps = crate::record::ramps::Ramps::default();
     let mut target = RecordTarget {
         segment: &mut segment,
         order: &mut order,
         pool: &mut pool,
+        ramps: &mut ramps,
     };
     for rect in [BOX, BESIDE, Rect::from_ltrb(2.2, 6.15, 9.7, 11.05)] {
         batcher.draw_rect(&mut target, &state, rect, &Paint::fill(Color::RED));

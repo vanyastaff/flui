@@ -467,4 +467,80 @@ mod tests {
             Some(3 * SHEET_WIDTH)
         );
     }
+
+    #[test]
+    fn a_page_taken_to_the_last_element_has_no_room() {
+        let mut spans = Spans::new(10);
+        assert_eq!(spans.take(10), Some(0));
+        assert_eq!(spans.free, []);
+        assert!(!spans.is_unused());
+        spans.give(2..4);
+        assert!(!spans.is_unused(), "one free stretch is not the page");
+        spans.give(0..2);
+        spans.give(4..10);
+        assert!(spans.is_unused());
+    }
+
+    #[test]
+    fn a_shelf_counts_what_is_free_in_its_pages() {
+        let mut shelf = Shelf::new(Held::Indices);
+        let mut dropped = DroppedBytes::default();
+        assert_eq!(shelf.free_bytes(), 0);
+        let first = shelf.place(&[0; 12]).expect("room for three");
+        let _second = shelf.place(&[0; 40]).expect("room for ten");
+        let page = u64::from(Held::Indices.first_capacity()) * 4;
+        assert_eq!(shelf.free_bytes(), page - 52);
+        shelf.release(first, &mut dropped);
+        assert_eq!(shelf.free_bytes(), page - 40);
+        assert_eq!((shelf.bytes(), shelf.to_make()), (40, page));
+    }
+
+    /// Pieces lie in a sheet one after another, past the end of a row and over
+    /// several whole ones, and write over nothing beside them.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn pieces_run_on_from_row_to_row() {
+        use crate::tests::support::{readback_texels, try_test_device_and_queue};
+
+        let Some((device, queue)) = try_test_device_and_queue("pieces of a sheet") else {
+            return;
+        };
+        const ROWS: u32 = 7;
+        let size = wgpu::Extent3d {
+            width: SHEET_WIDTH,
+            height: ROWS,
+            depth_or_array_layers: 1,
+        };
+        let sheet = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        // Inside a row; past its end; two whole rows and a part; a part, two
+        // whole rows and a part. A texel is left out between them.
+        let spans = [
+            (3, 8),
+            (SHEET_WIDTH - 4, 9),
+            (2 * SHEET_WIDTH, 2 * SHEET_WIDTH + 5),
+            (4 * SHEET_WIDTH + 6, 2 * SHEET_WIDTH + 1000),
+        ];
+        let mut expected = vec![[0.0_f32; 4]; (SHEET_WIDTH * ROWS) as usize];
+        for (start, len) in spans {
+            let texels: Vec<[f32; 4]> = (start..start + len)
+                .map(|at| [at as f32, 1.0, 2.0, 3.0])
+                .collect();
+            write_texels(&queue, &sheet, start, bytemuck::cast_slice(&texels));
+            expected[start as usize..(start + len) as usize].copy_from_slice(&texels);
+        }
+        let read = readback_texels(&device, &queue, &sheet, SHEET_WIDTH, ROWS, 16);
+        let read: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&read);
+        let wrong = read.iter().zip(&expected).position(|(is, was)| is != was);
+        assert_eq!(wrong, None, "the first texel that differs");
+    }
 }

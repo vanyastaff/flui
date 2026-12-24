@@ -28,6 +28,7 @@ pub(crate) mod path_shape;
 pub(crate) mod path_tiles;
 pub(crate) mod pixel_shift;
 pub(crate) mod plane_map;
+pub(crate) mod ramps;
 pub(crate) mod resample;
 pub(crate) mod run_order;
 pub(crate) mod spatial;

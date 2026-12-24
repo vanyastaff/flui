@@ -57,10 +57,12 @@ fn a_segment_seals_before_its_stop_table_outgrows_every_device() {
     segment.budget = RecordingBudget::new(usize::MAX, usize::MAX);
     let mut order = Vec::new();
     let mut pool = SegmentPool::new();
+    let mut ramps = crate::record::ramps::Ramps::default();
     let mut target = RecordTarget {
         segment: &mut segment,
         order: &mut order,
         pool: &mut pool,
+        ramps: &mut ramps,
     };
     let state = GpuStateStack::new();
     for _ in 0..DRAWS {
@@ -107,10 +109,12 @@ fn a_gradient_over_the_stop_limit_is_refused_on_an_empty_mesh() {
     let mut segment = Box::new(DrawSegment::new());
     let mut order = Vec::new();
     let mut pool = SegmentPool::new();
+    let mut ramps = crate::record::ramps::Ramps::default();
     let mut target = RecordTarget {
         segment: &mut segment,
         order: &mut order,
         pool: &mut pool,
+        ramps: &mut ramps,
     };
     let state = GpuStateStack::new();
     let over_limit = Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(

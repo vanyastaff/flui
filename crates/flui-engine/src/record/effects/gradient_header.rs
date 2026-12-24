@@ -24,9 +24,9 @@ pub(crate) struct GradientHeader {
     /// `tile_mode | (encoding << 2) | (kind << 5)`: a linear gradient is `0`, a radial `1`
     /// and a sweep `2`.
     pub flags: f32,
-    /// How many stops it has.
+    /// How many stops it has, or points where its flags say so ([`EVEN`](crate::record::ramps::StopEncoding::EVEN)).
     pub stop_count: f32,
-    /// How far before the header the first of them stands: the table may move under both.
+    /// How far before the header the first of them stands, in stops: the table may move under both.
     pub stops_back: f32,
     /// Always zero.
     pub padding: [f32; 2],

@@ -36,7 +36,6 @@
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
-use flui_painting::styling::ColorStop;
 
 use crate::{
     record::budget::RecordingBudget,
@@ -44,6 +43,7 @@ use crate::{
         AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SealedSegment, TessellatedBatch,
     },
     record::path_cache::PathCache,
+    record::ramps::Ramps,
     record::run_order::RunOrder,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
@@ -232,6 +232,7 @@ pub(crate) struct RecordTarget<'a> {
     pub(crate) segment: &'a mut Box<DrawSegment>,
     pub(crate) order: &'a mut Vec<DrawItem>,
     pub(crate) pool: &'a mut SegmentPool,
+    pub(crate) ramps: &'a mut Ramps,
 }
 
 impl RecordTarget<'_> {
@@ -624,31 +625,6 @@ impl DrawBatcher {
     pub(crate) fn prime_tessellator_scale(&mut self, state: &GpuStateStack) {
         self.tessellator.set_max_scale(state.max_scale());
     }
-
-    /// Convert a `Shader` into GPU `GradientStop`s on the stack (no heap alloc for ≤8 stops),
-    /// each gradient colour's alpha scaled by `opacity`, the paint's alpha. A solid
-    /// shader supplies its whole colour, its alpha included, so `opacity` leaves it.
-    ///
-    /// Called by `DrawBatcher::dispatch_shader` once the gradient rule admitted the shader.
-    pub(crate) fn shader_to_gradient_stops(
-        shader: &flui_painting::paint::Shader,
-        opacity: f32,
-    ) -> smallvec::SmallVec<[crate::record::effects::GradientStop; 8]> {
-        if let flui_painting::paint::Shader::Solid { color } = shader {
-            return smallvec::smallvec![
-                crate::record::effects::GradientStop::new(*color, 0.0),
-                crate::record::effects::GradientStop::new(*color, 1.0),
-            ];
-        }
-        let Some(ramp) = shader.ramp() else {
-            return smallvec::SmallVec::new();
-        };
-        let stops = ramp.stops().iter().map(|&ColorStop { at, color }| {
-            let color = color.with_opacity(f64::from(color.alpha_f32() * opacity));
-            crate::record::effects::GradientStop::of_ramp(ramp, color, at as f32)
-        });
-        stops.collect()
-    }
 }
 
 // ─── Module-level helpers ─────────────────────────────────────────────────────
@@ -740,10 +716,12 @@ mod tests {
         let mut segment = Box::new(DrawSegment::new());
         let mut order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let mut x = 0.0_f32;
         while target.segment.clip_table.can_intern(clip(x)) {
