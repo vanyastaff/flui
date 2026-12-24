@@ -287,7 +287,9 @@ define_class!(
             );
         }
 
-        /// Comes before the task's end.
+        /// Came before the task's end in every run seen (macOS 27); Apple
+        /// documents no order, and what it tells after the end is too late
+        /// for how the end is read ([`Reached`]).
         #[unsafe(method(URLSession:task:didFinishCollectingMetrics:))]
         fn did_collect_metrics(
             &self,
@@ -439,7 +441,7 @@ fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
     // (`version::floor`), where reading it raises an exception no Rust code
     // catches.
     let reached = if last.responseStartDate().is_some() {
-        Reached::Head
+        Reached::Response
     } else {
         Reached::Nothing
     };
@@ -464,10 +466,10 @@ fn failure(error: &NSError, reached: Reached) -> HttpError {
         // The server's response is bad, its body does not decode, or it does
         // not parse.
         -1011 | -1017..=-1015 => HttpError::Protocol { detail },
-        // NSURLErrorNetworkConnectionLost once the head arrived: the
-        // connection ended inside the response, before the body its head
-        // announced, which the contract calls a broken response.
-        -1005 if reached == Reached::Head => HttpError::Protocol { detail },
+        // NSURLErrorNetworkConnectionLost once a byte of the response
+        // arrived: the connection ended inside the response, which the
+        // contract calls a broken response.
+        -1005 if reached == Reached::Response => HttpError::Protocol { detail },
         // The secure connection failed, a server certificate is bad,
         // untrusted, expired or not yet valid, or a client certificate was
         // refused or required.
@@ -496,22 +498,23 @@ mod tests {
         NSError::new(code, &NSString::from_str("NSURLErrorDomain"))
     }
 
-    /// `NSURLErrorNetworkConnectionLost` is a broken response once the head
-    /// arrived, and a failed connection before it.
+    /// `NSURLErrorNetworkConnectionLost` is a broken response once a byte of
+    /// the response arrived, and a failed connection before it.
     #[test]
     fn a_connection_lost_inside_the_response_breaks_it() {
         let lost = url_error(-1005);
         assert!(matches!(
-            failure(&lost, Reached::Head),
+            failure(&lost, Reached::Response),
             HttpError::Protocol { .. }
         ));
         assert!(matches!(
             failure(&lost, Reached::Nothing),
             HttpError::Connect { .. }
         ));
-        // Any other connection failure after the head stays one.
+        // The network going away mid-response (NSURLErrorNotConnectedToInternet)
+        // is a failed connection, as an I/O error in a body is on ureq.
         assert!(matches!(
-            failure(&url_error(-1004), Reached::Head),
+            failure(&url_error(-1009), Reached::Response),
             HttpError::Connect { .. }
         ));
     }

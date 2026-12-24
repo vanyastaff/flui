@@ -15,7 +15,10 @@
 //! reader draining it resumes it. Every `NSError` becomes an
 //! [`HttpError`](flui_platform::http::HttpError) by its code in
 //! `NSURLErrorDomain` (a TLS failure is `Tls`, a timeout `Timeout`, a failed
-//! lookup or connection `Connect`). The delegate's methods are OS entries,
+//! lookup or connection `Connect`, a response that does not parse
+//! `Protocol`), and a connection lost after a byte of the response arrived
+//! is `Protocol`, by how far the delegate heard the response get. The
+//! delegate's methods are OS entries,
 //! each one call of `os_entry` (ADR-0151 §16), and a step of one that panics
 //! ends its transfer with `Host`.
 
