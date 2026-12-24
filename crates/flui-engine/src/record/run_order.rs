@@ -31,7 +31,7 @@ use crate::{
 };
 use flui_painting::paint::BlendMode;
 
-/// The runs one block of [`RunOrder::blocks`] bounds.
+/// The runs one block of [`PlacedBoxes::blocks`] bounds.
 const BLOCK: usize = 16;
 
 /// The most blocks one run is compared with, which bounds the walk by the
