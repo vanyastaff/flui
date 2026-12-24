@@ -159,6 +159,11 @@ pub(crate) fn a_canvas_opened_after_a_bounded_drawing_counts_in_doubt() {
     };
     let shown = stage.frame();
     assert_eq!(lines(&shown), [-60.0, -40.0, -20.0, 0.0, 20.0]);
+
+    // Each of the two rows below the window was lent one, though it asked for it twice.
+    let work = stage.owner.counters();
+    assert_eq!(work.canvases_measured, 2);
+    assert_eq!((work + work).canvases_measured, 4);
 }
 
 /// A bounded drawing that panics is told of when its row first shows, once: it is not run while

@@ -57,7 +57,8 @@ impl Drop for Bounded<'_> {
             return;
         }
         let canvas = &mut *self.canvas;
-        canvas.restore_to_count(self.saves + 1);
+        // To the saves made before it, which no restore of the drawing reaches.
+        canvas.restore_to_count(1);
         canvas.bounded_from = self.outer;
         if canvas.clip.count() != self.clip.count() {
             canvas.display_list.isolate_from(self.first);
@@ -73,7 +74,6 @@ impl Drop for Bounded<'_> {
         // Whatever the painter read, it drew inside the bound, which moves with the canvas.
         canvas.moves_with_start.set(self.moves_with_start);
         canvas.drawn_blind.set(self.drawn_blind);
-        canvas.count_in_doubt = true;
     }
 }
 

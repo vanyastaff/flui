@@ -466,11 +466,10 @@ impl FragmentRecorder {
     /// in it.
     pub(crate) fn reset(&mut self) {
         self.start = 0;
-        self.canvases_measured = 0;
         drop(self.abandon());
     }
 
-    /// How many canvases were lent to measures since the last call or [`Self::reset`].
+    /// How many canvases were lent to measures since the last call.
     pub(crate) fn take_canvases_measured(&mut self) -> u64 {
         std::mem::take(&mut self.canvases_measured)
     }

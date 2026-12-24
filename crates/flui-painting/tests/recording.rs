@@ -27,6 +27,17 @@ pub(crate) fn save_restore_tracks_the_save_count() {
     assert_eq!(canvas.save_count(), 2);
     canvas.restore();
     assert_eq!(canvas.save_count(), 1);
+
+    for _ in 0..4 {
+        canvas.save();
+        canvas.translate(1.0, 0.0);
+    }
+    for (count, left) in [(9, 5), (5, 5), (3, 3), (2, 2), (0, 1)] {
+        canvas.restore_to_count(count);
+        assert_eq!(canvas.save_count(), left, "restored to {count}");
+        let moved = canvas.transform_matrix().transform_point(0.0, 0.0).0;
+        assert_eq!(moved, (left - 1) as f64, "restored to {count}");
+    }
 }
 
 pub(crate) fn shear_factors_map_the_named_axes_in_recorded_commands() {

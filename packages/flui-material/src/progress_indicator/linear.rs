@@ -333,7 +333,7 @@ impl BarPainter {
 impl CustomPainter for BarPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
-        if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 {
+        if size.width <= 0.0 {
             return;
         }
         // The stop leaves a box lower than it is.

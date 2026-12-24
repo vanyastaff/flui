@@ -1390,6 +1390,11 @@ fn bounded_drawing_contract() {
                 "a_bound_its_ink_leaves_is_refused",
                 bounded_drawing::a_bound_its_ink_leaves_is_refused,
             ),
+            #[cfg(debug_assertions)]
+            (
+                "each_side_a_shape_leaves_its_bound_by_is_told",
+                bounded_drawing::each_side_a_shape_leaves_its_bound_by_is_told,
+            ),
             (
                 "a_bound_that_holds_is_never_refused",
                 bounded_drawing::a_bound_that_holds_is_never_refused,

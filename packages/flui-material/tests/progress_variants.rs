@@ -305,6 +305,10 @@ pub fn linear_states_its_bound() {
         assert_eq!(circles(&drawn(&mut t), primary), [(across, 1.0, 2.0)]);
         t.finish();
     }
+    // One of no width draws nothing, its stop included.
+    let mut t = mount(bar(0.25), 0.0, 4.0, TextDirection::Ltr);
+    assert!(drawn(&mut t).is_empty());
+    t.finish();
 
     let page = |value: f64| {
         let below = Column::new(vec![

@@ -1410,6 +1410,34 @@ pub(crate) fn a_decoration_stays_in_the_bounds_it_states() {
         }
     }
 
+    // A side as wide as the box fills it, whichever side it is.
+    let whole = Rect::from_ltrb(10.0, 20.0, 110.0, 70.0);
+    let none = Border::default;
+    let full = [
+        Border {
+            left: Some(side(100.0)),
+            ..none()
+        },
+        Border {
+            right: Some(side(100.0)),
+            ..none()
+        },
+        Border {
+            top: Some(side(50.0)),
+            ..none()
+        },
+        Border {
+            bottom: Some(side(50.0)),
+            ..none()
+        },
+    ];
+    for border in full {
+        let decoration = BoxDecoration::new().set_border(Some(border));
+        let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+        let stated = decoration.ink_bounds(whole, ratio);
+        assert_eq!(stated, Some(whole), "{decoration:?}");
+    }
+
     let image = flui_painting::paint::Image::solid_color(4, 4, Color::RED);
     let outer = BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 0.0);
     let leaving = [

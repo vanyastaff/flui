@@ -143,6 +143,9 @@ pub(crate) fn a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured() {
     assert_eq!(measuring.take_bounded(), everywhere);
     measuring.add_bound(Offset::new(f64::NAN, 0.0), BOUND);
     assert_eq!(measuring.take_bounded(), None, "a canvas there refuses it");
+    let far = Rect::from_ltrb(0.0, 0.0, f64::MAX, 1.0);
+    measuring.add_bound(Offset::new(f64::MAX, 0.0), far);
+    assert_eq!(measuring.take_bounded(), everywhere, "past every number");
     measuring.add_bound(origin, BOUND);
     let line = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0);
     measuring.start_at(origin).draw_rect(line, &red());
@@ -302,12 +305,16 @@ pub(crate) fn a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leave
         }),
     ];
     let small = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0);
-    for (name, start_anew) in anew {
+    // How many commands stand on the canvas. A drawing begun in the canvas of another, over
+    // none, is taken for the one that canvas began.
+    let cases = anew.map(|(name, start_anew)| [3, 0].map(|before| (name, start_anew, before)));
+    let told = |&(name, _, before): &(&str, Draw, usize)| before > 0 || !name.contains("swap");
+    for (name, start_anew, before) in cases.into_iter().flatten().filter(told) {
         let mut recording = RecordingCanvas::new();
         let canvas = recording.start_at(Offset::new(5.0, 0.0));
         // In the bound where the canvas stands and at the identity, so that whichever drawing
         // finds them in its list has nothing to say of them.
-        for _ in 0..3 {
+        for _ in 0..before {
             canvas.draw_rect(Rect::from_ltrb(10.0, 20.0, 50.0, 40.0), &red());
         }
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -445,7 +452,7 @@ const PAST: Rect<f64> = Rect::from_ltrb(20.0, 25.0, 61.0, 35.0);
 /// the painter, not FLUI (`docs/PANIC-POLICY.md`).
 #[cfg(debug_assertions)]
 pub(crate) fn a_bound_its_ink_leaves_is_refused() {
-    let leaving: [(&str, Draw); 13] = [
+    let leaving: [(&str, Draw); 14] = [
         ("a rect", |canvas| canvas.draw_rect(PAST, &red())),
         ("a rounded rect", |canvas| {
             canvas.draw_rrect(RRect::from_rect_circular(PAST, 2.0), &red());
@@ -476,6 +483,9 @@ pub(crate) fn a_bound_its_ink_leaves_is_refused() {
             canvas.draw_color(Color::RED, BlendMode::SrcOver);
         }),
         ("a paint", |canvas| canvas.draw_paint(&red())),
+        ("the faintest colour that shows", |canvas| {
+            canvas.draw_rect(PAST, &Paint::fill(Color::RED.with_alpha(1)));
+        }),
         ("a rect after a closed clip", |canvas| {
             canvas.save();
             canvas.clip_rect(BOUND);
@@ -506,13 +516,119 @@ pub(crate) fn a_bound_its_ink_leaves_is_refused() {
     assert!(turned.is_some(), "a turn leaves the whole canvas whole");
 }
 
+/// A shape whose ink touches each side of a box is told to leave the bound at the side it leaves
+/// it by, and not where it touches that side.
+///
+/// Fails against a box of a line that leaves out its width across, or takes one end of it for the
+/// other.
+#[cfg(debug_assertions)]
+pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
+    fn line(canvas: &mut Canvas, from: (f64, f64), to: (f64, f64), width: f64) {
+        let at = |(x, y)| Point::new(x, y);
+        canvas.draw_line(at(from), at(to), &Paint::stroke(Color::RED, width));
+    }
+    const BOX: Rect<f64> = Rect::from_ltrb(-7.0, -4.0, 7.0, 4.0);
+    // Each around the origin, with how far its ink reaches from there across and down.
+    let shapes: [(&str, Draw, f64, f64); 12] = [
+        ("a rect", |canvas| canvas.draw_rect(BOX, &red()), 7.0, 4.0),
+        (
+            "a stroked rect",
+            |canvas| canvas.draw_rect(BOX, &Paint::stroke(Color::RED, 3.0)),
+            8.5,
+            5.5,
+        ),
+        (
+            "a circle",
+            |canvas| canvas.draw_circle(Point::ZERO, 5.0, &red()),
+            5.0,
+            5.0,
+        ),
+        (
+            "a ring",
+            |canvas| canvas.draw_circle(Point::ZERO, 5.0, &Paint::stroke(Color::RED, 2.0)),
+            6.0,
+            6.0,
+        ),
+        (
+            "a line",
+            |c| line(c, (-8.0, 0.0), (8.0, 0.0), 6.0),
+            8.0,
+            3.0,
+        ),
+        ("back", |c| line(c, (8.0, 0.0), (-8.0, 0.0), 6.0), 8.0, 3.0),
+        ("down", |c| line(c, (0.0, -8.0), (0.0, 8.0), 6.0), 3.0, 8.0),
+        ("up", |c| line(c, (0.0, 8.0), (0.0, -8.0), 6.0), 3.0, 8.0),
+        // Ten long and five wide: the corners lie 1.5 across and 2 down from the ends.
+        (
+            "slanted",
+            |c| line(c, (-4.0, -3.0), (4.0, 3.0), 5.0),
+            5.5,
+            5.0,
+        ),
+        (
+            "and back",
+            |c| line(c, (4.0, 3.0), (-4.0, -3.0), 5.0),
+            5.5,
+            5.0,
+        ),
+        (
+            "rising",
+            |c| line(c, (-4.0, 3.0), (4.0, -3.0), 5.0),
+            5.5,
+            5.0,
+        ),
+        (
+            "falling",
+            |c| line(c, (4.0, -3.0), (-4.0, 3.0), 5.0),
+            5.5,
+            5.0,
+        ),
+    ];
+    for (name, draw, across, down) in shapes {
+        let touching = [
+            ("left", BOUND.left() + across, 30.0, -1.0, 0.0),
+            ("top", 35.0, BOUND.top() + down, 0.0, -1.0),
+            ("right", BOUND.right() - across, 30.0, 1.0, 0.0),
+            ("bottom", 35.0, BOUND.bottom() - down, 0.0, 1.0),
+        ];
+        for (side, x, y, dx, dy) in touching {
+            for (past, leaves) in [(0.0, false), (0.1, true)] {
+                let drawn = std::panic::catch_unwind(|| {
+                    Canvas::new().draw_within(BOUND, |canvas| {
+                        canvas.translate(x + past * dx, y + past * dy);
+                        draw(canvas);
+                    });
+                });
+                assert_eq!(drawn.is_err(), leaves, "{name}, {past} past the {side}");
+            }
+        }
+    }
+}
+
 /// A drawing that keeps its bound is never refused for a command whose own box leaves it: ink a
 /// clip or a layer hides, ink that does not show, ink the command does not tell of, and ink under
 /// a turn. A bound that is not finite holds all.
 pub(crate) fn a_bound_that_holds_is_never_refused() {
     use flui_painting::paint::{BlurStyle, MaskFilter, Path, Shader, TileMode};
 
-    let kept: [(&str, Draw); 16] = [
+    fn fade() -> Paint {
+        let colors = vec![Color::RED, Color::TRANSPARENT];
+        let end = Offset::new(61.0, 0.0);
+        red().with_shader(Shader::linear_gradient(
+            Offset::ZERO,
+            end,
+            colors,
+            None,
+            TileMode::Clamp,
+        ))
+    }
+    // The corners of the box it leaves by are clear.
+    fn skewed(canvas: &mut Canvas, across: f64, down: f64) {
+        canvas.translate(35.0, 30.0);
+        canvas.skew(across, down);
+        canvas.draw_circle(Point::ZERO, 9.0, &red());
+    }
+    let kept: [(&str, Draw); 23] = [
         ("the bound itself", |canvas| canvas.draw_rect(BOUND, &red())),
         ("a sum in another order", |canvas| {
             canvas.draw_rect(BOUND.expand(1e-9), &red());
@@ -555,14 +671,18 @@ pub(crate) fn a_bound_that_holds_is_never_refused() {
             canvas.draw_rect(PAST, &red().with_mask_filter(blur));
         }),
         ("a shader, which may be clear anywhere", |canvas| {
-            let fade = Shader::linear_gradient(
-                Offset::ZERO,
-                Offset::new(61.0, 0.0),
-                vec![Color::RED, Color::TRANSPARENT],
-                None,
-                TileMode::Clamp,
-            );
-            canvas.draw_rect(PAST, &red().with_shader(fade));
+            canvas.draw_rect(PAST, &fade());
+        }),
+        ("a shader over the whole canvas", |canvas| {
+            canvas.draw_paint(&fade());
+        }),
+        ("a line of no length", |canvas| {
+            let there = Point::new(90.0, 30.0);
+            canvas.draw_line(there, there, &Paint::stroke(Color::RED, 1.0));
+        }),
+        ("a line longer than numbers go", |canvas| {
+            let [from, to] = [f64::MIN, f64::MAX].map(|x| Point::new(x, 30.0));
+            canvas.draw_line(from, to, &Paint::stroke(Color::RED, 1.0));
         }),
         ("dashes, whose gap may lie outside", |canvas| {
             let dashed = Paint::stroke(Color::RED, 1.0).with_dash(vec![30.0, 90.0], 0.0);
@@ -585,6 +705,16 @@ pub(crate) fn a_bound_that_holds_is_never_refused() {
             canvas.translate(35.0, 30.0);
             canvas.rotate(std::f64::consts::FRAC_PI_4);
             canvas.draw_circle(Point::new(0.0, 0.0), 10.0, &red());
+        }),
+        ("a skew across", |canvas| skewed(canvas, 2.0, 0.0)),
+        ("a skew down", |canvas| skewed(canvas, 0.0, 1.0)),
+        ("a rect pressed flat across", |canvas| {
+            canvas.scale(0.0, 1.0);
+            canvas.draw_rect(BOUND, &red());
+        }),
+        ("a rect pressed flat down", |canvas| {
+            canvas.scale(1.0, 0.0);
+            canvas.draw_rect(BOUND, &red());
         }),
     ];
     let arounds: [Draw; 2] = [|_| {}, |canvas| canvas.scale(2.0, 2.0)];
