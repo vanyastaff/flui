@@ -17,7 +17,7 @@
 //! device instead.
 
 use crate::{
-    device::report::LimitReduction,
+    device::{domain::MAX_PREPARED_OBJECTS, report::LimitReduction},
     error::{Error, Result},
 };
 
@@ -147,6 +147,29 @@ pub(crate) async fn device_on(
     Ok((capabilities, device, queue))
 }
 
+/// How a Direct3D 12 or Vulkan device takes its memory: in blocks, a run of them for each kind.
+/// The first of a run holds 32 MiB, 16 MiB of memory the processor writes or reads, and each after
+/// it twice the one before. What is larger than the next block, a 4K target, has one of its own.
+///
+/// wgpu's own choice for speed begins at 128 MiB, which is hundreds of MiB for a window of text. A
+/// first block of 8 MiB saves some 30 MiB more, and costs the frames of a window that is resized
+/// 1 ms on one card, where every new target is then too large for the block (ADR-0461 §6).
+pub(crate) const fn memory_blocks() -> wgpu::MemoryHints {
+    const MIB: u64 = 1 << 20;
+    wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 32 * MIB..256 * MIB,
+    }
+}
+
+/// How many buffers and textures the bind groups alive at once hold on Direct3D 12, which takes
+/// the room for all of them as the device is created, 32 or 64 bytes each, and loses the device
+/// that runs out of it.
+///
+/// Four for each object the device's frames may prepare: a group is admitted with what it binds,
+/// and the widest, an application's program with its images, holds seven for the two objects it is
+/// admitted as (`GpuReplay::replay_shader_fill`). wgpu's default of a million is 32 to 64 MiB.
+pub(crate) const MAX_BOUND_RESOURCES: u32 = 4 * MAX_PREPARED_OBJECTS as u32;
+
 /// Requests the capability-negotiated device + queue a probed backend
 /// attempt draws with.
 ///
@@ -164,8 +187,7 @@ pub(crate) async fn request_flui_device(
             label: Some(label),
             required_features: required_features(capabilities),
             required_limits: negotiated_limits(capabilities).required,
-            // Desktop UI: trade VRAM for faster per-frame GPU allocations.
-            memory_hints: wgpu::MemoryHints::Performance,
+            memory_hints: memory_blocks(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             trace: wgpu::Trace::Off,
             default_queue: wgpu::QueueDescriptor { label: Some(label) },
@@ -290,7 +312,8 @@ pub(crate) fn negotiated_limits(capabilities: &GpuCapabilities) -> NegotiatedLim
 }
 
 /// The limits the engine asks a device for before the adapter's own are
-/// read: wgpu's desktop default, the 2D texture size the adapter offers up
+/// read: wgpu's desktop default, room for [`MAX_BOUND_RESOURCES`], the 2D texture size the
+/// adapter offers up
 /// to the largest surface, and immediates where the adapter has them.
 fn wanted_limits(capabilities: &GpuCapabilities) -> wgpu::Limits {
     let mut limits = wgpu::Limits {
@@ -298,6 +321,7 @@ fn wanted_limits(capabilities: &GpuCapabilities) -> wgpu::Limits {
             .limits
             .max_texture_dimension_2d
             .min(flui_platform::MAX_SURFACE_EXTENT),
+        max_non_sampler_bindings: MAX_BOUND_RESOURCES,
         ..wgpu::Limits::default()
     };
 

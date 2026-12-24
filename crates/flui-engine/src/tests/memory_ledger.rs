@@ -274,3 +274,60 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
         );
     }
 }
+
+/// Both ways to a device ask it for small first blocks of memory, and for room for as many bound
+/// resources as the engine's frames are admitted: wgpu's own choice holds blocks of 128 and 64 MiB
+/// before anything is drawn.
+///
+/// Red-check: leave `memory_hints` or `max_non_sampler_bindings` out of one of the requests.
+#[test]
+fn a_device_holds_little_memory_before_a_frame_asks() {
+    use crate::device::{adapter, recipe};
+
+    let Ok(gpu) = crate::tests::support::request_test_adapter() else {
+        return crate::tests::support::resolve_unavailable_gpu(
+            "no adapter",
+            crate::tests::support::is_gpu_required(),
+        );
+    };
+    let capabilities = adapter::GpuCapabilities::detect(&gpu);
+    let window = pollster::block_on(adapter::request_flui_device(&gpu, &capabilities, "window"));
+    let capture = pollster::block_on(recipe::offscreen_device(&gpu, wgpu::Features::empty()));
+    for (device, _queue) in [window, capture].map(|made| made.expect("a device")) {
+        assert_eq!(
+            device.limits().max_non_sampler_bindings,
+            adapter::MAX_BOUND_RESOURCES
+        );
+        // One allocation of each kind takes the first block of its run.
+        let _drawn = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("target"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let _read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Metal and OpenGL leave their memory to the driver.
+        if let Some(report) = device.generate_allocator_report() {
+            assert!(
+                report.total_reserved_bytes <= 100 << 20,
+                "{} bytes in {} blocks",
+                report.total_reserved_bytes,
+                report.blocks.len()
+            );
+        }
+    }
+}

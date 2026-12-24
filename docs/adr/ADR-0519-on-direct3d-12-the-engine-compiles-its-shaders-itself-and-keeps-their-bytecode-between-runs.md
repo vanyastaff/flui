@@ -187,8 +187,9 @@ enum Kept {
 - Bad, because wgpu knows nothing of the shaders in a passthrough module: a uniform buffer bound shorter than the shader
   reads is refused at the draw on every other backend, and read past its end here. The same pipelines draw in the
   Vulkan suites, which would refuse it.
-- Bad, because what naga read of a shader stays with the shader until its device goes, about 21 MiB for a window's 69, as
-  the modules wgpu made of them did before ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
+- Good, because what naga read of a shader, about 21 MiB for a window's 69, goes when the warm-up has built every order.
+  A pipeline asked for later reads its shader once more, unless its bytecode is kept. The modules wgpu makes of the
+  text on the other backends stay with their pipelines ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
 - Bad, because the bytecode is held in memory while the context lives, for the pipelines still to come: 1.2 MiB for
   the key space of a window, which is also what is stored.
 - Neutral, because a first launch after installation compiles as before.

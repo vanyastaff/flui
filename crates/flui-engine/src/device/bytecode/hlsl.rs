@@ -55,7 +55,7 @@ impl Parsed {
 }
 
 /// What one group of a pipeline's layout binds; `None` for a group it leaves out.
-pub(crate) type Group = Option<Arc<[wgpu::BindGroupLayoutEntry]>>;
+pub(crate) type Group<'a> = Option<&'a [wgpu::BindGroupLayoutEntry]>;
 
 /// One stage as the compiler takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub(crate) struct ParsedStage<'a> {
 /// The HLSL of the vertex stage of a pipeline that binds `groups`. It leaves out what `fragment`, the
 /// stage it is linked with, does not read.
 pub(crate) fn vertex(
-    groups: &[Group],
+    groups: &[Group<'_>],
     vertex: ParsedStage<'_>,
     fragment: Option<ParsedStage<'_>>,
     multisampled: bool,
@@ -98,7 +98,7 @@ pub(crate) fn vertex(
 
 /// The HLSL of the fragment stage of a pipeline that binds `groups`.
 pub(crate) fn fragment(
-    groups: &[Group],
+    groups: &[Group<'_>],
     fragment: ParsedStage<'_>,
     multisampled: bool,
 ) -> Result<Hlsl, NotWritten> {
@@ -106,7 +106,7 @@ pub(crate) fn fragment(
 }
 
 fn write(
-    groups: &[Group],
+    groups: &[Group<'_>],
     ParsedStage { parsed, stage }: ParsedStage<'_>,
     kind: ShaderStage,
     reader: Option<&hlsl::FragmentEntryPoint<'_>>,
@@ -157,7 +157,7 @@ const COMPARISON_SAMPLERS: u32 = 2048;
 
 /// How the HLSL of a pipeline that binds `groups` is written: the register of each binding, and
 /// the checks wgpu has naga write into a shader whose text it was given.
-fn options(groups: &[Group]) -> Result<hlsl::Options, NotWritten> {
+fn options(groups: &[Group<'_>]) -> Result<hlsl::Options, NotWritten> {
     let mut options = hlsl::Options {
         shader_model: SHADER_MODEL,
         // A binding the layout lacks is an error and no register of naga's own choice.

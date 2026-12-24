@@ -838,16 +838,8 @@ pub(super) fn warm_every_pipeline(context: &mut GpuContext) {
     context.finish_warmup();
 }
 
-/// Where the engine keeps bytecode, both stages of every pipeline of a window, an application's
-/// program included, are written as HLSL for the registers of the pipeline's layout. The device
-/// here takes no bytecode, and each pipeline is then created from the shader's text: none is
-/// refused.
-///
-/// Red-check: count samplers among the textures in `hlsl::options`, or leave the buffers of a
-/// dynamic offset out, and naga finds no register for a binding; answer the refused pipeline in
-/// `PipelineRequest::create_keeping` and the table holds none.
-#[test]
-fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
+/// A context that keeps its bytecode, on a device that takes none.
+fn context_keeping_bytecode() -> GpuContext {
     use crate::pipelines::store::PipelineStore;
 
     let (mut context, _factory) = super::tests::noop_context_with(
@@ -861,6 +853,20 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
         },
         std::sync::Arc::new(flui_platform::testing::MemoryStorage::new()),
     );
+    context
+}
+
+/// Where the engine keeps bytecode, both stages of every pipeline of a window, an application's
+/// program included, are written as HLSL for the registers of the pipeline's layout. The device
+/// here takes no bytecode, and each pipeline is then created from the shader's text: none is
+/// refused.
+///
+/// Red-check: count samplers among the textures in `hlsl::options`, or leave the buffers of a
+/// dynamic offset out, and naga finds no register for a binding; answer the refused pipeline in
+/// `PipelineRequest::create_keeping` and the table holds none.
+#[test]
+fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
+    let mut context = context_keeping_bytecode();
     warm_every_pipeline(&mut context);
     assert_eq!(
         context.programs.built(FORMAT).len(),
@@ -897,6 +903,59 @@ fn a_first_frame_builds_only_what_it_draws_with() {
         assert_eq!(context.builds().pipelines, before + reported as usize);
         assert_eq!(builds_of(&mut context, slot, &scene), 0, "drawn again");
     }
+}
+
+/// A pipeline's layout is made with the first pipeline over it, by the thread that builds that
+/// one: a context, a painter and the sets of the warm-up's threads name ten each and make none. A
+/// driver may take a fifth of a second for one it has never seen.
+///
+/// Red-check: call `PipelineLayout::made` in `PipelineDevice::pipeline_layout`, and the attach makes
+/// them.
+#[test]
+fn a_layout_is_made_with_the_first_pipeline_over_it() {
+    let (mut context, slot, _mint) = context_and_slot();
+    let table = context.domain.pipeline_table().clone();
+    assert_eq!(table.layouts_made(), 0, "an attach makes none");
+    assert_eq!(builds_of(&mut context, slot, &plain_scene()), 1);
+    assert_eq!(table.layouts_made(), 1);
+}
+
+/// What naga read of the shaders goes once the warm-up has built every order: a window's are
+/// some 20 MiB, and only the build of another pipeline asks for them.
+///
+/// Red-check: leave `forget_parsed` out of `Shared::work`, or the programs out of
+/// `Shared::forget_parsed`, and they stay.
+#[test]
+fn a_warm_up_that_built_every_order_leaves_no_parsed_shader() {
+    let mut context = context_keeping_bytecode();
+    warm_every_pipeline(&mut context);
+    let shaders: Vec<_> = context
+        .domain
+        .pipeline_table()
+        .shaders()
+        .asked_for()
+        .collect();
+    assert!(shaders.len() > 50, "a window's shaders were asked for");
+    let programs = context.programs.shaders();
+    assert_eq!(programs.len(), 1);
+    let parsed = shaders.iter().chain(&programs);
+    assert_eq!(parsed.filter(|shader| shader.is_parsed()).count(), 0);
+}
+
+/// Without a thread, the last step lets go of what was read, whatever it was read for: a
+/// presentation's pipeline is of no set.
+///
+/// Red-check: have `PipelineWarmup::step` ask whether a set is there, and they stay.
+#[test]
+fn a_warm_up_in_steps_leaves_no_parsed_shader() {
+    let mut context = context_keeping_bytecode();
+    context.refuse_warmup_threads();
+    context.order([Order::Presentation(FORMAT)]);
+    let shaders = context.domain.pipeline_table().clone();
+    while context.step_warmup(std::time::Duration::ZERO) {}
+    let mut shaders = shaders.shaders().asked_for().peekable();
+    assert!(shaders.peek().is_some(), "the presentation's shaders");
+    assert!(shaders.all(|shader| !shader.is_parsed()));
 }
 
 /// A frame waits for no build but of what it draws with: it draws while a thread of the warm-up

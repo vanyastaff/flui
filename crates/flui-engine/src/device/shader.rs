@@ -98,6 +98,18 @@ impl Shader {
         parsed
     }
 
+    /// Lets go of what naga read, some 0.3 MiB: a stage asked for after that reads it again.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn forget_parsed(&self) {
+        self.0.parsed.forget();
+    }
+
+    /// Whether what naga read is there.
+    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn is_parsed(&self) -> bool {
+        self.0.parsed.get().is_some()
+    }
+
     /// The module of the shader on `device`, the one it is a shader of, and how it was found:
     /// compiled the first time any thread asks. One the device refused is compiled again by the
     /// next that asks.
@@ -129,6 +141,12 @@ impl Shaders {
             .by_text
             .get_or_build(text, || Shader::new(label, Text::Engine(text)));
         shader
+    }
+
+    /// The shaders asked for so far.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn asked_for(&self) -> impl Iterator<Item = Shader> {
+        self.by_text.built().into_iter().map(|(_, shader)| shader)
     }
 
     /// Lets every shader go. One a pipeline description still names stays with it.

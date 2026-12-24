@@ -7,7 +7,11 @@ use flui_platform::DisplayConnection;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle};
 
 use crate::{
-    device::{adapter::code_keeping_features, backend::Attempt, report::DeviceReport},
+    device::{
+        adapter::{MAX_BOUND_RESOURCES, code_keeping_features, memory_blocks},
+        backend::Attempt,
+        report::DeviceReport,
+    },
     error::{Error, Result},
 };
 
@@ -84,7 +88,7 @@ impl DeviceRecipe {
 
 /// An offscreen context's device on `adapter`.
 ///
-/// Uses `wgpu::DeviceDescriptor::default()` limits rather than
+/// Uses wgpu's default limits (but for the bindings Direct3D 12 makes room for) rather than
 /// `adapter::device_on`'s surface-probed limits, enabling what keeps compiled code
 /// between runs (ADR-0513 §4) and `TIMESTAMP_QUERY` (ADR-0388) whenever `adapter` supports
 /// them alongside `wanted_features`.
@@ -99,6 +103,11 @@ pub(crate) async fn offscreen_device(
                 & (wanted_features
                     | code_keeping_features(adapter.get_info().backend)
                     | wgpu::Features::TIMESTAMP_QUERY),
+            required_limits: wgpu::Limits {
+                max_non_sampler_bindings: MAX_BOUND_RESOURCES,
+                ..wgpu::Limits::default()
+            },
+            memory_hints: memory_blocks(),
             ..Default::default()
         })
         .await

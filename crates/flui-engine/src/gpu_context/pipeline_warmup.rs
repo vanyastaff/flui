@@ -309,6 +309,8 @@ struct Shared {
 #[derive(Default)]
 struct Asker {
     sets: Vec<PipelineSet>,
+    /// Whether it asked for an entry: the shaders it read are there, whatever became of the sets.
+    asked: bool,
 }
 
 impl Asker {
@@ -329,6 +331,7 @@ impl Asker {
     /// Asks for `entry`, and answers how many of its pipelines were not ready; `None` where the
     /// device refused something.
     fn ask(&mut self, shared: &Shared, entry: Entry) -> Option<u32> {
+        self.asked = true;
         let device = shared.domain.device();
         let raised = frame_errors::raised_on_this_thread();
         let built = match entry {
@@ -373,7 +376,7 @@ impl Shared {
             })
             .flatten();
         if built.is_none() {
-            // A set keeps the layouts it was made with, a refused one too: the next entry is
+            // A set keeps the group layouts it was made with, a refused one too: the next entry is
             // asked of a new one.
             asker.sets.clear();
         }
@@ -395,8 +398,18 @@ impl Shared {
         self.queue.lock().saving = false;
     }
 
+    /// Lets go of what only the build of a pipeline reads: everything ordered is there. A window's
+    /// shaders are some 20 MiB as naga reads them, and the next order reads its own again in
+    /// 0.2 s of the threads' time.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    fn forget_parsed(&self) {
+        self.source.forget_parsed();
+        self.programs.forget_parsed();
+    }
+
     /// A thread of the warm-up: it takes what the queue has until nothing is left for it, the
-    /// device is lost or the owner stops it. The last to leave an empty queue reports it.
+    /// device is lost or the owner stops it. The last to leave an empty queue lets go of what the
+    /// builds alone needed and reports it.
     #[cfg(not(target_arch = "wasm32"))]
     fn work(&self) {
         let mut asker = Asker::default();
@@ -429,6 +442,8 @@ impl Shared {
                 Next::Wait => {}
                 Next::End => {
                     if idle {
+                        #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+                        self.forget_parsed();
                         report_idle();
                     }
                     return;
@@ -686,8 +701,10 @@ impl PipelineWarmup {
                 Next::Wait | Next::End => break,
             }
         }
-        if !self.stepping.sets.is_empty() {
+        if self.stepping.asked {
             self.stepping = Asker::default();
+            #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+            self.shared.forget_parsed();
         }
         false
     }

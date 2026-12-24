@@ -96,6 +96,15 @@ impl PipelineSource {
         }
     }
 
+    /// Lets go of what naga read of the engine's own shaders, which nothing asks for between two
+    /// pipelines that are not there yet.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn forget_parsed(&self) {
+        for shader in self.table.shaders().asked_for() {
+            shader.forget_parsed();
+        }
+    }
+
     /// What the device has of layouts, shaders and pipelines.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn table(&self) -> &PipelineTable {
@@ -166,16 +175,14 @@ impl<'a> PipelineDevice<'a> {
         self.source.table.group_layout(self.device, label, entries)
     }
 
-    /// The layout of a pipeline that binds `groups`: created under `label`
-    /// the first time any pipeline of the device asks for one of these groups.
+    /// The layout of a pipeline that binds `groups`, called `label` by the first pipeline of the
+    /// device that asks for one of these groups. It is made with the first pipeline over it.
     pub(crate) fn pipeline_layout(
         self,
         label: &str,
         groups: &[Option<&GroupLayout>],
     ) -> PipelineLayout {
-        self.source
-            .table
-            .pipeline_layout(self.device, label, groups)
+        self.source.table.pipeline_layout(label, groups)
     }
 
     /// The pipeline `descriptor` describes over `layout`: the one the device
@@ -232,7 +239,11 @@ impl<'a> PipelineDevice<'a> {
             vertex: module_of(descriptor.vertex),
             fragment: descriptor.fragment.map(|(stage, _)| module_of(stage)),
         };
-        self.create_from(&modules, layout, descriptor)
+        self.create_from(
+            &modules,
+            &self.source.table.made(layout, self.device),
+            descriptor,
+        )
     }
 
     /// Creates the pipeline from `stages`, or answers with what the device refuses in it.
@@ -243,10 +254,12 @@ impl<'a> PipelineDevice<'a> {
         layout: &PipelineLayout,
         descriptor: &PipelineDescriptor<'_>,
     ) -> Result<wgpu::RenderPipeline, wgpu::Error> {
+        // Its error is no fault of the bytecode, so the scopes do not hear it.
+        let layout = self.source.table.made(layout, self.device);
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let modules = stages.modules(self.device, descriptor);
-        let pipeline = self.create_from(&modules, layout, descriptor);
+        let pipeline = self.create_from(&modules, &layout, descriptor);
         // wgpu's own devices answer at once.
         let refused = [
             pollster::block_on(validation.pop()),
@@ -263,7 +276,7 @@ impl<'a> PipelineDevice<'a> {
     fn create_from(
         self,
         modules: &Modules,
-        layout: &PipelineLayout,
+        layout: &wgpu::PipelineLayout,
         descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         let fragment = descriptor.fragment.zip(modules.fragment.as_ref());
@@ -339,7 +352,7 @@ impl PipelineRequest<'_> {
         descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         let gpu = self.gpu;
-        let why = match bytecode.stages(layout.groups(), descriptor) {
+        let why = match bytecode.stages(&layout.groups(), descriptor) {
             Err(why) => {
                 #[cfg(all(test, feature = "testing"))]
                 if matches!(why, LeftToWgpu::NotWritten(_)) {
@@ -480,6 +493,35 @@ mod tests {
         }
     }
 
+    /// A layout the device refuses is not held, and leaves the table no entry: on the way of the
+    /// bytecode too, whose error scopes would hear of it alone. The device here takes no layout
+    /// of five groups.
+    ///
+    /// Red-check: make the layout after the scopes are pushed in
+    /// `PipelineDevice::create_from_bytecode`, and it is held though it is no layout; leave
+    /// `let_go` out of `PipelineTable::made`, and its entry stays.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_layout_the_device_refuses_is_not_held() {
+        let (device, queue) =
+            support::noop_device_and_queue_with(wgpu::Features::PASSTHROUGH_SHADERS);
+        let domain = DeviceDomain::new(Arc::clone(&device), queue);
+        let source = keeping(&Bytecode::empty(
+            Compiler::of_system().expect("a test has one"),
+        ));
+        let gpu = source.ahead(&device);
+        let group = gpu.bind_group_layout("none", &[]);
+        // The refused one first: the device refuses the bytecode of the shader as well, and the
+        // next pipeline of it takes the text at once.
+        for (groups, made) in [(5, 0), (4, 1)] {
+            build_over(gpu, &vec![Some(&group); groups], 1);
+            let refused = !domain.frame_errors().take_log().is_empty();
+            assert_eq!(refused, groups == 5);
+            assert_eq!(source.table().layouts_made(), made, "{groups} groups");
+            assert_eq!(source.table().layouts(), made, "{groups} groups");
+        }
+    }
+
     /// Why a pipeline was left to wgpu is logged once the table has the pipeline: a subscriber
     /// that panics costs the event alone.
     ///
@@ -513,6 +555,16 @@ mod tests {
     /// Asks for a pipeline of `samples` samples.
     #[cfg(not(target_arch = "wasm32"))]
     fn build_of_samples(gpu: super::PipelineDevice<'_>, samples: u32) {
+        build_over(gpu, &[], samples);
+    }
+
+    /// Asks for a pipeline of `samples` samples that binds `groups`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_over(
+        gpu: super::PipelineDevice<'_>,
+        groups: &[Option<&super::GroupLayout>],
+        samples: u32,
+    ) {
         let shader = gpu.shader(
             "samples",
             ShaderText::Piece(
@@ -520,7 +572,7 @@ mod tests {
             ),
         );
         let _pipeline = gpu.render_pipeline(
-            &gpu.pipeline_layout("samples", &[]),
+            &gpu.pipeline_layout("samples", groups),
             &PipelineDescriptor {
                 label: "samples",
                 vertex: Stage::new(&shader, "vs"),

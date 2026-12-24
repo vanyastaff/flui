@@ -291,6 +291,21 @@ impl ProgramTable {
         drop(gone);
     }
 
+    /// Lets go of what naga read of the programs, as `PipelineSource::forget_parsed` does of the
+    /// engine's own shaders.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn forget_parsed(&self) {
+        for shader in self.shaders() {
+            shader.forget_parsed();
+        }
+    }
+
+    /// The shader of each listed program something was built of.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn shaders(&self) -> Vec<Shader> {
+        self.0.state.lock().shaders.values().cloned().collect()
+    }
+
     /// Every pipeline the listed programs ask for, in the order of their registration.
     pub(crate) fn pipeline_keys(&self) -> Vec<ProgramPipelineKey> {
         let list = self.0.state.lock().list.clone();

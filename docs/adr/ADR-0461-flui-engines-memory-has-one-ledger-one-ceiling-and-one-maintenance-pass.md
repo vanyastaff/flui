@@ -36,7 +36,8 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §2 (the crossings a shared value may make)
 - **Revised:** 2026-12-23: the clip masks of the last draws are a cache too, of eight draws (§1, §2,
-  [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6)
+  [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6);
+  2026-12-24: §6, what a device takes before a frame asks
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
   `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`
   (<https://developer.android.com/reference/android/content/ComponentCallbacks2>) and AOSP HWUI
@@ -331,6 +332,20 @@ devtools capture and timeline read them back. `GpuContext::memory()` and
 `HeadlessRenderer::memory()` read the ledger at any time, after a reclaim included, which a
 frame's report cannot show: it is taken after the next frame filled the caches again.
 `RasterCounters::recording_cache_bytes` went.
+
+### §6. What a device takes before a frame asks
+
+The ledger counts what the engine asks for. A Direct3D 12 or Vulkan device takes more than that ahead, by two numbers
+of the request for it, the same for a window and for a capture:
+
+- Memory comes in blocks, a run of them for each kind: textures, targets, buffers, uploads. The first of a kind is
+  8 MiB and each after it twice the one before, up to 256 MiB (`memory_blocks`). wgpu's `MemoryHints::Performance`
+  begins at 128 MiB, so a window of text held @@CONTEXT_BEFORE@@ of a process before its first frame. Its
+  `MemoryUsage`, which Iced asks for, begins at 8 MiB as well and stops at 64: a scene of a GiB then lives in
+  nineteen blocks, where doubling takes nine.
+- Direct3D 12 takes the room of every descriptor at once: `max_non_sampler_bindings`, a million by default, 32 or 64
+  bytes each. The engine asks for four for each of the 65 536 objects its domain prepares at most
+  (`MAX_BOUND_RESOURCES`). A bind group past them is refused as one the device has no memory for.
 
 ### Consequences
 
