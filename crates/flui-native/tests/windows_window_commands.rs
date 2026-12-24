@@ -1657,8 +1657,8 @@ fn under_wine() -> bool {
 /// Kept out of captures from before it is first seen, and as commanded after;
 /// a window the system does not keep out says so.
 ///
-/// Red-check: leave the option to the command, ask for a black place, or keep
-/// the capability of a window that was refused.
+/// Red-check: leave the option to the command, ask for a black place, keep the
+/// capability of a window that was refused, or have Wine undo what it refused.
 fn a_window_is_kept_out_of_captures() {
     let platform = platform();
     let affinity = |window: &Rc<dyn HostWindow>| {
@@ -1684,6 +1684,10 @@ fn a_window_is_kept_out_of_captures() {
         let asked = plain.admit_and_apply(WindowCommand::ExcludeFromCapture(true));
         assert!(asked.is_err(), "{asked:?}");
         assert_eq!(excludes(&plain), refused);
+        // Neither was ever kept out, so there is nothing to undo.
+        for window in [&window, &plain] {
+            apply(window, WindowCommand::ExcludeFromCapture(false));
+        }
         return;
     }
     assert_eq!(affinity(&window), WDA_EXCLUDEFROMCAPTURE, "as it opens");

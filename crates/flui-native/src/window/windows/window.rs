@@ -649,6 +649,7 @@ impl WindowsWindow {
                 in_size_move: std::cell::Cell::new(false),
                 next_size: std::cell::Cell::default(),
                 flash: super::attention::TaskbarFlash::default(),
+                out_of_captures: std::cell::Cell::new(false),
                 in_system_command: std::cell::Cell::new(false),
                 in_app_command: std::cell::Cell::new(false),
                 last_resize: std::cell::Cell::new(None),
@@ -750,11 +751,11 @@ impl WindowsWindow {
             }
             // Before the window is first seen, so no capture has a frame of
             // it.
-            if options.excluded_from_capture
-                && let Err(error) = super::capture::exclude(hwnd, true)
-            {
-                tracing::warn!(handle = ?hwnd, %error, "the window opens where captures see it");
-                this.with_context("captures", WindowContext::note_seen_by_captures);
+            if options.excluded_from_capture {
+                let set = this.with_context("captures", |ctx| ctx.exclude_from_capture(hwnd, true));
+                if let Some(Err(error)) = set {
+                    tracing::warn!(handle = ?hwnd, %error, "the window opens where captures see it");
+                }
             }
             // The window is still hidden, at the place it opens at, which
             // Win32 keeps as the rectangle it returns to from any other mode.
@@ -1715,14 +1716,15 @@ impl PlatformWindow for WindowsWindow {
                 return Ok(());
             }
             WindowCommand::ExcludeFromCapture(excluded) => {
-                let set = super::capture::exclude(self.hwnd, excluded);
-                if excluded && set.is_err() {
-                    super::proc::with_window_context(self.hwnd, "captures", |ctx| {
-                        ctx.note_seen_by_captures();
+                return super::proc::with_window_context(self.hwnd, "captures", |ctx| {
+                    let set = ctx.exclude_from_capture(self.hwnd, excluded);
+                    if set.is_err() {
                         ctx.publish_window_state(self.hwnd);
-                    });
-                }
-                return set.map_err(ApplyError::Platform);
+                    }
+                    set
+                })
+                .ok_or(ApplyError::Closed)?
+                .map_err(ApplyError::Platform);
             }
             other => return Err(crate::window::state::not_carried_out(&other)),
         }

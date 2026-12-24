@@ -217,8 +217,9 @@ pub(crate) struct WindowContext {
     /// The windows the platform tracks. Weak: tracking and cache access do
     /// not keep wrappers or their state alive.
     pub windows: std::rc::Weak<WindowSet>,
-    /// What the window honours and observes, fixed as it opens: the build it
-    /// runs on does not change under it.
+    /// What the window honours and observes, fixed as it opens, since the build it
+    /// runs on does not change under it, but for `excludes_from_capture`: the system
+    /// may refuse that to a window that asks later.
     pub(crate) capabilities: Cell<flui_platform::WindowCapabilities>,
     /// What the window procedure records of the window, shared with its
     /// wrappers. Weak: the context does not keep the wrappers' count up.
@@ -364,6 +365,8 @@ pub(crate) struct WindowContext {
     pub(super) next_size: std::cell::Cell<super::resize_step::NextSize>,
     /// The flash of its taskbar button.
     pub(super) flash: super::attention::TaskbarFlash,
+    /// The system keeps the window out of captures.
+    pub(super) out_of_captures: std::cell::Cell<bool>,
     /// Set while the default procedure carries out a placement system command
     /// (`SC_MAXIMIZE`, `SC_MINIMIZE`, `SC_RESTORE`) the user worked: a caption
     /// button, the system menu or a double click on the title bar. A system
@@ -546,10 +549,30 @@ impl WindowContext {
         });
     }
 
+    /// Keep the window out of captures, or let them have it again. One that was
+    /// not kept out has nothing to undo, and a system that takes no affinity
+    /// would refuse that too.
+    pub(super) fn exclude_from_capture(
+        &self,
+        hwnd: HWND,
+        excluded: bool,
+    ) -> Result<(), flui_platform::PlatformFailure> {
+        if !excluded && !self.out_of_captures.get() {
+            return Ok(());
+        }
+        let set = super::capture::exclude(hwnd, excluded);
+        if set.is_ok() {
+            self.out_of_captures.set(excluded);
+        } else if excluded {
+            self.note_seen_by_captures();
+        }
+        set
+    }
+
     /// The system did not keep the window out of captures: its capabilities
     /// say so, or an application that shows a secret would take the window for
     /// hidden.
-    pub(super) fn note_seen_by_captures(&self) {
+    fn note_seen_by_captures(&self) {
         let mut capabilities = self.capabilities.get().into_parts();
         capabilities.excludes_from_capture =
             WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE);
@@ -1345,10 +1368,12 @@ impl WindowProc {
                     // the snapshot reads the monitor once the move has landed.
                     // SAFETY: for this message `lParam` is the address of a
                     // `WINDOWPOS` the system owns for the call.
-                    let flags = (*(lparam.0 as *const WINDOWPOS)).flags;
+                    let flags = (lparam.0 as *const WINDOWPOS).as_ref().map(|pos| pos.flags);
                     let result = DefWindowProcW(hwnd, msg, wparam, lparam);
                     if let Some(ctx) = ctx {
-                        if flags.contains(windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW) {
+                        if flags.is_some_and(|flags| {
+                            flags.contains(windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW)
+                        }) {
                             ctx.flash.shown(hwnd);
                         }
                         // Position, size and z-order changes all land here.

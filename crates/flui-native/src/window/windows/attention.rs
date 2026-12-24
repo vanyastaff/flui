@@ -25,6 +25,7 @@ impl TaskbarFlash {
     pub(super) fn ask(&self, hwnd: HWND, attention: Option<Attention>) {
         // SAFETY: a plain query with no arguments.
         if attention.is_some() && unsafe { GetForegroundWindow() } == hwnd {
+            self.0.set(None);
             return;
         }
         self.0.set(attention);
