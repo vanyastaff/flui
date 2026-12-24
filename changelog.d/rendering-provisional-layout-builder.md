@@ -1,6 +1,6 @@
 ### Added
 
-- `flui-rendering`: `ProvisionalProbe` and `note_provisional_layout` / `descendant_layout_provisional` on `BoxLayoutContext` and `SliverLayoutContext` let a layout builder mark a pass provisional while its child build is pending in the same frame's fixpoint.
+- `flui-rendering`: `note_provisional_layout` / `descendant_layout_provisional` on `BoxLayoutContext` and `SliverLayoutContext` let a layout builder mark a pass provisional while its child build is pending in the same frame's fixpoint.
 
 ### Fixed
 
