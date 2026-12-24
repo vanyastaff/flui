@@ -340,10 +340,20 @@ fn hard_sides(first: f64, last: f64, axis: DVec2) -> [f32; 2] {
     let ahead = if axis.x.abs() > LEVEL { axis.x } else { axis.y };
     if ahead > 0.0 {
         // `first <= at` and `at < last`.
-        [up(sides.x), up(sides.y).next_down()]
+        [up(sides.x), -next_past(-up(sides.y))]
     } else {
         // `first < at` and `at <= last`.
-        [down(sides.x).next_up(), down(sides.y)]
+        [next_past(down(sides.x)), down(sides.y)]
+    }
+}
+
+/// The next `f32` past `side` that a shader tells from it: past 0 the first
+/// normal one, since a device may flush the subnormal ones to 0.
+fn next_past(side: f32) -> f32 {
+    if side == 0.0 {
+        f32::MIN_POSITIVE
+    } else {
+        side.next_up()
     }
 }
 
@@ -366,11 +376,6 @@ fn down(at: f64) -> f32 {
 mod tests {
     use super::*;
 
-    /// A slot holds a box a shader can measure: one whose sides squared stay
-    /// within an `f32`, and one with an area. A mask answers for the rest.
-    ///
-    /// Red-check: with the bound left out, the boxes of 10^19 and of 10^39
-    /// have a slot, the second of infinite sides.
     /// A side that leans by what a sine rounds off faces where a level one does.
     ///
     /// Red-check: with the slope told by its sign alone, the leaning side opens
@@ -385,6 +390,24 @@ mod tests {
         assert_eq!(turned, [2.5_f32.next_up(), 6.5]);
     }
 
+    /// The open end of a side through the origin is no subnormal, which a
+    /// device may read as 0: the centres on the side would be on both ends.
+    ///
+    /// Red-check: with the next `f32` past 0 taken as it is, the open ends are
+    /// 1.4e-45 from it.
+    #[test]
+    fn a_side_through_the_origin_is_open_by_a_normal_number() {
+        let ahead = hard_sides(-6.5, 0.0, dvec2(1.0, 0.0));
+        assert_eq!(ahead, [-6.5, -f32::MIN_POSITIVE]);
+        let back = hard_sides(0.0, 6.5, dvec2(-1.0, 0.0));
+        assert_eq!(back, [f32::MIN_POSITIVE, 6.5]);
+    }
+
+    /// A slot holds a box a shader can measure: one whose sides squared stay
+    /// within an `f32`, and one with an area. A mask answers for the rest.
+    ///
+    /// Red-check: with the bound left out, the boxes of 10^19 and of 10^39
+    /// have a slot, the second of infinite sides.
     #[test]
     fn a_slot_holds_no_box_its_shader_cannot_measure() {
         for (side, held) in [

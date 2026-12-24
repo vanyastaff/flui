@@ -34,10 +34,10 @@ fn cutByLine(distance: f32, run: vec2<f32>) -> LineCut {
 /// over a chord `c`. It holds while no corner bends to much less than a pixel
 /// (`ClipSlot::placed` draws a smaller one square).
 ///
-/// `position` is the centre of the pixel up to what its interpolation rounds
-/// off, which by the right edge of a wide screen is more than parts two `f32`.
-/// A pass begins on a whole pixel, so the centre itself is known, and two hard
-/// shapes that share a side ask about one point whatever their draws are.
+/// `position` is the centre of the pixel but for the few `f32` its interpolation
+/// rounds off. A pass begins on a whole pixel, so the centre itself is known,
+/// and two hard shapes that share a side ask about one point whatever their
+/// draws are.
 fn clipShapeCoverage(shape: ClipShape, position: vec2<f32>) -> f32 {
     let centre = floor(position) + vec2<f32>(0.5);
     let at = shape.axes.xy * centre.x + shape.axes.zw * centre.y;
@@ -55,6 +55,9 @@ fn clipShapeCoverage(shape: ClipShape, position: vec2<f32>) -> f32 {
     );
     let past = radii - select(within_first, within_last, after);
     let hard = (shape.kind & CLIP_HARD) != 0u;
+    // Either side may be the nearer of a corner's end, whichever `after`.
+    let within = min(within_first, within_last);
+    let holds_centre = all(within >= vec2<f32>(0.0));
 
     var coverage = 1.0;
     if radii.x > 0.0 && all(past > vec2<f32>(0.0)) {
@@ -82,14 +85,14 @@ fn clipShapeCoverage(shape: ClipShape, position: vec2<f32>) -> f32 {
         coverage = select(
             max(cut.inside - bend * cut.chord * cut.chord * cut.chord / 24.0, 0.0)
                 * opposite.x * opposite.y,
-            select(0.0, 1.0, norm <= 1.0),
+            // A centre on an open side is out by one `f32`, which the norm of a
+            // wide corner rounds off.
+            select(0.0, 1.0, holds_centre && norm <= 1.0),
             hard,
         );
     } else {
-        // Either side may be the nearer of a corner's end, whichever `after`.
-        let within = min(within_first, within_last);
         if hard {
-            coverage = select(0.0, 1.0, all(within >= vec2<f32>(0.0)));
+            coverage = select(0.0, 1.0, holds_centre);
         } else if any(within < vec2<f32>(0.7072)) {
             // A side of the box is within the half diagonal of a pixel. A box
             // thinner than the pixel leaves no more of it than its own width.

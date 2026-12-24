@@ -1395,14 +1395,16 @@ fn a_group_is_cut_by_the_clip_it_owns() {
 /// that takes a slot draw the pixels of their common sides twice.
 #[test]
 fn hard_clips_side_by_side_draw_each_pixel_once() {
-    // The strips lie from 0 to 12 across and from -20 to 20 down.
-    const SIDES: [f64; 4] = [0.0, 3.0, 5.0, 12.0];
+    // The strips lie from -3 to 12 across and from -20 to 20 down. The side at 0
+    // goes through the origin of the screen in the turn back by an eighth.
+    const SIDES: [f64; 4] = [-3.0, 0.0, 5.0, 12.0];
     // Where the strips' first axis points on the screen, in whole pixels.
-    const TURNS: [(&str, (f64, f64)); 9] = [
+    const TURNS: [(&str, (f64, f64)); 10] = [
         ("upright, from the middle of a pixel", (1.0, 0.0)),
         ("a quarter turned", (0.0, 1.0)),
         ("a quarter turned back", (0.0, -1.0)),
         ("an eighth turned", (1.0, 1.0)),
+        ("an eighth turned back", (1.0, -1.0)),
         ("three eighths turned", (-1.0, 1.0)),
         ("one in two", (2.0, 1.0)),
         ("two in one, back", (1.0, -2.0)),
@@ -1454,13 +1456,13 @@ fn hard_clips_side_by_side_draw_each_pixel_once() {
                 };
                 // One of the two shapes beside an outer side is not drawn here.
                 let outer =
-                    from_a_side(&[0.0, 12.0], across).min(from_a_side(&[-20.0, 20.0], down));
+                    from_a_side(&[-3.0, 12.0], across).min(from_a_side(&[-20.0, 20.0], down));
                 if outer < 1e-3 {
                     continue;
                 }
-                let inside = (0.0..12.0).contains(&across) && (-20.0..20.0).contains(&down);
+                let inside = (-3.0..12.0).contains(&across) && (-20.0..20.0).contains(&down);
                 held += usize::from(inside);
-                on_a_side += usize::from(inside && from_a_side(&[3.0, 5.0], across) < 1e-9);
+                on_a_side += usize::from(inside && from_a_side(&[0.0, 5.0], across) < 1e-9);
                 assert_eq!(
                     drawn[0],
                     if inside { once } else { 0 },
@@ -1491,7 +1493,9 @@ fn drawn_once(stage: &mut Stage, color: Color) -> u8 {
 ///
 /// Red-check: with both sides of the slot closed, a side through the centres of
 /// pixels draws them twice; with a side rounded to the nearest `f32`, one a
-/// little past a centre far from the origin draws that pixel twice or not at all.
+/// little past a centre far from the origin draws that pixel twice or not at all;
+/// with the shader asked at the interpolated position, a turned side draws a
+/// pixel twice.
 #[test]
 fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
     const SEEN: usize = 96;
@@ -1503,15 +1507,17 @@ fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
         let left = width - SEEN;
         let once = drawn_once(&mut stage, half);
         for turns in 0..4 {
+            // In motion and scaled, no edge is fitted to whole pixels.
             let turn = Matrix4::translation(left as f64 + 48.0, 48.0, 0.0)
-                * Matrix4::rotation_z(std::f64::consts::FRAC_PI_2 * f64::from(turns));
+                * Matrix4::rotation_z(std::f64::consts::FRAC_PI_2 * f64::from(turns))
+                * Matrix4::scaling(2.0, 2.0, 1.0);
             for (side, superellipse, rectangle_first) in [0.5 - NEAR, 0.5, 0.5 + NEAR]
                 .into_iter()
                 .flat_map(|side| [(side, false), (side, true)])
                 .flat_map(|(side, curve)| [(side, curve, false), (side, curve, true)])
             {
-                let before = Rect::from_ltrb(-20.0, -20.0, side, 20.0);
-                let after = Rect::from_ltrb(side, -20.0, 20.0, 20.0);
+                let before = Rect::from_ltrb(-10.0, -10.0, side / 2.0, 10.0);
+                let after = Rect::from_ltrb(side / 2.0, -10.0, 10.0, 10.0);
                 let (rectangle, rounded) = if rectangle_first {
                     (before, after)
                 } else {
@@ -1525,11 +1531,11 @@ fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
                             match (round, superellipse) {
                                 (false, _) => painter.clip_rect(rectangle, Clip::HardEdge),
                                 (true, false) => painter.clip_rrect(
-                                    RRect::from_rect_circular(rounded, 6.0),
+                                    RRect::from_rect_circular(rounded, 3.0),
                                     Clip::HardEdge,
                                 ),
                                 (true, true) => painter.clip_rsuperellipse(
-                                    RSuperellipse::from_rect_circular(rounded, 6.0),
+                                    RSuperellipse::from_rect_circular(rounded, 3.0),
                                     Clip::HardEdge,
                                 ),
                             }
@@ -1557,6 +1563,84 @@ fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
                         "{what}: pixel {at} of the line"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// A hard rounded shape leaves out the centres that lie on its right and its
+/// lower side in the corners too, where the curve leaves the side by less than
+/// a shader rounds off: the shape beside it holds them.
+///
+/// Red-check: with a corner told by its norm alone, the superellipses hold the
+/// pixels of the first rows past the tangent.
+#[test]
+fn a_hard_corner_leaves_out_the_centres_on_its_open_sides() {
+    const SIZE: usize = 96;
+    let mut stage = Stage::new((SIZE as u32, SIZE as u32));
+    let turned = |radius: f64, side: f64| {
+        [(false, false), (false, true), (true, false), (true, true)]
+            .map(|(superellipse, half_round)| (radius, side, superellipse, half_round))
+    };
+    for (radius, side, superellipse, half_round) in [6.0, 20.0, 32.0]
+        .into_iter()
+        .flat_map(|radius| [12.5, 20.5, 28.5].map(|side| (radius, side)))
+        .flat_map(|(radius, side)| turned(radius, side))
+    {
+        for lower in [false, true] {
+            // Both corners of the side are in view, and most of the shape is not.
+            let shape = if lower {
+                Rect::from_ltrb(4.0, side / 2.0 - 40.0, 44.0, side / 2.0)
+            } else {
+                Rect::from_ltrb(side / 2.0 - 40.0, 4.0, side / 2.0, 44.0)
+            };
+            let drawn = stage
+                .frame(|painter| {
+                    let far = shape.center();
+                    let turn = if half_round {
+                        Matrix4::translation(4.0 * far.x, 4.0 * far.y, 0.0)
+                            * Matrix4::rotation_z(std::f64::consts::PI)
+                    } else {
+                        Matrix4::identity()
+                    };
+                    // In motion and scaled, no edge is fitted to whole pixels.
+                    let turn = turn * Matrix4::scaling(2.0, 2.0, 1.0);
+                    painter.state.concat(&turn, flui_layer::Motion::Moving);
+                    if superellipse {
+                        painter.clip_rsuperellipse(
+                            RSuperellipse::from_rect_circular(shape, radius / 2.0),
+                            Clip::HardEdge,
+                        );
+                    } else {
+                        painter.clip_rrect(
+                            RRect::from_rect_circular(shape, radius / 2.0),
+                            Clip::HardEdge,
+                        );
+                    }
+                    painter.draw_rect(
+                        Rect::from_ltrb(-200.0, -200.0, 200.0, 200.0),
+                        &Paint::fill(Color::RED).with_anti_alias(false),
+                    );
+                })
+                .expect("the frame of the corners renders");
+            let what = format!(
+                "radius {radius}, superellipse: {superellipse}, half round: {half_round}, \
+                 the {} side at {side}",
+                if lower { "lower" } else { "right" }
+            );
+            assert_eq!(drawn.work.clip_masks, 0, "{what}");
+            let held = |across: usize, along: usize| {
+                let (x, y) = if lower {
+                    (along, across)
+                } else {
+                    (across, along)
+                };
+                drawn.pixels[(y * SIZE + x) * 4] > 0
+            };
+            let on_the_side = side as usize;
+            assert!(held(on_the_side - 1, 48), "{what}: the pixels before it");
+            for along in 0..SIZE {
+                assert!(!held(on_the_side, along), "{what}: pixel {along} on it");
             }
         }
     }

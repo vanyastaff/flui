@@ -718,10 +718,11 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   reads the mask: a shadow, which has no slot, and a run that isolates its coverage
   (`a_chain_is_cut_by_what_its_draws_carry`,
   `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`).
-- **Hard clips of one transform that share a side share no pixel and leave none out,** at any angle, wherever
-  they stand, and where a scissor holds one of them and a slot the other (`held_pixels`,
+- **Hard clips of one transform that share a side share no pixel and leave none out,** at any angle,
+  wherever they stand, and where a scissor holds one of them and a slot the other (`held_pixels`,
   `hard_sides`, `hard_clips_side_by_side_draw_each_pixel_once`,
-  `a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once`).
+  `a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once`,
+  `a_hard_corner_leaves_out_the_centres_on_its_open_sides`).
 - **A chain is bounded, and so is what its masks cost.** A chain holds `MAX_CLIP_DEPTH` links and a
   path `MAX_PATH_COMMANDS` commands. The masks of a frame may take 2²⁶ units of work, one for an
   edge looked at (`GpuResources::clip_work_left`), and the mask that would pass that is refused on

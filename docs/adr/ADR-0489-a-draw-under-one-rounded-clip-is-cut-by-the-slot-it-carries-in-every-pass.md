@@ -100,10 +100,10 @@ view is held to a thousandth of a pixel however large the shape is and however f
 Of the two sides of a hard slot along an axis one holds the centres that lie on it and the other does
 not: a centre belongs to the shape right of a side, and below a level one, as a scissor and a mask
 have it (`hard_sides`). The slot says which by the `f32` it names, the side's own or the next one
-inward, so the shader compares both the same way, and it asks at the pixel's centre itself, not at
-the interpolated position, which is off by more than one `f32` far across a wide screen. Two hard
-clips of one transform that share a side then share no pixel and leave none out, at any angle and in
-any place of a target. Along the screen's axes the answer is a scissor's and a mask's to the last bit. Along
+inward, so the shader compares both the same way, in a corner as beside one. It asks at the pixel's
+centre itself, not at the interpolated position, which is a few `f32` off. Two hard clips of one
+transform that share a side then share no pixel and leave none out, at any angle and in any place of
+a target. Along the screen's axes the answer is a scissor's and a mask's to the last bit. Along
 others a coordinate is an `f32` product, and a mask beside the slot may give a centre within that
 rounding of the side, some ten thousandths of a pixel, to the other shape.
 
