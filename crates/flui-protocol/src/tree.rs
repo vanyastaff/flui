@@ -900,6 +900,11 @@ mod tests {
                 |node| node.actions = vec![ActionName::ShowContextMenu],
                 serde_json::json!({"actions": ["show_context_menu"]}),
             ),
+            (
+                "the commands of its own",
+                |node| node.commands = vec!["Archive \"Alice\"".to_owned()],
+                serde_json::json!({"commands": ["Archive \"Alice\""]}),
+            ),
         ];
         for (name, set, written) in rows {
             let mut node = Node::new(e(1), Role::Label, "Label");
@@ -1029,8 +1034,8 @@ mod tests {
         );
     }
 
-    /// The agent's outline names a heading's level and the context-menu action; the normalized
-    /// outline drops the level and keeps a selection only on a role UI Automation reads one of.
+    /// The agent's outline names a heading's level, the context-menu action and the commands; the normalized
+    /// outline drops them and keeps a selection only on a role UI Automation reads one of.
     #[test]
     fn a_level_is_outlined_and_a_selection_off_a_selection_role_is_not_normalized() {
         let mut heading = Node::new(e(2), Role::Heading, "Heading");
@@ -1043,6 +1048,7 @@ mod tests {
         let mut tab = Node::new(e(4), Role::Tab, "Tab");
         tab.name = Some("Away".into());
         tab.selected = Some(true);
+        tab.commands = vec!["Close Away".into(), "Mute".into()];
         let root = Node::new(e(1), Role::Window, "Window");
         let tree = Preorder::under(root, [heading, item, tab].map(Preorder::leaf));
 
@@ -1051,7 +1057,7 @@ mod tests {
             "- window [ref=e1]\n\
              \x20 - heading \"Settings\" [ref=e2] [level=1]\n\
              \x20 - label \"Home\" [ref=e3] [selected] [actions=invoke,show_context_menu]\n\
-             \x20 - tab \"Away\" [ref=e4] [selected]\n"
+             \x20 - tab \"Away\" [ref=e4] [selected] [commands=\"Close Away\",\"Mute\"]\n"
         );
         assert_eq!(
             normalized_outline(&tree),
