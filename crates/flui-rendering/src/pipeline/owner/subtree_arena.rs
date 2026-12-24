@@ -898,13 +898,19 @@ impl ChildOutcomes<'_, '_> {
 
     /// Lays `child` out under `constraints`, refused as the parent's defect when they are
     /// unordered, negative or NaN: the child would answer a size that cannot satisfy them, or
-    /// panic in the clamp to them, and the failure would name the child.
+    /// panic in the clamp to them, and the failure would name the child. A refusal on record is
+    /// not made again: the walk serves the child's stand-in, as for any other failure.
     fn lay_out_box(
         &self,
         child: RenderId,
         constraints: BoxConstraints,
     ) -> crate::error::RenderResult<flui_foundation::geometry::Size> {
-        if !<BoxProtocol as Protocol>::validate_constraints(&constraints) {
+        if !<BoxProtocol as Protocol>::validate_constraints(&constraints)
+            && !self
+                .arena
+                .layout_poison
+                .serves_stand_in(child, constraints.into())
+        {
             return Err(crate::error::RenderError::contract_violation(
                 self.parent_kind,
                 "gave a child box constraints that are unordered, negative or NaN",

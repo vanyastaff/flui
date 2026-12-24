@@ -1422,7 +1422,27 @@ pub(crate) fn constraints_no_size_satisfies_are_refused_in_the_parents_name() {
                 "{case}: the report names the parent, not the child: {log}"
             );
 
+            // The refusal is a failure like another: once it is on record the child's stand-in
+            // serves, and the parent is neither laid out nor reported again.
             let parent = run.id("parent");
+            let second = run.id("second");
+            let again = ErrorLog::default();
+            tracing::subscriber::with_default(again.clone(), || {
+                for _ in 0..3 {
+                    run.owner_mut().mark_needs_layout(second);
+                    run.pump();
+                    run.owner_mut().mark_needs_layout(parent);
+                    run.pump();
+                }
+            });
+            assert!(
+                !node(&run, parent).needs_layout(),
+                "{case}: the parent settles on the stand-in"
+            );
+            assert_eq!(count(0), 0, "{case}: the child is still not laid out");
+            let again = again.0.lock().clone();
+            assert!(again.is_empty(), "{case}: said once, not again: {again}");
+
             run.update::<Misconstrains>(parent, |parent| {
                 parent.first = BoxConstraints::new(0.0, 100.0, 0.0, 100.0);
             });
