@@ -12,7 +12,7 @@
   a request where the host chose when its frame starts (the platform's last refresh, and the next where it names one)
 - **Related:** [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)
   §1 and §4 (the count of the chain and the grace, which stay),
-  [ADR-0388](ADR-0388-one-frame-recorder-holds-what-every-frame-cost.md) (the GPU's time of a frame),
+  [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md) (the GPU's time of a frame),
   [ADR-0439](ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
   §3 (the renderer's own frames)
 - **Sources:** Chromium 83.0.4103.1, [`cc/metrics/compositor_timing_history.cc`](https://chromium.googlesource.com/chromium/src/+/refs/tags/83.0.4103.1/cc/metrics/compositor_timing_history.cc);
