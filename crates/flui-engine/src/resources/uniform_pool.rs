@@ -28,21 +28,21 @@ use crate::resources::memory::{
 /// Metal, and WebGL2 (`min_uniform_buffer_offset_alignment <= 256`).
 const UNIFORM_ALIGN: u64 = 256;
 
-/// Total padded byte size of `array<ClipShape, 64>` (`64 * 80` bytes),
+/// Total padded byte size of `array<ClipShape, 64>` (`64 * 96` bytes),
 /// asserted to equal `record::clip_table::CLIP_TABLE_UNIFORM_BYTES` there.
-pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 64 * 80;
+pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 64 * CLIP_UNIFORM_BYTES;
 
 /// Byte size of a path batch's clip, asserted to equal the size of a
 /// `record::clip_slot::ClipSlot` there.
-pub(crate) const CLIP_UNIFORM_BYTES: u64 = 80;
+pub(crate) const CLIP_UNIFORM_BYTES: u64 = 96;
 
 /// Size in bytes of `ImageShaderUniforms` (`image_shader.wgsl`), which
 /// `pipelines::fragment_program` lays out and asserts.
-pub(crate) const IMAGE_FILL_UNIFORM_BYTES: u64 = 224;
+pub(crate) const IMAGE_FILL_UNIFORM_BYTES: u64 = 240;
 
 /// Size in bytes of `FragmentProgramHost` (`fragment_program_host.wgsl`), which
 /// `pipelines::fragment_program` lays out and asserts.
-pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4560;
+pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4576;
 
 /// Initial ring capacity (16 KiB = 64 aligned 256-byte slots).
 const INITIAL_RING_CAPACITY: u64 = 16 * 1024;
@@ -544,7 +544,7 @@ mod tests {
     /// one ring; every binding still ends inside the buffer it is made on.
     ///
     /// Red-check: with the ring moved on by the binding, the second table
-    /// starts 5120 bytes in; with room looked for by the data alone, the last
+    /// starts 6144 bytes in; with room looked for by the data alone, the last
     /// tables of the first ring are bound past its end.
     #[test]
     fn a_clip_table_takes_the_ring_by_what_it_holds() {

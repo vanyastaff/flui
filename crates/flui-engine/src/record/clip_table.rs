@@ -1,13 +1,13 @@
 //! The distinct shapes the draws of a segment are cut by.
 //!
 //! An instance names its clip by an index into its segment's table instead of
-//! carrying the 80 bytes of a [`ClipSlot`]. Entry 0 is always
+//! carrying the 96 bytes of a [`ClipSlot`]. Entry 0 is always
 //! [`ClipSlot::NONE`], so a segment without a clip binds one shared uniform
 //! buffer, with no upload and no bind group of its own.
 
 use crate::record::clip_slot::ClipSlot;
 
-/// How many entries a segment's table holds, the first for no clip: 5120
+/// How many entries a segment's table holds, the first for no clip: 6144
 /// bytes, under the 16 KiB every WebGPU and WebGL2 device binds a uniform of.
 pub(crate) const MAX_SEGMENT_CLIPS: usize = 64;
 
@@ -120,8 +120,8 @@ mod tests {
 
     #[test]
     fn a_table_is_as_long_as_its_shaders_read() {
-        assert_eq!(std::mem::size_of::<ClipSlot>(), 80);
-        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 5120);
+        assert_eq!(std::mem::size_of::<ClipSlot>(), 96);
+        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 6144);
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::RectInstance>(),
             84

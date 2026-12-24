@@ -25,6 +25,8 @@ struct ClipShape {
     // `CLIP_*` bits, 0 for no clip; from `CLIP_MODE_SHIFT` up the blend mode of a
     // path batch, read by `foldedBlendMode`.
     kind: u32,
+    // The box in which the shape covers each pixel whole (`isInMiddle`).
+    middle: vec4<f32>,
 }
 
 /// Any shape at all.

@@ -42,6 +42,10 @@ pub(crate) struct ClipSlot {
     /// clip; above [`Self::MODE_SHIFT`] the number a folded pipeline reads for a
     /// path batch's blend mode (ADR-0456 §2).
     kind: u32,
+    /// The middle of the shape, a box in which it covers each pixel whole: a point lies
+    /// there where its coordinates times the first two numbers, moved by the last two,
+    /// are both less than 1 from 0. Every point lies in that of [`Self::NONE`].
+    middle: [f32; 4],
 }
 
 const _: () =
@@ -62,6 +66,15 @@ impl Corners {
         match self {
             Self::Ellipse => 0.57,
             Self::Superellipse => 1.05,
+        }
+    }
+
+    /// How far into its box, in parts of it, a corner reaches on both axes alike.
+    const fn depth(self) -> f64 {
+        match self {
+            Self::Ellipse => 1.0 - std::f64::consts::FRAC_1_SQRT_2,
+            // `1 - 2^(-1/4)`.
+            Self::Superellipse => 0.159_103_584_746_285_47,
         }
     }
 
@@ -86,6 +99,7 @@ impl ClipSlot {
         turn_down: [0.0; 2],
         turn_across: 0.0,
         kind: 0,
+        middle: [0.0; 4],
     };
 
     /// Set in `kind` by every shape.
@@ -274,6 +288,7 @@ impl ClipSlot {
                     0
                 }
                 | if hard { Self::HARD } else { 0 },
+            middle: middle(first, last, radii, curve),
         };
         let finite = slot
             .first
@@ -316,6 +331,54 @@ impl ClipSlot {
         }
         self
     }
+}
+
+/// [`ClipSlot::middle`] of the box from `first` to `last`: the largest of the one that
+/// reaches under the curve of each corner and the two that pass between the corners.
+///
+/// No point lies in that of a shape too small to have one.
+fn middle(
+    first: DVec2,
+    last: DVec2,
+    [top_left, top_right, bottom_right, bottom_left]: [DVec2; 4],
+    curve: Corners,
+) -> [f32; 4] {
+    /// What a draw's interpolated place may be off by.
+    const ROUNDED_OFF: f64 = 0.5;
+    /// From a side to the centre of a pixel it cannot reach.
+    const EDGE: f64 = std::f64::consts::FRAC_1_SQRT_2 + ROUNDED_OFF + 0.05;
+    /// Past every pixel of a target, so that a shape of any size keeps its middle to a
+    /// hundredth of a pixel.
+    const FARTHEST: f64 = 32_768.0;
+
+    let at_first = dvec2(top_left.x.max(bottom_left.x), top_left.y.max(top_right.y));
+    let at_last = dvec2(
+        top_right.x.max(bottom_right.x),
+        bottom_left.y.max(bottom_right.y),
+    );
+    let between = |axis: DVec2| {
+        [at_first, at_last].map(|corners| ((corners + ROUNDED_OFF) * axis).max(DVec2::splat(EDGE)))
+    };
+    let under = [at_first, at_last].map(|corners| corners * curve.depth() + EDGE);
+    let (from, to) = [under, between(DVec2::X), between(DVec2::Y)]
+        .map(|[in_first, in_last]| {
+            (
+                (first + in_first).max(DVec2::splat(-FARTHEST)),
+                (last - in_last).min(DVec2::splat(FARTHEST)),
+            )
+        })
+        .into_iter()
+        .max_by(|a, b| {
+            let area = |(from, to): &(DVec2, DVec2)| (to - from).max(DVec2::ZERO).element_product();
+            area(a).total_cmp(&area(b))
+        })
+        .unwrap_or_default();
+    let size = to - from;
+    if size.min_element() <= 0.0 {
+        return [0.0, 0.0, 2.0, 2.0];
+    }
+    let (scale, offset) = (2.0 / size, -(from + to) / size);
+    [scale.x, scale.y, offset.x, offset.y].map(|part| part as f32)
 }
 
 /// The coordinates a hard shape's sides at `first` and `last` along `axis` are
@@ -431,5 +494,100 @@ mod tests {
                 assert_eq!(slot.is_some(), held, "a superellipse of {side}");
             }
         }
+    }
+
+    /// The middle of a shape holds no pixel the shape cuts, however round its corners are and
+    /// however it is turned, squeezed and leant, and holds most of what the shape covers: a
+    /// shape of 48 pixels a side or more has at least half of itself there.
+    ///
+    /// The pixels are asked a quarter of one off, as an interpolated place may be.
+    ///
+    /// Red-check: with corners a third as deep, a middle that reaches under a corner holds
+    /// pixels the curve cuts; without the box between the corners of the longer sides, a pill
+    /// has too little of itself there.
+    #[test]
+    fn the_middle_of_a_shape_holds_whole_pixels_and_most_of_it() {
+        use crate::tests::support::Numbers;
+        use flui_foundation::geometry::Point;
+        use glam::{dmat2, dvec3};
+
+        let is_in_middle = |slot: &ClipSlot, x: f64, y: f64| {
+            let [across_x, down_x, across_y, down_y] = slot.axes.map(f64::from);
+            let at = [across_x * x + across_y * y, down_x * x + down_y * y];
+            let [scale_x, scale_y, offset_x, offset_y] = slot.middle.map(f64::from);
+            (at[0] * scale_x + offset_x).abs() < 1.0 && (at[1] * scale_y + offset_y).abs() < 1.0
+        };
+        let mut least_part = f64::INFINITY;
+        for seed in 1..=1500 {
+            let mut random = Numbers::new(seed);
+            let mut real = |bound: u32| f64::from(random.below(bound * 16)) / 16.0;
+            let half = [4.0 + real(28), 4.0 + real(28)];
+            let bounds = Rect::from_ltrb(-half[0], -half[1], half[0], half[1]);
+            let round = Radius::circular(real(40));
+            let corners = if real(2) < 1.0 {
+                [round; 4]
+            } else {
+                [(); 4].map(|()| Radius::elliptical(real(24), real(24)))
+            };
+            let [tl, tr, br, bl] = corners;
+            let squircle = real(2) < 0.5;
+            let (turn, lean) = if real(2) < 1.0 { (0.0, 0.0) } else { (real(6), real(1) * 0.2) };
+            let linear = dmat2(dvec2(1.0, 0.0), dvec2(lean, 1.0));
+            let linear = glam::DMat2::from_angle(turn) * linear;
+            let transform = DMat4::from_translation(dvec3(40.0 + real(1), 40.0 + real(1), 0.0))
+                * DMat4::from_mat3(glam::DMat3::from_mat2(linear));
+            let rounded = RRect::from_rect_and_corners(bounds, tl, tr, br, bl).normalized();
+            let curved = RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl).normalized();
+            let slot = if squircle {
+                ClipSlot::rsuperellipse(curved, &transform, false)
+            } else {
+                ClipSlot::rrect(rounded, &transform, false)
+            };
+            let Some(slot) = slot else {
+                continue;
+            };
+            let to_local = transform.inverse();
+            let has = |x: f64, y: f64| {
+                let at = to_local.transform_point3(dvec3(x, y, 0.0));
+                let at = Point::new(at.x, at.y);
+                if squircle { curved.contains(at) } else { rounded.contains(at) }
+            };
+            let (mut covered, mut in_middle) = (0, 0);
+            for (x, y) in (0..80).flat_map(|y| (0..80).map(move |x| (x, y))) {
+                let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                covered += u32::from(has(x, y));
+                in_middle += u32::from(is_in_middle(&slot, x, y));
+                let is_told = [(0.25, 0.0), (-0.25, 0.0), (0.0, 0.25), (0.0, -0.25)]
+                    .iter()
+                    .any(|(off_x, off_y)| is_in_middle(&slot, x + off_x, y + off_y));
+                let is_whole = || {
+                    [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+                        .iter()
+                        .all(|(to_x, to_y)| has(x + to_x, y + to_y))
+                };
+                assert!(
+                    !is_told || is_whole(),
+                    "seed {seed}: the pixel at {x}, {y} is cut by {rounded:?} turned {turn}, \
+                     leant {lean}, squircle {squircle}"
+                );
+            }
+            if half.iter().all(|&half| half >= 24.0) {
+                least_part = least_part.min(f64::from(in_middle) / f64::from(covered));
+            }
+        }
+        assert!(least_part >= 0.5, "a middle of {least_part} of its shape");
+
+        // A card of 400 by 300, a pill and a circle.
+        for (width, height, radius, part) in
+            [(400.0, 300.0, 16.0, 0.93), (400.0, 40.0, 20.0, 0.84), (96.0, 96.0, 48.0, 0.46)]
+        {
+            let bounds = Rect::from_ltrb(0.0, 0.0, width, height);
+            let shape = RRect::from_rect_circular(bounds, radius);
+            let slot = ClipSlot::rrect(shape, &DMat4::IDENTITY, false).expect("it has a slot");
+            let [across, down, ..] = slot.middle.map(f64::from);
+            let held = 4.0 / (across * down) / (width * height);
+            assert!(held >= part, "{held} of a box of {width} by {height}, corners of {radius}");
+        }
+        assert!(is_in_middle(&ClipSlot::NONE, 1e6, -1e6), "no clip cuts nothing");
     }
 }
