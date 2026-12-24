@@ -113,9 +113,6 @@ pub use pipeline::{
     LayoutPremise, PaintPanic, PaintPanicSite, PipelineCell, PipelineOwner, TakenPaintPanics,
     TextContextHandle, TextContextMut, TextSource,
 };
-pub use protocol::{
-    BoxChildSize, BoxProtocol, ChildLayout, HitTestContextApi, LayoutContextApi, Protocol,
-    SliverProtocol,
-};
+pub use protocol::{BoxChildSize, BoxProtocol, ChildLayout, Protocol, SliverProtocol};
 pub use traits::RenderObject;
 pub use update::RenderUpdateImpact;

@@ -425,14 +425,9 @@ impl PipelineOwner {
     /// Production disjoint-borrow layout walk.
     ///
     /// Lays out the subtree rooted at `id` with the supplied
-    /// `constraints`, running `RenderObject::perform_layout_raw` against a
-    /// typed [`crate::protocol::RawBoxLayoutContext`] populated with the parent's
-    /// direct children. Returns the parent's computed `Size` on success.
-    ///
-    /// Replaces the recursion shape of `layout_node_with_children`
-    /// (which only walks the dirty tree without invoking per-node
-    /// layout — see the audit comment in that method). The
-    /// pipeline-side `run_layout` outer loop is wired to this method.
+    /// `constraints`, running `RenderObject::perform_layout_raw` of each node over the
+    /// erased answers of the walk ([`crate::protocol::ErasedLayoutContext`]). Returns the
+    /// root's computed `Size` on success. `run_layout` calls it for each dirty root.
     ///
     /// # Mechanism (a lease, nodes acquired on demand)
     ///
@@ -450,13 +445,13 @@ impl PipelineOwner {
     ///    refuses a cycle or an id that is not a child of the frame asking.
     ///    The leaf path delegates to
     ///    [`RenderEntry::layout_leaf_only`](crate::storage::RenderEntry::layout_leaf_only).
-    ///    The non-leaf path constructs a Direct-storage `RawBoxLayoutContext`
-    ///    via the erased driver context ([`crate::protocol::DriverBoxLayoutContext`]) with a closure
-    ///    that captures `&SubtreeArena` (`!Send`, and never needs to be: it
+    ///    The non-leaf path builds the walk's driver context
+    ///    ([`crate::protocol::DriverBoxLayoutContext`]) over the node's child states, with
+    ///    a closure that captures `&SubtreeArena` (`!Send`, and never needs to be: it
     ///    runs on this thread) and re-enters `layout_subtree_borrowed` for
-    ///    each child. The bridge in `traits/render_box.rs` reconstructs
-    ///    a typed `RawBoxLayoutContext<T::Arity, T::ParentData>` (Proxy
-    ///    variant) and forwards to `RenderBox::perform_layout`.
+    ///    each child. `perform_layout_raw` wraps it in the typed
+    ///    [`BoxLayoutContext`](crate::context::BoxLayoutContext) of the object's arity and
+    ///    parent data and calls `RenderBox::perform_layout`.
     ///    Synchronous `ctx.layout_child(i, c)` calls dispatch through
     ///    the callback, recursing into the child's subtree, which the
     ///    callee enters in turn.
@@ -515,19 +510,12 @@ impl PipelineOwner {
     /// - **Stale tree state** (id not in tree → `NodeNotFound`; id is
     ///   present but wrong protocol → `ProtocolMismatch`).
     ///
-    /// # ParentData scope (current limitation)
+    /// # Parent data
     ///
-    /// The pipeline-side Direct `RawBoxLayoutContext` is parameterised over
-    /// [`crate::parent_data::BoxParentData`], so widgets whose `T::ParentData` is the default
-    /// (`RenderPadding`, `RenderCenter`, `RenderColoredBox`,
-    /// `RenderOpacity`, `RenderTransform`, `RenderSizedBox`) drive
-    /// through correctly. Non-default parent-data types (e.g.,
-    /// `FlexParentData` on `RenderFlex`) trigger a
-    /// `RawBoxLayoutContext::from_erased` debug-assert mismatch in debug builds
-    /// and silently fail to downcast in release builds. Pipeline-driven
-    /// flex layout is out of scope for this method; per-render-object
-    /// `T::ParentData` dispatch lands as a Core.1 follow-up alongside the
-    /// real `RenderFlex` slice integration.
+    /// The driver context lends each child's parent data untyped, from the child's own
+    /// state. The typed context names `T::ParentData` and refuses, in a debug build, children
+    /// whose parent data is of another type; the element tree refuses such a pair at attach,
+    /// before any layout.
     ///
     /// # Cycle / depth safety
     ///

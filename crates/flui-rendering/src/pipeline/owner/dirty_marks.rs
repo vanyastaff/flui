@@ -222,45 +222,14 @@ impl PipelineOwner {
         self.scheduler.clear_all();
     }
 
-    /// Drains the mid-phase side queue into the active `dirty` set.
-    ///
-    /// Thin forwarder to `DirtyTracker::drain_mid_marks`. Available for
-    /// external callers (e.g. `flui-app`, integration tests) that need to
-    /// drain mid-marks between phase invocations without going through the
-    /// full phase-exit flow. The `run_*` phase methods drain via
-    /// `DirtyTracker::exit_phase` internally and do NOT call this method.
-    #[must_use]
-    pub fn drain_mid_layout_marks(&mut self) -> usize {
-        self.scheduler.drain_mid_marks()
-    }
-
-    /// Directly seed a pending child-build request for wiring tests.
-    ///
-    /// Mirrors the internal push that `SubtreeArena::request_child_build`
-    /// performs during layout, so a cross-crate test (e.g. `flui-app`) can
-    /// verify `service_child_requests` wiring without building a full
-    /// lazy-sliver tree. Gated behind the `testing` feature (plus this crate's
-    /// own `test` cfg) so it never lands in a normal/release build; downstream
-    /// crates opt in via `flui-rendering = { features = ["testing"] }` in their
-    /// dev-dependencies, exactly as the render-object `testing` harness does.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn push_pending_child_request_for_test(
-        &mut self,
-        sliver_id: flui_foundation::RenderId,
-        index: usize,
-    ) {
-        self.pending_child_requests.push((sliver_id, index));
-    }
-
     /// Whether `id` is currently bounded-retry layout-poisoned (see the
     /// crate-internal `LayoutPoison` bounded-retry state).
     ///
     /// Test-only oracle for the bounded-retry suite
     /// (`tests/layout_poison.rs`): no production reader exists. The layout
     /// walk itself consults `LayoutPoison` directly (`subtree_arena.rs`),
-    /// never through this accessor. Gated the same way as
-    /// [`push_pending_child_request_for_test`](Self::push_pending_child_request_for_test)
-    /// so it never lands in a normal/release build.
+    /// never through this accessor. Gated behind the `testing` feature (plus this crate's
+    /// own `test` cfg) so it never lands in a normal/release build.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn is_layout_poisoned(&self, id: RenderId) -> bool {

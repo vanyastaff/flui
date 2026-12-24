@@ -4,7 +4,7 @@
   `RenderSliverList`, …) and the configuration types they take, as Flutter's rendering library
   exports them. Each built-in widget's `RenderView::RenderObject` is now a path an author can write.
 - `flui::rendering` re-exports the render-contract types its own items name: the `Protocol`
-  associated types (`BoxLayout`, `SliverLayout`, `ProtocolConstraints`, `ChildState`, …),
+  trait itself,
   `LayoutContext`, `HitTestContext`, `PaintAnchor`, `PaintFragment`, `FragmentRecorder`,
   `GrowthDirection`, `InputRegionSink`, `SemanticsClip`, `DirtySendError` and the
   parent-data types a sliver cross axis takes. Each was reachable only by an internal crate path.
@@ -39,7 +39,7 @@
   `HandlerCall`.
 - Also `#[non_exhaustive]` (ADR-0329): the semantics `SemanticsCollectionOrigin`, and the
   runtime's `Privacy`, `CommandSendError` and `UiCommand`.
-- Also `#[non_exhaustive]` (ADR-0329): the rendering `UsageByParent`, `SemanticsClip`, `DrawKind`
+- Also `#[non_exhaustive]` (ADR-0329): the rendering `SemanticsClip`, `DrawKind`
   and `ParentDataSeed`, and the engine's raster-executor commands, slot states, health, failures and
   errors (`RasterCommand`, `SlotTarget`, `SlotChange`, `SlotVisibility`, `SlotPhase`, `SlotFailure`,
   `ExecutorHealth`, `DeviceHealth`, `RasterSendError`) and

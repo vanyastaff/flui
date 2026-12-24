@@ -167,7 +167,7 @@ pub fn build_boundary_tree_painted_once(n: usize) -> (PipelineOwner, SceneHost, 
     let (painted, warm_up) = scene.drive(&mut owner, |owner, writer| {
         owner.layout_pass().into_paint().run_paint(writer)
     });
-    painted.expect("the first paint must succeed on a freshly composited tree");
+    painted.expect("the first paint must succeed on a laid-out tree");
     drop(warm_up);
     (owner, scene, leaf_ids)
 }
@@ -200,7 +200,7 @@ pub fn build_nested_boundary_tree_painted_once(n: usize) -> (PipelineOwner, Scen
     let (painted, warm_up) = scene.drive(&mut owner, |owner, writer| {
         owner.layout_pass().into_paint().run_paint(writer)
     });
-    painted.expect("the first paint must succeed on a freshly composited tree");
+    painted.expect("the first paint must succeed on a laid-out tree");
     drop(warm_up);
     (owner, scene, caret)
 }
@@ -271,7 +271,7 @@ pub fn build_effect_tree(
     let (painted, warm_up) = scene.drive(&mut owner, |owner, writer| {
         owner.layout_pass().into_paint().run_paint(writer)
     });
-    painted.expect("the first paint must succeed on a freshly composited tree");
+    painted.expect("the first paint must succeed on a laid-out tree");
     drop(warm_up);
     (owner, scene, effect_id)
 }
