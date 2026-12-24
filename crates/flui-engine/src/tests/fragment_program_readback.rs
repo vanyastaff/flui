@@ -14,7 +14,11 @@ use flui_painting::{
     styling::Color,
 };
 
-use crate::painter::FramePainter;
+use crate::{
+    device::{domain::DeviceDomain, pipeline_device::PipelineSource},
+    painter::FramePainter,
+    pipelines::registered::ProgramTable,
+};
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
@@ -77,13 +81,16 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
     )
     .expect("bounded `for` loop is accepted by Naga AST allow-list");
 
-    let mut painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
+    let domain = DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
+    let source = PipelineSource::new(None, domain.pipeline_table());
+    let programs = ProgramTable::default();
+    let mut painter = FramePainter::with_source(
+        domain,
+        source,
+        programs.clone(),
         wgpu::TextureFormat::Rgba8Unorm,
         (64, 64),
     );
-    let _ = painter.take_pipeline_builds();
 
     let (target, view) = crate::tests::support::create_sampleable_target(
         &device,
@@ -109,9 +116,8 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
     painter.finish_frame();
     assert_eq!(
         painter.take_pipeline_builds(),
-        4,
-        "the frame builds the program's pipeline and the three image-shader pipelines the \
-         program cache is made with"
+        1,
+        "the program's pipeline is the one the frame draws with"
     );
     let loop_bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(
@@ -120,7 +126,7 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         "bounded `for` loop fragment program accumulates 4 * 0.25 = 1.0 green"
     );
 
-    // 3. With the program registered, the program's draw builds no pipeline,
+    // 3. Registered and found ahead, the program builds no pipeline as it is drawn,
     //    and both `Shader::Fragment` (top half) and `Shader::Image` (bottom half) read back.
     let custom_prog = FragmentProgram::try_new(
         "uv_tint_shader",
@@ -131,14 +137,13 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         16,
     )
     .expect("valid custom fragment program");
-    let registered = crate::pipelines::registered::Programs::default()
-        .with(crate::ProgramDraws::new(custom_prog.clone()))
+    programs
+        .register(crate::ProgramDraws::new(custom_prog.clone()))
         .expect("an empty list takes a program");
-    painter.pipelines_mut().adopt_programs(&registered);
-    painter
-        .pipelines_mut()
-        .build_programs(&device)
-        .expect("custom fragment program precompiles cleanly");
+    for key in programs.pipeline_keys() {
+        let set = painter.pipelines_mut().current_mut();
+        set.find_registered_program(&device, key);
+    }
     let _ = painter.take_pipeline_builds();
 
     // 2x1 Red/Blue image tiled `Repeat` along X (8px per texel) and `Decal` along Y
@@ -189,9 +194,9 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
 
     assert_eq!(
         painter.take_pipeline_builds(),
-        1,
-        "the precompiled program and the image shader build no pipeline; the one build is the \
-         rounded clip's mask pipeline, which no warm-up built for this painter"
+        2,
+        "the program's pipeline was built ahead; the frame builds the rounded clip's mask \
+         pipeline and the image shader's"
     );
 
     let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);

@@ -1181,22 +1181,18 @@ fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
     painter.finish_frame();
 }
 
-/// Once `GpuContext::step_warmup` has drained every held set's deferred key
-/// space, subsequent calls (such as `end_turn`'s post-frame 2 ms slice on
-/// wasm32) perform zero heap allocations and build zero pipelines; registering
-/// a new fragment program or selecting a new target format wakes `step_warmup`
-/// back up, after which post-completion calls return to zero allocations.
+/// Once `GpuContext::step_warmup` has built the queue, a further call (the slice after a frame
+/// on wasm32) allocates nothing and answers that nothing is left; a registered program and a
+/// new target format wake it, and after what they queued is built it allocates nothing again.
 ///
-/// Red-check: omit `deferred_complete` fast-path checking in `step_warmup` and
-/// every post-completion call allocates `Vec`s inside `PipelineSet::deferred`.
+/// Red-check: name each call with a `format!` in `PipelineWarmup::step` and a call on an empty
+/// queue allocates.
 #[test]
 fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
     let _guard = HEAP_LOCK.lock();
     use flui_engine::{
         ProgramDraws,
-        testing::{
-            noop_context_for_step_warmup, select_context_format, take_context_pipeline_builds,
-        },
+        testing::{noop_context_for_step_warmup, order_context_format},
         wgpu,
     };
     use flui_painting::paint::FragmentProgram;
@@ -1208,7 +1204,6 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
         assert!(slices < 1_000, "deferred warmup is bounded");
     }
     assert!(slices > 1, "initial warmup spans multiple slices");
-    assert_eq!(take_context_pipeline_builds(&mut context), 0);
 
     let (spent, more) =
         HeapCounts::during(|| context.step_warmup(web_time::Duration::from_secs(60)));
@@ -1222,7 +1217,6 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
         (0, 0, 0),
         "completed step_warmup must perform 0 heap allocations, got {spent:?}"
     );
-    assert_eq!(take_context_pipeline_builds(&mut context), 0);
 
     // Registering a new fragment program invalidates completion once, wakes
     // `step_warmup` on a newly selected target format, and returns to 0
@@ -1256,9 +1250,9 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
     );
 
     // Adding a second target format (`Bgra8Unorm`) wakes `step_warmup` to build
-    // the registered program and deferred list for that format, then returns to
+    // the registered program and the queue for that format, then returns to
     // 0 allocations again.
-    select_context_format(&mut context, wgpu::TextureFormat::Bgra8Unorm);
+    order_context_format(&mut context, wgpu::TextureFormat::Bgra8Unorm);
     assert!(
         context.step_warmup(web_time::Duration::ZERO),
         "new target format wakes step_warmup back up"

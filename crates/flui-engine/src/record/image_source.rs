@@ -2,6 +2,8 @@
 
 use flui_painting::paint::ColorFilter;
 
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
+
 /// A uniform is also the batch identity: two draws only share a batch when all
 /// effective filter parameters agree. Images keep their original texture key.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,6 +148,10 @@ impl ImageSourceFilter {
 
 use bytemuck::Zeroable;
 
-pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    generated::image_source_filter_layout::WgpuBindGroup0::get_bind_group_layout(device)
+/// The group an image's colour filter is bound at.
+pub(crate) fn layout(gpu: PipelineDevice<'_>) -> GroupLayout {
+    gpu.bind_group_layout(
+        "Image Source Filter Layout",
+        generated::image_source_filter_layout::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+    )
 }

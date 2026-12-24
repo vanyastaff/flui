@@ -1774,11 +1774,14 @@ mod debug_overlay_tests {
         };
         let mut slot =
             ScriptedWindowSlot::srgb8(&renderer, (32, 32)).expect("scripted slot attaches");
+        let scene = solid_scene((32, 32), Color::rgb(30, 60, 90));
+        slot.render(&scene, DamageRegion::Full(FullReason::FirstFrame))
+            .expect("a frame without overlays builds what the scene draws with");
+        let _ = slot.take_last_counters();
         slot.set_debug_overlays(DebugOverlays::DAMAGE)
             .expect("enable DAMAGE overlay");
         slot.refuse_next_overlay_pipeline();
 
-        let scene = solid_scene((32, 32), Color::rgb(30, 60, 90));
         let dropped = Arc::new(AtomicUsize::new(0));
         let subscriber = GpuEventSubscriber {
             wanted: "debug_overlay_dropped",
@@ -1808,9 +1811,8 @@ mod debug_overlay_tests {
             0
         );
 
-        // `refuse_next_overlay_pipeline` evicted the cached pipeline: the next
-        // frame rebuilds it on demand via `Asked::Ahead` (`pipeline_builds == 0`)
-        // and draws the red outline.
+        // The next frame draws the red outline, and a build of its pipeline is none of the
+        // frame's.
         let outcome2 = slot
             .render(&scene, DamageRegion::Full(FullReason::SurfaceChanged))
             .expect("next frame presents");
@@ -1820,7 +1822,7 @@ mod debug_overlay_tests {
                 .expect("frame 2 counters")
                 .pipeline_builds,
             0,
-            "rebuilding an evicted overlay pipeline must not increment RasterCounters::pipeline_builds"
+            "the pipeline of the marks counts no build of the frame"
         );
         let presented2 = slot.read_presented_bytes().expect("second readback");
         assert_eq!(rgba_at(&presented2, 32, 0, 0), [255, 56, 56, 255]);

@@ -11,7 +11,6 @@ use crate::{
     executor::SlotId,
     gpu_context::GpuContext,
     painter::FramePainter,
-    pipelines::WarmupScope,
 };
 
 /// What a slot's frame made ready before its frame protocol opens the
@@ -25,28 +24,26 @@ pub(super) struct PreparedFrame {
 
 impl GpuContext {
     /// Makes a frame of `slot` ready under an error window of its own: the
-    /// slot's external textures are put on the device, and the painter, its
-    /// pipelines warmed as `warmup` orders, and the blitter checked out,
-    /// built when none is kept. All of it runs before the frame protocol
-    /// opens the frame's window, so an allocation the device refused here
-    /// would otherwise be logged and fail a later frame as a stranger's
-    /// `Validation`.
+    /// slot's external textures are put on the device, and the painter and the
+    /// blitter are checked out, made when none is kept. All of it runs before
+    /// the frame protocol opens the frame's window, so an allocation the
+    /// device refused here would otherwise be logged and fail a later frame
+    /// as a stranger's `Validation`.
     ///
     /// A panic of the steps is resumed after the slot's textures left the
     /// device when the window caught a fault, which is kept for the executor
     /// (`RasterBackend::take_unwound_fault`).
     ///
     /// # Errors
-    /// [`Error::Gpu`] with the first fault the steps raised: the painter,
-    /// its pipelines and the blitter are dropped, since what they made may
-    /// be what the device refused, and the slot's textures leave the device,
-    /// so the next frame builds and uploads them again.
+    /// [`Error::Gpu`] with the first fault the steps raised: the painter
+    /// and the blitter are dropped, since what they made may be what the
+    /// device refused, and the slot's textures leave the device, so the next
+    /// frame builds and uploads them again.
     pub(super) fn prepare_frame(
         &mut self,
         slot: SlotId,
         format: wgpu::TextureFormat,
         size: (u32, u32),
-        warmup: WarmupScope,
         error_scopes: Option<&mut crate::device::error_scopes::FrameScopeCollector>,
     ) -> Result<PreparedFrame> {
         let mut scopes = error_scopes
@@ -63,7 +60,7 @@ impl GpuContext {
                     let source = this.pipeline_source();
                     SurfaceBlitter::with_domain(std::sync::Arc::clone(&this.domain), source)
                 });
-                let painter = this.take_painter(format, size, warmup);
+                let painter = this.take_painter(format, size);
                 (painter, blit)
             });
             PreparedFrame {
@@ -105,9 +102,8 @@ impl GpuContext {
     }
 
     /// Lets go of `painter`, whose frame the device refused, as of a painter
-    /// whose frame unwound: its caches, atlas and recordings go and its
-    /// pipelines stay for the next painter (ADR-0305 §7). A panic in the drop
-    /// joins `caught`.
+    /// whose frame unwound: its caches, atlas and recordings go (ADR-0305
+    /// §7). A panic in the drop joins `caught`.
     pub(super) fn reset_faulted_painter(
         &mut self,
         slot: SlotId,
@@ -115,7 +111,7 @@ impl GpuContext {
         caught: &mut FirstPanic,
         fault: GpuFault,
     ) {
-        self.keep_pipelines(painter, caught);
+        self.drop_torn_painter(painter, caught);
         let _settled = caught.contain(|| self.after_fault(slot, fault));
     }
 
@@ -144,10 +140,14 @@ impl GpuContext {
     /// `slot`'s external textures leave the device, since an upload of
     /// theirs may be what the device refused, and a frame out of memory also
     /// gives back what the ledger's order takes under `Critical` pressure
-    /// (`GpuContext::give_back_memory`): the blitter's pipelines and sampler,
-    /// what the device holds for work it finished (ADR-0464 §1: a shown
-    /// window holds one retained image with no spare to drop), and the compiled
-    /// shaders, one of which may be what it had no memory for.
+    /// (`GpuContext::give_back_memory`) and what the device holds for work it
+    /// finished (ADR-0464 §1: a shown window holds one retained image with no
+    /// spare to drop).
+    ///
+    /// The device's table of pipelines keeps none the device refused, seen as
+    /// it was built. A browser's WebGPU answers after the frame, so there any
+    /// fault may name a pipeline: the table is emptied and the slots order
+    /// theirs anew (ADR-0513, Failure paths).
     fn after_fault(&mut self, slot: SlotId, fault: GpuFault) {
         if let Some(kept) = self
             .slots
@@ -156,22 +156,30 @@ impl GpuContext {
         {
             kept.leave_device(Some(slot));
         }
+        // It may hold the pipeline the device refused, where the table keeps
+        // none.
+        self.blit = None;
         if fault == GpuFault::OutOfMemory {
-            self.domain.shader_modules().forget();
             self.give_back_memory(MemoryPressureLevel::Critical);
+        }
+        if self.domain.uses_error_scopes() {
+            self.warmup = None;
+            self.domain.pipeline_table().forget();
+            self.programs.forget_built();
+            self.order_again();
         }
     }
 
     /// Resets the context and `slot`'s retained state after a browser WebGPU
     /// error scope reports `fault` late for an already settled frame
-    /// (ADR-0460 §1, §2; ADR-0464 §2): lets the shared painter go while keeping
-    /// its pipelines, drops `slot`'s retained target, marks a full repaint owed
+    /// (ADR-0460 §1, §2; ADR-0464 §2): lets the shared painter go,
+    /// drops `slot`'s retained target, marks a full repaint owed
     /// in `slot`'s damage tracker, lets `slot`'s external textures leave the
     /// device, and under `OutOfMemory` reclaims as under `Critical` pressure.
     pub(super) fn apply_slot_late_fault(&mut self, slot: SlotId, fault: GpuFault) {
         let mut caught = FirstPanic::new();
         if let Some(painter) = self.painter.take() {
-            self.keep_pipelines(painter, &mut caught);
+            self.drop_torn_painter(painter, &mut caught);
         }
         {
             let Self {

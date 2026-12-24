@@ -136,27 +136,26 @@ impl GpuResources {
     /// give or take a half, and 128 MiB of edges laid out.
     const CLIP_WORK: usize = 1 << 26;
 
-    /// The resource managers of a test that builds no pipeline library: the
-    /// mipmap downsampler is built here, outside the driver's cache.
+    /// The resource managers of a test, whose image cache finds its pipelines
+    /// in the device's table, outside the driver's cache.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
-        let mipmaps = mipmap::GpuMipmapGenerator::new(
-            crate::device::pipeline_device::PipelineSource::new(None, domain.shader_modules())
-                .ahead(domain.device()),
-        );
-        Self::with_mipmaps(domain, mipmaps)
+        let source =
+            crate::device::pipeline_device::PipelineSource::new(None, domain.pipeline_table());
+        Self::with_source(domain, source)
     }
 
-    /// Construct all four resource managers; the image cache generates mip
-    /// levels with `mipmaps`, which the pipeline library built (ADR-0456 §6).
+    /// Construct all four resource managers; the image cache finds the
+    /// pipelines that draw mip levels through `source`.
     ///
     /// `layer_texture_pool` is built **last** because it consumes `device` by
     /// value (`TexturePool::with_capacity(device, …)`); the other three clone
     /// the `Arc` first.
-    pub(crate) fn with_mipmaps(
+    pub(crate) fn with_source(
         domain: Arc<crate::device::domain::DeviceDomain>,
-        mipmaps: mipmap::GpuMipmapGenerator,
+        source: crate::device::pipeline_device::PipelineSource,
     ) -> Self {
+        let mipmaps = mipmap::GpuMipmapGenerator::new(domain.device(), source);
         let device = Arc::clone(domain.device());
         let queue = Arc::clone(domain.queue());
         let buffer_pool = BufferPool::new(Arc::clone(&device));

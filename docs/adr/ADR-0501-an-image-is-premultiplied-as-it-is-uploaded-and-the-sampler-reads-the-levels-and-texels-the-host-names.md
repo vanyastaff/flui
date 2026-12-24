@@ -93,8 +93,8 @@ pixel and every picture is still the one the walk draws.
   image used both ways has two entries.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
   `TexelRoute::Walked` for straight ones. The route is part of the pipeline's key, so a batch breaks
-  where it changes and neither shader carries the other's code. The first set of a format holds the
-  sampled route, and the walked one heads the list its worker builds (ADR-0456 §3, §6).
+  where it changes and neither shader carries the other's code. The likely list of the warm-up holds the
+  sampled route, and the walked one is near the head of the rest (ADR-0513 §4).
 
 ### §2. The host names what a draw reads
 
@@ -204,9 +204,9 @@ pixel and every picture is still the one the walk draws.
   shows: at an alpha of a quarter a step of the sample is four of the filtered colour. Skia and Impeller
   keep the same bytes.
 - **Bad:** a filtered image whose filter is not linear changes along edges of translucent parts.
-- **Bad:** an offscreen slot and a headless renderer build the first set alone, so the first walked
+- **Bad:** an offscreen slot and a headless renderer build nothing ahead (ADR-0513 §4), so the first walked
   image they draw costs its frame a pipeline.
-- **Bad:** the first set's shader asks each pixel whether the image has a range. Without the question
+- **Bad:** the sampled route's shader asks each pixel whether the image has a range. Without the question
   an image that has none takes 1 to 5 % less there; composites of their own for them would save it, at
   as many pipelines again.
 - **Bad:** a decal ends softly on both sides of its edge, over the reach of the read (one texel of the level
@@ -233,8 +233,8 @@ pixel and every picture is still the one the walk draws.
   - `an_image_shader_reads_its_tiled_plane` (`painter/tests/image_sampling.rs`), which draws every quality
     under pairs of tile modes, premultiplied and straight, beside the tiled plane weighed in `f64`, and
     `textured_vertices.rs` for a mesh's own coordinates;
-  - `the_first_set_draws_an_image_of_bytes_at_every_quality` (`gpu_context/warm_up_tests.rs`): a first
-    frame waits for no pipeline to draw a translucent image, with a range or without.
+  - `an_image_of_bytes_draws_with_one_pipeline_at_every_quality` (`gpu_context/warm_up_tests.rs`): one
+    likely pipeline draws a translucent image, with a range or without.
 - The PC's timings are taken by hand before a change of these shaders is merged; no test reads a time.
 
 ## Pros and cons of the options

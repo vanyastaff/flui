@@ -24,6 +24,7 @@
 //! the numbering every blend shader shares through `blend_math.wgsl`.
 
 use super::generated::mode;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
 // ── Byte-identity gate ────────────────────────────────────────────────────────
 //
@@ -84,7 +85,7 @@ pub(crate) struct ModePipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached bind-group layout for group 0 (uniform + source texture + sampler).
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     /// Shared nearest `ClampToEdge` sampler reused across draws.
     pub(crate) sampler: wgpu::Sampler,
 }
@@ -92,11 +93,14 @@ pub(crate) struct ModePipeline {
 impl ModePipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout = mode::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let bind_group_layout = gpu.bind_group_layout(
+            "mode layout",
+            mode::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {

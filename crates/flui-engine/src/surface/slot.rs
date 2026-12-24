@@ -938,6 +938,15 @@ impl WindowSlot {
         self.configured.as_ref().map(Configured::target)
     }
 
+    /// The formats the next frame draws in and presents to; `None` while the
+    /// slot is not configured.
+    pub(crate) fn formats(&self) -> Option<SlotFormats> {
+        self.configured.as_ref().map(|configured| SlotFormats {
+            working: configured.color.working_format(),
+            presented: configured.config.format,
+        })
+    }
+
     /// Marks bounds owed by newly registered external textures on this
     /// window's damage tracker (ADR-0463 §3).
     pub(crate) fn mark_owed_pixel_rects(

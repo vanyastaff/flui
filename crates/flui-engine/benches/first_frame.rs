@@ -9,7 +9,8 @@
 //!
 //! `FLUI_BENCH_BUILD_MS` stands for the application's first build between the
 //! device and the first frame (default 0): the pipeline warm-up overlaps it
-//! (ADR-0456 §6), so the first capture waits only for what is left.
+//! only in part, since a renderer without a window orders the registered programs alone
+//! (ADR-0513 §4): the first capture builds what it draws with.
 use std::time::{Duration, Instant};
 
 use flui_engine::HeadlessRenderer;

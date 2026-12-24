@@ -6,7 +6,7 @@
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) (the
   `RenderGraph` that schedules, aliases and discards the chain's passes),
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the
-  chain's three pipelines join the worker's list, none is built on a warm frame)
+  chain's three pipelines join the warm-up's list, none is built on a warm frame)
 - **Sources:** `google/skia` main, read 2026-12-10: `src/utils/SkShadowUtils.cpp`
   (`kConcaveBlurOnly_ShadowFlag`, the blur fallback) and `src/utils/SkShadowTessellator.cpp`;
   `flutter/flutter@b568f332e548921f4e5eefffa3c5996711e2ed60` ("New optimized general convex path
@@ -106,9 +106,9 @@ draws it at the offset, tinted by the colour, under the recorded clip and scisso
 
 ### §3 Pipelines
 
-`PathShadowPipeline` (the mask and both blurs, three pipelines of one module) is the deferred entry
-`DeferredPipeline::PathShadow`, second in the worker's list after the clip masks. A frame that
-outruns the worker builds it through `PipelineDevice::on_frame` and counts it.
+`PathShadowPipeline` (the mask and both blurs, three pipelines of one module) is the entry
+`DeferredPipeline::PathShadow` of the warm-up's list (ADR-0513 §4). A frame that
+outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
 
 ### Consequences
 

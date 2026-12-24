@@ -85,7 +85,6 @@ impl GpuReplay {
             return Ok(());
         };
         Self::admit_backdrop(op, &draw, max_extent, ctx.resources)?;
-        ctx.pipelines.ensure_filters(ctx.device);
 
         let pad = draw
             .read

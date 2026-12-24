@@ -19,7 +19,11 @@ use bytemuck::{Pod, Zeroable};
 
 use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
-    device::RenderTarget,
+    device::{
+        RenderTarget,
+        pipeline_device::PipelineDevice,
+        pipeline_table::{GroupLayout, PipelineLayout},
+    },
     error::{Error, Result},
     graph::frame::COVERAGE_FORMAT,
     record::command_ir::PathShadowOp,
@@ -58,17 +62,13 @@ pub(crate) struct PathShadowPipeline {
     blur_coverage: wgpu::RenderPipeline,
     /// One blur pass from coverage into the premultiplied tile.
     blur_tile: wgpu::RenderPipeline,
-    mask_layout: wgpu::BindGroupLayout,
-    blur_layout: wgpu::BindGroupLayout,
+    mask_layout: GroupLayout,
+    blur_layout: GroupLayout,
 }
 
 impl PathShadowPipeline {
     /// Builds the mask and both blur pipelines, the last writing `tile_format`.
-    pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
-        tile_format: wgpu::TextureFormat,
-    ) -> Self {
-        let device = gpu.device();
+    pub(crate) fn new(gpu: PipelineDevice<'_>, tile_format: wgpu::TextureFormat) -> Self {
         let uniform = |binding: u32, visibility: wgpu::ShaderStages, size: usize| {
             wgpu::BindGroupLayoutEntry {
                 binding,
@@ -81,17 +81,17 @@ impl PathShadowPipeline {
                 count: None,
             }
         };
-        let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Path Shadow Mask Bind Group Layout"),
-            entries: &[uniform(
+        let mask_layout = gpu.bind_group_layout(
+            "Path Shadow Mask Bind Group Layout",
+            &[uniform(
                 2,
                 wgpu::ShaderStages::VERTEX,
                 std::mem::size_of::<MaskUniforms>(),
             )],
-        });
-        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Path Shadow Blur Bind Group Layout"),
-            entries: &[
+        );
+        let blur_layout = gpu.bind_group_layout(
+            "Path Shadow Blur Bind Group Layout",
+            &[
                 uniform(
                     0,
                     wgpu::ShaderStages::FRAGMENT,
@@ -118,14 +118,10 @@ impl PathShadowPipeline {
                     count: None,
                 },
             ],
-        });
+        );
         let shader = gpu.shader_module("Path Shadow Shader", crate::shaders::PATH_SHADOW);
-        let layout_of = |layout: &wgpu::BindGroupLayout| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Path Shadow Pipeline Layout"),
-                bind_group_layouts: &[Some(layout)],
-                immediate_size: 0,
-            })
+        let layout_of = |layout: &GroupLayout| {
+            gpu.pipeline_layout("Path Shadow Pipeline Layout", &[Some(layout)])
         };
         let mask_pipeline_layout = layout_of(&mask_layout);
         let blur_pipeline_layout = layout_of(&blur_layout);
@@ -139,35 +135,38 @@ impl PathShadowPipeline {
             }],
         })];
         let build = |label: &'static str,
-                     layout: &wgpu::PipelineLayout,
+                     layout: &PipelineLayout,
                      vertex: (&'static str, &[Option<wgpu::VertexBufferLayout<'_>>]),
                      fragment: &'static str,
                      format: wgpu::TextureFormat| {
-            gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex.0),
-                    buffers: vertex.1,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+            gpu.render_pipeline(
+                layout,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: None,
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some(vertex.0),
+                        buffers: vertex.1,
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(fragment),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::REPLACE),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         Self {
             mask: build(

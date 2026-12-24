@@ -13,7 +13,7 @@
     `Path` so crossing segments share one depth step
   - [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
     for §1's `ProgramDraws` mesh form and §6's deferred list and pipeline count only: `ProgramDraws`
-    gains single-coverage stroked mesh draws, and `PipelineSet::deferred` warms the closed built-in
+    gains single-coverage stroked mesh draws, and the warm-up's list holds the closed built-in
     `Depth16Unorm` `StrokeDepth::Present` variants
 - **Related:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   (the four-sample pass and subpixel stroke alpha scaling this decision runs inside),
@@ -317,12 +317,11 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
   meshes at `Samples::Four` (and at `Samples::One` on demand when downgraded).
 
 Every depth-bearing variant reuses the compiled `wgpu::ShaderModule` of its depth-free twin.
-`PipelineSet::new` stays at 24 eager one-sample pipelines (`FIRST_SET_PIPELINES == 24`, cold first
-frame unchanged). `PipelineSet::deferred` (`pipelines/deferred.rs`) warms the entire closed
-built-in `StrokeDepth::Present` key space off the frame thread through `wgpu::PipelineCache`
+The warm-up's list (`DeferredPipeline::unlikely`, ADR-0513 §4) holds the entire closed built-in
+`StrokeDepth::Present` key space, built off the frame thread through `wgpu::PipelineCache`
 (superseding ADR-0456 §6's deferred count while preserving ADR-0456's `pipeline_builds == 0`
-invariant for every built-in 2D draw once warmed, and warming registered stroked-mesh fragment
-programs under `DeferredPipeline::Programs`).
+invariant for every built-in 2D draw once warmed); none of it is among the likely pipelines a first frame
+draws with. The registered stroked-mesh fragment programs are built ahead with the other programs.
 
 ### Targets
 
@@ -348,8 +347,8 @@ programs under `DeferredPipeline::Programs`).
 - Bad, because a pass that draws one small translucent stroke on a full-window target attaches and
   clears a target-sized 4-sample `Depth16Unorm` buffer (`66,355,200` B transient at `3840x2160`,
   reduced to the damage rect's 64 px-aligned size on partial frames once `ADR-0464` lands).
-- Bad, because `PipelineSet::deferred` warms `Depth16Unorm` PSO twins over existing shader modules,
-  growing the background deferred list while keeping `FIRST_SET_PIPELINES` at 24.
+- Bad, because the warm-up builds `Depth16Unorm` twins over existing shader modules, which grows the rest
+  of its list and none of the likely one (ADR-0513 §4).
 - Bad, because consecutive `SingleCoverage::Required` strokes do not merge into one `draw_indexed`
   call: each issues its own `set_viewport` and `draw_indexed` inside the shared render pass.
 

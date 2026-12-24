@@ -16,23 +16,15 @@ use crate::{
     resources::{GpuResources, texture_pool::PooledTexture},
 };
 
-/// The pipeline that draws the tiles of a mask. Built at its first mask, or
-/// ahead of the frames by the warm-up worker (ADR-0456 §6).
-#[derive(Clone, Debug, Default)]
+/// The pipeline that draws the tiles of a mask, found at a set's first mask
+/// or by the warm-up (ADR-0513).
+#[derive(Debug, Default)]
 pub(crate) struct ClipMaskPipeline(std::cell::OnceCell<wgpu::RenderPipeline>);
 
 impl ClipMaskPipeline {
-    /// Builds the pipeline if it is still to be built.
-    pub(crate) fn build(&self, gpu: PipelineDevice<'_>) -> &wgpu::RenderPipeline {
+    /// Finds the pipeline, or builds it.
+    pub(crate) fn find(&self, gpu: PipelineDevice<'_>) -> &wgpu::RenderPipeline {
         self.0.get_or_init(|| create_pipeline(gpu))
-    }
-
-    /// Takes the pipeline of `other` when this one has none.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn absorb(&self, other: Self) {
-        if let Some(built) = other.0.into_inner() {
-            let _ = self.0.set(built);
-        }
     }
 
     /// Draws `tiles` into a mask of `extent` pixels, whose others are zero.
@@ -44,9 +36,8 @@ impl ClipMaskPipeline {
         tiles: &MaskTiles,
         extent: (u32, u32),
     ) -> Result<PooledTexture> {
-        let first_use = usize::from(self.0.get().is_none());
-        resources.reserve_prepared(PreparedCost::objects(2 + first_use))?;
-        let pipeline = self.build(gpu);
+        resources.reserve_prepared(PreparedCost::objects(2))?;
+        let pipeline = self.find(gpu);
         let texture = resources.layer_texture_pool_mut().acquire(
             extent.0,
             extent.1,
@@ -90,39 +81,36 @@ impl ClipMaskPipeline {
 
 fn create_pipeline(gpu: PipelineDevice<'_>) -> wgpu::RenderPipeline {
     let shader = gpu.shader_module("Clip Mask Tiles", crate::shaders::CLIP_MASK);
-    let layout = gpu
-        .device()
-        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let layout = gpu.pipeline_layout("Clip Mask Tiles", &[]);
+    gpu.render_pipeline(
+        &layout,
+        &wgpu::RenderPipelineDescriptor {
             label: Some("Clip Mask Tiles"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
-    gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Clip Mask Tiles"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[Some(MaskTile::layout())],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(MaskTile::layout())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
         },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::R8Unorm,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleStrip,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    })
+    )
 }

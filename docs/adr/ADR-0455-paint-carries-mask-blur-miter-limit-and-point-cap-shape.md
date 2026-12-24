@@ -153,7 +153,7 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
   elliptical radii (`outer_radii_x`, `outer_radii_y`), an inverse 2x2 affine (`inv_linear`) and
   `device_blur_sigma`, from which its shader blurs the shape by its convolution
   ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)),
-  analytic `MaskFilter` adds zero new pipelines (keeping ADR-0456's first set unchanged) and
+  analytic `MaskFilter` adds zero new pipelines and
   zero extra render passes:
   - `Normal`: `blur_alpha`
   - `Solid`: `shape_alpha + blur_alpha * (1.0 - shape_alpha)` (exact `SrcOver` of the crisp
