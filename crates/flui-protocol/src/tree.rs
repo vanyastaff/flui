@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn a_reported_level_selection_or_context_menu_is_written_and_read_back() {
         type Row = (&'static str, fn(&mut Node), serde_json::Value);
-        let rows: [Row; 3] = [
+        let rows: [Row; 4] = [
             (
                 "a heading's level",
                 |node| node.level = Some(2),

@@ -209,6 +209,8 @@ fn is_named(node: &Node, role: Role, name: &str) -> bool {
 /// button is that would do the same.
 #[test]
 fn a_command_of_what_is_avoided_is_not_done() {
+    type Takes = fn(&Node) -> bool;
+
     let by_the_row = explore().avoid(|node| node.name.as_deref() == Some("Bob"));
     let by_its_button = explore().avoid(|node| is_named(node, Role::Button, "Archive Bob"));
     for explore in [by_the_row, by_its_button] {
@@ -217,7 +219,7 @@ fn a_command_of_what_is_avoided_is_not_done() {
     }
 
     let signed_out = Arc::<AtomicU32>::default();
-    let avoids: [(fn(&Node) -> bool, bool); 5] = [
+    let avoids: [(Takes, bool); 5] = [
         (|_| false, false),
         (|node| is_named(node, Role::Button, "Sign out"), true),
         (|node| is_named(node, Role::MenuItem, "Sign out"), true),
