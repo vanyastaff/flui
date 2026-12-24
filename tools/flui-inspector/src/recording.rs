@@ -1,6 +1,7 @@
 //! A trace as the player holds it: its steps in words, and the window as each of them met it and left
 //! it.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::Duration;
 
@@ -238,10 +239,8 @@ impl Recording {
         let stage = Stage { run: None, window };
         let main = self.trace.header().window;
         // Another window of the app is most often on the same display.
-        let scale = main
-            .map(|main| main.scale)
-            .filter(|&scale| is_length(scale));
-        let scale = scale.unwrap_or(1.0);
+        let scale = main.map(|main| main.scale);
+        let scale = scale.filter(|scale| SCALES.contains(scale)).unwrap_or(1.0);
         let in_window =
             |(width, height)| LogicalSize::new(f64::from(width) / scale, f64::from(height) / scale);
         // The elements are where they are in the window itself, whatever size its picture has.
@@ -273,7 +272,11 @@ impl Recording {
     }
 }
 
-/// Whether something can be as long as `length`, or be scaled by it: a trace may say anything.
+/// The pixels a display may have for a logical one, far past any there is. A trace may say anything,
+/// and one of another scale is read as if it said none.
+const SCALES: RangeInclusive<f64> = 0.1..=100.0;
+
+/// Whether something can be as long as `length`.
 fn is_length(length: f64) -> bool {
     length.is_finite() && length > 0.0
 }

@@ -153,6 +153,10 @@ impl ViewState<Picture> for PictureState {
         let pick = {
             let (view, clicked) = (view.clone(), Rc::clone(&self.clicked));
             move |ctx: &mut EventContext<'_>, tap: TapUpDetails| {
+                if !view.look.is_here(ctx)? {
+                    // It picks nothing, so the next one there is the first.
+                    return Ok(());
+                }
                 let at = tap.local_position;
                 let is_again = clicked
                     .replace(Some(at))

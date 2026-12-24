@@ -46,8 +46,7 @@ impl StatelessView for TreePane {
         };
         let forest = &scene.forest;
         let widgets = look.widgets.get(ctx);
-        let chosen = look.chosen_node(ctx).filter(|_| now.is_here());
-        let shown = chosen.and_then(|selected| {
+        let shown = look.chosen_node(ctx).and_then(|selected| {
             let row = forest.listed(&selected, kind, widgets)?;
             Some(row.handle.clone())
         });
@@ -61,6 +60,7 @@ impl StatelessView for TreePane {
             },
             listed: kind.listed(widgets),
             shown,
+            is_here: now.is_here(),
         }
         .boxed()
     }
@@ -80,6 +80,9 @@ struct TreeList {
     listed: Listed,
     /// The row that shows where the selected node is.
     shown: Option<Handle>,
+    /// Whether the tree is of the window a person looks at, which has that row marked. The rows stay
+    /// as they are scrolled while it is not.
+    is_here: bool,
 }
 
 impl PartialEq for TreeList {
@@ -89,6 +92,7 @@ impl PartialEq for TreeList {
             && self.stage == other.stage
             && self.lists_the_same(other)
             && self.shown == other.shown
+            && self.is_here == other.is_here
     }
 }
 
@@ -164,7 +168,7 @@ impl ViewState<TreeList> for TreeListState {
             }),
         };
         let look = view.look.clone();
-        let shown = view.shown.clone();
+        let marked = view.shown.clone().filter(|_| view.is_here);
         let outline = Rc::clone(&self.outline);
         let rows = TreeSliver::new(
             Rc::clone(&self.outline),
@@ -178,7 +182,7 @@ impl ViewState<TreeList> for TreeListState {
                     node: outline.tree().pick(item),
                     name: Name::of(item),
                     chain: outline.chain(&row.node),
-                    is_shown: shown.as_ref() == Some(&row.node),
+                    is_shown: marked.as_ref() == Some(&row.node),
                     marker: row
                         .has_children
                         .then(|| (row.is_expanded, row.controller.clone())),

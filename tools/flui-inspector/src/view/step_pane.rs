@@ -20,6 +20,10 @@ use crate::tree::TreeKind;
 /// How high a row is until it is laid out.
 const ROW: f64 = 20.0;
 
+/// How many rows are built together. A selection reaches what is built, so a step of no more than
+/// these is selected and copied whole.
+const TOGETHER: usize = 100;
+
 /// The pane of a step.
 #[derive(Clone, PartialEq, StatelessView)]
 pub(super) struct StepPane {
@@ -40,18 +44,19 @@ impl StatelessView for StepPane {
         before.extend(section("Time", times(step)));
         before.extend(section("Answer", step.answer.iter().cloned()));
         let mut after = Vec::new();
-        // The one before it stays on the deck until this one is read.
-        let moment = deck.moment.get(ctx).filter(|moment| moment.place == place);
+        // The one before it stays on the deck until this one is read. What the step changed is the
+        // same on both sides of it.
+        let moment = deck.moment.get(ctx);
+        let moment = moment.filter(|moment| moment.place.step == place.step);
         if let Some(moment) = &moment {
             before.extend(self.of_difference(moment));
-            if moment
-                .difference
-                .as_ref()
-                .is_some_and(|it| it.elements.truncated)
-            {
+            let difference = moment.difference.as_ref();
+            if difference.is_some_and(|difference| difference.elements.truncated) {
                 let cut = "the window held more elements than the trace read";
                 after.push(PropertyRow(Property::new("cut", cut)).boxed());
             }
+        }
+        if let Some(moment) = moment.as_ref().filter(|moment| moment.place == place) {
             let unread = moment.unread.iter();
             let unread = unread.map(|why| Property::new("not read", why.as_str()));
             after.extend(unread.map(|told| PropertyRow(told).boxed()));
@@ -170,12 +175,19 @@ impl StatelessView for Rows {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         let rows = self.clone();
         let count = self.before.len() + self.lines().len() + self.after.len();
-        let last = count.saturating_sub(1);
-        ListView::builder(count, ROW, move |at| {
-            let top = if at == 0 { 12.0 } else { 0.0 };
-            let bottom = if at == last { 12.0 } else { 4.0 };
-            let row = rows.row(at)?;
-            Some(Padding::only(12.0, top, 12.0, bottom).child(row).boxed())
+        #[expect(clippy::cast_precision_loss, reason = "a hundred at most")]
+        let height = ROW * count.clamp(1, TOGETHER) as f64;
+        ListView::builder(count.div_ceil(TOGETHER), height, move |part| {
+            let first = part * TOGETHER;
+            let end = count.min(first + TOGETHER);
+            let top = if first == 0 { 12.0 } else { 0.0 };
+            let bottom = if end == count { 12.0 } else { 4.0 };
+            let together: Vec<BoxedView> = (first..end).filter_map(|at| rows.row(at)).collect();
+            let together = Column::new(together)
+                .spacing(4.0)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch);
+            let together = Padding::only(12.0, top, 12.0, bottom).child(together);
+            Some(together.boxed())
         })
     }
 }

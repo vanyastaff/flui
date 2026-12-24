@@ -117,8 +117,8 @@ impl Trace {
     ///
     /// [`Error::NotSupported`] naming `trace_archive` for a file (a packed trace); [`Error::Io`]
     /// when `trace.jsonl` cannot be read; [`Error::Unreadable`] naming the line for another format
-    /// than this driver writes, a line or a file past its bound, a row that does not read, a result
-    /// to no command, and a row after the `end`.
+    /// than this driver writes, a line or a file past its bound, a row that does not read, a command
+    /// whose number is not past the last one's, a result to no command, and a row after the `end`.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
         if dir.is_file() {

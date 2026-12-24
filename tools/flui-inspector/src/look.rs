@@ -144,13 +144,18 @@ impl Look {
         Ok(())
     }
 
+    /// Whether the scene a person sees is of where they look.
+    pub(crate) fn is_here(&self, ctx: &EventContext<'_>) -> Result<bool, SignalError> {
+        self.scene.peek(ctx, SceneNow::is_here)
+    }
+
     /// Chooses what a person picked of the scene they see, a node or nothing.
     pub(crate) fn pick(
         &self,
         ctx: &mut EventContext<'_>,
         node: Option<Pick>,
     ) -> Result<(), SignalError> {
-        if self.scene.peek(ctx, SceneNow::is_here)? {
+        if self.is_here(ctx)? {
             self.choose(ctx, node.map(Chosen::Node))?;
         }
         Ok(())
@@ -170,7 +175,7 @@ impl Look {
         ctx: &mut EventContext<'_>,
         node: Option<Pick>,
     ) -> Result<(), SignalError> {
-        let is_here = self.scene.peek(ctx, SceneNow::is_here)?;
+        let is_here = self.is_here(ctx)?;
         self.pointed.set_if_changed(ctx, node.filter(|_| is_here))?;
         Ok(())
     }

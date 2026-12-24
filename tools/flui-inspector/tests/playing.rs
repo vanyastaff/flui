@@ -252,6 +252,34 @@ fn what_a_step_did_leads_to_the_elements_it_changed() {
     t.finish();
 }
 
+/// The two sides of a step are one place in the lists: what it changed stands while the other side is
+/// read, and the elements stay open and closed as they were left.
+#[test]
+fn turning_a_step_to_its_other_side_leaves_the_lists_where_they_are() {
+    let kept = Kept::whole();
+    let mut t = kept.played();
+    list_elements(&mut t);
+    t.tap(&film());
+    t.press_keys(&["Home"]);
+    let count = element("Label  \"Count 1\"");
+    eventually(&mut t, &count, exists);
+    eventually(&mut t, &line("+ label \"Count 2\""), exists);
+    let root = t.rect(&find::role(Role::TreeItem).all().first());
+    t.perform(&tap_at(LogicalPoint::new(root.x + 9.0, root.y + 12.0)));
+    t.settle();
+    t.expect(&count, gone());
+
+    let strip = t.rect(&film());
+    let after = LogicalPoint::new(strip.x + 21.0, strip.y + strip.height / 2.0);
+    t.perform(&tap_at(after));
+    let changed = t.find_all(&find::text_containing("+ label \"Count 2\"").all());
+    assert!(!changed.is_empty(), "told before the other side is read");
+    at(&mut t, "after Step 2");
+    eventually(&mut t, &chosen("Counting"), exists);
+    t.expect(&element("Label  \"Count 2\""), gone());
+    t.finish();
+}
+
 /// An element that a step did away with is outlined before it, and said to be gone after it.
 #[test]
 fn an_element_that_a_step_removed_is_told_to_be_gone() {
@@ -426,6 +454,19 @@ fn events_of_one_frame_each_go_on_from_the_one_before() {
     eventually(&mut t, &chosen("Counting"), exists);
     assert_eq!(outlined(&mut t, window), 1);
 
+    // A click on the window that was left is not the first of two at one place: the next one there
+    // picks what lies in front, and not what is behind it.
+    t.press_keys(&["End"]);
+    eventually(&mut t, &element("Label  \"Count 2\""), exists);
+    let scale = window.width / 800.0;
+    let caption = LogicalPoint::new(window.x + 100.0 * scale, window.y + 180.0 * scale);
+    let there = Gesture::new().pointer(tap(first)).pointer(tap(caption));
+    t.perform(&there.build());
+    eventually(&mut t, &chosen("Counting"), exists);
+    t.perform(&tap_at(caption));
+    t.settle();
+    t.expect(&chosen("Counting"), exists());
+
     // A window that was left and come back to is the one a person is at.
     t.perform(&tap_and_press(last, "Home"));
     t.settle();
@@ -434,22 +475,28 @@ fn events_of_one_frame_each_go_on_from_the_one_before() {
     t.finish();
 }
 
-/// Another program may have written the trace: a scale of nothing leaves the window its size, a
-/// name as long as it likes the count of the failures its room.
+/// Another program may have written the trace: a scale that no display has leaves the window and its
+/// elements their size, a name as long as it likes the count of the failures its room.
 #[test]
 fn a_header_that_makes_no_sense_leaves_the_window_to_be_seen() {
-    let kept = Kept::whole();
-    kept.rewrite(|rows| {
-        let (header, rest) = rows.split_once('\n').expect("a header");
-        let mut header: Value = serde_json::from_str(header).expect("a header");
-        header["window"]["scale"] = json!(0.0);
-        header["target"]["app"] = json!("Counter ".repeat(200));
-        format!("{header}\n{rest}")
-    });
+    let kept = Kept::of(1, |options| options, count_on);
+    for scale in [0.0, 1e-306] {
+        kept.rewrite(|rows| {
+            let (header, rest) = rows.split_once('\n').expect("a header");
+            let mut header: Value = serde_json::from_str(header).expect("a header");
+            header["window"]["scale"] = json!(scale);
+            header["target"]["app"] = json!("Counter ".repeat(200));
+            format!("{header}\n{rest}")
+        });
+        let mut t = kept.played();
+        eventually(&mut t, &find::id("picture").all().first(), exists);
+        let picture = t.rect(&find::id("picture"));
+        assert!(picture.width > 100.0, "{picture:?}");
+        let boxes = outlined(&mut t, picture);
+        assert!(boxes >= 2, "the boxes of the elements: {boxes}");
+        t.finish();
+    }
     let mut t = kept.played();
-    eventually(&mut t, &find::id("picture").all().first(), exists);
-    let picture = t.rect(&find::id("picture"));
-    assert!(picture.width > 100.0, "{picture:?}");
     let told = t.rect(&line("4 steps, 1 failed"));
     let chips = t.rect(&find::id("steps"));
     assert!(
