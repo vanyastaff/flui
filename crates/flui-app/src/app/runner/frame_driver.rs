@@ -398,6 +398,9 @@ impl FrameDrivers {
             .iter()
             .filter(|record| record.admission.get() == FrameAdmission::Open)
             .filter_map(|record| {
+                // Frames that are only withheld stay asked for at these
+                // deadlines (a device to build again, a present to retry):
+                // that request is the way back to them (ADR-0507).
                 let enabled = logical
                     .runtime_status(record.binding.0.ui_runtime_id)
                     .is_ok_and(|status| status.frames_enabled);

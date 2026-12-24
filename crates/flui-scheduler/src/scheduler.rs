@@ -651,6 +651,9 @@ struct BindingState {
 struct WakeShared {
     scheduler_phase: AtomicU8,
     frames_enabled: AtomicBool,
+    /// The frames asked for do not come, though they are enabled
+    /// ([`UpdateScheduler::withhold_frames`]). The owner alone writes it.
+    frames_withheld: AtomicBool,
     /// The thread that created the scheduler. `UpdateScheduler` is not
     /// `Send`, so every frame it runs is driven on this thread; a
     /// [`FrameWaker`] compares against it to tell the frame's own driver
@@ -664,6 +667,15 @@ struct WakeShared {
     /// [`SchedulerPhase::Frame`], where the request is not delivered (see
     /// [`UpdateScheduler::take_late_visual_update`]).
     late_visual_update: AtomicBool,
+}
+
+impl WakeShared {
+    /// [`UpdateScheduler::frames_run`]. `SeqCst` for the argument of
+    /// [`UpdateScheduler::finish_async_pump`] and the promise of
+    /// [`FrameWaker::frames_run`].
+    fn frames_run(&self) -> bool {
+        self.frames_enabled.load(Ordering::SeqCst) && !self.frames_withheld.load(Ordering::SeqCst)
+    }
 }
 
 /// Owner-local frame, callback and task state shared by scheduler handles.
@@ -805,18 +817,16 @@ impl FrameWaker {
         ensure_visual_update_impl(&inner)
     }
 
-    /// Whether the scheduler's UI runtime has its frames on now
-    /// ([`UpdateScheduler::frames_enabled`]), read from any thread; `false`
-    /// once the UI runtime is gone.
+    /// Whether frames serve the scheduler's UI runtime now
+    /// ([`UpdateScheduler::frames_run`]), read from any thread; `false` once
+    /// the UI runtime is gone.
     ///
     /// Sequentially consistent with the owner's own change of it: a thread
-    /// that queued work and then reads `true` queued it before the frames went
-    /// off, so the turn the owner takes at that change finds it.
+    /// that queued work and then reads `true` queued it before the frames
+    /// stopped, so the turn the owner takes at that change finds it.
     #[must_use]
-    pub fn frames_enabled(&self) -> bool {
-        self.inner
-            .upgrade()
-            .is_some_and(|inner| inner.frames_enabled.load(Ordering::SeqCst))
+    pub fn frames_run(&self) -> bool {
+        (self.inner.upgrade()).is_some_and(|inner| inner.frames_run())
     }
 }
 
@@ -887,6 +897,7 @@ impl UpdateScheduler {
             wake: Arc::new(WakeShared {
                 scheduler_phase: AtomicU8::new(SchedulerPhase::Idle as u8),
                 frames_enabled: AtomicBool::new(true),
+                frames_withheld: AtomicBool::new(false),
                 owner_thread: std::thread::current().id(),
                 frame_scheduled: AtomicBool::new(false),
                 wake_delivery: crate::wake_delivery::WakeDelivery::default(),
@@ -1277,21 +1288,24 @@ impl UpdateScheduler {
     /// as lost would ever wake it again. Reachable, but not
     /// off a runner's own decide-then-pump order: every `flui-app` runner
     /// calls this method only from `wake_action`'s `PumpBackground` arm, chosen
-    /// iff `!frames_enabled` at that same read, with this call following
+    /// iff `!frames_run` at that same read, with this call following
     /// immediately on the same thread and no application code in between
-    /// (`frame_pacing.rs`'s `wake_action`) — so a register → disable →
-    /// enable → pump order can never land here with `frames_enabled` back
+    /// (`frame_pacing.rs`'s `wake_action`), so a register → disable →
+    /// enable → pump order can never land here with `frames_run` back
     /// to `true`. What DOES reach this method's live-waiter re-check with
-    /// `frames_enabled` true: this `pub fn` called directly, out of
+    /// `frames_run` true: this `pub fn` called directly, out of
     /// `wake_action`'s order (an embedder or a test bypassing it), or a
     /// cross-thread enable landing in the store-buffering window the next
     /// section names. On that path the frame that the disable→enable edge
     /// asked for is dropped with the rest, so this method's own re-check is
-    /// what recovers the demand.
+    /// what recovers the demand. While frames do not run, none is asked for
+    /// here: the turn this one belongs to would follow itself at each pace, and
+    /// both ways back ask for the frame anew ([`Self::frame_given`] and the
+    /// enabled edge).
     ///
     /// So this method re-checks for a live waiter itself, at the exact point
     /// it would otherwise drop the demand, rather than trusting an earlier
-    /// edge to have covered it: if frames are enabled and the completion
+    /// edge to have covered it: if frames run and the completion
     /// registry still holds a live entry once the latch is clear, it
     /// re-issues the demand right here. Only owner execution calls this
     /// private completion step; foreign producers request work through
@@ -1314,8 +1328,10 @@ impl UpdateScheduler {
     /// (`handle_app_lifecycle_state_change`) `frames_enabled` swap and
     /// `request_frame_anew`'s `frame_scheduled` swap. `SeqCst` marks all four,
     /// which puts every access on one global total order and rules that
-    /// outcome out. No single-threaded test can redden a reversion of this;
-    /// only a `loom` model could prove it, and none exists yet.
+    /// outcome out. `frames_run` reads `frames_withheld` too, which the
+    /// owner's thread alone writes. No single-threaded test can redden a
+    /// reversion of this; only a `loom` model could prove it, and none exists
+    /// yet.
     ///
     /// Reentrant demand defers delivery to the outer hook invocation, with
     /// at most one compensating attempt; hooks must not drive a frame inline.
@@ -1333,7 +1349,7 @@ impl UpdateScheduler {
         // never reached with it still held, honoring this crate's lock
         // order (`completion_waiters` never held across `request_frame`,
         // which fires the wake hook synchronously).
-        if self.inner.wake.frames_enabled.load(Ordering::SeqCst)
+        if self.inner.wake.frames_run()
             && self
                 .inner
                 .frame
@@ -1711,6 +1727,38 @@ impl UpdateScheduler {
     /// Check whether frame scheduling is enabled
     pub fn frames_enabled(&self) -> bool {
         self.inner.wake.frames_enabled.load(Ordering::Acquire)
+    }
+
+    /// Whether frames serve the UI runtime: its lifecycle enables them, and the
+    /// window system gives it the ones it asks for
+    /// ([`Self::withhold_frames`]).
+    pub fn frames_run(&self) -> bool {
+        self.inner.wake.frames_run()
+    }
+
+    /// The frames asked for do not come, and the window system says nothing of
+    /// it: until [`Self::frame_given`] the owner's turns serve the UI runtime,
+    /// as they do while frames are disabled (ADR-0507 §1).
+    pub fn withhold_frames(&self) {
+        self.inner
+            .wake
+            .frames_withheld
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// The window system gave a window of the UI runtime a frame. After
+    /// [`Self::withhold_frames`] a frame is asked for anew, as on the
+    /// disabled→enabled edge: the turns without one have spent the demand made
+    /// meanwhile.
+    pub fn frame_given(&self) {
+        if self
+            .inner
+            .wake
+            .frames_withheld
+            .swap(false, Ordering::SeqCst)
+        {
+            self.request_frame_anew();
+        }
     }
 
     /// Request a frame if frames are enabled; demand made while the lifecycle

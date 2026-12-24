@@ -256,6 +256,7 @@ impl UiRuntime {
             native_lines: RefCell::new(None),
             wake,
             owner_turn,
+            frame_wait: super::frame_wait::FrameWait::default(),
             capabilities,
             owner_jobs,
             close,

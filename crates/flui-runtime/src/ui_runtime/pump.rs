@@ -295,8 +295,8 @@ impl UiRuntime {
     /// Due input deadlines run after that transaction even while visual frame
     /// gates are closed. No begin frame, animation, build, layout, paint or
     /// present. Hosts call it in a turn of the owner that carries no frame
-    /// while the runtime runs none (the app is hidden, paused or detached,
-    /// ADR-0507).
+    /// while the runtime runs none (the app is hidden, paused or detached, or
+    /// the frames asked for do not come, ADR-0507).
     ///
     /// The order is load-bearing. No begin frame consumes the old demand
     /// here, so the background operation must do it before preparation and

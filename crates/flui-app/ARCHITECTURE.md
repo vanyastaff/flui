@@ -607,7 +607,8 @@ run with nothing borrowed.
   every runner's `on_wake` calls: one `RuntimeOperation::Background` per such
   runtime through its frame driver, at most once in `BACKGROUND_TURN_PACE` for
   the loop. A frame such a window is given all the same (Win32, X11) asks for
-  that turn. A new runner calls it from its `on_wake`; a new piece of per-frame
+  that turn. A runtime whose window counts as seen and is given no frame for
+  100 ms is served the same way until one comes. A new runner calls it from its `on_wake`; a new piece of per-frame
   owner work goes into the driver's wake, which both turns run
   (`runner_unseen`).
 - **The owner's turns come from the turn deadline (ADR-0343 §1).**

@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-24 (§1, §2, §4: a runtime whose frames do not come is served too, whatever the
+  window system says of its window)
 - **Supersedes:** [ADR-0268](ADR-0268-the-ios-display-link-paces-the-backgrounded-pump.md) whole
   (the display link paces iOS's backgrounded pump);
   [ADR-0353](ADR-0353-production-is-paced-by-the-platform-and-a-frame-that-showed-nothing-waits-for-the-fallback.md)
@@ -60,11 +62,29 @@ Chosen option: 3.
 
 While a runtime runs no frames (`UiRuntime::runs_frames`), its work is done in a turn of the owner
 that carries no frame. `RuntimeHostServices::with_owner_turn` gives the runtime the way to ask for
-one, from any thread. Its wake asks its window for a frame, and for that turn too while frames are off
-(`FrameWaker::frames_enabled`). It asks once more when they go off, for what was queued while they
+one, from any thread. Its wake asks its window for a frame, and for that turn too while no frame serves
+the runtime (`FrameWaker::frames_run`): its frames are off, or do not come. It asks once more when they
+go off, for what was queued while they
 ran, and when they come back, so that its deadlines move with it. The scheduler asks for a frame as
 they come back, and does so though one was asked for before: Win32 has spent that one on a window
 nobody saw.
+
+A window system does not always say that nobody sees a window, nor at once. AppKit stops the display
+pass first and sends its occlusion notice up to a second later, and it calls a window that is being
+restored seen before it draws it; a Wayland compositor whose `xdg_toplevel` is older than version 6
+has no `suspended` state to tell. So a runtime whose frames are on also watches whether they come
+(`FrameWait`). Once work has waited 100 ms for its frame, or a frame asked for has not come for that
+long, the owner's turn serves the runtime, and goes on serving it as one without frames, each deadline
+at its instant, until a window of it is given a frame. The wait counts from the later of the work and
+the end of the last frame, so a long frame is not taken for one withheld, and begins anew as the frames
+come back on, so a window seen again has as long for its first. The scheduler holds that state
+(`UpdateScheduler::withhold_frames`, `frame_given`), so a waker on any thread, the owner's turn and the
+loop's deadlines read one answer. The first frame given again asks for the drawing of what those turns
+changed.
+
+The bound is longer than a frame takes to come to a window that gets one, and a turn taken in vain costs
+a turn: it draws nothing, and the window, which may well be seen, keeps what it shows. Only frames that
+are off hide its raster slot (ADR-0305).
 
 Every runner's `on_wake` calls `serve_unseen_runtimes`, which delivers
 `RuntimeOperation::Background` to each runtime `OwnerHost::runtimes_without_frames` names. The
@@ -81,6 +101,18 @@ and runs nothing itself, except the frame ADR-0389 owes a covered window.
 `OwnerHost::next_wake` is the earliest deadline of the runtimes with frames, which the loop answers by
 asking their windows for one. The others' (`OwnerHost::next_background_wake`) is part of the turn
 deadline (`AppRuntime::turn_deadline`), which every host serves with a turn of the owner and no frame.
+So is the instant the work of a runtime with frames will have waited its 100 ms at
+(`UiRuntime::owner_turn_due`), for the work such a turn serves: a deadline of a frame's own (a dropped
+frame's retry, a hold of the frame rate) waits for the frame. While the frames do not come `next_wake`
+goes on answering that runtime's deadlines of the frame's own (`UiRuntime::frame_due`), whose request is
+the way back to its frames. One that has passed is answered once, and so is a deadline of the raster
+work its window is owed (`UiRuntime::frame_due_for`): the window keeps the request, and an answer
+repeated would have another window of the application woken at each of its own frames. The loops that
+wait themselves ask for the
+turn deadline before each wait. AppKit, UIKit and the web have a timer of the system's instead
+(`TurnTimer`), asked for after each turn and wherever a request for a frame brings no turn (each look of
+AppKit's wake pump, the display link's resume). It asks again as it fires, so a frame that came in time
+costs no turn, and a deadline that moves on with every frame no timer.
 
 ### §3 The pace
 
@@ -92,7 +124,9 @@ never a spinning loop. Nothing sleeps on the loop's thread (ADR-0353).
 ### §4 The headless host
 
 A headless window that is covered, minimized or suspended gets no frame, and the one it asks for
-meanwhile comes when it is seen again. A test therefore sees what the strictest window system does.
+meanwhile comes when it is seen again. A test therefore sees what the strictest window system does. One
+that a test holds the frames of (`simulate_frames_held`) gets none either, and its state says nothing of
+it.
 
 ### Consequences
 
@@ -109,13 +143,20 @@ meanwhile comes when it is seen again. A test therefore sees what the strictest 
 ### Confirmation
 
 - `flui-runtime`'s contracts, `unseen_runtime`: what a wake asks for, and what is asked for as the
-  frames go off and come back.
+  frames go off and come back; its `frame_wait`: when work has waited for its frame long enough.
+- `flui-native`'s `wake_deadline`, `a_timer_asks_again_as_it_fires`: the timer of AppKit, UIKit and the
+  web.
 - `flui-app`'s `app_it`, `runner_unseen`: a timer in a covered, a minimized and a suspended window, a
+  timer and a woken task in a window whose frames do not come, a
   task woken from a thread, work queued just before the covering, a task that asks for its next poll at
   once, an idle covered window, and a change drawn when the window is seen again.
 - `flui-app`'s `frame_pacing.rs`, `background_pace_tests`: the pace.
 - `flui-app`'s `native_linux`: an application on the native Wayland host whose toplevel the compositor
   suspends.
+- A run on macOS 27.3.1 of main at 953bd8d82, before the rule for frames that do not come: a timer of
+  0.5 s fired after 1.16 to 1.19 s once as another window covered its window, after 0.99 to 1.03 s as it
+  was minimized and after 0.84 to 0.96 s as it was restored, three of three each. The run with the rule
+  is owed in [`docs/platform-parity.md`](../platform-parity.md#app-lifecycle).
 - A run on Android of a ticket dropped while a full-screen activity covers FLUI, which
   [`docs/platform-parity.md`](../platform-parity.md#app-lifecycle) owes.
 
