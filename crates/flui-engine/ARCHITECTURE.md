@@ -932,10 +932,12 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`DrawBatcher::draw_shaded_path`, `GradientRun::mesh`). The `path_*` and `shape_*` rows
   of `gradients_read_back_as_specified` read each.
 - **The blend mode chooses the pipeline.** `GradientPipelines` caches one pipeline per
-  `(GradientKind, BlendKey, Samples)`, and the shape's `PipelineVariants` one per
-  `(BlendKey, Samples)`. On a device with `DUAL_SOURCE_BLENDING` the modes of one `SourceFactor` share
+  `(GradientKind, BlendKey, Samples)`, the shape's `PipelineVariants` one per
+  `(BlendKey, Samples)`, and `TextureCompositePipelines` one per `BlendKey`, route and pass. On a
+  device with `DUAL_SOURCE_BLENDING` the modes of one `SourceFactor` share
   `BlendKey::Weighted`, whose fragment stage gives the weight of what is under the draw by the draw's mode: a
-  gradient's from bits 8 to 12 of its instance flags (`weighted_mode_flags`), a shape's from the high bits of
+  gradient's from bits 8 to 12 of its instance flags (`weighted_mode_flags`), an image's from bits 11 to 15 of its read
+  (`TexelRead::blended`), a shape's from the high bits of
   its batch's clip uniform ([ADR-0527](../../docs/adr/ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)).
   Two sources cost a pixel up to three times what one does, so `SrcOver`, `SrcAtop`, `Plus` and `Screen` have a
   pipeline each of one source, `BlendKey::Fixed`, as each mode has on another device. A `GradientRun` carries the
@@ -1200,14 +1202,15 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   before creation, so a three-group device refuses it with `PreparedResourceLimit` and still draws
   an unfiltered image next frame.
 - **Image regions** ([ADR-0115](../../docs/adr/ADR-0115-image-source-affine-paint-boundary.md))
-  map all four corners through a finite affine matrix; an advanced image operation records
-  `SrcOver` and applies its operator once to the group. Every read clamps to the texels of the
+  map all four corners through a finite affine matrix; an image operation under a mode the device does
+  not draw in place (`BlendSources::draws_in_place`) records `SrcOver` and applies its operator once to the group. Every
+  read clamps to the texels of the
   draw's source sub-rectangle, at each level to the ones averaged from them alone (instance
   locations 7 and 8; mapped into each tile of an oversized image, so interior tile seams read their
-  apron). Destination-sensitive modes under fractional clips take the portable compositor.
+  apron). Under a fractional clip the modes of `needs_portable` take the portable compositor.
 - **Repeated images crop natural tiles.** The last tile crops its UVs. A non-finite, reversed,
-  overflowing or non-advancing edge omits the whole draw, not the frame; a non-advanced repeat
-  appends inline behind a `CachedImageCheckpoint` and restores it on a stall, and an advanced
+  overflowing or non-advancing edge omits the whole draw, not the frame; a repeat drawn in place
+  appends inline behind a `CachedImageCheckpoint` and restores it on a stall, and any other
   repeat publishes one `AdvancedShape`. A recording quota failure stays the sticky frame error;
   the recording budget bounds tile work.
 - **KTX2 uploads** pick their format through `ktx2_native_format`

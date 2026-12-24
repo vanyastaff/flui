@@ -12,6 +12,7 @@
     only: it is the weight of what is under the draw, not `coverage * (1 - k * alpha)`.
   - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md) §4 for the modes a
     fill is drawn as tiles under only.
+- **Revised:** 2026-12-24: §2 and §3 take in images and layers, whose shaders have the second source too.
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the portable compositor, which keeps coverage
   apart where a blend state cannot); [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §6
   (a draw that reads what is under it widens the damage); [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
@@ -101,7 +102,9 @@ On a device with `wgpu::Features::DUAL_SOURCE_BLENDING` a pipeline's blend state
 - `src1 = (1 - c) + c * W`
 
 which is `mix(d, factor * S + d * W, c)`. One such pipeline draws every mode of its factor (`BlendKey::Weighted`), and
-the draws carry the mode (`weighted_mode_number`): a path's batch in its clip uniform, a gradient in its instance flags.
+the draws carry the mode (`weighted_mode_number`): a path's batch in its clip uniform, a gradient in its instance flags, an
+image or a layer in its instance's read (`TexelRead::blended`). An image's edges are the sides of its quad and its coverage
+is its clip's alone, so it hands the blender its premultiplied colour as it is.
 
 The second source costs a pixel up to three times what one does (Confirmation), so a mode is drawn by it for a reason.
 `SourceFactor::of(mode)`, exhaustive over `BlendMode`, says which of the modes of §1 are:
@@ -127,8 +130,8 @@ A float target holds more than 1.0, and there the weight `1 - s` of a brighter s
 leave a dark spot. A draw under `Screen` into such a target holds its source to 1.0 before its coverage scales it
 (`folded_entry_point`).
 
-`Multiply` has no state of one source, so it stays `Advanced`: an image, a layer and a fill by a shader under it keep the copy
-on every device, and a shape and a gradient on a device with one source.
+`Multiply` has no state of one source, so it stays `Advanced`: a device with one source mixes every draw under it with a
+copy, and a fill by an image shader or a program keeps the copy on every device.
 
 The portable compositor takes only the eight modes whose coverage does not fold.
 
@@ -158,7 +161,10 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - Good, because a path under `Multiply` or a Porter-Duff mode is covered by area at one sample on a device with two sources.
 - Bad, because `DstOver` and `Xor`, which had a state of one source, run a fragment stage that chooses by the mode and a
   blender with two sources.
-- Bad, because an image under `Multiply` keeps the copy until the image shaders have the second source.
+- Good, because an image under `Multiply` draws in the pass of its neighbours, a layer under it is composited with no copy
+  and through its clip's slot, and both draw onto a target that is only a view.
+- Bad, because a fill by an image shader or a program under `Multiply` keeps the copy: a program's module is validated once
+  for every pipeline of it, and the second source needs a module of its own.
 - Bad, because a gradient under `Plus`, whose edge always has a coverage of its own, still takes passes of its own.
 - Bad, because a device with one source builds 35 pipelines a format more, those of `Screen`.
 - Bad, because a segment with a rectangle, a shape or a gradient under another mode than `SrcOver` has no early depth pass
@@ -166,7 +172,7 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
   of its own, is one segment without. Not measured.
 - Neutral, because the triangles of one mesh that lie over each other blend one after another under `Screen` and `Multiply`,
   as they do under `Plus` and in Skia; drawn apart they were laid over each other first, which a device with one source
-  still does under `Multiply`. The sprites of one atlas do so under `Screen`.
+  still does under `Multiply`. So do the sprites of one atlas.
 - Neutral, because a float target clamps nothing: `Screen` of a source up to 1.0 over a brighter destination keeps the part
   above 1.0, which the shader cut, and a transparent source leaves a highlight as it was. A source above 1.0 leaves white.
   `Multiply` by white leaves a highlight as it was with two sources, and cuts it to 1.0 through the copy.
@@ -176,6 +182,8 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - `SourceFactor::of` is an exhaustive match: a new mode does not compile until it is sorted, and
   `a_mode_takes_a_second_source_unless_one_draws_it_or_no_factor_does` compares the table with `Color::blend` both ways:
   each mode with a factor is reached by it, and each without one is drawn by one source or reached by none.
+- `a_layer_under_a_mode_drawn_in_place_copies_nothing` holds which modes of an image and a layer take a copy, and
+  `a_clip_through_a_pixel_mixes_what_an_image_leaves_with_what_was_there` their pixels on the edge of a clip.
 - `coverage_class_names_the_destination_factor_blend_state_for_uses` holds the classes against the states of one source.
 - `a_draw_mixed_apart_takes_no_neighbour_into_passes_of_its_own`, `the_triangles_of_a_mesh_blend_one_after_another`,
   `a_stroke_that_crosses_itself_blends_once`, `copies_of_a_shape_mixed_apart_are_an_operation_each`,

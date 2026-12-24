@@ -13,7 +13,8 @@ use flui_foundation::geometry::{Offset, Point, RRect, Vec2};
 use flui_painting::{
     VertexMesh,
     paint::{
-        BlendMode, Clip, CoverageClass, Paint, Path, Shader, TileMode, VertexBlendMode, VertexMode,
+        BlendMode, Clip, ColorFilter, CoverageClass, Image, ImageRepeat, Paint, Path, Shader,
+        TileMode, VertexBlendMode, VertexMode,
     },
     styling::{Color, ColorRamp},
     testing::EVERY_BLEND_MODE,
@@ -47,9 +48,15 @@ enum Kind {
     Gradient,
     /// Triangles of the application, which four samples smooth.
     Mesh,
+    /// An image of one colour, on whole pixels.
+    Image,
+    /// The image through a colour filter that leaves its colour, in passes of its own.
+    FilteredImage,
+    /// A layer that holds the rectangle.
+    Layer,
 }
 
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 10] = [
     Kind::Box,
     Kind::TurnedBox,
     Kind::Path,
@@ -57,6 +64,9 @@ const KINDS: [Kind; 7] = [
     Kind::Rounded,
     Kind::Gradient,
     Kind::Mesh,
+    Kind::Image,
+    Kind::FilteredImage,
+    Kind::Layer,
 ];
 
 /// `area` without what lies right of and below the point 8 pixels into it: the outline of
@@ -96,6 +106,7 @@ fn draw(painter: &mut FramePainter, kind: Kind, area: Rect<f64>, color: Color, m
     };
     // Off the grid by less than a sampled pixel sees.
     let between = area.translate(Vec2::new(0.25, 0.25));
+    let image = || Image::from_rgba8(4, 4, color.to_rgba8().repeat(16));
     match kind {
         Kind::Box => painter.draw_rect(area, &paint),
         Kind::TurnedBox => {
@@ -113,6 +124,25 @@ fn draw(painter: &mut FramePainter, kind: Kind, area: Rect<f64>, color: Color, m
         Kind::GradientPath => painter.draw_path(&corner_path(between), &graded()),
         Kind::Rounded => painter.draw_rrect(RRect::from_rect_circular(between, 3.0), &paint),
         Kind::Gradient => painter.draw_rect(area, &graded()),
+        Kind::Image => painter.draw_image(&image(), area, mode),
+        Kind::FilteredImage => {
+            let filter = ColorFilter::Matrix(flui_painting::paint::ColorMatrix::identity());
+            painter.draw_image_region(
+                &image(),
+                Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+                area,
+                None,
+                ImageRepeat::NoRepeat,
+                Some(filter),
+                Some(&Paint::fill(Color::WHITE).with_blend_mode(mode)),
+            );
+        }
+        Kind::Layer => {
+            let whole = Paint::fill(Color::WHITE).with_blend_mode(mode);
+            painter.save_layer(Some(area), &whole);
+            painter.draw_rect(area, &Paint::fill(color));
+            painter.restore_layer();
+        }
         Kind::Mesh => painter.draw_vertices(
             &mesh(
                 vec![
@@ -147,7 +177,8 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
             if !sources.draws_in_place(mode) {
                 continue;
             }
-            for kind in KINDS {
+            let in_the_pass = |kind: &Kind| !matches!(kind, Kind::FilteredImage | Kind::Layer);
+            for kind in KINDS.into_iter().filter(in_the_pass) {
                 let class = mode.coverage_class();
                 // A gradient's edge is mixed by the portable compositor under `Plus`, and on a
                 // device with one source under each mode that keeps coverage apart.
@@ -184,11 +215,114 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
                 let name = format!("{sources:?} {mode:?} {kind:?}: {work:?}");
                 assert_eq!(work.texture_copies, 0, "{name}");
                 assert_eq!(work.texture_creations, 0, "{name}");
-                if is_tiled || kind == Kind::Box {
+                if is_tiled || matches!(kind, Kind::Box | Kind::Image) {
                     assert_eq!(work.render_passes, 1, "{name}");
                     assert_eq!(work.multisample_passes, 0, "{name}");
                 } else {
                     assert_eq!(work.multisample_passes, 1, "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// A layer and a filtered image, which take passes of their own, need no copy of what is under
+/// them where the device draws their mode in place, whole or cut smoothly by a clip.
+///
+/// Red-check: answer `mode.is_advanced()` for `reads_destination` in `replay/composite.rs`.
+#[test]
+fn a_layer_under_a_mode_drawn_in_place_copies_nothing() {
+    for (sources, mut stage) in stages() {
+        for &mode in EVERY_BLEND_MODE {
+            for (kind, is_cut) in [Kind::Image, Kind::FilteredImage, Kind::Layer]
+                .into_iter()
+                .flat_map(|kind| [(kind, false), (kind, true)])
+            {
+                let class = mode.coverage_class();
+                let copies = !sources.draws_in_place(mode)
+                    || (is_cut
+                        && (class == CoverageClass::Saturating
+                            || (sources == BlendSources::One
+                                && class != CoverageClass::Absorbing)));
+                let work = stage
+                    .frame(|painter| {
+                        let whole = Rect::from_xywh(0.0, 0.0, 96.0, 96.0);
+                        painter.draw_rect(whole, &Paint::fill(Color::rgba(40, 90, 170, 200)));
+                        if is_cut {
+                            let clip = Rect::from_xywh(8.25, 8.25, 72.0, 80.0);
+                            painter
+                                .clip_rrect(RRect::from_rect_circular(clip, 4.0), Clip::AntiAlias);
+                        }
+                        let color = Color::rgba(200, 120, 60, 160);
+                        draw(painter, kind, whole, color, mode);
+                    })
+                    .expect("the frame renders")
+                    .work;
+                assert_eq!(
+                    work.texture_copies > 0,
+                    copies,
+                    "{sources:?} {mode:?} {kind:?}, cut {is_cut}: {work:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Where a round clip leaves a part of a pixel, an image and a layer leave the rest of what is
+/// under them and that part of their mode's result, under every mode.
+///
+/// Red-check: leave `coverage` out of `destination_weight` in `include/fragment_weighted.wgsl`.
+#[test]
+fn a_clip_through_a_pixel_mixes_what_an_image_leaves_with_what_was_there() {
+    let color = Color::rgba(200, 120, 60, 160);
+    let under = Color::rgba(90, 170, 220, 200);
+    let whole = Rect::from_xywh(0.0, 0.0, 96.0, 96.0);
+    for (sources, mut stage) in stages() {
+        let mut frame = |under: Color, kind, color, mode| {
+            stage
+                .frame(|painter| {
+                    let paint = Paint::fill(under).with_blend_mode(BlendMode::Src);
+                    painter.draw_rect(whole, &paint);
+                    let clip = Rect::from_xywh(8.0, 8.0, 80.0, 80.0);
+                    painter.clip_rrect(RRect::from_rect_circular(clip, 40.0), Clip::AntiAlias);
+                    draw(painter, kind, whole, color, mode);
+                })
+                .expect("the frame renders")
+                .pixels
+        };
+        // What the clip leaves of each pixel, by a white box over black.
+        let shares = frame(Color::BLACK, Kind::Box, Color::WHITE, BlendMode::SrcOver);
+        let is_cut = |&(x, y): &(u32, u32)| (40..216).contains(&pixel(&shares, x, y)[0]);
+        let mut places: Vec<_> = (8..48)
+            .flat_map(|y| (8..48).map(move |x| (x, y)))
+            .filter(is_cut)
+            .collect();
+        assert!(places.len() >= 30, "{sources:?}: {}", places.len());
+        // Outside the clip, and within it.
+        places.extend([(2, 2), (48, 48)]);
+        for &mode in EVERY_BLEND_MODE {
+            // The layer, the clip's share and, on a device with one source, the copies each round once.
+            // A mode that divides makes the rounding of what is under it larger.
+            let tolerance = if sources.draws_in_place(mode) {
+                3.0
+            } else {
+                5.0
+            };
+            let destination = premultiplied(under, 1.0);
+            let inside = blend_by_formula(mode, premultiplied(color, 1.0), destination);
+            for kind in [Kind::Image, Kind::FilteredImage, Kind::Layer] {
+                let pixels = frame(under, kind, color, mode);
+                for &(x, y) in &places {
+                    let share = f32::from(pixel(&shares, x, y)[0]) / 255.0;
+                    for (channel, got) in pixel(&pixels, x, y).into_iter().enumerate() {
+                        let expected = 255.0
+                            * (destination[channel] * (1.0 - share) + inside[channel] * share);
+                        assert!(
+                            (f32::from(got) - expected).abs() <= tolerance,
+                            "{sources:?} {mode:?} {kind:?} at ({x}, {y}), channel {channel}: \
+                             {got} where {expected}, the clip leaves {share}"
+                        );
+                    }
                 }
             }
         }

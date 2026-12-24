@@ -63,7 +63,7 @@ impl GpuCapabilities {
 
     /// Whether the adapter exposes a second blend source (`@blend_src(1)`).
     ///
-    /// With it a shape or a gradient whose mode has a `SourceFactor` (the `Replacing` and
+    /// With it a draw whose mode has a `SourceFactor` (the `Replacing` and
     /// `Masking` classes of `BlendMode::coverage_class`, and `Multiply`) hands the blender the
     /// weight of what is under it as the second source (ADR-0527 §2). Without it, a partial
     /// coverage under one of those classes is mixed by a pass that samples the destination, and

@@ -4,6 +4,7 @@ use crate::{
     device::RenderTarget,
     error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
+    pipelines::variants::{coverage_must_not_fold, needs_portable},
     pixel_space::RootRect,
     record::{
         clip_chain::{ClipChain, ClipForm},
@@ -11,8 +12,10 @@ use crate::{
         command_ir::GroupClip,
         ink::PixelBox,
         instancing::TextureInstance,
+        texel_read::TexelRead,
     },
     resources::uniform_pool::RingBlock,
+    shaders::keys::BlendSources,
 };
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
@@ -68,15 +71,15 @@ impl GpuReplay {
             }
             form => form,
         };
-        // With fractional coverage these modes cannot express
-        // mix(destination, blend(source, destination), coverage) by folding
-        // coverage into source alpha. Binary masks instead discard the outside
+        // Coverage that varies inside a pixel folds into the group's alpha under some modes and
+        // reaches the blender as a second source under more (`needs_portable`); of a group whose
+        // own alpha is coverage only the first holds. Binary masks instead discard the outside
         // and use fixed-function blending, including on view-only targets.
+        let sources = BlendSources::of(ctx.device);
         let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
-        let reads_destination = mode.is_advanced()
-            || ((foreground_is_coverage || (is_cut && chain.has_antialias()))
-                && crate::pipelines::variants::coverage_must_not_fold(mode));
-        // The shader that reads the destination knows no slot.
+        let reads_destination = !sources.draws_in_place(mode)
+            || (foreground_is_coverage && coverage_must_not_fold(mode))
+            || (is_cut && chain.has_antialias() && needs_portable(ctx.device, mode));
         let form = match form {
             ClipForm::Slot if reads_destination => ClipForm::Mask,
             form => form,
@@ -163,6 +166,7 @@ impl GpuReplay {
             });
             let instance =
                 TextureInstance::new(bounds, uv, [tint[0] * o, tint[1] * o, tint[2] * o, o])
+                    .with_read(TexelRead::WHOLE.blended(mode))
                     .with_clip_id(u32::from(table.is_some()));
             let _ = self.texture_batch.add(instance);
             self.flush_texture_batch_premultiplied_with_mode_and_clip(

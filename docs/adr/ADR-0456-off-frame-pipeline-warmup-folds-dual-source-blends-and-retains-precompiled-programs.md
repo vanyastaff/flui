@@ -689,9 +689,8 @@ under one state a mode the stage selects covers every mode whose result is `S + 
 - Bad, because the fragment stage branches on the draw's mode, and the mode travels with the draw
   (the shape's batch uniform, a gradient's instance flags).
 
-Chosen for the shape and the gradients, with a state of one source for `SrcOver`, `SrcAtop`, `Plus` and `Screen` (§2,
-ADR-0527). The texture composite and the filtered image composite, whose shaders have no second-source assembly, keep a
-pipeline per mode.
+Chosen for the shape, the gradients and the textures, with a state of one source for `SrcOver`, `SrcAtop`, `Plus` and `Screen` (§2,
+ADR-0527).
 
 ### 8. Compile into the driver's cache and let the pipeline objects go
 

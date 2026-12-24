@@ -261,7 +261,7 @@ pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
     }
 }
 
-/// Whether a tessellated draw or a gradient with `mode` under anti-aliased
+/// Whether a tessellated draw, a gradient or an image with `mode` under anti-aliased
 /// coverage needs the portable compositor: `Plus` always, since no blend
 /// factor undoes its clamp, and the `Replacing` and `Masking` modes when the
 /// device has no second blend source to carry the coverage.

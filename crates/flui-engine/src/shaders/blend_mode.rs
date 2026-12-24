@@ -174,13 +174,13 @@ mod tests {
             ("ADVANCED_BLEND", shaders::ADVANCED_BLEND, true),
             ("MODE", shaders::MODE, true),
             (
-                "TEXTURE_SAMPLED_FILTERED",
-                shaders::TEXTURE_SAMPLED_FILTERED,
+                "TEXTURE_SAMPLED_FILTERED.folded",
+                shaders::TEXTURE_SAMPLED_FILTERED.folded,
                 true,
             ),
             (
-                "TEXTURE_WALKED_FILTERED_ISOLATION",
-                shaders::TEXTURE_WALKED_FILTERED_ISOLATION,
+                "TEXTURE_WALKED_FILTERED.weighted",
+                shaders::TEXTURE_WALKED_FILTERED.weighted,
                 true,
             ),
             ("PORTABLE_COVERAGE", shaders::PORTABLE_COVERAGE, false),

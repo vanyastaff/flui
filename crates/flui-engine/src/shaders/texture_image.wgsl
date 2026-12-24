@@ -20,6 +20,8 @@ const READ_KERNEL_SHIFT: u32 = 7u;
 const READ_OPAQUE: u32 = 512u;
 // The image has a range, which its sample passes through.
 const READ_RANGED: u32 = 1024u;
+// The number of the draw's blend mode, where a pipeline of two sources draws it.
+const READ_MODE_SHIFT: u32 = 11u;
 // The share of the level after `READ_LEVEL_MASK`'s, in 1/65536.
 const READ_SHARE_SHIFT: u32 = 16u;
 
