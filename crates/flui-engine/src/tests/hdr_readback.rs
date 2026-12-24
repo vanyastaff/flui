@@ -514,3 +514,96 @@ fn screen_over_a_highlight_keeps_what_is_above_one() {
         );
     }
 }
+
+/// A source above 1.0 under `Screen` is taken as 1.0: over a highlight it leaves white, where its
+/// weight below nothing would leave a dark spot. Every route a source brighter than 1.0 takes is
+/// held to it before the clip's coverage scales it, so a pixel the clip covers by `c` is
+/// `1.0 * c + 1.5 * (1 - c)`.
+///
+/// Red-check: draw `Screen` by `fs_main` over a float target, or hold the source to 1.0 after its
+/// coverage has scaled it.
+#[test]
+fn screen_of_two_highlights_is_white() {
+    use flui_painting::paint::{ColorFilter, Image, ImagePixels, ImageShader, TileMode};
+
+    const COLUMNS: [&str; 4] = ["image", "filtered image", "image shader", "layer"];
+    const SIDE: u32 = 16;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // 1.5, 1.5, 1.5, 1.0 as little-endian half floats.
+    let data: Vec<u8> = std::iter::repeat_n([0x3E00_u16, 0x3E00, 0x3E00, 0x3C00], 64)
+        .flatten()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let bright =
+        Image::try_from_pixels(8, 8, data, ImagePixels::Rgba16Float).expect("finite half floats");
+    let size = (SIDE * COLUMNS.len() as u32, SIDE);
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+    // Two sums to 1.5.
+    let highlight = |canvas: &mut Canvas, area| {
+        for level in [255, 128] {
+            let paint = Paint::fill(Color::rgba(level, level, level, 255));
+            canvas.draw_rect(area, &paint.with_blend_mode(BlendMode::Plus));
+        }
+    };
+    // Each column's content under a rounded clip, or a white rectangle that shows what the clip
+    // covers.
+    let drawn = |screens: bool| {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            whole,
+            &Paint::fill(Color::TRANSPARENT).with_blend_mode(BlendMode::Clear),
+        );
+        if screens {
+            highlight(&mut canvas, whole);
+        }
+        for (column, name) in COLUMNS.into_iter().enumerate() {
+            let left = f64::from(SIDE) * column as f64;
+            let area = Rect::from_xywh(left, 0.0, f64::from(SIDE), f64::from(SIDE));
+            let paint = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Screen);
+            canvas.save();
+            canvas.clip_rrect_with(
+                RRect::from_rect_circular(area, 7.0),
+                ClipOp::Intersect,
+                Clip::AntiAlias,
+            );
+            match name {
+                _ if !screens => canvas.draw_rect(area, &Paint::fill(Color::WHITE)),
+                "image" => canvas.draw_image(bright.clone(), area, Some(&paint)),
+                "filtered image" => {
+                    let filter = ColorFilter::LinearToSrgbGamma;
+                    canvas.draw_image_filtered(bright.clone(), area, filter, Some(&paint));
+                }
+                "image shader" => {
+                    let shader =
+                        ImageShader::from_image(bright.clone(), TileMode::Repeat, TileMode::Repeat);
+                    canvas.draw_rect(area, &paint.with_shader(Shader::image(shader)));
+                }
+                _ => {
+                    canvas.save_layer(Some(area), &paint);
+                    highlight(&mut canvas, area);
+                    canvas.restore();
+                }
+            }
+            canvas.restore();
+        }
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        renderer
+            .render_scene_rgba16f(&builder.build(), size)
+            .expect("the scene renders")
+    };
+    let (covered, screened) = (drawn(false), drawn(true));
+    let highlight = 383.0_f32 / 255.0;
+    for (at, (screened, covered)) in screened.iter().zip(&covered).enumerate() {
+        let (x, y) = (at as u32 % size.0, at as u32 / size.0);
+        let coverage = covered[3];
+        let expected = coverage + highlight * (1.0 - coverage);
+        assert!(
+            (screened[0] - expected).abs() < 4e-3,
+            "{}, ({x}, {y}): {screened:?} where {expected} at coverage {coverage}",
+            COLUMNS[(x / SIDE) as usize]
+        );
+    }
+}

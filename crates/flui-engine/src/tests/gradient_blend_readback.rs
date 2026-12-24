@@ -808,15 +808,16 @@ fn path_shader_respects_clips() {
     );
 }
 
-/// The advanced (destination-reading) and portable-coverage routes carry the
-/// path's shader too. Over white, `Multiply` returns the source; over black,
-/// `Plus` does.
+/// Every way a blend mode is drawn carries the path's shader: mixed with a copy of what is
+/// under it, weighed by a second blend source, and with the coverage beside the colour. Over
+/// white, `Darken` and `Multiply` return the source; over black, `Plus` does.
 fn path_shader_reaches_every_blend_route() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let kind = GradientKind::Linear;
     for (mode, backdrop) in [
+        (BlendMode::Darken, Color::rgb(255, 255, 255)),
         (BlendMode::Multiply, Color::rgb(255, 255, 255)),
         (BlendMode::Plus, Color::rgb(0, 0, 0)),
     ] {

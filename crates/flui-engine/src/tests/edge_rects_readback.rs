@@ -187,7 +187,7 @@ fn assert_same(name: &str, whole: &[[u8; 4]], rects: &[[u8; 4]]) {
 /// One frame each: what it draws, and the four-sample passes its rects take.
 type Case = (&'static str, u64, fn(&mut FramePainter));
 
-const CASES: [Case; 13] = [
+const CASES: [Case; 14] = [
     // The fill's tiles have no edge of triangles: they are drawn at one
     // sample outside the wedge's rect and at four inside it. Its corners
     // and the sides of its tiles lie on whole pixels, where one sample and
@@ -344,6 +344,16 @@ const CASES: [Case; 13] = [
         );
         page(painter);
         wedge_at(painter, 400.0, 40.0, &translucent());
+    }),
+    // Their triangles have no edge between pixels, so they ask for no rect (`TessEdges`): one
+    // that held them would be the page.
+    ("tints of the whole page around a path", 1, |painter| {
+        let tint = |mode| Paint::fill(Color::rgba(200, 120, 40, 90)).with_blend_mode(mode);
+        page(painter);
+        let whole = Rect::from_xywh(0.0, 0.0, 512.0, 512.0);
+        painter.draw_rect(whole, &tint(BlendMode::SrcAtop));
+        wedge_at(painter, 40.0, 40.0, &translucent());
+        painter.draw_rect(whole, &tint(BlendMode::Screen));
     }),
     // The layer's texture starts at its region, not at the window's corner.
     ("a group's own target", 1, |painter| {

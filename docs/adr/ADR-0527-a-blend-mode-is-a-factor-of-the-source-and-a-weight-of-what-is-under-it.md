@@ -49,7 +49,8 @@ neighbours, and by how many pipelines?
 | Target | Bar | Held by |
 |---|---|---|
 | Passes a page of shapes of one kind takes under a mode drawn in place: a rectangle, a rounded or turned one, a path, a gradient | 1, with no copy or texture, and of one sample where the shape's coverage reaches the blender (§4) | `a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours` |
-| Pipelines for those modes of a shape and of each gradient kind, a sample count, on a device with two blend sources | 4 (8 for fourteen modes before) | `a_two_source_device_draws_every_mode_with_four_pipelines` |
+| What a sheet under `Screen`, `Plus` or `SrcAtop` costs beside one under `SrcOver`, on an RTX 3070 Ti and a UHD 770 | under 1.5 times | a run on both cards (Confirmation) |
+| Pipelines for those modes of a shape and of each gradient kind, a sample count, on a device with two blend sources | 7 (8 for fourteen modes before) | `the_modes_of_a_source_factor_share_a_pipeline` |
 | Ten operations of every kind and mode at random over each other, on a device with two sources and on one with one | what `Color::blend` gives one after another, within six levels of 255: half a level an operation, and one more | `operations_of_every_mode_in_any_order_leave_what_color_blend_does` |
 | Pixels at coverage 0, a fringe and 1, translucent source and destination, on both devices | within 2 of 255 levels | `coverage_blend_reads_back_as_specified`, `gradients_read_back_as_specified` |
 
@@ -66,51 +67,63 @@ neighbours, and by how many pipelines?
 1. Keep the copy for all fifteen modes.
 2. Fixed blend states of one source: `Screen`, as Skia does.
 3. Sort every mode by its source factor and let the fragment stage hand the blender the weight.
-4. Two draws of one source for `Multiply`: the first weighs the destination, the second adds the source.
-5. Read the destination in the fragment stage, as Impeller does where the device has a framebuffer fetch.
+4. Option 3, but the exact states of one source for the modes an interface draws often.
+5. Two draws of one source for `Multiply`: the first weighs the destination, the second adds the source.
+6. Read the destination in the fragment stage, as Impeller does where the device has a framebuffer fetch.
 
 ## Decision
 
-Chosen: option 3, with option 2's state for `Screen` where the draw has one source.
+Chosen: option 4.
 
-### §1. A mode with a source factor is drawn in place
+### §1. A mode that is a factor and a weight is drawn in place
 
-`SourceFactor::of(mode)` is exhaustive over `BlendMode`:
+Sixteen modes give `source term * factor + d * weight`, where the weight reads the source alone and lies between 0 and 1:
 
-| `SourceFactor` | Modes, with the weight of the destination |
+| Source factor | Modes, with the weight of the destination |
 |---|---|
-| `One` | `Clear` 0, `Src` 0, `Dst` 1, `SrcOver` `1 - sa`, `DstIn` `sa`, `DstOut` `1 - sa`, `Plus` 1, `Modulate` `s`, `Screen` `1 - s` |
-| `DestinationAlpha` | `SrcIn` 0, `SrcAtop` `1 - sa` |
-| `OneMinusDestinationAlpha` | `DstOver` 1, `SrcOut` 0, `DstAtop` `sa`, `Xor` `1 - sa`, `Multiply` `1 - sa + s` |
+| `1` | `Clear` 0, `Src` 0, `Dst` 1, `SrcOver` `1 - sa`, `DstIn` `sa`, `DstOut` `1 - sa`, `Plus` 1, `Modulate` `s`, `Screen` `1 - s` |
+| `da` | `SrcIn` 0, `SrcAtop` `1 - sa` |
+| `1 - da` | `DstOver` 1, `SrcOut` 0, `DstAtop` `sa`, `Xor` `1 - sa`, `Multiply` `1 - sa + s` |
 
-The source term is `s`, or nothing for `Clear`, `Dst`, `DstIn`, `DstOut` and `Modulate`. A weight reads the source alone and
-lies between 0 and 1: an 8-bit target clamps what the fragment stage hands the blender. `Overlay`, `Darken`, `Lighten`, the
+The source term is `s`, or nothing for `Clear`, `Dst`, `DstIn`, `DstOut` and `Modulate`. `Overlay`, `Darken`, `Lighten`, the
 dodge, burn and light modes, `Difference` and the four of hue, saturation, colour and luminosity take a minimum, a branch or a
-quotient of the destination, and keep the copy. So does `Exclusion`: by the factor `One` its weight is `1 - 2*s`, below
+quotient of the destination, and keep the copy. So does `Exclusion`: by the factor `1` its weight is `1 - 2*s`, below
 nothing for a bright source, and the factor `1 - d`, by which it is `1 - s`, would be a pipeline of every kind and sample
 count for one rare mode.
 
 ### §2. Two blend sources: a pipeline for each source factor
 
-On a device with `wgpu::Features::DUAL_SOURCE_BLENDING` the blend state is the source factor, `Src1` and `Add`
+On a device with `wgpu::Features::DUAL_SOURCE_BLENDING` a pipeline's blend state can be the source factor, `Src1` and `Add`
 (`weighted_blend_state`). For source term `S` and weight `W` at coverage `c` the fragment stage gives
 
 - `src0 = c * S`
 - `src1 = (1 - c) + c * W`
 
-which is `mix(d, factor * S + d * W, c)`. A shape, a gradient and a path in tiles take `BlendKey::Weighted(factor)`, and
-their draws carry the mode (`weighted_mode_number`): a path's batch in its clip uniform, a gradient in its instance flags,
-where gradients of different modes and one factor share a call. `SrcOver` keeps its own pipeline of one source, which nearly
-every frame draws.
+which is `mix(d, factor * S + d * W, c)`. One such pipeline draws every mode of its factor (`BlendKey::Weighted`), and
+the draws carry the mode (`weighted_mode_number`): a path's batch in its clip uniform, a gradient in its instance flags.
 
-`Plus` under a partial coverage of its own or of its clip keeps the portable compositor on every device: no factor undoes its
-clamp.
+The second source costs a pixel up to three times what one does (Confirmation), so a mode is drawn by it for a reason.
+`SourceFactor::of(mode)`, exhaustive over `BlendMode`, says which of the modes of §1 are:
+
+- `Multiply` has no state of one source.
+- `Clear`, `Src`, `SrcIn`, `SrcOut`, `DstIn`, `DstAtop` and `Modulate` have one that is wrong where a pixel is covered in
+  part (the `Replacing` and `Masking` classes).
+- `Dst`, `DstOver`, `DstOut` and `Xor` have an exact one, and share the pipelines all the same: no widget of FLUI
+  draws them, and pipelines of its own cost each mode some 2 MiB of a window's memory.
+
+`SrcOver`, `SrcAtop`, `Screen` and `Plus` have a pipeline each, of their state of one source (`BlendKey::Fixed`), on every
+device. The coverage of the first three folds into the source exactly. `Plus` under a partial coverage of its own or of its
+clip keeps the portable compositor on every device: no factor undoes its clamp.
 
 ### §3. One blend source: a state a mode, and the portable compositor for coverage
 
 `blend_state_for` gives `Screen` `(One, OneMinusSrc)`, alpha as `SrcOver`. It is linear in the source, so coverage folds into
 it exactly: `BlendMode::coverage_class` answers `Absorbing`, and every path that draws such a mode draws it by this state on
 every device: images, layers, fills by an image or a program, paths in tiles.
+
+A float target holds more than 1.0, and there the weight `1 - s` of a brighter source is below nothing: two highlights would
+leave a dark spot. A draw under `Screen` into such a target holds its source to 1.0 before its coverage scales it
+(`folded_entry_point`).
 
 `Multiply` has no state of one source, so it stays `Advanced`: an image, a layer and a fill by a shader under it keep the copy
 on every device, and a shape and a gradient on a device with one source.
@@ -123,41 +136,51 @@ A draw under such a mode is recorded in the open segment, in the order it was ma
 another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass it asks for:
 
 - A rectangle on whole pixels is two triangles whose sides lie on the sides of pixels (`TessEdges::OnPixels`), which one
-  sample draws as four do. A rectangle between pixels is drawn as its path.
+  sample draws as four do. It asks its pass for no more, and a pass that bounds its four samples to rects (ADR-0482) draws it
+  outside them. A rectangle between pixels is drawn as its path.
 - A path is drawn as tiles (ADR-0512) under every mode whose coverage reaches the blender exactly: with two sources each mode
   of §1 but `Plus`, with one the `Absorbing` class (`PipelineKey::for_tiles`).
 - The draws of a run are alike in how their edges reach the blender (`EdgeBlend`), so the passes a draw takes to keep its
   coverage apart are its own, and its neighbours stay in the segment's.
-- Two operations that may be mixed apart are never one draw: together they would be mixed once where both lie.
+- Two operations that may be mixed apart are never one draw: together they would be mixed once where both lie. The mode alone
+  says which may be, since a kept recording is entered under clips it was not made under (ADR-0304).
 
 ### Consequences
 
 - Good, because a `Screen` or `Multiply` shape draws in the pass of its neighbours: no copy, no texture, no pass.
-- Good, because a shape and each gradient kind take four blended pipelines a sample count where they took eight, and draw two
-  modes more with them.
+- Good, because `Screen`, `Plus` and `SrcAtop` cost a pixel what `SrcOver` does.
+- Good, because a shape and each gradient kind take seven blended pipelines a sample count where they took eight, and draw
+  two modes more with them.
 - Good, because `Screen` draws into a target that is only a view, which no copy could be taken of, and the damage of a chunk
   that draws it is its own: it reads nothing outside it.
 - Good, because a path under `Multiply` or a Porter-Duff mode is covered by area at one sample on a device with two sources.
-- Bad, because `DstOver`, `SrcIn`, `SrcOut`, `SrcAtop`, `DstAtop` and `Xor` run a fragment stage that chooses by the
-  mode, and a blender with two sources.
+- Bad, because `DstOver` and `Xor`, which had a state of one source, run a fragment stage that chooses by the mode and a
+  blender with two sources.
 - Bad, because an image under `Multiply` keeps the copy until the image shaders have the second source.
 - Bad, because a device with one source builds 35 pipelines a format more, those of `Screen`.
+- Bad, because a segment with a rectangle, a shape or a gradient under another mode than `SrcOver` has no early depth pass
+  (`DrawSegment::early_z_has_a_pipeline_for_all`): what such a draw used to cut into two segments, each with a depth pass
+  of its own, is one segment without. Not measured.
 - Neutral, because the triangles of one mesh that lie over each other blend one after another under `Screen` and `Multiply`,
   as they do under `Plus` and in Skia; drawn apart they were laid over each other first, which a device with one source
-  still does under `Multiply`.
+  still does under `Multiply`. The sprites of one atlas do so under `Screen`.
 - Neutral, because a float target clamps nothing: `Screen` of a source up to 1.0 over a brighter destination keeps the part
-  above 1.0, which the shader cut, and a transparent source leaves a highlight as it was.
+  above 1.0, which the shader cut, and a transparent source leaves a highlight as it was. A source above 1.0 leaves white.
+  `Multiply` by white leaves a highlight as it was with two sources, and cuts it to 1.0 through the copy.
 
 ### Confirmation
 
 - `SourceFactor::of` is an exhaustive match: a new mode does not compile until it is sorted, and
-  `a_mode_has_a_source_factor_where_its_weight_reads_no_destination` compares the table with `Color::blend` both ways: each
-  mode with a factor is reached by it, and each without one by none.
+  `a_mode_takes_a_second_source_unless_one_draws_it_or_no_factor_does` compares the table with `Color::blend` both ways:
+  each mode with a factor is reached by it, and each without one is drawn by one source or reached by none.
 - `coverage_class_names_the_destination_factor_blend_state_for_uses` holds the classes against the states of one source.
 - `a_draw_mixed_apart_takes_no_neighbour_into_passes_of_its_own`, `the_triangles_of_a_mesh_blend_one_after_another`,
-  `a_stroke_that_crosses_itself_blends_once`, `copies_of_a_shape_mixed_apart_are_an_operation_each` and
-  `screen_over_a_highlight_keeps_what_is_above_one` hold §4 and the
+  `a_stroke_that_crosses_itself_blends_once`, `copies_of_a_shape_mixed_apart_are_an_operation_each`,
+  `a_recording_spliced_after_another_prefix_equals_one_recorded_there`,
+  `edge_rects_give_the_pixels_of_a_whole_target_pass`,
+  `screen_over_a_highlight_keeps_what_is_above_one` and `screen_of_two_highlights_is_white` hold §3, §4 and the
   Consequences; the tests of the targets above hold the rest.
+@@PC@@
 
 ## Pros and cons of the options
 
@@ -172,27 +195,35 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - Good, because every device has them.
 - Bad, because `Multiply` has none. Skia stops here: `Screen` is its last coefficient mode (`SkBlendMode.h:71`), and
   `Multiply` reads the destination.
+- Bad, because seven of the Porter-Duff modes draw a partial coverage through the portable compositor by such a state.
 
-### 3. Sorted by the source factor
+### 3. Every mode by its source factor
 
 - Good, because the weight of the destination is any function of the source, a channel at a time, which is what `Screen`
   and `Multiply` need.
-- Good, because it takes pipelines away.
-- Bad, because the shader chooses the weight by a branch, and only a device with two blend sources can use it.
+- Good, because four pipelines draw sixteen modes.
+- Bad, because two sources cost a pixel up to three times what one does: a gradient under `SrcAtop`, which one source drew
+  before, became dearer by half on an integrated card.
 
-### 4. Two draws for `Multiply`
+### 4. A state of one source for the frequent modes
+
+- Good, because each mode an interface draws often is drawn by the cheapest state that is exact.
+- Good, because the rare ones cost no pipeline.
+- Bad, because which modes are frequent is a judgement. A pipeline of its own for each mode one source draws exactly would
+  be eleven a sample count.
+### 5. Two draws for `Multiply`
 
 - Good, because it needs no second source: `d * (1 - (sa - s))` with the alpha masked, then `s * (1 - da)` added.
 - Bad, because two overlapping shapes of one call would mix their first and second draws, so each shape is two calls,
   and the first result is rounded to the target's eight bits before the second.
 
-### 5. Read the destination in the shader
+### 6. Read the destination in the shader
 
 - Good, because it draws every mode in place. Impeller does so where it can (`content_context.cc:768,1448-1472`).
 - Bad, because `wgpu` gives no framebuffer fetch, and desktop cards under Direct3D 12 have none.
 
 ## More information
 
-- An opaque destination turns `Multiply` and `HardLight` into weights with the source factor `One`
+- An opaque destination turns `Multiply` and `HardLight` into weights with the source factor `1`
   (`da = 1` takes `s*(1 - da)` away), so one pipeline could draw them on every target known to be opaque. The engine does
   not track that a target is opaque; it is not chosen here.

@@ -1127,7 +1127,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
 }
 
 /// The second draw hits the same local geometry, but must use its current
-/// colour and translation on the normal, non-SrcOver and advanced-blend routes.
+/// colour and translation on every route a blend mode takes.
 fn cached_paths_reconstruct_colour_and_transform() {
     use flui_foundation::geometry::Offset;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
@@ -1135,7 +1135,12 @@ fn cached_paths_reconstruct_colour_and_transform() {
     let (device, queue) = test_device_and_queue();
     let mut path = Path::new();
     path.add_rect(Rect::from_xywh(8.0, 8.0, 16.0, 32.0));
-    for mode in [BlendMode::Src, BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [
+        BlendMode::Src,
+        BlendMode::SrcOver,
+        BlendMode::Multiply,
+        BlendMode::Darken,
+    ] {
         let pixels = render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
             painter.draw_path(&path, &Paint::fill(Color::RED).with_blend_mode(mode));
             painter.translate(Offset::new(24.0, 0.0));
@@ -1698,7 +1703,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
             [Color::RED, Color::BLUE],
             TileMode::Clamp,
         ))
-        .with_blend_mode(BlendMode::Multiply);
+        .with_blend_mode(BlendMode::Darken);
     let limited = |painter: &mut FramePainter, elements: usize| {
         painter.begin_frame().expect("painter frame must begin");
         *painter.current_segment =

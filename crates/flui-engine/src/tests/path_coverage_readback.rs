@@ -642,7 +642,7 @@ fn thin_strokes_follow_the_stroke_rule() {
     }
 }
 
-/// All 29 blend modes (14 Porter-Duff + 15 advanced) render with antialiased
+/// All 29 blend modes render with antialiased
 /// coverage on a sloped path edge over a two-colour backdrop, both unclipped
 /// and under a rounded clip, on the native device and on a device without
 /// `DUAL_SOURCE_BLENDING`. The right backdrop half and foreground red channels

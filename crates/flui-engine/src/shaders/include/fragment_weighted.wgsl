@@ -1,5 +1,5 @@
-// Fragment entry point: every mode whose result is the source times a factor of what is under it,
-// and what is under it times a weight of the source, but for SrcOver (ADR-0527).
+// Fragment entry point of the modes that take the weight of what is under them from the shader
+// (`SourceFactor`, `shaders/keys.rs`; ADR-0527).
 //
 // Requires `wgpu::Features::DUAL_SOURCE_BLENDING` and the `enable
 // dual_source_blending;` directive each assembly prepends. The pipeline's
@@ -25,12 +25,9 @@ const BLEND_SRC_IN: u32 = 5u;
 const BLEND_DST_IN: u32 = 6u;
 const BLEND_SRC_OUT: u32 = 7u;
 const BLEND_DST_OUT: u32 = 8u;
-const BLEND_SRC_ATOP: u32 = 9u;
 const BLEND_DST_ATOP: u32 = 10u;
 const BLEND_XOR: u32 = 11u;
-const BLEND_PLUS: u32 = 12u;
 const BLEND_MODULATE: u32 = 13u;
-const BLEND_SCREEN: u32 = 14u;
 const BLEND_MULTIPLY: u32 = 24u;
 
 struct WeightedSources {
@@ -54,7 +51,7 @@ fn fs_main(input: VertexOutput) -> WeightedSources {
             term = vec4<f32>(0.0);
             weight = vec4<f32>(1.0);
         }
-        case BLEND_DST_OVER, BLEND_PLUS: {
+        case BLEND_DST_OVER: {
             weight = vec4<f32>(1.0);
         }
         case BLEND_DST_IN: {
@@ -68,15 +65,12 @@ fn fs_main(input: VertexOutput) -> WeightedSources {
             term = vec4<f32>(0.0);
             weight = vec4<f32>(1.0 - source.a);
         }
-        case BLEND_SRC_ATOP, BLEND_XOR: {
+        case BLEND_XOR: {
             weight = vec4<f32>(1.0 - source.a);
         }
         case BLEND_MODULATE: {
             term = vec4<f32>(0.0);
             weight = source;
-        }
-        case BLEND_SCREEN: {
-            weight = vec4<f32>(1.0) - source;
         }
         case BLEND_MULTIPLY: {
             weight = vec4<f32>(1.0 - source.a) + source;

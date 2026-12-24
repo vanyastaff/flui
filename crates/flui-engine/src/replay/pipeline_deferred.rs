@@ -260,16 +260,15 @@ impl DeferredPipeline {
                     .filter(|mode| !matches!(mode, BlendMode::SrcOver | BlendMode::Plus)),
             )
         };
-        // A device with two blend sources draws the shape and the gradients with one pipeline
-        // for the modes of one source factor (ADR-0527 §2): the first such mode names it, and
-        // the rest have no entry.
-        let mut shapes: Vec<BlendKey> = Vec::new();
-        let mut gradients: Vec<BlendKey> = Vec::new();
-        let mut tiles: Vec<BlendKey> = Vec::new();
+        // On a device with two blend sources one pipeline draws a shape or a gradient under each
+        // mode of a source factor (ADR-0527 §2): the first such mode names it, and the rest have
+        // no entry.
+        let mut blends: Vec<BlendKey> = Vec::new();
         for mode in modes() {
             let blend = BlendKey::of_mode(mode, sources);
-            if !shapes.contains(&blend) {
-                shapes.push(blend);
+            let is_first_of_its_blend = !blends.contains(&blend);
+            if is_first_of_its_blend {
+                blends.push(blend);
                 for geometry in MESHES {
                     let shape = |samples, depth| {
                         Self::Shape(geometry, PipelineKey::with_blend(mode), samples, depth)
@@ -289,22 +288,16 @@ impl DeferredPipeline {
                         list.push(shape(Samples::Four, PassDepth::SingleCoverage));
                     }
                 }
-            }
-            // A fill is drawn as tiles under the modes its coverage reaches the blender exactly
-            // under, and asks no single-coverage step.
-            if let Some(key) =
-                PipelineKey::for_tiles(mode, sources).filter(|_| !tiles.contains(&blend))
-            {
-                tiles.push(blend);
-                list.extend(TILE_PASSES.map(|(samples, depth)| {
-                    Self::Shape(ShapeGeometry::Tiles, key, samples, depth)
-                }));
+                // A fill is drawn as tiles under the modes its coverage reaches the blender
+                // exactly under, and asks no single-coverage step.
+                if let Some(key) = PipelineKey::for_tiles(mode, sources) {
+                    list.extend(TILE_PASSES.map(|(samples, depth)| {
+                        Self::Shape(ShapeGeometry::Tiles, key, samples, depth)
+                    }));
+                }
             }
             list.extend(composites(mode, TexelRoute::Sampled));
-            if !crate::pipelines::variants::needs_portable(device, mode)
-                && !gradients.contains(&blend)
-            {
-                gradients.push(blend);
+            if is_first_of_its_blend && !crate::pipelines::variants::needs_portable(device, mode) {
                 list.extend(GradientKind::ALL.into_iter().flat_map(|kind| {
                     [
                         (Samples::One, PassDepth::None),
@@ -539,14 +532,15 @@ mod tests {
     }
 
     /// A device that blends from two sources draws the shape and each gradient kind under every
-    /// mode with a blend state with four pipelines at a sample count: `SrcOver`'s and one a
-    /// source factor (ADR-0527 §2). A device with one source builds one a mode.
+    /// mode with a blend state with seven pipelines at a sample count: one each for `SrcOver`,
+    /// `SrcAtop`, `Plus` and `Screen`, and one a source factor for the others (ADR-0527 §2). A
+    /// device with one source builds one a mode.
     ///
     /// Red-check: answer `BlendKey::Fixed` from `BlendKey::of_mode`
     /// for every mode and the two-source device builds fifteen as well.
     #[test]
-    fn a_two_source_device_draws_every_mode_with_four_pipelines() {
-        for (features, per_family) in DEVICES.into_iter().zip([4, 15]) {
+    fn the_modes_of_a_source_factor_share_a_pipeline() {
+        for (features, per_family) in DEVICES.into_iter().zip([7, 15]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let mut set = support::pipeline_set(&device, FORMAT);
             let modes = COEFFICIENT_MODES.map(PipelineKey::with_blend);
@@ -575,15 +569,14 @@ mod tests {
     }
 
     /// The tiles of a fill are listed under each mode their coverage is exact under, at the
-    /// three pairs of sample count and depth a pass asks them at (ADR-0512 §4): `SrcOver` and
-    /// one a source factor on a device with two sources, `SrcOver` and the six other modes that
-    /// absorb coverage on one with one.
+    /// three pairs of sample count and depth a pass asks them at (ADR-0512 §4): the seven modes
+    /// that absorb coverage on a device with one source, and on one with two the three of them
+    /// with a pipeline of their own and one a source factor.
     ///
-    /// Red-check: list them where the meshes of a mode are and a two-source device lists none
-    /// for the factor `Plus` names first.
+    /// Red-check: list them without asking `PipelineKey::for_tiles` and `Plus` has three too.
     #[test]
     fn a_fills_tiles_are_listed_under_each_mode_their_coverage_is_exact_under() {
-        for (features, modes) in DEVICES.into_iter().zip([4, 7]) {
+        for (features, modes) in DEVICES.into_iter().zip([6, 7]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let of_tiles = |which: &DeferredPipeline| {
                 matches!(which, DeferredPipeline::Shape(ShapeGeometry::Tiles, ..))

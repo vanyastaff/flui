@@ -57,7 +57,7 @@ impl PipelineKey {
     /// their coverage, which is worked out in the fragment stage, reaches the blender exactly.
     /// With two sources it does under every mode drawn in place but `Plus`, whose sum is
     /// clamped; with one, under the `Absorbing` class of [`BlendMode::coverage_class`]. A fill
-    /// under another mode is drawn from triangles (ADR-0512 §4, ADR-0527 §3).
+    /// under another mode is drawn from triangles (ADR-0512 §4, ADR-0527 §4).
     pub(crate) fn for_tiles(mode: BlendMode, sources: BlendSources) -> Option<Self> {
         let is_exact = match mode.coverage_class() {
             CoverageClass::Absorbing => true,
@@ -143,15 +143,15 @@ impl BlendSources {
     pub(crate) const fn draws_in_place(self, mode: BlendMode) -> bool {
         match self {
             Self::One => !mode.is_advanced(),
-            Self::Two => SourceFactor::of(mode).is_some(),
+            Self::Two => !mode.is_advanced() || SourceFactor::of(mode).is_some(),
         }
     }
 }
 
-/// What the blender multiplies the source by, under a mode whose result is
-/// `source * factor + destination * weight` with a weight the source alone gives (ADR-0527 §1).
-/// The fragment stage works the weight out (`include/fragment_weighted.wgsl`), so modes of one
-/// factor share a pipeline.
+/// What the blender multiplies the source by in a pipeline of two blend sources, which draws
+/// each mode whose result is `source * factor + destination * weight` by one factor: the
+/// weight, which the source alone gives, is the second source, and the fragment stage works it
+/// out by the draw's mode (`include/fragment_weighted.wgsl`, ADR-0527 §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SourceFactor {
     /// The source as it is.
@@ -163,27 +163,38 @@ pub(crate) enum SourceFactor {
 }
 
 impl SourceFactor {
-    /// The factor of `mode`; `None` for a mode that takes a minimum, a branch or a quotient of
-    /// the destination, and for `Exclusion`, whose factor is the destination's own colour and
-    /// would take a pipeline for itself.
+    /// The factor of `mode`, where it is drawn by a pipeline of two sources.
+    ///
+    /// `Multiply` has no state of one source, and the `Replacing` and `Masking` modes have none
+    /// that keeps their coverage apart. `Dst`, `DstOver`, `DstOut` and `Xor` have an exact one,
+    /// and share these pipelines because an interface hardly draws them: the second source costs a
+    /// pixel up to three times what one does, and a mode's own pipelines cost every window some
+    /// 2 MiB.
+    ///
+    /// `None` for `SrcOver`, `SrcAtop` and `Screen`, whose coverage folds into the source, and
+    /// for `Plus`, whose clamp no second source undoes.
+    /// `None` too for a mode that takes a minimum, a branch or a quotient of the destination,
+    /// and for `Exclusion`, whose factor is the destination's own colour and would take a
+    /// pipeline for itself.
     pub(crate) const fn of(mode: BlendMode) -> Option<Self> {
         Some(match mode {
             BlendMode::Clear
             | BlendMode::Src
             | BlendMode::Dst
-            | BlendMode::SrcOver
             | BlendMode::DstIn
             | BlendMode::DstOut
-            | BlendMode::Plus
-            | BlendMode::Modulate
-            | BlendMode::Screen => Self::One,
-            BlendMode::SrcIn | BlendMode::SrcAtop => Self::DestinationAlpha,
+            | BlendMode::Modulate => Self::One,
+            BlendMode::SrcIn => Self::DestinationAlpha,
             BlendMode::DstOver
             | BlendMode::SrcOut
             | BlendMode::DstAtop
             | BlendMode::Xor
             | BlendMode::Multiply => Self::OneMinusDestinationAlpha,
-            BlendMode::Overlay
+            BlendMode::SrcOver
+            | BlendMode::SrcAtop
+            | BlendMode::Plus
+            | BlendMode::Screen
+            | BlendMode::Overlay
             | BlendMode::Darken
             | BlendMode::Lighten
             | BlendMode::ColorDodge
@@ -204,13 +215,12 @@ impl SourceFactor {
 /// `mode`: its `BLEND_*` constant where such a pipeline draws it, and `0` for any other
 /// mode, whose pipeline reads none.
 pub(crate) fn weighted_mode_number(mode: BlendMode) -> u32 {
-    if mode != BlendMode::SrcOver && SourceFactor::of(mode).is_some() {
+    if SourceFactor::of(mode).is_some() {
         crate::shaders::blend_mode_number(mode)
     } else {
         0
     }
 }
-
 /// The three WGSL assemblies of a coverage-correct shader: folded (works on
 /// every device), weighted (needs `DUAL_SOURCE_BLENDING`)
 /// and isolation (two unblended attachments for the modes a device cannot draw in place under a

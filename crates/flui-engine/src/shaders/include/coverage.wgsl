@@ -53,7 +53,7 @@ fn premultipliedSource(shaded: ShadedFragment) -> vec4<f32> {
 const GRADIENT_MESH_BIT: u32 = 0x80000000u;
 
 /// The first bit of a gradient instance's flags word that holds the number
-/// of its mode, which the folded-modes entry point reads
+/// of its mode, which the weighted entry point reads
 /// (`GRADIENT_MODE_SHIFT`, `record/effects/gradient.rs`); the bits below
 /// hold the tile mode and how the stops are encoded (`pack_gradient_flags`).
 const GRADIENT_MODE_SHIFT: u32 = 8u;

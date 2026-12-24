@@ -1134,8 +1134,8 @@ impl DrawBatcher {
         let key = self.path_cache.key(path, paint, max_scale);
         let pipeline_key = PipelineKey::from_paint(paint);
 
-        // Check cache for already-tessellated geometry. Advanced (dst-read)
-        // blend modes divert to `DrawItem::AdvancedShape` and stay baked
+        // Check cache for already-tessellated geometry. A mode the device does
+        // not draw in place diverts to `DrawItem::AdvancedShape` and stays baked
         // (ADR-0466).
         if !target.blends.draws_in_place(pipeline_key.blend_mode()) {
             if let Some((positions, cached_indices)) = self.path_cache.get(&key) {
@@ -2103,7 +2103,7 @@ mod tests {
     }
 
     /// Records `path` under a uniform `scale` and tells whether a mesh reached the segment
-    /// or an advanced-blend shape.
+    /// or a shape mixed with a copy of what is under it.
     fn records_a_mesh(path: &Path, paint: &Paint, scale: f32) -> bool {
         let mut batcher = DrawBatcher::new();
         let mut segment = Box::new(DrawSegment::new());
@@ -2129,7 +2129,7 @@ mod tests {
 
     /// The tessellator keeps a mesh finite in local space, and a transform can still carry a
     /// vertex past the `f32` range: such a mesh draws nothing rather than reach the GPU, on the
-    /// Porter-Duff route and on the advanced-blend one.
+    /// route that draws in place and on the one that mixes with a copy.
     #[test]
     fn a_mesh_the_transform_carries_past_f32_draws_nothing() {
         let mut path = Path::new();
@@ -2137,7 +2137,7 @@ mod tests {
         path.line_to(Point::new(3.0e38, 0.0));
         path.line_to(Point::new(20.0, 20.0));
         path.close();
-        for blend_mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for blend_mode in [BlendMode::SrcOver, BlendMode::Darken] {
             let mut paint = Paint::fill(Color::RED);
             paint.blend_mode = blend_mode;
             assert!(

@@ -55,12 +55,12 @@ impl GradientStop {
     }
 }
 
-/// The first bit of the flags word that holds the draw's folded mode:
+/// The first bit of the flags word that holds the mode of a weighted draw:
 /// `GRADIENT_MODE_SHIFT` of `include/coverage.wgsl`.
 pub(crate) const GRADIENT_MODE_SHIFT: u32 = 8;
 
-/// The bits of a gradient's flags word that tell a folded pipeline the
-/// draw's mode (ADR-0456 §2); none for a mode that does not fold.
+/// The bits of a gradient's flags word that tell a weighted pipeline the
+/// draw's mode (ADR-0527 §2); none for a mode one blend source draws.
 #[must_use]
 pub(crate) fn weighted_mode_flags(blend: flui_painting::paint::BlendMode) -> u32 {
     crate::shaders::keys::weighted_mode_number(blend) << GRADIENT_MODE_SHIFT
@@ -96,7 +96,7 @@ pub(crate) struct LinearGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
+    /// Packed `tile_mode | (encoding << 2) | (weighted_mode << 8)` flags in
     /// `@location(5).w`: [`pack_gradient_flags`] and [`weighted_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
@@ -177,7 +177,7 @@ impl LinearGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (encoding << 2) | (folded_mode << 8)`
+    /// Attach packed `tile_mode | (encoding << 2) | (weighted_mode << 8)`
     /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]
@@ -207,7 +207,7 @@ pub(crate) struct RadialGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
+    /// Packed `tile_mode | (encoding << 2) | (weighted_mode << 8)` flags in
     /// `@location(5).w`: [`pack_gradient_flags`] and [`weighted_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
@@ -301,7 +301,7 @@ impl RadialGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (encoding << 2) | (folded_mode << 8)`
+    /// Attach packed `tile_mode | (encoding << 2) | (weighted_mode << 8)`
     /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]
@@ -329,7 +329,7 @@ pub(crate) struct SweepGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
+    /// Packed `tile_mode | (encoding << 2) | (weighted_mode << 8)` flags in
     /// `@location(5).w`: [`pack_gradient_flags`] and [`weighted_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
@@ -413,7 +413,7 @@ impl SweepGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (encoding << 2) | (folded_mode << 8)`
+    /// Attach packed `tile_mode | (encoding << 2) | (weighted_mode << 8)`
     /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]

@@ -51,7 +51,7 @@ use flui_painting::{
 use crate::{
     headless::HeadlessRenderer,
     pipelines::effects::GradientKind,
-    shaders::keys::SourceFactor,
+    shaders::keys::BlendSources,
     tests::blend_oracle::{
         CLIP_HEIGHT, CLIP_LEFT, CLIP_RADIUS, CLIP_TOP, CLIP_WIDTH, EdgeSamples, FRINGE_COVERAGE,
         SIDE, assert_pixel, coverage_correct as coverage_correct_for,
@@ -303,18 +303,18 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
     assert!(failures.is_empty(), "coverage modes failed: {failures:?}");
 }
 
-/// The sixteen modes a device with a second blend source draws in place (ADR-0527 §1) read back
+/// Each mode a device with a second blend source draws in place (ADR-0527 §1) reads back
 /// as the coverage-correct definition at every sampled coverage, on that device and on one
-/// without the feature, which draws them through a pipeline of their own or apart.
+/// without the feature.
 ///
-/// A shape takes the weighted shape pipeline of its mode's source factor under the clip's
-/// partial coverage for every mode but `SrcOver`, which has a pipeline of its own, and `Plus`,
-/// whose clamp no blend factor undoes: it composites through the portable path on both devices.
-/// A gradient of each kind takes the weighted pipeline of its kind for the same modes, so the
-/// mode each instance carries in its flags is read back for all three.
+/// Under the clip's partial coverage a shape and a gradient of each kind take the weighted
+/// pipeline of the mode's source factor where it has one, so the mode a batch's uniform or an
+/// instance's flags carry is read back, and a pipeline of one source where the coverage folds
+/// into the colour. `Plus`, whose clamp no blend factor undoes, composites through the portable
+/// path on both devices.
 ///
 /// Red-check: take the coverage out of a mode's weight in `fragment_weighted.wgsl`.
-fn every_weighted_mode_matches_the_coverage_correct_definition(
+fn every_mode_drawn_in_place_matches_the_coverage_correct_definition(
     native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
 ) {
@@ -332,7 +332,7 @@ fn every_weighted_mode_matches_the_coverage_correct_definition(
     for mode in flui_painting::testing::EVERY_BLEND_MODE
         .iter()
         .copied()
-        .filter(|mode| SourceFactor::of(*mode).is_some())
+        .filter(|mode| BlendSources::Two.draws_in_place(*mode))
     {
         for (device, renderer) in [("two sources", native), ("one source", portable)] {
             for (clip, fill) in EdgeClip::ALL
@@ -367,7 +367,10 @@ fn every_weighted_mode_matches_the_coverage_correct_definition(
             }
         }
     }
-    assert!(failures.is_empty(), "weighted modes failed: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "modes drawn in place failed: {failures:?}"
+    );
 }
 
 /// `DstOut` is the erase-by-alpha mode one would expect to break alongside
@@ -798,62 +801,59 @@ fn cropped_fragment_clip_origin_matches_attachment(
     }
 }
 
-/// Translucent destination alpha discriminates destination-dependent factors.
-fn portable_porter_duff_translucent_destination(
-    _native: &HeadlessRenderer,
+/// Over a destination of alpha one half, which tells a factor of the destination's alpha from
+/// one, a partly covered pixel holds the mode at full strength mixed with what was there by its
+/// coverage: on a device that blends from two sources and on one that does not.
+///
+/// Red-check: draw `SourceFactor::DestinationAlpha` with the state of `SourceFactor::One`.
+fn a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage(
+    native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
 ) {
     let destination = Color::rgba(200, 120, 60, 128);
     let source = Color::rgba(30, 220, 80, 128);
     let mut failures = Vec::new();
-    for mode in [
-        BlendMode::Clear,
-        BlendMode::Src,
-        BlendMode::SrcIn,
-        BlendMode::SrcOut,
-        BlendMode::DstIn,
-        BlendMode::DstAtop,
-        BlendMode::Modulate,
-    ] {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
-            let mut canvas = Canvas::new();
-            off_the_grid(&mut canvas);
-            canvas.draw_rect(
-                full,
-                &Paint::fill(Color::rgba(0, 0, 0, 0))
-                    .with_anti_alias(false)
-                    .with_blend_mode(BlendMode::Clear),
-            );
-            canvas.draw_rect(full, &Paint::fill(destination).with_anti_alias(false));
-            canvas.clip_rect_with(
-                Rect::from_xywh(2.5, 0.0, 5.5, 8.0),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-            canvas.draw_rect(
-                full,
-                &Paint::fill(source)
-                    .with_anti_alias(false)
-                    .with_blend_mode(mode),
-            );
-            let mut builder = SceneBuilder::new();
-            builder.add_picture(canvas.finish());
-            let pixels = portable
-                .render_scene(&builder.build(), (8, 8))
+    for mode in flui_painting::testing::EVERY_BLEND_MODE
+        .iter()
+        .copied()
+        .filter(|mode| BlendSources::Two.draws_in_place(*mode))
+    {
+        let full = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+        let mut canvas = Canvas::new();
+        off_the_grid(&mut canvas);
+        canvas.draw_rect(
+            full,
+            &Paint::fill(Color::rgba(0, 0, 0, 0))
+                .with_anti_alias(false)
+                .with_blend_mode(BlendMode::Clear),
+        );
+        canvas.draw_rect(full, &Paint::fill(destination).with_anti_alias(false));
+        canvas.clip_rect_with(
+            Rect::from_xywh(2.5, 0.0, 5.5, 8.0),
+            ClipOp::Intersect,
+            Clip::AntiAlias,
+        );
+        canvas.draw_rect(
+            full,
+            &Paint::fill(source)
+                .with_anti_alias(false)
+                .with_blend_mode(mode),
+        );
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let scene = builder.build();
+        for (device, renderer) in [("two sources", native), ("one source", portable)] {
+            let pixels = renderer
+                .render_scene(&scene, (8, 8))
                 .expect("translucent destination render");
             for (x, coverage) in [(0usize, 0.0), (2, 0.5), (4, 1.0)] {
                 let offset = (4 * 8 + x) * 4;
                 let actual = pixels[offset..offset + 4].try_into().expect("RGBA pixel");
-                assert_pixel(
-                    actual,
-                    coverage_correct_for(mode, source, destination, coverage),
-                    &format!("{mode:?} translucent destination C={coverage}"),
-                );
+                let expected = coverage_correct_for(mode, source, destination, coverage);
+                if std::panic::catch_unwind(|| assert_pixel(actual, expected, "")).is_err() {
+                    failures.push((mode, device, coverage, actual, to_rgba8(expected)));
+                }
             }
-        }));
-        if result.is_err() {
-            failures.push(mode);
         }
     }
     assert!(
@@ -875,11 +875,11 @@ fn coverage_blend_reads_back_as_specified() {
     let cases: [(&str, CoverageCase); 9] = [
         (
             "folded Porter-Duff modes",
-            every_weighted_mode_matches_the_coverage_correct_definition,
+            every_mode_drawn_in_place_matches_the_coverage_correct_definition,
         ),
         (
             "translucent destination Porter-Duff",
-            portable_porter_duff_translucent_destination,
+            a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage,
         ),
         (
             "cropped fragment clip origin",

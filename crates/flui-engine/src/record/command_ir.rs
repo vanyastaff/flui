@@ -66,10 +66,10 @@ pub(crate) struct ScissorRegion {
 #[derive(Debug, Clone)]
 pub(crate) struct GradientRun {
     pub(crate) scissor: ScissorRect,
-    /// The fixed-function blend mode this run's pipeline is keyed by.
+    /// The blend mode this run's pipeline is keyed by.
     ///
-    /// Never advanced: `dispatch_shader` diverts those into
-    /// `DrawItem::AdvancedShape` before a run is recorded.
+    /// Always one the device draws in place (`BlendSources::draws_in_place`): `dispatch_shader`
+    /// diverts the others into `DrawItem::AdvancedShape` before a run is recorded.
     pub(crate) blend: BlendMode,
     pub(crate) start: u32,
     pub(crate) count: u32,
@@ -108,11 +108,14 @@ impl EdgeBlend {
     }
 }
 
-/// Whether a draw of triangles under `mode` and `clip` may be mixed in passes of its own, where
-/// what it holds is one operation: two of them drawn together would clear a pixel both cover in
-/// part once.
-fn is_mixed_alone(mode: BlendMode, clip: &crate::record::clip_chain::ClipChain) -> bool {
-    EdgeBlend::of(mode) != EdgeBlend::Folded && clip.has_antialias()
+/// Whether a draw of triangles under `mode` may be mixed in passes of its own, where what it
+/// holds is one operation: two of them drawn together would be mixed once where both lie.
+///
+/// A clip that leaves parts of pixels is what mixes it so. A recording may be entered under one
+/// it was not made under, so the mode alone answers; a pass that mixes nothing apart draws such
+/// batches with one call (`TessellatedBatch::runs_on_into`).
+fn is_mixed_alone(mode: BlendMode) -> bool {
+    EdgeBlend::of(mode) != EdgeBlend::Folded
 }
 
 /// A recorded span of consecutive instances in one batch arena: a
@@ -882,15 +885,24 @@ impl DrawSegment {
             .any(|run| matches!(run.kind, DrawRun::GradientGlyph(_)))
     }
 
+    /// Those of the baked batches of `range` that draw triangles with edges between pixels
+    /// ([`TessEdges::Free`]).
+    pub(crate) fn batches_with_edges(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = &TessellatedBatch> {
+        self.tess_batches[range]
+            .iter()
+            .filter(|batch| batch.index_count > 0 && batch.edges == TessEdges::Free)
+    }
+
     /// Whether `run` draws triangles whose edges four samples smooth: a `Tess` run with a batch
     /// that holds indices and is not cut to pixels ([`TessEdges`]), or a gradient run with a
     /// span that carries a mesh.
     /// A pass that draws such a run opens at four samples (ADR-0454 §3).
     pub(crate) fn run_draws_tessellated_edges(&self, run: &DrawRun) -> bool {
         match run {
-            DrawRun::Tess(range) => self.tess_batches[range.clone()]
-                .iter()
-                .any(|batch| batch.index_count > 0 && batch.edges == TessEdges::Free),
+            DrawRun::Tess(range) => self.batches_with_edges(range.clone()).next().is_some(),
             DrawRun::ResidentMesh(range) => self.resident_mesh_batches[range.clone()]
                 .iter()
                 .any(|batch| batch.instance_count > 0),
@@ -1409,7 +1421,7 @@ impl DrawSegment {
                 && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
         });
         if adjacent
-            && !is_mixed_alone(batch.pipeline_key.blend_mode(), chain)
+            && !is_mixed_alone(batch.pipeline_key.blend_mode())
             && let Some(last) = self.tess_batches.last_mut()
             && last.runs_on_into(&batch)
         {
@@ -1442,8 +1454,8 @@ impl DrawSegment {
         let batch_index = self.resident_mesh_batches.len();
         let geometry = batch.geometry;
         // The coverage of tiles is in the draw's own pass whatever the mode.
-        let is_mixed_alone = geometry != PathGeometry::Tiles
-            && is_mixed_alone(batch.pipeline_key.blend_mode(), chain);
+        let is_mixed_alone =
+            geometry != PathGeometry::Tiles && is_mixed_alone(batch.pipeline_key.blend_mode());
         let adjacent = self.runs.last().is_some_and(|run| {
             &run.clip == chain
                 && run.kind.path_geometry() == Some(geometry)
@@ -1595,14 +1607,14 @@ impl Default for DrawSegment {
     }
 }
 
-/// A single tessellated shape that requires a dst-read (advanced) blend.
+/// A single draw mixed with a copy of what is under it.
 ///
-/// Created by [`crate::record::batches::DrawBatcher::add_tessellated_with_key`] when
-/// the pipeline key carries an advanced (W3C composite) blend mode.  Instead
-/// of batching the shape into the current `DrawSegment` (which would use
-/// fixed-function blending), the shape's geometry is isolated here and rendered
-/// offscreen at replay time so `flush_advanced_layer` can read the backdrop and
-/// compute the correct non-separable blend.
+/// Recorded (by [`crate::record::batches::DrawBatcher::add_tessellated_with_key`] for a shape)
+/// where no blend state of the device draws the paint's mode
+/// (`BlendSources::draws_in_place`). Instead
+/// of batching the shape into the current `DrawSegment`, the shape's geometry is isolated here
+/// and rendered offscreen at replay time, so that `flush_advanced_layer` can read the backdrop
+/// and compute the blend.
 ///
 /// ## Record-side contract
 ///
@@ -1615,13 +1627,13 @@ impl Default for DrawSegment {
 ///
 /// The tessellated geometry draws into its offscreen target in a four-sample
 /// pass that resolves into it (ADR-0454 §2), so its edges are smoothed before
-/// the advanced blend reads them.
+/// the blend reads them.
 #[derive(Clone)]
 pub(crate) struct AdvancedShapeOp {
     /// Tessellated geometry for this shape (vertices already baked to device
     /// space; indices relative to segment-local base).
     pub(crate) segment: SealedSegment,
-    /// Advanced blend mode to apply when compositing the shape onto the surface.
+    /// The mode the shape is mixed with the backdrop by.
     pub(crate) mode: BlendMode,
     /// Device-space AABB of the producer's coverage in device pixels.
     ///
@@ -1692,7 +1704,8 @@ pub(crate) enum DrawItem {
     /// An opacity layer: a group of draw items to render offscreen and composite
     /// with the given alpha. Created by `save_layer`/`restore_layer`.
     OpacityLayer(PendingOpacityLayer),
-    /// A single tessellated shape drawn with an advanced (dst-read) blend mode.
+    /// A single draw mixed with a copy of what is under it, under a mode no blend state of the
+    /// device draws.
     ///
     /// Isolated from its surrounding `DrawSegment` at record time so that
     /// `GpuReplay::submit` can render it to an offscreen foreground and call

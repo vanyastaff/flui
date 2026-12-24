@@ -511,15 +511,21 @@ fn draw_everyday_kinds(canvas: &mut Canvas, ordered: bool) {
     }
 }
 
-/// `path` filled under each mode its coverage folds into, which draws as tiles on every device
-/// and opens no pass of four samples (ADR-0512 §4), each after what `before` draws.
+/// `path` filled under each mode it draws as tiles under (ADR-0512 §4), each after what `before`
+/// draws. The modes that do so on every device open no pass of four samples and share theirs;
+/// the ones that take a second blend source have the next pass, which a device without one
+/// draws from triangles.
 fn draw_tiled_fills(canvas: &mut Canvas, path: &Path, before: impl Fn(&mut Canvas)) {
-    for mode in COEFFICIENT_MODES {
-        if PipelineKey::for_tiles(mode, BlendSources::One).is_some() {
-            before(canvas);
-            let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
-            canvas.draw_path(path, &fill);
+    let tiles = |mode, sources| PipelineKey::for_tiles(mode, sources).is_some();
+    for on_every_device in [true, false] {
+        for mode in COEFFICIENT_MODES {
+            if tiles(mode, BlendSources::One) == on_every_device && tiles(mode, BlendSources::Two) {
+                before(canvas);
+                let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
+                canvas.draw_path(path, &fill);
+            }
         }
+        end_the_pass(canvas);
     }
 }
 
@@ -787,7 +793,7 @@ fn undrawn_but_for_shapes(resident: usize) -> [(&'static str, usize); 5] {
 /// undrawn.
 #[test]
 fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
-    check_the_key_space(two_source_context, &undrawn_but_for_shapes(22));
+    check_the_key_space(two_source_context, &undrawn_but_for_shapes(34));
 }
 
 /// On a device that blends from one source the queue holds a pipeline for

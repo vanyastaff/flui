@@ -1185,7 +1185,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
             Box::new(|painter, card| {
                 painter.draw_rect(
                     card,
-                    &Paint::fill(Color::RED).with_blend_mode(BlendMode::Screen),
+                    &Paint::fill(Color::RED).with_blend_mode(BlendMode::Lighten),
                 );
             }),
         ),

@@ -7,7 +7,9 @@
   `Multiply` still takes the copy on a device without a second blend source, and for an image, a layer and a
   fill by a shader on every device.
 - **`flui-engine`**: the triangles of one mesh that lie over each other blend one after another under `Screen` and
-  `Multiply`, as they do under the other modes.
+  `Multiply`, and the sprites of one atlas under `Screen`, as they do under the other modes.
+- **`flui-engine`**: on a surface that holds values above 1.0, `Screen` leaves what is above 1.0 in the destination where
+  the source is dark, and leaves white where a source above 1.0 lies over it.
 - **`flui-painting`**: `BlendMode::Screen` is `CoverageClass::Absorbing`, and `BlendMode::is_advanced` answers `false` for it.
 
 ### Removed

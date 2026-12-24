@@ -109,23 +109,19 @@ pub(crate) enum BlendKey {
     Opaque,
     /// One mode's state of one blend source ([`blend_state_for`]).
     Fixed(BlendMode),
-    /// Every mode of this source factor but `SrcOver`, on a device with two blend sources
-    /// ([`weighted_blend_state`]): the fragment stage reads the draw's mode and gives the source
-    /// and the weight of the destination.
+    /// Every mode of this source factor ([`SourceFactor::of`]), on a device with two blend
+    /// sources ([`weighted_blend_state`]): the fragment stage reads the draw's mode and gives the
+    /// source and the weight of the destination.
     Weighted(SourceFactor),
 }
 
 impl BlendKey {
-    /// The pipeline a blended draw under `mode` takes on a device of `sources`.
-    ///
-    /// `SrcOver` keeps a pipeline of one source: nearly every frame draws it, and its fragment
-    /// stage chooses nothing.
+    /// The pipeline a blended draw under `mode` takes on a device of `sources`: one of two
+    /// sources where the mode has a [`SourceFactor`], and its own state of one elsewhere.
     pub(crate) fn of_mode(mode: BlendMode, sources: BlendSources) -> Self {
-        match (sources, mode, SourceFactor::of(mode)) {
-            (BlendSources::One, _, _) | (_, BlendMode::SrcOver, _) | (_, _, None) => {
-                Self::Fixed(mode)
-            }
-            (BlendSources::Two, _, Some(factor)) => Self::Weighted(factor),
+        match (sources, SourceFactor::of(mode)) {
+            (BlendSources::Two, Some(factor)) => Self::Weighted(factor),
+            (BlendSources::One, _) | (_, None) => Self::Fixed(mode),
         }
     }
 
@@ -282,6 +278,19 @@ pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
     }
 }
 
+/// The entry point that folds coverage into the source, for `mode` over a target of `format`.
+///
+/// `Screen` weighs what is under a draw by one less the source. A target of 0 to 1 holds the
+/// source to 1.0 before it blends. One that holds more takes a brighter source as it is, whose
+/// weight is below nothing: two highlights would leave a dark spot. The shader holds it there.
+pub(crate) fn folded_entry_point(mode: BlendMode, format: wgpu::TextureFormat) -> &'static str {
+    if mode == BlendMode::Screen && crate::shaders::is_extended_range(format) {
+        "fs_screen"
+    } else {
+        "fs_main"
+    }
+}
+
 /// The shader assembly a pipeline of one [`BlendKey`] is built from, with the
 /// blend state its output is valid for: two
 /// parts of one decision, since a pipeline that mixes them draws wrong and
@@ -296,25 +305,34 @@ pub(crate) struct BlendAssembly {
     pub(crate) shader: ShaderText,
     /// `None` draws without blending.
     pub(crate) blend_state: Option<wgpu::BlendState>,
+    /// The fragment entry point of `shader`.
+    pub(crate) entry_point: &'static str,
 }
 
 impl BlendAssembly {
-    /// The assembly of `sources` for `blend`.
-    pub(crate) fn of(blend: BlendKey, sources: &CoverageShaderSources) -> Self {
+    /// The assembly of `sources` for `blend` over a target of `format`.
+    pub(crate) fn of(
+        blend: BlendKey,
+        sources: &CoverageShaderSources,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         match blend {
             BlendKey::Opaque => Self {
                 shader: sources.folded,
                 blend_state: None,
+                entry_point: "fs_main",
             },
             BlendKey::Fixed(mode) => Self {
                 shader: sources.folded,
                 blend_state: Some(blend_state_for(mode).expect(
                     "BUG: a mode no blend state of one source expresses is mixed with a copy",
                 )),
+                entry_point: folded_entry_point(mode, format),
             },
             BlendKey::Weighted(factor) => Self {
                 shader: sources.weighted,
                 blend_state: Some(weighted_blend_state(factor)),
+                entry_point: "fs_main",
             },
         }
     }
@@ -563,22 +581,23 @@ impl PipelineVariants {
 
         // The isolation pass writes source and coverage to attachments of
         // their own, unblended; every other draw takes its key's assembly.
-        let (shader, targets) = if isolation {
+        let (shader, entry_point, targets) = if isolation {
             (
                 self.geometry
                     .sources()
                     .isolation
                     .expect("BUG: only a mesh in one colour is isolated"),
+                "fs_main",
                 isolation_targets(self.format).to_vec(),
             )
         } else {
-            let assembly = BlendAssembly::of(blend, &self.geometry.sources());
+            let assembly = BlendAssembly::of(blend, &self.geometry.sources(), self.format);
             let target = wgpu::ColorTargetState {
                 format: self.format,
                 blend: assembly.blend_state,
                 write_mask: wgpu::ColorWrites::ALL,
             };
-            (assembly.shader, vec![Some(target)])
+            (assembly.shader, assembly.entry_point, vec![Some(target)])
         };
         let shader = gpu.shader(self.geometry.shader_label(), shader);
 
@@ -602,7 +621,7 @@ impl PipelineVariants {
                 label: self.geometry.pipeline_label(),
                 vertex: Stage::new(&shader, if isolation { "vs_isolation" } else { "vs_main" }),
                 buffers: &buffers,
-                fragment: Some((Stage::new(&shader, "fs_main"), &targets)),
+                fragment: Some((Stage::new(&shader, entry_point), &targets)),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     strip_index_format: None,
@@ -700,12 +719,12 @@ mod blend_logic {
 
     /// `source * factor + destination * weight`, the factor `SourceFactor::of` names and a
     /// weight from 0 to 1 that no destination changes, is what `Color::blend` gives under every mode the
-    /// table has a factor for, and under no mode it leaves out, whichever factor is tried
-    /// (ADR-0527 §1).
+    /// table has a factor for. A mode it leaves out is one a single source draws, or one no
+    /// factor reaches (ADR-0527 §1).
     ///
-    /// Red-check: move `DstAtop` to `SourceFactor::One`, or give `Lighten` a factor.
+    /// Red-check: move `DstAtop` to `SourceFactor::One`, or take `Multiply` out.
     #[test]
-    fn a_mode_has_a_source_factor_where_its_weight_reads_no_destination() {
+    fn a_mode_takes_a_second_source_unless_one_draws_it_or_no_factor_does() {
         use crate::tests::blend_oracle::premultiplied;
         use flui_painting::styling::Color;
 
@@ -763,12 +782,19 @@ mod blend_logic {
             match SourceFactor::of(mode) {
                 Some(factor) => assert!(is_reached_by(mode, factor), "{mode:?} by {factor:?}"),
                 None => {
-                    for factor in FACTORS {
-                        assert!(
-                            !is_reached_by(mode, factor),
-                            "{mode:?} is drawn by {factor:?}"
-                        );
-                    }
+                    // One source keeps the coverage of the first class exact, and two help the
+                    // other no more.
+                    let is_drawn_by_one = matches!(
+                        mode.coverage_class(),
+                        CoverageClass::Absorbing | CoverageClass::Saturating
+                    );
+                    assert!(
+                        is_drawn_by_one
+                            || !FACTORS
+                                .into_iter()
+                                .any(|factor| is_reached_by(mode, factor)),
+                        "{mode:?} asks for a second source"
+                    );
                 }
             }
         }

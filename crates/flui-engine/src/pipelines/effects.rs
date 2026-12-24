@@ -151,14 +151,15 @@ impl GradientPipelines {
     ) -> &wgpu::RenderPipeline {
         debug_assert!(
             self.sources.draws_in_place(mode),
-            "advanced blend mode {mode:?} reached GradientPipelines; advanced \
+            "{mode:?}, which this device does not draw in place, reached GradientPipelines; such \
              gradients must divert to DrawItem::AdvancedShape in dispatch_shader",
         );
         let blend = BlendKey::of_mode(mode, self.sources);
         self.cache
             .entry((kind, blend, samples, depth))
             .or_insert_with(|| {
-                let assembly = BlendAssembly::of(blend, &kind.shader_sources());
+                let assembly =
+                    BlendAssembly::of(blend, &kind.shader_sources(), self.surface_format);
                 create_unit_quad_pipeline(
                     gpu,
                     &self.layout,
@@ -172,6 +173,7 @@ impl GradientPipelines {
                         pipeline_label: kind.pipeline_label(),
                         shader_source: assembly.shader,
                         vertex_entry: "vs_main",
+                        fragment_entry: assembly.entry_point,
                         instance_layout: kind.instance_layout(),
                         constants: &[],
                     },
@@ -208,6 +210,7 @@ impl GradientPipelines {
                             .isolation
                             .expect("BUG: a gradient box has an isolation assembly"),
                         vertex_entry: "vs_isolation",
+                        fragment_entry: "fs_main",
                         instance_layout: kind.instance_layout(),
                         constants: &[],
                     },

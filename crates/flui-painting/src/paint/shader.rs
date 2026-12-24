@@ -775,6 +775,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "vs_filter"
             | "shadeFragment"
             | "fs_main"
+            | "fs_screen"
             | "fs_filter"
             | "IsolatedFill"
             | "fs_isolated"

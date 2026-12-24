@@ -212,7 +212,7 @@ impl GpuContext {
 ### §2. A second blend source folds modes into fewer pipelines
 
 Which modes of a shape and of a gradient share a pipeline, and by what blend state, is [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)'s:
-one a source factor, and `SrcOver`'s own. The texture composite, the filtered image composite and
+one a source factor, and one each for `SrcOver`, `SrcAtop`, `Plus` and `Screen`. The texture composite, the filtered image composite and
 the image shader keep a pipeline per mode: their shaders have no second-source assembly. A device
 without `DUAL_SOURCE_BLENDING` keeps a pipeline per mode and its isolated path for the modes whose
 coverage does not fold.

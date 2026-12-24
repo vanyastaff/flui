@@ -231,7 +231,8 @@ macro_rules! texture_shader {
     };
     (@entry folded) => {
         ShaderText::Piece(
-            "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n",
+            "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n\
+             @fragment fn fs_screen(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image_within_one(input); }\n",
         )
     };
     (@entry isolated) => {
@@ -633,8 +634,16 @@ pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
 /// `1.0` on a unit-range target and keeps a sum above it on a float target
 /// (`Rgba16Float` extended-range output), where alpha alone stays clamped.
 pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str, f64); 1] {
+    [(
+        "clamp_plus",
+        if is_extended_range(format) { 0.0 } else { 1.0 },
+    )]
+}
+
+/// Whether a target of `format` holds values above 1.0, and its blender takes them.
+pub(crate) const fn is_extended_range(format: wgpu::TextureFormat) -> bool {
     use wgpu::TextureFormat as F;
-    let float_target = matches!(
+    matches!(
         format,
         F::R16Float
             | F::Rg16Float
@@ -643,8 +652,7 @@ pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str
             | F::Rg32Float
             | F::Rgba32Float
             | F::Rg11b10Ufloat
-    );
-    [("clamp_plus", if float_target { 0.0 } else { 1.0 })]
+    )
 }
 
 /// The value of `const name: u32 = <value>u;` in `shader`.

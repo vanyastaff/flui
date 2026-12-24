@@ -921,8 +921,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `BlendKey::Weighted`, whose fragment stage gives the weight of what is under the draw by the draw's mode: a
   gradient's from bits 8 to 12 of its instance flags (`weighted_mode_flags`), a shape's from the high bits of
   its batch's clip uniform ([ADR-0527](../../docs/adr/ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)).
-  `SrcOver`, and each mode on another device, is `BlendKey::Fixed`. A `GradientRun` carries the mode beside the
-  scissor, and the fragment emits premultiplied colour.
+  Two sources cost a pixel up to three times what one does, so `SrcOver`, `SrcAtop`, `Plus` and `Screen` have a
+  pipeline each of one source, `BlendKey::Fixed`, as each mode has on another device. A `GradientRun` carries the
+  mode beside the scissor, and the fragment emits premultiplied colour.
 - **A draw takes passes of its own only for itself.** A shape under a mode `BlendSources::draws_in_place` names
   is a draw of the open segment; one under another mode is a segment of its own, mixed with a copy of what is
   under it. The draws of a run are alike in how their edges reach the blender (`EdgeBlend`), so a run is mixed
