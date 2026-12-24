@@ -25,8 +25,8 @@
   layout of a sliver child, in place of `cached_sliver_child_layout`, `sliver_child_needs_layout` and
   `sliver_child_geometry_degraded`: it answers only a layout the parent may use as it stands.
 - **`flui-rendering`**: laying out a parent of thousands of children frame after frame, as a resize
-  does, reuses one list of 72 bytes a child instead of asking for 250 bytes a child each time, and a
-  page of thousands of nodes that leaves no longer keeps the memory of its nodes.
+  does, reuses one list instead of asking for it each time, of 72 bytes a box child in place of 250. A
+  page of thousands of nodes that leaves no longer keeps the buffer it was taken out through.
 - **`flui-material`**: painting a linear progress indicator allocates no list of its track's pieces.
 
 ### Fixed

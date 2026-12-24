@@ -52,7 +52,6 @@ impl PipelineOwner {
         }));
         if has_work {
             self.layout_buffers.end_pass();
-            self.transform_paths.end_pass();
         }
         if paint_queued {
             if matches!(outcome, Ok(Ok(()))) {

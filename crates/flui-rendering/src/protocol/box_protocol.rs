@@ -795,7 +795,8 @@ pub trait ErasedBoxLayoutContext {
 
     /// The constraints and geometry of sliver child `index`'s last layout,
     /// when a parent may use them instead of laying the child out: the child
-    /// owes no layout, and nothing below it failed in the last one. A child
+    /// owes no layout, and neither it nor anything below it failed in the last
+    /// one. A child
     /// served over a failed descendant would hide the failure, since a layout
     /// that is not run reports nothing.
     ///

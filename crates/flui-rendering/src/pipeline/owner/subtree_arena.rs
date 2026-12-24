@@ -147,10 +147,11 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
 /// children.
 ///
 /// [`Self::seed`] moves a child's parent data out of its node into the child's state, so the
-/// parent reads and writes it there without a copy; dropping this value moves it back, on every
-/// exit of the frame: success, an error and an unwind. What the parent wrote during its layout
-/// (a sliver's `layout_offset`, a default it created on first access) is what the child keeps,
-/// which is the parent data's contract: the parent owns it.
+/// parent reads and writes it there without a copy. It goes back on every exit of the frame:
+/// [`Self::commit_placement`] returns it after a success, and dropping this value after an error or
+/// an unwind. What the parent wrote during its layout (a sliver's `layout_offset`, a default it
+/// created on first access) is what the child keeps, which is the parent data's contract: the
+/// parent owns it.
 ///
 /// Only the child's own parent borrows it: a torn list that names a child another node owns gets
 /// a copy of what the node holds (none while the owner's frame, above it, has it lent), which
@@ -1295,7 +1296,12 @@ fn layout_subtree_borrowed_impl(
         let settled_sliver_owned = move |child_id: RenderId| {
             let entered = arena.lease.enter(child_id).ok()?;
             let sliver = entered.node().as_sliver()?;
-            if sliver.needs_layout() || sliver.state().geometry_degraded() {
+            // The last layout of a poisoned child failed: the geometry it holds is older, and the
+            // walk that serves it as a stand-in counts the degradation.
+            if sliver.needs_layout()
+                || sliver.state().geometry_degraded()
+                || arena.layout_poison.is_poisoned(child_id)
+            {
                 return None;
             }
             sliver

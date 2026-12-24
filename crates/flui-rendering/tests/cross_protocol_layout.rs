@@ -17,20 +17,21 @@
 //!   * `crates/flui-rendering/src/protocol/box_protocol.rs` `ErasedBoxLayoutContext::layout_sliver_child`
 
 use parking_lot::Mutex;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::Variable;
 use flui_foundation::geometry::Size;
+use flui_foundation::{Leaf, Variable};
 use flui_objects::{RenderColoredBox, RenderSliverToBoxAdapter};
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::{
     constraints::{BoxConstraints, GrowthDirection, SliverConstraints, SliverGeometry},
-    context::BoxLayoutContext,
-    parent_data::BoxParentData,
+    context::{BoxLayoutContext, SliverLayoutContext},
+    error::RenderError,
+    parent_data::{BoxParentData, SliverParentData},
     protocol::BoxProtocol,
-    traits::{RenderBox, RenderObject},
+    traits::{RenderBox, RenderObject, RenderSliver},
     view::ScrollDirection,
 };
 
@@ -254,4 +255,72 @@ fn a_sliver_child_answers_with_its_last_layout_until_it_owes_another() {
 
     assert_eq!(pass(&[root]), [after, after], "nothing changed below");
     assert_eq!(pass(&[root, sliver]), [None, after], "the child owed one");
+}
+
+/// A sliver 50 pixels long whose layout fails while `broken` says so.
+#[derive(Debug)]
+struct Breaks {
+    broken: Rc<Cell<bool>>,
+}
+
+impl flui_foundation::inspect::Inspect for Breaks {
+    fn kind(&self) -> &'static str {
+        "Breaks"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderSliver for Breaks {
+    type Arity = Leaf;
+    type ParentData = SliverParentData;
+
+    fn perform_layout(
+        &mut self,
+        _: &mut SliverLayoutContext<'_, Leaf, SliverParentData>,
+    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        if self.broken.get() {
+            return Err(RenderError::contract_violation("Breaks", "is broken"));
+        }
+        Ok(SliverGeometry::new(50.0, 50.0, 0.0))
+    }
+}
+
+/// A child whose own layout failed holds the geometry of an older one, and owes no layout until
+/// something changes. It does not answer with that geometry: the parent lays it out, and so
+/// learns that its own pass stands on a stand-in.
+#[test]
+fn a_sliver_child_whose_layout_failed_does_not_answer_with_an_older_one() {
+    let answers = Rc::default();
+    let broken = Rc::new(Cell::new(false));
+    let mut owner = fresh_layout_pipeline();
+    let root = owner.set_root_render_object(Box::new(AsksBeforeLayout {
+        answers: Rc::clone(&answers),
+    }));
+    let sliver = owner
+        .insert_child_render_object(
+            root,
+            Box::new(Breaks {
+                broken: Rc::clone(&broken),
+            }),
+        )
+        .expect("the sliver attaches");
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(300.0, 600.0))));
+
+    let mut pass = |marked: &[flui_foundation::RenderId]| {
+        for &id in marked {
+            owner.mark_needs_layout(id);
+        }
+        owner.layout_pass().run_layout().expect("the root lays out");
+        answers.borrow_mut().pop().expect("the root laid out")
+    };
+    let [_, healthy] = pass(&[]);
+    assert!(healthy.is_some());
+
+    broken.set(true);
+    assert_eq!(pass(&[root, sliver]), [None, None], "the layout failed");
+    assert_eq!(pass(&[root]), [None, None], "and stays failed");
+
+    broken.set(false);
+    assert_eq!(pass(&[root, sliver]), [None, healthy], "it is repaired");
 }

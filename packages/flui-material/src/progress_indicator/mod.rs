@@ -154,3 +154,21 @@ fn paint_linear_track(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_testing::heap::{CountingAllocator, HeapCounts};
+
+    /// An indeterminate bar paints on every frame, so its track is not collected first.
+    #[test]
+    fn the_track_around_two_spans_asks_the_heap_for_nothing() {
+        assert!(CountingAllocator::is_installed());
+        let spans = [(0.25, 0.5), (0.75, 1.0)];
+        let (heap, length) = HeapCounts::during(|| {
+            super::track_around(&spans, 0.0)
+                .map(|(start, end)| end - start)
+                .sum::<f64>()
+        });
+        assert_eq!((heap.allocations, length), (0, 0.5));
+    }
+}

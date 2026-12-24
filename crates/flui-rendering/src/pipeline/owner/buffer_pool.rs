@@ -10,8 +10,8 @@ use smallvec::SmallVec;
 /// while passes go on using one.
 const NARROW_BYTES: usize = 16 * 1024;
 
-/// A wide buffer is freed when this many layout passes in a row took none as
-/// wide. More than one, because a frame that builds children while it lays
+/// A wide buffer is freed when this many layout passes in a row did not take
+/// it. More than one, because a frame that builds children while it lays
 /// out runs several passes and the wide parent may be in the first only.
 const WIDE_IDLE_PASSES: u32 = 8;
 
@@ -34,7 +34,9 @@ const IDLE_INLINE: usize = 8;
 /// vector, and [`Self::end_pass`] frees it once passes stop asking for one,
 /// so a parent laid out once does not pin it for the owner's life. The two
 /// widths are kept apart: a narrow checkout never takes a wide vector, so
-/// only as many are wide as wide parents were nested in one walk.
+/// only as many are wide as wide parents were nested in one walk. A vector
+/// asked for as narrow that grew wide is freed: no narrow checkout would take
+/// it again.
 pub(super) struct BufferPool<T> {
     /// Inline for the shallow walks most frames run; a deeper one spills
     /// once and keeps the spill.
@@ -68,14 +70,19 @@ impl<T> BufferPool<T> {
     /// allocation when there is one. A fresh one is sized exactly, not to
     /// `Vec`'s minimum growth step.
     pub(super) fn checkout(&self, capacity: usize) -> Pooled<'_, T> {
-        let kept = if is_wide::<T>(capacity) {
+        let wide = is_wide::<T>(capacity);
+        let kept = if wide {
             self.wide.borrow_mut().pop().map(|buffer| buffer.items)
         } else {
             self.idle.borrow_mut().pop()
         };
         let mut items = kept.unwrap_or_default();
         items.reserve_exact(capacity);
-        Pooled { pool: self, items }
+        Pooled {
+            pool: self,
+            wide,
+            items,
+        }
     }
 
     /// Ends a layout pass: a wide vector that [`WIDE_IDLE_PASSES`] passes in a
@@ -108,6 +115,8 @@ impl<T> BufferPool<T> {
 /// A vector checked out of a [`BufferPool`]; dropping it gives it back.
 pub(super) struct Pooled<'a, T> {
     pool: &'a BufferPool<T>,
+    /// Whether it was asked for as a wide one.
+    wide: bool,
     items: Vec<T>,
 }
 
@@ -130,12 +139,12 @@ impl<T> Drop for Pooled<'_, T> {
         let mut items = std::mem::take(&mut self.items);
         // The items' own `Drop` runs here, before the pool is borrowed.
         items.clear();
-        if is_wide::<T>(items.capacity()) {
+        if self.wide {
             self.pool.wide.borrow_mut().push(WideBuffer {
                 items,
                 idle_passes: 0,
             });
-        } else if items.capacity() > 0 {
+        } else if items.capacity() > 0 && !is_wide::<T>(items.capacity()) {
             let mut idle = self.pool.idle.borrow_mut();
             if idle.len() < MAX_IDLE_BUFFERS {
                 idle.push(items);
@@ -165,6 +174,15 @@ mod tests {
         assert_eq!(pool.room_bytes(), WIDE * size_of::<u64>());
         pool.end_pass();
         assert_eq!(pool.room_bytes(), 0);
+    }
+
+    #[test]
+    fn a_list_that_grew_wide_after_its_checkout_is_not_kept() {
+        let pool = BufferPool::<u64>::default();
+        for _ in 0..3 {
+            pool.checkout(0).extend(std::iter::repeat_n(0, WIDE));
+        }
+        assert_eq!(pool.room_bytes(), 0, "a query of a deep tree piles up none");
     }
 
     #[test]

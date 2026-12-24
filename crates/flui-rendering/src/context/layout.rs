@@ -394,7 +394,8 @@ where
 
     /// The constraints and geometry of sliver child `index`'s last layout,
     /// when this parent may use them instead of laying the child out: the
-    /// child owes no layout, and nothing below it failed in the last one.
+    /// child owes no layout, and neither it nor anything below it failed in the
+    /// last one.
     #[must_use]
     pub fn settled_sliver_child(
         &self,
