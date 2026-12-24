@@ -18,6 +18,7 @@ use flui_rendering::{
     traits::RenderBox,
 };
 
+use crate::decoration_paint::paint_decoration;
 use crate::decoration_position::DecorationPosition;
 
 /// A render object that paints a [`BoxDecoration`] before or after its
@@ -110,6 +111,12 @@ impl RenderDecoratedBox {
     fn paint_rect(size: Size) -> Rect {
         Rect::from_origin_size(Point::ZERO, size)
     }
+
+    fn paint_own_decoration(&self, ctx: &mut PaintContext<'_, Single>) {
+        let rect = Self::paint_rect(ctx.size());
+        let options = DecorationPaintOptions::with_anti_alias(self.anti_alias);
+        paint_decoration(ctx, &self.decoration, rect, options);
+    }
 }
 
 impl flui_foundation::inspect::Inspect for RenderDecoratedBox {
@@ -160,27 +167,14 @@ impl RenderBox for RenderDecoratedBox {
     flui_rendering::forward_single_child_box_queries!();
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        let rect = Self::paint_rect(ctx.size());
         if self.position == DecorationPosition::Background {
-            let ratio = ctx.device_pixel_ratio();
-            self.decoration.paint(
-                ctx.canvas(),
-                rect,
-                ratio,
-                DecorationPaintOptions::with_anti_alias(self.anti_alias),
-            );
+            self.paint_own_decoration(ctx);
         }
         if self.has_child {
             ctx.paint_child();
         }
         if self.position == DecorationPosition::Foreground {
-            let ratio = ctx.device_pixel_ratio();
-            self.decoration.paint(
-                ctx.canvas(),
-                rect,
-                ratio,
-                DecorationPaintOptions::with_anti_alias(self.anti_alias),
-            );
+            self.paint_own_decoration(ctx);
         }
     }
 

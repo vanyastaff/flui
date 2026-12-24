@@ -144,23 +144,59 @@ fn draw_text(ctx: &mut PaintContext<'_, Variable>, text: TextSpan) {
 
 /// A painter that takes for granted that the list of its canvas holds the text it drew panics
 /// where the canvas only measures and nowhere else: nothing is reported and nothing is
-/// poisoned, the row is painted, and it shows when a scroll brings it in. A row its last paint
-/// did poison is painted all the same, though the measure spent the mark that asks for it.
+/// poisoned, the row is painted, and it shows when a scroll brings it in.
 ///
 /// Fails against a measure whose panic is the node's: the row shows its filled box until
 /// something marks it again.
 pub(crate) fn a_panic_only_a_measure_meets_is_nobodys() {
     for in_a_clip in [false, true] {
-        a_row_panics_as_it_is_measured(in_a_clip);
+        a_row_reads_back_its_drawing(in_a_clip, false);
     }
 }
 
-/// `in_a_clip`: whether the panic comes under a clip, which ends the run that was read.
-fn a_row_panics_as_it_is_measured(in_a_clip: bool) {
-    let (fails, calls) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0)));
+/// A painter in view that read back what it drew and panics in a later run is reported and
+/// poisoned: the list it read lacked nothing.
+///
+/// Fails against a recorder that takes any run that was read back for a measure's: the row shows
+/// its filled box and nobody is told why.
+pub(crate) fn a_panic_after_a_run_that_was_read_back_is_reported() {
+    let mut stage = Stage::of_rows(Window::new(), |i| {
+        drawn(move |ctx| {
+            let _ = ctx.canvas().display_list();
+            let clip = Rect::from_ltrb(0.0, 0.0, 100.0, 20.0);
+            ctx.with_clip_rect(clip, Clip::HardEdge, |_| assert!(i != 1, "no paint"));
+        })
+    });
+    let _ = stage.tree();
+    let reports = stage.owner.take_paint_panics().panics;
+    let row = row(&stage, 1);
+    assert_eq!(
+        reports
+            .iter()
+            .map(|panic| panic.render_id)
+            .collect::<Vec<_>>(),
+        [row]
+    );
+    assert!(stage.owner.is_paint_poisoned(row));
+}
+
+/// A row its last paint poisoned is not called by a measure: the paint that follows answers for
+/// the mark that asks for a retry, and shows the row.
+///
+/// Fails against a measure that calls it: the row is painted twice in that frame.
+pub(crate) fn a_poisoned_row_is_painted_not_measured() {
+    for in_a_clip in [false, true] {
+        a_row_reads_back_its_drawing(in_a_clip, true);
+    }
+}
+
+/// `in_a_clip`: whether the row panics on its missing text under a clip, which ends the run that
+/// was read. `poisoned`: whether its first paint panicked.
+fn a_row_reads_back_its_drawing(in_a_clip: bool, poisoned: bool) {
+    let (fails, calls) = (Rc::new(Cell::new(poisoned)), Rc::new(Cell::new(0)));
     let (failing, called) = (Rc::clone(&fails), Rc::clone(&calls));
     let mut stage = Stage::mount(
-        // Clips nothing at first, so nothing is learned of the row but that it panicked.
+        // Clips nothing at first, so nothing is learned of how far the row draws.
         Window {
             clip: Clip::None,
             ..Window::new()
@@ -196,23 +232,31 @@ fn a_row_panics_as_it_is_measured(in_a_clip: bool) {
         },
     );
     let row = row(&stage, 4);
-    let all = [0, 1, 2, 3, 4].map(|i| strip_at(i, 0.0));
-    assert_eq!(stage.frame(), all, "the row as its box, filled");
-    assert_eq!(stage.owner.take_paint_panics().panics.len(), 1);
+    let below = Rect::from_ltrb(0.0, 99.0, 100.0, 100.0);
+    let mut all = [0, 1, 2, 3, 4].map(|i| strip_at(i, 0.0));
+    if !poisoned {
+        all[4] = below;
+    }
+    assert_eq!(stage.frame(), all, "the row as its line, or its box filled");
+    let reports = stage.owner.take_paint_panics().panics.len();
+    assert_eq!(reports, usize::from(poisoned));
 
     fails.set(false);
     stage.owner.mark_needs_paint(row);
     stage.update_window(|window| window.clip = Clip::HardEdge);
-    // What reads back its drawing may draw anywhere, so the row keeps its line in the scene.
-    let below = Rect::from_ltrb(0.0, 99.0, 100.0, 100.0);
-    for since in [1 + 2, 1 + 2 + 1] {
+    let (first, why) = if poisoned {
+        (1 + 1, "painted, never measured")
+    } else {
+        (
+            1 + 2,
+            "measured and painted the first time, painted from then on",
+        )
+    };
+    for since in [first, first + 1] {
+        // What reads back its drawing may draw anywhere, so the row keeps its line in the scene.
         let shown = [strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0), below];
         assert_eq!(stage.frame(), shown);
-        assert_eq!(
-            calls.get(),
-            since,
-            "measured and painted the first time, painted from then on"
-        );
+        assert_eq!(calls.get(), since, "{why}");
         assert_eq!(stage.owner.take_paint_panics().panics.len(), 0);
         stage.owner.mark_needs_paint(row);
     }

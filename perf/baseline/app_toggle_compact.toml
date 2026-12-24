@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [app_toggle_compact]
-allocated_bytes = 887847
-allocations = 3124
+allocated_bytes = 886359
+allocations = 3114
 elements = 674
 instructions = 10130192
 reallocations = 90

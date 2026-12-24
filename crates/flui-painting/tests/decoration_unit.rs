@@ -5,7 +5,7 @@
 //! All assertions are sans-IO over the recorded display list — the
 //! same contract the fragment paint model relies on.
 
-use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect, Size};
 use flui_painting::{BlurSigma, BoxShadowSide, BoxShape};
 use flui_painting::{Canvas, DrawOp, styling::DecorationPaintOptions};
 use flui_painting::{
@@ -1323,4 +1323,149 @@ pub(crate) fn a_circle_border_of_uneven_widths_is_one_ring() {
         1,
         "only the shadow: a border of several colours is not painted on a circle"
     );
+}
+
+/// Whatever a decoration draws of its colour, gradient, borders and inset shadows lies in the
+/// bounds it states before it is painted, which are the rect it is given. An outer shadow, an
+/// image and a border side wider than the box leave that rect, and such a decoration states none.
+///
+/// Fails against bounds stated of every decoration: a hidden box's outer shadow, or the border of
+/// a box thinner than it, is then missing where it comes into view.
+pub(crate) fn a_decoration_stays_in_the_bounds_it_states() {
+    let side = |width: f64| BorderSide::new(Color::RED, width, BorderStyle::Solid);
+    let uneven = |left: f64, top: f64| Border {
+        top: Some(side(top)),
+        right: Some(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid)),
+        bottom: None,
+        left: Some(side(left)),
+    };
+    let borders = [
+        None,
+        Some(Border::all(side(0.0))),
+        Some(Border::all(side(3.0).with_stroke_alignment(1.0))),
+        Some(Border::all(side(40.0))),
+        Some(uneven(4.0, 9.0)),
+        Some(uneven(90.0, 45.0)),
+    ];
+    let radii = [
+        None,
+        Some(BorderRadius::circular(8.0)),
+        Some(BorderRadius::circular(500.0)),
+        Some(BorderRadius::elliptical(30.0, 2.0)),
+    ];
+    let inset = BoxShadow::inner(Color::BLACK, Offset::new(30.0, -40.0), 12.0, 5.0);
+    let rect = Rect::from_ltrb(10.3, 20.7, 110.3, 70.7);
+    for border in borders {
+        for radius in radii {
+            for shape in [BoxShape::Rectangle, BoxShape::Circle] {
+                for ratio in [1.0, 1.5, 3.0] {
+                    let decoration = BoxDecoration::with_color(Color::GREEN)
+                        .set_border(border)
+                        .set_border_radius(radius.filter(|_| shape == BoxShape::Rectangle))
+                        .set_box_shadow(Some(vec![inset]))
+                        .set_shape(shape);
+                    let ratio = flui_foundation::geometry::DevicePixelRatio::try_new(ratio)
+                        .expect("a finite ratio");
+                    let stated = decoration.ink_bounds(rect, ratio);
+                    assert_eq!(stated, Some(rect), "{decoration:?}");
+                    let list = |decoration: &BoxDecoration| {
+                        flui_painting::testing::record(|canvas| {
+                            let options = DecorationPaintOptions::default();
+                            decoration.paint(canvas, rect, ratio, options);
+                        })
+                    };
+                    let stays = |drawn: Rect<f64>| {
+                        assert!(
+                            rect.expand(1e-9).contains_rect(&drawn),
+                            "{drawn:?}: {decoration:?} at {ratio:?}"
+                        );
+                    };
+                    // The extent of a stroke is wider than its ink, which a ring's is told by.
+                    let ring = list(&decoration)
+                        .iter()
+                        .find_map(|command| match command.op {
+                            DrawOp::Circle {
+                                center,
+                                radius,
+                                paint,
+                            } if paint.style == PaintStyle::Stroke => {
+                                let across = 2.0 * radius + paint.stroke_width;
+                                Some(Rect::from_center_size(*center, Size::new(across, across)))
+                            }
+                            _ => None,
+                        });
+                    let rest = match ring {
+                        Some(ring) => {
+                            stays(ring);
+                            list(&decoration.clone().set_border(None))
+                        }
+                        None => list(&decoration),
+                    };
+                    let drawn = rest
+                        .damage_extent()
+                        .and_then(flui_painting::DamageExtent::covering_rect);
+                    stays(drawn.expect("it draws in a bounded place"));
+                }
+            }
+        }
+    }
+
+    // A side as wide as the box fills it, whichever side it is.
+    let whole = Rect::from_ltrb(10.0, 20.0, 110.0, 70.0);
+    let none = Border::default;
+    let full = [
+        Border {
+            left: Some(side(100.0)),
+            ..none()
+        },
+        Border {
+            right: Some(side(100.0)),
+            ..none()
+        },
+        Border {
+            top: Some(side(50.0)),
+            ..none()
+        },
+        Border {
+            bottom: Some(side(50.0)),
+            ..none()
+        },
+    ];
+    for border in full {
+        let decoration = BoxDecoration::new().set_border(Some(border));
+        let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+        let stated = decoration.ink_bounds(whole, ratio);
+        assert_eq!(stated, Some(whole), "{decoration:?}");
+    }
+
+    let image = flui_painting::paint::Image::solid_color(4, 4, Color::RED);
+    let outer = BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 0.0);
+    let leaving = [
+        BoxDecoration::new().set_box_shadow(Some(vec![inset, outer])),
+        BoxDecoration::with_image(flui_painting::styling::DecorationImage::new(image)),
+        BoxDecoration::new().set_border(Some(uneven(101.0, 1.0))),
+        BoxDecoration::new().set_border(Some(uneven(1.0, 51.0))),
+        BoxDecoration::new().set_border(Some(Border {
+            right: Some(side(101.0)),
+            ..Border::default()
+        })),
+        BoxDecoration::new().set_border(Some(Border {
+            bottom: Some(side(51.0)),
+            ..Border::default()
+        })),
+    ];
+    for decoration in leaving {
+        let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+        assert_eq!(decoration.ink_bounds(rect, ratio), None, "{decoration:?}");
+    }
+
+    // A side thinner than a device pixel is drawn as wide as one, which a box half a unit wide
+    // holds at 3 device pixels a unit and not at 1.
+    let hair = BoxDecoration::new().set_border(Some(Border::all(side(0.1))));
+    let narrow = Rect::from_ltrb(0.0, 0.0, 0.5, 0.5);
+    for (ratio, stated) in [(1.0, None), (3.0, Some(narrow))] {
+        let ratio =
+            flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a finite ratio");
+        assert_eq!(hair.ink_bounds(narrow, ratio), stated, "{ratio:?}");
+    }
 }

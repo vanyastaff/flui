@@ -270,6 +270,7 @@ impl PipelineOwner {
             let PaintOutcome { staged, counts } = composer.finish(self, lineage);
             self.counters.nodes_painted += counts.nodes_painted;
             self.counters.nodes_measured += counts.nodes_measured;
+            self.counters.canvases_measured += counts.canvases_measured;
             self.counters.layers_produced += counts.layers_produced;
             self.counters.layers_reused += counts.layers_reused;
             self.counters.scene_ops += staged.ops;

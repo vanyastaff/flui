@@ -57,6 +57,7 @@ use flui_rendering::{
 
 use super::max_paint_rect::MaxPaintRect;
 use super::pass_through;
+use crate::decoration_paint::paint_decoration;
 use crate::decoration_position::DecorationPosition;
 
 /// A sliver that paints a [`BoxDecoration`] over everything its sliver child can paint: see the
@@ -110,9 +111,12 @@ impl RenderDecoratedSliver {
     /// Paints the decoration over the rectangle the last layout kept, if it kept one.
     fn paint_decoration(&self, ctx: &mut PaintContext<'_, Single>) {
         if let Some(rect) = self.rect {
-            let ratio = ctx.device_pixel_ratio();
-            self.decoration
-                .paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
+            paint_decoration(
+                ctx,
+                &self.decoration,
+                rect,
+                DecorationPaintOptions::default(),
+            );
         }
     }
 }

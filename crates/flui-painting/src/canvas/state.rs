@@ -52,9 +52,13 @@ impl Canvas {
     /// composites the layer back using the paint specified when the
     /// layer was created.
     ///
-    /// If there is no saved state, this is a silent no-op.
+    /// If there is no saved state, or none made in the drawing under way
+    /// ([`Self::draw_within`]), this is a silent no-op.
     #[inline]
     pub fn restore(&mut self) {
+        if self.save_stack.len() <= self.saves_kept() {
+            return;
+        }
         if let Some(state) = self.save_stack.pop() {
             // Exactly one closing command per opening one: `save_layer`
             // recorded a `SaveLayer` and is closed by `RestoreLayer`, which
@@ -86,10 +90,11 @@ impl Canvas {
     /// # Arguments
     ///
     /// * `count` - Target save count (must be >= 1 and <= current save
-    ///   count)
+    ///   count). As [`Self::restore`], it reaches no save made before the
+    ///   drawing under way ([`Self::draw_within`]).
     pub fn restore_to_count(&mut self, count: usize) {
-        let count = count.max(1); // Cannot go below 1
-        while self.save_count() > count {
+        let kept = count.saturating_sub(1).max(self.saves_kept());
+        while self.save_stack.len() > kept {
             self.restore();
         }
     }

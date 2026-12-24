@@ -24,13 +24,15 @@ pub struct Recorded {
     /// nothing set the transform outright ([`Canvas::set_transform`]), read where the canvas is
     /// ([`Canvas::transform_matrix`]) or what is drawn there ([`Canvas::bounds`],
     /// [`Canvas::display_list`]), or began a recording of its own ([`Canvas::take_recording`],
-    /// [`Canvas::reset`], another canvas in its place).
+    /// [`Canvas::reset`], another canvas in its place). What it set or read inside a bounded
+    /// drawing ([`Canvas::draw_within`]) does not count: the bound holds whatever was drawn by it.
     pub moves_with_start: bool,
     /// Whether the painter drew without reading back the commands it had drawn
     /// ([`Canvas::display_list`]), asking how many there are or where they lie
-    /// ([`Canvas::len`], [`Canvas::bounds`]) after a text's shadow, which may have no glyph to
-    /// cast it, or beginning a recording of its own, so that a
-    /// [`MeasuringCanvas`](super::MeasuringCanvas) would have answered for it.
+    /// ([`Canvas::len`], [`Canvas::bounds`]) after a bounded drawing or a text's shadow, which may
+    /// have recorded nothing, or beginning a recording of its own, so that a
+    /// [`MeasuringCanvas`](super::MeasuringCanvas) would have answered for it. What it read inside
+    /// a bounded drawing does not count.
     pub drawn_blind: bool,
 }
 

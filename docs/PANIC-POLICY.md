@@ -15,6 +15,7 @@ A panic is a **bug report**, never a control-flow mechanism.
 | Internal invariant that the module itself maintains (slab index handed out by this arena, ID minted by this tree, state machine transition guarded upstream) | `expect("BUG: <invariant that was violated>")` |
 | Test code, benches, examples | `unwrap()`/`expect()` freely — a panic *is* the failure report there. |
 | Convenience twin over a fallible form (`get` over `try_get`, `with` over `try_with`, `signal` over `try_signal`) | Allowed when the failure is a **programming error with a stale or misused handle** — the same class as `RefCell::borrow` over `try_borrow` or slice indexing over `get`. The `# Panics` section documents it, the message **names the `try_` form**, and the `try_` form exists with a typed error. Never for caller-triggerable failures that a `Result` should carry. |
+| A contract the caller's code keeps, whose break costs no more than a wrong picture (`Canvas::draw_within`: the ink stays in the stated bound) | `debug_assert!`, or a `#[cfg(debug_assertions)]` check that panics. The `# Panics` section documents it and the message names the method and what the caller did, without `BUG: `, which would report the fault as FLUI's. A release build goes on by the rule the method documents. |
 | Compile-time-checkable invariant | Prefer the type system (`NonZeroUsize` IDs, Arity system) over any runtime check. See the ID offset rule in [rust.md](agents/rust.md). |
 
 ### The `BUG:` message convention
@@ -127,8 +128,9 @@ modules are exempt automatically. No crate opts out.
 `expect()` is deliberately **not** linted (`expect_used` stays off): with the
 `BUG:` convention it is the sanctioned invariant idiom, and the bar is the
 message, not the call. `panic!()` is held to the same bar: its message
-starts with `BUG: ` (an invariant) or names the `try_` twin it is the
-convenience form of.
+starts with `BUG: ` (an invariant), names the `try_` twin it is the
+convenience form of, or, in a debug check of a caller's contract, names what
+the caller did.
 
 No program holds that bar before the first release
 ([ADR-0371](adr/ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)): the

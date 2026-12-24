@@ -889,7 +889,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.retiring = retiring;
         self.staged.ops = ops;
         let staged = std::mem::take(&mut self.staged);
-        let counts = self.counts;
+        let mut counts = self.counts;
+        counts.canvases_measured = self.work.recorder.0.take_canvases_measured();
         PaintOutcome { staged, counts }
     }
 }
