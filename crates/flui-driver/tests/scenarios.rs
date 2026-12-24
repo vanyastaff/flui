@@ -552,8 +552,8 @@ pub fn ios_input(driver: &mut Driver, report: &mut Report) -> Result<()> {
     )
 }
 
-/// `safe_area`: the window reports a safe area (a top inset in portrait, where a phone's status
-/// bar or notch takes the top, and some inset in landscape), and the child of a `SafeArea` sits
+/// `safe_area`: the window reports a safe area on some side (the top of an upright phone, the right
+/// of a folded iPhone Duo, whose camera is there), and the child of a `SafeArea` sits
 /// inset from the window's top left by exactly that padding, where the marker outside it does not
 /// move. On iOS that is UIKit's `safeAreaInsets` reaching the window's `MediaQuery` and
 /// `SafeArea` (the iOS safe-area device check): a window that reports no inset fails, since a
@@ -567,7 +567,6 @@ pub fn safe_area(driver: &mut Driver, report: &mut Report) -> Result<()> {
     let _ = report.check(
         "a SafeArea insets its child by the padding the window reports",
         || {
-            let size = driver.main_window()?.placement()?.size;
             let tree = driver.main_window()?.read()?;
             let label = find(&tree, "insets")
                 .and_then(|node| node.name.clone())
@@ -576,25 +575,15 @@ pub fn safe_area(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 .split(' ')
                 .filter_map(|side| side.parse::<f64>().ok())
                 .collect();
-            let &[top, right, bottom, left] = padding.as_slice() else {
+            let &[top, _, _, left] = padding.as_slice() else {
                 return Err(Error::Expectation {
                     expected: "the padding as four numbers".to_owned(),
                     actual: format!("{label:?}"),
                 });
             };
-            let portrait = size.height > size.width;
-            let reported = if portrait {
-                top > 0.0
-            } else {
-                [top, right, bottom, left].iter().any(|side| *side > 0.0)
-            };
-            if !reported {
+            if !padding.iter().any(|side| *side > 0.0) {
                 return Err(Error::Expectation {
-                    expected: if portrait {
-                        "a top inset in a portrait window".to_owned()
-                    } else {
-                        "an inset on some side".to_owned()
-                    },
+                    expected: "an inset on some side".to_owned(),
                     actual: format!("the padding {label:?}"),
                 });
             }
@@ -1282,11 +1271,15 @@ fn the_ios_input_scenario_passes_on_the_headless_target() {
     passed(&run("ios-input", headless(|| Controls), ios_input));
 }
 
-/// A portrait iPhone's window, 393 by 852, with `top` and `bottom` safe-area insets as its host
-/// reports them.
+/// A portrait iPhone's window with `top` and `bottom` safe-area insets as its host reports them.
 fn phone(top: f64, bottom: f64) -> Driver {
+    inset_window(EdgeInsets::new(top, 0.0, bottom, 0.0))
+}
+
+/// A window, 393 by 852, whose host reports the safe area `insets`.
+fn inset_window(insets: EdgeInsets) -> Driver {
     let insets = WindowInsets::ZERO
-        .try_with_safe_area(EdgeInsets::new(top, 0.0, bottom, 0.0))
+        .try_with_safe_area(insets)
         .expect("finite insets");
     let launch = Launch::headless(|| Insets)
         .window_size(393, 852)
@@ -1366,28 +1359,35 @@ fn the_safe_area_scenario_measures_a_padded_window_on_the_headless_target() {
     );
 }
 
-/// A portrait window that reports no safe area fails the scenario: a padding that never arrived
-/// reads as zero, as does a `SafeArea` that ignored it.
+/// A window with an inset on one side alone passes: a phone turned on its side, or one whose camera
+/// is at an edge, has none at its top.
 #[test]
-fn the_safe_area_scenario_fails_a_portrait_window_that_reports_no_inset() {
-    for (top, bottom) in [(0.0, 34.0), (0.0, 0.0)] {
-        let report = run("ios-safe-area", phone(top, bottom), safe_area);
-        assert_eq!(report.verdict(), Verdict::Fail, "{:#?}", report.checks());
-        let failed: Vec<&Check> = report
-            .checks()
-            .iter()
-            .filter(|check| matches!(check.outcome, Outcome::Failed { .. }))
-            .collect();
-        assert!(
-            matches!(
-                failed.as_slice(),
-                [check] if check.name == "a SafeArea insets its child by the padding the window reports"
-                    && matches!(&check.outcome, Outcome::Failed { reason }
-                        if reason.contains("a top inset in a portrait window"))
-            ),
-            "the safe-area check fails for the missing top inset: {failed:#?}"
-        );
-    }
+fn the_safe_area_scenario_takes_an_inset_on_any_side() {
+    let insets = EdgeInsets::new(0.0, 44.0, 0.0, 0.0);
+    let report = run("ios-safe-area", inset_window(insets), safe_area);
+    assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", report.checks());
+}
+
+/// A window that reports no safe area fails the scenario: a padding that never arrived reads as
+/// zero, as does a `SafeArea` that ignored it.
+#[test]
+fn the_safe_area_scenario_fails_a_window_that_reports_no_inset() {
+    let report = run("ios-safe-area", phone(0.0, 0.0), safe_area);
+    assert_eq!(report.verdict(), Verdict::Fail, "{:#?}", report.checks());
+    let failed: Vec<&Check> = report
+        .checks()
+        .iter()
+        .filter(|check| matches!(check.outcome, Outcome::Failed { .. }))
+        .collect();
+    assert!(
+        matches!(
+            failed.as_slice(),
+            [check] if check.name == "a SafeArea insets its child by the padding the window reports"
+                && matches!(&check.outcome, Outcome::Failed { reason }
+                    if reason.contains("an inset on some side"))
+        ),
+        "the safe-area check fails for the missing inset: {failed:#?}"
+    );
 }
 
 /// The conformance row a platform's run reports: here on the headless target, through the OS lane

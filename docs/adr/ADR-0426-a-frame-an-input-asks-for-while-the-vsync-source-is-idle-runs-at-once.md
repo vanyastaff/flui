@@ -70,6 +70,13 @@ period to know.
    delivers while another input is being handed over leaves the frame to the outer one, so one
    input frame runs for both. A handler that took the input asks for a frame through the window's
    frame demand (`request_input_frame`), never by running one.
+   The frame a new size asks for runs at once too, inside the view's `layoutSubviews`, whatever the
+   link does, and is presented in the transaction of that layout pass
+   (`CAMetalLayer.presentsWithTransaction`, set for this frame alone), the one a rotation animates. A
+   frame whose text waits for the system's sizes draws nothing and asks for another, so it runs again
+   there until the layer has a drawable of the new size, at most eight times. In the first rotation
+   after a launch those runs, left to the link's ticks, showed the new size up to half a second late,
+   and the old frame stretched meanwhile.
 2. **Android.** A delivered frame posts one more choreographer callback, so a choreographer with
    none posted passed a whole frame with nothing asked for. A turn that handed the window input
    (`process_input_events` answers whether it did) and finds none posted delivers the frame the
@@ -86,10 +93,11 @@ period to know.
   input.
 - Bad, because an idle iOS link and an idle choreographer take one more tick after the last frame
   before they stop.
-- Bad, because a frame run at once that misses the refresh it aimed at shares the next one with
-  the frame of the tick after it.
+- Bad, because a frame run at once that misses the refresh it aimed at, or one run for a new size in
+  a refresh a tick already served, shares the next one with the frame of the tick after it.
+- Bad, because the frame of a new size holds the main thread on iOS until Metal has scheduled it.
 - Neutral, because key and text input, and a frame asked for by anything but the pointer input
-  decision 1 lists (an animation, a resize), still wait for the tick on iOS; on Android any input
+  decision 1 lists or a new size (an animation), still wait for the tick on iOS; on Android any input
   event the looper hands the window counts.
 
 ### Confirmation
@@ -98,6 +106,8 @@ period to know.
 - Device runs of `perf.stop`'s `input_to_present` for a tap on an idle screen, before and after,
   on iOS and Android, are the row `input-frame-in-the-refresh-it-arrived-in` of
   `crates/flui-native/platform-parity.toml`.
+- The first rotation after a launch, on a phone whose safe area changes with it, and a live resize on
+  an iPad, with the frame of the new size run as it is laid out, are owed in the same row.
 - No Linux test reaches either host's vsync source; the rule lives in the two hosts' frame paths.
 
 ## Pros and cons of the options

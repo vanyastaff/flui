@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
+use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
@@ -173,6 +174,7 @@ pub(crate) fn default_style(theme: &ThemeData) -> ButtonStyle {
         padding: Some(WidgetStateProperty::all(Some(scaled_padding_1x()))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(64.0, 40.0)))),
         fixed_size: None,
+        alignment: Some(Alignment::CENTER.into()),
         maximum_size: Some(WidgetStateProperty::all(Some(Size::INFINITY))),
         side: None,
         shape: Some(WidgetStateProperty::all(Some(MaterialShape::Stadium))),

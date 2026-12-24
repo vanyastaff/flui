@@ -455,6 +455,7 @@ enum SceneAction {
     Open(SceneOrigin, Vec<String>, flui_platform::Launch),
 }
 struct SceneState {
+    /// The sessions the application closed itself: a scene of one is refused.
     terminal_sessions: FxHashSet<IOSSceneSessionId>,
     session: Option<SessionRecord>,
     handler: Option<Box<dyn SceneConsumer>>,
@@ -1029,6 +1030,9 @@ impl host::Loop for IOSLoop {
         // runtime name — so without this the delegate would not be found and
         // the app would launch with no delegate at all.
         let delegate_class = FluiAppDelegate::class();
+        // The scene delegate too: UIKit looks the name of the bundle's scene manifest up before the app
+        // delegate is asked for a configuration, and logs an error for a class it does not find.
+        let _ = FluiSceneDelegate::class();
         let delegate_name = NSString::from_class(delegate_class);
 
         // `UIApplicationMain` never returns: it runs the run loop until the
@@ -1205,7 +1209,12 @@ define_class!(
         fn discarded(&self, _application: &UIApplication, sessions: &NSSet<UISceneSession>) {
             os_entry("application:didDiscardSceneSessions:", (), AfterPanic::Answer(|()| ()), || {
                 Self::with_platform(|platform| {
-                    for session in sessions { platform.enqueue(SceneAction::Discard(IOSSceneSessionId(session.persistentIdentifier().to_string()), false)); }
+                    for session in sessions {
+                        platform.discard_closed(
+                            IOSSceneSessionId(session.persistentIdentifier().to_string()),
+                            session.scene().is_some(),
+                        );
+                    }
                 });
             });
         }
@@ -1388,6 +1397,30 @@ impl IOSLoop {
             .map(|record| (Rc::clone(&record.window), record.installed))
     }
 
+    /// UIKit discarded `session`, whose scene is connected or not. It also names a session closed in an
+    /// earlier launch, by the identifier this launch's scene holds, so a connected scene keeps its window
+    /// unless its disconnection was told already.
+    fn discard_closed(&self, session: IOSSceneSessionId, connected: bool) {
+        let held = {
+            let state = self.state().borrow();
+            state.session.as_ref().is_some_and(|record| {
+                record.origin.session == session && (!connected || record.retiring)
+            }) || state
+                .reservation
+                .as_ref()
+                .is_some_and(|origin| origin.session == session && !connected)
+        };
+        if held {
+            self.enqueue(SceneAction::Discard(session, false));
+        } else {
+            tracing::debug!(
+                session = session.as_str(),
+                connected,
+                "UIKit discarded a session that has no window to close"
+            );
+        }
+    }
+
     fn enqueue(&self, action: SceneAction) {
         // The ownership drain encloses the outer lifecycle observation. Nested
         // observations still reach the window pump immediately so its resource
@@ -1419,8 +1452,11 @@ impl IOSLoop {
         );
         let (pause, drive) = {
             let mut state = self.state().borrow_mut();
-            if let SceneAction::Discard(session, _) = &action {
-                state.terminal_sessions.insert(session.clone());
+            if let SceneAction::Discard(session, ours) = &action {
+                // UIKit may connect a scene to an identifier it discarded, as a new session.
+                if *ours {
+                    state.terminal_sessions.insert(session.clone());
+                }
                 if state
                     .reservation
                     .as_ref()
@@ -1762,12 +1798,11 @@ impl IOSLoop {
             SceneAction::Rollback(origin) => {
                 let record = {
                     let mut state = self.state().borrow_mut();
-                    if !state.terminal_sessions.contains(&origin.session)
-                        && state.session.as_ref().is_some_and(|record| {
-                            record.origin.session == origin.session
-                                && record.origin.attachment == origin.attachment
-                        })
-                    {
+                    if state.session.as_ref().is_some_and(|record| {
+                        !record.closing
+                            && record.origin.session == origin.session
+                            && record.origin.attachment == origin.attachment
+                    }) {
                         state.session.take()
                     } else {
                         None

@@ -40,16 +40,17 @@ use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSPoint, NSRunLoop,
     NSRunLoopCommonModes, NSSet, NSString, NSValue,
 };
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CALayer, CAMetalLayer};
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIEvent, UIGestureRecognizer, UIGestureRecognizerDelegate,
-    UIGestureRecognizerState, UIHoverGestureRecognizer, UIKeyboardAnimationCurveUserInfoKey,
-    UIKeyboardAnimationDurationUserInfoKey, UIKeyboardDidChangeFrameNotification,
-    UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
-    UIKeyboardWillHideNotification, UIKeyboardWillShowNotification, UIPanGestureRecognizer,
-    UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer,
-    UIScreen, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
-    UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
+    NSValueUIGeometryExtensions, UIColor, UIEvent, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer,
+    UIKeyboardAnimationCurveUserInfoKey, UIKeyboardAnimationDurationUserInfoKey,
+    UIKeyboardDidChangeFrameNotification, UIKeyboardFrameEndUserInfoKey,
+    UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
+    UIKeyboardWillShowNotification, UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress,
+    UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask, UITouch,
+    UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView, UIWindow,
+    UIWindowScene,
 };
 
 use crate::host;
@@ -150,6 +151,9 @@ pub struct FluiViewIvars {
     /// Whether [`FluiView::with_input_frame`] is running: an input UIKit delivers inside
     /// another leaves the frame to the outer call, so the two never run one each.
     input_dispatching: std::cell::Cell<bool>,
+    /// The size `layoutSubviews` last served. Apart from `metrics`, whose size the samples of the safe
+    /// area and the keyboard commit too, and those may come before the layout.
+    laid_out: std::cell::Cell<Size<f64>>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -455,6 +459,9 @@ define_class!(
             });
         }
 
+        /// UIKit lays the view out: the metrics are sampled, and the frame a new size asks for runs here,
+        /// not at the next tick. In the first rotation after a launch the system sends no tick for half a
+        /// second, and the old frame would be shown stretched meanwhile.
         #[unsafe(method(layoutSubviews))]
         fn layout_subviews(&self) {
             os_entry("layoutSubviews", (), AfterPanic::Answer(|()| ()), || {
@@ -464,7 +471,13 @@ define_class!(
                 // The annotation pins the return type, which `msg_send!` cannot
                 // infer for a `void` super call.
                 let _: () = unsafe { msg_send![super(self), layoutSubviews] };
-                crate::owner::panic_boundary::contain_owner_callback(|| self.sample_metrics());
+                crate::owner::panic_boundary::contain_owner_callback(|| {
+                    self.sample_metrics();
+                    let size = self.ivars().metrics.borrow().size;
+                    if self.ivars().laid_out.replace(size) != size {
+                        self.run_resized_frame();
+                    }
+                });
             });
         }
 
@@ -651,6 +664,7 @@ impl FluiView {
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
             input_dispatching: std::cell::Cell::new(false),
+            laid_out: std::cell::Cell::new(Size::new(0.0, 0.0)),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,
@@ -733,6 +747,9 @@ impl FluiView {
                 );
             }
         }
+        // Until the first frame the window shows this colour, which is that of the empty launch
+        // screen the bundle declares, light or dark: the launch screen seems to stay.
+        this.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         // A GPU-rendered surface is opaque, so tell UIKit not to composite
         // anything behind it.
         this.setOpaque(true);
@@ -1065,18 +1082,83 @@ impl FluiView {
             let _outer = outer.then(|| std::mem::DropGuard::new(flag, |flag| flag.set(false)));
             dispatch()
         };
-        if idle
-            && !self.ivars().tick_held.get()
-            && self.window().is_some()
-            && self.ivars().frame_demand.take()
-        {
-            let link = self.ivars().display_link.borrow().clone();
-            if let Some(link) = link {
-                link.setPaused(false);
-            }
-            self.delivery().dispatch_frame(crate::frame_request_now());
+        if idle {
+            self.run_asked_frame();
         }
         dispatched
+    }
+
+    /// Runs the frame a new size asks for so that the layout pass that brought the size shows it: with
+    /// `presentsWithTransaction` set, wgpu waits until Metal scheduled the frame and puts its drawable in
+    /// the current transaction, the one a rotation animates. The frame renders on this thread, and the
+    /// wait holds it, so the flag is cleared after the frame.
+    ///
+    /// A frame that needs text sizes the system has not been asked for yet draws nothing: it asks for
+    /// them, has the answers as it returns and wants a frame again. So the frame is run until the layer
+    /// has a drawable of the new size, at most [`RESIZED_FRAME_RUNS`] times. Left to the display link, the
+    /// two runs a first rotation needs took up to half a second, the old frame stretched meanwhile (iOS
+    /// 27.1 Simulator).
+    fn run_resized_frame(&self) {
+        let metal = self.metal_layers().pop();
+        if let Some(metal) = &metal {
+            metal.setPresentsWithTransaction(true);
+        }
+        let metal = std::mem::DropGuard::new(metal, |metal| {
+            if let Some(metal) = metal {
+                metal.setPresentsWithTransaction(false);
+            }
+        });
+        for _ in 0..RESIZED_FRAME_RUNS {
+            let asked = self.run_asked_frame();
+            if !asked || metal.as_deref().is_none_or(drawable_fills) {
+                break;
+            }
+        }
+    }
+
+    /// The layers wgpu's surfaces draw into, the live one last: each surface adds its own over the
+    /// others, and none leaves the view with its surface.
+    fn metal_layers(&self) -> Vec<Retained<CAMetalLayer>> {
+        // SAFETY: `layer` is a `UIView` property that is never nil; it is sent to this view on the main
+        // thread, and the annotation states its type.
+        let layer: Retained<CALayer> = unsafe { msg_send![self, layer] };
+        // SAFETY: the array is read here, on the main thread, and no layer is added or removed meanwhile.
+        let layers = unsafe { layer.sublayers() };
+        layers.map_or_else(Vec::new, |layers| {
+            layers
+                .iter()
+                .filter_map(|layer| layer.downcast::<CAMetalLayer>().ok())
+                .collect()
+        })
+    }
+
+    /// Takes out the layers of surfaces released before the last one. The last keeps the picture on the
+    /// screen until the surface about to be made has drawn over it.
+    fn remove_covered_layers(&self) {
+        let mut layers = self.metal_layers();
+        layers.pop();
+        for covered in layers {
+            covered.removeFromSuperlayer();
+        }
+    }
+
+    /// Runs the frame the window was asked for now, if one is wanted and the lifecycle lets the window
+    /// draw, instead of at the link's next tick. The request carries the reading, since the link reported
+    /// no vsync for it, and the link runs on, so its next tick serves a frame this one asked for or
+    /// pauses it again. Answers whether a frame ran.
+    fn run_asked_frame(&self) -> bool {
+        if self.ivars().tick_held.get()
+            || self.window().is_none()
+            || !self.ivars().frame_demand.take()
+        {
+            return false;
+        }
+        let link = self.ivars().display_link.borrow().clone();
+        if let Some(link) = link {
+            link.setPaused(false);
+        }
+        self.delivery().dispatch_frame(crate::frame_request_now());
+        true
     }
 
     /// The window's input asks for a frame (a handler took the input): the same demand a redraw
@@ -1450,6 +1532,22 @@ struct WindowMetrics {
     keyboard: flui_platform::SoftKeyboard,
 }
 
+/// How often [`FluiView::run_resized_frame`] runs the frame of one size: as often as the runtime asks for the
+/// text sizes of one layout. The gallery's first rotation needs three runs: two rounds of text sizes and the frame.
+const RESIZED_FRAME_RUNS: usize = 8;
+
+/// Whether the drawables of `layer` have its size on the screen, to a pixel: wgpu sets their size with
+/// the first frame it draws at a new one.
+fn drawable_fills(layer: &CAMetalLayer) -> bool {
+    let (drawable, bounds, scale) = (
+        layer.drawableSize(),
+        layer.bounds().size,
+        layer.contentsScale(),
+    );
+    (drawable.width - bounds.width * scale).abs() <= 1.0
+        && (drawable.height - bounds.height * scale).abs() <= 1.0
+}
+
 /// Whether `window` fills its screen, the one scene UIKit locks the pointer of
 /// ([`crate::window::apple::pointer_lock::fills_its_screen`]).
 fn fills_its_screen(window: &UIWindow) -> bool {
@@ -1711,6 +1809,8 @@ impl SceneWindow for IOSWindow {
         let controller = self.status_bar.attach_controller(marker, rect_edge(edges));
         controller.setView(Some(&native.view));
         let window = UIWindow::initWithWindowScene(marker.alloc(), scene);
+        // Behind the view, as in its turns: the colour the view shows before its first frame.
+        window.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         window.setRootViewController(Some(&controller));
         *native.attachment.borrow_mut() = Some(NativeAttachment {
             window: window.clone(),
@@ -2180,6 +2280,9 @@ impl IOSWindow {
             // The surface comes back before the snapshot that runs the frames
             // again. A panicking rebuild still lets the frames run again.
             Foreground => {
+                if let Some(marker) = MainThreadMarker::new() {
+                    failure.contain(|| self.native.get(marker).view.remove_covered_layers());
+                }
                 if let Some(rebuilt) = failure
                     .contain(|| {
                         self.delivery
@@ -2794,7 +2897,8 @@ pub enum IOSSceneEvent {
         /// Failed attachment, whose native resources have been retired.
         attachment: IOSSceneAttachmentId,
     },
-    /// Terminal session disposal. This persistent identity cannot reconnect.
+    /// Terminal session disposal. The system may still connect a scene to the identity it discarded,
+    /// as a new session; one the application closed cannot reconnect.
     Discarded {
         /// Persistent session identity.
         session: IOSSceneSessionId,

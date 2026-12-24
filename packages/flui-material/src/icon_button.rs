@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_sdk::foundation::CreationSite;
+use flui_sdk::painting::Alignment;
 use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -367,6 +368,7 @@ fn default_style(theme: &ThemeData) -> ButtonStyle {
         padding: Some(WidgetStateProperty::all(Some(EdgeInsets::all(8.0)))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(40.0, 40.0)))),
         fixed_size: None,
+        alignment: Some(Alignment::CENTER.into()),
         maximum_size: Some(WidgetStateProperty::all(Some(Size::INFINITY))),
         side: None,
         shape: Some(WidgetStateProperty::all(Some(MaterialShape::Stadium))),
