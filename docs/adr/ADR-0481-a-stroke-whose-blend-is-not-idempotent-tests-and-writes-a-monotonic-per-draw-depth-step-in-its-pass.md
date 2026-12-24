@@ -313,7 +313,7 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
     distinguish a stroked mesh (`StrokeDepth::Present`) from a filled mesh (`StrokeDepth::Absent`).
 - **Passthrough pipelines** (`depth_write_enabled: false`,
   `depth_compare: CompareFunction::Always`), bound by non-stroke draws sharing a four-sample
-  `StrokeDepth::Present` pass: its seed and its closing draw, `RunPipelines`,
+  `StrokeDepth::Present` pass: its seed and its closing draw, the runs' pipelines,
   `TextureComposite`, `ExternalYuv`, quad gradients, and `SingleCoverage::NotNeeded` shape/gradient
   meshes at `Samples::Four` (and at `Samples::One` on demand when downgraded).
 

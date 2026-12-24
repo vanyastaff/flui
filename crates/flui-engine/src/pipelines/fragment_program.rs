@@ -797,7 +797,7 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
         }
     }
     // `@group(0) @binding(0)` (`viewport`) has `ShaderStages::VERTEX` visibility only in
-    // `create_viewport_bind_group_layout`, so fragment entry points (`fs_filter` at 3,
+    // `PipelineVariants::viewport_bind_group_layout`, so fragment entry points (`fs_filter` at 3,
     // `fs_main` at 4) must not reference it.
     if let Some(vp) = viewport_handle {
         for idx in [3, 4] {
