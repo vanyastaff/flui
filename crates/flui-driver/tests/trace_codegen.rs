@@ -1237,7 +1237,7 @@ fn codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols
 }
 
 /// The label of a command is written where a command was done: a call that carried one beside another
-/// action did something else, and the test says that it left it out.
+/// action did something else, and is sent as it was recorded.
 #[test]
 fn codegen_writes_a_label_for_the_action_that_reads_one() {
     let done = |action: &str| {
@@ -1252,7 +1252,10 @@ fn codegen_writes_a_label_for_the_action_that_reads_one() {
     let [command, other] = ["command", "invoke"].map(done);
     assert!(command.contains(".command(\"Archive\")"), "{command}");
     assert!(!other.contains(".command("), "{other}");
-    assert!(other.contains("//! Not generated: 1 command(s)"), "{other}");
+    assert!(
+        other.contains("driver.call_value(\"element.perform_action\""),
+        "{other}"
+    );
 }
 
 #[test]
