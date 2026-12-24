@@ -19,8 +19,9 @@ use serde_json::Value;
 
 use super::format::Privacy;
 use super::handles::{HeldAs, Hold, WireSchema};
-use super::reader::{Step, Trace};
+use super::reader::Trace;
 use super::redact::holds_redaction;
+use super::step::Step;
 use crate::error::{Error, Result};
 
 /// What a generated test is called and how it starts its app.

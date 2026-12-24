@@ -15,6 +15,7 @@ use super::handles::WireSchema;
 use super::lines::{BoundedLines, LineRead};
 use super::look::acts;
 use super::native::{self, NativeRecording};
+use super::step::Step;
 use crate::error::{Error, Result};
 use crate::pixels::{Image, codec};
 
@@ -89,21 +90,6 @@ pub struct Trace {
     complete: bool,
 }
 
-/// A command and what it came to.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub struct Step<'a> {
-    /// The command.
-    pub command: &'a CommandRow,
-    /// Its result; none when the trace ends before it answered.
-    pub result: Option<&'a ResultRow>,
-    /// What the window showed as the command was sent, as far as the trace knows. Before a command that
-    /// acts it is the window it names or, where it names none, the trace's own, though the element it
-    /// then finds may be in another. Before any other it is what the last look at the window it names
-    /// found, or the last look at any where it names none.
-    pub before: Option<&'a Shown>,
-}
-
 /// What the rows read so far say of the windows.
 #[derive(Default)]
 struct LastShown<'a> {
@@ -124,16 +110,6 @@ impl<'a> LastShown<'a> {
     }
 }
 
-impl<'a> Step<'a> {
-    /// What the window showed after the command, the one of the element that an act found; none for one
-    /// that read the app alone. After one that the app left unanswered it is the window with neither
-    /// elements nor a picture: nobody knows.
-    #[must_use]
-    pub fn after(&self) -> Option<&'a Shown> {
-        self.result?.shown.as_ref()
-    }
-}
-
 impl Trace {
     /// The trace in the directory `dir`.
     ///
@@ -141,8 +117,8 @@ impl Trace {
     ///
     /// [`Error::NotSupported`] naming `trace_archive` for a file (a packed trace); [`Error::Io`]
     /// when `trace.jsonl` cannot be read; [`Error::Unreadable`] naming the line for another format
-    /// than this driver writes, a line or a file past its bound, a row that does not read, a result
-    /// to no command, and a row after the `end`.
+    /// than this driver writes, a line or a file past its bound, a row that does not read, a command
+    /// whose number is not past the last one's, a result to no command, and a row after the `end`.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
         if dir.is_file() {
@@ -213,7 +189,9 @@ impl Trace {
         let mut rows = Vec::new();
         let mut complete = false;
         let mut open: BTreeSet<u64> = BTreeSet::new();
-        let mut sent: BTreeSet<u64> = BTreeSet::new();
+        // The number of the last command. A driver counts them up, and whoever goes through a trace
+        // by its numbers relies on that.
+        let mut last: Option<u64> = None;
         let mut number: u64 = 1;
         loop {
             number += 1;
@@ -253,12 +231,13 @@ impl Trace {
                 .map_err(|error| bad(number, format!("not a row: {error}")))?;
             match &row {
                 Row::Command(command) => {
-                    if !sent.insert(command.seq) {
+                    if let Some(last) = last.filter(|&last| last >= command.seq) {
                         return Err(bad(
                             number,
-                            format!("a second command numbered {}", command.seq),
+                            format!("a command numbered {} after {last}", command.seq),
                         ));
                     }
+                    last = Some(command.seq);
                     open.insert(command.seq);
                 }
                 Row::Result(result) => {

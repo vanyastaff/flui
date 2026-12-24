@@ -70,8 +70,9 @@ struct WindowChoice {
 
 impl StatelessView for WindowChoice {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let scene = self.desk.scene.get(ctx);
-        let windows = scene.as_ref().map_or(&[][..], |scene| &scene.windows);
+        let now = self.desk.look.scene.get(ctx);
+        let scene = now.scene().ok();
+        let windows = scene.map_or(&[][..], |scene| &scene.windows);
         let choices: Vec<FilterChip> = scene
             .iter()
             .filter(|_| windows.len() > 1)
@@ -106,7 +107,7 @@ struct TreeChoice {
 
 impl StatelessView for TreeChoice {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let looked_at = self.desk.tree.get(ctx);
+        let looked_at = self.desk.look.tree.get(ctx);
         let mut choices: Vec<FilterChip> = TreeKind::ALL
             .into_iter()
             .map(|kind| {
@@ -114,11 +115,11 @@ impl StatelessView for TreeChoice {
                 FilterChip::new(Text::new(kind.name()))
                     .identifier(format!("tree-{}", kind.name()))
                     .selected(kind == looked_at)
-                    .on_selected(move |ctx, _| desk.look_at(ctx, kind))
+                    .on_selected(move |ctx, _| desk.look.list(ctx, kind))
             })
             .collect();
         if looked_at == TreeKind::Widgets {
-            let widgets = self.desk.widgets;
+            let widgets = self.desk.look.widgets;
             choices.push(
                 FilterChip::new(Text::new("Library widgets"))
                     .identifier("library-widgets")

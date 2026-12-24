@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
@@ -12,10 +13,12 @@ use std::time::{Duration, Instant};
 use flui::geometry::Offset;
 use flui::prelude::*;
 use flui::widgets::DragSlot;
-use flui_driver::Endpoint;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::method::{AppTrail, Method as _};
+use flui_driver::protocol::report::Report;
 use flui_driver::protocol::session::AppDescription;
+use flui_driver::trace::TraceOptions;
+use flui_driver::{Driver, Endpoint};
 use flui_inspector::{Inspector, Subject};
 use flui_interaction::events::{make_down_event, make_up_event};
 use flui_platform::input::pointer::PointerKind;
@@ -116,12 +119,15 @@ impl StatelessView for Tally {
             ))
             .boxed(),
         ];
-        if count > 0 {
+        if (1..DONE).contains(&count) {
             rows.push(Caption { shown: self.shown }.boxed());
         }
         Scaffold::new().body(Column::new(rows))
     }
 }
+
+/// The count that the page has nothing more to count at.
+pub const DONE: u32 = 1000;
 
 /// What the page shows once it has counted: a click on it counts on, and it could be dragged.
 #[derive(Clone, StatelessView)]
@@ -246,6 +252,19 @@ impl LookedInto {
             Ok::<_, Box<dyn Error + Send + Sync>>(subject)
         });
         (app, inspector)
+    }
+
+    /// What `session` did to the app, as the trace in `dir` tells it.
+    pub fn driven(&self, dir: &Path, options: TraceOptions, session: impl FnOnce(&mut Driver)) {
+        let endpoint = self.door.endpoint.borrow().clone();
+        let endpoint = endpoint.expect("the app runs");
+        let wait = Duration::from_secs(10);
+        let mut driver = Driver::attach(&endpoint, TOKEN, wait).expect("the driver's seat");
+        driver.start_trace(options).expect("the trace starts");
+        session(&mut driver);
+        let kept = driver.finish_trace(&mut Report::new());
+        let kept = kept.expect("the trace finishes").dir;
+        assert_eq!(kept.as_deref(), Some(dir));
     }
 
     /// Has the app be too busy for the next question about its code.

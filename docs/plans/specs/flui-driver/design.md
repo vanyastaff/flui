@@ -965,7 +965,7 @@ becomes a cannot-verify check, never a failure.
   widgets, built on `flui-driver`: one pane lists the semantics, widget, render or layer tree, whose
   nodes are joined by the `links` ids; one shows the presented frame, where a click picks and a node
   is marked; one lists the properties of the selected node and its counterparts. Under them stand the
-  last 300 frames as bars. A trace player scrubbing `trace.jsonl` with its evidence follows.
+  last 300 frames as bars.
   - A click is answered from the rectangles of the reading that is shown (`InspectNode::shown`), so
     it picks what the person sees, also on an app that moved on; a second click there picks what is
     behind. Asking the app (`element.actionability`) answers for its frame now, and for elements that
@@ -977,6 +977,10 @@ becomes a cannot-verify check, never a failure.
     arena decided comes from an input recording the inspector holds, whose decisions are on the
     frames' clock; the code is asked for when a frame is chosen. An event of its own for the arena's
     decisions would say the recording's rows a second time.
+  - `--trace DIR` shows a trace in the same panes: its steps in place of the app, the window before
+    each and after it, what the step changed (`trace::Difference`) and a strip of all steps to go
+    along. It judges a step as `flui drive trace show` does, by `trace::Step::failure`. Doing the
+    steps again on an app is `trace replay`, not this.
   - It is built from the FLUI sources the project depends on, so it speaks the app's protocol, and
     it finds the app through the session file (`flui_driver::session`), anew for each connection.
   - Its scenario suite runs headless, over an app of its own.

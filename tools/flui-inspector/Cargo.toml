@@ -38,6 +38,7 @@ flui-testing = { workspace = true }
 # What a person's hand and display do to that host.
 flui-interaction = { workspace = true }
 flui-platform = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
