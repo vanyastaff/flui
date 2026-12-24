@@ -1204,7 +1204,7 @@ completes in `drive_frame`, right after the frame the effect landed in (before t
 the new tree against the snapshot (`TreeSnapshot::delta_to`): appeared, gone and changed nodes
 (name, value, description, state, actions; bounds only when asked), a role change counting as
 appeared, capped at 256 entries with `truncated`. A presentation that closes first answers each
-owed reading with the effect `ran`, since the action was delivered, and `readback_failed` when a
+owed reading with the effect its handler answered, and `readback_failed` when a
 snapshot was asked for. A gesture's answer waits in the same place for the frame after its input
 or its semantics action, and carries the end of its act's promise (the deadline, and the time its
 input takes to play past it): an owner turn without a frame a frame's time past it answers it

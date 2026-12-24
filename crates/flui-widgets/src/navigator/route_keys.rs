@@ -31,11 +31,7 @@ impl Action<BackIntent> for PopOnBack {
     }
 
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &BackIntent) -> ActionOutcome {
-        if super::back_root::take_back(&self.0, true) {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(super::back_root::take_back(&self.0, true))
     }
 }
 
@@ -44,11 +40,7 @@ struct PopOnDismiss(NavigatorHandle);
 
 impl Action<DismissIntent> for PopOnDismiss {
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &DismissIntent) -> ActionOutcome {
-        if self.0.maybe_pop() {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.0.maybe_pop())
     }
 }
 

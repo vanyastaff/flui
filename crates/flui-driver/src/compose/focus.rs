@@ -146,14 +146,24 @@ impl Focus {
     ) -> Result<()> {
         if let (FocusBy::Action, Some(element)) = (by, self.aim.element) {
             let focus = ActParams::new(element, ActionName::Focus);
-            match driver.agent::<method::ElementPerformAction>(focus, Duration::ZERO) {
-                Ok(_) => {}
-                // The control it is part of has the focus, and it takes none of its own.
-                Err(Error::ActionUnsupported { .. }) if place.is_on_line() => return Ok(()),
-                Err(Error::ActionUnsupported { .. }) => {
-                    return Err(self.refused(ActionabilityCheck::Focused));
+            let on_line = place.is_on_line();
+            // An element that offers the focus and refuses it may take it a frame later, once a dialog over it
+            // has closed, say.
+            let given = self.until(driver, |driver| {
+                match driver.agent::<method::ElementPerformAction>(focus.clone(), Duration::ZERO) {
+                    Ok(outcome) if outcome.effect.kind != EffectKind::Declined => Ok(Ok(true)),
+                    Ok(_) if !on_line => Ok(Err(ActionabilityCheck::Focused)),
+                    Ok(_) | Err(Error::ActionUnsupported { .. }) => Ok(Ok(false)),
+                    Err(error) => Err(error),
                 }
-                Err(error) => return Err(error),
+            })?;
+            if !given {
+                // The control it is part of has the focus, and it takes none of its own.
+                return if on_line {
+                    Ok(())
+                } else {
+                    Err(self.refused(ActionabilityCheck::Focused))
+                };
             }
         } else {
             let tap = gestures::tap(

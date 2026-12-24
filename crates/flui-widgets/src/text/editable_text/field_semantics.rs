@@ -6,16 +6,17 @@ use std::{
     rc::Rc,
 };
 
-use flui_interaction::focus::{FocusAttachment, FocusCause, FocusNode};
+use flui_interaction::focus::{FocusAttachment, FocusNode};
 use flui_objects::FieldLines;
 use flui_platform::text::store::OwnerCalls;
-use flui_semantics::TextSelection;
+use flui_semantics::{ActionOutcome, TextSelection};
 use flui_view::prelude::*;
 
 use super::CompositionCommit;
 use super::edit_observer::EditObserver;
 use super::line_keys::admitted;
 use super::obscuring::source_offset_for_masked_offset;
+use crate::interaction::focus_as_asked;
 use crate::text::controller::TextEditingController;
 use crate::text::text_store::EditableTextStore;
 
@@ -58,19 +59,19 @@ impl FieldSemanticsActions {
         (self.enabled.get() && attachment.is_attached()).then_some(node)
     }
 
-    pub(super) fn focus(&self, ctx: &EventContext<'_>) {
+    pub(super) fn focus(&self, ctx: &EventContext<'_>) -> ActionOutcome {
         if self.edits.writer.check_context(ctx).is_err() {
-            return;
+            return ActionOutcome::NotPerformed;
         }
-        if let Some(node) = self.live_node().filter(|node| node.can_request_focus()) {
-            // Assistive focus is shown, as `Focus` shows it on any control.
-            let _ = node.request_focus_with(FocusCause::Assistive);
-        }
+        // Assistive focus is shown, as `Focus` shows it on any control.
+        self.live_node()
+            .filter(|node| node.can_request_focus())
+            .map_or(ActionOutcome::NotPerformed, |node| focus_as_asked(&node))
     }
 
-    pub(super) fn set_text(&self, ctx: &EventContext<'_>, text: &str) {
+    pub(super) fn set_text(&self, ctx: &EventContext<'_>, text: &str) -> ActionOutcome {
         let text = admitted(text, self.lines.get());
-        self.edit(ctx, false, |controller| controller.set_text(text));
+        self.edit(ctx, false, |controller| controller.set_text(text))
     }
 
     /// The selection a platform set, in bytes of the published value: the
@@ -81,7 +82,7 @@ impl FieldSemanticsActions {
         ctx: &EventContext<'_>,
         selection: TextSelection,
         obscuring: Option<char>,
-    ) {
+    ) -> ActionOutcome {
         self.edit(ctx, true, |controller| {
             let source = |offset: usize| match obscuring {
                 Some(mask) => {
@@ -90,14 +91,18 @@ impl FieldSemanticsActions {
                 None => offset,
             };
             controller.set_selection(source(selection.anchor), source(selection.focus));
-        });
+        })
     }
 
     /// Replaces the selection with `text`, as a paste does: its line breaks
     /// dropped in a field of one line, the caret after the inserted text.
-    pub(super) fn replace_selected_text(&self, ctx: &EventContext<'_>, text: &str) {
+    pub(super) fn replace_selected_text(
+        &self,
+        ctx: &EventContext<'_>,
+        text: &str,
+    ) -> ActionOutcome {
         let text = admitted(text, self.lines.get());
-        self.edit(ctx, true, |controller| controller.insert_str(&text));
+        self.edit(ctx, true, |controller| controller.insert_str(&text))
     }
 
     /// Runs `edit` on the current controller through the keyboard's edit
@@ -105,16 +110,18 @@ impl FieldSemanticsActions {
     /// accepted platform grants before the edit, `on_changed` around it and
     /// the text store told after it. Each step runs though an earlier one
     /// failed: the platform hears of the edit before the first failure is
-    /// resumed.
+    /// resumed. Answers whether `edit` ran: a composition committed for one that
+    /// did not is no part of what was asked.
     pub(super) fn edit(
         &self,
         ctx: &EventContext<'_>,
         commit: bool,
         f: impl FnOnce(&TextEditingController),
-    ) {
+    ) -> ActionOutcome {
         if self.edits.writer.check_context(ctx).is_err() || self.live_node().is_none() {
-            return;
+            return ActionOutcome::NotPerformed;
         }
+        let mut did = ActionOutcome::NotPerformed;
         let mut calls = OwnerCalls::new();
         // The composition keeps its text and ends before the selection moves
         // from under it, as on a pointer-down or a paste (ADR-0142 item 4).
@@ -128,12 +135,14 @@ impl FieldSemanticsActions {
         }
         if self.edits.writer.check_context(ctx).is_ok() && self.live_node().is_some() {
             let controller = self.edits.controller.borrow().clone();
+            did = ActionOutcome::Performed;
             calls.run(|| self.edits.around(|| f(&controller)));
             if let Some(store) = &self.store {
                 calls.run(|| store.controller_changed());
             }
         }
         calls.resume();
+        did
     }
 }
 

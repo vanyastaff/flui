@@ -119,8 +119,10 @@ fn an_action_that_dirtied_nothing_still_reads_back_after_a_frame() {
     let mut node = SemanticsNode::new().with_source_render_id(render_id);
     node.config_mut().set_role(SemanticsRole::Button);
     node.config_mut().set_label("Press");
-    node.config_mut()
-        .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    node.config_mut().add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let mut owner = SemanticsOwner::new(Rc::new(|_| {}));
     let root = owner.insert(node);
     owner.set_root(Some(root));
@@ -170,8 +172,10 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
     let mut node = SemanticsNode::new().with_source_render_id(render_id);
     node.config_mut().set_role(SemanticsRole::Button);
     node.config_mut().set_label("Press");
-    node.config_mut()
-        .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    node.config_mut().add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let mut owner = SemanticsOwner::new(Rc::new(|_| {}));
     let root = owner.insert(node);
     owner.set_root(Some(root));

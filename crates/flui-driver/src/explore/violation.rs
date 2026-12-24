@@ -240,6 +240,7 @@ pub(super) fn refused(error: Error, driver: &mut Driver) -> Refused {
         | Error::Gone { .. }
         | Error::Disabled { .. }
         | Error::ActionUnsupported { .. }
+        | Error::Declined { .. }
         | Error::FocusElsewhere { .. }
         | Error::OutsideTarget { .. }
         | Error::Ambiguous { .. }

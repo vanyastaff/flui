@@ -120,7 +120,7 @@ fn routes(lane: &InteractionLane, keys: impl IntoIterator<Item = u64>) -> Vec<Te
             let actions = handle
                 .register_local_payload(Rc::new(()))
                 .expect("register no-op action table");
-            let handler: SemanticsActionHandler = Rc::new(|_call| {});
+            let handler = SemanticsActionHandler::new(|_call| {});
             TextLinkRoute::new(
                 TextLinkKey(key),
                 pointer,

@@ -58,6 +58,15 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// The element offers what it was asked for and did not do it: its action is off, or had nowhere left
+    /// to go.
+    #[non_exhaustive]
+    Declined {
+        /// What was acted on.
+        find: Box<Locator>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
     /// An expectation's condition did not hold within its limit, or the application went idle
     /// with it false.
     #[non_exhaustive]
@@ -217,6 +226,7 @@ impl TestError {
             Self::NotFound { diagnosis, .. }
             | Self::Ambiguous { diagnosis, .. }
             | Self::NotActionable { diagnosis, .. }
+            | Self::Declined { diagnosis, .. }
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
@@ -239,6 +249,7 @@ impl TestError {
             Self::NotFound { diagnosis, .. }
             | Self::Ambiguous { diagnosis, .. }
             | Self::NotActionable { diagnosis, .. }
+            | Self::Declined { diagnosis, .. }
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
@@ -273,6 +284,9 @@ impl TestError {
                 "{matched} elements match {find}, which names one; narrow it, or pick one with \
                  `.all().first()`, `.nth(..)` or `.last()`"
             ),
+            Self::Declined { find, .. } => {
+                write!(f, "{find:?} offers it and did not do it when asked")
+            }
             Self::NotActionable {
                 find,
                 check,

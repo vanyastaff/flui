@@ -421,7 +421,7 @@ impl FragmentRecorder {
     }
 
     /// Gives the canvas `buffer`'s room for the next run it records
-    /// ([`RecordingCanvas::record_into`]): a buffer the scene let go of.
+    /// ([`RecordingCanvas::record_into`]): a run the scene has taken in.
     pub(crate) fn record_into(&mut self, buffer: DisplayList) {
         self.canvas.record_into(buffer);
     }

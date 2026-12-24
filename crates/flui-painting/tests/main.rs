@@ -454,6 +454,10 @@ fn text_memory_contract() {
                 tm::a_changed_text_is_shaped_where_the_last_one_was,
             ),
             (
+                "a_question_before_the_layout_keeps_the_buffers",
+                tm::a_question_before_the_layout_keeps_the_buffers,
+            ),
+            (
                 "a_text_does_not_keep_the_room_of_one_unlike_it",
                 tm::a_text_does_not_keep_the_room_of_one_unlike_it,
             ),
@@ -580,6 +584,53 @@ mod text_overflow_unit;
 mod text_paint_attributes;
 #[path = "text_painter_unit.rs"]
 mod text_painter_unit;
+#[path = "text_probe.rs"]
+mod text_probe;
+
+/// What a measurement shapes of a text not laid out yet serves the questions after it and
+/// the layout.
+#[test]
+fn text_probe_contract() {
+    use text_probe as tp;
+    run_cases(
+        "text_probe",
+        &[
+            (
+                "a_text_asked_before_its_layout_is_shaped_once",
+                tp::a_text_asked_before_its_layout_is_shaped_once,
+            ),
+            (
+                "a_text_laid_out_answers_for_other_boxes_without_shaping",
+                tp::a_text_laid_out_answers_for_other_boxes_without_shaping,
+            ),
+            (
+                "a_text_asked_before_answers_as_a_fresh_one",
+                tp::a_text_asked_before_answers_as_a_fresh_one,
+            ),
+            (
+                "asking_moves_no_line_of_the_layout",
+                tp::asking_moves_no_line_of_the_layout,
+            ),
+            (
+                "a_change_after_a_question_is_what_the_next_one_reads",
+                tp::a_change_after_a_question_is_what_the_next_one_reads,
+            ),
+            (
+                "a_question_under_other_fonts_or_sizes_is_shaped_for_them",
+                tp::a_question_under_other_fonts_or_sizes_is_shaped_for_them,
+            ),
+            (
+                "a_refused_question_leaves_the_next_one_its_answer",
+                tp::a_refused_question_leaves_the_next_one_its_answer,
+            ),
+            (
+                "a_measured_text_is_answered_at_the_sizes_it_was_shaped_at",
+                tp::a_measured_text_is_answered_at_the_sizes_it_was_shaped_at,
+            ),
+        ],
+    );
+}
+
 #[path = "text_rewrap.rs"]
 mod text_rewrap;
 #[path = "values.rs"]
@@ -1287,6 +1338,18 @@ fn recording_contract() {
             (
                 "a_taken_recording_shares_its_plain_paints_with_the_next",
                 recording::a_taken_recording_shares_its_plain_paints_with_the_next,
+            ),
+            (
+                "a_page_of_plain_paints_is_shared_by_the_recordings_after",
+                recording::a_page_of_plain_paints_is_shared_by_the_recordings_after,
+            ),
+            (
+                "a_run_is_recorded_into_the_buffers_of_the_one_before",
+                recording::a_run_is_recorded_into_the_buffers_of_the_one_before,
+            ),
+            (
+                "a_kept_run_fills_its_buffers",
+                recording::a_kept_run_fills_its_buffers,
             ),
             (
                 "a_taken_recording_lets_go_of_a_heavy_frames_room",

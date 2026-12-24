@@ -253,12 +253,17 @@ impl TypingAct {
         match (element, stands) {
             _ if found => {}
             (Some(element), Some(stands)) if self.by == FocusBy::Action => {
-                if stands.offers_focus {
+                let taken = if stands.offers_focus {
                     if agent_input::is_busy(ctx.state) {
                         // The keys queued before this act go to what has the focus now.
                         return Err(NotFocused::Yet(AgentError::InputTimedOut));
                     }
-                    focus_by_action(ctx, element).map_err(NotFocused::Never)?;
+                    // Nothing was done where it refuses: it is asked again on the next attempt.
+                    focus_by_action(ctx, element).map_err(NotFocused::Never)?
+                } else {
+                    false
+                };
+                if taken {
                     extend(ctx, STEP * FOCUS_SHOWS);
                     focusing.acted = true;
                 } else if stands.on_line().is_none() {

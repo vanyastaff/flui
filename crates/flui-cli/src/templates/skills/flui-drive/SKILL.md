@@ -28,7 +28,8 @@ application does and survives the application restarting.
    a screen reader offers it, so there is no gesture to aim.
 4. The lines under `ran` are the application's code the act ran, in order: the handler
    (`- handler notes::Home::build at src/lib.rs:46:26`), the signals it wrote, whether a key was
-   taken, the views built again. An `effect` of `ran` alone says that the input reached the window.
+   taken, the views built again. An `effect` of `ran` alone says that the input reached the window; `declined`
+   says that the element was asked and did not do it, as a control that is off and a list at its end: read why, do not repeat.
    `(no handler of the app was seen to run)` mostly means that nobody handles it there: look for the
    missing `on_*` first, not for a wrong handler. A widget may have taken the input for itself, as a
    text field does, and a recognizer used without a widget shows only by what it writes.

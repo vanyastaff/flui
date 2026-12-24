@@ -959,7 +959,7 @@ set does not cover. None needs `Send + Sync`: the closures never reach the
 configuration.
 
 **Why the handlers stay owner-local, and where they are stored.**
-`SemanticsActionHandler` is the owner-local `Rc<dyn Fn(ActionCall)>`
+`SemanticsActionHandler` is an owner-local `Rc` closure that answers whether it did it (`ActionOutcome`)
 (`crates/flui-semantics/src/action.rs`), stored in a `SemanticsConfiguration`
 that rides in the annotation render object. The handler is never invoked
 across a thread. A request is resolved and invoked owner-local, through the

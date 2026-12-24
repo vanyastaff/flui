@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 use std::panic::Location;
 use std::time::Duration;
 
-use flui_protocol::act::{ActParams, ActionabilityCheck, ActionabilityParams};
+use flui_protocol::act::{
+    ActOutcome, ActParams, ActionabilityCheck, ActionabilityParams, EffectKind,
+};
 use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
 use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
@@ -20,7 +22,7 @@ use flui_protocol::method::{
     AuditAccessibility, ElementActionability, ElementDragTo, ElementFling, ElementLocate,
     ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
     ElementScrollUntilVisible, ElementTap, ElementTypeText, InputInject, InspectRenderTree,
-    InspectWidgetTree, WindowMethod, WindowSnapshot,
+    InspectWidgetTree, Method, WindowMethod, WindowSnapshot,
 };
 use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
 use flui_protocol::verdict::Verdict;
@@ -811,7 +813,7 @@ impl<C: Connection> Tester<C> {
     ///
     /// [`TestError::NotFound`] or [`TestError::Ambiguous`] unless exactly one element matches,
     /// and nothing was asked; [`TestError::Agent`] when the element does not offer the action
-    /// or the window refuses it.
+    /// or the window refuses it; [`TestError::Declined`] when the element was asked and did not do it.
     #[track_caller]
     pub fn try_semantics_action(
         &mut self,
@@ -1317,18 +1319,24 @@ impl<C: Target> Tester<C> {
 impl<C: Connection> Tester<C> {
     // --- Internals --------------------------------------------------------
 
-    /// Send one gesture: what the agent refused is the step's error.
-    fn act<M: WindowMethod>(
+    /// Send one act: what the agent refused is the step's error, and so is an act that the app was asked for and
+    /// did not do.
+    fn act<M: WindowMethod + Method<Output = ActOutcome>>(
         &mut self,
         step: &Step,
         find: &Locator,
         params: M::Params,
     ) -> Result<(), TestError> {
         let _running = self.report.guard(step.verb, step.caller);
-        self.connection
-            .call::<M>(params)
-            .map(|_outcome| ())
-            .map_err(|error| self.call_error(step, Some(find), error))
+        let answered = self.connection.call::<M>(params);
+        let outcome = answered.map_err(|error| self.call_error(step, Some(find), error))?;
+        if outcome.effect.kind == EffectKind::Declined {
+            return Err(TestError::Declined {
+                find: Box::new(find.clone()),
+                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
+            });
+        }
+        Ok(())
     }
 
     /// The matches of `locator`, at most `max_matches` of them reported and the rest counted.

@@ -44,6 +44,20 @@ pub(super) struct Counted {
     placed: OnceLock<Box<Layout<Unpainted>>>,
 }
 
+impl Counted {
+    /// The same lines, in no layout.
+    pub(super) fn to_measure(&self) -> Self {
+        Self {
+            ends: Arc::clone(&self.ends),
+            total: self.total,
+            width: self.width,
+            above: self.above,
+            hang: self.hang,
+            placed: OnceLock::new(),
+        }
+    }
+}
+
 impl ParagraphLayout {
     /// Lays this paragraph out at least `min_width` wide with its lines broken at
     /// `max_width`, both valid, in a box `max_height` high at most, as laying its spans out

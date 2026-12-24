@@ -14,7 +14,7 @@ use flui_interaction::{
 use flui_painting::{paint::Paint, styling::Color};
 use flui_platform::input::keyboard::ImeComposition;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
-use flui_semantics::NumericRange;
+use flui_semantics::{ActionOutcome, NumericRange};
 use flui_view::handler::{ValueCallback, value_callback};
 use flui_view::prelude::*;
 use std::{
@@ -145,14 +145,16 @@ impl Live {
     fn admits_context(&self, ctx: &EventContext<'_>) -> bool {
         self.mounted.get() && self.writer.borrow().check_context(ctx).is_ok()
     }
-    fn propose(&self, ctx: &mut EventContext<'_>, value: f64) {
+    /// Tell the application of `value`, one its range has.
+    fn propose(&self, ctx: &mut EventContext<'_>, value: f64) -> ActionOutcome {
         if !self.usable() || !self.admits_context(ctx) || !self.range.get().contains(value) {
-            return;
+            return ActionOutcome::NotPerformed;
         }
         let callback = Terminal::new(self.callback.borrow().as_ref().map(Rc::clone));
         if let Some(callback) = callback.as_ref() {
             callback(ctx, value);
         }
+        ActionOutcome::performed_if(callback.is_some())
     }
     fn request_focus(&self, ctx: &EventContext<'_>) {
         if self.usable() && self.admits_context(ctx) {
@@ -174,9 +176,10 @@ impl Live {
         if self.direction.get() == TextDirection::Rtl {
             fraction = 1.0 - fraction;
         }
-        self.propose(ctx, interpolate(self.range.get(), fraction));
+        let _ = self.propose(ctx, interpolate(self.range.get(), fraction));
     }
-    fn stepped(&self, ctx: &mut EventContext<'_>, increase: bool) {
+    /// Tell the application of the value a step away; at the end of the range there is none.
+    fn stepped(&self, ctx: &mut EventContext<'_>, increase: bool) -> ActionOutcome {
         let range = self.range.get();
         let sum = if increase {
             range.value() + range.step()
@@ -192,7 +195,10 @@ impl Live {
         } else {
             range.min()
         };
-        self.propose(ctx, value);
+        if value == range.value() {
+            return ActionOutcome::NotPerformed;
+        }
+        self.propose(ctx, value)
     }
 }
 
@@ -348,29 +354,30 @@ impl ViewState<Slider> for SliderState {
                     return KeyEventResult::Ignored;
                 }
                 if crate::SingleActivator::character_ignoring_shift("+").matches(event) {
-                    key.stepped(ctx, true);
+                    let _ = key.stepped(ctx, true);
                     return KeyEventResult::Handled;
                 }
                 if crate::SingleActivator::character_ignoring_shift("-").matches(event) {
-                    key.stepped(ctx, false);
+                    let _ = key.stepped(ctx, false);
                     return KeyEventResult::Handled;
                 }
                 if !command_modifiers(event.modifiers).is_empty() {
                     return KeyEventResult::Ignored;
                 }
-                match event.key {
+                // The key is the slider's at the end of its range too: it moves nothing else.
+                let _ = match event.key {
                     Key::Named(NamedKey::ArrowRight) => {
-                        key.stepped(ctx, key.direction.get() != TextDirection::Rtl);
+                        key.stepped(ctx, key.direction.get() != TextDirection::Rtl)
                     }
                     Key::Named(NamedKey::ArrowLeft) => {
-                        key.stepped(ctx, key.direction.get() == TextDirection::Rtl);
+                        key.stepped(ctx, key.direction.get() == TextDirection::Rtl)
                     }
                     Key::Named(NamedKey::ArrowUp) => key.stepped(ctx, true),
                     Key::Named(NamedKey::ArrowDown) => key.stepped(ctx, false),
                     Key::Named(NamedKey::Home) => key.propose(ctx, key.range.get().min()),
                     Key::Named(NamedKey::End) => key.propose(ctx, key.range.get().max()),
                     _ => return KeyEventResult::Ignored,
-                }
+                };
                 KeyEventResult::Handled
             });
         semantics.child(focus)

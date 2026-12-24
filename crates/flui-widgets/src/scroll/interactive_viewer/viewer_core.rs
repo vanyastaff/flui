@@ -378,10 +378,10 @@ impl ViewerCore {
     }
 
     /// Pan one assistive step toward `direction` (a physical channel unit
-    /// vector), by an item or a page.
-    pub(super) fn assistive_pan(&self, direction: Vec2, unit: SemanticsScrollUnit) {
+    /// vector), by an item or a page. Returns whether it moved.
+    pub(super) fn assistive_pan(&self, direction: Vec2, unit: SemanticsScrollUnit) -> bool {
         let Some((viewport, _)) = self.geometry() else {
-            return;
+            return false;
         };
         let distance = |dimension: f64| {
             let page = (dimension * PAGE_FRACTION).max(0.0);
@@ -395,11 +395,11 @@ impl ViewerCore {
             direction.y * distance(viewport.height()),
         );
         self.interrupt();
-        let _ = self
-            .leaf
+        self.leaf
             .one_shot(ScrollDevice::Assistive, available, |offer| {
                 self.consume(offer, [false, false])
-            });
+            })
+            != Vec2::ZERO
     }
 
     /// An arrow key: one step of the keyboard sequence its press began.

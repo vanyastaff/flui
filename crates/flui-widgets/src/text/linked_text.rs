@@ -29,7 +29,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::Rect;
 use flui_foundation::{CreationSite, Subscription, ValueKey};
 use flui_interaction::events::PointerEvent;
-use flui_interaction::focus::{FocusCause, FocusNode};
+use flui_interaction::focus::FocusNode;
 use flui_interaction::{
     focus::RectProvider,
     gesture::{GestureRecognizer, RecognizerSet, TapGestureRecognizer, cancel_all},
@@ -45,7 +45,7 @@ use flui_objects::{
 use flui_painting::typography::TextLink;
 use flui_platform::input::keyboard::NamedKey;
 use flui_rendering::pipeline::PipelineCell;
-use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionHandler};
+use flui_semantics::{ActionCall, ActionOutcome, SemanticsAction, SemanticsActionHandler};
 use flui_view::element::ElementKind;
 use flui_view::prelude::StatelessView;
 use flui_view::{
@@ -55,8 +55,9 @@ use flui_view::{
 };
 
 use super::text::{ReachedLinks, Text};
+use crate::interaction::focus_as_asked;
 use crate::{
-    Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent, ActivationPressIntent,
+    Action, Actions, ActivateIntent, ActivateLinkIntent, ActivationPressIntent,
     DefaultFocusRingStyle, Focus, Positioned, Shortcuts, SingleActivator, SizedBox, Stack,
 };
 use flui_view::environment::GesturePolicy;
@@ -76,19 +77,21 @@ struct LiveLinks {
 impl LiveLinks {
     /// Run the handler for `link` inside `ctx`, with no borrow held while it
     /// runs.
-    fn open(&self, ctx: &mut EventContext<'_>, link: &TextLink) {
+    fn open(&self, ctx: &mut EventContext<'_>, link: &TextLink) -> ActionOutcome {
         if !self.mounted.get() {
-            return;
+            return ActionOutcome::NotPerformed;
         }
         let handler = Rc::clone(&self.on_link.borrow());
         handler(ctx, link);
+        ActionOutcome::Performed
     }
 
     /// Move the focus to `node`, as assistive technology asked.
-    fn focus(&self, node: &Rc<FocusNode>) {
-        if self.mounted.get() {
-            let _ = node.request_focus_with(FocusCause::Assistive);
+    fn focus(&self, node: &Rc<FocusNode>) -> ActionOutcome {
+        if !self.mounted.get() {
+            return ActionOutcome::NotPerformed;
         }
+        focus_as_asked(node)
     }
 
     /// Records which links the paragraph's layout shows, one flag per link
@@ -265,7 +268,9 @@ fn tap(live: &Rc<LiveLinks>, mount: &Mount, link: TextLink) -> Rc<TapGestureReco
     let (live, writer) = (Rc::clone(live), mount.writer.clone());
     TapGestureRecognizer::builder(mount.policy.arena().clone())
         .settings(mount.policy.settings().clone())
-        .on_tap(move |_| writer.write(|ctx| live.open(ctx, &link)))
+        .on_tap(move |_| {
+            let _ = writer.write(|ctx| live.open(ctx, &link));
+        })
         .build()
 }
 
@@ -546,8 +551,7 @@ struct OpenLink {
 
 impl Action<ActivateLinkIntent> for OpenLink {
     fn invoke(&self, ctx: &mut EventContext<'_>, _intent: &ActivateLinkIntent) -> ActionOutcome {
-        self.live.open(ctx, &self.link);
-        ActionOutcome::Performed
+        self.live.open(ctx, &self.link)
     }
 }
 
@@ -622,10 +626,10 @@ struct LinkActivation {
 /// Run the click or focus request `target` names on its link, on the owner
 /// thread inside its UI runtime. Every failure is a dropped action, never a
 /// panic: the platform asked for something the tree can no longer do.
-fn run_link_action(target: LocalPayloadTarget, call: &ActionCall) {
+fn run_link_action(target: LocalPayloadTarget, call: &ActionCall) -> ActionOutcome {
     let action = call.action();
     if !matches!(action, SemanticsAction::Click | SemanticsAction::Focus) {
-        return;
+        return ActionOutcome::NotPerformed;
     }
     let payload = match resolve_local_payload(target) {
         Ok(payload) => payload,
@@ -636,19 +640,19 @@ fn run_link_action(target: LocalPayloadTarget, call: &ActionCall) {
                 "a link action was dropped: its handler is owner-local and runs only \
                  inside its ui_runtime"
             );
-            return;
+            return ActionOutcome::NotPerformed;
         }
     };
     let Ok(activation) = payload.downcast::<LinkActivation>() else {
         tracing::error!("BUG: a link activation ticket resolved to a payload of another type");
-        return;
+        return ActionOutcome::NotPerformed;
     };
     if action == SemanticsAction::Focus {
-        activation.live.focus(&activation.node);
+        activation.live.focus(&activation.node)
     } else {
         activation
             .writer
-            .write(|ctx| activation.live.open(ctx, &activation.link));
+            .write(|ctx| activation.live.open(ctx, &activation.link))
     }
 }
 
@@ -712,8 +716,9 @@ impl LinkRouting {
         match (pointer, activation) {
             (Ok(pointer), Ok(target)) => {
                 let handler_target = target.clone();
-                let handler: SemanticsActionHandler =
-                    Rc::new(move |call| run_link_action(handler_target.clone(), &call));
+                let handler: SemanticsActionHandler = SemanticsActionHandler::new(move |call| {
+                    run_link_action(handler_target.clone(), &call)
+                });
                 Some(TextLinkRoute::new(
                     routed.key,
                     pointer,

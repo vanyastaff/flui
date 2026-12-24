@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flui_protocol::act::{ActOutcome, ActParams, Actionability, ActionabilityParams};
+use flui_protocol::act::{ActOutcome, ActParams, Actionability, ActionabilityParams, EffectKind};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, InputParams, InputPath, InputPolicy,
@@ -500,16 +500,33 @@ macro_rules! gestures {
             self
         }
 
+        /// Do `method` as a command of its own, which fails where the app answers that it did not do it.
+        fn act<P: serde::Serialize>(
+            &mut self,
+            method: &'static str,
+            params: P,
+            run: impl FnOnce(&mut Driver, P) -> Result<ActOutcome>,
+        ) -> Result<ActOutcome> {
+            let outcome = self.driver.command(method, params, run)?;
+            if outcome.effect.kind == EffectKind::Declined {
+                return Err(crate::Error::Declined {
+                    outcome: Box::new(outcome),
+                });
+            }
+            Ok(outcome)
+        }
+
         /// Tap it.
         ///
         /// # Errors
         ///
         /// As `element.tap`: not found, ambiguous, not actionable, a path the policy requires
-        /// that the target lacks, the app's own failure.
+        /// that the target lacks, the app's own failure; [`Error::Declined`](crate::Error::Declined)
+        /// where the app was asked for a semantics action and did not do it.
         pub fn tap(&mut self) -> Result<ActOutcome> {
             let mut params = TapParams::new(self.target());
             params.options = self.options;
-            self.driver.command(method::ElementTap::NAME, params, compose::tap)
+            self.act(method::ElementTap::NAME, params, compose::tap)
         }
 
         /// Tap it twice, as one double tap.
@@ -520,7 +537,7 @@ macro_rules! gestures {
         pub fn double_tap(&mut self) -> Result<ActOutcome> {
             let mut params = TapParams::new(self.target());
             params.options = self.options;
-            self.driver.command(method::ElementDoubleTap::NAME, params, compose::double_tap)
+            self.act(method::ElementDoubleTap::NAME, params, compose::double_tap)
         }
 
         /// Press and hold it, `hold` long or the long-press delay and a margin.
@@ -534,7 +551,7 @@ macro_rules! gestures {
                 "duration_ms": hold.map(|hold| u64::try_from(hold.as_millis()).unwrap_or(u64::MAX)),
             });
             let params: LongPressParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementLongPress::NAME, params, compose::long_press)
+            self.act(method::ElementLongPress::NAME, params, compose::long_press)
         }
 
         /// Press it, move to `to`, release.
@@ -545,7 +562,7 @@ macro_rules! gestures {
         pub fn drag_to(&mut self, to: impl Into<Target>) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "to": to.into() });
             let params: DragParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementDragTo::NAME, params, compose::drag_to)
+            self.act(method::ElementDragTo::NAME, params, compose::drag_to)
         }
 
         /// A stroke from it towards `direction` that ends below the fling velocity.
@@ -556,7 +573,7 @@ macro_rules! gestures {
         pub fn swipe(&mut self, direction: Direction) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "direction": direction });
             let params: SwipeParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementSwipe::NAME, params, |driver, params| compose::swipe(driver, params, false))
+            self.act(method::ElementSwipe::NAME, params, |driver, params| compose::swipe(driver, params, false))
         }
 
         /// A stroke from it towards `direction` that ends above the fling velocity.
@@ -567,7 +584,7 @@ macro_rules! gestures {
         pub fn fling(&mut self, direction: Direction) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "direction": direction });
             let params: SwipeParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementFling::NAME, params, |driver, params| compose::swipe(driver, params, true))
+            self.act(method::ElementFling::NAME, params, |driver, params| compose::swipe(driver, params, true))
         }
 
         /// Two contacts around its centre, spreading (`scale` above 1) or closing.
@@ -578,7 +595,7 @@ macro_rules! gestures {
         pub fn pinch(&mut self, scale: f64) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "scale": scale });
             let params: PinchParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementPinch::NAME, params, compose::pinch)
+            self.act(method::ElementPinch::NAME, params, compose::pinch)
         }
 
         /// Do the command it offers under `label`, one of its [`commands`](flui_protocol::tree::Node::commands),
@@ -587,12 +604,13 @@ macro_rules! gestures {
         /// # Errors
         ///
         /// As `element.perform_action`: not found, ambiguous, disabled, `action_unsupported` where it
-        /// offers no command of that label, a path the policy requires that is not `semantic`.
+        /// offers no command of that label, a path the policy requires that is not `semantic`;
+        /// [`Error::Declined`](crate::Error::Declined) where the app was asked and did not do it.
         pub fn command(&mut self, label: &str) -> Result<ActOutcome> {
             let mut params = ActParams::command(self.target(), label);
             params.snapshot = self.options.snapshot;
             let options = self.options;
-            self.driver.command(method::ElementPerformAction::NAME, params, |driver, params| {
+            self.act(method::ElementPerformAction::NAME, params, |driver, params| {
                 compose::command(driver, params, &options)
             })
         }
@@ -601,11 +619,12 @@ macro_rules! gestures {
         ///
         /// # Errors
         ///
-        /// As `element.scroll_into_view`.
+        /// As `element.scroll_into_view`; [`Error::Declined`](crate::Error::Declined) where a
+        /// scrollable on the way could not show it.
         pub fn scroll_into_view(&mut self) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target() });
             let params: ScrollIntoViewParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementScrollIntoView::NAME, params, compose::scroll_into_view)
+            self.act(method::ElementScrollIntoView::NAME, params, compose::scroll_into_view)
         }
 
         /// Focus it, then put `text` in place of all it holds; an empty `text` clears it.
@@ -630,7 +649,7 @@ macro_rules! gestures {
         pub fn type_text_with(&mut self, text: &str, mode: TypeMode) -> Result<ActOutcome> {
             let mut params = TypeTextParams::new(self.target(), text).mode(mode);
             params.options = self.options;
-            self.driver.command(method::ElementTypeText::NAME, params, compose::type_text)
+            self.act(method::ElementTypeText::NAME, params, compose::type_text)
         }
 
         /// Focus it, then press each chord in turn (`"Control+a"`, `"Enter"`).
@@ -641,7 +660,7 @@ macro_rules! gestures {
         pub fn press_keys(&mut self, chords: &[&str]) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "keys": chords });
             let params: PressKeysParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementPressKeys::NAME, params, compose::press_keys)
+            self.act(method::ElementPressKeys::NAME, params, compose::press_keys)
         }
     };
 }
