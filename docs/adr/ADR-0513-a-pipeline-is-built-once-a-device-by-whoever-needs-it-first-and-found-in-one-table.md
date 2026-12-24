@@ -29,8 +29,8 @@
 ## Context and problem statement
 
 ADR-0456 gives a window's format to a worker, which builds 23 pipelines as one value, the first set, and
-hands it over. The format's other 387 or 410 pipelines (ADR-0456 §2) follow in copies of that set. The first frame waits
-for the whole first set.
+hands it over. The format's other 387 or 410 pipelines (ADR-0456 §2) follow in copies of that set. The
+first frame waits for the whole first set.
 
 Measured on a UHD 770 under Direct3D 12 with the driver's cache warm (2026-12-24, one process a run):
 
@@ -65,9 +65,9 @@ Targets, each held by a test:
 | Pipelines a registration builds on the thread that registers | 0 (every one of the program, before) | `a_registration_builds_nothing_itself` |
 | A frame's lock on the table for a pipeline its painter has drawn with | none | `a_drawn_pipeline_is_found_without_the_table` |
 
-And one no test can hold: from the context, a first frame of rectangles and text on the UHD 770 with the
-driver's cache warm waits under 100 ms for pipelines, against 334 ms. A timed run answers for it (More
-information).
+And one no test can hold: a window's first frame of rectangles and text on the UHD 770 with the driver's
+cache warm takes under 100 ms from the context, where it waited 334 ms for pipelines alone. A timed run
+answers for it: 30 ms (More information).
 
 ## Decision drivers
 
@@ -393,7 +393,23 @@ passes. It is worth its walk when a timed first frame shows two or more builds o
   first capture after 300 ms takes 42 to 48 ms, on the UHD 49 to 428 ms, by how far the first set is.
   Neither adapter compiles again at the first draw with a pipeline; Mesa's software driver does, 40 to
   160 ms a pipeline, and nothing here removes that.
-- A program never run on the machine: the last pipeline of the first set ends 2.6 s after the start, the
-  driver's own compilation included.
+- The result on the same machine and day: the first frame of a cold process, 1280 by 720 pixels, medians of
+  7 runs with the driver's cache warm. "Before" is main at `953bd8d82`. "Plain" is 12 rounded rows with text, "rich"
+  adds a gradient, a rounded clip and a circle. The pause between the context and the frame stands for the
+  application's first build. The third frame of a run takes what it took, 1.2 to 4.3 ms.
+
+  | Adapter, scene, pause | Before | A window | An offscreen capture |
+  |---|---|---|---|
+  | UHD 770, plain, none | 453 ms | 30 ms | 50 ms |
+  | UHD 770, plain, 100 ms | 756 ms | 11 ms | 57 ms |
+  | UHD 770, rich, none | 850 ms | 243 ms | 290 ms |
+  | RTX 3070 Ti, plain, none | 498 ms | 40 ms | 48 ms |
+  | RTX 3070 Ti, plain, 100 ms | 382 ms | 9 ms | 54 ms |
+  | RTX 3070 Ti, rich, none | 479 ms | 246 ms | 306 ms |
+
+- A program never run on the machine, whose pipelines the driver compiles too: 2.34 to 2.65 s before and
+  1.89 to 1.98 s now on the UHD, 0.55 to 0.56 s and 0.11 to 0.15 s on the RTX. On the UHD about 1.5 s of
+  it pass with no pipeline under way, before the first one of a painter's set; what the driver does then
+  is not known.
 - Revisit §4's two lists when a run of an application has recorded what its first seconds draw, and
   option 4 as said there.

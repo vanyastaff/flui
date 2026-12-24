@@ -327,8 +327,7 @@ impl Asker {
     }
 
     /// Asks for `entry`, and answers how many of its pipelines were not ready; `None` where the
-    /// device refused something. A set keeps the layouts it was made with, a refused one too,
-    /// so the sets go with it and the next entry is asked of a new one.
+    /// device refused something.
     fn ask(&mut self, shared: &Shared, entry: Entry) -> Option<u32> {
         let device = shared.domain.device();
         let raised = frame_errors::raised_on_this_thread();
@@ -354,12 +353,7 @@ impl Asker {
                 asked.take()
             }
         };
-        if frame_errors::raised_on_this_thread() == raised {
-            Some(built)
-        } else {
-            self.sets.clear();
-            None
-        }
+        (frame_errors::raised_on_this_thread() == raised).then_some(built)
     }
 }
 
@@ -378,6 +372,11 @@ impl Shared {
                 asker.ask(self, entry)
             })
             .flatten();
+        if built.is_none() {
+            // A set keeps the layouts it was made with, a refused one too: the next entry is
+            // asked of a new one.
+            asker.sets.clear();
+        }
         self.queue.lock().ends(entry, built);
         self.changed.notify_all();
         if let Some(payload) = caught.into_payload() {
@@ -1035,7 +1034,7 @@ mod tests {
     /// entry is asked of a set made anew, and the shaders of the refused entry do not count as
     /// compiled.
     ///
-    /// Red-check: leave the sets as they are in `Asker::ask` and the set with what was refused
+    /// Red-check: leave the sets as they are in `Shared::build` and the set with what was refused
     /// serves on; take the shaders in `Queue::ends` whatever came of the entry.
     #[test]
     fn a_refusal_costs_the_sets_that_may_hold_it() {
@@ -1053,6 +1052,11 @@ mod tests {
         assert!(warmup.step(Duration::ZERO), "more is left");
         assert_eq!(warmup.stepping.sets.len(), 1);
         assert_eq!(warmup.shared.queue.lock().compiled.len(), 1);
+
+        // A panic may have cut short a build the device had refused.
+        warmup.panic_in_next_entry();
+        assert!(warmup.step(Duration::ZERO), "more is left");
+        assert!(warmup.stepping.sets.is_empty());
     }
 
     /// The threads leave a lost device alone: it refuses every create, and what is queued is the
@@ -1076,7 +1080,7 @@ mod tests {
     /// format has a program's pipeline in the queue once.
     ///
     /// Red-check: leave the queued programs in place in `PipelineWarmup::enqueue` and three
-    /// registrations queue six entries.
+    /// registrations queue twelve entries.
     #[test]
     fn a_program_is_queued_once_however_often_the_list_changes() {
         let (mut warmup, _domain) = warmup_on(ThreadLimits::NONE);
