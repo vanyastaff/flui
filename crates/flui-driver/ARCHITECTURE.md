@@ -226,6 +226,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   asks the same before every event). No desktop lets a client hold the stacking still, so a window
   that opens between the check and the press the system plays is not seen; the X11 lane does not
   grab the server for it.
+  On macOS the window list says what covers a point, not what takes the mouse there (the Dock of
+  macOS 27 lists a window of the whole screen that every click passes), so where only other
+  processes' windows are listed over the app's, accessibility is asked whose the point is.
 - **A lane imports no other lane.** What more than one lane uses is a module of `lane`:
   `lane::walk` (the bounded accessibility walk), `lane::ax` (the macOS accessibility API's rules,
   such as an element's label, on every host, and its client on macOS, which the macOS lane and
