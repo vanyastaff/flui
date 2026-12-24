@@ -766,12 +766,13 @@ epoch of the run it last reached (§5).
   kept connection would hold every call until it ends, among them the one that brings about what it waits
   for. A row of the group `wait` reads and leaves nothing: it goes over an observer connection of its
   own, on a thread of its own, once every call before it was answered, and those after it are made as
-  soon as the app was asked for it. The two go over two connections, so a state that lasts less than a
-  frame can be missed by a wait that was asked for just before the act that makes it. At most three are under way: a page's relay
-  takes eight clients, `flui run` and the adapter keep two each, and one is left to a person. One past
-  them is made when one ends, and lets those behind it by. An app that takes no connection more is asked
-  over the kept observer connection, and then the wait is a call like the others. One whose app goes
-  under it is made once more in the run that follows, unless it names a handle.
+  soon as it is asked for. The two go over two connections, which nothing orders in the app: what
+  happens once and leaves no state behind, an event or a state shorter than a frame, can be missed by a
+  wait asked for just before the act that makes it. At most three are under way: a page's relay takes
+  eight clients, `flui run` and the adapter keep two each, and one is left to a person. One past them is
+  made when one ends, and lets those behind it by. An app that takes no connection more is asked over a
+  kept one, the one that reads where there is one, and then the wait is a call like the others. One whose
+  app goes under it is made once more in the run that follows, unless it names a handle.
 
 - A call on a broken connection dials again within its connect wait. A driver hello refused
   `not_driver`, retry `soon`, is dialed again until that wait ends, since the seat may still be

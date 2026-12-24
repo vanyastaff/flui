@@ -789,6 +789,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **No hover without `uinput`.** The pen goes only through the lane's `uinput` device; a device whose shell may not open `uinput` refuses the pen (`uinput_device`), and the touch screen and the mouse send no hover through `input`.
 - Each closes with a row of `android_lane` or `android_tree` holding it: an activation, and a read with a service on, through an instrumentation the lane installs, TalkBack's gestures, a read of the tree that holds still over a dump, a key held through a `uinput` keyboard, a touchpad gesture through the probed `uinput` touchpad and an `OsEvent` every other lane refuses before any event.
 
+### A wait of `flui mcp` can miss an event that comes once
+
+> **Environments:** all · **Who it hurts:** A model that waits for an event its next call emits
+
+- A wait goes to the app over a connection of its own, and the call after it over another as soon as the wait is asked for (ADR-0421 §7). Nothing in the app orders the two: where the wait is parked after the call ran, it counts no event from before. A condition on the tree is not affected, since it is read when the wait arrives.
+- The cure is an answer the app gives when it parked a wait, which the protocol does not have.
+
 ### A test `flui test` runs outlives a `flui` that is killed
 
 > **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Authors who close the terminal on a running test, and scripts that end `flui` with `SIGKILL` · **Parity:** none (a tool)

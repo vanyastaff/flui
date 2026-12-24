@@ -128,7 +128,7 @@ impl Turns {
         })
     }
 
-    /// Lets the calls after the wait `ticket` go on: the app was asked for it.
+    /// Lets the calls after the wait `ticket` go on: the app is being asked for it.
     pub(super) fn stands_apart(&mut self, ticket: u64) {
         let mut under_way = self.under_way.iter_mut();
         if let Some(wait) = under_way.find(|call| call.ticket == ticket) {

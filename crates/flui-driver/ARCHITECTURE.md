@@ -741,7 +741,7 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **Every request names its run** (`connection::Requests`): the epoch of the hello its connection
   read, so the app itself refuses one that reached another run, and nothing is asked before a hello.
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
-  came and owns the connections; the serving loop answers the rest, keeps the calls that wait (64,
+  came and owns the two kept connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,
   which the call that found out may not be: its client may have cancelled it.
 - **A wait holds up no other call** (`mcp::turns` says whose turn it is, `mcp::waits` makes the waits). A row

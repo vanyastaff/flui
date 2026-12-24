@@ -327,7 +327,8 @@ is free again. `flui mcp --help` lists the flags.
 
 Calls are made in the order they came, each once the one before it was answered, so a read finds
 what the act before it did. `wait_until`, `wait_settled` and `wait_frames` hold up none of the calls
-after them, which may bring about what they wait for. A client that gives a call a `progressToken`
+after them, which may bring about what they wait for: a state it leaves is always seen, an event that
+comes once can be missed by a hair. A client that gives a call a `progressToken`
 is told every two seconds that the call goes on.
 
 `--traces <dir>` keeps what the model does as a trace, `mcp-1.flui-trace` in that

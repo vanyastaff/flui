@@ -217,7 +217,7 @@ enum Event {
     Written(io::Result<()>),
     /// What happened to the connections before the call that is made now.
     News(News),
-    /// The app was asked for the wait of this ticket, which holds up no call from here on.
+    /// The app is being asked for the wait of this ticket, which holds up no call from here on.
     Asked(u64),
     /// A call ended.
     Made(Made),
@@ -289,9 +289,11 @@ impl Server {
         self.left.is_some_and(|left| Instant::now() >= left.until())
     }
 
-    /// When the client is next to hear of a call that takes long: only once it read what it was sent.
+    /// When the client is next to hear of a call that takes long: only once it read what it was sent,
+    /// and never once it left, since a line it takes is what the server waits for then.
     fn to_be_said_at(&self) -> Option<Instant> {
-        (self.output.unwritten() == 0).then(|| self.turns.to_be_said_at())?
+        let is_heard = self.left.is_none() && self.output.unwritten() == 0;
+        is_heard.then(|| self.turns.to_be_said_at())?
     }
 
     /// Tells the client of each call that takes long that it goes on.

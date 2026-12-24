@@ -227,7 +227,7 @@ impl<H: Host> Session<H> {
     ) -> (Result<Option<Driver>, ErrorObject>, News) {
         let between_calls = std::mem::replace(&mut self.interrupt, wait.interrupt.clone());
         // An app that is there is not waited for: one that takes no other has no room.
-        let is_there = self.is_open(ClientRole::Observer);
+        let is_there = ROLES.into_iter().any(|role| self.is_open(role));
         let within = if is_there {
             Duration::ZERO
         } else {
@@ -283,7 +283,17 @@ impl<H: Host> Session<H> {
         if row.name == "session.holds" {
             return (self.holds(), News::default());
         }
-        let role = self.role(row);
+        let role = if row.only_waits() && self.seats.observer.connection.is_none() {
+            // The app had no room for one more, so the wait goes over the one it has.
+            self.seats
+                .driver
+                .connection
+                .as_ref()
+                .map(|_| ClientRole::Driver)
+        } else {
+            None
+        };
+        let role = role.unwrap_or_else(|| self.role(row));
         let asked = Instant::now();
         let answer = self.call_as(role, row, arguments);
         self.give_up_a_lost_trace(role);

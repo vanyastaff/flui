@@ -24,6 +24,12 @@ fn tap() -> Value {
     json!({ "name": "element_tap", "arguments": tap_by_name() })
 }
 
+/// `call`, whose client asks to hear how it goes, by the name `token`.
+fn with_token(mut call: Value, token: Value) -> Value {
+    call["_meta"] = json!({ "progressToken": token });
+    call
+}
+
 /// What the app says of a wait that got what it waited for.
 fn satisfied() -> Reply {
     Reply::Result(json!({
@@ -214,6 +220,27 @@ fn a_wait_an_app_has_no_room_for_is_a_call_like_the_others() {
     answered(&client, tap);
 }
 
+/// A server that has only acted has no connection that reads. An app that takes no more is asked to
+/// wait over the one that acts, and at once: it is there.
+#[test]
+fn a_wait_goes_over_the_connection_that_acts_where_it_is_the_only_one() {
+    let full = ErrorObject::new(ErrorCode::Busy, "it serves as many as it takes");
+    let full = ScriptedAgent::start_refusing(full).expect("it binds its endpoint");
+    let (acts, held) = Held::app();
+    let mut client = Client::start(Grant::default(), vec![acts, full]);
+    let tap = client.send("tools/call", &tap());
+    held.is_asked("element.tap");
+    held.answer(tapped());
+    answered(&client, tap);
+    let wait = client.send("tools/call", &wait());
+    let since = Instant::now();
+    held.is_asked("wait.until");
+    let took = since.elapsed();
+    assert!(took < LIMIT / 4, "made after {took:?}");
+    held.answer(satisfied());
+    answered(&client, wait);
+}
+
 /// An app in `run` whose next wait ends by `reply`; and what it was asked for.
 fn once(run: Epoch, reply: Reply) -> (ScriptedAgent, Receiver<String>) {
     let (asks, asked) = mpsc::channel();
@@ -297,6 +324,25 @@ fn a_wait_does_not_keep_the_server() {
     assert!(took < LIMIT / 2, "ended after {took:?}");
 }
 
+/// A client that left and still reads is told of its waits no more: each line it took would keep the
+/// server for as long as an answer does.
+#[test]
+fn a_client_that_left_is_not_told_that_a_wait_goes_on() {
+    let (agents, asked): (Vec<_>, Vec<_>) = (0..2).map(|_| never()).unzip();
+    let mut client = Client::start(Grant::default(), agents);
+    for (nth, asked) in asked.iter().enumerate() {
+        client.send("tools/call", &with_token(wait(), json!(nth)));
+        asked.recv_timeout(LIMIT).expect("it is made");
+        // One is told of between two tellings of the other.
+        thread::sleep(Duration::from_secs(1));
+    }
+    let left = Instant::now();
+    client.leaves();
+    drop(client);
+    let took = left.elapsed();
+    assert!(took < LIMIT / 2, "ended after {took:?}");
+}
+
 /// A model that waits is not silent: the connections beside its wait are let go after the idle time
 /// without a call, not counting the time the wait took.
 #[test]
@@ -335,10 +381,6 @@ fn a_wait_does_not_make_the_other_connections_idle() {
 fn a_client_is_told_that_a_call_goes_on() {
     let (acts, act) = Held::app();
     let mut client = Client::start_on_a_full_pipe(Grant::default(), vec![acts, never().0]);
-    let with_token = |mut call: Value, token: Value| {
-        call["_meta"] = json!({ "progressToken": token });
-        call
-    };
     let first = client.send("tools/call", &with_token(tap(), json!("act")));
     client.send("tools/call", &with_token(wait(), json!(7)));
     client.send("tools/call", &tap());
@@ -346,29 +388,31 @@ fn a_client_is_told_that_a_call_goes_on() {
     act.is_asked("element.tap");
     // The first line is written, or waits in the pipe, for as long as nobody reads it.
     thread::sleep(Duration::from_secs(5));
-    let said = || {
-        let mut line = client.answer();
+    let mut early = Vec::new();
+    let mut late = Vec::new();
+    while late.len() < 2 {
+        let line = client.answer();
         assert_eq!(line["method"], "notifications/progress", "{line}");
-        line["params"].take()
-    };
-    let words = "element_tap: 2 s";
-    assert_eq!(
-        said(),
-        json!({ "progressToken": "act", "progress": 2, "message": words })
-    );
-    for (token, words) in [
-        (json!("act"), "element_tap: "),
-        (json!(7), "wait_until, behind element_tap: "),
-    ] {
-        let said = said();
-        let seconds = said["progress"].as_u64().expect("a number of seconds");
-        assert!(seconds >= 5, "what was not read is not written: {said}");
-        let words = format!("{words}{seconds} s");
-        assert_eq!(
-            said,
-            json!({ "progressToken": token, "progress": seconds, "message": words })
-        );
+        let said = &line["params"];
+        let (token, seconds) = (said["progressToken"].clone(), &said["progress"]);
+        let seconds = seconds.as_u64().expect("a number of seconds");
+        let at = if token == "act" {
+            "element_tap"
+        } else {
+            assert_eq!(token, 7);
+            "wait_until, behind element_tap"
+        };
+        assert_eq!(said["message"], format!("{at}: {seconds} s"));
+        assert!(seconds >= 2, "{said}");
+        let told = if seconds < 5 { &mut early } else { &mut late };
+        // What was not read is not written: before the client read, each call was told of once at most.
+        let is_new = !told.contains(&token);
+        assert!(is_new || seconds >= 5, "{said} once more");
+        if is_new {
+            told.push(token);
+        }
     }
     act.answer(tapped());
-    answered(&client, first);
+    let answer = std::iter::repeat_with(|| client.answer()).find(|line| line["id"] == first);
+    assert_eq!(answer.expect("an answer")["result"]["isError"], false);
 }
