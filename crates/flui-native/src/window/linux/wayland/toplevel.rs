@@ -27,6 +27,7 @@ use flui_platform::{PortalParent, PortalParentAnswer};
 use flui_semantics::platform::PlatformAccessibility;
 use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
@@ -47,13 +48,14 @@ use super::client_frame::surfaces::{ClientFrame, FrameGlobals, FrameRecord, Titl
 use super::client_frame::{self, Action, Frame, FramelessChrome, Look, Offers};
 use super::configure::{
     Activation, Sizing, ToplevelStates, capabilities, clamp, icon_reported, pointer_reported,
-    protocol_extent,
+    protocol_extent, screen_reported,
 };
 use super::decoration::{Decoration, Drawn};
 use super::frame::{Overdue, Sight, first_live};
 use super::icon;
 use super::presented;
 use super::scale::{self, BufferScale, ScaleTold, buffer_scale};
+use super::screen::{Inhibitor, LitOutput};
 use crate::executor::NativeExecutor;
 use crate::host::{self, ScreenBounds, WindowFacets, WindowPositions};
 use crate::host_window::{CoreHostWindow, HostWindow, OwnerThreadToken};
@@ -71,6 +73,8 @@ use crate::owner::linux::wayland::{
 use crate::owner::window_delivery::{Publication, WindowDelivery};
 use crate::text::WindowTextInput;
 use crate::window::linux::class::AppClass;
+use crate::window::linux::desktop_idle::BusyDesktop;
+use crate::window::screen_on::ScreenOn;
 use crate::window::state::{
     MODE_ANSWER_LIMIT, ReportedFacts, SampledGeometry, WindowStateCell, not_carried_out,
     system_frame_or_none,
@@ -238,6 +242,13 @@ pub struct WaylandWindow {
     /// What the window gives the compositor its icon through; `None` where
     /// it takes none.
     icons: Option<ToplevelIcons>,
+    /// What the window keeps its outputs lit through (`idle-inhibit`); `None`
+    /// where the compositor keeps none, and the desktop's session is asked.
+    idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
+    screen_on: ScreenOn<LitOutput>,
+    /// The class the window carries as its app id, by which the desktop's
+    /// session knows who asks.
+    class: AppClass,
     /// What the window exports itself through for a portal's request
     /// (`xdg-foreign`); `None` where the compositor offers no exporter.
     exporter: Option<ZxdgExporterV2>,
@@ -296,6 +307,8 @@ struct Sample<'a> {
     tells_suspension: bool,
     /// The compositor takes an icon of the window's own.
     takes_icon: bool,
+    /// The compositor keeps a surface's outputs from idling.
+    inhibits_idling: bool,
     closed: bool,
     /// The compositor answered a frame callback of the window's: it
     /// mapped the window at least once.
@@ -398,22 +411,25 @@ impl Sample<'_> {
                 } else {
                     WindowInteraction::Unknown
                 },
-                capabilities: icon_reported(
-                    pointer_reported(
-                        presented::reported(
-                            capabilities(
-                                applied.told.wm,
-                                decoration.absence(),
-                                decoration.app_title_bar_absence(),
-                                states,
-                                self.activation,
-                                self.tells_suspension,
+                capabilities: screen_reported(
+                    icon_reported(
+                        pointer_reported(
+                            presented::reported(
+                                capabilities(
+                                    applied.told.wm,
+                                    decoration.absence(),
+                                    decoration.app_title_bar_absence(),
+                                    states,
+                                    self.activation,
+                                    self.tells_suspension,
+                                ),
+                                self.reports_presentation,
                             ),
-                            self.reports_presentation,
+                            self.pointer,
                         ),
-                        self.pointer,
+                        self.takes_icon,
                     ),
-                    self.takes_icon,
+                    self.inhibits_idling,
                 ),
                 cursor_grab: self.cursor_grab,
                 // xdg-shell keeps no window above or below the others.
@@ -608,6 +624,9 @@ impl WaylandWindow {
             presentation: protocol.presentation,
             activation: protocol.activation,
             icons: protocol.icons,
+            idle_inhibit: protocol.idle_inhibit,
+            screen_on: ScreenOn::default(),
+            class: windows.class.clone(),
             exporter: protocol.exporter,
             exports: Arc::default(),
             last_input: protocol.last_input,
@@ -712,6 +731,7 @@ impl WaylandWindow {
                 .as_ref()
                 .is_some_and(|roles| roles.toplevel.version() >= SUSPENSION_VERSION),
             takes_icon: self.icons.is_some(),
+            inhibits_idling: self.idle_inhibit.is_some(),
             closed: self.closed.get(),
             shown: self.record.frame_shown.load(Ordering::Acquire),
         }
@@ -740,6 +760,7 @@ impl WaylandWindow {
             cursor_grab: CursorGrab::None,
             tells_suspension: false,
             takes_icon: false,
+            inhibits_idling: false,
             closed: false,
             shown: false,
         }
@@ -1201,6 +1222,18 @@ impl WaylandWindow {
         icon::show(icons, &self.queue, &roles.toplevel, icon)
     }
 
+    /// Ask for the window's screen to stay on.
+    fn light_output(&self) -> LitOutput {
+        match &self.idle_inhibit {
+            Some(manager) => LitOutput::Compositor {
+                _inhibitor: Inhibitor::of(&self.surface.0, manager, &self.queue),
+            },
+            None => LitOutput::Session {
+                _busy: BusyDesktop::ask(&self.executor, self.class.name()),
+            },
+        }
+    }
+
     /// Show what a command changed of the frame the window draws itself
     /// (its title, its buttons, whether there is one) with a commit.
     fn show_frame_change(&self) {
@@ -1377,6 +1410,8 @@ impl WaylandWindow {
         self.toplevels.borrow_mut().remove(&self.id);
         // No later request names a serial the closed window took.
         failure.contain(|| self.last_input.surface_gone(&self.surface.0));
+        // Before the surface goes, which the inhibitor names.
+        failure.contain(|| self.screen_on.let_go());
         // Before the role objects go: no export outlives its toplevel.
         failure.contain(|| Exports::close(&self.exports));
         failure.contain(|| self.input.detach(self.id));
@@ -1658,6 +1693,9 @@ impl PlatformWindow for WaylandWindow {
             // Admission passes `false` alone: a compositor lets no window keep
             // itself out of what it shares.
             WindowCommand::ExcludeFromCapture(false) => return Ok(()),
+            WindowCommand::KeepScreenOn(on) => {
+                return self.screen_on.keep(on, || Ok(self.light_output()));
+            }
             // The seats' input constrains the pointer of the seat whose
             // keyboard is in the window; one in no seat's keyboard holds
             // nothing.
@@ -1952,26 +1990,29 @@ impl host::Window<WaylandLoop> for WaylandWindow {
             told: None,
             answered: false,
         };
-        icon_reported(
-            pointer_reported(
-                presented::reported(
-                    capabilities(
-                        None,
-                        decoration.absence(),
-                        decoration.app_title_bar_absence(),
-                        ToplevelStates::default(),
-                        if owner.offers_activation() {
-                            Activation::Offered
-                        } else {
-                            Activation::Missing
-                        },
-                        owner.tells_suspension(),
+        screen_reported(
+            icon_reported(
+                pointer_reported(
+                    presented::reported(
+                        capabilities(
+                            None,
+                            decoration.absence(),
+                            decoration.app_title_bar_absence(),
+                            ToplevelStates::default(),
+                            if owner.offers_activation() {
+                                Activation::Offered
+                            } else {
+                                Activation::Missing
+                            },
+                            owner.tells_suspension(),
+                        ),
+                        owner.offers_presentation(),
                     ),
-                    owner.offers_presentation(),
+                    owner.pointer_offer(),
                 ),
-                owner.pointer_offer(),
+                owner.shows_icons(),
             ),
-            owner.shows_icons(),
+            owner.inhibits_idling(),
         )
     }
 

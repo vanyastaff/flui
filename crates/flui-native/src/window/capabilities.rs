@@ -58,6 +58,8 @@ pub(crate) const fn scene_capabilities(
     capabilities.reports_presentation = WindowCapability::Absent(PRESENTATION);
     capabilities.reports_keyboard_inset = WindowCapability::Native;
     capabilities.closes = WindowCapability::Native;
+    // The application's idle timer, which its windows share.
+    capabilities.keeps_screen_on = WindowCapability::Native;
     capabilities.frame_rate_hint = Availability::Native;
     // The root view controller prefers the pointer locked
     // (`prefersPointerLocked`); UIKit keeps no pointer inside a window short
@@ -169,6 +171,7 @@ pub(crate) const fn appkit_window_capabilities(
     capabilities.shows = Native;
     capabilities.activates = Native;
     capabilities.closes = Native;
+    capabilities.keeps_screen_on = Native;
     capabilities.observes_position = Availability::Native;
     capabilities.observes_minimized = Availability::Native;
     capabilities.places_at_open = Availability::Native;
@@ -344,6 +347,7 @@ pub(crate) fn activity_capabilities(facts: ActivityFacts) -> WindowCapabilities 
         Some(absence) => WindowCapability::Absent(absence),
         None => WindowCapability::Native,
     };
+    capabilities.keeps_screen_on = WindowCapability::Native;
     // The window sets no pointer icon at all (`pointer_icon_absence`).
     capabilities.cursor_image = Availability::Unavailable;
     capabilities.into_capabilities()

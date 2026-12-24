@@ -323,6 +323,7 @@ impl RasterHost {
                 carried,
                 ticks_before,
                 display,
+                text_stripes: None,
                 debug_overlays: initial_debug_overlays,
                 swap_mode,
                 frame_latency,

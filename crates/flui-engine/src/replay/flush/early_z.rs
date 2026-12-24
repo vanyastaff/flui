@@ -34,7 +34,7 @@ use crate::{
             pack_texel_scissor,
         },
     },
-    replay::{GpuReplay, ReplayContext},
+    replay::{GpuReplay, ReplayContext, quad},
     resources::{
         glyph_atlas::GlyphBindings,
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
@@ -703,18 +703,14 @@ impl GpuReplay {
         pass.set_viewport(size);
         pass.set_scissor(whole);
         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-        pass.set_index_buffer(
-            self.unit_quad_index_buffer.slice(..),
-            wgpu::IndexFormat::Uint16,
-        );
+        self.quads.bind(&mut pass);
 
         let (device, pipelines) = (ctx.device, &*ctx.pipelines);
         // Pass 1: the opaque rectangles, front to back, which write depth.
         if let Some(opaque) = &opaque {
             pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::OpaqueRect));
             pass.set_vertex_buffer(1, opaque.slice(..));
-            pass.draw_indexed(0..6, 0, 0..state.opaque_rects.len() as u32);
+            pass.draw_indexed(quad::QUAD, 0, 0..state.opaque_rects.len() as u32);
         }
 
         // Pass 2: the other draws in their order, tested against that depth.
@@ -785,7 +781,11 @@ impl GpuReplay {
                 pass.set_scissor(draw.scissor);
                 scissor = draw.scissor;
             }
-            pass.draw_indexed(0..6, 0, draw.instances.clone());
+            let mesh = match draw.batch {
+                Batch::Rounded | Batch::LinearGradient => self.quads.of_box(),
+                Batch::Circle | Batch::Glyph | Batch::Shadow => quad::QUAD,
+            };
+            pass.draw_indexed(mesh, 0, draw.instances.clone());
         }
         Ok(true)
     }

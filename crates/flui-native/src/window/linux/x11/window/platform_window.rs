@@ -155,6 +155,10 @@ impl PlatformWindow for X11Window {
             }
             // Admission passes `false` alone: no window is kept out.
             WindowCommand::ExcludeFromCapture(false) => {}
+            WindowCommand::KeepScreenOn(on) => {
+                let light = || self.windows.upgrade().map(|windows| windows.light_screen());
+                self.screen_on.keep(on, || Ok::<_, ApplyError>(light()))?;
+            }
             // `admit` refused the material: its capability is unavailable.
             other => return Err(not_carried_out(&other)),
         }

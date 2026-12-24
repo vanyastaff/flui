@@ -5,7 +5,7 @@
 // contour, or the ring between it and a second box nested in it.
 //
 // The vertex stage is `rect_instanced.wgsl`'s: local bounds under a full 2x3
-// affine, the quad grown by a 1.5 device-pixel fringe. The fragment measures
+// affine, the ring grown by a 1.5 device-pixel fringe. The fragment measures
 // in local units the Euclidean distance to the box intersected with each
 // corner's ellipse wherever the point lies in that corner's radius box or
 // level with it inside the box (`ellipticalCorner`). Every corner is
@@ -26,6 +26,7 @@ const ELLIPTICAL_FLAG_RING: u32 = 4u;
 const NO_EDGE: f32 = 1e30;
 
 struct VertexInput {
+    /// The name of a corner (`include/box_parts.wgsl`).
     @location(0) position: vec2<f32>,
 }
 
@@ -78,18 +79,22 @@ var<uniform> viewport: Viewport;
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
-    // The fringe is 1.5 device pixels on each axis, in local units.
-    let fringe_device = 1.5;
-    let col0_len = length(instance.transform.xy);
-    let col1_len = length(instance.transform.zw);
-    let size_safe = max(instance.bounds.zw, vec2<f32>(1e-6, 1e-6));
-    let margin_local = vec2<f32>(
-        fringe_device / max(col0_len, 1e-6),
-        fringe_device / max(col1_len, 1e-6),
+    let insets = instance.inner_insets;
+    let is_ring = (instance.clip_and_flags.y & ELLIPTICAL_FLAG_RING) != 0u;
+    let fringe = boxFringe(instance.transform);
+    var middle =
+        squareMiddle(vec4<f32>(instance.stroke_width), instance.radii_x, instance.radii_y, fringe);
+    if is_ring {
+        middle = squareMiddle(insets, instance.inner_radii_x, instance.inner_radii_y, fringe);
+    }
+    let corner = boxCorner(
+        vertex.position,
+        instance.bounds.zw,
+        instance.transform,
+        middle,
+        is_ring || instance.stroke_width > 0.0,
     );
-    let expand = margin_local / size_safe;
-    let exp_pos = vertex.position * (1.0 + 2.0 * expand) - expand;
-    let local_pos = exp_pos * instance.bounds.zw + instance.bounds.xy;
+    let local_pos = corner.uv * instance.bounds.zw + instance.bounds.xy;
 
     let m = mat2x2<f32>(instance.transform.xy, instance.transform.zw);
     let device_pos = m * local_pos + instance.transform_translate;
@@ -101,15 +106,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.color = instance.color;
     // The expanded coordinate, so `(uv - 0.5) * rect_size` is the true
     // centred local position on the fringe too.
-    out.uv = exp_pos;
+    out.uv = corner.uv;
     out.rect_size = instance.bounds.zw;
     out.radii_x = instance.radii_x;
     out.radii_y = instance.radii_y;
     out.world_pos = device_pos;
     out.clip_place = placeInClip(instance.clip_and_flags.x, device_pos);
     out.clip_id = instance.clip_and_flags.x;
-    out.shape_flags = instance.clip_and_flags.y;
-    let insets = instance.inner_insets;
+    out.shape_flags = instance.clip_and_flags.y | corner.flags;
     out.inner_box = vec4<f32>(
         (insets.xy - insets.zw) * 0.5,
         (instance.bounds.zw - insets.xy - insets.zw) * 0.5,
@@ -136,6 +140,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // discard. The hole's position differs from `p` by a flat offset, so it
     // has `p`'s derivatives.
     let derivatives = screenDerivatives(p);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
+    if (in.shape_flags & BOX_FLAG_MIDDLE) != 0u {
+        return vec4<f32>(in.color.rgb, in.color.a * clip_alpha);
+    }
     // A box thinner than a device pixel covers its area (`subpixelShape`), a
     // ring's hole too; an aliased box keeps its size, and a stroke reads its
     // contour where it lies (`bandCoverage` draws a thin stroke).
@@ -156,7 +164,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             - CIRCLE_CORNER_CUT * dot(in.inner_radii_x, in.inner_radii_y),
         false,
     );
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     let field = ellipticalRoundedBoxField(
         p,
         select(shape.grown, half, aliased || stroked),

@@ -132,3 +132,16 @@ fn only_a_connection_the_portal_answered_on_starts_the_schedule_over() {
         "a connection the portal answered on starts the schedule over"
     );
 }
+
+/// On X11 the X resources say how text is smoothed, whatever the portal answers: a desktop that
+/// is not GNOME sets those and may still have a portal with GNOME's default. Every other
+/// preference is the portal's on both hosts. Red-check: answer what was read for both.
+#[test]
+fn the_x_resources_and_not_the_portal_say_how_text_is_smoothed_on_x11() {
+    let rest = SystemPreferences::default().with_energy_saver(Some(true));
+    let read = rest
+        .clone()
+        .with_text_smoothing(flui_platform::TextSmoothing::Grayscale);
+    assert_eq!(SmoothingWish::Portal.of(read.clone()), read);
+    assert_eq!(SmoothingWish::Resources.of(read), rest);
+}

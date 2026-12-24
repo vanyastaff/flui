@@ -27,6 +27,7 @@ use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
+use flui_foundation::geometry::QuarterTurns;
 use flui_platform::{ColorGamut, DisplayId, DisplaySnapshot};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
@@ -51,7 +52,10 @@ use super::protocol::{Environment, Protocol};
 use super::session::{DisplayError, Session, Step, wait_readable};
 use super::source::LinuxDisplays;
 use super::view::OutputView;
-use super::wayland_model::{ColorEvent, OutputEvent, TransferRange, WaylandOutputs};
+use super::wayland_model::{
+    ColorEvent, OutputEvent, PanelStance, PanelStripes, StripeDirection, TransferRange,
+    WaylandOutputs,
+};
 use crate::error::PlatformError;
 use crate::owner::linux::wayland::{
     MAX_OUTPUTS, OnOutputs, OutputFacts, OutputName, WaylandDisplays, bindable,
@@ -389,6 +393,42 @@ impl Dispatch<WlRegistry, ()> for State {
     }
 }
 
+/// How `wl_output.transform` says a panel stands. A transform this build does
+/// not know is an upright panel.
+fn stance_of(transform: WEnum<wl_output::Transform>) -> PanelStance {
+    use wl_output::Transform;
+    let WEnum::Value(transform) = transform else {
+        return PanelStance::default();
+    };
+    let (turned, mirrored) = match transform {
+        Transform::_90 => (QuarterTurns::One, false),
+        Transform::_180 => (QuarterTurns::Two, false),
+        Transform::_270 => (QuarterTurns::Three, false),
+        Transform::Flipped => (QuarterTurns::Zero, true),
+        Transform::Flipped90 => (QuarterTurns::One, true),
+        Transform::Flipped180 => (QuarterTurns::Two, true),
+        Transform::Flipped270 => (QuarterTurns::Three, true),
+        _ => (QuarterTurns::Zero, false),
+    };
+    PanelStance { turned, mirrored }
+}
+
+/// What `wl_output.subpixel` says of a panel's stripes.
+fn panel_stripes(subpixel: WEnum<wl_output::Subpixel>) -> PanelStripes {
+    use wl_output::Subpixel;
+    let WEnum::Value(subpixel) = subpixel else {
+        return PanelStripes::Untold;
+    };
+    match subpixel {
+        Subpixel::None => PanelStripes::None,
+        Subpixel::HorizontalRgb => PanelStripes::Along(StripeDirection::RGB),
+        Subpixel::HorizontalBgr => PanelStripes::Along(StripeDirection::BGR),
+        Subpixel::VerticalRgb => PanelStripes::Along(StripeDirection::VERTICAL_RGB),
+        Subpixel::VerticalBgr => PanelStripes::Along(StripeDirection::VERTICAL_BGR),
+        _ => PanelStripes::Untold,
+    }
+}
+
 impl Dispatch<WlOutput, u32> for State {
     fn event(
         state: &mut Self,
@@ -402,6 +442,7 @@ impl Dispatch<WlOutput, u32> for State {
             wl_output::Event::Geometry {
                 x,
                 y,
+                subpixel,
                 transform,
                 make,
                 model,
@@ -409,15 +450,8 @@ impl Dispatch<WlOutput, u32> for State {
             } => OutputEvent::Geometry {
                 x,
                 y,
-                swaps_axes: matches!(
-                    transform,
-                    WEnum::Value(
-                        wl_output::Transform::_90
-                            | wl_output::Transform::_270
-                            | wl_output::Transform::Flipped90
-                            | wl_output::Transform::Flipped270
-                    )
-                ),
+                stance: stance_of(transform),
+                stripes: panel_stripes(subpixel),
                 make,
                 model,
             },

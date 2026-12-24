@@ -9,11 +9,13 @@ use flui_platform::{
     GestureParts, HourCycle, InvalidPreference, Locale, MeasurementSystem, MotionPreference,
     NativeMouseGeometry, NativeTouchGeometry, NumberingSystem, PreferenceParts, RegionOverride,
     RegionalParts, ScrollBarParts, ScrollBarVisibility, ScrollTrackClick, SrgbColor,
-    SystemPreferences, TextWeightPreference, Weekday, WheelParts, WheelStep,
+    SystemPreferences, TextSmoothing, TextWeightPreference, Weekday, WheelParts, WheelStep,
 };
 use flui_protocol::native_recording as wire;
 
-use super::{DtoError, DtoResult, duration_nanos, invalid, ratio, unread};
+use super::{
+    DtoError, DtoResult, duration_nanos, invalid, ratio, stripes_from_wire, stripes_to_wire, unread,
+};
 
 /// `values` in the schema, through [`PreferenceParts`]: a field added there
 /// fails to compile here until it is mirrored.
@@ -25,6 +27,7 @@ pub(super) fn preferences_to_wire(values: SystemPreferences) -> DtoResult<wire::
         haptics,
         energy_saver,
         text_weight,
+        text_smoothing,
         locales,
         regional,
         gestures:
@@ -88,6 +91,17 @@ pub(super) fn preferences_to_wire(values: SystemPreferences) -> DtoResult<wire::
                         wire::TextWeight::Adjustment(value.get())
                     }
                     _ => return Err(DtoError::Unmirrored("TextWeightPreference")),
+                })
+            })
+            .transpose()?,
+        text_smoothing: text_smoothing
+            .map(|smoothing| {
+                Ok(match smoothing {
+                    TextSmoothing::Grayscale => wire::TextSmoothing::Grayscale,
+                    TextSmoothing::Subpixel { order } => wire::TextSmoothing::Subpixel {
+                        order: order.map(stripes_to_wire),
+                    },
+                    _ => return Err(DtoError::Unmirrored("TextSmoothing")),
                 })
             })
             .transpose()?,
@@ -202,6 +216,7 @@ pub(super) fn preferences_from_wire(wire: wire::Preferences) -> DtoResult<System
         haptics,
         energy_saver,
         text_weight,
+        text_smoothing,
         locales,
         regional,
         gestures,
@@ -271,6 +286,17 @@ pub(super) fn preferences_from_wire(wire: wire::Preferences) -> DtoResult<System
                         TextWeightPreference::from_adjustment(value)
                     }
                     _ => return Err(unread("TextWeight")),
+                })
+            })
+            .transpose()?,
+        text_smoothing: text_smoothing
+            .map(|smoothing| {
+                Ok(match smoothing {
+                    wire::TextSmoothing::Grayscale => TextSmoothing::Grayscale,
+                    wire::TextSmoothing::Subpixel { order } => TextSmoothing::Subpixel {
+                        order: order.map(stripes_from_wire).transpose()?,
+                    },
+                    _ => return Err(unread("TextSmoothing")),
                 })
             })
             .transpose()?,

@@ -102,4 +102,6 @@ pub(crate) mod presented;
 pub(crate) mod scale;
 
 #[cfg(wayland_host)]
+mod screen;
+#[cfg(wayland_host)]
 mod toplevel;

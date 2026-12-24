@@ -38,6 +38,7 @@ use crate::window::activity::{activity_color_mode, unbuffered_input_sources};
 use crate::window::capabilities::{ActivityFacts, activity_capabilities};
 use crate::window::keyboard_motion::KeyboardMotion;
 use crate::window::pointer_capture::{CaptureMirror, CaptureRequest, capture_request};
+use crate::window::screen_on::ScreenOn;
 
 use crate::text::WindowTextInput;
 use crate::{
@@ -111,6 +112,9 @@ pub struct AndroidWindow {
     /// What the Activity's windows asked of the flag that keeps them out of
     /// captures.
     captures: Arc<CaptureExclusion>,
+    /// The screen it keeps on, by a flag of the Activity's, which outlasts a
+    /// window: the one that replaces it starts without the flag.
+    screen_on: Rc<ScreenOn<screen::LitActivity>>,
     /// Registers an API 33+ `OnBackInvokedCallback` only while `handles_back`
     /// holds, and routes invoked Back events to the owner thread.
     system_navigation: Rc<back_invoked::AndroidSystemNavigation>,
@@ -194,6 +198,7 @@ impl AndroidWindow {
             last_cursor: Cell::new(None),
             pointer_capture: Rc::default(),
             captures,
+            screen_on: Rc::default(),
             system_navigation,
         }
     }
@@ -492,6 +497,7 @@ impl ActivityWindow for AndroidWindow {
         // The field commits what it composes, which its listeners hear: a
         // panic of theirs leaves the rest of the window to be taken down.
         contain_owner_callback(|| self.facets.text.detach());
+        self.screen_on.let_go();
         self.facets.accessibility.detach();
         self.system_navigation.retire();
         self.drag_source.retire();
@@ -1041,6 +1047,15 @@ impl PlatformWindow for AndroidWindow {
                 capture::exclude(&self.app, &self.captures, &self.owner_signal, excluded);
                 Ok(())
             }
+            // The Activity's flag is the window's that has replaced this one.
+            flui_platform::WindowCommand::KeepScreenOn(true)
+                if !self.geometry_live.load(Ordering::Acquire) =>
+            {
+                Err(ApplyError::Closed)
+            }
+            flui_platform::WindowCommand::KeepScreenOn(on) => self
+                .screen_on
+                .keep(on, || Ok(screen::LitActivity::keep(&self.app))),
             flui_platform::WindowCommand::SetMode(flui_platform::WindowMode::Normal)
             | flui_platform::WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
             | flui_platform::WindowCommand::RequestAttention(None) => Ok(()),
@@ -1526,6 +1541,67 @@ mod capture {
             let flags = if excluded { FLAG_SECURE } else { 0 };
             env.as_cast::<Window<'_>>(&window)?
                 .set_flags(env, flags, FLAG_SECURE)?;
+            Ok(())
+        })
+    }
+}
+
+mod screen {
+    //! Keep the device's screen lit while the Activity's window is on it
+    //! (`WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`).
+
+    use android_activity::AndroidApp;
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::Window;
+    use crate::owner::android::main_thread::{self, PostFailure};
+
+    /// `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`.
+    const FLAG_KEEP_SCREEN_ON: i32 = 0x80;
+
+    /// An Activity whose window has the flag until this is dropped. The system
+    /// heeds it only while that window is on the screen.
+    #[derive(Debug)]
+    pub(super) struct LitActivity(AndroidApp);
+
+    impl LitActivity {
+        pub(super) fn keep(app: &AndroidApp) -> Self {
+            write(app, true);
+            Self(app.clone())
+        }
+    }
+
+    impl Drop for LitActivity {
+        fn drop(&mut self) {
+            write(&self.0, false);
+        }
+    }
+
+    /// Set the flag or clear it: in the order asked, on Android's Java main
+    /// thread, which owns the window's attributes.
+    fn write(app: &AndroidApp, on: bool) {
+        let window_of = app.clone();
+        main_thread::post(
+            app,
+            "the window's screen",
+            move || apply(&window_of, on).map_err(|error| error.to_string()),
+            move |failure: PostFailure| {
+                tracing::warn!(
+                    target: "flui_native::android",
+                    ?failure,
+                    on,
+                    "whether the window keeps the screen on was not set"
+                );
+            },
+        );
+    }
+
+    fn apply(app: &AndroidApp, on: bool) -> Result<(), flui_platform::PreferenceQueryError> {
+        crate::owner::android::activity::with_activity(app, |env, activity| {
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let flags = if on { FLAG_KEEP_SCREEN_ON } else { 0 };
+            env.as_cast::<Window<'_>>(&window)?
+                .set_flags(env, flags, FLAG_KEEP_SCREEN_ON)?;
             Ok(())
         })
     }

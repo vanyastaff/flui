@@ -118,7 +118,9 @@ host.
   `a_sibling_animation_admission_replaces_ready_text_before_geometry_publication`
   pins accepted sibling input, withheld completion and the repaired glyph size.
   Native service receives an owned frontier after Runtime checkout returns and settles
-  through the exact addressed owner FIFO. Lost receipts retain bounded retry
+  through the exact addressed owner FIFO. A frame whose sizes are answered before its
+  delivery ends runs again in it, at most eight times (`owner/text_sizing.rs`, `FrameRun`);
+  a later answer asks the window for a frame. Lost receipts retain bounded retry
   debt; held expired receipts park geometry and permit document edits, while
   matching late replies can heal. Waiting requires the installed producer's
   readiness or park cue. Incomplete geometry is unavailable to IME, hit-testing

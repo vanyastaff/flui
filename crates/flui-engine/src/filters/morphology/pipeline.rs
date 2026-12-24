@@ -22,11 +22,10 @@
 //! | Byte offset | Size | Field              | WGSL member    |
 //! |-------------|------|--------------------|----------------|
 //! | 0           | 8    | `texture_size`     | `vec2<f32>`    |
-//! | 8           | 4    | `radius`           | `f32`          |
-//! | 12          | 4    | `direction`        | `f32`          |
+//! | 8           | 4    | `direction`        | `f32`          |
+//! | 12          | 4    | `op`               | `f32`          |
 //! | 16          | 16   | `content_rect_uv`  | `vec4<f32>`    |
-//! | 32          | 4    | `op`               | `f32`          |
-//! | 36          | 12   | `_pad0/1/2`        | `[u8; 4] × 3` |
+//! | 32          | 16   | `samples`          | `vec4<i32>`    |
 //!
 //! Total = 48 bytes (multiple of 16 ✓).
 
@@ -50,14 +49,14 @@ const _GENERATED_MORPH_TEXTURE_SIZE_OFFSET_CHECK: () = {
     assert!(std::mem::offset_of!(morphology::MorphUniforms, texture_size) == 0);
 };
 
-/// `radius` must be at byte offset 8.
-const _GENERATED_MORPH_RADIUS_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(morphology::MorphUniforms, radius) == 8);
+/// `direction` must be at byte offset 8.
+const _GENERATED_MORPH_DIRECTION_OFFSET_CHECK: () = {
+    assert!(std::mem::offset_of!(morphology::MorphUniforms, direction) == 8);
 };
 
-/// `direction` must be at byte offset 12.
-const _GENERATED_MORPH_DIRECTION_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(morphology::MorphUniforms, direction) == 12);
+/// `op` must be at byte offset 12.
+const _GENERATED_MORPH_OP_OFFSET_CHECK: () = {
+    assert!(std::mem::offset_of!(morphology::MorphUniforms, op) == 12);
 };
 
 /// `content_rect_uv` must be at byte offset 16.
@@ -65,9 +64,9 @@ const _GENERATED_MORPH_CONTENT_RECT_UV_OFFSET_CHECK: () = {
     assert!(std::mem::offset_of!(morphology::MorphUniforms, content_rect_uv) == 16);
 };
 
-/// `op` must be at byte offset 32.
-const _GENERATED_MORPH_OP_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(morphology::MorphUniforms, op) == 32);
+/// `samples` must be at byte offset 32.
+const _GENERATED_MORPH_SAMPLES_OFFSET_CHECK: () = {
+    assert!(std::mem::offset_of!(morphology::MorphUniforms, samples) == 32);
 };
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────

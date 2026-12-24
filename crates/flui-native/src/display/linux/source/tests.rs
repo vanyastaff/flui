@@ -91,6 +91,7 @@ fn view(output: u32) -> OutputView {
         is_primary: false,
         persistent_key: None,
         color: Err(flui_platform::CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+        subpixels: Err(flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE),
     }
 }
 

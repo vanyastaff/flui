@@ -89,6 +89,16 @@ impl Stage {
         self.next_frame(draw)
     }
 
+    /// One frame, its boxes drawn whole or in their two parts (`replay/quad.rs`).
+    pub(super) fn boxes(
+        &mut self,
+        are_whole: bool,
+        draw: impl FnOnce(&mut FramePainter),
+    ) -> Rendered {
+        self.painter.replay.quads.draws_boxes_whole = are_whole;
+        self.frame(draw).expect("the frame renders")
+    }
+
     /// One frame over a black target, which may read the clip masks of the
     /// frames before it.
     pub(super) fn next_frame(

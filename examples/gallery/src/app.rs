@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use flui::painting::typography::TextStyle;
+use flui::painting::typography::{TextOverflow, TextStyle};
 use flui::prelude::*;
 
 use crate::page::{Catalog, Page};
@@ -126,7 +126,7 @@ impl StatelessView for Home {
                             let router = router.clone();
                             ListTile::new()
                                 .title(Text::new(page.title))
-                                .subtitle(Text::new(page.summary).max_lines(1))
+                                .subtitle(summary(page.summary))
                                 .on_tap(move |_ctx| {
                                     // Refused only once the home has left its navigator.
                                     let _ = router.push(GalleryRoute::Page {
@@ -141,6 +141,13 @@ impl StatelessView for Home {
                 .semantics_label("Pages"),
             )
     }
+}
+
+/// What a page shows, on the one line its row has: a phone cuts the long ones.
+fn summary(text: &str) -> Text {
+    Text::new(text)
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis)
 }
 
 /// A heading row of the home or of a page, in `style` where the theme has it.

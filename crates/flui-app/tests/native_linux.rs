@@ -13,7 +13,7 @@
 //! diagnostic, and the case checks the child exited cleanly on the expected
 //! host.
 //!
-//! A missing Weston or Xvfb skips the case, and fails it where
+//! A missing Weston, Xvfb or dbus-daemon skips the case, and fails it where
 //! `FLUI_REQUIRE_WAYLAND` is set, as for the native Wayland suites.
 
 use std::collections::BTreeMap;
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use flui_app::{AppConfig, AppHandle, Application};
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
+use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, TOKEN_ENV};
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
@@ -74,6 +75,12 @@ const REPORT_WARMUP: &str = "FLUI_NATIVE_LINUX_REPORT_WARMUP";
 
 /// The line the child prints for each report of the pipeline warm-up.
 const WARMED_LINE: &str = "native-linux pipeline warm-up idle";
+
+/// Set in the child's environment to keep one instance of the application.
+const ONE_INSTANCE: &str = "FLUI_NATIVE_LINUX_ONE_INSTANCE";
+
+/// The line the child prints when it ends without a host: another instance took its launch.
+const HANDED_ON_LINE: &str = "native-linux handed on";
 
 /// The target of the engine's report that its pipeline warm-up has built every
 /// order, which the last of its threads sends as it ends.
@@ -296,6 +303,114 @@ pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
     assert!(ticks, "the shown window ticks\n{}", describe(&output));
     assert!(went_on, "a suspended one ticks on\n{}", describe(&output));
     assert_eq!(after, before, "and draws nothing\n{}", describe(&output));
+}
+
+/// A process that a driver started for itself runs beside the instance that keeps the application's name, where
+/// a person's launch is handed on to that instance and ends.
+///
+/// Red-check: start every launch with `WhenRunning::HandOn`, and the driver's process never ticks.
+pub(crate) fn a_drivers_process_runs_beside_the_running_instance() {
+    // The driver agent is built into a debug build alone.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (Some(server), Some(bus)) = (Xvfb::start(), SessionBus::start()) else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let endpoint = dir.path().join("agent.sock");
+    let token = "0123456789abcdef0123456789abcdef";
+    let session = [
+        ("DISPLAY", server.display.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str()),
+        (ONE_INSTANCE, "1"),
+        (QUIT_AT_EOF, "1"),
+        (TICK, "1"),
+    ];
+    let mut first = spawn_child(&session);
+    let mut first_lines = OutputLines::follow(&mut first);
+    let runs = first_lines.wait_for(TICK_LINE, CHILD_BUDGET);
+
+    let person = spawn_child(&session);
+    let handed_on = finish_child(person, CHILD_BUDGET);
+
+    let driven = [
+        &session[..],
+        &[
+            (ENDPOINT_ENV, path_text(&endpoint)),
+            (TOKEN_ENV, token),
+            (EXIT_ON_DISCONNECT_ENV, "1"),
+        ],
+    ]
+    .concat();
+    let mut beside = spawn_child(&driven);
+    let mut beside_lines = OutputLines::follow(&mut beside);
+    let runs_beside = beside_lines.wait_for(TICK_LINE, CHILD_BUDGET);
+    drop(beside.stdin.take());
+    let mut beside = finish_child(beside, CHILD_BUDGET);
+    beside.stdout = beside_lines.finish();
+    drop(first.stdin.take());
+    let mut first = finish_child(first, CHILD_BUDGET);
+    first.stdout = first_lines.finish();
+
+    assert!(runs, "the first instance runs\n{}", describe(&first));
+    let said = String::from_utf8_lossy(&handed_on.stdout);
+    assert!(
+        said.contains(HANDED_ON_LINE) && !said.contains(TICK_LINE),
+        "a person's launch ends\n{}",
+        describe(&handed_on)
+    );
+    assert!(runs_beside, "the driver's own runs\n{}", describe(&beside));
+}
+
+/// A session bus of the case's own, which activates no service.
+struct SessionBus {
+    daemon: Child,
+    address: String,
+    _config: tempfile::TempDir,
+}
+
+impl SessionBus {
+    fn start() -> Option<Self> {
+        if !available("dbus-daemon") {
+            return None;
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let config = dir.path().join("bus.conf");
+        std::fs::write(
+            &config,
+            "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>\
+             <auth>EXTERNAL</auth><policy context=\"default\">\
+             <allow send_destination=\"*\" eavesdrop=\"true\"/>\
+             <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+        )
+        .expect("the bus's configuration is written");
+        let mut daemon = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", path_text(&config)))
+            .args(["--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dbus-daemon starts");
+        let output = daemon.stdout.take().expect("a piped output");
+        let mut address = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(output), &mut address)
+            .expect("the bus says its address");
+        let bus = Self {
+            daemon,
+            address: address.trim().to_owned(),
+            _config: dir,
+        };
+        assert!(!bus.address.is_empty(), "the bus started");
+        Some(bus)
+    }
+}
+
+impl Drop for SessionBus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
 }
 
 /// The child's standard output, read line by line as the child writes it.
@@ -527,9 +642,18 @@ pub(crate) fn child() {
             .expect("the child installs the first global subscriber");
     }
     let quits_at_eof = std::env::var_os(QUIT_AT_EOF).is_some();
+    let one_instance = std::env::var_os(ONE_INSTANCE).is_some();
+    let identity = flui_app::AppIdentity::try_new("native linux")
+        .expect("a name")
+        .with_app_id(flui_app::AppId::try_new("dev.flui.NativeLinux").expect("an id"));
     let (result, log) = flui_testing::log_capture::capture(|| {
         let application = Application::new()
-            .config(AppConfig::new().title("native linux"))
+            .config(
+                AppConfig::new()
+                    .title("native linux")
+                    .application_identity(identity),
+            )
+            .single_instance(one_instance)
             .on_ready(move |handle, _| {
                 drop(
                     handle
@@ -564,6 +688,10 @@ pub(crate) fn child() {
         }
     });
     result.expect("the application runs, paints and quits");
+    if one_instance && log.count_containing("another instance took this launch") > 0 {
+        println!("{HANDED_ON_LINE}");
+        return;
+    }
     let host = log
         .records()
         .iter()

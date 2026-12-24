@@ -20,6 +20,7 @@ use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
@@ -118,6 +119,10 @@ pub(crate) struct WaylandProtocol {
     /// `xdg_toplevel_icon_manager_v1`, which gives a window an icon of its
     /// own; `None` where the compositor takes none.
     pub(crate) icons: Option<ToplevelIcons>,
+    /// `zwp_idle_inhibit_manager_v1`, which keeps the outputs a surface is on
+    /// from idling; `None` where the compositor leaves that to the desktop's
+    /// session.
+    pub(crate) idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     /// The last user input the seats reported, which an activation token
     /// names.
     pub(crate) last_input: LastInput,
@@ -296,6 +301,7 @@ impl WaylandLoop {
             presentation,
             activation,
             icons,
+            idle_inhibit,
         } = state
             .starting
             .take()
@@ -379,6 +385,7 @@ impl WaylandLoop {
                 presentation,
                 activation,
                 icons,
+                idle_inhibit,
                 last_input,
                 live,
             },
@@ -534,6 +541,12 @@ impl WaylandLoop {
     /// (`xdg-toplevel-icon`).
     pub(crate) fn shows_icons(&self) -> bool {
         self.protocol.icons.is_some()
+    }
+
+    /// Whether the compositor keeps the outputs a surface is on from idling
+    /// (`idle-inhibit`).
+    pub(crate) fn inhibits_idling(&self) -> bool {
+        self.protocol.idle_inhibit.is_some()
     }
 
     /// What the compositor offers a window's pointer: shared memory for

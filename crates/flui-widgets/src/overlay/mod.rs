@@ -92,6 +92,7 @@ pub use placement::{
 
 use self::theater::Theater;
 use crate::anchored_box::AnchoredBox;
+use crate::interaction::hidden_scope::HiddenScope;
 
 /// Where [`OverlayHandle::insert`] places a new entry in the bottom → top list.
 ///
@@ -871,7 +872,11 @@ impl ViewState<Overlay> for OverlayState {
         };
         let children: Vec<BoxedView> = selected
             .into_iter()
-            .map(|entry| OverlayEntryView::new(entry, handle.clone()).boxed())
+            .enumerate()
+            .map(|(index, entry)| {
+                let entry = OverlayEntryView::new(entry, handle.clone()).boxed();
+                HiddenScope::covered(index < skip_count, entry).boxed()
+            })
             .collect();
         AnchoredBox::new(
             self.shared.anchor.clone(),

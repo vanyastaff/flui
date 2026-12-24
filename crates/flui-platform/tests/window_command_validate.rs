@@ -319,7 +319,7 @@ fn admits(
 }
 
 fn admit_refuses_exactly_when_the_capability_is_unavailable() {
-    let rows: [(WindowCommand, Capability); 29] = [
+    let rows: [(WindowCommand, Capability); 30] = [
         (
             WindowCommand::RequestAttention(Some(Attention::Once)),
             |c| &mut c.requests_attention,
@@ -330,6 +330,9 @@ fn admit_refuses_exactly_when_the_capability_is_unavailable() {
         ),
         (WindowCommand::ExcludeFromCapture(true), |c| {
             &mut c.excludes_from_capture
+        }),
+        (WindowCommand::KeepScreenOn(true), |c| {
+            &mut c.keeps_screen_on
         }),
         (WindowCommand::SetCursorGrab(CursorGrab::Confined), |c| {
             &mut c.confines_cursor
@@ -560,6 +563,7 @@ fn restoring_normal_needs_no_capability() {
         WindowCommand::SetCursorGrab(CursorGrab::None),
         WindowCommand::RequestAttention(None),
         WindowCommand::ExcludeFromCapture(false),
+        WindowCommand::KeepScreenOn(false),
     ] {
         assert_eq!(
             admits(&command, &WindowCapabilities::NONE),

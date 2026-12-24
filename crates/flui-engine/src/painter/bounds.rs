@@ -5,9 +5,9 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, TileMode};
 
 use crate::record::command_ir::{
-    DrawItem, DrawSegment, ImageFilterPass, LayerFilter, LayerFilterChain,
+    DrawItem, DrawSegment, GroupClip, ImageFilterPass, LayerFilter, LayerFilterChain, ScissorRect,
 };
-use crate::record::ink::{Reach, quad_corners_aabb};
+use crate::record::ink::{PixelBox, Reach, quad_corners_aabb};
 
 /// Conservative device-space extent of recorded content inside a layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,29 +36,43 @@ impl ContentBounds {
             }
         }
     }
+
+    /// The part a draw under `scissor` may write.
+    fn within(self, scissor: ScissorRect) -> Self {
+        let Some(scissor) = scissor else {
+            return self;
+        };
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Bounded(rect) => rect
+                .intersect(&scissor.bounds())
+                .map_or(Self::Empty, rect_to_bounds),
+            Self::Unbounded => rect_to_bounds(scissor.bounds()),
+        }
+    }
 }
 
-/// Union of the boxes `reach` names over every draw of `segment`.
+/// Union over every draw of `segment` of the boxes `reach` names: of the pixels
+/// a draw may change, those the clips it is under admit, and of its shape, all
+/// of it.
 fn segment_bounds(segment: &DrawSegment, reach: Reach) -> ContentBounds {
-    let mut held: Option<[f32; 4]> = None;
+    let mut held = PixelBox::EMPTY;
     for run in &segment.runs {
-        let known = segment.visit_boxes(&run.kind, reach, &mut |drawn, _| {
-            held = Some(held.map_or(drawn, |held| {
-                [
-                    held[0].min(drawn[0]),
-                    held[1].min(drawn[1]),
-                    held[2].max(drawn[2]),
-                    held[3].max(drawn[3]),
-                ]
-            }));
+        let known = segment.visit_boxes(&run.kind, reach, &mut |drawn, scissor| {
+            let drawn = PixelBox::from(drawn);
+            held = held.union(match reach {
+                Reach::Geometry => drawn,
+                Reach::Ink => drawn.within(scissor),
+            });
         });
         if known.is_none() {
             return ContentBounds::Unbounded;
         }
     }
-    held.map_or(ContentBounds::Empty, |held| {
-        ContentBounds::Bounded(rect_of(held))
-    })
+    if held == PixelBox::EMPTY {
+        return ContentBounds::Empty;
+    }
+    ContentBounds::Bounded(rect_of([held.left, held.top, held.right, held.bottom]))
 }
 
 fn box_to_bounds(ltrb: [f32; 4]) -> ContentBounds {
@@ -80,20 +94,39 @@ fn rect_to_bounds(rect: Rect<f64>) -> ContentBounds {
     }
 }
 
+/// The box `reach` names of `item`: of the pixels it may change, those the clips
+/// it is under admit, and of its shape, all of it. A backdrop's holds what it
+/// reads, whatever clip it is under.
 fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
+    let admitted = |bounds: ContentBounds, scissor: ScissorRect| match reach {
+        Reach::Geometry => bounds,
+        Reach::Ink => bounds.within(scissor),
+    };
+    let composited = |bounds: Rect<f64>, clip: &Option<GroupClip>| {
+        let shown = match reach {
+            Reach::Geometry => None,
+            // Replay reports a clip whose bounds are refused.
+            Reach::Ink => clip
+                .as_ref()
+                .and_then(|clip| clip.chain.root_pixels().ok().flatten()),
+        };
+        shown
+            .map_or(Some(bounds), |shown| bounds.intersect(&shown))
+            .map_or(ContentBounds::Empty, rect_to_bounds)
+    };
     match item {
         DrawItem::Segment(seg) => segment_bounds(seg, reach),
-        DrawItem::OpacityLayer(layer) => rect_to_bounds(layer.bounds),
-        DrawItem::Filter(op) => rect_to_bounds(op.output_support),
+        DrawItem::OpacityLayer(layer) => composited(layer.bounds, &layer.composite_clip),
+        DrawItem::Filter(op) => composited(op.output_support, &op.composite_clip),
         DrawItem::AdvancedShape(op) => {
-            if !op.device_bounds.is_finite() {
-                ContentBounds::Unbounded
-            } else if op.device_bounds.width() <= 0.0 || op.device_bounds.height() <= 0.0 {
-                ContentBounds::Empty
-            } else if reach == Reach::Ink {
-                rect_to_bounds(op.device_bounds.expand(1.0))
-            } else {
+            let shape = if op.device_bounds.is_finite() {
                 rect_to_bounds(op.device_bounds)
+            } else {
+                ContentBounds::Unbounded
+            };
+            match (shape, reach) {
+                (ContentBounds::Bounded(_), Reach::Ink) => segment_bounds(&op.segment, reach),
+                _ => shape,
             }
         }
         DrawItem::PathShadow(op) => {
@@ -120,7 +153,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
                 op.device_bounds.right() + dx + reach_x,
                 op.device_bounds.bottom() + dy + reach_y,
             );
-            rect_to_bounds(shadow.union(&op.device_bounds))
+            admitted(rect_to_bounds(shadow.union(&op.device_bounds)), op.scissor)
         }
         DrawItem::Spatial(op) => {
             let [ox, oy, xx, xy] = op.origin_and_x;
@@ -131,7 +164,8 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
                 [ox + xx + yx, oy + xy + yy],
                 [ox + yx, oy + yy],
             ];
-            quad_corners_aabb(corners).map_or(ContentBounds::Unbounded, box_to_bounds)
+            let quad = quad_corners_aabb(corners).map_or(ContentBounds::Unbounded, box_to_bounds);
+            admitted(quad, op.scissor)
         }
         DrawItem::Backdrop(op) => {
             if !op.output_bounds.is_finite()

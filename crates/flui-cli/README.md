@@ -530,9 +530,7 @@ exploration at a time, for `seconds` (30) and up to a minute more to shorten wha
 the failure, the steps to it and the source of a Rust test. An exploration nobody waits for any more is
 ended. A run that serves no run endpoint (`--no-hot-reload`, `--release`) has no `app_explore`, and one that
 starts the app on a device, in a simulator or in a page answers `not_supported`. The app the agent is
-connected to goes on as it was, but for one that keeps a single instance: there each start is handed on to
-it, and the exploration answers that it cannot start the app. `flui drive explore` finds what is wrong with
-such an app while no other runs.
+connected to goes on as it was, one that keeps a single instance too: a process a driver starts runs beside it.
 
 ### Looking into a running app
 

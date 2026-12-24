@@ -648,15 +648,25 @@ impl UiRuntime {
     /// A frame that showed nothing and left tree work behind is what a runner
     /// paces (ADR-0353 decision 4).
     pub fn has_pending_tree_work(&self) -> bool {
-        self.presentations.iter().any(|presentation| {
-            !presentation.clock().is_hidden()
-                && presentation.failure_retry_at().is_none()
-                && !presentation.frames_in_flight().is_saturated()
-                && !presentation.device_abandoned()
-                && (presentation.has_pending_work_snapshot()
-                    || presentation.has_eligible_completion()
-                    || presentation.owes_publication())
+        self.presentations.iter().any(Self::owes_frame)
+    }
+
+    /// Whether presentation `id` still has the work a frame run again for its text sizes is for:
+    /// another frame may have drawn it since.
+    pub(crate) fn presentation_owes_frame(&self, id: PresentationId) -> bool {
+        self.presentations.get(id).is_some_and(|presentation| {
+            super::text_preparation::holds_layout(presentation) || Self::owes_frame(presentation)
         })
+    }
+
+    fn owes_frame(presentation: &PresentationState) -> bool {
+        !presentation.clock().is_hidden()
+            && presentation.failure_retry_at().is_none()
+            && !presentation.frames_in_flight().is_saturated()
+            && !presentation.device_abandoned()
+            && (presentation.has_pending_work_snapshot()
+                || presentation.has_eligible_completion()
+                || presentation.owes_publication())
     }
 
     /// Whether a presentation carries input its frames continue: pointer

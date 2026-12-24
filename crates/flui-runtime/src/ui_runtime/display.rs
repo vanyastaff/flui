@@ -28,9 +28,10 @@ use std::time::Duration;
 
 use flui_foundation::PresentationId;
 use flui_interaction::pointer::SamplingClock;
-use flui_platform::{FrameRequest, RefreshPeriod, WindowDisplay};
+use flui_platform::{FrameRequest, RefreshPeriod, SubpixelOrder, WindowDisplay};
 
 use super::UiRuntime;
+use super::preferences::pixel_context;
 use crate::presentation::PresentationState;
 
 /// The refresh period readers assume while the display's is unknown: one 60 Hz
@@ -62,6 +63,18 @@ impl UiRuntime {
     #[must_use]
     pub fn window_display(&self, id: PresentationId) -> Option<WindowDisplay> {
         self.presentations.get(id)?.pace.display()
+    }
+
+    /// The stripes the text of presentation `id`'s window takes: what its display, the scale its
+    /// content is laid out for and the user's preference say together
+    /// ([`WindowDisplay::text_stripes`]). `None` for grayscale text.
+    #[must_use]
+    pub fn window_text_stripes(&self, id: PresentationId) -> Option<SubpixelOrder> {
+        let presentation = self.presentations.get(id)?;
+        let scale = pixel_context(presentation);
+        let preferences = self.preferences.borrow();
+        let smoothing = (preferences.as_ref()).and_then(|current| current.values.text_smoothing());
+        presentation.pace.display()?.text_stripes(scale, smoothing)
     }
 
     /// The time from one frame of presentation `id` to its next: what its host

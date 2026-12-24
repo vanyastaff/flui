@@ -911,8 +911,15 @@ fn start_host(
         host_executor(host, single.is_some())?.unwrap_or_else(flui_native::NativeExecutor::own);
     #[cfg(feature = "single-instance")]
     if let Some(app_id) = single {
+        // One a driver started for itself is no person's launch, which the running instance would take.
+        let is_driven = crate::app::agent::is_a_drivers_process(|key| host.launch_value(key));
+        let when_running = if is_driven {
+            flui_native::WhenRunning::RunBeside
+        } else {
+            flui_native::WhenRunning::HandOn
+        };
         return match host
-            .start_single(executor, app_id)
+            .start_single(executor, app_id, when_running)
             .map_err(LaunchError::from_platform)?
         {
             flui_native::HostStart::Started(platform) => Ok(Some(platform)),

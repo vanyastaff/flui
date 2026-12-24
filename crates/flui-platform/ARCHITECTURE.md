@@ -40,6 +40,10 @@ this one path (ADR-0151 §9).
   GPU's texture limit with it and the native hosts read it (what each does with it is in
   `docs/gaps.md`, "A window larger than a renderer draws"), since `flui-native` and
   `flui-engine` both read this crate and neither the other.
+- **The stripes of text are the display's, wanted by the user.** `DisplayDescription::subpixels` is
+  what a host reads of the panel and `SystemPreferences::text_smoothing` what it reads of the user's
+  setting; `WindowDisplay::text_stripes` alone puts them together with the scale of the window
+  (ADR-0528 §4).
 - **A headroom is finite and at least white; an absent colour says why.** A display's
   colour profile is `DisplayDescription::color`: a `DisplayColor` or the `CapabilityAbsence` the
   platform gives, which `color_space()` and `headroom()` answer as `Unsupported`.
@@ -276,9 +280,14 @@ this one path (ADR-0151 §9).
   `requests_attention`, and the window the user is in asks for nothing. `ExcludeFromCapture(true)`
   is admitted against `excludes_from_capture`, which a host answers for the running system: a
   capability that the system no longer honours is an absence, since an application that shows a
-  password must know that a recording sees it. `RequestAttention(None)` and
-  `ExcludeFromCapture(false)` ask for what every window already is, so every host admits them.
-  Neither is a snapshot fact.
+  password must know that a recording sees it. `KeepScreenOn(true)` is admitted against
+  `keeps_screen_on`. `RequestAttention(None)`, `ExcludeFromCapture(false)` and
+  `KeepScreenOn(false)` ask for what every window already is, so every host admits them. None is
+  a snapshot fact.
+- **A host holds the screen on until it is told otherwise, or the window closes.** Who asks and
+  when is not its matter: `KeepScreenOn` is a switch, and the holds that add up to it, and the
+  rule that a window nobody sees keeps no screen on, are `WindowHandle::keep_screen_on`'s in
+  `flui-view`, once for every host.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no

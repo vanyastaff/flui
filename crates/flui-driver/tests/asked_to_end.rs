@@ -248,7 +248,9 @@ mod by_a_signal {
             // Two signals sent together arrive in the order the system picks.
             let by = status.signal();
             assert!(by.is_some_and(|by| signals.contains(&by)), "{status}");
-            assert_eq!(log, "pressed released");
+            // A signal that arrives as the call ends finds the lane at the key's own release.
+            let logs = ["pressed released", "pressed lifted released"];
+            assert!(logs.contains(&&*log), "{log}");
         }
     }
 

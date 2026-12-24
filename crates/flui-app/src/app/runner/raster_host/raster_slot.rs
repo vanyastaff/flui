@@ -10,6 +10,7 @@ use super::super::frame_pacing::WakeAction;
 use super::BeforeFrame;
 
 use super::shared_host::SharedRasterHost;
+use super::slot_surface::SurfaceWants;
 
 use flui_engine::{RasterPlacement, device::DeviceHealth, executor::SlotVisibility};
 use flui_foundation::panic::FirstPanic;
@@ -479,7 +480,7 @@ impl RasterSlot {
     /// the application the device is given up again), a surface the window is owed whose pace is due
     /// ([`RasterHost::restore_due`](super::RasterHost::restore_due)), the colour of the display the window is
     /// on (`display`; a changed profile sets the surface up again, ADR-0256
-    /// §6), and a turn of the executor, which asks for a lost device that is
+    /// §6), the stripes its text takes (ADR-0528 §4), and a turn of the executor, which asks for a lost device that is
     /// due, or installs one whose request answered, even when the frame has
     /// nothing new to draw. A device or a surface
     /// that came back, a display that changed, or a painter the executor let go (a device rebuilt, a render that panicked), repaints the window in
@@ -495,14 +496,18 @@ impl RasterSlot {
     ) -> bool {
         let (_, mut first) = self.settle_late_faults(ui_runtime);
         let address = self.address;
-        let swap_mode = ui_runtime.window_swap_mode(address.presentation_id);
-        let frame_latency = ui_runtime.window_frame_latency(address.presentation_id);
+        let wanted = SurfaceWants {
+            display,
+            stripes: ui_runtime.window_text_stripes(address.presentation_id),
+            swap_mode: ui_runtime.window_swap_mode(address.presentation_id),
+            frame_latency: ui_runtime.window_frame_latency(address.presentation_id),
+        };
         let retry = self.device_retry_asked(ui_runtime);
         // A host already turning is asked again on the next wake: the
         // device stays given up and the runtime's request stands.
-        let before = self.host.try_with(|host| {
-            host.before_frame(address, now, display, swap_mode, frame_latency, retry)
-        });
+        let before = self
+            .host
+            .try_with(|host| host.before_frame(address, now, wanted, retry));
         if let (
             Some(BeforeFrame {
                 retry_failed: true, ..

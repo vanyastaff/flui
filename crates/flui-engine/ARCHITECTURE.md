@@ -607,10 +607,13 @@ chunk replays it instead of recording again.
   (`GlyphAtlas::retain`, `TextureCache::retain`). An image evicted or placed again, or a tile that
   went or moved on its page, is a miss, and the recording is made again
   (`a_recording_over_an_image_placed_again_records_again_and_draws_it`,
-  `a_recording_is_kept_until_its_tile_goes_or_moves`). The epoch is one per font source: a plugin
-  loaded again drops the recordings of its own, and a raster panic (ADR-0304 §10) drops every one.
-  The target format is not an input: no recording names a pipeline. An admitted capture that is
-  refused starts its key over.
+  `a_recording_is_kept_until_its_tile_goes_or_moves`). So is a recording with a stroke that took a
+  depth step, or none, by how the clip cut pixels (ADR-0481 §1), where the clip it is entered
+  under cuts them otherwise (`a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels`).
+  Such a chunk drawn under both kinds of clip in one frame is recorded each time the kind changes.
+  The epoch is one per font source: a plugin loaded again drops the recordings of its own, and a
+  raster panic (ADR-0304 §10) drops every one. The target format is not an input: no recording
+  names a pipeline. An admitted capture that is refused starts its key over.
 - **Eviction.** The memory ledger's order evicts entries least recently rastered first, and
   entries past `PER_CONTENT` per chunk go at once, from a `RecencyList` indexed by content version, lineage, chunk
   slot and node,
@@ -876,6 +879,19 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`; the early-Z shaders:
   `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`,
   `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`.
+- **A box pays for its edge alone.** One instance of a rounded box, of a frame or of a box that a
+  gradient fills is drawn as two parts (`replay/quad.rs`, `shaders/include/box_parts.wgsl`): the
+  ring its edge lies in, from 1.5 device pixels outside the contour to 1.5 inside it, and the
+  middle, an octagon whose every pixel the box covers whole. A pixel of the ring finds its distance
+  to the contour; one of the middle takes the colour and the clip's coverage; the middle of a frame
+  has no area. The vertex stage places both from the instance, so a run stays one draw of the same
+  instances, of 20 vertices each in place of four. The octagon cuts each corner by the chord of its
+  arc. A box with elliptical corners, and one that the scissor of the pass that tests depth cuts,
+  has the largest rectangle inside its arcs as its middle. A box whose middle would be less than 8
+  device pixels across or 1024 in area, 512 for a frame, is drawn whole
+  (`a_small_or_narrow_box_is_drawn_whole`). The parts show the pixels of the box drawn
+  whole (`a_box_in_two_parts_has_the_pixels_of_one_drawn_whole`), and no pixel is shaded twice
+  (`a_box_shades_each_pixel_once_and_the_edge_of_few`).
 - **One classification of blend modes.** Every routing predicate (`coverage_must_not_fold`,
   `needs_portable`, `PipelineKey::for_tiles`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
@@ -1376,7 +1392,7 @@ and a glyph run is a primitive family of the segment.
   offscreen bounded by its own scissor, and coverage applies once to the finished group. A filter
   keeps every ordered item; each blur axis reads `BlurAxis::reach` pixels of support
   and morphology `ceil(radius)` up to `MAX_MORPHOLOGY_RADIUS` (512), the one limit
-  `apply_morphology`, `support_radius` and the damage closure read, and the input domain is the
+  `MorphPlan`, `support_radius` and the damage closure read, and the input domain is the
   desired output plus the accumulated support of enclosing filters, so distant geometry cannot
   enlarge it. A `Repeat` or `Mirror` blur tiles its whole input, whichever pass of a chain it
   is: where its demand leaves that input along an axis, the frame holds the part a wrapped
@@ -1394,6 +1410,16 @@ and a glyph run is a primitive family of the segment.
   `foreground_filter_invalid_parameters_refuse_and_recover`,
   `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`,
   `a_morphology_of_radius_600_draws_what_the_plan_says`.
+- **A morphology costs the logarithm of its radius** (`record::morph_plan`). The extreme of a window is the
+  extreme of the windows that cover it, so each pass takes at most eleven samples a window of the pass before
+  it apart: one pass an axis up to a radius of 5, two up to 60 and three up to the greatest, where 62 samples
+  a texel stand for the 2050 of one pass over each axis' window (`a_plan_costs_the_logarithm_of_its_radius`,
+  `a_morphology_is_the_extreme_of_its_window`).
+- **A filter's content ends at the clips inside it.** The pixels a draw, a group or a nested filter may change
+  are cut by the clips it is under before they join the bounds a filter is drawn over, so a program, which
+  writes all of them, writes none past such a clip (`a_program_filter_draws_inside_the_clips_under_it`). A
+  backdrop's box holds what it reads and is not cut. A program's `uv` spans the shapes whole
+  (`unclipped_geometric_bounds`), as a tiled blur's period does.
 - **One route draws every blur** (ADR-0506). `flui_painting::paint::BlurAxis` halves an axis while
   that leaves a sigma of 1.5 texels or more, so the Gaussian between the halvings and the
   doublings reads at most `BlurAxis::MAX_RADIUS` (10) texels each side of a pixel, for every tile

@@ -10,6 +10,8 @@
 //! can be exercised in unit tests without a GPU.
 //! No `Drop` assertion is provided: a panic during unwind would abort the process.
 
+use std::cell::Cell;
+
 use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 
 use crate::pixel_space::RootRect;
@@ -57,6 +59,10 @@ pub(crate) struct GpuStateStack {
     /// which is what the recording cache replays it under. A `restore` opens
     /// nothing; it returns to a state already seen.
     clip_opened: bool,
+
+    /// Whether [`Self::is_cut`] was asked since [`Self::take_cut_asked`] last read it: a chunk with
+    /// a draw recorded by that answer stands under a clip that gives the same one.
+    cut_asked: Cell<bool>,
 
     /// The depth a `restore` may not pop below: the depth an open chunk was
     /// entered at, so a list with more restores than saves cannot pop the
@@ -139,6 +145,18 @@ impl GpuStateStack {
         std::mem::take(&mut self.clip_opened)
     }
 
+    /// Whether the clip in force leaves parts of pixels. The answer is noted
+    /// ([`Self::take_cut_asked`]), since the draw it decides is right under such a clip alone.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut_asked.set(true);
+        self.current_clip_chain.has_antialias()
+    }
+
+    /// Whether a draw was recorded by [`Self::is_cut`] since the last call, which clears it.
+    pub(crate) fn take_cut_asked(&self) -> bool {
+        self.cut_asked.take()
+    }
+
     /// The transform in force as a link of the chain holds it: a slot made from
     /// it is the one [`ClipForm::slot_of`](crate::record::clip_chain::ClipForm::slot_of)
     /// answers for that link.
@@ -195,6 +213,7 @@ impl GpuStateStack {
             current_scissor: None,
             sdf_clip: ClipSlot::NONE,
             clip_opened: false,
+            cut_asked: Cell::new(false),
             floor: 0,
         }
     }

@@ -30,8 +30,14 @@ mod x11_backend_conformance;
 mod x11_presented;
 // A window carried from one run to the next.
 #[cfg(target_os = "linux")]
+#[path = "support/desktop_session.rs"]
+mod desktop_session;
+#[cfg(target_os = "linux")]
 #[path = "support/placement.rs"]
 mod placement;
+#[cfg(target_os = "linux")]
+#[path = "support/private_bus.rs"]
+mod private_bus;
 // The native recordings an input session captured are held against.
 #[cfg(all(target_os = "linux", debug_assertions, feature = "native-capture"))]
 mod native_recording;
@@ -46,12 +52,14 @@ mod cases {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
+    use crate::desktop_session::SessionSaver;
+    use crate::private_bus::PrivateBus;
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::app::{AppCall, AppLog, with_log};
     use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
-        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _,
+        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _, WhenRunning,
         WindowRequest, X11Platform,
     };
     use flui_platform::{
@@ -92,6 +100,14 @@ mod cases {
         (
             "a_window_asks_for_attention_until_it_has_the_focus",
             a_window_asks_for_attention_until_it_has_the_focus,
+        ),
+        (
+            "a_window_keeps_the_servers_screen_saver_off",
+            a_window_keeps_the_servers_screen_saver_off,
+        ),
+        (
+            "a_window_keeps_the_desktops_session_from_idling",
+            a_window_keeps_the_desktops_session_from_idling,
         ),
         (
             "a_decorated_window_is_placed_and_measured_by_its_frame",
@@ -177,6 +193,10 @@ mod cases {
         (
             "a_later_launch_while_no_window_is_shown_asks_to_reopen",
             a_later_launch_while_no_window_is_shown_asks_to_reopen,
+        ),
+        (
+            "a_launch_told_to_run_beside_leaves_the_running_one_alone",
+            a_launch_told_to_run_beside_leaves_the_running_one_alone,
         ),
         (
             "the_window_reopened_for_a_later_launch_comes_forward",
@@ -314,7 +334,7 @@ mod cases {
     /// is installed).
     struct Session {
         server: Child,
-        bus: Option<Child>,
+        _bus: Option<PrivateBus>,
     }
 
     impl Session {
@@ -335,44 +355,8 @@ mod cases {
             .expect("Xvfb starts (apt-get install xvfb)")
         }
 
-        /// A `dbus-daemon` that activates no service, so the session's own
-        /// services (a portal, the accessibility bus) stay out of the cases,
-        /// and its address.
-        fn bus() -> Option<(Child, String)> {
-            let config = std::env::temp_dir()
-                .join(format!("flui-x11-window-bus-{}.conf", std::process::id()));
-            std::fs::write(
-                &config,
-                "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>\
-                 <auth>EXTERNAL</auth><policy context=\"default\">\
-                 <allow send_destination=\"*\" eavesdrop=\"true\"/>\
-                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
-            )
-            .ok()?;
-            let mut daemon = Command::new("dbus-daemon")
-                .arg(format!("--config-file={}", config.display()))
-                .args(["--nofork", "--print-address"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
-            let mut address = String::new();
-            let read = std::io::BufRead::read_line(
-                &mut std::io::BufReader::new(daemon.stdout.take()?),
-                &mut address,
-            );
-            let _ = std::fs::remove_file(&config);
-            let address = address.trim().to_owned();
-            if read.is_err() || address.is_empty() {
-                let _ = daemon.kill();
-                let _ = daemon.wait();
-                return None;
-            }
-            Some((daemon, address))
-        }
-
         fn finish(server: Child, display: &str) -> Self {
-            let bus = Self::bus();
+            let bus = PrivateBus::start();
             #[expect(
                 unsafe_code,
                 reason = "the environment is set before any thread exists"
@@ -387,25 +371,20 @@ mod cases {
                 // be installed.
                 std::env::set_var("LC_CTYPE", "en_US.UTF-8");
                 match &bus {
-                    Some((_, address)) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address),
+                    Some(bus) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus.address()),
                     None => std::env::remove_var("DBUS_SESSION_BUS_ADDRESS"),
                 }
             }
             start_window_manager();
-            Self {
-                server,
-                bus: bus.map(|(daemon, _)| daemon),
-            }
+            Self { server, _bus: bus }
         }
     }
 
     impl Drop for Session {
         fn drop(&mut self) {
             kill_window_manager();
-            for child in std::iter::once(&mut self.server).chain(self.bus.as_mut()) {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            let _ = self.server.kill();
+            let _ = self.server.wait();
         }
     }
 
@@ -1799,7 +1778,7 @@ mod cases {
         let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
 
         let HostStart::Started(platform) = CurrentHost::X11
-            .start_single(NativeExecutor::own(), &app_id(APP_ID))
+            .start_single(NativeExecutor::own(), &app_id(APP_ID), WhenRunning::HandOn)
             .expect("the X11 platform")
         else {
             panic!("the first launch owns the application's name");
@@ -1828,7 +1807,11 @@ mod cases {
         log.bootstrap(move |owner| {
             quit_after(owner.proxy(), Duration::from_secs(10));
             std::thread::spawn(move || {
-                let started = CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID));
+                let started = CurrentHost::X11.start_single(
+                    NativeExecutor::own(),
+                    &app_id(APP_ID),
+                    WhenRunning::HandOn,
+                );
                 let _ = later.send(matches!(started, Ok(HostStart::Forwarded)));
             });
             Ok(())
@@ -1863,7 +1846,7 @@ mod cases {
             return;
         }
         let HostStart::Started(platform) = CurrentHost::X11
-            .start_single(NativeExecutor::own(), &app_id(APP_ID))
+            .start_single(NativeExecutor::own(), &app_id(APP_ID), WhenRunning::HandOn)
             .expect("the X11 platform")
         else {
             panic!("the first launch owns the application's name");
@@ -1892,7 +1875,11 @@ mod cases {
                 .try_ready()?;
             *window_slot.borrow_mut() = Some(window);
             std::thread::spawn(move || {
-                let started = CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID));
+                let started = CurrentHost::X11.start_single(
+                    NativeExecutor::own(),
+                    &app_id(APP_ID),
+                    WhenRunning::HandOn,
+                );
                 let _ = later.send(matches!(started, Ok(HostStart::Forwarded)));
             });
             Ok(())
@@ -1911,6 +1898,47 @@ mod cases {
             Some(true),
             "the hidden window stays hidden until the application shows it"
         );
+    }
+
+    /// A launch told to run beside the application's running instance starts its host and asks nothing of
+    /// that instance, which still takes the next person's launch.
+    fn a_launch_told_to_run_beside_leaves_the_running_one_alone() {
+        const APP_ID: &str = "org.flui.X11WindowCases.Beside";
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+            return;
+        }
+        let start =
+            |when| CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID), when);
+        // Alone, it holds the name as any other launch does.
+        let Ok(HostStart::Started(platform)) = start(WhenRunning::RunBeside) else {
+            panic!("the first launch starts");
+        };
+        let (later, came_to) = std::sync::mpsc::channel();
+        let log = AppLog::new();
+        log.react(|call, owner| {
+            if call == AppCall::Reopen {
+                let _ = owner.proxy().request_quit();
+            }
+        });
+        log.bootstrap(move |owner| {
+            quit_after(owner.proxy(), Duration::from_secs(10));
+            std::thread::spawn(move || {
+                let beside = matches!(start(WhenRunning::RunBeside), Ok(HostStart::Started(_)));
+                let handed_on = matches!(start(WhenRunning::HandOn), Ok(HostStart::Forwarded));
+                let _ = later.send((beside, handed_on));
+            });
+            Ok(())
+        });
+        platform
+            .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+            .expect("the loop runs");
+        assert_eq!(
+            came_to.recv_timeout(Duration::from_secs(5)),
+            Ok((true, true)),
+            "one runs beside the first, and the next is handed on to it"
+        );
+        assert_eq!(log.count(AppCall::Reopen), 1, "{:?}", log.calls());
     }
 
     /// The loop ends when its last window closes and the application lets
@@ -3454,6 +3482,125 @@ mod cases {
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             run_for(&fixture.platform, Duration::from_millis(20)).expect("the loop turns");
+        }
+    }
+
+    /// The server's screen saver, set to a second, stays off while a window
+    /// keeps its screen on, comes on once the window lets it go, and does so
+    /// too when it closes without a word.
+    ///
+    /// Red-check: keep the saver suspended past the close; suspend nothing.
+    fn a_window_keeps_the_servers_screen_saver_off() {
+        use x11rb::protocol::screensaver::{ConnectionExt as _, State};
+        use x11rb::protocol::xproto::{Blanking, Exposures, ScreenSaver};
+
+        /// What the server came with, given back as the case ends or fails.
+        struct Saver<'a>(&'a RustConnection, i16);
+        impl Saver<'_> {
+            fn after(&self, seconds: i16) {
+                self.0
+                    .set_screen_saver(seconds, 0, Blanking::DEFAULT, Exposures::DEFAULT)
+                    .expect("request")
+                    .check()
+                    .expect("the server sets its saver");
+            }
+        }
+        impl Drop for Saver<'_> {
+            fn drop(&mut self) {
+                self.after(self.1);
+            }
+        }
+
+        let (server, screen) = RustConnection::connect(None).expect("the X server answers");
+        let root = server.setup().roots[screen].root;
+        let came_with = server
+            .get_screen_saver()
+            .expect("request")
+            .reply()
+            .expect("the saver's settings");
+        let saver = Saver(&server, i16::try_from(came_with.timeout).unwrap_or(0));
+        let is_on = || {
+            let info = server
+                .screensaver_query_info(root)
+                .expect("request")
+                .reply()
+                .expect("the saver's state");
+            info.state == u8::from(State::ON)
+        };
+        let user_comes_back = || {
+            server
+                .force_screen_saver(ScreenSaver::RESET)
+                .expect("request")
+                .check()
+                .expect("the saver is reset");
+        };
+        let keep = |fixture: &X11Fixture, on| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::KeepScreenOn(on))
+                .expect("an X11 window keeps its screen on");
+        };
+
+        let film = X11Fixture::open("a film");
+        saver.after(1);
+        turn_until(&film, "the saver of a window that asks for nothing", is_on);
+
+        for closes in [false, true] {
+            keep(&film, true);
+            user_comes_back();
+            let deadline = Instant::now() + Duration::from_millis(2500);
+            while Instant::now() < deadline {
+                run_for(&film.platform, Duration::from_millis(20)).expect("the loop turns");
+                assert!(!is_on(), "the window keeps the screen on");
+            }
+            if closes {
+                film.window
+                    .admit_and_apply(WindowCommand::Close)
+                    .expect("the window closes");
+            } else {
+                keep(&film, false);
+            }
+            turn_until(&film, "the saver once the window let go", is_on);
+        }
+        user_comes_back();
+    }
+
+    /// The desktop, which dims and locks by a timer of its own beside the
+    /// server's saver, hears of a window that keeps its screen on, and of the
+    /// end of it, also by the window's close.
+    ///
+    /// Red-check: suspend the server's saver alone.
+    fn a_window_keeps_the_desktops_session_from_idling() {
+        let Some(session) = SessionSaver::serve() else {
+            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+            return;
+        };
+        let program = std::env::current_exe().expect("the test's executable");
+        let program = program
+            .file_stem()
+            .expect("a file's name")
+            .to_string_lossy();
+        let film = X11Fixture::open("a film");
+        let mut expected: Vec<String> = Vec::new();
+        for (command, said) in [
+            (
+                WindowCommand::KeepScreenOn(true),
+                format!("inhibit {program}"),
+            ),
+            (WindowCommand::KeepScreenOn(false), "uninhibit 1".to_owned()),
+            (
+                WindowCommand::KeepScreenOn(true),
+                format!("inhibit {program}"),
+            ),
+            (WindowCommand::Close, "uninhibit 3".to_owned()),
+        ] {
+            film.window
+                .admit_and_apply(command)
+                .expect("an X11 window keeps its screen on");
+            expected.push(said);
+            turn_until(&film, "the desktop's session to hear of it", || {
+                session.heard() == expected
+            });
         }
     }
 

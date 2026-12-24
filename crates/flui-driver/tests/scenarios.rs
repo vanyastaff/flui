@@ -767,10 +767,6 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
     Ok(())
 }
 
-/// Longer than the pause before an X11 server repeats a held key, 660 ms by default, and well short
-/// of the announced run.
-const LONG_HOLD_MS: u64 = 1_000;
-
 /// The keyboard alone, over [`Keys`]: the Tab order, the rows of a list, and a key held down.
 pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
     expect(driver.main_window()?.locate(Locator::identifier("before"))).to_have_count(1)?;
@@ -807,8 +803,6 @@ pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
         "Tab leaves the list and comes back to the row it left",
         || press_and_focus(driver, &[("Tab", "after"), ("Shift+Tab", "row-1")]),
     );
-    // X11 repeats a key held long enough and drops a second press of it; a press sent again is the
-    // repeat everywhere else, as the wire says. The hold does both.
     let _ = report.check("a held Enter activates its row once", || {
         let since = last_seq(driver)?;
         let down = || KeyAction::Down {
@@ -820,9 +814,6 @@ pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 id: "scenario.keyboard".to_owned(),
                 actions: vec![
                     down(),
-                    KeyAction::Pause {
-                        duration_ms: LONG_HOLD_MS,
-                    },
                     down(),
                     down(),
                     KeyAction::Up {

@@ -26,7 +26,8 @@ pub(crate) mod sample {
     //! display query is virtual-mode aware. Every host runs their tests.
 
     use flui_platform::{
-        CapabilityAbsence, ColorGamut, DisplayColor, DisplayId, DisplayKey, Headroom, RefreshPeriod,
+        CapabilityAbsence, ColorGamut, DisplayColor, DisplayId, DisplayKey, Headroom,
+        RefreshPeriod, SubpixelOrder,
     };
 
     use crate::version::gate::Gate;
@@ -177,20 +178,68 @@ pub(crate) mod sample {
         }
     }
 
+    /// `DWRITE_PIXEL_GEOMETRY_FLAT`: the pixels have no stripes.
+    pub(crate) const PIXELS_FLAT: i32 = 0;
+    /// `DWRITE_PIXEL_GEOMETRY_RGB`: red on the left.
+    pub(crate) const PIXELS_RGB: i32 = 1;
+    /// `DWRITE_PIXEL_GEOMETRY_BGR`: blue on the left.
+    pub(crate) const PIXELS_BGR: i32 = 2;
+
+    /// The stripes of a Windows display: what DirectWrite's rendering parameters for the monitor
+    /// say of its pixels (the ClearType tuner writes them), `None` where they could not be read,
+    /// and whether the mode's orientation is the panel's own.
+    ///
+    /// The parameters do not say whether they are those of the panel or of the picture on it, so
+    /// a display that is turned has none.
+    pub(crate) fn display_subpixels(
+        geometry: Option<i32>,
+        upright: bool,
+    ) -> Result<Option<SubpixelOrder>, CapabilityAbsence> {
+        if !upright {
+            return Ok(None);
+        }
+        match geometry.ok_or(CapabilityAbsence::NOT_ON_THIS_DEVICE)? {
+            PIXELS_FLAT => Ok(None),
+            PIXELS_RGB => Ok(Some(SubpixelOrder::Rgb)),
+            PIXELS_BGR => Ok(Some(SubpixelOrder::Bgr)),
+            _ => Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use std::time::Duration;
 
         use flui_platform::{
             CapabilityAbsence, ColorGamut, DisplayColor, DisplayKey, DisplayRegistry, Headroom,
-            RefreshPeriod,
+            RefreshPeriod, SubpixelOrder,
         };
 
         use super::{
-            DXGI_HDR10, DXGI_SRGB, DXGI_WIDE_SDR, OutputColor, OutputColorSpace,
-            QdcVirtualModeAware, SampledMonitor, WindowsBuild, display_color, display_period,
-            resolve_display,
+            DXGI_HDR10, DXGI_SRGB, DXGI_WIDE_SDR, OutputColor, OutputColorSpace, PIXELS_BGR,
+            PIXELS_FLAT, PIXELS_RGB, QdcVirtualModeAware, SampledMonitor, WindowsBuild,
+            display_color, display_period, display_subpixels, resolve_display,
         };
+
+        /// Each pixel geometry DirectWrite gives, to the stripes it means.
+        fn pixel_geometries_map_to_the_stripes_of_an_upright_display() {
+            use SubpixelOrder::{Bgr, Rgb};
+            for (geometry, upright, stripes) in [
+                (Some(PIXELS_RGB), true, Ok(Some(Rgb))),
+                (Some(PIXELS_BGR), true, Ok(Some(Bgr))),
+                (Some(PIXELS_FLAT), true, Ok(None)),
+                (Some(PIXELS_RGB), false, Ok(None)),
+                (None, false, Ok(None)),
+                (None, true, Err(CapabilityAbsence::NOT_ON_THIS_DEVICE)),
+                (Some(7), true, Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST)),
+            ] {
+                assert_eq!(
+                    display_subpixels(geometry, upright),
+                    stripes,
+                    "geometry {geometry:?}, upright: {upright}"
+                );
+            }
+        }
 
         fn output(color_space: i32, max_luminance: f32, level: Option<u32>) -> OutputColor {
             OutputColor {
@@ -413,6 +462,10 @@ pub(crate) mod sample {
                         a_monitor_missing_from_the_sample_is_unknown_not_the_primary as fn(),
                     ),
                     (
+                        "pixel_geometries_map_to_the_stripes_of_an_upright_display",
+                        pixel_geometries_map_to_the_stripes_of_an_upright_display as fn(),
+                    ),
+                    (
                         "dxgi_colour_reports_map_to_the_display_colour",
                         dxgi_colour_reports_map_to_the_display_colour as fn(),
                     ),
@@ -464,6 +517,12 @@ pub(crate) mod source {
     //! `EnumDisplaySettingsW`'s whole-hertz `dmDisplayFrequency`, where zero and
     //! one mean unknown.
     //!
+    //! # Stripes
+    //!
+    //! `IDWriteFactory::CreateMonitorRenderingParams` tells the pixel geometry of a monitor; a
+    //! turned one has no stripes. The ClearType tuner writes the geometry and broadcasts
+    //! `WM_SETTINGCHANGE`.
+    //!
     //! # A window's display
     //!
     //! `MonitorFromWindow(MONITOR_DEFAULTTONEAREST)` names a monitor handle, which
@@ -487,6 +546,10 @@ pub(crate) mod source {
         Foundation::{
             ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE, HWND, LPARAM, LUID, RECT, TRUE,
         },
+        Graphics::DirectWrite::{
+            DWRITE_FACTORY_TYPE_SHARED, DWRITE_PIXEL_GEOMETRY_BGR, DWRITE_PIXEL_GEOMETRY_FLAT,
+            DWRITE_PIXEL_GEOMETRY_RGB, DWriteCreateFactory, IDWriteFactory,
+        },
         Graphics::Dxgi::{
             Common::{
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020,
@@ -495,7 +558,7 @@ pub(crate) mod source {
             CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6,
         },
         Graphics::Gdi::{
-            DEVMODEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS,
+            DEVMODEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, DMDO_DEFAULT, ENUM_CURRENT_SETTINGS,
             EnumDisplayDevicesW, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC,
             HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
         },
@@ -508,8 +571,9 @@ pub(crate) mod source {
     use windows::core::{BOOL, Interface, PCWSTR};
 
     use super::sample::{
-        DXGI_HDR10, DXGI_SRGB, DXGI_WIDE_SDR, OutputColor, OutputColorSpace, QdcVirtualModeAware,
-        SampledMonitor, display_color, display_period, resolve_display,
+        DXGI_HDR10, DXGI_SRGB, DXGI_WIDE_SDR, OutputColor, OutputColorSpace, PIXELS_BGR,
+        PIXELS_FLAT, PIXELS_RGB, QdcVirtualModeAware, SampledMonitor, display_color,
+        display_period, display_subpixels, resolve_display,
     };
     use crate::display::scale::ScaleStreaks;
     use crate::display::source::DisplaySource;
@@ -627,6 +691,7 @@ pub(crate) mod source {
         fn read(&self) -> (Vec<DisplayDescription>, Vec<SampledMonitor>) {
             let paths = query_source_paths(display_config_flags(self.build)).unwrap_or_default();
             let colors = dxgi_outputs();
+            let direct_write = direct_write();
             let mut displays = Vec::new();
             let mut sampled = Vec::new();
             for monitor in enumerate_monitors() {
@@ -670,9 +735,16 @@ pub(crate) mod source {
                 if let Some(interface) = monitor_interface_path(&monitor.device_name) {
                     display = display.with_persistent_key(interface);
                 }
+                let mode = current_mode(&monitor.device_name);
                 display.refresh_period = display_period(path.map(|path| path.refresh), || {
-                    current_mode_frequency(&monitor.device_name)
+                    mode.map_or(0, |mode| mode.frequency)
                 });
+                display = display.with_subpixels(display_subpixels(
+                    direct_write
+                        .as_ref()
+                        .and_then(|factory| pixel_geometry(factory, monitor.handle)),
+                    mode.is_some_and(|mode| mode.upright),
+                ));
                 let output = colors
                     .iter()
                     .find(|color| color.monitor == monitor.handle)
@@ -701,7 +773,27 @@ pub(crate) mod source {
         assert!(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709.0 == DXGI_SRGB);
         assert!(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0 == DXGI_HDR10);
         assert!(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020.0 == DXGI_WIDE_SDR);
+        assert!(DWRITE_PIXEL_GEOMETRY_FLAT.0 == PIXELS_FLAT);
+        assert!(DWRITE_PIXEL_GEOMETRY_RGB.0 == PIXELS_RGB);
+        assert!(DWRITE_PIXEL_GEOMETRY_BGR.0 == PIXELS_BGR);
     };
+
+    /// DirectWrite's shared factory; `None` where it cannot be made.
+    fn direct_write() -> Option<IDWriteFactory> {
+        // SAFETY: a shared factory, as DirectWrite documents; the interface is
+        // the one the call is typed with.
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()
+    }
+
+    /// The `DWRITE_PIXEL_GEOMETRY` of `monitor`; `None` where DirectWrite does not say.
+    fn pixel_geometry(factory: &IDWriteFactory, monitor: isize) -> Option<i32> {
+        let monitor = HMONITOR(monitor as *mut std::ffi::c_void);
+        // SAFETY: `factory` is live, and the monitor's handle goes by value: one that is gone
+        // is answered with an error.
+        let parameters = unsafe { factory.CreateMonitorRenderingParams(monitor) }.ok()?;
+        // SAFETY: a getter of a live interface that returns its value.
+        Some(unsafe { parameters.GetPixelGeometry() }.0)
+    }
 
     /// One DXGI output's colour report, by the monitor it drives.
     struct DxgiOutput {
@@ -776,9 +868,17 @@ pub(crate) mod source {
         (status == 0).then_some(request.SDRWhiteLevel)
     }
 
-    /// The `dmDisplayFrequency` of the current mode of the adapter output
-    /// `gdi_name`, `0` when the query fails.
-    fn current_mode_frequency(gdi_name: &str) -> u32 {
+    /// What the snapshot takes of an output's current mode.
+    #[derive(Debug, Clone, Copy)]
+    struct CurrentMode {
+        /// `dmDisplayFrequency`.
+        frequency: u32,
+        /// `dmDisplayOrientation` is `DMDO_DEFAULT`: the panel is not turned.
+        upright: bool,
+    }
+
+    /// The current mode of the adapter output `gdi_name`; `None` when the query fails.
+    fn current_mode(gdi_name: &str) -> Option<CurrentMode> {
         let name: Vec<u16> = gdi_name.encode_utf16().chain(Some(0)).collect();
         let mut mode = DEVMODEW {
             dmSize: std::mem::size_of::<DEVMODEW>() as u16,
@@ -790,11 +890,16 @@ pub(crate) mod source {
         let found = unsafe {
             EnumDisplaySettingsW(PCWSTR(name.as_ptr()), ENUM_CURRENT_SETTINGS, &raw mut mode)
         };
-        if found.as_bool() {
-            mode.dmDisplayFrequency
-        } else {
-            0
+        if !found.as_bool() {
+            return None;
         }
+        // SAFETY: the settings of a display fill the union's display fields; each of its
+        // members is plain integers.
+        let orientation = unsafe { mode.Anonymous1.Anonymous2.dmDisplayOrientation };
+        Some(CurrentMode {
+            frequency: mode.dmDisplayFrequency,
+            upright: orientation == DMDO_DEFAULT,
+        })
     }
 
     /// The display target behind one GDI source, as an active
@@ -1192,17 +1297,30 @@ mod broadcasts {
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+        SPI_SETCLEARTYPE, SPI_SETFONTSMOOTHING, SPI_SETFONTSMOOTHINGCONTRAST,
+        SPI_SETFONTSMOOTHINGORIENTATION, SPI_SETFONTSMOOTHINGTYPE, SPI_SETWORKAREA,
+        SYSTEM_PARAMETERS_INFO_ACTION, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
     };
 
     use crate::owner::signal::OwnerSignal;
     use crate::owner::windows::HostDisplays;
     use crate::owner::windows::broadcast::Subscriber;
 
+    /// The settings a display's description holds something of: its usable bounds, which the
+    /// taskbar takes from, and the stripes of its pixels, which the ClearType tuner writes and
+    /// tells of by any of the smoothing settings.
+    const SETTINGS: [SYSTEM_PARAMETERS_INFO_ACTION; 6] = [
+        SPI_SETWORKAREA,
+        SPI_SETCLEARTYPE,
+        SPI_SETFONTSMOOTHING,
+        SPI_SETFONTSMOOTHINGTYPE,
+        SPI_SETFONTSMOOTHINGCONTRAST,
+        SPI_SETFONTSMOOTHINGORIENTATION,
+    ];
+
     /// The displays' part of the system's broadcasts: `WM_DISPLAYCHANGE` (a
-    /// monitor was attached, removed or switched mode) and a work-area change
-    /// (`WM_SETTINGCHANGE` with `SPI_SETWORKAREA`: the taskbar moved or was
-    /// resized, which a display's usable bounds carry). Each marks the monitors
+    /// monitor was attached, removed or switched mode) and `WM_SETTINGCHANGE`
+    /// with one of [`SETTINGS`]. Each marks the monitors
     /// stale and wakes the owner, which samples them on its next turn; nothing is
     /// sampled inside the message, which can arrive inside a COM call of ours.
     ///
@@ -1259,8 +1377,11 @@ mod broadcasts {
             wparam: WPARAM,
             _lparam: LPARAM,
         ) -> Option<LRESULT> {
-            let work_area = message == WM_SETTINGCHANGE && wparam.0 == SPI_SETWORKAREA.0 as usize;
-            if message == WM_DISPLAYCHANGE || work_area {
+            let setting = message == WM_SETTINGCHANGE
+                && SETTINGS
+                    .iter()
+                    .any(|setting| wparam.0 == setting.0 as usize);
+            if message == WM_DISPLAYCHANGE || setting {
                 self.notify();
             }
             None
@@ -1274,7 +1395,7 @@ mod broadcasts {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use windows::Win32::UI::WindowsAndMessaging::{
-            SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            SPI_SETFONTSMOOTHINGTYPE, SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
         };
 
         use super::DisplayBroadcasts;
@@ -1335,12 +1456,20 @@ mod broadcasts {
             assert_eq!(wakes.load(Ordering::SeqCst), 2);
             signal.drive_in(&crate::owner::signal::OwnerTurnSlot::default());
 
+            receiver.send_with_for_test(WM_SETTINGCHANGE, SPI_SETFONTSMOOTHINGTYPE.0 as usize, 0);
+            assert!(
+                samples_again(&displays),
+                "a smoothing change marked nothing"
+            );
+            assert_eq!(wakes.load(Ordering::SeqCst), 3);
+            signal.drive_in(&crate::owner::signal::OwnerTurnSlot::default());
+
             receiver.send_with_for_test(WM_SETTINGCHANGE, 0, 0);
             assert!(
                 !samples_again(&displays),
                 "another setting is not the displays'"
             );
-            assert_eq!(wakes.load(Ordering::SeqCst), 2);
+            assert_eq!(wakes.load(Ordering::SeqCst), 3);
 
             let receiver_window = receiver.hwnd_for_test();
             drop(receiver);
@@ -1357,7 +1486,7 @@ mod broadcasts {
             );
             assert_eq!(
                 wakes.load(Ordering::SeqCst),
-                2,
+                3,
                 "a detached subscriber woke the owner"
             );
         }

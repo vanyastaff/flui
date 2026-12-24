@@ -1183,9 +1183,12 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
         visible: true,
     };
     normal.begin_frame().expect("sampling work frame begins");
-    normal.save_layer_with_image_filter(costly.filter.direct());
-    draw_source(&mut normal, costly);
-    normal.restore_layer();
+    // Each reads 1056 pixels a side, which three passes an axis sample 62 times.
+    for _ in 0..16 {
+        normal.save_layer_with_image_filter(costly.filter.direct());
+        draw_source(&mut normal, costly);
+        normal.restore_layer();
+    }
     let (texture, _) = crate::tests::support::create_sampleable_target(
         &device,
         "sampling work target",
@@ -1204,7 +1207,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
                 ..
             })
         ),
-        "large valid filter must refuse sampling work before allocation: {result:?}"
+        "large valid filters must refuse sampling work before allocation: {result:?}"
     );
     let healthy = Case {
         name: "after sampling work refusal",

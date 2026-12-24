@@ -221,6 +221,32 @@ fn tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy() {
     assert!(!saves(Some(true)), "every track rests");
 }
 
+/// Another wish for the smoothing of text has the window draw a frame, with which its text takes
+/// the other stripes; the same wish again asks for none.
+///
+/// Red-check: leave the wish out of what `apply_preferences` compares.
+#[test]
+fn another_smoothing_of_text_asks_for_a_frame() {
+    use flui_platform::TextSmoothing;
+
+    let host = ManualClock::new();
+    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let slid = Slid::default();
+    let runtime = slid.sliding(&host, &mut sink);
+    host.advance(Duration::from_secs(5));
+    let asks = |preferences| {
+        slid.asked.store(false, Ordering::Relaxed);
+        runtime.apply_system_preferences_for_test(preferences);
+        slid.asked.load(Ordering::Relaxed)
+    };
+    let untold = flui_platform::SystemPreferences::default;
+    let grays = || untold().with_text_smoothing(TextSmoothing::Grayscale);
+    assert!(!asks(untold()), "nothing changed");
+    assert!(asks(grays()));
+    assert!(!asks(grays()));
+    assert!(asks(untold()));
+}
+
 /// Where the window's frames move the tracks a press finds them where the last frame drew them,
 /// however long ago that was: with its own scene, or by the scene drawn again, unless that
 /// failed. Where the raster side moves them by its clock the press finds them where the clock

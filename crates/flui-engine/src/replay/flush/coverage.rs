@@ -15,7 +15,7 @@ use crate::{
     pipelines::variants::{ShapeGeometry, needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, FillPass, RecordedRun, ScissorRect},
-    replay::{ReplayContext, portable_coverage::PreparedCoverage},
+    replay::{ReplayContext, portable_coverage::PreparedCoverage, quad},
     resources::GpuResources,
 };
 use flui_painting::paint::BlendMode;
@@ -361,9 +361,9 @@ impl GpuReplay {
                     if let Some(binding) = &filter_binding {
                         pass.set_bind_group(3, binding, &[]);
                     }
-                    self.bind_unit_quad(&mut pass);
+                    self.quads.bind(&mut pass);
                     pass.set_vertex_buffer(1, buffer.slice(..));
-                    pass.draw_indexed(0..6, 0, 0..1);
+                    pass.draw_indexed(quad::QUAD, 0, 0..1);
                 }
                 scratch.composite(
                     ctx.pipelines.portable_coverage(ctx.device),
@@ -626,8 +626,8 @@ impl GpuReplay {
         Ok(())
     }
 
-    /// Bind the geometry `run`'s instances are drawn over in a fresh pass —
-    /// its mesh, or the unit quad — and return the index range to draw.
+    /// Binds the geometry the instances of `run` are drawn over in a fresh pass,
+    /// its mesh or a box, and returns the range of indices to draw.
     fn bind_gradient_geometry(
         &self,
         pass: &mut crate::device::encoder::CountedPass<'_>,
@@ -639,7 +639,7 @@ impl GpuReplay {
                 .bind(pass);
             return range.clone();
         }
-        self.bind_unit_quad(pass);
-        0..6
+        self.quads.bind(pass);
+        self.quads.of_box()
     }
 }

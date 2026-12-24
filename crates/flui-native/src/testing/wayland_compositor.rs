@@ -56,6 +56,12 @@ use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_man
 use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
 };
+use wayland_protocols::wp::idle_inhibit::zv1::server::zwp_idle_inhibit_manager_v1::{
+    self, ZwpIdleInhibitManagerV1,
+};
+use wayland_protocols::wp::idle_inhibit::zv1::server::zwp_idle_inhibitor_v1::{
+    self, ZwpIdleInhibitorV1,
+};
 use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gesture_hold_v1::{
     self, ZwpPointerGestureHoldV1,
 };
@@ -217,6 +223,7 @@ pub struct Offer {
     activation: bool,
     tablet: bool,
     icon_sizes: Option<Vec<i32>>,
+    idle_inhibit: bool,
     refreshes: Option<Refreshes>,
 }
 
@@ -238,6 +245,7 @@ impl Default for Offer {
             activation: false,
             tablet: false,
             icon_sizes: None,
+            idle_inhibit: false,
             refreshes: None,
         }
     }
@@ -364,6 +372,14 @@ impl Offer {
     #[must_use]
     pub fn toplevel_icons(mut self, sizes: impl IntoIterator<Item = i32>) -> Self {
         self.icon_sizes = Some(sizes.into_iter().collect());
+        self
+    }
+
+    /// Offer `zwp_idle_inhibit_manager_v1`: [`Heard::inhibitors`] counts what
+    /// keeps the toplevel's output from idling.
+    #[must_use]
+    pub fn idle_inhibit(mut self) -> Self {
+        self.idle_inhibit = true;
         self
     }
 
@@ -677,6 +693,8 @@ pub struct Heard {
     /// The pictures of the icon the toplevel's last commit left it with, in
     /// the order they were added; none while it shows its desktop entry's.
     pub icon: Vec<IconPicture>,
+    /// How many idle inhibitors the toplevel's surface has.
+    pub inhibitors: u32,
     /// The toplevel's buffers a screen that refreshes showed, in order
     /// ([`Offer::refreshes`]).
     pub shown: Vec<Shown>,
@@ -1031,6 +1049,9 @@ impl Compositor {
         }
         if offer.icon_sizes.is_some() {
             display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ());
+        }
+        if offer.idle_inhibit {
+            display.create_global::<Self, ZwpIdleInhibitManagerV1, ()>(1, ());
         }
         if offer.activation {
             display.create_global::<Self, XdgActivationV1, ()>(1, ());
@@ -1895,6 +1916,63 @@ impl Dispatch<XdgToplevelIconV1, ()> for Compositor {
 
     fn destroyed(state: &mut Self, _: ClientId, icon: &XdgToplevelIconV1, (): &()) {
         state.icons.retain(|held| held.icon.id() != icon.id());
+    }
+}
+
+impl GlobalDispatch<ZwpIdleInhibitManagerV1, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZwpIdleInhibitManagerV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitManagerV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ZwpIdleInhibitManagerV1,
+        request: zwp_idle_inhibit_manager_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_idle_inhibit_manager_v1::Request::CreateInhibitor { id, surface } = request {
+            let of_the_toplevel = state
+                .toplevel
+                .as_ref()
+                .is_some_and(|toplevel| toplevel.surface.id() == surface.id());
+            data_init.init(id, of_the_toplevel);
+            if of_the_toplevel {
+                state.shared.note(|heard| heard.inhibitors += 1);
+            }
+        }
+    }
+}
+
+/// The inhibitor's data says whether it is on the toplevel's surface.
+impl Dispatch<ZwpIdleInhibitorV1, bool> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpIdleInhibitorV1,
+        _: zwp_idle_inhibitor_v1::Request,
+        _: &bool,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        // Its one request destroys it.
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &ZwpIdleInhibitorV1, of_the_toplevel: &bool) {
+        if *of_the_toplevel {
+            state.shared.note(|heard| heard.inhibitors -= 1);
+        }
     }
 }
 

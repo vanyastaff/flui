@@ -2,12 +2,14 @@
 //! the safety rules and their codes, the plan every key goes through, what the guard takes for
 //! the person's input, and the image layout `GetImage` answers in.
 
+use std::time::{Duration, Instant};
+
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::atspi::roles::{self as atspi, AtspiRole};
 use flui_driver::lane::windows::roles as uia;
 use flui_driver::lane::x11::activity::{EchoCount, Observed, RawKind};
 use flui_driver::lane::x11::held::{
-    HeldButtons, HeldInput, KeyInput, Keymap, Keystroke, MAX_WHEEL_CLICKS, WHEEL_STEP,
+    HeldButtons, HeldInput, KeyInput, KeyRepeat, Keymap, Keystroke, MAX_WHEEL_CLICKS, WHEEL_STEP,
     scroll_within, turn_clicks, wheel_clicks,
 };
 use flui_driver::lane::x11::image::{self, PixmapFormat};
@@ -330,14 +332,17 @@ fn up(name: &str) -> KeyInput {
     }
 }
 
-/// Send `inputs`, every stroke taken by the server.
+/// Send `inputs` on [`keymap`], every stroke taken by the server.
 fn send(held: &mut HeldInput, inputs: &[KeyInput]) {
-    let keymap = keymap();
+    send_on(held, inputs, &keymap());
+}
+
+fn send_on(held: &mut HeldInput, inputs: &[KeyInput], keymap: &Keymap) {
     for input in inputs {
-        for stroke in held.plan(input, &keymap).expect("planned") {
+        for stroke in held.plan(input, keymap).expect("planned") {
             held.deliver(
                 stroke,
-                &keymap,
+                keymap,
                 &mut Delivered::default(),
                 || Ok(()),
                 || Ok(()),
@@ -445,6 +450,147 @@ fn keys_and_text_are_planned_against_the_keymap_and_what_the_lane_holds() {
         held.plan(&KeyInput::Text("ü".into()), &crowded),
         Err(Refusal::NoSpareKey { .. })
     ));
+}
+
+/// [`keymap`] on a server that repeats each of its keys but the modifiers.
+fn repeating_keymap() -> Keymap {
+    let mut keys = [0xFF_u8; 32];
+    for modifier in [37_usize, 50, 64, 133] {
+        keys[modifier / 8] &= !(1 << (modifier % 8));
+    }
+    keymap().repeating(Some(KeyRepeat {
+        delay: Duration::from_millis(400),
+        interval: Duration::from_millis(40),
+        keys,
+    }))
+}
+
+/// The server drops a second press of a key that is down and repeats the key itself, so the lane waits for that
+/// repeat, each one an interval after the one before.
+#[test]
+fn a_second_press_of_a_held_key_waits_for_the_repeat_of_the_server() {
+    let keymap = repeating_keymap();
+    let mut held = HeldInput::new();
+    assert_eq!(
+        held.repeats_by(&keymap, Instant::now()),
+        None,
+        "nothing is held"
+    );
+    let before = Instant::now();
+    send_on(&mut held, &[down("Enter")], &keymap);
+    let after = Instant::now();
+    assert_eq!(
+        held.plan(&down("Enter"), &keymap),
+        Ok(vec![Keystroke::Repeat(Keycode(36))])
+    );
+    let first = held.repeats_by(&keymap, after).expect("it repeats");
+    let past = Duration::from_millis(420);
+    assert!((before + past..=after + past).contains(&first));
+    send_on(&mut held, &[down("Enter")], &keymap);
+    assert_eq!(
+        held.repeats_by(&keymap, first),
+        Some(first + Duration::from_millis(60))
+    );
+    assert_eq!(held.keys(), [Keycode(36)], "one press is held");
+    // The repeats made before the press was asked for stand for none: a whole interval after it holds one.
+    for paused in [390_u64, 600, 5000] {
+        let now = after + Duration::from_millis(paused);
+        let due = held.repeats_by(&keymap, now).expect("it repeats");
+        assert_eq!(due, now + Duration::from_millis(60), "{paused} ms");
+    }
+    send_on(&mut held, &[up("Enter"), down("A")], &keymap);
+    assert_eq!(
+        held.plan(&down("A"), &keymap),
+        Ok(vec![
+            Keystroke::Press(Keycode(50)),
+            Keystroke::Repeat(Keycode(38)),
+            Keystroke::Release(Keycode(50)),
+        ]),
+        "a capital repeats as one"
+    );
+    // The repeat turned off since the press repeats nothing more.
+    let refused = held.plan(&down("A"), &self::keymap());
+    assert!(
+        matches!(refused, Err(Refusal::UnsentInput { .. })),
+        "{refused:?}"
+    );
+}
+
+/// A second press that no repeat of the server's stands for is refused, not sent to be dropped.
+#[test]
+fn a_second_press_the_server_repeats_nothing_for_is_refused() {
+    let silent = keymap();
+    let repeating = repeating_keymap();
+    let rows: [(&str, &Keymap, &[KeyInput], &str); 4] = [
+        ("no key repeats", &silent, &[down("Enter")], "Enter"),
+        ("a modifier", &repeating, &[down("Shift")], "Shift"),
+        (
+            "another key was pressed since",
+            &repeating,
+            &[down("a"), down("s")],
+            "a",
+        ),
+        (
+            "and was released",
+            &repeating,
+            &[down("a"), down("s"), up("s")],
+            "a",
+        ),
+    ];
+    for (why, keymap, before, again) in rows {
+        let mut held = HeldInput::new();
+        send_on(&mut held, before, keymap);
+        let refused = held.plan(&down(again), keymap);
+        assert!(
+            matches!(&refused, Err(Refusal::UnsentInput { what }) if what.contains(again)),
+            "{why}: {refused:?}"
+        );
+        let whole = [before, &[down(again)]].concat();
+        assert!(
+            HeldInput::new().shell_hotkey(&whole, keymap).is_err(),
+            "{why}: a sequence is refused before its first event"
+        );
+    }
+}
+
+/// A repeat is taken by the desktop as a press is: with a modifier pressed since the key went down it completes
+/// the chord.
+#[test]
+fn a_repeat_that_completes_a_chord_of_the_desktop_is_refused() {
+    let keymap = repeating_keymap();
+    for modifiers in [&["Alt"][..], &["Control"]] {
+        let mut inputs = vec![down("Tab")];
+        inputs.extend(modifiers.iter().map(|modifier| down(modifier)));
+        inputs.push(down("Tab"));
+        let taken = HeldInput::new().shell_hotkey(&inputs, &keymap);
+        let is_taken = taken.expect("planned").is_some();
+        assert_eq!(is_taken, modifiers == ["Alt"], "{modifiers:?}");
+    }
+}
+
+/// A character whose key is held is typed on another key: the server would drop the press of its own, and the
+/// release would let the held one go.
+#[test]
+fn text_with_the_character_of_a_held_key_leaves_the_key_held() {
+    let keymap = repeating_keymap();
+    let mut held = HeldInput::new();
+    send_on(&mut held, &[down("a")], &keymap);
+    assert_eq!(
+        held.plan(&KeyInput::Text("as".into()), &keymap),
+        Ok(vec![
+            Keystroke::Map {
+                key: Keycode(255),
+                keysym: Keysym(0x61),
+            },
+            Keystroke::Settle,
+            Keystroke::Press(Keycode(255)),
+            Keystroke::Release(Keycode(255)),
+            Keystroke::Press(Keycode(39)),
+            Keystroke::Release(Keycode(39)),
+            Keystroke::Settle,
+            Keystroke::Unmap(Keycode(255)),
+        ])
+    );
 }
 
 #[test]
@@ -794,7 +940,11 @@ fn the_held_records_follow_what_the_server_took() {
     );
 
     let mut held = HeldInput::new();
-    send(&mut held, &[down("Shift"), down("a"), down("a")]);
+    send_on(
+        &mut held,
+        &[down("Shift"), down("a"), down("a")],
+        &repeating_keymap(),
+    );
     assert_eq!(
         held.keys(),
         vec![Keycode(50), Keycode(38)],

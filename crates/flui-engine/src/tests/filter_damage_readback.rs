@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
-    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ColorFilterLayer, DamageRegion,
-    Effect, FullReason, ImageFilterLayer, Placement, Scene, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, SurfaceKey, TransformLayer,
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipRRectLayer, ClipRectLayer, ColorFilterLayer,
+    DamageRegion, Effect, FullReason, ImageFilterLayer, Placement, Scene, SceneNodeId, SceneOp,
+    SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
 };
 use flui_painting::paint::{
-    BlendMode, Clip, ColorFilter, ColorLut, ColorMatrix, FilterLength, ImageFilter, Paint, TileMode,
+    BlendMode, Clip, ColorFilter, ColorLut, ColorMatrix, FilterLength, FragmentProgram,
+    ImageFilter, Paint, Path, TileMode,
 };
 use flui_painting::{Canvas, styling::Color};
 
@@ -328,6 +329,123 @@ fn a_scale_change_above_a_blurred_boundary_damages_the_new_halo() {
             });
         let stale = differing(&partial, &whole, 1);
         assert!(stale.is_empty(), "{case}: stale pixels at {stale:?}");
+    }
+}
+
+/// What a chunk of a case holds.
+type Draw<'a> = &'a dyn Fn(&mut Canvas);
+
+/// A program writes what the content under it shows and no pixel past a clip
+/// inside the filter, for each way a draw is recorded, so the partial frame
+/// that changes the program leaves none of the pixels the one before it wrote.
+#[test]
+fn a_program_filter_draws_inside_the_clips_under_it() {
+    const BOX: Rect<f64> = Rect::from_ltrb(30.0, 30.0, 42.0, 42.0);
+    const INNER: Rect<f64> = Rect::from_ltrb(33.0, 34.0, 39.0, 38.0);
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let flat = |color: &str| {
+        let source = format!(
+            "fn flui_fragment(_at: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {{ return {color}; }}"
+        );
+        let program = FragmentProgram::try_new("flat", source, 0).expect("a flat program is valid");
+        image(ImageFilter::try_program(program.shader(), 0.0, 0.0).expect("a program of no reach"))
+    };
+    let [red, blue] = [
+        flat("vec4<f32>(1.0, 0.0, 0.0, 1.0)"),
+        flat("vec4<f32>(0.0, 0.0, 1.0, 1.0)"),
+    ];
+    let filled = Paint::fill(Color::GREEN);
+    let mut triangle = Path::new();
+    triangle.move_to(Point::new(30.0, 30.0));
+    triangle.line_to(Point::new(42.0, 30.0));
+    triangle.line_to(Point::new(36.0, 42.0));
+    triangle.close();
+    let boxed: Draw<'_> = &|canvas| canvas.draw_rect(BOX, &filled);
+    let hard = Effect::from(ClipRectLayer::new(INNER, Clip::HardEdge));
+    let rounded = Effect::from(ClipRRectLayer::new(
+        RRect::from_rect_circular(INNER, 1.0),
+        Clip::AntiAlias,
+    ));
+    let cases: [(&str, Vec<Effect>, Draw<'_>); 6] = [
+        ("a box", vec![hard.clone()], boxed),
+        (
+            "a box mixed with a copy of the backdrop",
+            vec![hard.clone()],
+            &|canvas| canvas.draw_rect(BOX, &filled.clone().with_blend_mode(BlendMode::Hue)),
+        ),
+        ("a path's shadow", vec![hard.clone()], &|canvas| {
+            canvas.draw_shadow(&triangle, Color::BLACK, 4.0);
+        }),
+        ("a translucent group", vec![hard], &|canvas| {
+            canvas.save_layer_opacity(None, 0.5);
+            canvas.draw_rect(BOX, &filled);
+            canvas.draw_rect(BOX, &filled);
+            canvas.restore();
+        }),
+        (
+            "a blur under a rounded clip",
+            vec![
+                rounded.clone(),
+                image(ImageFilter::blur(FilterLength::new(1.0))),
+            ],
+            boxed,
+        ),
+        (
+            "color filters under a rounded clip",
+            vec![
+                rounded,
+                Effect::from(ColorFilterLayer::new(ColorFilter::sepia())),
+                Effect::from(ColorFilterLayer::new(ColorFilter::linear_to_srgb_gamma())),
+            ],
+            boxed,
+        ),
+    ];
+    for (case, effects, draw) in cases {
+        let mut page = Page::new(&red, Matrix4::IDENTITY);
+        let version = page
+            .owner
+            .writer()
+            .next_content_version()
+            .expect("a content version");
+        let mut canvas = Canvas::new();
+        draw(&mut canvas);
+        let chunk = Arc::new(Chunk::new(RenderId::new(9), 0, version, canvas.finish()));
+        let clipped = |parts: &Parts, writer: &mut SceneWriter<'_>, program: &Effect| {
+            let mut content = BoundaryContent::builder();
+            for (ordinal, effect) in (0..).zip([program].into_iter().chain(&effects)) {
+                content.push_effect(effect.clone(), RenderId::new(2), ordinal);
+            }
+            content.chunk(Arc::clone(&chunk));
+            for _ in 0..=effects.len() {
+                content.pop_effect();
+            }
+            writer.push(SceneOp::Publish {
+                node: parts.filtered,
+                content: Arc::new(content.finish()),
+            });
+        };
+        page.apply(|parts, writer| clipped(parts, writer, &red));
+        let [partial, whole] = page.partial_and_full(&renderer, case, |parts, writer| {
+            clipped(parts, writer, &blue);
+        });
+        let stale = differing(&partial, &whole, 0);
+        assert!(stale.is_empty(), "{case}: stale pixels at {stale:?}");
+        let blue: Vec<(u32, u32)> = (0..SIDE * SIDE)
+            .map(|at| (at % SIDE, at / SIDE))
+            .filter(|&(x, y)| {
+                let at = ((y * SIDE + x) * 4) as usize;
+                whole[at..at + 4] == [0, 0, 255, 255]
+            })
+            .collect();
+        let shown: Vec<(u32, u32)> = (34..38)
+            .flat_map(|y| (33..39).map(move |x| (x, y)))
+            .collect();
+        assert_eq!(
+            blue, shown,
+            "{case}: the program writes the pixels the clip shows"
+        );
     }
 }
 

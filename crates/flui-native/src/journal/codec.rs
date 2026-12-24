@@ -41,7 +41,7 @@ use flui_platform::{
     CursorGrab, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
     DisplayParts, Headroom, ImeEvent, InsetCurve, InsetMotion, KeyboardPlacement,
     MemoryPressureLevel, NormalGeometry, PlatformInput, RefreshPeriod, SessionEndPhase,
-    SizeConstraints, SoftKeyboard, SystemControls, SystemNotice, SystemPreferences,
+    SizeConstraints, SoftKeyboard, SubpixelOrder, SystemControls, SystemNotice, SystemPreferences,
     WindowExecutionState, WindowExtent, WindowFrame, WindowGeometry, WindowInsets,
     WindowInteraction, WindowLevel, WindowMode, WindowPosition, WindowState, WindowStateParts,
 };
@@ -2320,6 +2320,7 @@ fn display_to_wire(display: &RecordedDisplay) -> DtoResult<wire::Display> {
         is_primary,
         persistent_key,
         color,
+        subpixels,
     } = display.parts.clone();
     let (extent, usable) = display_bounds_to_wire(bounds);
     let color = match color {
@@ -2362,7 +2363,27 @@ fn display_to_wire(display: &RecordedDisplay) -> DtoResult<wire::Display> {
         primary: is_primary,
         persistent_key,
         color,
+        stripes: match subpixels {
+            Ok(Some(order)) => wire::DisplayStripes::SideBySide(stripes_to_wire(order)),
+            Ok(None) => wire::DisplayStripes::NotSideBySide,
+            Err(absence) => wire::DisplayStripes::Absent(absence_to_wire(absence)),
+        },
     })
+}
+
+const fn stripes_to_wire(order: SubpixelOrder) -> wire::StripeOrder {
+    match order {
+        SubpixelOrder::Rgb => wire::StripeOrder::Rgb,
+        SubpixelOrder::Bgr => wire::StripeOrder::Bgr,
+    }
+}
+
+fn stripes_from_wire(order: wire::StripeOrder) -> DtoResult<SubpixelOrder> {
+    match order {
+        wire::StripeOrder::Rgb => Ok(SubpixelOrder::Rgb),
+        wire::StripeOrder::Bgr => Ok(SubpixelOrder::Bgr),
+        other => Err(unread(other.name())),
+    }
 }
 
 /// The display `wire` describes, validated as its types validate it.
@@ -2378,6 +2399,7 @@ fn display_from_wire(wire: wire::Display) -> DtoResult<RecordedDisplay> {
         primary,
         persistent_key,
         color,
+        stripes,
     } = wire;
     let color = match color {
         wire::DisplayColor::Known(wire::Color {
@@ -2433,6 +2455,12 @@ fn display_from_wire(wire: wire::Display) -> DtoResult<RecordedDisplay> {
             is_primary: primary,
             persistent_key,
             color,
+            subpixels: match stripes {
+                wire::DisplayStripes::SideBySide(order) => Ok(Some(stripes_from_wire(order)?)),
+                wire::DisplayStripes::NotSideBySide => Ok(None),
+                wire::DisplayStripes::Absent(absence) => Err(absence_from_wire(absence)?),
+                _ => return Err(unread("DisplayStripes")),
+            },
         },
     })
 }

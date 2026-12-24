@@ -115,6 +115,8 @@ impl WindowContext {
         // thread; nor does a retired window stay kept above or below.
         failure.contain(|| self.let_pointer_go(hwnd));
         self.kept_below.set(false);
+        // Nor does it keep the display lit through a slow `closed` handler.
+        failure.contain(|| self.screen_on.let_go());
         if end == NativeEnd::Granted {
             // The visible effect waits for nothing, a handler that is slow
             // to answer `closed` included.

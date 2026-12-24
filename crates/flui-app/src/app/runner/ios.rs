@@ -297,6 +297,7 @@ where
 {
     let presentation_window = super::configured_presentation_window(Rc::clone(&host), &config);
     let window = Rc::clone(presentation_window.window());
+    let uncovered_window = Rc::downgrade(&host);
 
     // 0. Wire the wall-clock-wake hook to the runtime's deadlines, which
     // count the raster work of each scene whose frames run (a lost device's
@@ -406,6 +407,8 @@ where
     let frame =
         installation.frame_driver(super::frame_driver::FrameDriver::Ios(IosFrameDriver {
             raster,
+            window: uncovered_window,
+            uncovered: None,
             scene_plugin: code_reload.scene_plugin(),
             code_reload,
         }))?;
@@ -467,6 +470,10 @@ where
 
 pub(super) struct IosFrameDriver {
     raster: RasterSlot,
+    /// The window, for the colour it shows beside its frame; `NativeTextSizing` keeps it.
+    window: std::rc::Weak<dyn HostWindow>,
+    /// The colour the window was last told.
+    uncovered: Option<flui_painting::styling::OpaqueColor>,
     code_reload: RuntimeReload,
     /// The same hook's scene plugin, which may draw this scene's frame in
     /// place of the widget tree (ADR-0391).
@@ -586,7 +593,27 @@ impl IosFrameDriver {
         }
 
         // The frame, through the scene's slot (`RasterSlot::pump`).
-        let _presented = self.raster.pump(ui_runtime, now, display_color);
+        if self.raster.pump(ui_runtime, now, display_color) {
+            self.show_uncovered_color(ui_runtime, presentation);
+        }
         false
+    }
+
+    /// Tells the window the colour the frame just shown cleared to, once for each colour: the window
+    /// shows it where a turning screen leaves the frame short.
+    fn show_uncovered_color(
+        &mut self,
+        ui_runtime: &crate::app::ui_runtime::UiRuntime,
+        presentation: flui_foundation::PresentationId,
+    ) {
+        let Some(background) = ui_runtime.scene_background(presentation) else {
+            return;
+        };
+        let color = background.opaque_color();
+        if self.uncovered.replace(color) != Some(color)
+            && let Some(window) = self.window.upgrade()
+        {
+            window.set_uncovered_color(color);
+        }
     }
 }

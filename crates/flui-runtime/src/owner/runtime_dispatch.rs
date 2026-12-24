@@ -6,7 +6,7 @@ use flui_foundation::{PresentationAddress, UiRuntimeId};
 use flui_platform::{DragDropEvent, PlatformInput};
 use flui_scheduler::AppLifecycleState;
 
-use super::{Delivery, DispatchError, OwnerCore, OwnerEffects, OwnerHost, OwnerState};
+use super::{Delivery, DispatchError, OwnerCore, OwnerEffects, OwnerHost, OwnerState, OwnerWork};
 use crate::ui_runtime::UiRuntime;
 
 /// Work belonging to the runtime independently of any presentation's lifetime.
@@ -91,7 +91,7 @@ pub(super) enum RuntimeWork {
         Box<super::presentation_dispatch::PendingWindowState>,
     ),
     /// A frame and its vsync on the event timeline.
-    Frame(PresentationAddress, flui_platform::FrameRequest),
+    Frame(PresentationAddress, super::text_sizing::FrameRun),
     TextSizingInstall(PresentationAddress, flui_painting::TextSizingSource),
     TextSizingService(PresentationAddress, flui_painting::TextSizingSource),
     TextSizingWithdraw(PresentationAddress, flui_painting::TextSizingSource),
@@ -104,6 +104,8 @@ pub(super) enum RuntimeWork {
         PresentationAddress,
         crate::ui_runtime::TextSizingWork,
         crate::ui_runtime::TextSizingSettlement,
+        // The frame a ready answer runs again now, while the delivery that asked for it lasts.
+        Option<super::text_sizing::FrameRun>,
     ),
     Runtime(UiRuntimeId, RuntimeOperation),
     Preferences(UiRuntimeId, super::SystemPreferencesSnapshot),
@@ -131,7 +133,7 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
-            | Self::TextSizingSettled(address, _, _)
+            | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => *address,
             Self::Runtime(_, _) | Self::Preferences(_, _) => PresentationAddress {
                 ui_runtime_id: runtime.id(),
@@ -203,7 +205,7 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
-            | Self::TextSizingSettled(address, _, _)
+            | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.authorizer(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
             #[cfg(feature = "testing")]
@@ -228,7 +230,7 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
-            | Self::TextSizingSettled(address, _, _)
+            | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.presentation_index(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
             #[cfg(feature = "testing")]
@@ -286,10 +288,14 @@ impl RuntimeWork {
                     });
                 });
             }
-            Self::Frame(address, request) => {
+            Self::Frame(address, frame) => {
+                // Another frame may have drawn it since its sizes were answered.
+                if frame.is_resumed() && !runtime.presentation_owes_frame(address.presentation_id) {
+                    return;
+                }
                 // The interaction layer samples this frame at its vsync, on
                 // the timeline input arrives on (ADR-0207 §2).
-                runtime.note_frame_request(address.presentation_id, request);
+                runtime.note_frame_request(address.presentation_id, frame.request);
                 effects.frame(address, runtime);
             }
             Self::TextSizingInstall(address, source) => {
@@ -322,10 +328,18 @@ impl RuntimeWork {
             Self::SystemBack(address) => {
                 let _ = runtime.handle_system_back(address.presentation_id);
             }
-            Self::TextSizingSettled(_, work, outcome) => {
+            Self::TextSizingSettled(address, work, outcome, held) => {
                 runtime.enter(|runtime| {
                     runtime.settle_text_sizing(work, outcome);
                 });
+                // Input accepted meanwhile may have refused the answer: the frame then draws that input.
+                if let Some(frame) = held {
+                    // Behind the work accepted meanwhile, as any other: input that came first
+                    // reaches the frame. Past the callback's budget it stays queued, and the
+                    // continuation runs it.
+                    let frame = OwnerWork::Runtime(Self::Frame(address, frame));
+                    core.state.borrow_mut().queue.push_back(frame);
+                }
             }
             Self::Input {
                 address,

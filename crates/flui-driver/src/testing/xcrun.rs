@@ -182,10 +182,16 @@ impl Xcrun for ScriptedXcrun {
         }
     }
 
-    fn screenshot(&mut self, udid: &Udid, _timeout: Duration) -> Result<Vec<u8>> {
+    fn screenshot(
+        &mut self,
+        udid: &Udid,
+        display: Option<u32>,
+        _timeout: Duration,
+    ) -> Result<Vec<u8>> {
         let mut script = lock(&self.script);
         script.commands.push(XcrunCommand::Screenshot {
             udid: udid.clone(),
+            display,
             path: "screen.png".into(),
         });
         let png = if script.screenshots.len() > 1 {
