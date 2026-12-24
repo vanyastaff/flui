@@ -1,6 +1,7 @@
-//! When a Wayland window delivers the frame it was asked for: once the
-//! compositor has shown the last one (its frame callback's `done`), or
-//! once that callback is given up.
+//! When a Wayland window has room for the frame it was asked for: once the
+//! compositor took the last one (its frame callback's `done`), or once that
+//! callback is given up. When the frame starts then, and that it waits for one
+//! not committed yet, is for [`Commits`](super::commits::Commits) to say.
 //!
 //! The raster thread arms the callback just before it presents, and the
 //! present's commit carries it to the compositor. A present that is
@@ -29,7 +30,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use crate::owner::frame_hold::{FrameHold, grace};
+use crate::owner::frame_hold::grace;
 
 /// A frame callback that is out: when it was armed, its ticket, and the
 /// grace it gets.
@@ -55,23 +56,24 @@ impl Callbacks {
         self.out.map(|out| out.armed + out.grace)
     }
 
-    /// Arm a callback at `now` unless one still holds the window back: the
-    /// ticket the callback carries to its `done`, or `None` when the window
-    /// still waits on the one out.
-    pub(crate) fn arm(&mut self, now: Instant) -> Option<u64> {
-        if self.gives_up_at().is_some_and(|until| now < until) {
-            return None;
-        }
+    /// Arm the callback of a commit made at `now`: the ticket it carries to its
+    /// `done`. The window waits on the newest one, no longer than on the one
+    /// that was out before it.
+    pub(crate) fn arm(&mut self, now: Instant) -> u64 {
         // A ticket per present: a window would present for longer than the
         // universe lasts before the count saturated, and two equal tickets
         // then only release a callback a little early.
         self.issued = self.issued.saturating_add(1);
+        let before = self.out.filter(|out| now < out.armed + out.grace);
         self.out = Some(Out {
-            armed: now,
             ticket: self.issued,
-            grace: grace(self.unanswered),
+            ..before.unwrap_or(Out {
+                armed: now,
+                ticket: self.issued,
+                grace: grace(self.unanswered),
+            })
         });
-        Some(self.issued)
+        self.issued
     }
 
     /// The compositor answered the callback `ticket` (`done`): it draws the
@@ -90,13 +92,16 @@ impl Callbacks {
         }
     }
 
-    /// The window delivers a frame at `now`: a callback out past its grace is
-    /// given up, and the next one waits twice as long, up to the ceiling.
-    pub(crate) fn deliver(&mut self, now: Instant) {
-        if self.gives_up_at().is_some_and(|until| now >= until) {
+    /// The window delivers a frame at `now`: whether a callback was out past
+    /// its grace, which is given up, and the next one waits twice as long, up
+    /// to the ceiling.
+    pub(crate) fn deliver(&mut self, now: Instant) -> bool {
+        let given_up = self.gives_up_at().is_some_and(|until| now >= until);
+        if given_up {
             self.out = None;
             self.unanswered = self.unanswered.saturating_add(1);
         }
+        given_up
     }
 }
 
@@ -109,7 +114,7 @@ impl Callbacks {
 /// the buffer it last drew, which the viewport stretches to the new size, and
 /// the resize goes on. Without a viewport that buffer would give the surface
 /// its old size, so the configure waits for the next frame however long it
-/// takes. A frame under way holds the next one back for this time at most.
+/// takes.
 pub(crate) const CONFIGURE_COMMIT_GRACE: Duration = Duration::from_millis(100);
 
 /// Where the newest configure is on its way to the commit that applies it.
@@ -120,24 +125,13 @@ pub(crate) const CONFIGURE_COMMIT_GRACE: Duration = Duration::from_millis(100);
 /// earlier, the present of a frame already under way would carry it with a
 /// buffer of the old size; committed on its own, the buffer the window last
 /// drew would show stretched, and the commit would take the frame callback
-/// the next present armed. So while a configure waits, no frame starts until
-/// the frame under way has presented, or its renderer said it never will
-/// ([`Self::frames_settled`]; the app runner builds one frame of a
-/// compositor-paced window at a time, ADR-0356). With a viewport, a configure
+/// the next present armed. The next frame starts only once the frame under way
+/// has presented, or its renderer said it never will
+/// ([`Commits`](super::commits::Commits)). With a viewport, a configure
 /// no frame takes up within [`CONFIGURE_COMMIT_GRACE`] is committed without
-/// one; a frame that neither presents nor settles holds the next for that
-/// grace at most.
+/// one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ConfigureCommit {
-    stage: Stage,
-    /// When the window last started a frame that has not presented or
-    /// settled yet.
-    frame_out: Option<Instant>,
-}
-
-/// The newest configure's stage ([`ConfigureCommit`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Stage {
+pub(crate) enum ConfigureCommit {
     /// Every configure acknowledged is committed.
     #[default]
     Committed,
@@ -165,89 +159,42 @@ impl ConfigureCommit {
     /// is over. A newer configure replaces an older one, which is never
     /// acknowledged, and keeps the deadline of the oldest still uncommitted.
     pub(crate) fn hold(&mut self, serial: u32, now: Instant, viewported: bool) {
-        let since = match self.stage {
-            Stage::Committed => viewported.then_some(now),
-            Stage::Held { since, .. } | Stage::Acknowledged { since } => since,
+        let since = match *self {
+            Self::Committed => viewported.then_some(now),
+            Self::Held { since, .. } | Self::Acknowledged { since } => since,
         };
-        self.stage = Stage::Held { serial, since };
-    }
-
-    /// No frame the window started is on its way to a present any more: the
-    /// renderer settled the last one without one. A configure that waits
-    /// holds no frame back.
-    pub(crate) fn frames_settled(&mut self) {
-        self.frame_out = None;
+        *self = Self::Held { serial, since };
     }
 
     /// A configure the window acknowledged and commits itself: nothing waits.
     pub(crate) fn settle(&mut self) {
-        self.stage = Stage::Committed;
+        *self = Self::Committed;
     }
 
-    /// Whether a configure waits at `now` for the frame under way to present
-    /// before the next frame may start.
-    pub(crate) fn holds_frame(self, now: Instant) -> bool {
-        matches!(self.stage, Stage::Held { .. })
-            && self
-                .frame_out
-                .is_some_and(|started| now < started + CONFIGURE_COMMIT_GRACE)
-    }
-
-    /// When the loop wakes for the configure: at its deadline, or once the
-    /// frame under way that holds the next one back has had its grace,
-    /// whichever comes first.
-    pub(crate) fn wake_at(self, now: Instant) -> Option<Instant> {
-        let frame_free = match self.stage {
-            Stage::Held { .. } => self
-                .frame_out
-                .map(|started| started + CONFIGURE_COMMIT_GRACE)
-                .filter(|free| *free > now),
-            Stage::Committed | Stage::Acknowledged { .. } => None,
-        };
-        match (self.deadline(), frame_free) {
-            (Some(deadline), Some(free)) => Some(deadline.min(free)),
-            (deadline, free) => deadline.or(free),
-        }
-    }
-
-    /// A frame starts at `now`: the serial to acknowledge for it, if a
-    /// configure waits.
-    pub(crate) fn frame_starts(&mut self, now: Instant) -> Option<u32> {
-        self.frame_out = Some(now);
-        self.release()
-    }
-
-    /// The serial of the configure that waits, acknowledged now for a commit
-    /// the caller makes.
+    /// The serial of the configure that waits, acknowledged now for a frame
+    /// that starts or a commit the caller makes.
     pub(crate) fn release(&mut self) -> Option<u32> {
-        let Stage::Held { serial, since } = self.stage else {
+        let Self::Held { serial, since } = *self else {
             return None;
         };
-        self.stage = Stage::Acknowledged { since };
+        *self = Self::Acknowledged { since };
         Some(serial)
     }
 
-    /// A frame presents: its commit applies the configure acknowledged for
-    /// it, and no frame is out. One held is not acknowledged yet, and waits
-    /// on.
-    pub(crate) fn presented(&mut self) {
-        self.frame_out = None;
-        self.committed();
-    }
-
-    /// A commit is made: it applies the configure acknowledged.
+    /// A commit is made, a present's or the window's own: it applies the
+    /// configure acknowledged. One held is not acknowledged yet, and waits on.
     pub(crate) fn committed(&mut self) {
-        if let Stage::Acknowledged { .. } = self.stage {
-            self.stage = Stage::Committed;
+        if let Self::Acknowledged { .. } = self {
+            *self = Self::Committed;
         }
     }
 
     /// The instant the window commits the configure without a frame; `None`
     /// for one only a frame commits.
     pub(crate) fn deadline(self) -> Option<Instant> {
-        match self.stage {
-            Stage::Committed => None,
-            Stage::Held { since, .. } | Stage::Acknowledged { since } => {
+        match self {
+            Self::Committed => None,
+            Self::Held { since, .. } | Self::Acknowledged { since } => {
                 since.map(|since| since + CONFIGURE_COMMIT_GRACE)
             }
         }
@@ -259,56 +206,12 @@ impl ConfigureCommit {
         if self.deadline().is_none_or(|deadline| now < deadline) {
             return None;
         }
-        let overdue = match std::mem::take(&mut self.stage) {
-            Stage::Held { serial, .. } => Overdue::Held(serial),
-            Stage::Acknowledged { .. } => Overdue::Acknowledged,
-            Stage::Committed => return None,
+        let overdue = match std::mem::take(self) {
+            Self::Held { serial, .. } => Overdue::Held(serial),
+            Self::Acknowledged { .. } => Overdue::Acknowledged,
+            Self::Committed => return None,
         };
         Some(overdue)
-    }
-}
-
-/// What decides whether a window delivers a frame.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Pacing {
-    /// A frame was asked for.
-    pub(crate) asked: bool,
-    /// The compositor configured the window.
-    pub(crate) configured: bool,
-    /// The compositor does not show the window.
-    pub(crate) suspended: bool,
-    /// When the frame callback that is out is given up
-    /// ([`Callbacks::gives_up_at`]).
-    pub(crate) callback_until: Option<Instant>,
-}
-
-impl Pacing {
-    /// Whether the window delivers its frame now.
-    pub(crate) fn due(self, now: Instant) -> bool {
-        self.asked
-            && self.configured
-            && !self.suspended
-            && self.callback_until.is_none_or(|until| now >= until)
-    }
-
-    /// When the window gives up the callback that holds its frame back;
-    /// `None` with nothing armed, nothing asked for, or while the window
-    /// is not shown, whose frame waits for the compositor instead.
-    pub(crate) fn gives_up_at(self) -> Option<Instant> {
-        self.callback_until
-            .filter(|_| self.asked && !self.suspended)
-    }
-
-    /// What holds back a frame asked of the window now, whether or not one
-    /// is: the compositor while it has not configured the window or keeps
-    /// it suspended, else the callback that is out until its grace.
-    pub(crate) fn hold(self) -> FrameHold {
-        if !self.configured || self.suspended {
-            FrameHold::Compositor
-        } else {
-            self.callback_until
-                .map_or(FrameHold::Free, FrameHold::Until)
-        }
     }
 }
 
@@ -396,110 +299,50 @@ mod tests {
         let ms = Duration::from_millis;
         let mut callbacks = Callbacks::default();
         assert_eq!(callbacks.gives_up_at(), None, "nothing armed");
-        assert_eq!(callbacks.arm(now), Some(1), "armed with the first ticket");
-        assert_eq!(callbacks.arm(now + ms(900)), None, "still waiting on it");
+        assert_eq!(callbacks.arm(now), 1, "armed with the first ticket");
+        assert_eq!(callbacks.arm(now + ms(900)), 2, "another commit's");
         assert_eq!(callbacks.gives_up_at(), Some(now + HOLD_GRACE));
-        let pacing = |asked, callback_until| Pacing {
-            asked,
-            configured: true,
-            suspended: false,
-            callback_until,
-        };
-        let until = callbacks.gives_up_at();
-        assert_eq!(pacing(true, until).gives_up_at(), until);
-        assert_eq!(
-            pacing(false, until).gives_up_at(),
-            None,
-            "no frame asked for"
-        );
-        assert_eq!(pacing(true, None).gives_up_at(), None);
-        assert!(pacing(true, None).due(now));
-        assert!(!pacing(true, until).due(now), "the callback holds it");
-        assert!(
-            pacing(true, until).due(now + HOLD_GRACE),
-            "given up at the grace"
-        );
-        assert!(!pacing(false, None).due(now), "nothing asked for");
-        let unconfigured = Pacing {
-            configured: false,
-            ..pacing(true, None)
-        };
-        assert!(!unconfigured.due(now));
-        // A frame asked of the window waits, whether or not one is, for the
-        // callback out, and for the compositor while it is unconfigured.
-        assert_eq!(pacing(false, None).hold(), FrameHold::Free);
-        assert_eq!(
-            pacing(false, until).hold(),
-            FrameHold::Until(now + HOLD_GRACE)
-        );
-        assert_eq!(unconfigured.hold(), FrameHold::Compositor);
+        callbacks.answered(1);
+        assert!(callbacks.gives_up_at().is_some(), "the newest is out");
+        callbacks.answered(2);
+        assert_eq!(callbacks.gives_up_at(), None);
     }
 
     /// A configure the window draws for is acknowledged when the next frame
     /// starts and committed by that frame's present; the newest of several
-    /// replaces the older ones and keeps the oldest one's deadline; while one
-    /// waits, no frame starts until the frame under way presented, for the
-    /// grace at most; one that no frame takes up, or whose frame never
-    /// presents, is committed without a frame once its grace is over.
+    /// replaces the older ones and keeps the oldest one's deadline; one that
+    /// no frame takes up, or whose frame never presents, is committed without
+    /// a frame once its grace is over. One of a window without a viewport has
+    /// no deadline: the next frame takes it up however late.
     #[test]
     fn a_configure_is_acknowledged_by_the_next_frame_and_committed_by_its_present() {
         let now = Instant::now();
         let ms = Duration::from_millis;
         let mut configure = ConfigureCommit::default();
         assert_eq!(configure.deadline(), None, "nothing waits");
-        assert_eq!(configure.frame_starts(now), None, "no configure to take up");
-        assert!(!configure.holds_frame(now), "nothing waits on that frame");
+        assert_eq!(configure.release(), None, "no configure to take up");
 
         configure.hold(7, now, true);
-        assert!(
-            configure.holds_frame(now + ms(5)),
-            "the frame under way would carry it at the old size"
-        );
         configure.committed();
-        assert_eq!(
-            configure.release(),
-            Some(7),
-            "a commit of another kind leaves it held"
-        );
-        configure.hold(7, now, true);
-        configure.presented();
-        assert!(
-            !configure.holds_frame(now + ms(5)),
-            "the frame under way presented"
-        );
         configure.hold(8, now + ms(10), true);
         assert_eq!(
             configure.deadline(),
             Some(now + CONFIGURE_COMMIT_GRACE),
-            "the oldest configure sets the deadline"
+            "a commit made before the acknowledgement leaves it held, and the oldest configure \
+             sets the deadline"
         );
         assert_eq!(
-            configure.frame_starts(now + ms(20)),
+            configure.release(),
             Some(8),
-            "the newest is acknowledged"
+            "the frame that starts takes up the newest"
         );
         assert_eq!(configure.release(), None, "once");
-        configure.presented();
+        configure.committed();
         assert_eq!(configure.deadline(), None, "its present commits it");
 
         configure.hold(9, now + ms(30), true);
-        configure.frame_starts(now + ms(30));
+        configure.release();
         configure.hold(10, now + ms(40), true);
-        assert!(configure.holds_frame(now + ms(40)));
-        assert!(
-            !configure.holds_frame(now + ms(30) + CONFIGURE_COMMIT_GRACE),
-            "a frame that never presents holds the next for the grace at most"
-        );
-        assert_eq!(
-            configure.wake_at(now + ms(40)),
-            Some(now + ms(30) + CONFIGURE_COMMIT_GRACE),
-            "the loop wakes when the frame under way stops holding the next"
-        );
-        assert_eq!(
-            configure.wake_at(now + ms(30) + CONFIGURE_COMMIT_GRACE),
-            configure.deadline(),
-            "a hold that ended wakes nothing at once"
-        );
         assert_eq!(
             configure.take_overdue(now + ms(30) + CONFIGURE_COMMIT_GRACE),
             Some(Overdue::Held(10)),
@@ -513,7 +356,7 @@ mod tests {
             None,
             "within its grace"
         );
-        configure.frame_starts(now + ms(99));
+        configure.release();
         assert_eq!(
             configure.take_overdue(now + CONFIGURE_COMMIT_GRACE),
             Some(Overdue::Acknowledged),
@@ -524,93 +367,21 @@ mod tests {
         configure.hold(12, now, true);
         configure.settle();
         assert_eq!(configure.deadline(), None, "committed by the window itself");
-    }
 
-    /// A frame its renderer settled without a present holds no configure
-    /// back; a configure of a window without a viewport has no deadline: it
-    /// is never acknowledged while another frame is out, and the next frame
-    /// takes it up however late.
-    #[test]
-    fn a_settled_frame_holds_no_configure_and_without_a_viewport_only_a_frame_commits() {
-        let now = Instant::now();
-        let ms = Duration::from_millis;
-        let mut configure = ConfigureCommit::default();
-        assert_eq!(configure.frame_starts(now), None, "an empty frame starts");
-        configure.hold(1, now + ms(5), true);
-        assert!(
-            configure.holds_frame(now + ms(5)),
-            "the frame under way may still present"
-        );
-        configure.frames_settled();
-        assert!(
-            !configure.holds_frame(now + ms(5)),
-            "it settled without a present"
-        );
-        assert_eq!(
-            configure.wake_at(now + ms(5)),
-            Some(now + ms(5) + CONFIGURE_COMMIT_GRACE),
-            "only the deadline wakes the loop"
-        );
-        assert_eq!(configure.frame_starts(now + ms(6)), Some(1));
-        configure.presented();
-
-        let _none = configure.frame_starts(now + ms(10));
-        configure.hold(2, now + ms(10), false);
-        let late = now + ms(10) + CONFIGURE_COMMIT_GRACE * 10;
-        assert_eq!(configure.deadline(), None, "only a frame commits it");
-        assert_eq!(
-            configure.take_overdue(late),
-            None,
-            "never acknowledged while the frame under way may present"
-        );
-        assert!(
-            !configure.holds_frame(now + ms(10) + CONFIGURE_COMMIT_GRACE),
-            "the frame under way holds the next for the grace at most"
-        );
-        assert_eq!(configure.wake_at(late), None, "nothing to wake for");
-        assert_eq!(
-            configure.frame_starts(late),
-            Some(2),
-            "the next frame takes it up"
-        );
-        configure.hold(3, late, false);
+        configure.hold(13, now, false);
+        configure.hold(14, now, true);
+        let late = now + CONFIGURE_COMMIT_GRACE * 10;
         assert_eq!(
             configure.deadline(),
             None,
             "a newer configure keeps the older one's lack of a deadline"
         );
-    }
-
-    /// An occluded window (the compositor suspended it) is given no frame
-    /// and gives up no callback, however long it waits; the frame asked
-    /// for is delivered once the compositor shows the window again.
-    #[test]
-    fn an_occluded_window_holds_its_frame_until_it_is_shown() {
-        let now = Instant::now();
-        let long_ago = now.checked_sub(HOLD_GRACE * 5);
-        let occluded = Pacing {
-            asked: true,
-            configured: true,
-            suspended: true,
-            callback_until: long_ago.map(|armed| armed + HOLD_GRACE),
-        };
-        assert!(!occluded.due(now), "past the grace, still occluded");
-        assert_eq!(occluded.gives_up_at(), None, "no wake for a grace");
         assert_eq!(
-            occluded.hold(),
-            FrameHold::Compositor,
-            "the compositor shows it"
+            configure.take_overdue(late),
+            None,
+            "only a frame commits it"
         );
-        let unarmed = Pacing {
-            callback_until: None,
-            ..occluded
-        };
-        assert!(!unarmed.due(now), "nothing armed, still occluded");
-        let shown = Pacing {
-            suspended: false,
-            ..occluded
-        };
-        assert!(shown.due(now), "shown again: the kept frame goes out");
+        assert_eq!(configure.release(), Some(14), "however late");
     }
 
     /// A window whose callbacks go unanswered is asked for frames less and
@@ -635,7 +406,7 @@ mod tests {
             (5, MAX_HOLD_GRACE),
         ];
         for (ticket, wait) in schedule {
-            assert_eq!(callbacks.arm(now), Some(ticket), "callback {ticket}");
+            assert_eq!(callbacks.arm(now), ticket, "callback {ticket}");
             assert_eq!(
                 callbacks.gives_up_at(),
                 Some(now + wait),
@@ -655,10 +426,10 @@ mod tests {
         );
 
         // Two callbacks out in turn: the older one's `done` comes late.
-        let older = callbacks.arm(now).expect("nothing out");
+        let older = callbacks.arm(now);
         now += MAX_HOLD_GRACE;
         callbacks.deliver(now);
-        let current = callbacks.arm(now).expect("the older one was given up");
+        let current = callbacks.arm(now);
         callbacks.answered(older);
         assert_eq!(
             callbacks.gives_up_at(),

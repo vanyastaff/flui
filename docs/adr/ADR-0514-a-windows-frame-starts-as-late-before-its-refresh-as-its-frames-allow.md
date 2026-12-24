@@ -2,23 +2,29 @@
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24: §11 says when a frame starts on Wayland, which was at the compositor's callback
 - **Supersedes:** [ADR-0508](ADR-0508-a-windows-frame-starts-one-refresh-ahead-and-a-refresh-earlier-only-while-its-frames-need-it.md)
   whole (a frame starts as the chain runs empty, or a refresh before that while the window's frames were seen
   to miss one; its §7 is §8 here), and with it what ADR-0508 superseded:
   [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md) §2 only, for what a
-  frame on X11 and Win32 waits for (fewer presents in the chain than it holds) and when a tick is drawn beside it, and
+  frame waits for (fewer presents in the chain than it holds, or the compositor's callback) and when a tick is drawn
+  beside it, and
   [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
   decision 4 only, for what `FrameLatency::Balanced` holds (two frames in flight), and decision 1 only, for the two times of
   a request where the host chose when its frame starts (the platform's last refresh, and the next where it names one)
 - **Related:** [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)
   §1 and §4 (the count of the chain and the grace, which stay),
+  [ADR-0356](ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md) (the callback says
+  that there is room, which stays),
   [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md) (the GPU's time of a frame),
   [ADR-0439](ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
   §3 (the renderer's own frames)
 - **Sources:** Chromium 83.0.4103.1, [`cc/metrics/compositor_timing_history.cc`](https://chromium.googlesource.com/chromium/src/+/refs/tags/83.0.4103.1/cc/metrics/compositor_timing_history.cc);
   Mutter, [Dynamic frame clock dispatch max render time for reduced input latency](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/1762);
   KWin, [Fixing KWin's performance on old hardware](https://planet.kde.org/xavers-blog-2024-06-24-fixing-kwins-performance-on-old-hardware);
-  Microsoft, [Reduce latency with DXGI 1.3 swap chains](https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains)
+  Microsoft, [Reduce latency with DXGI 1.3 swap chains](https://learn.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains);
+  Wayland, [`wp_presentation`](https://wayland.app/protocols/presentation-time);
+  sway, [`max_render_time` of an output](https://man.archlinux.org/man/sway-output.5)
 
 ## Context and problem statement
 
@@ -141,8 +147,8 @@ once that ended.
 
 §8. **`FrameLatency` says how many presents the chain may hold, not how many it does.** `Balanced` is at most two, `Low`
 always one. No API of the application's changes, and `flui_native::owner::frame_lead::FrameLead` holds the rule for both
-hosts, `owner::frame_times::FrameTimes` its measure. Wayland asks for a frame at the compositor's callback (ADR-0356), and
-macOS, iOS, Android and the Web in the display's own pass: they start their frames a refresh ahead, as before.
+hosts, `owner::frame_times::FrameTimes` its measure. macOS, iOS, Android and the Web ask for a frame in the display's own
+pass: they start their frames a refresh ahead, as before.
 
 §9. **What moves in a frame moves on as the display does.** A frame that starts late starts at another moment of its
 refresh each time: its timer ended later, or another window's frame ran first. Animations that took that moment for their
@@ -158,6 +164,25 @@ comes after a lost refresh.
 Another loop on it (a menu, a drag, a message box) waits in ticks of the system clock, up to 16 ms each, so a frame there
 starts as soon as its chain is empty, or has room where the lead is longer than a refresh. A present that the display does
 not take, as that of a covered window, holds a frame with room back for two and a half refreshes.
+
+§11. **On Wayland a frame is for the refresh after the one that shows the last commit, and is due as the compositor takes
+what that refresh shows.** A compositor takes the newest commit of each window some time before a refresh, draws them all
+and answers the commit's frame callback; a commit made after that waits for the refresh after. So the callback says that
+there is room (ADR-0356), not that a frame has to start. `wp_presentation` says when each commit was seen, and so how long
+before that it was taken: Mutter and KWin take one as late as they may themselves, and wlroots at the refresh before unless
+it is told otherwise.
+
+- `Commits` keeps the longest of late, a sixteenth less at each commit, since a callback read late makes it look short, and
+  the lead of §1 starts there and not at the refresh.
+- The last commit is seen at a time that is known, not one of a count of presents: a chain of one, whose next frame may
+  start before that. Until `wp_presentation` told of it, that is the callback and what the compositor needs. A busy thread
+  reads the callback late and none reads it early, so up to three quarters of a refresh past one are put down to that.
+- A commit that replaces one not taken yet would never be seen, so no frame starts before the callback, nor while the
+  renderer still has the last frame, for the grace of ADR-0495 at most. No tick is drawn beside a frame of the window
+  that the compositor would take for that frame's refresh.
+- sway with a `max_render_time` answers the callbacks as a refresh begins and takes the commits so long before the next. It
+  tells only the first of the two, so a frame there is made ready for the start of the refresh, as without the option.
+- A compositor that does not offer `wp_presentation`, or tells of a variable rate, gets its frames at the callback.
 
 ### What that comes to
 
@@ -187,6 +212,14 @@ of 8.8 ms is 0.99 old there, since there is no room for it before the last one i
 1000 that such a chain loses without a lead.
 
 Under ADR-0508 a frame that fits a refresh is one refresh old, and one that does not is two.
+
+Behind a compositor, by how long before a refresh it takes what that shows:
+
+| Frames | Refresh | Taken before | Age, in refreshes | At the callback | Refreshes lost |
+|---|---|---|---|---|---|
+| 3 ms | 16.7 ms | 2 ms | 0.40 | 1.11 | none |
+| 3 ms | 10 ms | 2 ms | 0.62 | 1.18 | none |
+| 3 ms | 10 ms | 10 ms | 1.24 | 1.96 | none |
 
 ### Consequences
 
@@ -230,6 +263,9 @@ Under ADR-0508 a frame that fits a refresh is one refresh old, and one that does
 - `window::windows::frame_tests::a_window_starts_its_frames_as_late_as_what_they_take_allows` and
   `frames_that_fit_a_refresh_start_with_an_empty_chain`, on real windows with a semaphore in place of the chain's object,
   and `a_chains_own_statistics_tell_when_a_refresh_began`.
+- `owner::frame_lead::tests::a_frame_starts_as_late_as_a_compositor_takes_it`, the model behind a compositor,
+  `window::linux::wayland::commits::tests`, and `wayland_scripted::a_frame_starts_as_late_as_the_compositor_takes_it`, the
+  whole host against a compositor with a screen of its own.
 - `window::linux::x11::presented::tests` and `x11_presented::a_frame_starts_once_the_swap_chain_has_room_for_it`.
 - `a_windows_sink_hands_back_the_gpu_times_of_its_frames` (`flui-app`), the way of the GPU's time to the window.
 - `a_tick_without_room_is_asked_for_again_within_its_refresh` (`flui-engine`, `tests/tracks.rs`).

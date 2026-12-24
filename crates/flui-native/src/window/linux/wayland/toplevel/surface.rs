@@ -3,8 +3,8 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -20,9 +20,10 @@ use wayland_protocols::wp::presentation_time::client::wp_presentation_feedback::
 use web_time::Instant;
 
 use super::record::ToplevelRecord;
-use crate::owner::frame_timing::{PresentationReports, rebased};
+use crate::owner::frame_timing::{PresentationReports, instant_of, rebased};
 use crate::owner::linux::wayland::{LoopWaker, PresentationTime, WaylandState};
 use crate::owner::window_delivery::Retirement;
+use crate::window::linux::wayland::commits::Callback;
 use crate::window::linux::wayland::presented;
 
 /// A window's `wl_surface`, destroyed when the last holder lets go: the
@@ -74,15 +75,11 @@ pub(crate) struct PresentedCommit {
     number: u64,
 }
 
-/// A frame callback's user data: the window's record, and the feedback
-/// request it confirms committed when it fires
-/// ([`presented::CommitFeedbacks::confirm`]), `None` where the window
-/// asks for none.
+/// A frame callback's user data: the window's record, and what the callback
+/// says when it is answered.
 pub(crate) struct ArmedCallback {
     record: Arc<ToplevelRecord>,
-    confirms: Option<u64>,
-    /// The ticket the callback was armed with (`frame::Callbacks::arm`).
-    ticket: u64,
+    callback: Callback,
 }
 
 impl HasWindowHandle for WaylandSurface {
@@ -154,9 +151,9 @@ impl flui_platform::SurfaceTarget for WaylandSurface {
 
     /// Arms the surface's frame callback with the commit the present
     /// makes: the next frame the window delivers waits until the
-    /// compositor has shown this one, or the grace after which a present
+    /// compositor has taken this one, or the grace after which a present
     /// that never committed is given up (`frame_hold::HOLD_GRACE`). Returns
-    /// at once; one callback is out at a time. Where the compositor offers
+    /// at once. Where the compositor offers
     /// `wp_presentation`, every present of a frame also asks when its
     /// commit is shown ([`presented`]), with the frame the report will
     /// name; a present that shows no frame asks nothing.
@@ -170,11 +167,12 @@ impl flui_platform::SurfaceTarget for WaylandSurface {
         }
         // The present's commit applies the configure acknowledged for
         // this frame, with the buffer drawn at its size.
-        self.record.configure_commit.lock().presented();
+        self.record.configure_commit.lock().committed();
+        let tells = self.presentation.is_some();
+        let commit = (self.record.commits.lock()).presents(frame, tells, Instant::now());
         if let Some(presented) = &self.presentation {
             presented.reports.presenting(frame);
-            let number = self.record.feedbacks.lock().request(frame);
-            if let Some(number) = number {
+            if let Some(number) = commit.feedback {
                 let _feedback = presented.time.manager.feedback(
                     &self.surface.0,
                     &self.queue,
@@ -186,18 +184,32 @@ impl flui_platform::SurfaceTarget for WaylandSurface {
                 );
             }
         }
-        let Some(ticket) = self.record.arm_callback(Instant::now()) else {
-            return;
-        };
-        let confirms = self.record.feedbacks.lock().arm();
         let _callback = self.surface.0.frame(
             &self.queue,
             ArmedCallback {
                 record: Arc::clone(&self.record),
-                confirms,
-                ticket,
+                callback: commit.callback,
             },
         );
+    }
+
+    /// The refresh is this frame's, and no tick's, from here on.
+    fn frame_sent_notify(&self, frame: flui_foundation::FrameStamp) {
+        self.record.commits.lock().turns.sent(frame);
+    }
+
+    /// What the window's next frame needs is guessed by what this one took.
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        self.record.commits.lock().turns.gpu(time);
+    }
+
+    /// A tick has the refresh that no frame of the window needs.
+    fn tick_has_room(&self, interval: Duration) -> bool {
+        (self.record.commits.lock()).tick_has_room(Instant::now(), interval)
+    }
+
+    fn tick_settled_notify(&self) {
+        self.record.commits.lock().turns.tick_settled();
     }
 
     /// Records the keep and changes nothing else: a keep may come while
@@ -213,14 +225,13 @@ impl flui_platform::SurfaceTarget for WaylandSurface {
         let _first = self.retirement.keep_past_close();
     }
 
-    /// A configure that waits for the frame under way to present waits
-    /// no more: that frame will not present, so the frame drawn at the
-    /// configure's size starts at the window's next turn.
-    fn frames_settled_notify(&self, _frame: Option<flui_foundation::FrameStamp>) {
+    /// The window's next frame, and a configure that waits for one, wait no
+    /// more for this frame to present.
+    fn frames_settled_notify(&self, frame: Option<flui_foundation::FrameStamp>) {
         if self.retirement.is_retired() {
             return;
         }
-        self.record.configure_commit.lock().frames_settled();
+        self.record.commits.lock().turns.settled(frame);
     }
 }
 
@@ -239,7 +250,7 @@ impl flui_platform::RedrawRequester for WaylandRedraw {
             return;
         }
         if let Some(record) = self.record.upgrade() {
-            record.redraw.store(true, Ordering::Release);
+            record.asked.ask();
             if let Some(waker) = self.waker.upgrade() {
                 waker.wake();
             }
@@ -258,7 +269,7 @@ impl Dispatch<WlCallback, ArmedCallback> for WaylandState {
         _: &QueueHandle<Self>,
     ) {
         if let wl_callback::Event::Done { .. } = event {
-            armed.record.callback_done(armed.ticket, armed.confirms);
+            armed.record.callback_done(armed.callback);
         }
     }
 }
@@ -289,24 +300,28 @@ impl Dispatch<WpPresentationFeedback, PresentedCommit> for WaylandState {
                 ..
             } => (tv_sec_hi, tv_sec_lo, tv_nsec, refresh),
             wp_presentation_feedback::Event::Discarded => {
-                commit.record.feedbacks.lock().discarded(commit.number);
+                commit.record.commits.lock().discarded(commit.number);
                 return;
             }
             _ => return,
         };
-        let frame = commit.record.feedbacks.lock().presented(commit.number);
-        let (Some(frame), Some(shown), Some(now)) = (
-            frame,
+        // A zero refresh, a variable rate, is none, as is one outside a cadence.
+        let refresh = Duration::from_nanos(u64::from(refresh));
+        let refresh = flui_platform::RefreshPeriod::try_from(refresh).ok();
+        let (Some(shown), Some(now)) = (
             presented::shown_at(tv_sec_hi, tv_sec_lo, tv_nsec),
             commit.to.time.clock.now(),
         ) else {
+            commit.record.commits.lock().discarded(commit.number);
+            return;
+        };
+        let period = refresh.map(flui_platform::RefreshPeriod::get);
+        let began = instant_of(now, shown).unwrap_or_else(Instant::now);
+        let Some(frame) = (commit.record.commits.lock()).seen(commit.number, began, period) else {
             return;
         };
         let mut report = flui_platform::FramePresented::new(frame, rebased(now, shown));
-        // A zero refresh, a variable rate, is none, as is one outside a cadence.
-        if let Ok(refresh) = flui_platform::RefreshPeriod::try_from(
-            std::time::Duration::from_nanos(u64::from(refresh)),
-        ) {
+        if let Some(refresh) = refresh {
             report = report.refresh(refresh);
         }
         commit.to.reports.report(report);

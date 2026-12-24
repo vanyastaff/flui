@@ -44,8 +44,13 @@ pub(crate) enum ChainState {
     /// It holds so many presents, those on their way to it among them, and has `room`
     /// for one more or not. The display takes one at each refresh.
     Holds { presents: u32, room: bool },
+    /// A compositor took the last present out of it, to show it from the refresh nearest to
+    /// `seen` on, which may be long ago; there is room for the next.
+    #[cfg(any(wayland_host, test))]
+    Shows { seen: Instant },
     /// Nothing says what it holds, or the frame is not for it: it waits for nothing and
     /// tells nothing.
+    #[cfg(any(windows, x11_host, test))]
     Unawaited,
 }
 
@@ -59,6 +64,9 @@ pub(crate) struct Asked {
     /// When the chain let go of a present that it still held at the last ask; `None` where
     /// it did not, or the host's thread was busy as it did and cannot say when.
     pub(crate) left: Option<Instant>,
+    /// How long before a refresh the system takes the presents it shows then, as far as it
+    /// says so: a compositor draws all windows after that.
+    pub(crate) taken_before: Duration,
     /// When the frame was asked for first; `None` where nobody knows.
     pub(crate) wanted: Option<Instant>,
     /// The renderer drew on its own since the window's last frame, so what the chain
@@ -419,7 +427,9 @@ const NO_REFRESH: Plan = Plan {
 pub(crate) struct FrameLead {
     needs: Needs,
     unseen: Unseen,
-    /// What the two come to, in steps; `None` until the time of a frame is told.
+    /// [`Asked::taken_before`], in steps, as the last frame asked.
+    taken_before: usize,
+    /// What the first two come to, in steps; `None` until the time of a frame is told.
     lead: Option<usize>,
     /// How many steps the last frames after a rest took: the longest, a step less at each
     /// since.
@@ -509,6 +519,14 @@ impl Refreshes {
         u32::try_from(until.as_nanos() / self.period.as_nanos().max(1)).unwrap_or(u32::MAX)
     }
 
+    /// How many refreshes begin until the one that shows what a compositor took, that one with
+    /// it: the one nearest `at` or before it, since a busy thread hears of it late, by which
+    /// `at` is late too, and never early.
+    fn count_heard(self, at: Instant) -> u32 {
+        let until = (at + self.period / 4).saturating_duration_since(self.last);
+        u32::try_from(until.as_nanos() / self.period.as_nanos().max(1)).unwrap_or(u32::MAX)
+    }
+
     fn after(self, refreshes: u32) -> Instant {
         self.last + self.period.saturating_mul(refreshes)
     }
@@ -524,10 +542,16 @@ impl FrameLead {
     /// was due was late.
     pub(crate) fn asked(&mut self, asked: Asked, now: Instant) -> Option<Instant> {
         self.plan = None;
-        let ChainState::Holds { presents, room } = asked.chain else {
-            self.wait = None;
-            self.started.clear();
-            return Some(now);
+        let (mut presents, room, shown) = match asked.chain {
+            ChainState::Holds { presents, room } => (presents, room, None),
+            #[cfg(any(wayland_host, test))]
+            ChainState::Shows { seen } => (u32::from(seen > now), true, Some(seen)),
+            #[cfg(any(windows, x11_host, test))]
+            ChainState::Unawaited => {
+                self.wait = None;
+                self.started.clear();
+                return Some(now);
+            }
         };
         let mut wait = self.wait.unwrap_or(Wait {
             since: now,
@@ -552,6 +576,7 @@ impl FrameLead {
         if asked.drawn_between {
             self.started.clear();
         }
+        self.taken_before = steps_of(asked.taken_before, period);
         let counts = |at: &Instant| {
             now.saturating_duration_since(*at) <= COUNTED
                 && at.saturating_duration_since(now) <= period
@@ -568,8 +593,15 @@ impl FrameLead {
                     // The word of this refresh came.
                     refreshes.near = Near::Neither;
                 }
-                if let Some(left) = left.filter(|_| !asked.drawn_between) {
-                    self.last_seen_at(left + period * presents, period);
+                let mut seen = left.map(|left| left + period * presents);
+                if let Some(shown) = shown {
+                    // Nothing more is to be heard of it.
+                    refreshes.near = Near::Neither;
+                    presents = refreshes.count_heard(shown);
+                    seen = Some(shown.min(refreshes.after(presents)));
+                }
+                if let Some(seen) = seen.filter(|_| !asked.drawn_between) {
+                    self.last_seen_at(seen, period);
                 }
                 let last_seen = self
                     .last_due
@@ -586,7 +618,7 @@ impl FrameLead {
             }
             // It waits until the chain lets go of a present, which is a refresh, and no longer
             // than a frame in time takes for that.
-            None if presents > 0 && self.lead.is_none_or(|lead| lead <= STEPS) => {
+            None if presents > 0 && self.before_refresh(self.lead.unwrap_or(0)) <= STEPS => {
                 (wait.since + period * 5 / 2, NO_REFRESH)
             }
             None => (now, NO_REFRESH),
@@ -629,11 +661,13 @@ impl FrameLead {
         now: Instant,
     ) -> (Instant, Plan) {
         let ahead = presents.saturating_sub(u32::from(refreshes.near == Near::After));
+        // One that takes longer than a full lead is seen later, so nothing caps these.
+        let lead = |steps| span(steps + self.taken_before, refreshes.period);
         let window = self.lead.unwrap_or(STEPS);
         let takes = (self.rested).map_or(window, |steps| steps + self.unseen.steps);
         // The first refresh for which one that starts then and takes so many steps is done.
         let due = |starts: Instant, steps| {
-            let done = starts + span(steps, refreshes.period);
+            let done = starts + lead(steps);
             refreshes.first_from(done).max(refreshes.after(ahead + 1))
         };
         let starts = if ahead == 0 {
@@ -643,8 +677,8 @@ impl FrameLead {
             // start a little late. What the compositor needs before a refresh is not in it,
             // and the window's lead, a refresh until that is known, allows for it.
             let careful = takes + 2;
-            let lead = span(careful.max(window), refreshes.period);
-            let latest = due(now, careful).checked_sub(lead).unwrap_or(now);
+            let steps = careful.max(window);
+            let latest = due(now, careful).checked_sub(lead(steps)).unwrap_or(now);
             before.map_or(latest, |before| before.min(latest))
         };
         let plan = Plan {
@@ -689,21 +723,21 @@ impl FrameLead {
         } else {
             STEPS
         };
-        let steps = self.lead.unwrap_or(unknown);
+        let steps = self.before_refresh(self.lead.unwrap_or(unknown));
         let lead = span(steps, refreshes.period);
         let latest = due.checked_sub(lead).unwrap_or(now);
         // The wait for room is no part of the frame's time: no lead shortens it.
         let planned = latest.max(ready.since()).min(now);
+        // Without what the system takes of it.
+        let given = |steps: usize, longest| GivenLead {
+            steps: steps.saturating_sub(self.taken_before),
+            longest,
+        };
         let given = if planned <= latest {
-            Some(GivenLead {
-                steps,
-                longest: false,
-            })
+            Some(given(steps, false))
         } else {
-            (ready.wanted <= latest).then(|| GivenLead {
-                steps: steps_of(due.saturating_duration_since(planned), refreshes.period),
-                longest: true,
-            })
+            let there_was = steps_of(due.saturating_duration_since(planned), refreshes.period);
+            (ready.wanted <= latest).then(|| given(there_was, true))
         };
         // Whatever makes one frame late may make the next ones so too. As many as fill the
         // chain start as soon as there is room, so that no more is lost than without a lead.
@@ -721,7 +755,7 @@ impl FrameLead {
     }
 
     /// The refresh the frame that waits for its time is to be seen at, where one is known.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, wayland_host, test))]
     pub(crate) fn due(&self) -> Option<Instant> {
         self.plan.and_then(|plan| plan.due)
     }
@@ -739,8 +773,15 @@ impl FrameLead {
     #[cfg(any(windows, test))]
     pub(crate) fn starts_early(&self) -> bool {
         (self.wait).is_none_or(|wait| {
-            wait.room && (wait.presents == 0 || self.lead.is_none_or(|lead| lead > STEPS))
+            let long = |lead| self.before_refresh(lead) > STEPS;
+            wait.room && (wait.presents == 0 || self.lead.is_none_or(long))
         })
+    }
+
+    /// How many steps before its refresh a frame starts that takes so many `steps`: the system
+    /// takes it for the refresh a while before.
+    fn before_refresh(&self, steps: usize) -> usize {
+        (steps + self.taken_before).min(FULL)
     }
 
     /// The frame starts, on a display that refreshes every `period`; as an `overrun`
@@ -935,6 +976,9 @@ mod tests {
         sooner: Option<(u64, u64)>,
         /// How many presents the chain holds.
         depth: usize,
+        /// A compositor takes the window's presents, so long before each refresh. It has room
+        /// for the next one then, and tells when each is seen.
+        compositor: Option<u64>,
         /// The window starts its frames as late as they allow, or as soon as there is room.
         leads: bool,
     }
@@ -951,8 +995,23 @@ mod tests {
         takes: 0,
         sooner: None,
         depth: 2,
+        compositor: None,
         leads: true,
     };
+
+    impl Setting {
+        /// When the word comes that the compositor took the present seen at a refresh.
+        fn called(self, seen: u64) -> Option<u64> {
+            Some(seen * self.refresh - self.compositor? + heard(self, seen + 1))
+        }
+
+        /// How long before the refresh that word came for one seen `last`, in microseconds, and
+        /// nothing where none was.
+        fn taken_before(self, last: Option<u64>) -> u64 {
+            let called = last.and_then(|seen| Some(seen * self.refresh - self.called(seen)?));
+            called.unwrap_or(0)
+        }
+    }
 
     /// How long after the refresh `number` began the word comes that a present left the
     /// chain.
@@ -1041,7 +1100,8 @@ mod tests {
                 .rev()
                 .take_while(|seen| **seen > known)
                 .count();
-            let room = presents < setting.depth;
+            let called = self.seen.last().and_then(|seen| setting.called(*seen));
+            let room = called.map_or(presents < setting.depth, |called| now >= called);
             let taken = self.seen.iter().rev().find(|seen| **seen <= known).copied();
             let told = |taken: Option<u64>| {
                 let (taken, off) = (taken?, setting.told?);
@@ -1058,12 +1118,22 @@ mod tests {
                     (told(self.counted), slept.then_some(at(now)))
                 };
                 let asked = Asked {
-                    chain: ChainState::Holds {
-                        presents: u32::try_from(presents).unwrap(),
-                        room,
+                    chain: match (called, taken.or(self.counted)) {
+                        (Some(called), Some(_)) if room => ChainState::Shows {
+                            seen: at(if presents == 0 {
+                                taken.unwrap() * refresh
+                            } else {
+                                called + setting.taken_before(taken)
+                            }),
+                        },
+                        _ => ChainState::Holds {
+                            presents: u32::try_from(presents).unwrap(),
+                            room,
+                        },
                     },
                     refreshed,
                     left,
+                    taken_before: Duration::from_micros(setting.taken_before(taken)),
                     wanted: Some(at(if setting.events.is_some() {
                         newest
                     } else {
@@ -1089,7 +1159,10 @@ mod tests {
                     .take_while(|seen| **seen > known)
                     .last()
                     .filter(|_| !setting.leads || self.lead.awaits_chain())
-                    .map(|seen| seen * refresh + heard(setting, *seen));
+                    .map(|seen| seen * refresh + heard(setting, *seen))
+                    .into_iter()
+                    .chain(called.filter(|called| *called > now))
+                    .min();
                 let timer = starts.map(|starts| {
                     let wait = (starts - at(now)).as_micros();
                     now + u64::try_from(wait).unwrap() + 1 + noise.below(setting.wakes)
@@ -1106,7 +1179,7 @@ mod tests {
             self.times.presents(frame(epoch), at(presented));
             self.gpu_free = presented.max(self.gpu_free) + work.drawn;
             let before = self.seen.last().copied().unwrap_or(0);
-            let taken = self.gpu_free + setting.takes;
+            let taken = self.gpu_free + setting.compositor.unwrap_or(0) + setting.takes;
             let mut seen = taken.div_ceil(refresh).max(before + 1);
             if let Some((every, long)) = setting.sooner {
                 let one_of_them = Noise(seen * 7919 + 3).below(every) == 0;
@@ -1371,6 +1444,44 @@ mod tests {
                         );
                         assert!(run.lost <= 9 && run.age <= most, "{named}");
                     }
+                }
+            }
+        }
+    }
+
+    /// A compositor takes what a refresh shows some time before it, a millisecond or nearly a
+    /// whole refresh, and nothing tells the time but its own word as it did. Frames start as
+    /// late for that moment, and as few refreshes are lost as where each starts at that word.
+    /// Red-check: leave the compositor's time out of the lead, and the frames of a device
+    /// without a clock miss up to a third of their refreshes; count the presents in the chain
+    /// in place of when the last one is seen, and the ones a refresh late miss as many.
+    #[test]
+    fn a_frame_starts_as_late_as_a_compositor_takes_it() {
+        for (refresh, works) in [
+            (6944, &[[1800, 1200]][..]),
+            (16_667, &[[1800, 1200], [5000, 3800], [3000, 9000]]),
+        ] {
+            for before in [500, 2000, refresh / 2, refresh - 500] {
+                for (&[built, drawn], timed) in
+                    works.iter().flat_map(|work| [(work, true), (work, false)])
+                {
+                    let setting = Setting {
+                        refresh,
+                        timed,
+                        tells_each: true,
+                        compositor: Some(before),
+                        ..SETTING
+                    };
+                    let run =
+                        |leads| window(Setting { leads, ..setting }, &about(built, drawn), 2000);
+                    let [full, lead] = [run(false), run(true)];
+                    let named = format!(
+                        "{built} and {drawn} us at {refresh}, taken {before} before, timed {timed}: \
+                         {lead:?}, not {full:?}"
+                    );
+                    assert!(lead.lost <= full.lost + 5, "{named}");
+                    let longest = ((built + drawn) * 130 + before * 100) / refresh;
+                    assert!(lead.age <= (longest + 25).min(full.age), "{named}");
                 }
             }
         }
@@ -1659,6 +1770,7 @@ mod tests {
             },
             refreshed,
             left: Some(now),
+            taken_before: Duration::ZERO,
             wanted,
             drawn_between: false,
         };
@@ -1727,6 +1839,40 @@ mod tests {
         );
     }
 
+    /// So does the first one after a rest behind a compositor, and it is for the refresh that
+    /// the compositor still takes it for.
+    /// Red-check: leave out when the compositor takes it, and it is due at the refresh that
+    /// shows it only where nothing is in its way.
+    #[test]
+    fn a_frame_after_a_rest_is_due_as_the_compositor_takes_it() {
+        for (taken_before, due) in [(2, 6), (8, 7)] {
+            let (mut lead, refresh) = learned(Duration::from_millis(3));
+            let rested = refresh + REFRESH * 5;
+            let now = rested + Duration::from_millis(1);
+            let asked = Asked {
+                chain: ChainState::Shows { seen: refresh },
+                refreshed: Some(rested),
+                left: None,
+                taken_before: Duration::from_millis(taken_before),
+                wanted: Some(now),
+                drawn_between: false,
+            };
+            assert_eq!(
+                lead.asked(asked, now),
+                Some(now),
+                "{taken_before} ms before"
+            );
+            let start = lead
+                .starts(false, Some(REFRESH))
+                .expect("a refresh is known");
+            assert_eq!(
+                start.due,
+                Some(refresh + REFRESH * due),
+                "{taken_before} ms before"
+            );
+        }
+    }
+
     /// The first frame after a rest beside an animation the renderer draws alone starts in
     /// time for the refresh after the presents in the chain, which are not the window's, by
     /// how long such a frame took before; and at once where nobody takes those presents.
@@ -1744,6 +1890,7 @@ mod tests {
                 },
                 refreshed: Some(told),
                 left: Some(told),
+                taken_before: Duration::ZERO,
                 wanted: Some(now),
                 drawn_between: true,
             };
@@ -2047,6 +2194,7 @@ mod tests {
             },
             refreshed: Some(refreshed),
             left: Some(refreshed),
+            taken_before: Duration::ZERO,
             wanted: Some(refreshed),
             drawn_between,
         }
@@ -2097,6 +2245,7 @@ mod tests {
             chain: ChainState::Unawaited,
             refreshed: Some(refresh),
             left: None,
+            taken_before: Duration::ZERO,
             wanted: None,
             drawn_between: false,
         };

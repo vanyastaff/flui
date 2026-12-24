@@ -166,8 +166,8 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// until the next one is due, since the window's frame may turn out to have nothing
     /// to draw.
     ///
-    /// On Win32 a tick would otherwise take the room in the swap chain that the
-    /// window's next frame waits for, at every refresh. `true`, the default, where
+    /// On Win32 and Wayland a tick would otherwise take the room in the swap chain, or the
+    /// commit, that the window's next frame waits for, at every refresh. `true`, the default, where
     /// no frame of the window waits for what a tick takes. A target that wraps
     /// another passes it on.
     fn tick_has_room(&self, _interval: Duration) -> bool {

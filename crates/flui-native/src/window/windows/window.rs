@@ -1925,7 +1925,7 @@ impl WindowsWindow {
 
     /// Close the window without asking the veto: a close command is not a
     /// close request.
-    fn close_window(&self) {
+    pub(super) fn close_window(&self) {
         match super::proc::handle_names(self.hwnd, self.installed) {
             // The wrapper is on the thread that created its window: it is
             // neither `Send` nor `Sync`.

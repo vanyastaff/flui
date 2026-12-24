@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use flui_foundation::{FrameStamp, SurfaceGeneration};
 use flui_platform::{CapabilityAbsence, WindowCapabilities, WindowCapability};
+use web_time::Instant;
 
 /// How many feedbacks a surface keeps the frame of until the compositor
 /// answers: more than a compositor holds commits of one surface.
@@ -35,11 +36,28 @@ pub(crate) struct CommitFeedbacks {
     /// The number of the newest request.
     newest: u64,
     /// The feedbacks asked and not yet answered or forgotten, oldest first.
-    outstanding: VecDeque<(u64, FrameStamp)>,
+    outstanding: VecDeque<Feedback>,
     /// The newest request a fired frame callback confirmed committed.
     confirmed: u64,
     /// The surface generation of the frames asked for.
     generation: Option<SurfaceGeneration>,
+}
+
+/// A feedback the surface asked for.
+#[derive(Clone, Copy, Debug)]
+struct Feedback {
+    number: u64,
+    frame: FrameStamp,
+    /// When the frame callback of the same present was answered.
+    taken: Option<Instant>,
+}
+
+/// What a commit showed that was seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeenCommit {
+    pub(crate) frame: FrameStamp,
+    /// When the compositor took it, as its own frame callback said.
+    pub(crate) taken: Option<Instant>,
 }
 
 impl CommitFeedbacks {
@@ -49,7 +67,7 @@ impl CommitFeedbacks {
     /// when it asks for none.
     pub(crate) fn request(&mut self, frame: Option<FrameStamp>) -> Option<u64> {
         let confirmed = self.confirmed;
-        self.outstanding.retain(|&(number, _)| number <= confirmed);
+        (self.outstanding).retain(|asked| asked.number <= confirmed);
         if let Some(frame) = frame
             && self.generation != Some(frame.surface_generation)
         {
@@ -61,7 +79,11 @@ impl CommitFeedbacks {
         if self.outstanding.len() == FEEDBACKS_KEPT {
             self.outstanding.pop_front();
         }
-        self.outstanding.push_back((self.newest, frame));
+        self.outstanding.push_back(Feedback {
+            number: self.newest,
+            frame,
+            taken: None,
+        });
         Some(self.newest)
     }
 
@@ -71,25 +93,26 @@ impl CommitFeedbacks {
         (self.newest > 0).then_some(self.newest)
     }
 
-    /// A frame callback armed at request `through` fired: the commits of
+    /// A frame callback armed at request `through` fired at `now`: the commits of
     /// that request and every earlier one happened.
-    pub(crate) fn confirm(&mut self, through: u64) {
+    pub(crate) fn confirm(&mut self, through: u64, now: Instant) {
         self.confirmed = self.confirmed.max(through);
+        if let Some(asked) = (self.outstanding.iter_mut()).find(|asked| asked.number == through) {
+            asked.taken = Some(now);
+        }
     }
 
-    /// Feedback `number` was presented: the frame its present carried,
+    /// Feedback `number` was presented: what its present carried,
     /// once; `None` for a feedback forgotten.
-    pub(crate) fn presented(&mut self, number: u64) -> Option<FrameStamp> {
-        let position = self
-            .outstanding
-            .iter()
-            .position(|&(kept, _)| kept == number)?;
-        self.outstanding.remove(position).map(|(_, frame)| frame)
+    pub(crate) fn presented(&mut self, number: u64) -> Option<SeenCommit> {
+        let position = (self.outstanding.iter()).position(|asked| asked.number == number)?;
+        let Feedback { frame, taken, .. } = self.outstanding.remove(position)?;
+        Some(SeenCommit { frame, taken })
     }
 
     /// Feedback `number` was discarded: no answer will name its frame.
     pub(crate) fn discarded(&mut self, number: u64) {
-        self.outstanding.retain(|&(kept, _)| kept != number);
+        self.outstanding.retain(|asked| asked.number != number);
     }
 }
 
@@ -164,6 +187,10 @@ mod tests {
         )
     }
 
+    fn shown(feedbacks: &mut CommitFeedbacks, number: u64) -> Option<FrameStamp> {
+        feedbacks.presented(number).map(|commit| commit.frame)
+    }
+
     /// A feedback reports the frame of the commit it was asked with: one
     /// whose present was never confirmed committed when the next present
     /// asks is forgotten, so it never claims the next commit; one
@@ -180,7 +207,7 @@ mod tests {
             None,
             "the failed present's feedback claims the next commit"
         );
-        assert_eq!(feedbacks.presented(second), Some(frame(2, 1)));
+        assert_eq!(shown(&mut feedbacks, second), Some(frame(2, 1)));
         assert_eq!(feedbacks.presented(second), None, "reported once");
 
         // A callback armed with a present confirms its commit: that
@@ -188,9 +215,9 @@ mod tests {
         let third = feedbacks.request(Some(frame(3, 1))).expect("asked");
         let callback = feedbacks.arm().expect("a callback armed");
         assert!(callback > armed);
-        feedbacks.confirm(callback);
+        feedbacks.confirm(callback, Instant::now());
         let fourth = feedbacks.request(Some(frame(4, 1))).expect("asked");
-        assert_eq!(feedbacks.presented(third), Some(frame(3, 1)));
+        assert_eq!(shown(&mut feedbacks, third), Some(frame(3, 1)));
         feedbacks.discarded(fourth);
         assert_eq!(feedbacks.presented(fourth), None, "discarded");
     }
@@ -203,10 +230,10 @@ mod tests {
         let mut feedbacks = CommitFeedbacks::default();
         let old = feedbacks.request(Some(frame(1, 1))).expect("asked");
         let callback = feedbacks.arm().expect("a callback armed");
-        feedbacks.confirm(callback);
+        feedbacks.confirm(callback, Instant::now());
         let new = feedbacks.request(Some(frame(2, 2))).expect("asked");
         assert_eq!(feedbacks.presented(old), None, "the old surface's");
-        assert_eq!(feedbacks.presented(new), Some(frame(2, 2)));
+        assert_eq!(shown(&mut feedbacks, new), Some(frame(2, 2)));
         assert_eq!(feedbacks.request(None), None, "a lent present asks nothing");
     }
 }

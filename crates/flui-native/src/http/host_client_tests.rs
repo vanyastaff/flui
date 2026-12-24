@@ -144,6 +144,47 @@ fn a_body_is_held_to_what_its_head_says() {
     assert!(matches!(cut, Err(HttpError::Protocol { .. })), "{cut:?}");
 }
 
+/// A connection that is reset inside a body breaks the response, as one that is
+/// closed there does, though the stack says that a connection failed.
+/// Red-check: hand on what the stack says of a read, and it failed to connect.
+/// What `NSURLSession` says of a reset has not been run.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_connection_reset_inside_a_body_breaks_the_response() {
+    use std::io::Read as _;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
+    let address = listener.local_addr().expect("a bound listener has one");
+    let (answered, head_arrived) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("the client connects");
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).expect("the request's head");
+            head.extend(byte);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\ncut")
+            .expect("the client listens");
+        head_arrived.recv().expect("the client has the head");
+        // A socket closed over bytes it did not read, the request's body, resets.
+    });
+    let client = HostClient::new();
+    let url = flui_platform::http::HttpUrl::try_new(&format!("http://{address}/"));
+    let url = url.expect("an address");
+    let request = HttpRequest::new(Method::Post, url).body(b"unread".to_vec());
+    let body = block_on(async {
+        let response = client.send(request).await.expect("the head");
+        answered.send(()).expect("the server waits");
+        response.into_body().into_bytes().await
+    });
+    server.join().expect("the server ends");
+    assert!(matches!(body, Err(HttpError::Protocol { .. })), "{body:?}");
+}
+
 /// A connection the server ends before any byte of an answer failed to
 /// connect: the cut above is a broken response only because its head came.
 /// Pinned where it ran, on `NSURLSession`; what WinHTTP and ureq answer has

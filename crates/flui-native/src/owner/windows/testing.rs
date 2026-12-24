@@ -114,6 +114,8 @@ impl ClassWindows for NoWindows {
 
     fn paint_invalid(&self) {}
 
+    fn release(&self) {}
+
     #[cfg(feature = "single-instance")]
     fn shows_any(&self) -> bool {
         false
