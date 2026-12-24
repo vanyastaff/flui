@@ -2,8 +2,8 @@
 //!
 //! One fullscreen downsample pipeline per texture format and way of averaging
 //! ([`MipmapPipeline`]). The [`TextureCache`](super::texture_cache::TextureCache) generates mip
-//! levels `1..mip_level_count` on the GPU by averaging the texels of the level before two by
-//! two: each channel by itself where the texels are opaque or premultiplied, and weighed by
+//! levels `1..mip_level_count` on the GPU as the mean of the texels each covers in the
+//! level before: each channel by itself where the texels are opaque or premultiplied, and weighed by
 //! their alpha where they are straight. A draw finds its pipeline as every other does
 //! (ADR-0513 §2): a warm-up built it, or the frame does.
 

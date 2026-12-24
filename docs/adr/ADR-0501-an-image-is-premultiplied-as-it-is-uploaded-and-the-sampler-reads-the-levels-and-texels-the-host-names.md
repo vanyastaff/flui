@@ -18,7 +18,7 @@
   its image through the sampler too, where it weighed its texels one by one)
 - **Revised:** 2026-12-24 (§7, and with it §2, §6, Consequences and Confirmation: small images drawn at
   `Medium` and `High` share an atlas page that has their levels, where each took a texture of its own; and
-  an odd side of a generated level is averaged by area, §2)
+  a chained texture lies in whole cells and an odd side of a generated level is averaged by area, §2)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
   `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
@@ -86,9 +86,10 @@ pixel and every picture is still the one the walk draws.
 - `TexelAlpha` says it for each texture: `Opaque`, `Premultiplied` or `Straight`. The upload reads the
   bytes once: an image whose every texel is opaque is uploaded as it is, one of `RGBA8` pixels is
   premultiplied in the copies it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
-  halves premultiplied texels as they are and straight ones weighed by their alpha). The scan and the
-  copy run where the upload does, in the frame that first draws the image, by rows of 256 KB at a time
-  (`write_in_bands`), so an image is never held twice beside the queue's own copy.
+  halves premultiplied texels as they are and straight ones weighed by their alpha). The scan runs over
+  the whole image, and the copy after it by bands of 256 KB (`write_in_bands`), where the upload does, in
+  the frame that first draws the image: beside the image and the queue's own copy of it no third is
+  held. An image packed into the atlas is copied whole, at most 256 KB.
 - An image of wide-gamut half floats stays straight, since its sixteen-bit product is a conversion of
   every channel each way, and so does one in a `KTX2` container, whose levels its author made: a
   translucent one of either is rare beside decoded bytes.
@@ -112,6 +113,14 @@ pixel and every picture is still the one the walk draws.
   part of it that lies under the new texel: two along an even side, three along an odd one, whose next
   level has a texel for a little more than two (`mipmap_downsample.wgsl`). Two taps there leave a part of
   the texels out.
+- A decoded image without a range that a draw reads with a chain takes a texture whose sides are whole
+  cells of 16 texels, its last column and row repeated over the rest, as on a page of levels (§7): its
+  first four levels lie on whole texels of level zero, so a sprite whose sides and place are even keeps
+  its last column at a half. In a sheet of 255 texels each texel of the next level would cover 2.008,
+  the last one of a sprite a sliver of its neighbour, and the read, which takes nothing from a neighbour,
+  would leave the sprite's last column out. An image with a range (its gain map is mapped over the whole
+  texture), an image shader (a sampler that wraps would read the repeats) and a 3D material keep the
+  image's own sides, and with them the levels above. So does a side whose cells pass the device's limit.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
   least three quarters of the source's span there and a whole texel, or two texels, or all of the source,
@@ -156,7 +165,7 @@ pixel and every picture is still the one the walk draws.
 ### §6. The image shader
 
 - `Shader::Image` asks for `TextureKey::standalone`: the draw's premultiplied entry, never packed into
-  the atlas. An image whose own draw is not packed either (a large one or one with a range)
+  the atlas or into whole cells. An image whose own draw is in neither (a large one at `Low`, one with a range)
   serves both from one texture.
 - The sampler tiles. `samplers::Tiling` gives each axis its tile mode as a hardware address mode
   (`ClampToEdge`, `Repeat`, `MirrorRepeat`), so a tile's last texel is interpolated with the first of the
@@ -192,10 +201,7 @@ pixel and every picture is still the one the walk draws.
 - The CPU averages the levels as the image is packed (`PackedLevels`), at most 87 296 texels, and writes
   them with the page's other uploads. A chain on the GPU is a pass a level of each image.
 - A level is the mean of two by two of the one before, and an odd last texel is its own mean, so the
-  levels of a page lie on whole texels of level zero. A chain of its own fits each level to the whole side
-  (§2), and is the sharper of the two where an image of an odd side is shown at half of it
-  (`an_odd_image_shows_the_mean_of_its_texels`).
-- The first page of levels is 1024 texels a side, 5.6 MB, and each one after it 2048. Four pages of each
+  levels of a page lie on whole texels of level zero, as those of a texture in whole cells do (§2).
   kind are kept; an image past them has a texture and a chain of its own.
 - An image shown at under a thirty-second of its size is read from the last level and aliases: it is then
   at most eight pixels.
@@ -224,6 +230,11 @@ pixel and every picture is still the one the walk draws.
   image's once more, a band of rows at a time: 24 translucent images of 1023 texels a side take 70 ms of
   the container's CPU in an optimised build, the queue's copies of them included, where one copy of each
   whole image took 91.
+- **Bad:** wgpu clears a texture before the first write that covers a part of it, so one written by bands
+  is written twice on the GPU, and each band is a staging buffer of the queue's.
+- **Bad:** an image whose side is no multiple of 16 takes up to 15 more columns and rows with a chain, 3 %
+  of 1000 texels a side, and one drawn by an image draw and by an image shader at `Medium` or `High` then
+  holds two textures.
 - **Bad:** an image drawn both by an image draw and by a fragment program or a 3D material holds two
   textures, even where every texel is opaque: the key is made before the bytes are read. So does a small
   one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.
