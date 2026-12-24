@@ -114,7 +114,8 @@ they are requests, not facts. `AspectRatio` is two `NonZeroU32` terms in lowest 
 wins over a level while it lasts: a window kept above or below the others is shown on top of its
 display while fullscreen, keeps its level in the snapshot, and is stacked by that level again
 when it leaves fullscreen, on every host that has both. A host
-without them natively builds them (`Emulated`: Win32 holds the `WM_SIZING` rectangle).
+without them natively builds them (`Emulated`: Win32 holds the `WM_SIZING` rectangle, at a
+proportion within the limits of both sides).
 
 ### 4. A live resize is the user's interaction
 

@@ -127,6 +127,13 @@ impl FrameTurns {
         }
     }
 
+    /// The frame that started last waits before it is presented, though it is drawn: no frame
+    /// after it needs as long.
+    #[cfg(windows)]
+    pub(crate) fn frame_is_held_back(&mut self) {
+        self.times.leaves_out_started();
+    }
+
     /// What the window's thread waits for, if for anything.
     #[cfg(any(windows, test))]
     pub(crate) fn awaits(&self) -> Option<Awaits> {

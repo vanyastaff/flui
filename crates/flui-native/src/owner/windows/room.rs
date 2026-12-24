@@ -33,7 +33,8 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 use super::deadline_wait::{serve_sent_messages, wait_until_sent_message};
 use crate::owner::counted_room::CountedRoom;
 use crate::owner::frame_hold::{Begun, FrameHold, RoomWait, ShownWait};
-use crate::owner::frame_lead::{Asked, ChainState};
+use crate::owner::frame_lead::{Asked, ChainState, beside_refreshes};
+use crate::owner::frame_pace::FramePace;
 
 /// The room in the swap chain of one window: told of the chain and its presents
 /// by the thread that presents, read by the window's.
@@ -53,8 +54,14 @@ struct Kept {
     /// When a refresh began that showed a present of this chain, the newest its
     /// statistics told of.
     refreshed: Option<Instant>,
+    /// The same by this chain or the ones before it: the display they are shown on goes on.
+    display_refreshed: Option<Instant>,
+    /// How often that display refreshes, as the window's last frame started.
+    period: Option<Duration>,
     /// When the thread woke that slept for the signal, until the next ask.
     woke: Option<Instant>,
+    /// The window takes the size of a frame once that is presented ([`BeforeSize`]).
+    before_size: bool,
 }
 
 /// A wait that ends sooner found what it waited for there already.
@@ -110,6 +117,9 @@ impl SwapChainRoom {
             signal: signal.map(Arc::new),
             latency,
             count,
+            display_refreshed: kept.display_refreshed,
+            period: kept.period,
+            before_size: kept.before_size,
             ..Kept::default()
         };
     }
@@ -195,7 +205,8 @@ impl SwapChainRoom {
     /// The chain's statistics tell of a present shown at the refresh that `began` then,
     /// or start anew, as they do on another display.
     pub(crate) fn showed(&self, began: Option<Instant>) {
-        self.0.lock().refreshed = began;
+        let mut kept = self.0.lock();
+        (kept.refreshed, kept.display_refreshed) = (began, began);
     }
 
     /// When a refresh of the display the chain is shown on began, the newest told.
@@ -237,6 +248,20 @@ impl SwapChainRoom {
     /// A step of a resize ended without that wait.
     pub(crate) fn step_skips_display(&self) {
         self.0.lock().shown.skips();
+    }
+
+    /// The window's thread draws the frame it started, of a size the window takes only once
+    /// that is presented, until the answer is dropped.
+    pub(crate) fn frames_come_before_size(&self) -> BeforeSize<'_> {
+        let mut kept = self.0.lock();
+        kept.before_size = true;
+        kept.count.turns.frame_is_held_back();
+        BeforeSize(self)
+    }
+
+    /// Whether a present now is of a frame whose size the window takes after it.
+    pub(crate) fn is_before_size(&self) -> bool {
+        self.0.lock().before_size
     }
 
     /// The chain was waited for until it is empty, and is not.
@@ -294,7 +319,19 @@ impl SwapChainRoom {
 
     /// A frame has `begun` at `now` ([`CountedRoom::frame_starts`]).
     pub(crate) fn frame_starts(&self, begun: Begun, now: Instant) {
-        self.0.lock().count.frame_starts(begun, now);
+        let mut kept = self.0.lock();
+        kept.period = begun.pace.map(FramePace::refresh);
+        kept.count.frame_starts(begun, now);
+    }
+
+    /// How long before `now` the display last began a refresh and how long after it begins the
+    /// next, where this chain or the one before told of one lately ([`beside_refreshes`]).
+    pub(crate) fn beside_refreshes(&self, now: Instant) -> Option<(Duration, Duration)> {
+        let (told, period) = {
+            let kept = self.0.lock();
+            (kept.display_refreshed?, kept.period?)
+        };
+        beside_refreshes(now, told, period)
     }
 
     fn signal(&self) -> Option<Arc<OwnedHandle>> {
@@ -312,6 +349,17 @@ impl SwapChainRoom {
         {
             kept.count.took();
         }
+    }
+}
+
+/// The time in which a window's frames are presented before the window takes their size
+/// ([`SwapChainRoom::frames_come_before_size`]).
+#[must_use = "the frames come before the size until this is dropped"]
+pub(crate) struct BeforeSize<'room>(&'room SwapChainRoom);
+
+impl Drop for BeforeSize<'_> {
+    fn drop(&mut self) {
+        self.0.0.lock().before_size = false;
     }
 }
 
@@ -480,9 +528,13 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use flui_foundation::FrameLatency::{Balanced, Low};
+    use flui_foundation::{
+        FrameEpoch, PresentationAddress, PresentationId, SurfaceGeneration, UiRuntimeId,
+    };
 
     use super::testing::StandInChain;
     use super::*;
+    use crate::owner::frame_lead::{Start, Ticket};
 
     /// Whether `room` takes one present more now.
     fn has_room(room: &SwapChainRoom) -> bool {
@@ -520,6 +572,84 @@ mod tests {
         assert!(!has_room(&room));
         room.chain(Some(NewSwapChain::new(Low)));
         assert!(has_room(&room), "a chain without a signal");
+    }
+
+    /// A frame presented before its window's size waits for the display, so its time is
+    /// none to start the next ones by, and one drawn after it is measured again.
+    ///
+    /// Red-check: leave the mark of the frame's start, and every frame after a resize starts
+    /// as early as if it took the wait too.
+    #[test]
+    fn a_frame_that_waits_for_its_size_is_not_measured() {
+        let room = SwapChainRoom::default();
+        let begun = |number| Begun {
+            overrun: false,
+            start: Some(Start {
+                ticket: Ticket {
+                    number,
+                    after_rest: false,
+                },
+                due: None,
+                planned: Some(Instant::now()),
+                follows: None,
+            }),
+            pace: None,
+        };
+        let draws = |epoch| {
+            let stamp = FrameStamp::new(
+                PresentationAddress {
+                    ui_runtime_id: UiRuntimeId::new(1),
+                    presentation_id: PresentationId::new(1),
+                },
+                FrameEpoch::from_raw(epoch),
+                SurfaceGeneration::ZERO,
+            );
+            room.sent(stamp);
+            room.presents(Some(stamp));
+            room.gpu(GpuFrameTime::new(stamp.epoch, Duration::ZERO));
+            room.0.lock().count.turns.frames_took().len()
+        };
+        room.frame_starts(begun(1), Instant::now());
+        assert!(!room.is_before_size());
+        assert_eq!(draws(1), 1);
+        room.frame_starts(begun(2), Instant::now());
+        let before_size = room.frames_come_before_size();
+        assert!(room.is_before_size());
+        assert_eq!(draws(2), 0);
+        drop(before_size);
+        assert!(!room.is_before_size());
+        room.frame_starts(begun(3), Instant::now());
+        assert_eq!(draws(3), 1);
+    }
+
+    /// The display a window is on refreshes on while its chains change, as they do in a
+    /// resize: what one told of it stands for the next, until the statistics start anew.
+    ///
+    /// Red-check: forget it with the chain, and a frame on a new one is presented by the
+    /// refreshes of whichever display the desktop counts.
+    #[test]
+    fn a_new_chain_is_shown_on_the_display_of_the_one_before() {
+        let room = SwapChainRoom::default();
+        let period = Duration::from_millis(10);
+        let pace = Some(FramePace::of(period, false));
+        room.chain(Some(StandInChain::new(Low).told(Low)));
+        let begun = Begun {
+            overrun: false,
+            start: None,
+            pace,
+        };
+        let now = Instant::now();
+        room.frame_starts(begun, now);
+        assert_eq!(room.beside_refreshes(now), None, "nothing told yet");
+        room.showed(Some(now));
+        let beside = Some((Duration::from_millis(4), Duration::from_millis(6)));
+        let later = now + Duration::from_millis(24);
+        assert_eq!(room.beside_refreshes(later), beside);
+        room.chain(Some(StandInChain::new(Low).told(Low)));
+        assert_eq!(room.refreshed(), None, "no present of this one was shown");
+        assert_eq!(room.beside_refreshes(later), beside);
+        room.showed(None);
+        assert_eq!(room.beside_refreshes(later), None, "another display");
     }
 
     /// DXGI adds to the signal what a chain holds more than before, and takes

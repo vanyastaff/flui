@@ -27,7 +27,7 @@ use crate::{
     painter::FramePainter,
     resources::glyph_atlas::FontSource,
     surface::factory::PendingSurface,
-    surface::layers::{HeldSurface, LayeredChains},
+    surface::layers::{DRAWN_WITHIN, HeldSurface, LayeredChains, wait_for_gpu},
     surface::lease::SurfaceLease,
     surface::pacing::{FrameLatency, SwapChoice},
     surface::present::{
@@ -1173,6 +1173,12 @@ impl WindowSlot {
             event = "present_ready",
             "a frame is drawn, its present follows"
         );
+        // A frame on a layer the window does not show yet is seen once it does: `presented`
+        // tells the host then.
+        if !self.layers.as_ref().is_some_and(LayeredChains::is_waiting) {
+            self.target
+                .before_shown(&|| wait_for_gpu(gpu.device, Some(DRAWN_WITHIN)));
+        }
         // The platform's frame-pacing signal, strictly before the present and only
         // for a frame that presents, with no code of others between them: a host
         // counts the present as made.
@@ -1247,7 +1253,7 @@ impl WindowSlot {
             );
         }
         if let (Some(layers), Some(held)) = (self.layers.as_mut(), self.lease.surface())
-            && !layers.presented(held, gpu.device)
+            && !layers.presented(held, gpu.device, &*self.target)
         {
             // Nobody saw this frame: it is owed again, in full.
             self.leave_layers(gpu)?;
