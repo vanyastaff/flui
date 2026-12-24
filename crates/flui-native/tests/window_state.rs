@@ -899,10 +899,12 @@ fn a_window_shows_the_icon_it_was_last_given() {
 
 /// A window behind asks for its user until it has the focus or takes the
 /// request back; one with the focus asks for nothing, and the request is no
-/// fact of the snapshot.
+/// fact of the snapshot. Where the system points no user at a window, there is
+/// no request to take back, and asking for none is not refused.
 ///
 /// Red-check: keep the request of a focused window, past the focus, or past a
-/// `Hide`; take a hidden window that had the focus for one the user is in.
+/// `Hide`; take a hidden window that had the focus for one the user is in; ask
+/// the capability of a request for none.
 fn a_window_asks_for_attention_until_it_has_the_focus() {
     let platform = HeadlessPlatform::new();
     let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
@@ -929,9 +931,21 @@ fn a_window_asks_for_attention_until_it_has_the_focus() {
     applied(&window, WindowCommand::Hide);
     applied(&window, WindowCommand::Show);
     assert_eq!(asked(), None, "it was hidden meanwhile");
-    applied(&window, until_seen);
+    applied(&window, until_seen.clone());
     mock(&window).simulate_focus(true);
     assert_eq!(asked(), None, "seen");
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.requests_attention = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let platform = HeadlessPlatform::new().with_window_capabilities(without.into_capabilities());
+    let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
+    assert_eq!(
+        window.admit_and_apply(until_seen),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+    applied(&window, WindowCommand::RequestAttention(None));
 }
 
 /// A window is out of captures from its opening on where its platform keeps

@@ -146,21 +146,23 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// ignores it, the default. A target that wraps another passes it on.
     fn frame_sent_notify(&self, _frame: FrameStamp) {}
 
-    /// `frame` of the window, if it was on its way to a present, ends without
-    /// one; `None`: no frame of the window is on its way. Called from any thread:
-    /// by the renderer, on the thread that renders, for a frame the window sent
-    /// that it ends without presenting (no damage, occluded, stale, failed; never
-    /// for a tick of an animation it draws alone), before the settlement that
-    /// wakes the window; and by the app runner, on the window's thread, for a
-    /// frame that another took the place of while it waited for a raster thread,
-    /// and with `None` after a wake that leaves no frame of the window on one.
+    /// A frame of the window, if it was on its way to a present, ends without one,
+    /// or none of them is on its way. Called from any thread: by the renderer, on
+    /// the thread that renders, for a frame the window drew that it ends without
+    /// presenting (never for a tick of an animation it draws alone), before the
+    /// settlement that wakes the window; and by the app runner, on the window's
+    /// thread, for a frame that another took the place of while it waited for a
+    /// raster thread, and with [`SettledFrames::All`] after a wake that leaves no
+    /// frame of the window on one.
     ///
     /// On Wayland, where one frame at most is under way, a configure waits for
     /// it to present before the frame drawn at its size starts; this ends the
-    /// wait for a frame that will not present. On Win32 one frame fewer keeps
-    /// room in the swap chain ([`frame_sent_notify`](Self::frame_sent_notify)).
+    /// wait for a frame that will not present. On Win32 and X11 one frame fewer
+    /// keeps room in the swap chain ([`frame_sent_notify`](Self::frame_sent_notify)),
+    /// and an X11 window tells its window manager that it drew a size once a frame
+    /// of that size is seen, or changed nothing.
     /// A host that waits on no frame ignores it, the default.
-    fn frames_settled_notify(&self, _frame: Option<FrameStamp>) {}
+    fn frames_settled_notify(&self, _settled: SettledFrames) {}
 
     /// How long the GPU took for a frame of the window that presented. The app runner tells
     /// it on the window's thread as the window builds a later frame, in the order of the
@@ -253,8 +255,9 @@ pub enum FramePacing {
 /// and the next window's surface would then find no display. The host hands
 /// out its own connection instead, which lives as long as anything holds it:
 ///
-/// - **X11** and **Wayland**: the connection the host's windows are made on,
-///   so it answers the same display handle as every target of the host;
+/// - **Wayland**: the connection the host's windows are made on, and **X11**: one that only
+///   the graphics driver reads. Each answers the same display handle as every target of the
+///   host;
 /// - **Win32**, **AppKit**, **UIKit**, **Android** and **the web**: their
 ///   display handle, which carries no pointer;
 /// - **headless**: no display; it answers
@@ -276,6 +279,32 @@ pub trait DisplayConnection: HasDisplayHandle + Send + Sync + 'static {
     /// the connection is held.
     fn waits_for_room(&self) -> bool {
         false
+    }
+}
+
+/// Which frames of a window are on no way to a present any more
+/// ([`SurfaceTarget::frames_settled_notify`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SettledFrames {
+    /// This one, which changed nothing: the window shows already what it drew.
+    Unchanged(FrameStamp),
+    /// This one, which was not drawn or not shown: it failed, its window was covered or
+    /// hidden, its surface was another, or a later frame took its place. What it was to
+    /// show is still to come.
+    Undrawn(FrameStamp),
+    /// Every one: none of the window's frames is on its way.
+    All,
+}
+
+impl SettledFrames {
+    /// The one frame it is about, where it is about one.
+    #[must_use]
+    pub const fn frame(self) -> Option<FrameStamp> {
+        match self {
+            Self::Unchanged(frame) | Self::Undrawn(frame) => Some(frame),
+            Self::All => None,
+        }
     }
 }
 

@@ -51,6 +51,7 @@ use flui_foundation::{
     panic::{FirstPanic, discard_payload},
 };
 use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot, TrackTime};
+use flui_platform::SettledFrames;
 
 pub use crate::device::encoder::GpuWork;
 pub use crate::device::error_scopes::{ScopeEvent, SlotFrameWaker};
@@ -1500,13 +1501,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A frame that settles without a present, other than one a dead
         // executor never drew, holds nothing back on a host that waits for the
         // frame under way: told before the settlement wakes the window.
-        let unshown = !matches!(
-            drawn,
+        let settled = match &drawn {
             Ok(Drawn::Shown {
                 outcome: PresentOutcome::Presented,
                 ..
-            }) | Err(Undrawn::Died)
-        );
+            })
+            | Err(Undrawn::Died) => None,
+            Ok(Drawn::Shown { .. }) => Some(SettledFrames::Unchanged(frame.stamp)),
+            _ => Some(SettledFrames::Undrawn(frame.stamp)),
+        };
         let mut render_report = None;
         let mut discarded_render = None;
         let (verdict, counters, surface_loss) = match drawn {
@@ -1580,10 +1583,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
             ),
         };
         let mut caught = FirstPanic::new();
-        let told = if unshown {
-            caught.contain(|| backend.frame_not_presented(slot.id, frame.stamp))
-        } else {
-            Some(())
+        let told = match settled {
+            Some(settled) => caught.contain(|| backend.frame_not_presented(slot.id, settled)),
+            None => Some(()),
         };
         let discarded_notice = match told {
             Some(()) => None,

@@ -16,8 +16,8 @@ use flui_foundation::{
     SurfaceGeneration, UiRuntimeId,
 };
 use flui_platform::{
-    AspectRatio, CloseDecision, NewSwapChain, RedrawRequester, SizeConstraints, SurfaceTarget,
-    SwapChainStatistics, WindowCommand, WindowLevel, WindowMode, WindowOptions,
+    AspectRatio, CloseDecision, NewSwapChain, RedrawRequester, SettledFrames, SizeConstraints,
+    SurfaceTarget, SwapChainStatistics, WindowCommand, WindowLevel, WindowMode, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
@@ -234,7 +234,7 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
             sent.wait_for(3);
             // As the renderer ends a frame it does not present, and as its
             // settlement wakes the window.
-            target.frames_settled_notify(Some(frame(2)));
+            target.frames_settled_notify(SettledFrames::Undrawn(frame(2)));
             redraw.request_redraw();
             sent.wait_for(4);
             std::thread::sleep(PROMPT / 2);
@@ -770,7 +770,7 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
             if tick {
                 target.tick_settled_notify();
             } else {
-                target.frames_settled_notify(Some(frame(number)));
+                target.frames_settled_notify(SettledFrames::Undrawn(frame(number)));
             }
             Instant::now()
         });

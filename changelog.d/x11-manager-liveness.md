@@ -7,6 +7,4 @@
   this process for the window manager too.
 - An interactive resize under an X11 window manager that synchronises resizes
   (`_NET_WM_SYNC_REQUEST`: mutter, KWin, xfwm4, openbox) waits for the window to draw each new
-  size before it takes the next step, instead of resizing faster than the window repaints. Under a window
-  manager that synchronises frames (`_NET_WM_FRAME_DRAWN`), the window tells the compositor while
-  it draws each frame.
+  size before it takes the next step, instead of resizing faster than the window repaints.

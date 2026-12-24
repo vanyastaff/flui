@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-24 (§2: a frame of an X11 window goes to the raster thread too, and holds its room until its present)
 - **Supersedes:** [ADR-0353](ADR-0353-production-is-paced-by-the-platform-and-a-frame-that-showed-nothing-waits-for-the-fallback.md)'s
   "Per-backend facts" only, its X11 and Windows row (the `Fifo` acquire does the pacing): the host's
   wait for room paces them.
@@ -25,8 +26,8 @@
 A swap chain holds a fixed number of presents between the application and the screen
 (`FrameLatency`: two by default, one for `Low`). On X11 and Win32 the wait for the chain to give one
 back was inside the frame: wgpu waits on DXGI's waitable object, and Mesa on a free image, as a
-frame takes its texture. The executor ran that frame on the owner thread on both, as it does on X11
-(ADR-0305 §10), so an animating window held that thread for most of every refresh:
+frame takes its texture. The executor ran that frame on the owner thread on both, so an animating
+window held that thread for most of every refresh:
 
 - the tree was built and painted from the input known before the wait, so each frame showed the
   pointer about one refresh older than it could;
@@ -112,7 +113,7 @@ takes its room of DXGI's object as it is made (`CountedRoom::presents`), since t
 further than its most: what a window covered for long left untaken would be lost to it. An X11 frame a
 window manager waits for as it resizes the window starts at once too, since it is drawn for a chain of
 the new size. A frame that goes to a raster thread presents later than it ends on the owner thread, so
-on Win32 it holds the room it started with until then (`SurfaceTarget::frame_sent_notify`): counted at
+it holds the room it started with until then (`SurfaceTarget::frame_sent_notify`): counted at
 its present alone, two frames would start on the room of one and an animating window would draw them in
 pairs. A frame settled without a present gives the room back (`frames_settled_notify`). Both name the
 frame by its stamp, since the thread also presents what ends none. One such present is a tick of an

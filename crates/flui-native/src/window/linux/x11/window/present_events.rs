@@ -1,25 +1,25 @@
 //! The Present events a window hears: the server's completion of each frame
 //! the GPU driver presents to it, matched to the frame
-//! (`presented::PresentsInFlight`) and reported on the event timeline.
+//! (`window_presents::WindowPresents`) and reported on the event timeline.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameLatency, FrameStamp, GpuFrameTime};
-use flui_platform::{FramePresented, SwapChainStatistics};
+use flui_platform::{FramePresented, SettledFrames, SwapChainStatistics};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::present::{
     self, CompleteKind, CompleteMode, CompleteNotifyEvent, ConnectionExt as _, EventMask,
 };
 use x11rb::protocol::xproto;
 
-use crate::owner::frame_hold::Begun;
-use crate::owner::frame_lead::ChainState;
-use crate::owner::frame_times::{FrameTimes, FramesTook};
+use crate::owner::frame_hold::{Begun, FrameHold, RoomWait};
 use crate::owner::frame_timing::{PresentationReports, instant_of, rebased};
 use crate::owner::linux::monotonic;
-use crate::window::linux::x11::presented::{Answer, Completion, PresentCount, PresentsInFlight};
+use crate::window::linux::x11::presented::{Answer, Completion, PresentCount};
+use crate::window::linux::x11::resize_sync::Drawn;
+use crate::window::linux::x11::window_presents::WindowPresents;
 
 /// The Present version a connection asks for: 1.0, whose completions carry
 /// everything read here.
@@ -50,78 +50,109 @@ pub(super) fn initialize_present(xcb: &x11rb::xcb_ffi::XCBConnection) -> bool {
 /// numbers under the lock.
 #[derive(Clone, Debug)]
 pub(super) struct PresentEvents {
-    /// What the server names the selection by. It ends with the window.
-    selection: present::Event,
+    /// What the server names the selection by, `None` where it tells of no present. It ends
+    /// with the window.
+    selection: Option<present::Event>,
     window: xproto::Window,
-    in_flight: Arc<CrossThreadMutex<PresentsInFlight>>,
-    /// How long the window's frames take.
-    times: Arc<CrossThreadMutex<FrameTimes>>,
+    presents: Arc<CrossThreadMutex<WindowPresents>>,
     reports: PresentationReports,
 }
 
 impl PresentEvents {
     /// Hear `window`'s completions from here on, the first present's among
-    /// them: called as the window is made. `None` where the connection has no
-    /// ids left or failed.
+    /// them: called as the window is made. None is heard on a server without the
+    /// extension (`is_offered`), nor where the connection has no ids left or failed.
     pub(super) fn select(
         xcb: &x11rb::xcb_ffi::XCBConnection,
         window: xproto::Window,
+        is_offered: bool,
         reports: PresentationReports,
-    ) -> Option<Self> {
-        let selection = xcb.generate_id().ok()?;
-        xcb.present_select_input(selection, window, EventMask::COMPLETE_NOTIFY)
-            .ok()?;
-        Some(Self {
+    ) -> Self {
+        let select = || {
+            let selection = xcb.generate_id().ok()?;
+            xcb.present_select_input(selection, window, EventMask::COMPLETE_NOTIFY)
+                .ok()?;
+            Some(selection)
+        };
+        let selection = is_offered.then(select).flatten();
+        let presents = match selection {
+            Some(_) => WindowPresents::default(),
+            None => WindowPresents::untold(),
+        };
+        Self {
             selection,
             window,
-            in_flight: Arc::default(),
-            times: Arc::default(),
+            presents: Arc::new(CrossThreadMutex::new(presents)),
             reports,
-        })
+        }
     }
 
     /// The renderer has another swap chain, which holds `latency` presents, or none.
     /// Any thread.
     pub(super) fn swap_chain(&self, latency: Option<FrameLatency>) {
-        self.in_flight.lock().swap_chain(latency);
-    }
-
-    /// What the renderer's swap chain holds.
-    pub(super) fn chain_state(&self) -> ChainState {
-        self.in_flight.lock().chain_state()
-    }
-
-    /// When the refresh of the newest present taken began.
-    pub(super) fn refreshed(&self) -> Option<Instant> {
-        let refreshed = self.in_flight.lock().refreshed()?;
-        instant_of(monotonic(), refreshed)
+        self.presents.lock().swap_chain(latency);
     }
 
     /// The renderer is about to present `frame` to the window, from the swap
     /// chain `statistics` counts the presents of. Any thread.
     pub(super) fn presenting(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics) {
         self.reports.presenting(frame);
-        if let Some(frame) = frame {
-            self.times.lock().presents(frame, Instant::now());
-        }
-        if let SwapChainStatistics::Presents(made) = statistics {
-            self.in_flight.lock().presenting(made, frame, monotonic());
-        }
+        let made = match statistics {
+            SwapChainStatistics::Presents(made) => Some(made),
+            _ => None,
+        };
+        (self.presents.lock()).presenting(frame, made, Instant::now(), monotonic());
     }
 
-    /// A frame of the window has `begun`.
-    pub(super) fn frame_starts(&self, begun: Begun) {
-        self.times.lock().starts(begun.start);
+    /// `frame` is on its way to a present that another thread makes.
+    pub(super) fn sent(&self, frame: FrameStamp) {
+        self.presents.lock().sent(frame);
+    }
+
+    /// These frames ended without a present ([`WindowPresents::settled`]). Any thread.
+    pub(super) fn settled(&self, settled: SettledFrames) -> bool {
+        self.presents.lock().settled(settled)
+    }
+
+    /// Whether the renderer may present a tick of its own now
+    /// ([`WindowPresents::tick_has_room`]). Any thread.
+    pub(super) fn tick_has_room(&self, interval: Duration) -> bool {
+        (self.presents.lock()).tick_has_room(Instant::now(), interval)
+    }
+
+    /// The tick that had room ended without a present ([`WindowPresents::tick_settled`]).
+    /// Any thread.
+    pub(super) fn tick_settled(&self) -> bool {
+        self.presents.lock().tick_settled()
     }
 
     /// How long the GPU took for a frame.
     pub(super) fn gpu(&self, time: GpuFrameTime) {
-        self.times.lock().gpu(time);
+        self.presents.lock().turns.gpu(time);
     }
 
-    /// What the window's frames took that were measured since the last call.
-    pub(super) fn frames_took(&self) -> FramesTook {
-        self.times.lock().take()
+    /// What holds back a frame `wanted` since then, asked for at `now`
+    /// ([`WindowPresents::hold`]).
+    pub(super) fn hold(
+        &self,
+        wait: &mut RoomWait,
+        awaits: bool,
+        wanted: Instant,
+        now: Instant,
+    ) -> FrameHold {
+        let mut presents = self.presents.lock();
+        let refreshed = (presents.refreshed()).and_then(|ust| instant_of(monotonic(), ust));
+        presents.hold(wait, awaits, wanted, refreshed, now)
+    }
+
+    /// A frame of the window has `begun` at `now`.
+    pub(super) fn frame_starts(&self, begun: Begun, now: Instant) {
+        (self.presents.lock().turns).frame_starts(begun.start, now);
+    }
+
+    /// The window's thread is done with the frame it started.
+    pub(super) fn window_rests(&self) {
+        self.presents.lock().turns.window_rests();
     }
 
     /// The server completed a present of the window, which is `mapped` or not:
@@ -133,7 +164,10 @@ impl PresentEvents {
         event: &CompleteNotifyEvent,
         mapped: bool,
     ) -> Completed {
-        if event.kind != CompleteKind::PIXMAP || event.event != self.selection {
+        let Some(selection) = self.selection else {
+            return Completed::Nothing;
+        };
+        if event.kind != CompleteKind::PIXMAP || event.event != selection {
             return Completed::Nothing;
         }
         let now = monotonic();
@@ -143,7 +177,7 @@ impl PresentEvents {
             mapped,
             ust: Duration::from_micros(event.ust),
         };
-        let answer = self.in_flight.lock().completed(completion, now);
+        let answer = self.presents.lock().completed(completion, now);
         match answer {
             Answer::Taken { present, frame } => {
                 if let Some(shown) = frame {
@@ -160,7 +194,7 @@ impl PresentEvents {
                 // Every present of such a driver would wake the loop for
                 // nothing.
                 let _: Result<(), _> = xcb
-                    .present_select_input(self.selection, self.window, EventMask::NO_EVENT)
+                    .present_select_input(selection, self.window, EventMask::NO_EVENT)
                     .map(x11rb::cookie::VoidCookie::ignore_error);
                 Completed::NamesNoFrame
             }
@@ -170,13 +204,27 @@ impl PresentEvents {
     /// Whether the driver's completions may name the window's frames: not
     /// once one showed that they do not.
     pub(super) fn may_name_frames(&self) -> bool {
-        self.in_flight.lock().may_name_frames()
+        self.presents.lock().may_name_frames()
     }
 
-    /// The newest present the server has not completed, where it will tell when
-    /// it does.
-    pub(super) fn on_its_way(&self) -> Option<PresentCount> {
-        self.in_flight.lock().on_its_way()
+    /// What became of the frame the window drew last ([`WindowPresents::became_of_last`]).
+    pub(super) fn became_of_last(&self) -> Drawn {
+        self.presents.lock().became_of_last()
+    }
+
+    /// How many frames the window drew, for [`Self::drawn_since`].
+    pub(super) fn drawn(&self) -> u64 {
+        self.presents.lock().drawn()
+    }
+
+    /// What the window drew in the frame it is done with ([`WindowPresents::drawn_since`]).
+    pub(super) fn drawn_since(&self, drawn: u64, asks: bool) -> Drawn {
+        self.presents.lock().drawn_since(drawn, asks)
+    }
+
+    /// What became of `frame`, which was on its way ([`WindowPresents::became_of`]).
+    pub(super) fn became_of(&self, frame: FrameStamp) -> Drawn {
+        self.presents.lock().became_of(frame)
     }
 }
 

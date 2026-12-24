@@ -801,7 +801,7 @@ impl FrameLead {
     }
 
     /// The refresh the frame that waits for its time is to be seen at, where one is known.
-    #[cfg(any(windows, wayland_host, test))]
+    #[cfg(any(windows, linux_host, test))]
     pub(crate) fn due(&self) -> Option<Instant> {
         self.plan.and_then(|plan| plan.due)
     }

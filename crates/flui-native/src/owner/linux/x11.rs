@@ -4,10 +4,11 @@
 //! # The connection
 //!
 //! [`X11Connection`] is the libxcb connection the loop reads every event of
-//! and the windows send their requests on. It is one per platform and is made
-//! when the platform is: a window's surface names it as its display, so a
-//! renderer's surface lives on the connection the window lives on. libxcb is
-//! thread-safe; the owner thread alone reads events off it.
+//! and the windows send their requests on. It is one per platform, is made
+//! when the platform is, and only the owner thread reads it: whatever another
+//! reader takes off the socket, `poll` never tells of. A window's surface
+//! therefore names a second one as its display, [`DriverConnection`], which a
+//! graphics driver reads as it likes.
 //!
 //! # The loop
 //!
@@ -117,8 +118,10 @@ use crate::owner::window_delivery::WindowDelivery;
 use crate::owner::{DirectOwnerHooks, OwnerHooks, OwnerPlatform};
 use crate::platform::{AppHandler, ExitAnswer, Platform};
 
+mod driver_connection;
 mod peers;
 
+pub(crate) use driver_connection::DriverConnection;
 pub(crate) use peers::{PeerHeard, PeerInterest, PeerSelect, PeerWindows};
 
 /// The connection to the X server the platform reads events from and its

@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use flui_foundation::{FrameLatency, FrameStamp};
 
-use crate::owner::frame_lead::ChainState;
+use crate::owner::chain_presents::ChainPresents;
 
 /// How many presents a window keeps until the server completes them: more
 /// than the images of any swap chain, so the driver holds no older one.
@@ -122,7 +122,8 @@ enum Numbering {
     FirstPassed { by: Answer, passes: usize },
     /// A completion was of the first present: each chain counts from 1.
     PerChain,
-    /// A completion had a number no present has: none names a present.
+    /// A completion had a number no present has, or the server tells of none: none names a
+    /// present.
     Foreign,
 }
 
@@ -150,58 +151,28 @@ pub(crate) struct PresentsInFlight {
     presents: VecDeque<InFlight>,
     /// The highest number a present of the window has had.
     highest: u32,
-    /// What the renderer's swap chain was given of what it holds; `None` while it
-    /// has none.
-    chain: Option<ChainRoom>,
+    /// The presents of the renderer's swap chain, not those of the chain before it;
+    /// `None` while it has none.
+    chain: Option<ChainPresents>,
     /// When the refresh began that took the last present taken.
     refreshed: Option<Duration>,
 }
 
-/// How full the renderer's swap chain is, by its own presents: those of the chain
-/// before it are not in it.
-#[derive(Debug, Clone, Copy)]
-struct ChainRoom {
-    /// How many presents it holds between the renderer and the screen.
-    holds: u64,
-    /// How many it made.
-    made: u64,
-    /// How many of them the server is done with: the place of the last it
-    /// completed.
-    completed: u64,
-}
-
-impl ChainRoom {
-    /// The server completed the present of number `serial`. The chain's newest
-    /// present of that number is the one it is taken for: a late completion of a
-    /// chain before it, which counted alike, then gives room early, for one frame
-    /// that waits in the driver, where the reverse would hold a frame back for a
-    /// completion that never comes.
-    fn completed(&mut self, serial: u32) {
-        let ahead = serial_of(self.made).wrapping_sub(serial);
-        if let Some(place) = self.made.checked_sub(u64::from(ahead)) {
-            self.completed = self.completed.max(place);
-        }
-    }
-
-    /// The presents it made that the server has not completed.
-    fn in_it(self) -> u64 {
-        self.made.saturating_sub(self.completed)
-    }
-
-    fn state(self) -> ChainState {
-        ChainState::Holds {
-            presents: u32::try_from(self.in_it()).unwrap_or(u32::MAX),
-            room: self.in_it() < self.holds,
-        }
-    }
-}
-
 impl PresentsInFlight {
+    /// The presents of a window whose server tells of none.
+    #[cfg(x11_host)]
+    pub(crate) fn untold() -> Self {
+        Self {
+            numbering: Numbering::Foreign,
+            ..Self::default()
+        }
+    }
+
     /// The renderer hands over the present that follows the `made` ones of its
     /// swap chain, which shows `frame`, at the monotonic clock's `now`.
     pub(crate) fn presenting(&mut self, made: u64, frame: Option<FrameStamp>, now: Duration) {
         if let Some(chain) = &mut self.chain {
-            chain.made = made.saturating_add(1);
+            chain.makes(made.saturating_add(1));
         }
         if self.numbering == Numbering::Foreign {
             return;
@@ -223,22 +194,14 @@ impl PresentsInFlight {
     /// The renderer has another swap chain, which holds `latency` presents and
     /// made none, or no chain.
     pub(crate) fn swap_chain(&mut self, latency: Option<FrameLatency>) {
-        self.chain = latency.map(|latency| ChainRoom {
-            holds: u64::from(latency.frames()),
-            made: 0,
-            completed: 0,
-        });
+        self.chain = latency.map(ChainPresents::new);
     }
 
-    /// What the renderer's swap chain holds: the presents made on it that wait for the
-    /// server to complete them. A window whose driver's completions name none of its
-    /// presents has nothing to wait for, so its frames start and the driver holds
-    /// them.
-    pub(crate) fn chain_state(&self) -> ChainState {
-        match self.chain {
-            Some(chain) if self.numbering == Numbering::PerChain => chain.state(),
-            _ => ChainState::Unawaited,
-        }
+    /// The renderer's swap chain, with the presents made on it that wait for the server to
+    /// complete them. `None` also for a window whose driver's completions name none of its
+    /// presents: it has nothing to wait for, so its frames start and the driver holds them.
+    pub(crate) fn chain(&self) -> Option<ChainPresents> {
+        (self.chain).filter(|_| self.numbering == Numbering::PerChain)
     }
 
     /// When the refresh of the newest present taken began, on the server's monotonic
@@ -263,8 +226,10 @@ impl PresentsInFlight {
             self.presents = VecDeque::new();
             return Answer::Foreign;
         }
-        if let Some(chain) = &mut self.chain {
-            chain.completed(completion.serial);
+        if let Some(chain) = &mut self.chain
+            && let Some(place) = place_of(completion.serial, chain.made())
+        {
+            chain.done(place);
         }
         if completion.serial == FIRST {
             let before = std::mem::replace(&mut self.numbering, Numbering::PerChain);
@@ -318,6 +283,14 @@ impl PresentsInFlight {
         (self.numbering == Numbering::PerChain).then_some(newest.count)
     }
 
+    /// The first present the server has not completed that shows `frame` or a later one of
+    /// the window, where it will tell when it does.
+    pub(crate) fn that_shows(&self, frame: FrameStamp) -> Option<PresentCount> {
+        let is_it = |shown| shows(shown, frame);
+        let present = (self.presents.iter()).find(|present| present.frame.is_some_and(is_it))?;
+        (self.numbering == Numbering::PerChain).then_some(present.count)
+    }
+
     /// Whether `completion`, of a present the window keeps (`kept`) or not, can be of
     /// a driver that counts the presents of each swap chain from 1. The window's
     /// first present then completes before more than [`PASSES_KEPT`] others are
@@ -342,6 +315,12 @@ impl PresentsInFlight {
     }
 }
 
+/// Whether a present of `shown` puts on the screen what `frame` drew: it is that frame or a
+/// later one of its window.
+pub(crate) fn shows(shown: FrameStamp, frame: FrameStamp) -> bool {
+    shown.address == frame.address && shown.epoch >= frame.epoch
+}
+
 /// The driver's number of a swap chain's first present.
 const FIRST: u32 = 1;
 
@@ -351,10 +330,20 @@ fn serial_of(place: u64) -> u32 {
     u32::try_from(place & u64::from(u32::MAX)).expect("BUG: a number masked to 32 bits fits a u32")
 }
 
+/// The place of the present of number `serial` in a swap chain that made `made`, from 1.
+/// The chain's newest present of that number is the one it is taken for: a late completion
+/// of a chain before it, which counted alike, then gives room early, for one frame that
+/// waits in the driver, where the reverse would hold a frame back for a completion that
+/// never comes.
+fn place_of(serial: u32, made: u64) -> Option<u64> {
+    let ahead = serial_of(made).wrapping_sub(serial);
+    made.checked_sub(u64::from(ahead))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::owner::frame_lead::ChainState::Unawaited;
+    use crate::owner::frame_lead::ChainState::{self, Unawaited};
 
     fn frame(epoch: u64) -> FrameStamp {
         FrameStamp::new(
@@ -369,6 +358,11 @@ mod tests {
 
     const fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
+    }
+
+    /// What the renderer's swap chain holds, with none on its way to it.
+    fn chain_state(presents: &PresentsInFlight) -> ChainState {
+        presents.chain().map_or(Unawaited, |chain| chain.state(0))
     }
 
     /// A chain that has `room` for one present more than the `presents` in it.
@@ -426,17 +420,17 @@ mod tests {
         for made in 0..3 {
             presents.presenting(made, Some(frame(made)), ms(made));
             assert_eq!(
-                presents.chain_state(),
+                chain_state(&presents),
                 Unawaited,
                 "nothing is known of the driver yet"
             );
         }
         let _ = presents.completed(taken(1, 16), ms(17));
-        assert_eq!(presents.chain_state(), holds(2, false), "two wait");
+        assert_eq!(chain_state(&presents), holds(2, false), "two wait");
         let _ = presents.completed(skipped(2, 33), ms(34));
-        assert_eq!(presents.chain_state(), holds(1, true), "one waits");
+        assert_eq!(chain_state(&presents), holds(1, true), "one waits");
         let _ = presents.completed(taken(3, 50), ms(51));
-        assert_eq!(presents.chain_state(), holds(0, true), "none waits");
+        assert_eq!(chain_state(&presents), holds(0, true), "none waits");
 
         let mut swapped = PresentsInFlight::default();
         swapped.swap_chain(Some(FrameLatency::Low));
@@ -445,16 +439,16 @@ mod tests {
         }
         let _ = swapped.completed(taken(2, 16), ms(17));
         let _ = swapped.completed(skipped(1, 16), ms(17));
-        assert_eq!(swapped.chain_state(), holds(0, true), "none waits");
+        assert_eq!(chain_state(&swapped), holds(0, true), "none waits");
         swapped.presenting(2, Some(frame(3)), ms(18));
-        assert_eq!(swapped.chain_state(), holds(1, false), "one waits");
+        assert_eq!(chain_state(&swapped), holds(1, false), "one waits");
 
         let mut foreign = PresentsInFlight::default();
         foreign.swap_chain(Some(FrameLatency::Low));
         foreign.presenting(0, Some(frame(1)), ms(0));
         let _ = foreign.completed(taken(7, 16), ms(17));
         foreign.presenting(1, Some(frame(2)), ms(18));
-        assert_eq!(foreign.chain_state(), Unawaited);
+        assert_eq!(chain_state(&foreign), Unawaited);
     }
 
     /// What a chain before it left in flight takes no room of the next one, which
@@ -470,22 +464,22 @@ mod tests {
         presents.presenting(0, Some(frame(1)), ms(0));
         let _ = presents.completed(taken(1, 16), ms(17));
         presents.presenting(1, Some(frame(2)), ms(18));
-        assert_eq!(presents.chain_state(), holds(1, false));
+        assert_eq!(chain_state(&presents), holds(1, false));
         presents.swap_chain(None);
-        assert_eq!(presents.chain_state(), Unawaited, "no chain");
+        assert_eq!(chain_state(&presents), Unawaited, "no chain");
 
         // The second present of the first chain is lost.
         presents.swap_chain(Some(FrameLatency::Low));
-        assert_eq!(presents.chain_state(), holds(0, true), "it made none");
+        assert_eq!(chain_state(&presents), holds(0, true), "it made none");
         presents.presenting(0, Some(frame(3)), ms(20));
-        assert_eq!(presents.chain_state(), holds(1, false));
+        assert_eq!(chain_state(&presents), holds(1, false));
         let _ = presents.completed(taken(1, 33), ms(34));
-        assert_eq!(presents.chain_state(), holds(0, true));
+        assert_eq!(chain_state(&presents), holds(0, true));
         presents.presenting(1, Some(frame(4)), ms(35));
-        assert_eq!(presents.chain_state(), holds(1, false));
+        assert_eq!(chain_state(&presents), holds(1, false));
         let _ = presents.completed(taken(2, 50), ms(51));
         assert_eq!(
-            presents.chain_state(),
+            chain_state(&presents),
             holds(0, true),
             "its own second present is shown"
         );
@@ -494,7 +488,7 @@ mod tests {
         presents.swap_chain(Some(FrameLatency::Low));
         presents.presenting(0, Some(frame(5)), ms(52));
         let _ = presents.completed(taken(2, 66), ms(67));
-        assert_eq!(presents.chain_state(), holds(1, false));
+        assert_eq!(chain_state(&presents), holds(1, false));
     }
 
     /// Each completion names the frame its own present carried, not the
