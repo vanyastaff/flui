@@ -404,6 +404,7 @@ fn targets_blend_alike(descriptor: &PipelineDescriptor<'_>) -> bool {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
 
     use super::{Bytecode, KeptCode, PipelineDescriptor, PipelineSource, PipelineTable, Stage};
@@ -463,41 +464,73 @@ mod tests {
         let domain = DeviceDomain::new(Arc::clone(&device), queue);
         for (samples, at_fault) in [(3, false), (1, true)] {
             let bytecode = Bytecode::empty(Compiler::of_system().expect("a test has one"));
-            let source = PipelineSource::new(
-                Some(KeptCode::Bytecode(bytecode.clone())),
-                &PipelineTable::default(),
-            );
-            let gpu = source.ahead(&device);
-            let shader = gpu.shader(
-                "samples",
-                "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
-            );
-            let _pipeline = gpu.render_pipeline(
-                &gpu.pipeline_layout("samples", &[]),
-                &PipelineDescriptor {
-                    label: "samples",
-                    vertex: Stage::new(&shader, "vs"),
-                    buffers: &[],
-                    fragment: None,
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth16Unorm,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Always),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                    multisample: wgpu::MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                },
-            );
+            let source = keeping(&bytecode);
+            build_of_samples(source.ahead(&device), samples);
             let raised = domain.frame_errors().take_log();
             assert_eq!(raised.is_empty(), at_fault, "{samples} samples: {raised:?}");
             let saved = bytecode.unsaved_payload().expect("the stage was compiled");
             assert_eq!(saved.is_empty(), at_fault, "{samples} samples");
         }
+    }
+
+    /// Why a pipeline was left to wgpu is logged once the table has the pipeline: a subscriber
+    /// that panics costs the event alone.
+    ///
+    /// Red-check: log it in `PipelineRequest::create_keeping` and the table has none.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_subscriber_hears_of_a_pipeline_the_table_has() {
+        let (device, _queue) =
+            support::noop_device_and_queue_with(wgpu::Features::PASSTHROUGH_SHADERS);
+        let source = keeping(&Bytecode::empty(
+            Compiler::of_system().expect("a test has one"),
+        ));
+        let heard = tracing::subscriber::with_default(support::PanickingSubscriber, || {
+            catch_unwind(AssertUnwindSafe(|| {
+                build_of_samples(source.ahead(&device), 1);
+            }))
+        });
+        assert!(heard.is_err(), "the subscriber heard of it");
+        assert_eq!(source.table().pipelines(), 1);
+    }
+
+    /// A source whose device keeps `bytecode` and has nothing yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keeping(bytecode: &Bytecode) -> PipelineSource {
+        PipelineSource::new(
+            Some(KeptCode::Bytecode(bytecode.clone())),
+            &PipelineTable::default(),
+        )
+    }
+
+    /// Asks for a pipeline of `samples` samples.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_of_samples(gpu: super::PipelineDevice<'_>, samples: u32) {
+        let shader = gpu.shader(
+            "samples",
+            "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
+        );
+        let _pipeline = gpu.render_pipeline(
+            &gpu.pipeline_layout("samples", &[]),
+            &PipelineDescriptor {
+                label: "samples",
+                vertex: Stage::new(&shader, "vs"),
+                buffers: &[],
+                fragment: None,
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth16Unorm,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+            },
+        );
     }
 
     /// Each pipeline a raster thread builds shows its owner that it gets on: a

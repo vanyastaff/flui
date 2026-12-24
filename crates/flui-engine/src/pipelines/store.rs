@@ -872,4 +872,71 @@ mod tests {
             assert_eq!(storage.contents(&PIPELINE_CACHE), Some(Vec::new()));
         }
     }
+
+    /// A save the storage panics in is made up for by the next one.
+    ///
+    /// Red-check: leave `save_again` out of `PipelineStore::save_contained` and nothing is stored.
+    #[test]
+    #[cfg(all(feature = "testing", not(windows)))]
+    fn a_save_the_storage_panicked_in_is_made_again() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use flui_platform::{
+            CopiedAside, Storage, StorageFuture, StorageName, Stored, StoredVersion, WriteMode,
+            testing::MemoryStorage,
+        };
+
+        use super::{Kept, PIPELINE_CACHE, PipelineStore};
+        use crate::{
+            device::{bytecode::hlsl::Hlsl, domain::DeviceDomain},
+            tests::support::noop_device_and_queue_with,
+        };
+
+        /// Panics in its first write.
+        struct BrokenOnce(MemoryStorage, AtomicBool);
+
+        impl Storage for BrokenOnce {
+            fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+                self.0.read(name, limit)
+            }
+
+            fn publish(
+                &self,
+                name: &StorageName,
+                bytes: Vec<u8>,
+                mode: WriteMode,
+            ) -> StorageFuture<StoredVersion> {
+                assert!(self.1.swap(true, Ordering::Relaxed), "the first write");
+                self.0.publish(name, bytes, mode)
+            }
+
+            fn copy_aside(&self, name: &StorageName) -> StorageFuture<CopiedAside> {
+                self.0.copy_aside(name)
+            }
+        }
+
+        let (device, queue) = noop_device_and_queue_with(wgpu::Features::PASSTHROUGH_SHADERS);
+        let direct3d = wgpu::AdapterInfo {
+            backend: wgpu::Backend::Dx12,
+            ..device.adapter_info()
+        };
+        let domain = DeviceDomain::new(Arc::clone(&device), queue);
+        let storage = MemoryStorage::new();
+        let broken = BrokenOnce(storage.clone(), AtomicBool::new(false));
+        let store = PipelineStore::cold(&device, &direct3d, Arc::new(broken))
+            .expect("a Direct3D 12 device keeps something");
+        let Kept::Bytecode(bytecode) = &store.kept else {
+            panic!("a Direct3D 12 device keeps bytecode");
+        };
+        assert!(bytecode.compiles(&Hlsl {
+            source: "text".to_owned(),
+            entry_point: "main".to_owned(),
+            profile: "ps_5_1".to_owned(),
+        }));
+        PipelineStore::save_contained(&domain, Some(&store));
+        assert_eq!(storage.contents(&PIPELINE_CACHE), None);
+        PipelineStore::save_contained(&domain, Some(&store));
+        assert!(storage.contents(&PIPELINE_CACHE).is_some());
+    }
 }

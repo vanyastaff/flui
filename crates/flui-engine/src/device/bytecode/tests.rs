@@ -230,7 +230,8 @@ fn a_payload_written_beside_other_threads_lacks_nothing() {
     });
 }
 
-/// A payload cut anywhere but between two entries is refused, whatever the lengths in it say.
+/// A payload cut anywhere but between two entries is refused, whatever the lengths in it say, and so
+/// is one with an entry of no bytecode.
 ///
 /// Red-check: take the length of an entry on trust and the slice panics.
 #[test]
@@ -245,6 +246,12 @@ fn a_payload_cut_short_is_refused() {
     }
     assert!(Bytecode::from_payload(compiler(), &payload).is_ok());
     assert!(Bytecode::from_payload(compiler(), &[]).is_ok());
+    // Direct3D would take a stage of no bytes for no stage.
+    let empty = &[&payload[..32], &[0; 5]].concat();
+    assert_eq!(
+        Bytecode::from_payload(compiler(), empty).err(),
+        Some(Malformed)
+    );
 }
 
 /// The shader reads each binding from the register wgpu's root signature gives it, counted by
