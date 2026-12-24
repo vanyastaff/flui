@@ -326,17 +326,14 @@ pub(crate) fn xft_stripes(resources: &str) -> Result<Option<SubpixelOrder>, Capa
         resources
             .lines()
             .find_map(|line| line.trim().strip_prefix(name))
-            .map(str::trim)
+            .map(|said| said.trim().to_ascii_lowercase())
     };
-    // Fontconfig reads a boolean by its first letters, in either case.
-    let is_off = |said: &str| {
-        let said = said.to_ascii_lowercase();
-        said.starts_with(['0', 'f', 'n']) || said.starts_with("of")
-    };
-    if value("Xft.antialias:").is_some_and(is_off) {
+    // As fontconfig does: names in either case, a boolean by its first letters.
+    let is_off = |said: &str| said.starts_with(['0', 'f', 'n']) || said.starts_with("of");
+    if value("Xft.antialias:").as_deref().is_some_and(is_off) {
         return Ok(None);
     }
-    match value("Xft.rgba:") {
+    match value("Xft.rgba:").as_deref() {
         Some("rgb" | "1") => Ok(Some(SubpixelOrder::Rgb)),
         Some("bgr" | "2") => Ok(Some(SubpixelOrder::Bgr)),
         Some("vrgb" | "3" | "vbgr" | "4" | "none" | "5") => Ok(None),
@@ -784,6 +781,7 @@ mod tests {
             ("Xft.antialias: False\nXft.rgba: rgb", 1, FULL, Ok(None)),
             ("Xft.antialias: On\nXft.rgba: 1", 1, FULL, Ok(Some(Rgb))),
             ("Xft.rgba: none", 1, FULL, Ok(None)),
+            ("Xft.rgba: RGB", 1, FULL, Ok(Some(Rgb))),
             ("Xft.rgba: 3", 1, FULL, Ok(None)),
             ("Xft.rgba: 5", 1, FULL, Ok(None)),
             ("Xft.rgba: vrgb", 1, FULL, Ok(None)),
