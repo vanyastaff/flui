@@ -88,7 +88,10 @@ join and a cap over a cap are covered once. Where a contour turns tighter than h
 edge on its inner side would run backwards and be taken off the rest: a circle of radius 5 stroked 14
 wide would have a hole. The edge goes there by the points where neighbouring normals cross, the
 contour's evolute, as Levien and Uguray show, and at a corner whose sides are too short by the corner
-itself. `kurbo::stroke_with` leaves that hole, and its joins are round to an error that grows with the
+itself. What the normals pass over beyond their crossings is nearer to another part of the contour,
+which covers it, unless the nearest is an end or a corner that is not round. A contour with such an
+end or corner gets that part as polygons of their own, so a curve is stroked as its straight pieces
+are. `kurbo::stroke_with` leaves that hole, and its joins are round to an error that grows with the
 width, so it is not used.
 
 A contour that goes nowhere is a dot of its cap, a disc or a square, as SVG has it.
@@ -145,8 +148,9 @@ tiles whatever its pieces cost (`PathCache::cut_tile_mesh`).
   `the_dashes_of_a_shape_start_where_its_path_does`, `copies_of_a_stroke_are_one_draw` and
   `the_triangles_of_a_stroke_are_those_of_its_outline` hold §1, §4 and §5.
 - `record::path_tiles::stroke::tests` hold the outline itself: random contours and shapes stroked
-  wider than they are, each point within half the width covered and none beyond
-  (`a_stroke_of_any_contour_covers_what_lies_within_half_its_width`), dots, dashes, the miter limit,
+  wider than they are, each point within half the width of a round stroke covered and none beyond
+  (`a_stroke_of_any_contour_covers_what_lies_within_half_its_width`), a contour that turns straight
+  back, a wide curve with butt ends, dots, dashes, the miter limit,
   a stroke far from the origin, and what is refused. `a_stroke_wider_than_its_circle_has_no_hole` and
   `a_turned_thin_border_is_not_broken` read the first and the ring of §1 back.
 - `a_band_whose_sides_meet_covers_its_area` (`tests/thin_shape_coverage.rs`) holds the rings of §1 to their area,

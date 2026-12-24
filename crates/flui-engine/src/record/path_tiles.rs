@@ -247,9 +247,6 @@ pub(crate) struct PathTiler {
     edges: Vec<TileEdge>,
     tiles: PathTiles,
     strokes: stroke::StrokeOutliner,
-    /// Dashed strokes cut into tiles without their dashes since
-    /// [`Self::take_dashed_strokes_drawn_solid`].
-    drawn_solid: u64,
 }
 
 impl PathTiler {
@@ -281,16 +278,7 @@ impl PathTiler {
             scale,
             &mut self.edges,
         )?;
-        let lost_its_dashes = self.strokes.lost_its_dashes();
-        self.cut(false)?;
-        self.drawn_solid = self.drawn_solid.saturating_add(u64::from(lost_its_dashes));
-        Ok(&mut self.tiles)
-    }
-
-    /// The dashed strokes cut into tiles without their dashes since the last
-    /// call. One refused by the tiles is counted by what draws it instead.
-    pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
-        std::mem::take(&mut self.drawn_solid)
+        self.cut(false)
     }
 
     /// What outlines the strokes.

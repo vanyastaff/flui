@@ -238,6 +238,9 @@ pub struct PathCache<S = RandomState> {
     dropped: DroppedBytes,
     /// Cuts a fill into tiles on a miss of [`Self::tiles`].
     tiler: PathTiler,
+    /// Dashed strokes cut into tiles without their dashes since
+    /// [`Self::take_dashed_strokes_drawn_solid`].
+    dashed_strokes_drawn_solid: u64,
     /// Where the tiles of the entries of tile keys live (ADR-0512).
     tile_pages: TilePages,
 }
@@ -431,6 +434,7 @@ impl<S: BuildHasher> PathCache<S> {
             pending_resident: Vec::new(),
             dropped: DroppedBytes::default(),
             tiler: PathTiler::default(),
+            dashed_strokes_drawn_solid: 0,
             tile_pages: TilePages::default(),
         }
     }
@@ -693,6 +697,13 @@ impl<S: BuildHasher> PathCache<S> {
                 }
                 Err(_) => TileFill::Refused,
             };
+            // One the tiles refuse is counted by the tessellator that draws it.
+            if key.params.stroke(key.dash).is_some()
+                && matches!(fill, TileFill::Placed { .. })
+                && self.tiler.strokes().lost_its_dashes()
+            {
+                self.dashed_strokes_drawn_solid = self.dashed_strokes_drawn_solid.saturating_add(1);
+            }
             self.keep(&key, GeometryBuffers::default(), Some(fill))
         };
         let entry = self.touch(place);
@@ -709,7 +720,7 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// The dashed strokes cut into tiles without their dashes since the last call.
     pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
-        self.tiler.take_dashed_strokes_drawn_solid()
+        std::mem::take(&mut self.dashed_strokes_drawn_solid)
     }
 
     /// The pieces the tiles at `(slot, generation)` list; none when the entry

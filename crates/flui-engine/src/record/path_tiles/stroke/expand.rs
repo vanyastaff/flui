@@ -12,10 +12,16 @@
 //! rest of the stroke covers: a circle stroked wider than it is would have a hole
 //! in its middle. There the outline goes by the crossing instead, a point of the
 //! contour's evolute (Levien and Uguray, *GPU-friendly Stroke Expansion*, §4).
-//! Nothing is lost: a point past the crossing has a nearer point on the contour,
-//! whose cell holds it.
+//! A point past the crossing has a nearer point on the contour, and where that is
+//! held by a cell, a round join or a round cap nothing is lost. An end with another
+//! cap, or a corner with another join, may be the nearest and hold nothing, so there
+//! the stretch of each normal past the crossing is a polygon of its own
+//! ([`Expander::add_fans`]).
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::{
+    f64::consts::{FRAC_PI_2, PI},
+    ops::Range,
+};
 
 use flui_foundation::geometry::Point;
 use flui_painting::paint::{PathCommand, StrokeCap, StrokeJoin};
@@ -125,7 +131,7 @@ impl Expander {
         for &command in contours {
             match command {
                 PathCommand::MoveTo(to) => {
-                    self.end(start, drawn, style);
+                    self.end(start, drawn, style)?;
                     start = vector(to);
                     (pen, drawn) = (start, false);
                 }
@@ -148,7 +154,7 @@ impl Expander {
                     if self.stations.is_empty() {
                         self.dot(start, style);
                     } else {
-                        self.close(style);
+                        self.close(style)?;
                     }
                     (pen, drawn) = (start, false);
                 }
@@ -157,7 +163,15 @@ impl Expander {
                 return Err(TooManyPoints);
             }
         }
-        self.end(start, drawn, style);
+        self.end(start, drawn, style)
+    }
+
+    /// Refuses an outline of more than [`MOST_POINTS`], the edge it is made of
+    /// counted, before the next corner adds to it.
+    fn check_room(&self) -> Result<(), TooManyPoints> {
+        if self.edge.len() + self.outline.len() > MOST_POINTS {
+            return Err(TooManyPoints);
+        }
         Ok(())
     }
 
@@ -269,26 +283,28 @@ impl Expander {
     }
 
     /// Ends an open contour that began at `start`.
-    fn end(&mut self, start: DVec2, drawn: bool, style: Style) {
+    fn end(&mut self, start: DVec2, drawn: bool, style: Style) -> Result<(), TooManyPoints> {
         let [first, .., last] = self.stations[..] else {
             if drawn {
                 self.dot(start, style);
             }
             self.stations.clear();
-            return;
+            return Ok(());
         };
-        self.trace(-1.0, false, style);
+        self.trace(-1.0, false, style)?;
         self.cap(last.at, -last.normal, style);
         let forward = self.edge.len();
-        self.trace(1.0, false, style);
+        self.trace(1.0, false, style)?;
         self.edge[forward..].reverse();
         self.cap(first.at, first.normal, style);
         self.finish_polygon();
+        self.add_fans(false, style)?;
         self.stations.clear();
+        Ok(())
     }
 
     /// Closes the contour at its first station, where the last one is.
-    fn close(&mut self, style: Style) {
+    fn close(&mut self, style: Style) -> Result<(), TooManyPoints> {
         if let [first, .., last] = &mut self.stations[..] {
             if is_smooth(last.normal, first.normal, style) {
                 self.stations.pop();
@@ -296,37 +312,104 @@ impl Expander {
                 last.next = Next::Turn(style.join);
             }
         }
-        self.trace(-1.0, true, style);
+        self.trace(-1.0, true, style)?;
         self.finish_polygon();
-        self.trace(1.0, true, style);
+        self.trace(1.0, true, style)?;
         self.edge.reverse();
         self.finish_polygon();
+        self.add_fans(true, style)?;
         self.stations.clear();
+        Ok(())
+    }
+
+    /// Adds what the normals of the contour pass over beyond their crossings, a
+    /// polygon for each run of cells that have one, where the contour has an end or a
+    /// corner that does not hold it.
+    fn add_fans(&mut self, closed: bool, style: Style) -> Result<(), TooManyPoints> {
+        let sharp = |station: &Station| {
+            matches!(
+                station.next,
+                Next::Turn(StrokeJoin::Miter | StrokeJoin::Bevel)
+            )
+        };
+        let round = closed || style.cap == StrokeCap::Round;
+        if round && !self.stations.iter().any(sharp) {
+            return Ok(());
+        }
+        let count = self.stations.len();
+        let cells = if closed { count } else { count - 1 };
+        for side in [-1.0, 1.0] {
+            let mut run = 0..0;
+            for cell in 0..=cells {
+                if cell < cells && self.crossing(cell, side, style).is_some() {
+                    run.end = cell + 1;
+                    continue;
+                }
+                if !run.is_empty() {
+                    self.fan(run, side, style);
+                    self.check_room()?;
+                }
+                run = cell + 1..cell + 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds what lies between the crossings of the cells of `run` and the edge on
+    /// `side`: along the crossings and back along the edge.
+    fn fan(&mut self, run: Range<usize>, side: f64, style: Style) {
+        let mut fan = std::mem::take(&mut self.edge);
+        fan.clear();
+        let edge = |index: usize| self.edge_at(index, side, style);
+        let there = run
+            .clone()
+            .filter_map(|cell| self.crossing(cell, side, style));
+        fan.push(edge(run.start));
+        fan.extend(there);
+        fan.extend((run.start + 1..=run.end).rev().map(edge));
+        if side > 0.0 {
+            fan.reverse();
+        }
+        self.edge = fan;
+        self.finish_polygon();
+    }
+
+    fn station(&self, index: usize) -> Station {
+        self.stations[index % self.stations.len()]
+    }
+
+    /// The point of the edge on `side` straight across from a station.
+    fn edge_at(&self, index: usize, side: f64, style: Style) -> DVec2 {
+        let Station { at, normal, .. } = self.station(index);
+        at + side * style.half * normal
+    }
+
+    /// Where the normals of the cell from station `index` to the next cross before
+    /// the edge on `side`. A corner is no cell.
+    fn crossing(&self, index: usize, side: f64, style: Style) -> Option<DVec2> {
+        let from = self.station(index);
+        match from.next {
+            Next::Along => normals_cross(from, self.station(index + 1), side, style.half),
+            Next::Turn(_) => None,
+        }
     }
 
     /// Appends the edge of the stroke on `side` of the contour, 1 where the normals
     /// point and -1 across from them, in the contour's direction.
-    fn trace(&mut self, side: f64, closed: bool, style: Style) {
+    fn trace(&mut self, side: f64, closed: bool, style: Style) -> Result<(), TooManyPoints> {
         let count = self.stations.len();
-        let reach = side * style.half;
-        let station = |index: usize| self.stations[index % count];
-        let edge_at = |index: usize| {
-            let Station { at, normal, .. } = station(index);
-            at + reach * normal
-        };
-        let crossing =
-            |index: usize| normals_cross(station(index), station(index + 1), side, style.half);
         let cells = if closed { count } else { count - 1 };
         // Whether the last point is a station's own, not the crossing of a cell.
         let mut crossed = false;
         if !closed {
-            self.edge.push(edge_at(0));
+            self.edge.push(self.edge_at(0, side, style));
         }
         for index in 0..cells {
-            let (from, to) = (station(index), station(index + 1));
+            self.check_room()?;
+            let (from, to) = (self.station(index), self.station(index + 1));
             match from.next {
                 Next::Along => {
-                    let through = crossing(index);
+                    let through = self.crossing(index, side, style);
                     if let Some(through) = through {
                         // Two crossings in a row lie on the normal between them:
                         // the edge does not go out along it and back.
@@ -336,30 +419,35 @@ impl Expander {
                         self.edge.push(through);
                     }
                     crossed = through.is_some();
-                    self.edge.push(edge_at(index + 1));
+                    self.edge.push(self.edge_at(index + 1, side, style));
                 }
                 Next::Turn(join) => {
+                    // A turn straight back has either sign, by the sign of a zero.
                     let turn = from.normal.angle_to(to.normal);
-                    let outer = if turn.abs() >= PI {
-                        side < 0.0
-                    } else {
-                        side * turn < 0.0
-                    };
-                    if outer {
+                    let turn = if turn.abs() >= PI { PI } else { turn };
+                    if side * turn < 0.0 {
                         turn_corner(&mut self.edge, from, to, turn, join, side, style);
                     } else {
                         // The edges of the two pieces cross where the corner is;
                         // where they are too short to, the edge goes in to the
                         // contour and out again.
                         let follows = (closed || index + 1 < cells) && index > 0;
-                        let corner = (follows && !crossed && crossing(index + 1).is_none())
-                            .then(|| {
-                                edges_cross(
-                                    [edge_at(index - 1), edge_at(index)],
-                                    [edge_at(index + 1), edge_at(index + 2)],
-                                )
-                            })
-                            .flatten();
+                        let corner = (follows
+                            && !crossed
+                            && self.crossing(index + 1, side, style).is_none())
+                        .then(|| {
+                            edges_cross(
+                                [
+                                    self.edge_at(index - 1, side, style),
+                                    self.edge_at(index, side, style),
+                                ],
+                                [
+                                    self.edge_at(index + 1, side, style),
+                                    self.edge_at(index + 2, side, style),
+                                ],
+                            )
+                        })
+                        .flatten();
                         if let Some(corner) = corner {
                             self.edge.pop();
                             self.edge.push(corner);
@@ -368,10 +456,11 @@ impl Expander {
                         self.edge.push(from.at);
                     }
                     crossed = false;
-                    self.edge.push(edge_at(index + 1));
+                    self.edge.push(self.edge_at(index + 1, side, style));
                 }
             }
         }
+        self.check_room()
     }
 
     /// Appends the edge of the cap at `at` between the two sides, from the one
@@ -710,6 +799,76 @@ mod tests {
         assert!((2 * 59..2 * 72).contains(&points), "{points}");
     }
 
+    /// A contour that turns straight back is rounded at its far end, whichever way it
+    /// ran, and so is a curve whose points lie on one line.
+    #[test]
+    fn a_stroke_that_turns_straight_back_is_round_there() {
+        for step in 0..24 {
+            let way = 15.0 * DVec2::from_angle(f64::from(step) * PI / 12.0).round();
+            let on = |part: f64| Point::new(25.0 + part * way.x, 25.0 + part * way.y);
+            let line = [
+                PathCommand::MoveTo(on(0.0)),
+                PathCommand::LineTo(on(1.0)),
+                PathCommand::LineTo(on(1.0 / 3.0)),
+            ];
+            let closed = [line[0], line[1], PathCommand::Close];
+            let curve = [line[0], PathCommand::CubicTo(on(1.3), on(1.1), on(0.2))];
+            let points =
+                || (0..64 * 64).map(|at| DVec2::new(f64::from(at % 64), f64::from(at / 64)) * 0.8);
+            for (name, contour) in [
+                ("a line", &line[..]),
+                ("a closed line", &closed),
+                ("a curve", &curve),
+            ] {
+                assert_covers(&format!("{name} {way}"), contour, 3.0, points());
+            }
+        }
+    }
+
+    /// A curve wider than twice its radius, with an end or a corner that is not round,
+    /// covers all its normals pass over, as its straight pieces do.
+    #[test]
+    fn a_wide_butt_ended_curve_covers_what_its_normals_pass_over() {
+        let near = 10.0 * 0.552_284_75;
+        let quarter = [
+            PathCommand::MoveTo(Point::new(10.0, 0.0)),
+            PathCommand::CubicTo(
+                Point::new(10.0, near),
+                Point::new(near, 10.0),
+                Point::new(0.0, 10.0),
+            ),
+        ];
+        let closed = [quarter[0], quarter[1], PathCommand::Close];
+        let bevel = StrokeJoin::Bevel;
+        for (contour, cap, join) in [
+            (&quarter[..], StrokeCap::Butt, StrokeJoin::Round),
+            (&quarter[..], StrokeCap::Square, StrokeJoin::Round),
+            (&closed[..], StrokeCap::Round, bevel),
+        ] {
+            for half in [15.0, 30.0] {
+                let style = Style {
+                    cap,
+                    join,
+                    ..round(half)
+                };
+                let edge = pieces(&outline(contour, style));
+                // Along the normal in the middle of the curve, past its centre.
+                for away in 0..40 {
+                    let reach = (half - 10.0) * f64::from(away) / 41.0;
+                    let at = DVec2::splat(-reach * std::f64::consts::FRAC_1_SQRT_2);
+                    let wound = winding(&edge, at + DVec2::new(1e-3, 0.0));
+                    assert!(wound > 0, "{cap:?} {join:?} {half}: {wound} round {at}");
+                }
+                for x in -40..40 {
+                    for y in -40..40 {
+                        let at = DVec2::new(f64::from(x) + 0.3, f64::from(y) + 0.4);
+                        assert!(winding(&edge, at) >= 0, "{cap:?} {join:?} {half}: {at}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_walk_of_too_many_points_is_refused() {
         let zigzag: Vec<_> = (0..MOST_POINTS)
@@ -720,5 +879,10 @@ mod tests {
             Expander::default().stroke(&zigzag, round(1.0)),
             Err(TooManyPoints)
         );
+        // A walk within the bound, whose round corners are past it.
+        let mut expander = Expander::default();
+        let refused = expander.stroke(&zigzag[..100_000], round(500.0));
+        assert_eq!(refused, Err(TooManyPoints));
+        assert!(expander.edge.len() + expander.outline.len() < 2 * MOST_POINTS);
     }
 }
