@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::{RenderId, Variable};
 use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary, RenderViewport};
 use flui_painting::paint::Paint;
@@ -871,6 +871,30 @@ fn a_hole_leaves_its_subtree_out_of_semantics() {
         has_semantics_label(&run, "inside"),
         "and comes back when it paints"
     );
+}
+
+/// What stands below a poisoned node has no place in the window until the node paints again,
+/// and asking for it does not run the hook that panicked; the node itself has one.
+#[test]
+fn a_hole_gives_its_subtree_no_place_and_is_not_asked_for_one() {
+    let switches = Switches::default();
+    let mut run = trip_beside_a_sibling(&switches);
+    let (trip, inside) = (run.id("trip"), run.id("inside"));
+    let place = |run: &FrameRun, id| run.owner().local_to_global(id, Point::ZERO, None);
+    assert_eq!(place(&run, inside), Some(Point::ZERO), "premise: placed");
+
+    switches.effects_armed.set(true);
+    run.owner_mut().mark_needs_paint(trip);
+    frame(&mut run);
+    let asked = switches.effects.get();
+    assert_eq!(place(&run, inside), None);
+    assert_eq!(switches.effects.get(), asked, "the hook is not run again");
+    assert_eq!(place(&run, trip), Some(Point::ZERO));
+
+    switches.effects_armed.set(false);
+    run.owner_mut().mark_needs_paint(trip);
+    frame(&mut run);
+    assert_eq!(place(&run, inside), Some(Point::ZERO));
 }
 
 /// A paint-poisoned node lays out as usual: under new constraints it runs its layout and takes

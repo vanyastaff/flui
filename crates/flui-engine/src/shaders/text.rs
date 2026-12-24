@@ -11,10 +11,10 @@ use std::{borrow::Cow, fmt};
 /// number of assemblies hold it, and [`Self::wgsl`] joins them where a device compiles the
 /// module.
 ///
-/// Two texts are equal when they are the same pieces grouped alike, which is what
-/// [`ShaderModules`] finds a compiled module by.
+/// Two texts are equal when they are the same pieces grouped alike, which is what [`Shaders`]
+/// finds a device's shader by.
 ///
-/// [`ShaderModules`]: crate::device::shader_modules::ShaderModules
+/// [`Shaders`]: crate::device::shader::Shaders
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ShaderText {
     /// One text, as it is linked into the binary.

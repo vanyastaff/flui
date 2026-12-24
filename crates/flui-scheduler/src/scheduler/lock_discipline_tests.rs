@@ -63,6 +63,7 @@ fn assert_no_scheduler_lock_held(scheduler: &UpdateScheduler) {
     let WakeShared {
         scheduler_phase: _,
         frames_enabled: _,
+        frames_withheld: _,
         owner_thread: _,
         frame_scheduled: _,
         wake_delivery,

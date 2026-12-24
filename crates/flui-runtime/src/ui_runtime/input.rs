@@ -1283,6 +1283,7 @@ impl UiRuntime {
     /// precede the frame's row and a replay applies them before rendering it too.
     /// A drain failure is resumed after the frame's row is recorded.
     pub fn note_frame_request(&self, presentation_id: PresentationId, request: FrameRequest) {
+        self.frame_wait.start_over();
         let mut request = request;
         // A report names the frame it describes: one of another presentation (an incarnation
         // this window no longer presents) is no report of this one's frames.
@@ -1310,7 +1311,15 @@ impl UiRuntime {
         {
             agent.frame_shown(self, presentation_id, shown);
         }
-        let drained = catch(|| self.drain_commands()).err();
+        let drained = catch(|| {
+            // Frames that did not come do again. That asks for one more through the platform's
+            // hook, which may panic as a drained command does; the inbox drains all the same.
+            let mut first = FirstPanic::new();
+            first.contain(|| self.scheduler.frame_given());
+            first.contain(|| self.drain_commands());
+            first.resume();
+        })
+        .err();
         let recording = self.begin_recorded_input();
         if let Some(presentation) = self.presentations.get(presentation_id) {
             presentation.frame_request.set(Some(request));

@@ -37,7 +37,6 @@ bitflags! {
     /// - `NEEDS_LAYOUT` - Layout recomputation required
     /// - `NEEDS_PAINT` - Painting pass required
     /// - `NEEDS_COMPOSITING` - Compositing bits update required
-    /// - `NEEDS_SEMANTICS` - Semantics (accessibility) update required
     ///
     /// ## Boundary Flags (optimization)
     /// - `IS_RELAYOUT_BOUNDARY` - Layout change isolation boundary
@@ -52,8 +51,7 @@ bitflags! {
     /// Bit 2: NEEDS_COMPOSITING
     /// Bit 3: IS_RELAYOUT_BOUNDARY
     /// Bit 4: IS_REPAINT_BOUNDARY
-    /// Bit 5: NEEDS_SEMANTICS
-    /// Bits 6-7: unused
+    /// Bits 5-7: unused
     /// Bit 8: NEEDS_LAYOUT_PROPAGATION
     /// Bit 9: NEEDS_PAINT_PROPAGATION
     /// Bit 10: WAS_REPAINT_BOUNDARY
@@ -94,13 +92,6 @@ bitflags! {
         /// - Transform changes requiring new layer
         const NEEDS_COMPOSITING = 1 << 2;
 
-        /// Semantics (accessibility) update required.
-        ///
-        /// Set when:
-        /// - Semantic properties change
-        /// - Structure changes affecting a11y tree
-        /// - Label or hint text changes
-        const NEEDS_SEMANTICS = 1 << 5;
 
         // ===== Boundary Flags (Optimization) =====
 
@@ -256,7 +247,6 @@ impl RenderFlags {
         Self::NEEDS_LAYOUT
             .union(Self::NEEDS_PAINT)
             .union(Self::NEEDS_COMPOSITING)
-            .union(Self::NEEDS_SEMANTICS)
     }
 
     /// Returns all boundary flags (optimization flags).
@@ -316,9 +306,6 @@ impl fmt::Display for RenderFlags {
         }
         if self.contains(Self::NEEDS_COMPOSITING) {
             flags.push("NEEDS_COMPOSITING");
-        }
-        if self.contains(Self::NEEDS_SEMANTICS) {
-            flags.push("NEEDS_SEMANTICS");
         }
         if self.contains(Self::IS_RELAYOUT_BOUNDARY) {
             flags.push("IS_RELAYOUT_BOUNDARY");
@@ -736,24 +723,6 @@ impl RenderFlagsCell {
     #[inline]
     pub fn needs_compositing_bits_update(&self) -> bool {
         self.contains(RenderFlags::NEEDS_COMPOSITING_BITS_UPDATE)
-    }
-
-    /// Marks the render object as needing semantics update.
-    #[inline]
-    pub fn mark_needs_semantics(&self) {
-        self.set(RenderFlags::NEEDS_SEMANTICS);
-    }
-
-    /// Clears the needs-semantics flag.
-    #[inline]
-    pub fn clear_needs_semantics(&self) {
-        self.remove(RenderFlags::NEEDS_SEMANTICS);
-    }
-
-    /// Checks if the render object needs semantics update.
-    #[inline]
-    pub fn needs_semantics(&self) -> bool {
-        self.contains(RenderFlags::NEEDS_SEMANTICS)
     }
 
     /// Sets whether this is a relayout boundary.

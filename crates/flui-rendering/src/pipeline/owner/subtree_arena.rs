@@ -856,8 +856,9 @@ fn build_intrinsic_child_parent_data(
 #[derive(Clone, Copy)]
 struct ChildOutcomes<'a, 'tree> {
     arena: &'a SubtreeArena<'tree>,
-    /// The node whose `perform_layout` invoked the callback.
+    /// The node whose `perform_layout` invoked the callback, and its kind.
     parent: RenderId,
+    parent_kind: &'static str,
     /// Set on any descendant failure this frame contained.
     descendant_failed: &'a Cell<bool>,
 }
@@ -893,6 +894,29 @@ impl ChildOutcomes<'_, '_> {
                 Ok(stand_in)
             }
         }
+    }
+
+    /// Lays `child` out under `constraints`, refused as the parent's defect when they are
+    /// unordered, negative or NaN: the child would answer a size that cannot satisfy them, or
+    /// panic in the clamp to them, and the failure would name the child. A refusal on record is
+    /// not made again: the walk serves the child's stand-in, as for any other failure.
+    fn lay_out_box(
+        &self,
+        child: RenderId,
+        constraints: BoxConstraints,
+    ) -> crate::error::RenderResult<flui_foundation::geometry::Size> {
+        if !<BoxProtocol as Protocol>::validate_constraints(&constraints)
+            && !self
+                .arena
+                .layout_poison
+                .serves_stand_in(child, constraints.into())
+        {
+            return Err(crate::error::RenderError::contract_violation(
+                self.parent_kind,
+                "gave a child box constraints that are unordered, negative or NaN",
+            ));
+        }
+        layout_subtree_borrowed(self.arena, child, constraints)
     }
 }
 
@@ -1199,9 +1223,11 @@ fn layout_subtree_borrowed_impl(
         // Set by the callbacks on any descendant failure; the commit below then leaves
         // NEEDS_LAYOUT set so the parent retries next frame.
         let descendant_error_flag = Cell::new(false);
+        let kind = entry.render_object().kind();
         let outcomes = ChildOutcomes {
             arena,
             parent: id,
+            parent_kind: kind,
             descendant_failed: &descendant_error_flag,
         };
 
@@ -1212,7 +1238,7 @@ fn layout_subtree_borrowed_impl(
                 outcomes.settle(
                     child_id,
                     Some(child_constraints.into()),
-                    layout_subtree_borrowed(arena, child_id, child_constraints),
+                    outcomes.lay_out_box(child_id, child_constraints),
                     flui_foundation::geometry::Size::ZERO,
                     "layout_dirty_root: descendant layout failed; \
                  returning Size::ZERO to caller's perform_layout. \
@@ -1302,7 +1328,6 @@ fn layout_subtree_borrowed_impl(
         // `perform_layout_raw` runs inside `catch_unwind` (symmetric with the leaf path's
         // `layout_leaf_only`), so a third-party panic surfaces as `RenderError::Poisoned` instead
         // of unwinding out of `layout_dirty_root`.
-        let kind = entry.render_object().kind();
         // Every degradation counted from here to the end of this node's own
         // `perform_layout` happened inside this node's subtree (the walk is
         // depth-first and synchronous), which is what the flag below records.
@@ -1635,9 +1660,11 @@ fn layout_sliver_subtree_borrowed_impl(
         };
 
         let descendant_error_flag = Cell::new(false);
+        let kind = entry.render_object().kind();
         let outcomes = ChildOutcomes {
             arena,
             parent: id,
+            parent_kind: kind,
             descendant_failed: &descendant_error_flag,
         };
 
@@ -1675,7 +1702,7 @@ fn layout_sliver_subtree_borrowed_impl(
                 let substituted = arena
                     .layout_poison
                     .serves_stand_in(child_id, child_constraints.into());
-                match layout_subtree_borrowed(arena, child_id, child_constraints) {
+                match outcomes.lay_out_box(child_id, child_constraints) {
                     Ok(size) if substituted => Ok(crate::protocol::BoxChildSize::StandIn(size)),
                     outcome => outcomes.settle(
                         child_id,
@@ -1730,7 +1757,6 @@ fn layout_sliver_subtree_borrowed_impl(
         ));
         let erased: &mut dyn ErasedSliverLayoutContext = &mut ctx;
 
-        let kind = entry.render_object().kind();
         // See the box twin: the delta over this call is this subtree's.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();

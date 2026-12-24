@@ -300,6 +300,14 @@ impl MacOSLoop {
                 Rc::downgrade(&wake_pump),
                 mtm,
             );
+            wake_pump.follow_looks({
+                let control = Arc::downgrade(&loop_control);
+                Box::new(move || {
+                    if let Some(control) = control.upgrade() {
+                        control.schedule_turn_deadline(mtm);
+                    }
+                })
+            });
             let preferences = H::preferences(&loop_control.owner_signal);
             let displays = H::displays(mtm);
             let screen_observer = NativeOwner::new(

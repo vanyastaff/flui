@@ -5,9 +5,7 @@
 use std::time::Duration;
 
 use flui_driver::coordinates::{DevicePoint, WindowGeometry, to_device};
-use flui_driver::lane::macos::activity::{
-    self, LANE_TAG, Motion, Observed, PRIVATE_STATE, TapEvent, Watcher,
-};
+use flui_driver::lane::macos::activity::{self, LANE_TAG, Motion, Observed, TapEvent, Watcher};
 use flui_driver::lane::macos::front::{self, Ahead, Front};
 use flui_driver::lane::macos::held::{HeldKeys, KeyInput, Keystroke, TEXT_KEY};
 use flui_driver::lane::macos::keys::{self, KeyCode, KeyName, Modifier, TextStroke};
@@ -342,6 +340,36 @@ impl front::Desktop for Stage {
     fn waited(&self) -> Duration {
         self.waited
     }
+}
+
+/// A window that slides in with its space is not aimed at until it was at one place for a while, one that rests on
+/// its way is not taken for one that arrived, and one that never stands is refused.
+///
+/// Red-check: answer the first place read twice in a row and the slide that rests at 766 is where it stands.
+#[test]
+fn a_window_stands_where_it_stops_moving() {
+    let stood = |places: &[i32]| {
+        let (mut reads, mut rests) = (0, 0);
+        let place = || {
+            let at = places.get(reads).or(places.last()).copied();
+            reads += 1;
+            Ok(at.expect("a place"))
+        };
+        let rest = || {
+            rests += 1;
+            Ok(Duration::from_millis(20) * rests)
+        };
+        let stands = front::standing(place, rest);
+        (stands, rests)
+    };
+    assert!(matches!(stood(&[1320]), (Ok(1320), 5)));
+    let slide = [-682, 104, 766, 766, 1130, 1320];
+    assert!(matches!(stood(&slide), (Ok(1320), 10)));
+
+    let forever: Vec<i32> = (0..1000).collect();
+    let (stands, rests) = stood(&forever);
+    assert!(matches!(stands, Err(Error::Busy { .. })), "{stands:?}");
+    assert_eq!(Duration::from_millis(20) * rests, front::WITHIN);
 }
 
 /// The app is asked for the front again until it has it, half a second after the last request was answered, and no
@@ -889,11 +917,32 @@ fn a_second_press_of_a_held_key_repeats_it() {
     assert_eq!(again, [Keystroke::Repeat(keys::RETURN, None)]);
     post_all(&mut keys, &[input_down("Enter")]);
     assert_eq!(keys.held(), [keys::RETURN.0], "held once, let up once");
+    // The session, which the repeat went into, is to see its release; a key pressed once needs none.
+    let repeated = Keystroke::ReleaseRepeated(keys::RETURN, None);
+    assert_eq!(keys.plan(&input_up("Enter")), [repeated]);
+    let mut released = Vec::new();
+    let mut interrupted = keys.clone();
+    interrupted
+        .release_all(|stroke, _| {
+            released.push(stroke);
+            Ok(())
+        })
+        .expect("nothing refuses it");
+    assert_eq!(
+        released,
+        [repeated],
+        "an interrupted run releases it so too"
+    );
+    assert_eq!(interrupted, HeldKeys::new());
     post_all(&mut keys, &[input_up("Enter")]);
     assert_eq!(
         keys.plan(&input_down("Enter")),
         [Keystroke::Press(keys::RETURN, None)]
     );
+    post_all(&mut keys, &[input_down("Enter")]);
+    let once = Keystroke::Release(keys::RETURN, None);
+    assert_eq!(keys.plan(&input_up("Enter")), [once], "pressed anew");
+    post_all(&mut keys, &[input_up("Enter")]);
     // The Shift the lane added for a capital serves its repeats too.
     post_all(&mut keys, &[input_down("A")]);
     assert_eq!(
@@ -903,6 +952,40 @@ fn a_second_press_of_a_held_key_repeats_it() {
     assert_eq!(
         keys.plan(&input_down("Shift")),
         [Keystroke::Press(keys::SHIFT, None)]
+    );
+}
+
+/// Typed text presses and lets up keys the lane may hold already, repeated ones too: the session, which holds
+/// a repeated key until it sees its release, gets one.
+#[test]
+fn text_lets_a_repeated_key_up_the_way_its_repeats_went() {
+    let mut keys = HeldKeys::new();
+    post_all(&mut keys, &[input_down("Enter"), input_down("Enter")]);
+    let text = KeyInput::Text("\n\n".into());
+    let press = Keystroke::Press(keys::RETURN, None);
+    assert_eq!(
+        keys.plan(&text),
+        [
+            press,
+            Keystroke::ReleaseRepeated(keys::RETURN, None),
+            press,
+            Keystroke::Release(keys::RETURN, None),
+        ]
+    );
+    post_all(&mut keys, &[text]);
+    assert_eq!(keys.held(), [] as [u16; 0]);
+    // The key a run posted in part left down, repeated since: the next run's own release goes to the app alone.
+    let mut keys = HeldKeys::new();
+    let run = keys.plan(&KeyInput::Text("ab".into()));
+    let half = keys.deliver(run[0], &mut Delivered::default(), |_, _| {
+        Err(SendFailure::partly_sent(no_event()))
+    });
+    assert!(half.is_err());
+    post_all(&mut keys, &[input_down("a"), KeyInput::Text("ab".into())]);
+    assert_eq!(keys.held(), [TEXT_KEY.0], "the session still holds it");
+    assert_eq!(
+        keys.plan(&input_up("a")),
+        [Keystroke::ReleaseRepeated(TEXT_KEY, Some('a'))]
     );
 }
 
@@ -1021,18 +1104,16 @@ fn a_release_that_would_complete_a_tap_shortcut_is_not_posted() {
     assert_eq!(keys.held(), [keys::SHIFT.0]);
 }
 
+/// The state of a private source as macOS 27 numbered one: its events carry it, and not the -1 the
+/// source is asked for with.
+const OWN_STATE: i64 = 603_570_492;
+
 #[test]
 fn only_events_with_all_three_marks_of_the_lanes_source_are_its_own() {
     let own = 4242;
     let rows: &[(Observed, Option<&str>)] = &[
-        (
-            Observed::new(Motion::Move, PRIVATE_STATE, LANE_TAG, 4242),
-            None,
-        ),
-        (
-            Observed::new(Motion::Key, PRIVATE_STATE, LANE_TAG, 4242),
-            None,
-        ),
+        (Observed::new(Motion::Move, OWN_STATE, LANE_TAG, 4242), None),
+        (Observed::new(Motion::Key, OWN_STATE, LANE_TAG, 4242), None),
         // The hardware's own state: a hand on the mouse or the keyboard.
         (Observed::new(Motion::Move, 1, 0, 0), Some("a mouse move")),
         (Observed::new(Motion::Key, 1, 0, 0), Some("a key press")),
@@ -1040,11 +1121,11 @@ fn only_events_with_all_three_marks_of_the_lanes_source_are_its_own() {
         (Observed::new(Motion::Tablet, 1, 0, 0), Some("a pen")),
         // Another program posting from a private source, untagged or under another process.
         (
-            Observed::new(Motion::Button, PRIVATE_STATE, 0, 4242),
+            Observed::new(Motion::Button, OWN_STATE, 0, 4242),
             Some("a mouse button"),
         ),
         (
-            Observed::new(Motion::Button, PRIVATE_STATE, LANE_TAG, 7),
+            Observed::new(Motion::Button, OWN_STATE, LANE_TAG, 7),
             Some("a mouse button"),
         ),
         // The tag on a source sharing the session's state.
@@ -1477,7 +1558,7 @@ fn a_callback_that_panics_answers_its_failure() {
 #[test]
 fn a_guard_that_stopped_watching_ends_the_run_as_cannot_verify() {
     let own = 4242;
-    let ours = Observed::new(Motion::Move, PRIVATE_STATE, LANE_TAG, 4242);
+    let ours = Observed::new(Motion::Move, OWN_STATE, LANE_TAG, 4242);
     let hand = Observed::new(Motion::Key, 1, 0, 0);
     assert_eq!(
         activity::tap_report(|| TapEvent::Disabled, own),

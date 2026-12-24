@@ -21,6 +21,7 @@ use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
     device::{
         RenderTarget,
+        pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_device::PipelineDevice,
         pipeline_table::{GroupLayout, PipelineLayout},
     },
@@ -119,7 +120,7 @@ impl PathShadowPipeline {
                 },
             ],
         );
-        let shader = gpu.shader_module("Path Shadow Shader", crate::shaders::PATH_SHADOW);
+        let shader = gpu.shader("Path Shadow Shader", crate::shaders::PATH_SHADOW);
         let layout_of = |layout: &GroupLayout| {
             gpu.pipeline_layout("Path Shadow Pipeline Layout", &[Some(layout)])
         };
@@ -141,30 +142,21 @@ impl PathShadowPipeline {
                      format: wgpu::TextureFormat| {
             gpu.render_pipeline(
                 layout,
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: None,
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some(vertex.0),
-                        buffers: vertex.1,
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(fragment),
-                        targets: &[Some(wgpu::ColorTargetState {
+                &PipelineDescriptor {
+                    label,
+                    vertex: Stage::new(&shader, vertex.0),
+                    buffers: vertex.1,
+                    fragment: Some((
+                        Stage::new(&shader, fragment),
+                        &[Some(wgpu::ColorTargetState {
                             format,
                             blend: Some(wgpu::BlendState::REPLACE),
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
+                    )),
                     primitive: wgpu::PrimitiveState::default(),
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
                 },
             )
         };

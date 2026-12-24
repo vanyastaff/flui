@@ -2266,6 +2266,30 @@ pub(super) fn harness_limited_box_caps_only_its_unbounded_axes() {
     mismatches.assert_none("limited box");
 }
 
+/// The predicted baseline is asked under the limits the layout applies: a line centred in a box
+/// 50 high at most stands below 20 px of room, not at the top of an unbounded height.
+pub(super) fn harness_limited_box_predicts_the_baseline_it_lays_out() {
+    let constraints = BoxConstraints::new(0.0, 200.0, 0.0, INF);
+    let line = box_node(SizedBaselineProbe {
+        box_size: Size::new(30.0, 10.0),
+        alphabetic_offset: Some(8.0),
+    });
+    let mut run = frame(
+        over(
+            box_node(RenderLimitedBox::height(50.0)),
+            vec![box_node(RenderAlign::new(Alignment::CENTER)).child(line)],
+        ),
+        constraints,
+    );
+    let root = run.root();
+    assert_eq!(
+        run.dry_baseline(root, constraints, TextBaseline::Alphabetic),
+        Some(20.0 + 8.0)
+    );
+    run.check_predictions()
+        .expect("every prediction agrees with the layout");
+}
+
 /// `RenderAspectRatio._applyAspectRatio`: tight constraints win; otherwise
 /// width = max width (or, unbounded, height = max height and width =
 /// height·ratio), height = width/ratio, then each maximum and minimum is

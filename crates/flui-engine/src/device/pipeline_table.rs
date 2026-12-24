@@ -1,24 +1,29 @@
-//! The layouts, shader modules and render pipelines of one device, each created once
+//! The layouts, shaders and render pipelines of one device, each created once
 //! (ADR-0513 §1).
 
-use std::{num::NonZeroU32, ops::Deref};
+use std::ops::Deref;
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+use std::sync::Arc;
 
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+use crate::device::bytecode::hlsl::Group;
 use crate::device::{
     built_once::{Found, Interned},
-    shader_modules::ShaderModules,
+    pipeline_descriptor::{PipelineDescriptor, Stage},
+    shader::{Shader, Shaders},
 };
 
 /// What the pipelines of one device are found in, whichever painter, format or thread asked
 /// for them first. A clone names the same table.
 ///
-/// A pipeline is found by its descriptor, whose modules and layout are handles, and a handle
+/// A pipeline is found by its descriptor, whose shaders and layout are handles, and a handle
 /// is equal to itself alone. So a pipeline takes its layout from this table by type
-/// ([`PipelineLayout`]) and its modules from [`ShaderModules`].
+/// ([`PipelineLayout`]) and its shaders from [`Shaders`].
 ///
 /// An object stays until the device goes, and the table with it, or until [`Self::forget`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PipelineTable {
-    modules: ShaderModules,
+    shaders: Shaders,
     group_layouts: Interned<Box<[wgpu::BindGroupLayoutEntry]>, GroupLayout>,
     pipeline_layouts: Interned<Box<[Option<GroupLayout>]>, PipelineLayout>,
     pipelines: Interned<PipelineState, wgpu::RenderPipeline>,
@@ -29,25 +34,50 @@ pub(crate) struct PipelineTable {
 /// The layout of a bind group, one object a device for equal entries:
 /// `PipelineDevice::bind_group_layout` makes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct GroupLayout(wgpu::BindGroupLayout);
+pub(crate) struct GroupLayout {
+    handle: wgpu::BindGroupLayout,
+    /// What it binds, which wgpu does not tell.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    entries: Arc<[wgpu::BindGroupLayoutEntry]>,
+}
 
 impl Deref for GroupLayout {
     type Target = wgpu::BindGroupLayout;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.handle
     }
 }
 
 /// The layout of a pipeline, one object a device for equal groups:
 /// `PipelineDevice::pipeline_layout` makes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PipelineLayout(pub(super) wgpu::PipelineLayout);
+pub(crate) struct PipelineLayout {
+    handle: wgpu::PipelineLayout,
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    groups: Arc<[Group]>,
+}
+
+impl PipelineLayout {
+    /// What each group binds.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(super) fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+}
+
+impl Deref for PipelineLayout {
+    type Target = wgpu::PipelineLayout;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
+    }
+}
 
 impl PipelineTable {
-    /// The engine's shader modules compiled so far.
-    pub(crate) fn modules(&self) -> &ShaderModules {
-        &self.modules
+    /// The engine's own shaders.
+    pub(crate) fn shaders(&self) -> &Shaders {
+        &self.shaders
     }
 
     pub(super) fn group_layout(
@@ -61,11 +91,15 @@ impl PipelineTable {
                 clippy::disallowed_methods,
                 reason = "ADR-0513 §1: the one site that creates a bind group layout"
             )]
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            let handle = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
                 entries,
             });
-            GroupLayout(layout)
+            GroupLayout {
+                handle,
+                #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+                entries: entries.into(),
+            }
         });
         layout
     }
@@ -78,17 +112,24 @@ impl PipelineTable {
     ) -> PipelineLayout {
         let key = groups.iter().map(|group| group.cloned()).collect();
         let (layout, _) = self.pipeline_layouts.get_or_build(key, || {
-            let groups: Vec<_> = groups.iter().map(|group| group.map(Deref::deref)).collect();
+            let handles: Vec<_> = groups.iter().map(|group| group.map(Deref::deref)).collect();
             #[expect(
                 clippy::disallowed_methods,
                 reason = "ADR-0513 §1: the one site that creates a pipeline layout"
             )]
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let handle = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &groups,
+                bind_group_layouts: &handles,
                 immediate_size: 0,
             });
-            PipelineLayout(layout)
+            PipelineLayout {
+                handle,
+                #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+                groups: groups
+                    .iter()
+                    .map(|group| group.map(|group| Arc::clone(&group.entries)))
+                    .collect(),
+            }
         });
         layout
     }
@@ -98,7 +139,7 @@ impl PipelineTable {
     pub(super) fn render_pipeline(
         &self,
         layout: &PipelineLayout,
-        descriptor: &wgpu::RenderPipelineDescriptor<'_>,
+        descriptor: &PipelineDescriptor<'_>,
         create: impl FnOnce() -> wgpu::RenderPipeline,
     ) -> (wgpu::RenderPipeline, Found) {
         self.pipelines
@@ -108,7 +149,7 @@ impl PipelineTable {
     /// Lets every object go, for a browser's WebGPU alone: it answers whether it refused one
     /// after the frame, so an invalid object may be held here (ADR-0513, Failure paths).
     pub(crate) fn forget(&self) {
-        self.modules.forget();
+        self.shaders.forget();
         self.group_layouts.forget();
         self.pipeline_layouts.forget();
         self.pipelines.forget();
@@ -127,20 +168,18 @@ struct PipelineState {
     layout: PipelineLayout,
     vertex: StageState,
     buffers: Box<[Option<BufferState>]>,
+    fragment: Option<(StageState, Box<[Option<wgpu::ColorTargetState>]>)>,
     primitive: wgpu::PrimitiveState,
     depth_stencil: Option<wgpu::DepthStencilState>,
     multisample: wgpu::MultisampleState,
-    fragment: Option<(StageState, Box<[Option<wgpu::ColorTargetState>]>)>,
-    multiview_mask: Option<NonZeroU32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct StageState {
-    module: wgpu::ShaderModule,
-    entry_point: Option<Box<str>>,
+    shader: Shader,
+    entry_point: Box<str>,
     /// Each override by its bits: a constant that compares unequal to itself is still one key.
     constants: Box<[(Box<str>, u64)]>,
-    zero_initialize_workgroup_memory: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -151,30 +190,21 @@ struct BufferState {
 }
 
 impl PipelineState {
-    /// Every struct of wgpu's is taken apart by name, so a field a later wgpu adds is part of
-    /// the key or does not compile.
-    fn of(layout: &PipelineLayout, descriptor: &wgpu::RenderPipelineDescriptor<'_>) -> Self {
-        let wgpu::RenderPipelineDescriptor {
+    /// Every struct is taken apart by name, so a field added to one is part of the key or does
+    /// not compile.
+    fn of(layout: &PipelineLayout, descriptor: &PipelineDescriptor<'_>) -> Self {
+        let PipelineDescriptor {
             label: _,
-            // The seam's to name: `layout` and the driver's cache.
-            layout: _,
-            cache: _,
             vertex,
+            buffers,
+            fragment,
             primitive,
             depth_stencil,
             multisample,
-            fragment,
-            multiview_mask,
         } = descriptor;
-        let wgpu::VertexState {
-            module,
-            entry_point,
-            compilation_options,
-            buffers,
-        } = vertex;
         Self {
             layout: layout.clone(),
-            vertex: StageState::of(module, *entry_point, compilation_options),
+            vertex: StageState::of(*vertex),
             buffers: buffers
                 .iter()
                 .map(|buffer| {
@@ -192,44 +222,28 @@ impl PipelineState {
                     })
                 })
                 .collect(),
+            fragment: fragment.map(|(stage, targets)| (StageState::of(stage), targets.into())),
             primitive: *primitive,
             depth_stencil: depth_stencil.clone(),
             multisample: *multisample,
-            fragment: fragment.as_ref().map(|fragment| {
-                let wgpu::FragmentState {
-                    module,
-                    entry_point,
-                    compilation_options,
-                    targets,
-                } = fragment;
-                (
-                    StageState::of(module, *entry_point, compilation_options),
-                    (*targets).into(),
-                )
-            }),
-            multiview_mask: *multiview_mask,
         }
     }
 }
 
 impl StageState {
-    fn of(
-        module: &wgpu::ShaderModule,
-        entry_point: Option<&str>,
-        options: &wgpu::PipelineCompilationOptions<'_>,
-    ) -> Self {
-        let wgpu::PipelineCompilationOptions {
+    fn of(stage: Stage<'_>) -> Self {
+        let Stage {
+            shader,
+            entry_point,
             constants,
-            zero_initialize_workgroup_memory,
-        } = options;
+        } = stage;
         Self {
-            module: module.clone(),
-            entry_point: entry_point.map(Into::into),
+            shader: shader.clone(),
+            entry_point: entry_point.into(),
             constants: constants
                 .iter()
                 .map(|(name, value)| ((*name).into(), value.to_bits()))
                 .collect(),
-            zero_initialize_workgroup_memory: *zero_initialize_workgroup_memory,
         }
     }
 }
@@ -247,6 +261,9 @@ pub(crate) mod watch {
     #[derive(Debug, Default)]
     struct Watched {
         begun: Vec<String>,
+        compiled: Vec<String>,
+        /// The labels of the pipelines whose shaders were not written as HLSL.
+        without_hlsl: Vec<String>,
         hold: Option<Hold>,
         refused: Option<&'static str>,
     }
@@ -305,10 +322,27 @@ pub(crate) mod watch {
             self.0.lock().begun.clone()
         }
 
-        pub(in crate::device) fn begins(&self, device: &wgpu::Device, label: Option<&str>) {
+        /// The texts of the shaders compiled since the last call, one for each time.
+        pub(crate) fn take_compiled(&self) -> Vec<String> {
+            std::mem::take(&mut self.0.lock().compiled)
+        }
+
+        /// The labels of the pipelines whose shaders were to be written as HLSL and were not.
+        pub(crate) fn without_hlsl(&self) -> Vec<String> {
+            self.0.lock().without_hlsl.clone()
+        }
+
+        pub(in crate::device) fn has_no_hlsl(&self, label: &str) {
+            self.0.lock().without_hlsl.push(label.to_owned());
+        }
+
+        pub(in crate::device) fn compiled(&self, wgsl: &str) {
+            self.0.lock().compiled.push(wgsl.to_owned());
+        }
+
+        pub(in crate::device) fn begins(&self, device: &wgpu::Device, label: &str) {
             let (hold, refused) = {
                 let mut watched = self.0.lock();
-                let label = label.unwrap_or_default();
                 watched.begun.push(label.to_owned());
                 (
                     watched.hold.take_if(|hold| hold.label == label),
@@ -329,7 +363,7 @@ pub(crate) mod watch {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use super::{PipelineState, PipelineTable};
+    use super::{PipelineDescriptor, PipelineState, PipelineTable, Stage};
     use crate::{device::pipeline_device::PipelineSource, record::vertex::Vertex, tests::support};
 
     /// A pipeline is found by everything that makes it another pipeline, and by nothing else:
@@ -343,45 +377,27 @@ mod tests {
         let device = support::noop_device();
         let source = PipelineSource::default();
         let gpu = source.ahead(&device);
-        let module = gpu.shader_module("one", crate::shaders::BLIT);
-        let other = gpu.shader_module("other", crate::shaders::CLIP_MASK);
+        let shader = gpu.shader("one", crate::shaders::BLIT);
+        let other = gpu.shader("other", crate::shaders::CLIP_MASK);
         let layout = gpu.pipeline_layout("none", &[]);
         let group = gpu.bind_group_layout("empty", &[]);
         let with_group = gpu.pipeline_layout("one", &[Some(&group)]);
 
-        let options = |zeroed, constants| wgpu::PipelineCompilationOptions {
-            constants,
-            zero_initialize_workgroup_memory: zeroed,
-        };
         let not_a_number = [("gain", f64::NAN)];
-        let vertex = |module, entry_point, options| wgpu::VertexState {
-            module,
-            entry_point,
-            compilation_options: options,
-            buffers: &[],
-        };
         let targets = [Some(wgpu::ColorTargetState::from(
             wgpu::TextureFormat::Rgba8Unorm,
         ))];
         let other_targets = [Some(wgpu::ColorTargetState::from(
             wgpu::TextureFormat::Bgra8Unorm,
         ))];
-        let fragment = |module, entry_point, targets| wgpu::FragmentState {
-            module,
-            entry_point,
-            compilation_options: options(true, &[]),
-            targets,
-        };
-        let plain = wgpu::RenderPipelineDescriptor {
-            label: Some("plain"),
-            layout: None,
-            vertex: vertex(&module, Some("vs_main"), options(true, &[])),
+        let plain = PipelineDescriptor {
+            label: "plain",
+            vertex: Stage::new(&shader, "vs_main"),
+            buffers: &[],
+            fragment: Some((Stage::new(&shader, "fs_main"), &targets)),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            fragment: Some(fragment(&module, Some("fs_main"), &targets)),
-            multiview_mask: None,
-            cache: None,
         };
         let buffers = [Some(Vertex::layout())];
         let mut by_instance = Vertex::layout();
@@ -393,16 +409,15 @@ mod tests {
         let mut fewer = Vertex::layout();
         fewer.attributes = &fewer.attributes[1..];
         let fewer = [Some(fewer)];
-        let with_buffers = |buffers| {
-            let mut descriptor = plain.clone();
-            descriptor.vertex.buffers = buffers;
-            descriptor
+        let with_buffers = |buffers| PipelineDescriptor {
+            buffers,
+            ..plain.clone()
         };
-        let with_vertex = |vertex| wgpu::RenderPipelineDescriptor {
+        let with_vertex = |vertex| PipelineDescriptor {
             vertex,
             ..plain.clone()
         };
-        let with_fragment = |fragment| wgpu::RenderPipelineDescriptor {
+        let with_fragment = |fragment| PipelineDescriptor {
             fragment,
             ..plain.clone()
         };
@@ -412,32 +427,22 @@ mod tests {
             with_buffers(&by_instance),
             with_buffers(&wider),
             with_buffers(&fewer),
-            with_vertex(vertex(&other, Some("vs_main"), options(true, &[]))),
-            with_vertex(vertex(&module, Some("vs_other"), options(true, &[]))),
-            with_vertex(vertex(&module, None, options(true, &[]))),
-            with_vertex(vertex(&module, Some("vs_main"), options(false, &[]))),
-            with_vertex(vertex(
-                &module,
-                Some("vs_main"),
-                options(true, &[("gain", 1.0)]),
-            )),
-            with_vertex(vertex(
-                &module,
-                Some("vs_main"),
-                options(true, &not_a_number),
-            )),
+            with_vertex(Stage::new(&other, "vs_main")),
+            with_vertex(Stage::new(&shader, "vs_other")),
+            with_vertex(Stage::new(&shader, "vs_main").with_constants(&[("gain", 1.0)])),
+            with_vertex(Stage::new(&shader, "vs_main").with_constants(&not_a_number)),
             with_fragment(None),
-            with_fragment(Some(fragment(&other, Some("fs_main"), &targets))),
-            with_fragment(Some(fragment(&module, Some("fs_other"), &targets))),
-            with_fragment(Some(fragment(&module, Some("fs_main"), &other_targets))),
-            wgpu::RenderPipelineDescriptor {
+            with_fragment(Some((Stage::new(&other, "fs_main"), &targets))),
+            with_fragment(Some((Stage::new(&shader, "fs_other"), &targets))),
+            with_fragment(Some((Stage::new(&shader, "fs_main"), &other_targets))),
+            PipelineDescriptor {
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
                     ..Default::default()
                 },
                 ..plain.clone()
             },
-            wgpu::RenderPipelineDescriptor {
+            PipelineDescriptor {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth16Unorm,
                     depth_write_enabled: Some(true),
@@ -447,15 +452,11 @@ mod tests {
                 }),
                 ..plain.clone()
             },
-            wgpu::RenderPipelineDescriptor {
+            PipelineDescriptor {
                 multisample: wgpu::MultisampleState {
                     count: 4,
                     ..Default::default()
                 },
-                ..plain.clone()
-            },
-            wgpu::RenderPipelineDescriptor {
-                multiview_mask: std::num::NonZeroU32::new(3),
                 ..plain.clone()
             },
         ];
@@ -469,8 +470,8 @@ mod tests {
             assert_eq!(same, Some(index), "a key of its own");
         }
         for (descriptor, key) in descriptors.iter().zip(&keys) {
-            let renamed = wgpu::RenderPipelineDescriptor {
-                label: Some("renamed"),
+            let renamed = PipelineDescriptor {
+                label: "renamed",
                 ..descriptor.clone()
             };
             assert_eq!(&PipelineState::of(&layout, &renamed), key);

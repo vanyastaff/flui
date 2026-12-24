@@ -2,8 +2,8 @@
 //! and its wheel.
 //!
 //! A move while a button is held is a drag of that button, as AppKit reports one; a press and a
-//! release carry the point they land on, since an event posted to a process does not move
-//! the system's cursor. The mouse is the one pointer the lane sends: Quartz has no touch event,
+//! release carry the point they land on, where the window server looks for the window that takes
+//! them. The mouse is the one pointer the lane sends: Quartz has no touch event,
 //! and a pen goes out as tablet mouse events, which FLUI's AppKit host reads as the mouse (the
 //! `pen-and-stylus` row of `crates/flui-native/platform-parity.toml`), so the lane refuses touch
 //! and the pen rather than send input the app would read as another device.

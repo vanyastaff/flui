@@ -5,7 +5,10 @@
 //! in slot 0 and binds its per-primitive instance layout in slot 1.
 
 use crate::device::{
-    pipeline_device::PipelineDevice, pipeline_table::PipelineLayout, samples::Samples,
+    pipeline_descriptor::{PipelineDescriptor, Stage},
+    pipeline_device::PipelineDevice,
+    pipeline_table::PipelineLayout,
+    samples::Samples,
 };
 use crate::shaders::ShaderText;
 
@@ -101,35 +104,23 @@ pub(crate) fn create_unit_quad_pipeline(
     samples: Samples,
     depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
-    let shader = gpu.shader_module(spec.shader_label, spec.shader_source);
+    let shader = gpu.shader(spec.shader_label, spec.shader_source);
     gpu.render_pipeline(
         layout,
-        &wgpu::RenderPipelineDescriptor {
-            label: Some(spec.pipeline_label),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some(spec.vertex_entry),
-                buffers: &[
-                    Some(unit_quad_vertex_buffer_layout()),
-                    Some(spec.instance_layout),
-                ],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
+        &PipelineDescriptor {
+            label: spec.pipeline_label,
+            vertex: Stage::new(&shader, spec.vertex_entry),
+            buffers: &[
+                Some(unit_quad_vertex_buffer_layout()),
+                Some(spec.instance_layout),
+            ],
+            fragment: Some((
+                Stage::new(&shader, "fs_main").with_constants(spec.constants),
                 targets,
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: spec.constants,
-                    ..Default::default()
-                },
-            }),
+            )),
             primitive: instanced_quad_primitive_state(),
             depth_stencil,
             multisample: multisample_state(samples),
-            multiview_mask: None,
-            cache: None,
         },
     )
 }

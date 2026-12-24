@@ -1707,6 +1707,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
     }
 }
 
+#[cfg(all(test, feature = "testing", target_os = "windows"))]
+mod bytecode_tests;
 #[cfg(all(test, feature = "testing"))]
 mod ktx2_refusal_tests;
 #[cfg(all(test, feature = "testing"))]

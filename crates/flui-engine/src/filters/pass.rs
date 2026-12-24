@@ -4,8 +4,10 @@
 use crate::{
     device::{
         encoder::FrameEncoder,
+        pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_device::PipelineDevice,
         pipeline_table::{GroupLayout, PipelineLayout},
+        shader::Shader,
     },
     graph::PassTarget,
     resources::uniform_pool::UniformPool,
@@ -56,11 +58,11 @@ pub(crate) struct FullscreenPipelineSpec<'a> {
 }
 
 /// Compile a vertex-less fullscreen `BlendState::REPLACE` pipeline (`vs_main` ->
-/// `fs_entry`) from an already-created `PipelineLayout` and `ShaderModule`.
+/// `fs_entry`) from an already-created `PipelineLayout` and `Shader`.
 pub(crate) fn create_fullscreen_replace_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     layout: &PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    shader: &Shader,
     surface_format: wgpu::TextureFormat,
     label: &'static str,
     fs_entry: &'static str,
@@ -68,28 +70,18 @@ pub(crate) fn create_fullscreen_replace_pipeline_from_module(
 ) -> wgpu::RenderPipeline {
     gpu.render_pipeline(
         layout,
-        &wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(fs_entry),
-                targets: &[Some(wgpu::ColorTargetState {
+        &PipelineDescriptor {
+            label,
+            vertex: Stage::new(shader, "vs_main"),
+            buffers: &[],
+            fragment: Some((
+                Stage::new(shader, fs_entry).with_constants(constants),
+                &[Some(wgpu::ColorTargetState {
                     format: surface_format,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
-                },
-            }),
+            )),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
@@ -105,20 +97,18 @@ pub(crate) fn create_fullscreen_replace_pipeline_from_module(
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
-            multiview_mask: None,
-            cache: None,
         },
     )
 }
 
-/// Create the `PipelineLayout` and `ShaderModule` for `spec` and compile its
+/// Create the `PipelineLayout` and `Shader` for `spec` and compile its
 /// `vs_main` -> `fs_main` fullscreen `BlendState::REPLACE` render pipeline.
 pub(crate) fn create_fullscreen_replace_pipeline(
     gpu: PipelineDevice<'_>,
     spec: FullscreenPipelineSpec<'_>,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = gpu.pipeline_layout(spec.label, spec.bind_group_layouts);
-    let shader = gpu.shader_module(spec.label, spec.shader);
+    let shader = gpu.shader(spec.label, spec.shader);
     create_fullscreen_replace_pipeline_from_module(
         gpu,
         &pipeline_layout,

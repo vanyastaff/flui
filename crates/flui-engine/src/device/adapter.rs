@@ -28,6 +28,8 @@ use crate::{
 /// using needs no struct change. Built by [`Self::detect`].
 #[derive(Debug, Clone)]
 pub(crate) struct GpuCapabilities {
+    /// The API the adapter is reached through.
+    pub(crate) backend: wgpu::Backend,
     /// The features the adapter exposes.
     pub(crate) features: wgpu::Features,
     /// The limits the adapter reports.
@@ -39,6 +41,7 @@ impl GpuCapabilities {
     #[must_use]
     pub(crate) fn detect(adapter: &wgpu::Adapter) -> Self {
         Self {
+            backend: adapter.get_info().backend,
             features: adapter.features(),
             limits: adapter.limits(),
         }
@@ -206,9 +209,7 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
         features |= wgpu::Features::DUAL_SOURCE_BLENDING;
     }
 
-    // The driver's pipeline cache, which `GpuContext::load_pipeline_cache`
-    // keeps between runs; wgpu offers it on Vulkan alone.
-    features |= capabilities.features & wgpu::Features::PIPELINE_CACHE;
+    features |= capabilities.features & code_keeping_features(capabilities.backend);
 
     // Multi-planar NV12 and P010 sampling (plus 16-bit unorm planes for P010)
     // for zero-copy external surfaces (ADR-0444 §7).
@@ -230,6 +231,17 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
     }
 
     features
+}
+
+/// What a device on `backend` needs so that the compiled code of its pipelines is kept between
+/// runs (`GpuContext::load_pipeline_cache`): the driver's own cache on Vulkan, and shaders given
+/// as bytecode on Direct3D 12.
+pub(crate) fn code_keeping_features(backend: wgpu::Backend) -> wgpu::Features {
+    match backend {
+        wgpu::Backend::Vulkan => wgpu::Features::PIPELINE_CACHE,
+        wgpu::Backend::Dx12 => wgpu::Features::PASSTHROUGH_SHADERS,
+        _ => wgpu::Features::empty(),
+    }
 }
 
 /// The limits the device is asked for, and those of them the adapter
@@ -301,9 +313,13 @@ mod tests {
     use super::{GpuCapabilities, required_features};
 
     /// The device request asks for no feature the adapter does not
-    /// advertise, and for the pipeline cache wherever it is offered.
+    /// advertise, and for what keeps compiled code between runs on the
+    /// backend that uses it alone, wherever that is offered.
     #[test]
     fn device_request_uses_only_advertised_features() {
+        use wgpu::Backend::{Dx12, Gl, Metal, Vulkan};
+
+        let keeps_code = wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS;
         for features in [
             wgpu::Features::empty(),
             wgpu::Features::DUAL_SOURCE_BLENDING,
@@ -311,26 +327,32 @@ mod tests {
             wgpu::Features::IMMEDIATES,
             wgpu::Features::TIMESTAMP_QUERY,
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
-            wgpu::Features::PIPELINE_CACHE,
+            keeps_code,
             wgpu::Features::TEXTURE_COMPRESSION_BC,
             wgpu::Features::TEXTURE_COMPRESSION_ETC2,
             wgpu::Features::TEXTURE_COMPRESSION_ASTC,
         ] {
-            let capabilities = GpuCapabilities {
-                features,
-                limits: wgpu::Limits::default(),
-            };
-            let requested = required_features(&capabilities);
-            assert!(
-                features.contains(requested),
-                "device request {requested:?} exceeds adapter features {features:?}"
-            );
-            // The pipeline cache is asked for wherever it is offered.
-            assert_eq!(
-                requested.contains(wgpu::Features::PIPELINE_CACHE),
-                features.contains(wgpu::Features::PIPELINE_CACHE),
-                "{features:?}"
-            );
+            for (backend, needed) in [
+                (Vulkan, wgpu::Features::PIPELINE_CACHE),
+                (Dx12, wgpu::Features::PASSTHROUGH_SHADERS),
+                (Metal, wgpu::Features::empty()),
+                (Gl, wgpu::Features::empty()),
+            ] {
+                let requested = required_features(&GpuCapabilities {
+                    backend,
+                    features,
+                    limits: wgpu::Limits::default(),
+                });
+                assert!(
+                    features.contains(requested),
+                    "device request {requested:?} exceeds adapter features {features:?}"
+                );
+                assert_eq!(
+                    requested & keeps_code,
+                    features & needed,
+                    "{backend:?} with {features:?}"
+                );
+            }
         }
     }
 }

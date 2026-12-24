@@ -227,7 +227,11 @@ impl RenderBox for RenderLimitedBox {
         baseline: flui_rendering::traits::TextBaseline,
         ctx: &mut flui_rendering::context::BoxDryBaselineContext<'_>,
     ) -> flui_rendering::RenderResult<Option<f64>> {
-        flui_rendering::context::proxy_queries::forward_dry_baseline(constraints, baseline, ctx)
+        flui_rendering::context::proxy_queries::forward_dry_baseline(
+            self.limit_constraints(constraints),
+            baseline,
+            ctx,
+        )
     }
 }
 

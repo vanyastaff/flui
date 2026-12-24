@@ -684,10 +684,14 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
             (max_extent - constraints.scroll_offset).clamp(0.0, effective_remaining_paint_extent);
         let stretch_offset = self.core.stretch_offset_for_geometry(&constraints);
 
-        let paint_extent = child_extent.min(effective_remaining_paint_extent);
-        // `paint_origin` is `constraints.overlap` UNMODIFIED here — unlike the
-        // scrolling/floating variants, which clamp it with `.min(0.0)`. That
-        // is the pinned contract, not a slip.
+        // A child that stands shorter than the room it takes from the layout still paints that
+        // room: a sliver never consumes more than it paints.
+        let paint_extent = child_extent
+            .max(layout_extent)
+            .min(effective_remaining_paint_extent);
+        // `paint_origin` is `constraints.overlap` as it is: a pinned header stands below what a
+        // preceding pinned sliver paints over the content, as the floating variants do. Only the
+        // scrolling variant clamps it with `.min(0.0)`, since it leaves under that sliver.
         //
         // `layout_extent` is deliberately narrower than `paint_extent`: a
         // pinned header keeps painting at the edge after it has stopped
@@ -808,16 +812,18 @@ impl FloatingHeaderMode for FloatingMode {
     ) -> (SliverGeometry, f64) {
         let stretch_offset = core.stretch_offset_for_geometry(constraints);
         let max_extent = core.max_extent();
+        // The header paints below what a preceding pinned sliver covers, in the room left there.
+        let room = (constraints.remaining_paint_extent - constraints.overlap.max(0.0)).max(0.0);
         // Trap #2: paint_extent uses `effective_scroll_offset`, layout_extent
         // uses the RAW `constraints.scroll_offset` — do not conflate.
         let raw_paint_extent = max_extent - effective_scroll_offset;
         let raw_layout_extent = max_extent - constraints.scroll_offset;
-        let paint_extent = raw_paint_extent.clamp(0.0, constraints.remaining_paint_extent);
-        let layout_extent = raw_layout_extent.clamp(0.0, constraints.remaining_paint_extent);
+        let paint_extent = raw_paint_extent.clamp(0.0, room);
+        let layout_extent = raw_layout_extent.clamp(0.0, paint_extent);
         // `visible` and `hit_test_extent` take `new`'s constructor defaults.
         // The cache extent follows `layout_extent`, which is narrower than
         // `new`'s `paint_extent` default — hence the explicit setter.
-        let geometry = SliverGeometry::new(max_extent, paint_extent, constraints.overlap.min(0.0))
+        let geometry = SliverGeometry::new(max_extent, paint_extent, constraints.overlap)
             .with_layout_extent(layout_extent)
             .with_max_paint_extent(max_extent + stretch_offset)
             .with_cache_extent(layout_extent)
@@ -845,25 +851,22 @@ impl FloatingHeaderMode for FloatingPinnedMode {
         let _ = child_extent; // Always pinned at 0.0 — unlike Floating, which can be negative.
         let min_extent = core.min_extent();
         let max_extent = core.max_extent();
-        let remaining = constraints.remaining_paint_extent.max(0.0);
-        let min_allowed_extent = min_extent.clamp(0.0, remaining);
+        // As above: below a preceding pinned sliver, in the room left there.
+        let room = (constraints.remaining_paint_extent - constraints.overlap.max(0.0)).max(0.0);
+        let min_allowed_extent = min_extent.clamp(0.0, room);
         let paint_extent = max_extent - effective_scroll_offset;
-        let clamped_paint_extent = paint_extent.clamp(min_allowed_extent, remaining);
+        let clamped_paint_extent = paint_extent.clamp(min_allowed_extent, room);
         let layout_extent =
             (max_extent - constraints.scroll_offset).clamp(0.0, clamped_paint_extent.max(0.0));
         let stretch_offset = core.stretch_offset_for_geometry(constraints);
         // As above: `visible` and `hit_test_extent` take `new`'s defaults;
         // the cache extent follows `layout_extent`.
-        let geometry = SliverGeometry::new(
-            max_extent,
-            clamped_paint_extent,
-            constraints.overlap.min(0.0),
-        )
-        .with_layout_extent(layout_extent)
-        .with_max_paint_extent(max_extent + stretch_offset)
-        .with_max_scroll_obstruction(min_extent)
-        .with_cache_extent(layout_extent)
-        .with_visual_overflow(true);
+        let geometry = SliverGeometry::new(max_extent, clamped_paint_extent, constraints.overlap)
+            .with_layout_extent(layout_extent)
+            .with_max_paint_extent(max_extent + stretch_offset)
+            .with_max_scroll_obstruction(min_extent)
+            .with_cache_extent(layout_extent)
+            .with_visual_overflow(true);
         (geometry, 0.0)
     }
 }

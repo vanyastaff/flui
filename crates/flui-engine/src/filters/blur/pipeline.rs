@@ -44,7 +44,7 @@ impl BlurPipeline {
         );
         let pipeline_layout =
             gpu.pipeline_layout("Blur Pipeline Layout", &[Some(&bind_group_layout)]);
-        let shader = gpu.shader_module("Blur Shader", crate::shaders::BLUR);
+        let shader = gpu.shader("Blur Shader", crate::shaders::BLUR);
         let build = |label: &'static str, fs_entry: &'static str| {
             crate::filters::pass::create_fullscreen_replace_pipeline_from_module(
                 gpu,

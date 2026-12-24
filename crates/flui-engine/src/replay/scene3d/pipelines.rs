@@ -1,7 +1,11 @@
 //! AOT-precompiled 3D PBR, directional shadow, projective 2D card, and WBOIT
 //! pipelines built once per target `TextureFormat`.
 
-use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
+use crate::device::{
+    pipeline_descriptor::{PipelineDescriptor, Stage},
+    pipeline_device::PipelineDevice,
+    pipeline_table::GroupLayout,
+};
 
 use super::{
     DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT,
@@ -120,7 +124,7 @@ impl Scene3dPipelines {
         };
 
         // 1. Directional Shadow Depth Pipeline (`1x Depth32Float`)
-        let shadow_mod = gpu.shader_module(
+        let shadow_mod = gpu.shader(
             "FLUI Scene3d Shadow Shader",
             crate::shaders::SCENE3D_SHADOW_DEPTH,
         );
@@ -131,15 +135,10 @@ impl Scene3dPipelines {
         let shadow_pl = gpu.pipeline_layout("FLUI Scene3d Shadow PL", &[Some(&shadow_bgl)]);
         let shadow_pipeline = gpu.render_pipeline(
             &shadow_pl,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("FLUI Scene3d Shadow Pipeline"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shadow_mod,
-                    entry_point: Some("vs_main"),
-                    buffers: &[Some(shadow_vertex_layout), Some(shadow_instance_layout)],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
+            &PipelineDescriptor {
+                label: "FLUI Scene3d Shadow Pipeline",
+                vertex: Stage::new(&shadow_mod, "vs_main"),
+                buffers: &[Some(shadow_vertex_layout), Some(shadow_instance_layout)],
                 fragment: None,
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -159,8 +158,6 @@ impl Scene3dPipelines {
                     },
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
             },
         );
 
@@ -188,7 +185,7 @@ impl Scene3dPipelines {
         });
 
         // 2. Cook-Torrance PBR Pipelines (`1x` and optional `MSAA 4x`)
-        let pbr_mod = gpu.shader_module("FLUI Scene3d PBR Shader", crate::shaders::SCENE3D_PBR);
+        let pbr_mod = gpu.shader("FLUI Scene3d PBR Shader", crate::shaders::SCENE3D_PBR);
         let pbr_scene_bgl = gpu.bind_group_layout(
             "FLUI Scene3d Scene BGL",
             &[
@@ -253,32 +250,25 @@ impl Scene3dPipelines {
         let build_pbr = |samples: u32, cull: Option<wgpu::Face>, wboit: bool| {
             gpu.render_pipeline(
                 &pbr_pl,
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some(if wboit {
+                &PipelineDescriptor {
+                    label: if wboit {
                         "FLUI Scene3d PBR WBOIT Pipeline"
                     } else {
                         "FLUI Scene3d PBR Pipeline"
-                    }),
-                    layout: None,
-                    vertex: wgpu::VertexState {
-                        module: &pbr_mod,
-                        entry_point: Some("vs_main"),
-                        buffers: &[
-                            Some(pbr_vertex_layout.clone()),
-                            Some(pbr_instance_layout.clone()),
-                        ],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
                     },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &pbr_mod,
-                        entry_point: Some(if wboit { "fs_wboit" } else { "fs_main" }),
-                        targets: if wboit {
+                    vertex: Stage::new(&pbr_mod, "vs_main"),
+                    buffers: &[
+                        Some(pbr_vertex_layout.clone()),
+                        Some(pbr_instance_layout.clone()),
+                    ],
+                    fragment: Some((
+                        Stage::new(&pbr_mod, if wboit { "fs_wboit" } else { "fs_main" }),
+                        if wboit {
                             &wboit_targets
                         } else {
                             &color_targets
                         },
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
+                    )),
                     primitive: wgpu::PrimitiveState {
                         topology: wgpu::PrimitiveTopology::TriangleList,
                         cull_mode: cull,
@@ -297,8 +287,6 @@ impl Scene3dPipelines {
                         mask: !0,
                         alpha_to_coverage_enabled: false,
                     },
-                    multiview_mask: None,
-                    cache: None,
                 },
             )
         };
@@ -312,7 +300,7 @@ impl Scene3dPipelines {
         let pbr_1x = build_pbr_set(1, true);
 
         // 3. Projective 2D-in-3D Card Pipelines (Opaque Depth + WBOIT MRT)
-        let card_mod = gpu.shader_module(
+        let card_mod = gpu.shader(
             "FLUI Scene3d Projective Card Shader",
             crate::shaders::SCENE3D_PROJECTIVE_CARD,
         );
@@ -336,25 +324,18 @@ impl Scene3dPipelines {
         let build_card_opaque = |cull: Option<wgpu::Face>| {
             gpu.render_pipeline(
                 &card_pl,
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some("FLUI Projective Card Opaque Pipeline"),
-                    layout: None,
-                    vertex: wgpu::VertexState {
-                        module: &card_mod,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &card_mod,
-                        entry_point: Some("fs_opaque"),
-                        targets: &[Some(wgpu::ColorTargetState {
+                &PipelineDescriptor {
+                    label: "FLUI Projective Card Opaque Pipeline",
+                    vertex: Stage::new(&card_mod, "vs_main"),
+                    buffers: &[],
+                    fragment: Some((
+                        Stage::new(&card_mod, "fs_opaque"),
+                        &[Some(wgpu::ColorTargetState {
                             format: color_format,
                             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
+                    )),
                     primitive: wgpu::PrimitiveState {
                         topology: wgpu::PrimitiveTopology::TriangleList,
                         cull_mode: cull,
@@ -369,8 +350,6 @@ impl Scene3dPipelines {
                         bias: wgpu::DepthBiasState::default(),
                     }),
                     multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
                 },
             )
         };
@@ -378,21 +357,11 @@ impl Scene3dPipelines {
         let build_card_wboit = |cull: Option<wgpu::Face>| {
             gpu.render_pipeline(
                 &card_pl,
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some("FLUI Projective Card WBOIT Pipeline"),
-                    layout: None,
-                    vertex: wgpu::VertexState {
-                        module: &card_mod,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &card_mod,
-                        entry_point: Some("fs_wboit"),
-                        targets: &wboit_targets,
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
+                &PipelineDescriptor {
+                    label: "FLUI Projective Card WBOIT Pipeline",
+                    vertex: Stage::new(&card_mod, "vs_main"),
+                    buffers: &[],
+                    fragment: Some((Stage::new(&card_mod, "fs_wboit"), &wboit_targets)),
                     primitive: wgpu::PrimitiveState {
                         topology: wgpu::PrimitiveTopology::TriangleList,
                         cull_mode: cull,
@@ -407,8 +376,6 @@ impl Scene3dPipelines {
                         bias: wgpu::DepthBiasState::default(),
                     }),
                     multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
                 },
             )
         };
@@ -419,7 +386,7 @@ impl Scene3dPipelines {
         let card_wboit_twosided = build_card_wboit(None);
 
         // 4. WBOIT Fullscreen Resolve Pipeline
-        let wboit_res_mod = gpu.shader_module(
+        let wboit_res_mod = gpu.shader(
             "FLUI Scene3d WBOIT Resolve Shader",
             crate::shaders::SCENE3D_WBOIT_RESOLVE,
         );
@@ -431,30 +398,21 @@ impl Scene3dPipelines {
             gpu.pipeline_layout("FLUI WBOIT Resolve PL", &[Some(&wboit_resolve_bgl)]);
         let wboit_resolve_pipeline = gpu.render_pipeline(
             &wboit_res_pl,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("FLUI WBOIT Resolve Pipeline"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &wboit_res_mod,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &wboit_res_mod,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
+            &PipelineDescriptor {
+                label: "FLUI WBOIT Resolve Pipeline",
+                vertex: Stage::new(&wboit_res_mod, "vs_main"),
+                buffers: &[],
+                fragment: Some((
+                    Stage::new(&wboit_res_mod, "fs_main"),
+                    &[Some(wgpu::ColorTargetState {
                         format: color_format,
                         blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
+                )),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
             },
         );
 

@@ -133,6 +133,7 @@ mod construct;
 mod embedded_surfaces;
 mod frame;
 mod frame_clock;
+mod frame_wait;
 mod input;
 mod late_fault;
 mod navigation;
@@ -303,8 +304,11 @@ pub struct UiRuntime {
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The host's turn of the owner that carries no frame
     /// ([`RuntimeHostServices::with_owner_turn`]), asked for when the frames go
-    /// off or come back; [`Self::wake`] asks for it while they are off.
+    /// off or come back; [`Self::wake`] asks for it while they are off or do
+    /// not come.
     owner_turn: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Since when its work waits for a frame.
+    frame_wait: frame_wait::FrameWait,
     /// The tap registry and the records awaiting delivery (ADR-0215 §1).
     input_taps: crate::InputTaps,
     /// The arena observers a recording keeps, and what they reported.

@@ -25,7 +25,16 @@ use rustc_hash::FxHashMap;
 
 use super::eviction::evict_records;
 use crate::error::RenderError;
+use crate::protocol::{BoxProtocol, Protocol as _};
 use crate::storage::ErasedConstraints;
+
+/// Whether the walk refuses to lay a box out under `attempt`, whatever the box is.
+fn is_refused(attempt: ErasedConstraints) -> bool {
+    match attempt {
+        ErasedConstraints::Box(constraints) => !BoxProtocol::validate_constraints(&constraints),
+        ErasedConstraints::Sliver(_) => false,
+    }
+}
 
 /// Consecutive layout failures a node may accrue before it is poisoned.
 ///
@@ -151,7 +160,8 @@ impl LayoutPoison {
     /// `attempt` instead of laying it out: the node is poisoned, and its
     /// last failure came from a layout under these same constraints or from
     /// an intrinsic query alone. A poisoned node under different constraints
-    /// earns one fresh attempt, so it is not served a stand-in.
+    /// earns one fresh attempt, so it is not served a stand-in. Constraints the walk refuses are
+    /// all one failure: another refused set changes nothing, and a NaN is not equal to itself.
     ///
     /// The walk's skip and the callbacks that report a substituted size
     /// (`BoxChildSize::StandIn`) both ask this, so they agree on which sizes
@@ -159,7 +169,9 @@ impl LayoutPoison {
     pub(super) fn serves_stand_in(&self, id: RenderId, attempt: ErasedConstraints) -> bool {
         self.is_poisoned(id)
             && match self.failed_attempt(id) {
-                Some(FailedAttempt::Layout(failed)) => failed == attempt,
+                Some(FailedAttempt::Layout(failed)) => {
+                    failed == attempt || (is_refused(failed) && is_refused(attempt))
+                }
                 Some(FailedAttempt::IntrinsicOnly) => true,
                 None => false,
             }

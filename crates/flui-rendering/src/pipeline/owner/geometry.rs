@@ -44,7 +44,7 @@ impl PipelineOwner {
     /// # When this returns `None`
     ///
     /// **Never as "no transform".** A `None` means the question cannot be
-    /// answered, for one of two reasons:
+    /// answered, for one of three reasons:
     ///
     /// 1. `ancestor` is not an ancestor of `descendant` — including a missing id,
     ///    or two nodes in different trees.
@@ -53,6 +53,9 @@ impl PipelineOwner {
     ///    rotation about its centre, a `RenderFractionalTranslation`, a
     ///    `RenderFlow` — yields a different, entirely plausible matrix if that
     ///    size is assumed to be `Size::ZERO`.
+    /// 3. A node above `descendant` on the path is left out of the frame because its **paint
+    ///    panicked** (ADR-0478): nothing below it is drawn, so it stands nowhere, and asking such
+    ///    a node for its transform may run the hook that panicked.
     ///
     /// `Some(IDENTITY)` when `descendant == ancestor`: a node's own space maps to
     /// itself whatever its size, and no step runs.
@@ -96,6 +99,11 @@ impl PipelineOwner {
         let mut transform = Matrix4::IDENTITY;
         let mut parent = ancestor;
         for &child in path.iter() {
+            // The frame draws nothing below a node whose paint panicked, and its paint
+            // transform may be what panicked (ADR-0478).
+            if self.paint_poison.contains(parent) {
+                return None;
+            }
             let parent_node = self
                 .render_tree
                 .get(parent)

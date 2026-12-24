@@ -766,6 +766,8 @@ struct HeadlessHostWindowState {
     focused: bool,
     visible: bool,
     occluded: bool,
+    /// The window system gives the window no frame and says nothing of it.
+    held_unsaid: bool,
     execution: flui_platform::WindowExecutionState,
     insets: flui_platform::WindowInsets,
     closed: bool,
@@ -1102,6 +1104,7 @@ impl HeadlessHostWindow {
             insets: flui_platform::WindowInsets::ZERO,
             visible: options.visible,
             occluded: false,
+            held_unsaid: false,
             closed: false,
 
             brightness: Brightness::default(),
@@ -1216,7 +1219,7 @@ impl HeadlessHostWindow {
         let withheld = {
             let mut state = self.state.borrow_mut();
             state.reported = None;
-            state.puts_nothing_on_screen()
+            state.puts_nothing_on_screen() || state.held_unsaid
         };
         self.frames.withhold(withheld);
         self.tell_bridge_bounds(self.current_display().as_ref().map(DesktopFrame::of));
@@ -1574,6 +1577,16 @@ impl HeadlessHostWindow {
     /// [`WindowCommand::Hide`].
     pub fn simulate_occlusion(&self, occluded: bool) {
         self.state.borrow_mut().occluded = occluded;
+        self.publish_state();
+    }
+
+    /// Simulate a window system that gives the window no frame and says
+    /// nothing of it, or gives frames again: AppKit until its occlusion notice
+    /// comes, or a compositor whose `xdg_toplevel` has no `suspended` state.
+    /// The snapshot stays as it was, and a frame asked for meanwhile comes
+    /// once frames are given again.
+    pub fn simulate_frames_held(&self, held: bool) {
+        self.state.borrow_mut().held_unsaid = held;
         self.publish_state();
     }
 

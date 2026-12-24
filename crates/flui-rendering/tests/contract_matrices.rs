@@ -19,6 +19,8 @@ fn layout_failure_matrix() {
         ("layout_poison::a_degraded_node_that_loses_its_children_is_healthy_again", crate::layout_poison::a_degraded_node_that_loses_its_children_is_healthy_again),
         ("layout_poison::an_unsettled_parent_is_neither_hit_nor_published_until_it_settles", crate::layout_poison::an_unsettled_parent_is_neither_hit_nor_published_until_it_settles),
         ("layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch", crate::layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch),
+        ("layout_poison::constraints_no_size_satisfies_are_refused_in_the_parents_name", crate::layout_poison::constraints_no_size_satisfies_are_refused_in_the_parents_name),
+        ("layout_poison::an_answer_over_a_stand_in_is_asked_again_once_the_child_is_repaired", crate::layout_poison::an_answer_over_a_stand_in_is_asked_again_once_the_child_is_repaired),
         ("layout_cycle_guard::callback_reentry_poisons_structural_cycle", crate::layout_cycle_guard::callback_reentry_poisons_structural_cycle),
         ("layout_cycle_guard::drop_guard_clears_id_on_perform_layout_panic", crate::layout_cycle_guard::drop_guard_clears_id_on_perform_layout_panic),
         ("layout_dirty_root::descendant_err_preserves_parent_needs_layout", crate::layout_dirty_root::descendant_err_preserves_parent_needs_layout),

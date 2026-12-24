@@ -109,7 +109,7 @@ impl<T: Clone + Send> BuiltOnce<T> {
     }
 
     /// The object, where the place holds one.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn get(&self) -> Option<T> {
         match &*self.place.lock() {
             Place::Holds(built) => Some(built.clone()),
@@ -170,18 +170,26 @@ impl<K: Eq + Hash + Send, T: Clone + Send> Interned<K, T> {
         drop(places);
     }
 
-    /// The keys whose object is there.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn keys(&self) -> Vec<K>
+    /// Every object that is there, with its key.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn built(&self) -> Vec<(K, T)>
     where
         K: Clone,
     {
         self.places
             .lock()
             .iter()
-            .filter(|(_, place)| place.get().is_some())
-            .map(|(key, _)| key.clone())
+            .filter_map(|(key, place)| Some((key.clone(), place.get()?)))
             .collect()
+    }
+
+    /// The keys whose object is there.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn keys(&self) -> Vec<K>
+    where
+        K: Clone,
+    {
+        self.built().into_iter().map(|(key, _)| key).collect()
     }
 }
 
