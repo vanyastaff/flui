@@ -22,16 +22,16 @@ pub use handle::{RenderInvalidationHandle, SendError as DirtySendError};
 pub use local_invalidation::LocalRenderInvalidationHandle;
 pub(crate) use node_record::NodeRecord;
 pub use notifier::DeferredVisualUpdate;
+#[cfg(any(test, feature = "testing"))]
+pub use owner::SemanticsAssembly;
 pub use owner::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
     DetachedRenderSubtrees, FramePass, HitQuery, InsertedRenderObject, LayoutPremise,
     LeaderGeometry, LeaderWatch, PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite,
-    ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PresentedPlacement,
-    ReleaseDetachedRenderSubtreesError, ReleaseDetachedRenderSubtreesFailure, RenderChildrenEdit,
-    TakenPaintPanics, WeakPipelineCell,
+    ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PresentedKind, PresentedNode,
+    PresentedPlacement, ReleaseDetachedRenderSubtreesError, ReleaseDetachedRenderSubtreesFailure,
+    RenderChildrenEdit, TakenPaintPanics, WeakPipelineCell,
 };
-#[cfg(any(test, feature = "testing"))]
-pub use owner::{PresentedKind, PresentedNode, SemanticsAssembly};
 pub use phase::{Compositing, Layout, PaintPhase, PipelinePhase, Semantics};
 pub(crate) use text_context::lend as lend_text;
 pub(crate) use text_context::{RatioLender, TextLender, read_ratio};

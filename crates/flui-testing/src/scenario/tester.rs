@@ -14,12 +14,13 @@ use flui_protocol::input::{
     LongPressParams, PointerButton, PressKeysParams, ScrollIntoViewParams,
     ScrollUntilVisibleParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
+use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
     AuditAccessibility, ElementActionability, ElementDragTo, ElementFling, ElementLocate,
     ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
-    ElementScrollUntilVisible, ElementTap, ElementTypeText, InputInject, WindowMethod,
-    WindowSnapshot,
+    ElementScrollUntilVisible, ElementTap, ElementTypeText, InputInject, InspectRenderTree,
+    InspectWidgetTree, WindowMethod, WindowSnapshot,
 };
 use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
 use flui_protocol::verdict::Verdict;
@@ -511,6 +512,77 @@ impl<C: Connection> Tester<C> {
             .call::<WindowSnapshot>(ReadParams::new(self.window))
             .map_err(|error| self.call_error(&step, None, error))
             .map(|tree| self.returned(&step, tree))
+    }
+
+    /// The window's widget tree, as an agent inspects it: each element with the view it was built
+    /// from, its fields up to `level`, and the render object it owns.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_inspect_widget_tree`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn inspect_widget_tree(&mut self, level: InspectLevel) -> InspectReading {
+        let result = self.try_inspect_widget_tree(level);
+        self.raised(result)
+    }
+
+    /// The window's widget tree.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window cannot answer.
+    #[track_caller]
+    pub fn try_inspect_widget_tree(
+        &mut self,
+        level: InspectLevel,
+    ) -> Result<InspectReading, TestError> {
+        self.inspect::<InspectWidgetTree>("inspect_widget_tree", level, Location::caller())
+    }
+
+    /// The window's render tree, as an agent inspects it: each render object with its layout, its
+    /// fields up to `level`, and where the window shows it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_inspect_render_tree`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn inspect_render_tree(&mut self, level: InspectLevel) -> InspectReading {
+        let result = self.try_inspect_render_tree(level);
+        self.raised(result)
+    }
+
+    /// The window's render tree.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window cannot answer.
+    #[track_caller]
+    pub fn try_inspect_render_tree(
+        &mut self,
+        level: InspectLevel,
+    ) -> Result<InspectReading, TestError> {
+        self.inspect::<InspectRenderTree>("inspect_render_tree", level, Location::caller())
+    }
+
+    fn inspect<M>(
+        &mut self,
+        verb: &'static str,
+        level: InspectLevel,
+        caller: &'static Location<'static>,
+    ) -> Result<InspectReading, TestError>
+    where
+        M: WindowMethod<Params = InspectParams, Output = InspectReading>,
+    {
+        let step = self.step(verb, caller);
+        let _running = self.report.guard(step.verb, step.caller);
+        let mut params = InspectParams::new(self.window);
+        params.level = level;
+        self.connection
+            .call::<M>(params)
+            .map_err(|error| self.call_error(&step, None, error))
+            .map(|reading| self.returned(&step, reading))
     }
 
     // --- Acting -----------------------------------------------------------

@@ -335,6 +335,64 @@ impl InspectField {
     }
 }
 
+/// Where a window shows a render object: in the window's logical coordinates, under every
+/// transform, clip and opacity between the object and the window.
+///
+/// What is laid out where and in which order is the last frame's. An opacity or a transform that
+/// changed since is already the new one, and a motion the compositor plays by itself reads as it
+/// comes to rest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct InspectShown {
+    /// Its box: the upright rectangle round it, where it is drawn turned.
+    pub rect: LogicalRect,
+    /// The part of the box inside the window and the clip of everything above it; absent when it
+    /// covers no area, since all of the box is cut away or the box has none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub visible: Option<LogicalRect>,
+    /// How opaque it is drawn, from 0 to 1, with everything above it; absent for 1.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default = "opaque", skip_serializing_if = "is_opaque")
+    )]
+    pub opacity: f64,
+    /// Its place in the order the window is painted in. What is painted later lies over it.
+    pub order: u32,
+}
+
+#[cfg(feature = "serde")]
+const fn opaque() -> f64 {
+    1.0
+}
+
+#[cfg(feature = "serde")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::float_cmp,
+    reason = "serde hands the field by reference, and only the exact 1 is left out"
+)]
+const fn is_opaque(opacity: &f64) -> bool {
+    *opacity == 1.0
+}
+
+impl InspectShown {
+    /// A box at `rect`, painted at place `order`, wholly visible and opaque.
+    #[must_use]
+    pub const fn new(rect: LogicalRect, order: u32) -> Self {
+        Self {
+            rect,
+            visible: Some(rect),
+            opacity: 1.0,
+            order,
+        }
+    }
+}
+
 /// One node of an inspected tree.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -363,7 +421,18 @@ pub struct InspectNode {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub rect: Option<LogicalRect>,
-    /// Its counterparts in the other trees.
+    /// Where the window shows it. Only a render object has one, and only while the window's last
+    /// frame drew it: not one that is offstage, covered by an opaque page or left out by a list.
+    /// What changed since that frame has none until the next one, neither it nor what is below it,
+    /// where it waits to be laid out again or no longer paints. No node has one while the window
+    /// has no complete frame, or when a render object panics as it is asked where it is drawn.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub shown: Option<InspectShown>,
+    /// Its counterparts in the other trees: an element names its render object, and a render object
+    /// its semantics node.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
@@ -393,6 +462,7 @@ impl InspectNode {
             kind_args: Vec::new(),
             fields: Vec::new(),
             rect: None,
+            shown: None,
             links: Vec::new(),
             omitted_children: 0,
             debug_fields: 0,

@@ -592,19 +592,18 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// The transform this node's own drawing is placed under, in its local space: where the
     /// window shows the node's box, before any ancestor's transform.
     ///
-    /// Default: [`Self::paint_effects`]'s transform, the layer the pipeline pushes around the
-    /// node. Override when `paint` moves its own drawing without a layer, as a translation
-    /// painted as a plain offset does. Pure in `(self, size)` like `paint_effects`. Read by
-    /// `PipelineOwner::presented_nodes` (feature `testing`).
+    /// Default: [`Self::paint_effects`]'s transform, with its track at rest: the layer the
+    /// pipeline pushes around the node. Override when `paint` moves its own drawing without a
+    /// layer, as a translation painted as a plain offset does. Pure in `(self, size)` like
+    /// `paint_effects`. Read by
+    /// [`PipelineOwner::presented_nodes`](crate::pipeline::PipelineOwner::presented_nodes).
     ///
     /// Override on [`RenderBox`](crate::traits::RenderBox); slivers take the default.
     fn drawn_transform(
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        self.paint_effects(size)
-            .transform
-            .map(|transform| *transform.matrix())
+        self.paint_effects(size).matrix_at_rest()
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local
@@ -655,14 +654,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        let effects = self.paint_effects(size);
-        // A track is read at rest: a coordinate query names no time (ADR-0439 §4).
-        if let Some(track) = &effects.track {
-            let rest = track.rest();
-            *transform *= flui_foundation::geometry::Matrix4::translation(rest.dx, rest.dy, 0.0);
-        }
-        if let Some(effect) = effects.transform {
-            *transform *= *effect.matrix();
+        if let Some(matrix) = self.paint_effects(size).matrix_at_rest() {
+            *transform *= matrix;
         }
         *transform *=
             flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);

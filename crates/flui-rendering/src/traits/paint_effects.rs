@@ -153,6 +153,19 @@ impl PaintEffects {
         self.transform = Some(transform);
         self
     }
+
+    /// The matrix the node's content is drawn under: [`Self::transform`], moved to where
+    /// [`Self::track`] comes to rest, since a coordinate query names no time (ADR-0439 §4). `None`
+    /// without either.
+    pub(crate) fn matrix_at_rest(&self) -> Option<Matrix4> {
+        let matrix = self.transform.map(|transform| *transform.matrix());
+        let Some(track) = &self.track else {
+            return matrix;
+        };
+        let rest = track.rest();
+        let moved = Matrix4::translation(rest.dx, rest.dy, 0.0);
+        Some(matrix.map_or(moved, |matrix| moved * matrix))
+    }
 }
 
 /// The transform a node applies to its content, with the [`Motion`] its driver states

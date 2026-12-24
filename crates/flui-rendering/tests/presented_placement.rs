@@ -1,11 +1,12 @@
 //! `PipelineOwner::presented_placement` answers one node by the walk
 //! `presented_nodes` makes: the same gates, transform and clip.
 
-use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, Size};
+use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderClipRect, RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
     RenderOffstage, RenderPadding, RenderRepaintBoundary, RenderSizedOverflowBox,
-    RenderSliverToBoxAdapter, RenderViewport,
+    RenderSliverToBoxAdapter, RenderTransform, RenderViewport,
 };
 use flui_painting::paint::Clip;
 use flui_rendering::{
@@ -223,4 +224,31 @@ fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
         close(mapped, presented),
         "mapped to {mapped:?}, presented at {presented:?}"
     );
+}
+
+/// A node whose transform follows a track is where the track comes to rest, as its child is.
+///
+/// Fails when the node's own transform leaves the track out: its box stays where the track begins
+/// and its child is reported 30 px beside it.
+#[test]
+fn a_tracked_node_is_presented_where_its_child_is() {
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+    let axis = |to: f64| {
+        MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.25).expect("an axis"))
+    };
+    let mut slid = RenderTransform::new(Matrix4::IDENTITY);
+    let _ = slid.set_track(Some(TransformTrack::translation(axis(30.0), axis(0.0))));
+    let (owner, labels) = laid_out_and_painted(
+        box_node(slid)
+            .label("slid")
+            .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
+    );
+    let nodes = owner.presented_nodes();
+    let left = |label: &str| {
+        let id = labels.get(label).expect("a labelled node");
+        let node = nodes.iter().find(|node| node.id == id);
+        node.expect("the window shows it").rect.left()
+    };
+    assert_eq!((left("slid"), left("child")), (30.0, 30.0));
 }

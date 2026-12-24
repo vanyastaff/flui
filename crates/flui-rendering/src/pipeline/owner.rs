@@ -31,7 +31,6 @@ mod paint_poison;
 mod pass;
 mod placement;
 mod poison;
-#[cfg(any(test, feature = "testing"))]
 mod presented;
 mod query;
 #[cfg(any(test, feature = "testing"))]
@@ -54,7 +53,6 @@ pub use leader_watch::{LeaderGeometry, LeaderWatch};
 pub use paint_panic::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics};
 pub use pass::FramePass;
 pub use placement::PresentedPlacement;
-#[cfg(any(test, feature = "testing"))]
 pub use presented::{PresentedKind, PresentedNode};
 pub use relocation::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,

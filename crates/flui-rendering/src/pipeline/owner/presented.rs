@@ -6,7 +6,10 @@
 //! walk skips, and a child its parent left out of the last paint, are not reported. Opacity is
 //! the product of the group opacity of the scopes a parent painted the child in and the
 //! [`PaintEffects::opacity`](crate::traits::PaintEffects::opacity) of the node and its ancestors.
-//! Every hook it calls is pure in `(self, size)` and runs no user code.
+//! The hooks it calls are the render objects' own and answer from `(self, size)` as it is now, so
+//! a property that changed since the paint is already the new one, and one that panics unwinds out
+//! of the walk. A node whose paint panicked is asked for no effect, transform or clip: it is the
+//! filled box the frame shows (ADR-0478).
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect};
@@ -15,6 +18,7 @@ use crate::input_regions::map_rect;
 use crate::storage::RenderNode;
 
 use super::PipelineOwner;
+use super::paint::painted_box;
 use super::placement::PresentedPlacement;
 use super::subtree_arena::ensure_stack;
 
@@ -49,8 +53,8 @@ pub struct PresentedNode {
     /// (`RenderObject::drawn_transform`), mapped into the window: the bounding box of its four
     /// corners.
     pub rect: Rect,
-    /// The part of [`Self::rect`] inside every ancestor's clip and the window, `None` when no
-    /// part of it is.
+    /// The part of [`Self::rect`] inside every ancestor's clip and the window, `None` when it
+    /// covers no area.
     pub visible: Option<Rect>,
     /// The opacity the node is drawn at, `0.0..=1.0`: its own group opacity times every
     /// ancestor's.
@@ -73,6 +77,13 @@ impl PipelineOwner {
     ///
     /// A node whose transform to the window is not finite, or whose corners reach the
     /// perspective horizon, is left out with its subtree: no non-finite geometry is published.
+    ///
+    /// # Panics
+    ///
+    /// When a render object does as it is asked what it is (`kind`) or how it paints
+    /// (`skip_paint`, `paint_effects`, `drawn_transform`, `apply_paint_transform`,
+    /// `describe_approximate_paint_clip`). Of these a node whose paint panicked is asked only the
+    /// first two.
     #[must_use]
     pub fn presented_nodes(&self) -> Vec<PresentedNode> {
         let mut nodes = Vec::new();
@@ -111,21 +122,27 @@ impl PipelineOwner {
         let Some(size) = node.laid_out_size() else {
             return;
         };
-        let effects = node.paint_effects();
+        // A node whose paint panicked is a filled box in the frame, without its effects and
+        // without its children (ADR-0478 §1). What it would answer is what panicked.
+        let hole = self.paint_poison.contains(id);
         // The node's own drawing is placed under its drawn transform (its effect layer, or an
         // offset its paint applies itself); its children reach theirs through
         // `apply_paint_transform` below. Its depth goes with the placement, which takes none.
         let mut content = inherited.placement.transform;
-        if let Some(own) = drawn_transform(node, size) {
+        if !hole && let Some(own) = drawn_transform(node, size) {
             content *= own;
         }
-        let Ok(rect) = map_rect(&content, Rect::from_origin_size(Point::ZERO, size)) else {
+        let own_box = painted_box(node).unwrap_or(Rect::from_origin_size(Point::ZERO, size));
+        let Ok(rect) = map_rect(&content, own_box) else {
             return;
         };
-        let own_alpha = effects
-            .opacity
-            .map_or(1.0, crate::traits::PaintOpacity::alpha);
-        let opacity = inherited.opacity * own_alpha;
+        let own_opacity = if hole {
+            None
+        } else {
+            node.paint_effects().opacity
+        };
+        let opacity =
+            inherited.opacity * own_opacity.map_or(1.0, crate::traits::PaintOpacity::alpha);
         let visible = inherited
             .placement
             .clip
@@ -145,6 +162,9 @@ impl PipelineOwner {
             visible,
             opacity,
         });
+        if hole {
+            return;
+        }
 
         let children = node.children();
         let painted = self.last_child_paint_orders.get(&id);
