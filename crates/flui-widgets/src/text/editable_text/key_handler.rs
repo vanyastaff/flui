@@ -9,6 +9,8 @@ use std::{
 
 use flui_foundation::TextDirection;
 use flui_interaction::focus::{FocusNode, KeyEventHandler, KeyEventResult};
+use flui_painting::text_boundaries::{next_lettered_word_end, previous_lettered_word_start};
+use flui_painting::typography::TextPosition;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{
     ImeComposition, Key, KeyPress, KeyState, Modifiers, NamedKey,
@@ -17,7 +19,7 @@ use flui_platform::text::store::{EnterAction, TextInputOptions};
 use flui_view::prelude::*;
 
 use super::SubmitCallback;
-use super::line_keys::{LineKeys, enter_breaks_line};
+use super::line_keys::{LineKeys, commands, enter_breaks_line, is_apple};
 use crate::interaction::actions::{
     Action, ActionOutcome, ActivateIntent, ActivationPressIntent, DismissIntent,
 };
@@ -135,8 +137,117 @@ pub(super) struct KeyRules {
     pub(super) platform: Rc<Cell<TargetPlatform>>,
     /// The direction of the field's text.
     pub(super) direction: Rc<Cell<TextDirection>>,
-    /// The keys that act by the lines of a field of many.
+    /// The keys that act by the lines of the field.
     pub(super) line_keys: LineKeys,
+}
+
+impl KeyRules {
+    /// Answers a key that moves the caret, or deletes at it: every named key but Enter.
+    pub(super) fn answer(
+        &self,
+        controller: &TextEditingController,
+        key: NamedKey,
+        modifiers: Modifiers,
+    ) -> KeyEventResult {
+        // The platform the field followed at its last build.
+        let platform = self.platform.get();
+        let direction = self.direction.get();
+        if let Some(result) = self
+            .line_keys
+            .answer(controller, key, modifiers, platform, direction)
+        {
+            return result;
+        }
+        let by_word = is_word_jump_modifier(modifiers, platform);
+        match key {
+            // The platform's word-jump modifier + Backspace deletes the
+            // word behind the caret rather than one character:
+            // `is_word_jump_modifier` says which modifier that is on
+            // this platform.
+            NamedKey::Backspace if by_word && is_apple(platform) => {
+                controller.delete(|text, caret| previous_lettered_word_start(text, caret)..caret);
+            }
+            NamedKey::Backspace if by_word => controller.delete_word_backward(),
+            NamedKey::Backspace if is_apple(platform) && commands(modifiers) == Modifiers::META => {
+                self.line_keys.delete_to_line_start(controller);
+            }
+            NamedKey::Backspace if !has_any_command_modifier(modifiers) => controller.backspace(),
+            // Ctrl/Alt+Delete is the forward mirror of the Backspace arms
+            // above.
+            NamedKey::Delete if by_word && is_apple(platform) => {
+                controller.delete(|text, caret| caret..next_lettered_word_end(text, caret));
+            }
+            NamedKey::Delete if by_word => controller.delete_word_forward(),
+            NamedKey::Delete if !has_any_command_modifier(modifiers) => controller.delete_forward(),
+            // Outside Apple, Alt+Left and Alt+Right are no field motion while
+            // the line-boundary intent they are reserved for is absent: the
+            // key goes on, and Alt+Left reaches the route's `BackIntent`.
+            NamedKey::ArrowLeft | NamedKey::ArrowRight
+                if is_reserved_alt_arrow(modifiers, platform) =>
+            {
+                return KeyEventResult::Ignored;
+            }
+            // Shift is the difference between MOVING the caret and EXTENDING
+            // the selection, and the two are not the same operation with a
+            // flag: unmodified, an arrow collapses a selection to its edge and
+            // stops there; modified, it steps the extent from wherever it is
+            // and leaves the anchor. Ctrl/Alt raises
+            // the granularity from character to WORD without changing that
+            // axis: the two modifiers compose independently.
+            //
+            // The controller steps by offset: its `left` is toward the text's
+            // start. Left and Right name sides of the line, so under a
+            // right-to-left line, whose start is on the right, Left steps
+            // toward the end. Inside a run against the line's direction the
+            // step stays by offset.
+            NamedKey::ArrowLeft | NamedKey::ArrowRight
+                if by_word || !has_any_command_modifier(modifiers) =>
+            {
+                let toward_start =
+                    (key == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
+                let extend = modifiers.contains(Modifiers::SHIFT);
+                match (toward_start, by_word, extend) {
+                    (_, true, _) if is_apple(platform) => {
+                        move_by_lettered_word(controller, !toward_start, extend);
+                    }
+                    (true, true, true) => controller.extend_selection_word_left(),
+                    (true, true, false) => controller.move_caret_word_left(),
+                    (true, false, true) => controller.extend_selection_left(),
+                    (true, false, false) => controller.move_caret_left(),
+                    (false, true, true) => controller.extend_selection_word_right(),
+                    (false, true, false) => controller.move_caret_word_right(),
+                    (false, false, true) => controller.extend_selection_right(),
+                    (false, false, false) => controller.move_caret_right(),
+                }
+            }
+            // Nothing else is bound for a caret, so the key goes on to what
+            // encloses the field.
+            _ => return KeyEventResult::Ignored,
+        }
+        KeyEventResult::Handled
+    }
+}
+
+/// Option+Left and Option+Right on Apple platforms: to the start of the word before the caret or
+/// the end of the word after it, past the space and the punctuation between, where the other
+/// platforms stop at each and go to the start of the next word. A selection the key does not
+/// extend is left from its near end.
+fn move_by_lettered_word(controller: &TextEditingController, forward: bool, extend: bool) {
+    let text = controller.shared_text();
+    let selection = controller.selection();
+    let from = if extend || selection.is_empty() {
+        controller.caret_byte_offset()
+    } else if forward {
+        selection.end
+    } else {
+        selection.start
+    };
+    let to = if forward {
+        next_lettered_word_end(&text, from)
+    } else {
+        previous_lettered_word_start(&text, from)
+    };
+    controller.move_caret_to(TextPosition::downstream(to), extend);
 }
 
 /// Build the key-event handler closure for `controller`.
@@ -158,15 +269,12 @@ pub(super) fn build_key_handler(
     on_submitted: Rc<RefCell<Option<SubmitCallback>>>,
     text_input: Rc<Cell<TextInputOptions>>,
     writer: WriterSource,
-    rules: KeyRules,
+    rules: Rc<KeyRules>,
 ) -> KeyEventHandler {
     Rc::new(move |event| {
         // Cloned out, so no borrow of the cell is held while the edit's
         // listeners run: one may rebuild the field onto another controller.
         let controller = controller.borrow().clone();
-        // The platform the field followed at its last build.
-        let platform = rules.platform.get();
-        let direction = rules.direction.get();
         if !focus_node.can_request_focus() {
             return KeyEventResult::Ignored;
         }
@@ -175,15 +283,6 @@ pub(super) fn build_key_handler(
             return KeyEventResult::Ignored;
         }
         let modifiers = command_modifiers(event.modifiers);
-        // The keys that act by the lines of a field of many.
-        if let Key::Named(named) = &event.key
-            && let Some(result) =
-                rules
-                    .line_keys
-                    .answer(&controller, *named, modifiers, platform, direction)
-        {
-            return result;
-        }
         match &event.key {
             // A command chord is not text. Leave it unconsumed so
             // `FocusManager::dispatch_key_event`'s leaf->root walk reaches the
@@ -194,11 +293,8 @@ pub(super) fn build_key_handler(
             // them against the clipboard actions this field records on its
             // own node.
             //
-            // Scoped to character insertion ON PURPOSE. The named-key arms
-            // below have no ancestor to fall through to: the default bindings
-            // cover no caret-movement intent, so guarding them would not route
-            // Ctrl+Home somewhere better — it would make it a no-op. Widen
-            // this together with the binding that would answer them.
+            // Scoped to character insertion ON PURPOSE: a named key the rules
+            // below bind for a caret has no ancestor to fall through to.
             Key::Character(_) if modifiers.is_command() => KeyEventResult::Ignored,
             Key::Character(character_string) => {
                 // Suppression contract (`ImeEvent`'s doc): suppress
@@ -212,95 +308,6 @@ pub(super) fn build_key_handler(
                 // focused, composing or not.
                 if !controller.is_composing() {
                     controller.insert_str(character_string.as_str());
-                }
-                KeyEventResult::Handled
-            }
-            // The platform's word-jump modifier + Backspace deletes the
-            // WORD behind the caret rather than one character — see
-            // `is_word_jump_modifier`'s doc for which modifier that is on
-            // this platform.
-            Key::Named(NamedKey::Backspace) => {
-                if is_word_jump_modifier(modifiers, platform) {
-                    controller.delete_word_backward();
-                } else if !has_any_command_modifier(modifiers) {
-                    controller.backspace();
-                } else {
-                    return KeyEventResult::Ignored;
-                }
-                KeyEventResult::Handled
-            }
-            // Ctrl/Alt+Delete is the forward mirror of the Backspace arm
-            // above.
-            Key::Named(NamedKey::Delete) => {
-                if is_word_jump_modifier(modifiers, platform) {
-                    controller.delete_word_forward();
-                } else if !has_any_command_modifier(modifiers) {
-                    controller.delete_forward();
-                } else {
-                    return KeyEventResult::Ignored;
-                }
-                KeyEventResult::Handled
-            }
-            // Outside Apple, Alt+Left and Alt+Right are no field motion while
-            // the line-boundary intent they are reserved for is absent: the
-            // key goes on, and Alt+Left reaches the route's `BackIntent`.
-            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
-                if is_reserved_alt_arrow(modifiers, platform) =>
-            {
-                KeyEventResult::Ignored
-            }
-            // Shift is the difference between MOVING the caret and EXTENDING
-            // the selection, and the two are not the same operation with a
-            // flag: unmodified, an arrow collapses a selection to its edge and
-            // stops there; modified, it steps the extent from wherever it is
-            // and leaves the anchor. Ctrl/Alt raises
-            // the granularity from character to WORD without changing that
-            // axis — the two modifiers compose independently.
-            //
-            // The controller steps by offset: its `left` is toward the text's
-            // start. Left and Right name sides of the line, so under a
-            // right-to-left line, whose start is on the right, Left steps
-            // toward the end. Inside a run against the line's direction the
-            // step stays by offset.
-            Key::Named(arrow @ (NamedKey::ArrowLeft | NamedKey::ArrowRight)) => {
-                let by_word = is_word_jump_modifier(modifiers, platform);
-                if !by_word && has_any_command_modifier(modifiers) {
-                    return KeyEventResult::Ignored;
-                }
-                let toward_start =
-                    (*arrow == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
-                let extend = modifiers.contains(Modifiers::SHIFT);
-                match (toward_start, by_word, extend) {
-                    (true, true, true) => controller.extend_selection_word_left(),
-                    (true, true, false) => controller.move_caret_word_left(),
-                    (true, false, true) => controller.extend_selection_left(),
-                    (true, false, false) => controller.move_caret_left(),
-                    (false, true, true) => controller.extend_selection_word_right(),
-                    (false, true, false) => controller.move_caret_word_right(),
-                    (false, false, true) => controller.extend_selection_right(),
-                    (false, false, false) => controller.move_caret_right(),
-                }
-                KeyEventResult::Handled
-            }
-            Key::Named(NamedKey::Home) => {
-                if has_any_command_modifier(modifiers) {
-                    return KeyEventResult::Ignored;
-                }
-                if modifiers.contains(Modifiers::SHIFT) {
-                    controller.extend_selection_home();
-                } else {
-                    controller.move_caret_home();
-                }
-                KeyEventResult::Handled
-            }
-            Key::Named(NamedKey::End) => {
-                if has_any_command_modifier(modifiers) {
-                    return KeyEventResult::Ignored;
-                }
-                if modifiers.contains(Modifiers::SHIFT) {
-                    controller.extend_selection_end();
-                } else {
-                    controller.move_caret_end();
                 }
                 KeyEventResult::Handled
             }
@@ -373,6 +380,7 @@ pub(super) fn build_key_handler(
                 }
                 KeyEventResult::Handled
             }
+            Key::Named(named) => rules.answer(&controller, *named, modifiers),
             _ => KeyEventResult::Ignored,
         }
     })

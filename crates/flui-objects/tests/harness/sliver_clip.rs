@@ -485,11 +485,16 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
             );
         }
 
-        // A negative radius is a square corner: the layer is pushed with zero radii, and under
-        // `PreserveShape` the clip moves as a rectangle does.
-        let negative = corners(axis, -10.0, -10.0);
-        for (pixels, main) in [(0.0, (30.0, 90.0)), (55.0, (30.0, 35.0))] {
-            let case = format!("{axis:?} a negative radius at {pixels}");
+        // A corner without a positive radius on both axes is square, and under `PreserveShape`
+        // the clip moves as a rectangle does. A negative radius is pushed as zero.
+        let negative = (corners(axis, -10.0, -10.0), corners(axis, 0.0, 0.0));
+        let along = corners(axis, 10.0, 0.0);
+        for ((radii, pushed), pixels, main) in [
+            (negative, 0.0, (30.0, 90.0)),
+            (negative, 55.0, (30.0, 35.0)),
+            ((along, along), 55.0, (30.0, 35.0)),
+        ] {
+            let case = format!("{axis:?} {radii:?} at {pixels}");
             let run = frame(
                 axis,
                 viewport(
@@ -497,7 +502,7 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
                     pixels,
                     [
                         header(axis),
-                        rrect_clip(negative, ClipOverlapBehavior::PreserveShape)
+                        rrect_clip(radii, ClipOverlapBehavior::PreserveShape)
                             .child(adapted(axis, CONTENT)),
                         filler(axis, 300.0),
                     ],
@@ -507,7 +512,13 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
             assert_eq!(reported::<RRect>(&run), Some(bounds), "{case}: reported");
             assert_eq!(
                 layer_clip_rrects(&run),
-                vec![RRect::from_rect(bounds)],
+                vec![RRect::new(
+                    bounds,
+                    pushed.top_left,
+                    pushed.top_right,
+                    pushed.bottom_right,
+                    pushed.bottom_left,
+                )],
                 "{case}: painted with square corners"
             );
         }

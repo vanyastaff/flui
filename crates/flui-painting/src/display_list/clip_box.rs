@@ -71,7 +71,7 @@ impl ClipBox {
         if let DamageExtent::Bounded { rect, .. } =
             DamageExtent::rect(shape).transformed(command.transform)
         {
-            self.bounds = Some(self.bounds.map_or(rect, |open| meet(rect, open)));
+            self.bounds = Some(self.bounds.map_or(rect, |open| rect.shown_through(&open)));
         }
     }
 
@@ -101,35 +101,6 @@ impl ClipBox {
             let kept = open.contains_rect(&rect) && ink.area() < open.area();
             return Some(if kept { extent } else { whole });
         }
-        Some(DamageExtent::rect(meet(rect, open)))
-    }
-}
-
-/// The part of `open` that `ink` shares, and where they share none a strip of `open` along the
-/// edge nearest to `ink`, a unit wide.
-///
-/// A pixel shows ink through a clip when it touches both, though they do not touch each other:
-/// an anti-aliased edge covers the part of a pixel it crosses. How large a pixel is here only
-/// the transforms outside the list tell. On each axis a pixel that touches two intervals lies
-/// over all between them, so it touches this strip whatever its size.
-fn meet(ink: Rect<f64>, open: Rect<f64>) -> Rect<f64> {
-    let (left, right) = meet_axis((ink.min.x, ink.max.x), (open.min.x, open.max.x));
-    let (top, bottom) = meet_axis((ink.min.y, ink.max.y), (open.min.y, open.max.y));
-    Rect::from_ltrb(left, top, right, bottom)
-}
-
-/// [`meet`] on one axis, each argument the two ends of an interval.
-fn meet_axis(ink: (f64, f64), open: (f64, f64)) -> (f64, f64) {
-    const STRIP: f64 = 1.0;
-    let shared = (ink.0.max(open.0), ink.1.min(open.1));
-    if shared.0 < shared.1 {
-        shared
-    } else if ink.0 >= open.1 {
-        ((open.1 - STRIP).max(open.0), open.1)
-    } else if ink.1 <= open.0 {
-        (open.0, (open.0 + STRIP).min(open.1))
-    } else {
-        // Ink of no width inside the box.
-        shared
+        Some(DamageExtent::rect(rect.shown_through(&open)))
     }
 }

@@ -63,12 +63,13 @@ rectangle or a rounded rectangle with a dash, a bevel or another blend, a line i
 mode or dashed. So are the fills of a rounded rectangle, a circle, an oval and an arc no instance
 draws. A solid `SrcOver` line without dashes stays the analytic quad of ADR-0425.
 
-The stroke of a rectangle under a miter or a round join is a ring, the box moved out and in by half the
-width, and is one instance where one covers it (ADR-0427 §1). Else, where both its edges go through the grid,
-it is the path of its two contours (`ring_path`), as a ring of `draw_drrect` is, and between pixels the stroke of the
-rectangle's path, which §3 and §5 keep whole when it is thinner than a pixel. The hole of that path runs against the box around it, so that in a
-pixel both edges cross its area is taken away; under the even-odd rule the two areas would add up before the
-rule is applied.
+The stroke of a rectangle under a miter or a round join is a ring, the box moved out and in by half
+the width, and one instance where one covers it (ADR-0427 §1). Where none does, it is the path of
+the ring's two contours (`ring_path`), as a ring of `draw_drrect` is, if both its edges go through
+the grid; between pixels it is the stroke of the rectangle's path, which §3 and §5 keep whole when it
+is thinner than a pixel. The hole of a ring's path runs against the box around it, so that in a pixel
+both edges cross its area is taken away; under the even-odd rule the two areas would add up before
+the rule is applied.
 
 The dashes of a circle begin at its rightmost point, as SVG has it and as those of an oval did,
 where `lyon`'s circle began at its leftmost.
@@ -77,10 +78,10 @@ where `lyon`'s circle began at its leftmost.
 
 `StrokeOutliner` (`record/path_tiles/stroke.rs`) takes the path from the start of its first contour
 in tile units, cuts its dashes there with the walk the triangles use (`DashCut`), and walks the
-contours by points and their normals (`stroke/expand.rs`), a curve in even steps that keep both edges
-of the stroke within the error the tiles flatten a curve with. The width,
-the pattern and its phase are taken into the same units. So the outline is as exact for a path far
-from the origin as for one at it, and one outline serves every transform of an entry's octave.
+contours by points and their normals (`stroke/expand.rs`), a curve in even steps that keep both
+edges of the stroke within the error the tiles flatten a curve with. The width, the pattern and its
+phase are taken into the same units. So the outline is as exact for a path far from the origin as
+for one at it, and one outline serves every transform of an entry's octave.
 
 The outline winds the same way round every part of the stroke, so by the non-zero rule a crossing, a
 join and a cap over a cap are covered once. Where a contour turns tighter than half the width, the
@@ -143,9 +144,11 @@ tiles whatever its pieces cost (`PathCache::cut_tile_mesh`).
   `a_hairline_is_a_pixel_wide_at_every_scale` hold §2, §3 and the last rule of §5;
   `the_dashes_of_a_shape_start_where_its_path_does`, `copies_of_a_stroke_are_one_draw` and
   `the_triangles_of_a_stroke_are_those_of_its_outline` hold §1, §4 and §5.
-- `record::path_tiles::stroke::tests` hold the outline itself: random contours and shapes stroked wider than they
-  are, each point within half the width covered and none beyond
-  (`a_stroke_of_any_contour_covers_what_lies_within_half_its_width`), dots, dashes, the miter limit, a stroke far from the origin, and what is refused.
+- `record::path_tiles::stroke::tests` hold the outline itself: random contours and shapes stroked
+  wider than they are, each point within half the width covered and none beyond
+  (`a_stroke_of_any_contour_covers_what_lies_within_half_its_width`), dots, dashes, the miter limit,
+  a stroke far from the origin, and what is refused. `a_stroke_wider_than_its_circle_has_no_hole` and
+  `a_turned_thin_border_is_not_broken` read the first and the ring of §1 back.
 - `a_band_whose_sides_meet_covers_its_area` (`tests/thin_shape_coverage.rs`) holds the rings of §1 to their area,
   and `the_borders_of_rectangles_are_one_draw` (`stroke_tiles_readback.rs`) borders to one draw.
 - `path_heavy_frame` (`tests/perf.rs`) counts no four-sample pass, and

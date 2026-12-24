@@ -1106,6 +1106,9 @@ jobs:
 
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
+        with:
+          # What the scenarios of `flui test --coverage` count, these tools read.
+          components: llvm-tools
 
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

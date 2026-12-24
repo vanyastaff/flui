@@ -30,7 +30,8 @@ The other decisions proposed in ADR-0151 through ADR-0154 retain their own statu
 
 `SystemPreferences` is an immutable, validated value. It describes text sizing,
 contrast, bold text, ordered preferred languages, motion, gesture timing/geometry,
-wheel preferences, the accent colour and the scroll-bar behaviour (ADR-0359).
+wheel preferences, the accent colour, the scroll-bar behaviour (ADR-0359) and whether
+the machine saves energy (ADR-0518).
 Fields whose values are unavailable retain that fact;
 framework fallback values belong to consumer policy. Failed refresh and an
 unsupported observation are distinct outcomes. A failed refresh preserves the

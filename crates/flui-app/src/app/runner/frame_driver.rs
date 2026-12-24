@@ -405,7 +405,7 @@ impl FrameDrivers {
                 // display with another refresh rate, or none, is not paced by
                 // the display it left.
                 let period = logical
-                    .presentation_refresh_interval(record.binding.0)
+                    .presentation_frame_interval(record.binding.0)
                     .unwrap_or(flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD);
                 record.deadlines.as_ref()?.next_wake(enabled, period)
             })

@@ -556,7 +556,7 @@ fn a_release_build_makes_every_pipeline_on_direct3d_12() {
     let source = PipelineSource::default();
     let mut set = PipelineSet::new(source.ahead(&device), WORKING, &ProgramTable::default());
     let unlikely = DeferredPipeline::unlikely(&device, WORKING);
-    assert!(!unlikely.is_empty());
+    assert_ne!(unlikely, []);
     for which in DeferredPipeline::LIKELY.into_iter().chain(unlikely) {
         attempt(&which, &mut || set.find(&device, which));
     }

@@ -528,11 +528,15 @@ impl PresentationDispatcher {
             HostInput::Frame {
                 vsync,
                 target_present,
+                interval,
                 presented,
             } => {
                 let mut request = flui_platform::FrameRequest::new(vsync);
                 if let Some(shown) = target_present {
                     request = request.target_present(shown);
+                }
+                if let Some(interval) = interval {
+                    request = request.interval(interval);
                 }
                 if let Some(presented) = presented {
                     request = request.presented(presented.of_presentation(self.address));

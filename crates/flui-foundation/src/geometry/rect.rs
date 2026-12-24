@@ -591,6 +591,49 @@ where
     }
 }
 
+impl Rect<f64> {
+    /// The part of the clip box `clip` that `self`, the box of some ink, shares, and where they
+    /// share no area the strip of `clip`, at most a unit wide, along the edge or in the corner
+    /// nearest to the ink.
+    ///
+    /// A pixel shows ink through a clip where it touches both, though they may not touch each
+    /// other: an anti-aliased edge covers the part of a pixel it crosses. On each axis a pixel
+    /// that touches two intervals lies over all between them, so under every map that keeps the
+    /// sides of a rect upright it touches this part, however large the map makes a pixel.
+    ///
+    /// ```
+    /// use flui_foundation::geometry::Rect;
+    ///
+    /// let clip = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
+    /// let across = Rect::from_ltrb(90.0, 20.0, 150.0, 40.0);
+    /// assert_eq!(across.shown_through(&clip), Rect::from_ltrb(90.0, 20.0, 100.0, 40.0));
+    /// let beside = Rect::from_ltrb(130.0, 20.0, 150.0, 40.0);
+    /// assert_eq!(beside.shown_through(&clip), Rect::from_ltrb(99.0, 20.0, 100.0, 40.0));
+    /// ```
+    #[must_use]
+    pub fn shown_through(&self, clip: &Self) -> Self {
+        let (left, right) = shown_between((self.min.x, self.max.x), (clip.min.x, clip.max.x));
+        let (top, bottom) = shown_between((self.min.y, self.max.y), (clip.min.y, clip.max.y));
+        Self::from_ltrb(left, top, right, bottom)
+    }
+}
+
+/// [`Rect::shown_through`] on one axis, each argument the two ends of an interval.
+fn shown_between(ink: (f64, f64), clip: (f64, f64)) -> (f64, f64) {
+    const STRIP: f64 = 1.0;
+    let shared = (ink.0.max(clip.0), ink.1.min(clip.1));
+    if shared.0 < shared.1 {
+        shared
+    } else if ink.0 >= clip.1 {
+        ((clip.1 - STRIP).max(clip.0), clip.1)
+    } else if ink.1 <= clip.0 {
+        (clip.0, (clip.0 + STRIP).min(clip.1))
+    } else {
+        // Ink of no width inside the clip.
+        shared
+    }
+}
+
 // ============================================================================
 // Transformations
 // ============================================================================

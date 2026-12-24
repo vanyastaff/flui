@@ -834,9 +834,12 @@ pub(crate) fn extra_command_modifiers_are_ignored_on_text_editing_keys() {
         (NamedKey::ArrowLeft, Modifiers::META),
         (NamedKey::ArrowRight, Modifiers::CONTROL | Modifiers::ALT),
         (NamedKey::Home, Modifiers::META),
-        (NamedKey::End, Modifiers::CONTROL),
+        (NamedKey::End, Modifiers::CONTROL | Modifiers::ALT),
         (NamedKey::Home, Modifiers::META | Modifiers::SHIFT),
-        (NamedKey::End, Modifiers::CONTROL | Modifiers::SHIFT),
+        (
+            NamedKey::End,
+            Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT,
+        ),
     ] {
         let fixture = Fixture::new(true, SingleActivator::character("s").control());
         fixture.controller.insert_str("one two");

@@ -96,7 +96,7 @@ clap_complete = "4.5"
 
 # The shape of an edit (ADR-0393 §2): `flui run` parses each edited source of a
 # reloadable crate and digests its items without their bodies.
-proc-macro2 = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = "1"
 syn = { workspace = true, features = ["full", "visit", "visit-mut"] }
 

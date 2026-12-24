@@ -5,7 +5,8 @@
 //! The owner keeps the source (`OwnerPreferences`), the model the AppKit,
 //! Android and Web hosts share (`preferences::read`): the WinRT events and the
 //! owner's broadcast receiver tell it of changes, and the message loop reads
-//! again at the retry a failed read owes.
+//! again at the retry a failed read owes. Whether the machine saves energy is
+//! told by the receiver alone (`energy`).
 
 // WinRT activation and initialization, and the Win32 metric queries. Each
 // `unsafe` block states its invariant.
@@ -50,6 +51,9 @@ use crate::owner::windows::broadcast::Subscriber;
 use crate::owner::windows::control::OwnerPreferences;
 use crate::preferences::read::{NoticedPreferences, Notices, Retrying, Sample, SystemReads};
 
+use energy::{EnergySaver, Registrations};
+
+mod energy;
 mod languages;
 mod regional;
 #[cfg(test)]
@@ -70,6 +74,8 @@ pub(crate) type PreferenceSource = NoticedPreferences<WindowsReads>;
 pub(crate) struct WindowsReads {
     ui: UISettings,
     accessibility: AccessibilitySettings,
+    /// What the broadcast receiver heard of the machine's energy saver.
+    energy: Rc<EnergySaver>,
     /// Each `UISettings` change event the source registered, with its token.
     observers: Vec<(UiSettingsEvent, i64)>,
     #[cfg(test)]
@@ -101,6 +107,7 @@ impl WindowsReads {
         let mut reads = Self {
             ui,
             accessibility,
+            energy: Rc::default(),
             observers: Vec::with_capacity(UiSettingsEvent::ALL.len()),
             #[cfg(test)]
             injected: tests::Injection::default(),
@@ -123,7 +130,8 @@ impl SystemReads for WindowsReads {
         if let Some(answer) = self.injected.next() {
             return answer;
         }
-        Ok(sample(&self.ui, &self.accessibility, previous))
+        let told = sample(&self.ui, &self.accessibility, previous);
+        Ok(told.with_energy_saver(self.energy.saves()))
     }
 
     fn now(&self) -> web_time::Instant {
@@ -143,10 +151,18 @@ impl OwnerPreferences for PreferenceSource {
         NoticedPreferences::retry_deadline(self)
     }
 
+    fn saves_energy(&self) -> bool {
+        self.system().energy.saves() == Some(true)
+    }
+
     /// Setting changes, which the owner's broadcast receiver tells this
     /// source of.
     fn broadcasts(&self) -> Rc<dyn Subscriber> {
-        Rc::new(PreferenceBroadcasts(self.notices()))
+        Rc::new(PreferenceBroadcasts {
+            notices: self.notices(),
+            energy: Rc::clone(&self.system().energy),
+            registrations: Registrations::default(),
+        })
     }
 
     fn mouse_gestures(&self, dpi: u32) -> Result<GesturePreferences, PreferenceQueryError> {
@@ -159,21 +175,34 @@ impl OwnerPreferences for PreferenceSource {
 /// observes, so every other subscriber hears the same message. It holds the
 /// source as its other observers do, so a receiver that outlives it wakes
 /// nobody.
-struct PreferenceBroadcasts(Notices);
+struct PreferenceBroadcasts {
+    notices: Notices,
+    energy: Rc<EnergySaver>,
+    registrations: Registrations,
+}
 
 impl Subscriber for PreferenceBroadcasts {
+    fn attach(&self, receiver: HWND) {
+        self.registrations.register(receiver, &self.energy);
+    }
+
+    fn detach(&self, _receiver: HWND) {
+        self.registrations.withdraw();
+    }
+
     fn message(
         &self,
         _hwnd: HWND,
         message: u32,
-        _wparam: WPARAM,
-        _lparam: LPARAM,
+        wparam: WPARAM,
+        lparam: LPARAM,
     ) -> Option<LRESULT> {
         // A setting change, or a change of the colour DWM tints frames with,
         // which follows the accent; `UISettings.ColorValuesChanged` reports
         // the same change, and one owner turn reads both.
-        if message == WM_SETTINGCHANGE || message == WM_DWMCOLORIZATIONCOLORCHANGED {
-            self.0.notice_and_wake();
+        let changed = message == WM_SETTINGCHANGE || message == WM_DWMCOLORIZATIONCOLORCHANGED;
+        if changed || self.energy.hears(message, wparam, lparam) {
+            self.notices.notice_and_wake();
         }
         None
     }

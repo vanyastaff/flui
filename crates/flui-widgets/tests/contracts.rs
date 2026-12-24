@@ -333,6 +333,75 @@ fn many_line_editing() {
     );
 }
 
+/// Undo and redo of a text field: the steps, their bounds, the chords.
+#[test]
+fn undo_and_redo() {
+    run_cases(
+        "undo_and_redo",
+        &[
+            (
+                "editable_text_history::a_step_is_a_word_a_paste_or_a_run_of_deletions",
+                crate::editable_text_history::a_step_is_a_word_a_paste_or_a_run_of_deletions
+                    as fn(),
+            ),
+            (
+                "editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo",
+                crate::editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo,
+            ),
+            (
+                "editable_text_history::a_step_takes_back_the_letter_that_was_typed",
+                crate::editable_text_history::a_step_takes_back_the_letter_that_was_typed,
+            ),
+            (
+                "editable_text_history::a_replaced_text_begins_another_history",
+                crate::editable_text_history::a_replaced_text_begins_another_history,
+            ),
+            (
+                "editable_text_history::the_history_is_bounded",
+                crate::editable_text_history::the_history_is_bounded,
+            ),
+            (
+                "editable_text_history::a_composition_is_one_step",
+                crate::editable_text_history::a_composition_is_one_step,
+            ),
+            (
+                "editable_text_history::an_undo_ends_a_composition_and_takes_it_back",
+                crate::editable_text_history::an_undo_ends_a_composition_and_takes_it_back,
+            ),
+            (
+                "editable_text_history::the_chords_undo_and_redo_by_platform",
+                crate::editable_text_history::the_chords_undo_and_redo_by_platform,
+            ),
+            (
+                "editable_text_history::a_field_disabled_by_the_commit_keeps_it",
+                crate::editable_text_history::a_field_disabled_by_the_commit_keeps_it,
+            ),
+        ],
+    );
+}
+
+/// The keys of a text field on macOS and iOS.
+#[test]
+fn apple_text_keys() {
+    run_cases(
+        "apple_text_keys",
+        &[
+            ("editable_text_apple_keys::a_field_of_one_line_goes_to_its_ends", crate::editable_text_apple_keys::a_field_of_one_line_goes_to_its_ends as fn()),
+            ("editable_text_apple_keys::option_and_an_arrow_pass_over_punctuation", crate::editable_text_apple_keys::option_and_an_arrow_pass_over_punctuation),
+            (
+                "editable_text_apple_keys::a_step_past_the_last_line_begins_a_column",
+                crate::editable_text_apple_keys::a_step_past_the_last_line_begins_a_column,
+            ),
+            ("editable_text_apple_keys::option_up_and_down_go_by_paragraph", crate::editable_text_apple_keys::option_up_and_down_go_by_paragraph),
+            ("editable_text_apple_keys::control_and_a_letter_move_the_caret", crate::editable_text_apple_keys::control_and_a_letter_move_the_caret),
+            ("editable_text_apple_keys::the_editing_chords_of_an_apple_field", crate::editable_text_apple_keys::the_editing_chords_of_an_apple_field),
+            ("editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out", crate::editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out),
+            ("editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for", crate::editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for),
+            ("editable_text_apple_keys::a_field_elsewhere_keeps_its_own_keys", crate::editable_text_apple_keys::a_field_elsewhere_keeps_its_own_keys),
+        ],
+    );
+}
+
 /// The editable-text capability: selection gestures, obscuring, IME, clipboard, keys.
 #[test]
 fn text_editing() {

@@ -8,42 +8,45 @@ const MAX_FINITE: f32 = 65_504.0;
 /// `value` as half-float bits, rounded to nearest with ties to even. A magnitude past
 /// the largest finite half float (an infinity included) stores as `±65504`, and NaN as
 /// a quiet NaN, so a stored channel is finite wherever its source was a number.
+///
+/// It takes no branch, so a loop over it runs a vector of channels at a time.
+#[cfg(any(feature = "decode", test))]
+#[inline]
 #[expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    reason = "bit fields of an f32 narrowed to the widths binary16 gives them"
+    reason = "the sign and the fifteen bits below it"
 )]
-#[cfg(any(feature = "decode", test))]
 pub(crate) fn encode(value: f32) -> u16 {
-    let sign = ((value.to_bits() >> 16) & 0x8000) as u16;
-    if value.is_nan() {
-        return sign | 0x7E00;
-    }
-    let bits = value.abs().min(MAX_FINITE).to_bits();
-    let mantissa = bits & 0x007F_FFFF;
-    // The exponent rebiased from binary32's 127 to binary16's 15.
-    let exponent = (bits >> 23) as i32 - 127 + 15;
-    if exponent >= 1 {
-        let truncated = ((exponent as u32) << 10) | (mantissa >> 13);
-        let rest = mantissa & 0x1FFF;
-        let round_up = rest > 0x1000 || (rest == 0x1000 && truncated & 1 == 1);
-        // A carry out of the mantissa moves the exponent up, which is the rounded
-        // value; the clamp to 65504 above keeps it short of infinity.
-        return sign | (truncated + u32::from(round_up)) as u16;
-    }
-    if exponent < -10 {
-        // Below half the smallest subnormal: rounds to zero.
-        return sign;
-    }
-    // A binary16 subnormal counts units of 2^-24.
-    let significand = mantissa | 0x0080_0000;
-    let shift = (14 - exponent) as u32;
-    let truncated = significand >> shift;
-    let rest = significand & ((1 << shift) - 1);
-    let halfway = 1 << (shift - 1);
-    let round_up = rest > halfway || (rest == halfway && truncated & 1 == 1);
-    sign | (truncated + u32::from(round_up)) as u16
+    /// The bits of the smallest normal half float, `2^-14`.
+    const SMALLEST_NORMAL: u32 = 0x3880_0000;
+    let bits = value.to_bits();
+    let sign = (bits >> 16) & 0x8000;
+    let magnitude = f32::from_bits(bits & 0x7FFF_FFFF);
+    // False for a NaN too, which the last line answers.
+    let clamped = if magnitude < MAX_FINITE {
+        magnitude
+    } else {
+        MAX_FINITE
+    };
+    // A subnormal counts units of 2^-24, the last bit of a float in 0.5..1: the addition
+    // rounds to them.
+    let subnormal = (clamped + 0.5).to_bits() - 0.5_f32.to_bits();
+    // The exponent rebiased from binary32's 127 to binary16's 15, and half a step added
+    // to the mantissa, less one bit where the step is even: a tie then carries only out
+    // of an odd one. The clamp keeps the carry short of infinity.
+    let odd = (clamped.to_bits() >> 13) & 1;
+    let normal = clamped
+        .to_bits()
+        .wrapping_sub((127 - 15) << 23)
+        .wrapping_add(0x0FFF + odd)
+        >> 13;
+    let finite = if clamped.to_bits() < SMALLEST_NORMAL {
+        subnormal
+    } else {
+        normal
+    };
+    let stored = if value.is_nan() { 0x7E00 } else { finite };
+    (sign | stored) as u16
 }
 
 /// The value `bits` holds as a half float.

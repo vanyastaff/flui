@@ -1304,6 +1304,7 @@ impl UiRuntime {
         let recording = self.begin_recorded_input();
         if let Some(presentation) = self.presentations.get(presentation_id) {
             presentation.frame_request.set(Some(request));
+            Self::note_frame_interval(presentation, request.interval);
             // What the window's last presented frame was presented with reaches the application
             // through its window's handle (ADR-0462 §3); a request with none keeps the last.
             if let Some(grant) = request.present_grant {
@@ -1325,6 +1326,7 @@ impl UiRuntime {
                 crate::HostInput::Frame {
                     vsync: request.vsync,
                     target_present: request.target_present,
+                    interval: request.interval,
                     presented: request.presented.map(crate::ShownFrame::from),
                 },
                 crate::owner::InputOutcome::Handled,

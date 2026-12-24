@@ -101,10 +101,11 @@ Ctrl+Enter and Cmd+Enter are left to the shortcuts above the field. A line break
 
 | Key | macOS, iOS | elsewhere |
 |---|---|---|
-| Up, Down | a line, keeping the x of the first step; past the last line, the text's end | the same; past the last line Android goes to the text's end and the others stay |
+| Up, Down | a line, keeping the x of the first step; past the last line, and in a field of one line, the text's end | the same; past the last line Android goes to the text's end and the others stay |
 | Page Up, Page Down | scroll a page; with Shift, select by a page | move the caret by a page |
 | Home, End | scroll to the text's end; with Shift, select to it | the line's end; with Ctrl, the text's |
 | Cmd+arrow | the line's end, the text's end | |
+| Option+Up, Option+Down | the paragraph's end | |
 
 A caret at a soft wrap has two places on screen, so the controller keeps the caret's affinity: End
 stays on the line it was pressed in.

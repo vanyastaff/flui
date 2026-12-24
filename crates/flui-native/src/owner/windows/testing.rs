@@ -177,6 +177,10 @@ impl OwnerPreferences for NoPreferences {
         None
     }
 
+    fn saves_energy(&self) -> bool {
+        false
+    }
+
     fn broadcasts(&self) -> Rc<dyn Subscriber> {
         Rc::new(Self)
     }

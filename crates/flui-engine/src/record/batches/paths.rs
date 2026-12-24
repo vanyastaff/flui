@@ -313,7 +313,7 @@ impl DrawBatcher {
         ) else {
             return false;
         };
-        let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
+        let (outer_radii_x, outer_radii_y) = Self::shadow_radii(&fitted);
         let shadow_color = color.with_opacity(f64::from(color.opacity()) * 0.32);
         let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, shadow_color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
@@ -404,7 +404,7 @@ impl DrawBatcher {
         else {
             return false;
         };
-        let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
+        let (outer_radii_x, outer_radii_y) = Self::shadow_radii(&fitted);
         let mask_flag = match filter.style() {
             BlurStyle::Normal => 0,
             BlurStyle::Solid => SHADOW_FLAG_MASK_SOLID,
@@ -441,53 +441,34 @@ impl DrawBatcher {
         true
     }
 
+    /// `rrect` with the corners it is drawn with, `None` where one is not finite.
     fn fit_shadow_rrect(
         rrect: &flui_foundation::geometry::RRect,
     ) -> Option<flui_foundation::geometry::RRect> {
-        let corners = [
+        [
             rrect.top_left,
             rrect.top_right,
             rrect.bottom_right,
             rrect.bottom_left,
-        ];
-        if !corners
-            .into_iter()
-            .all(|r| r.x.is_finite() && r.y.is_finite())
-        {
-            return None;
-        }
-        let clean = |r: flui_foundation::geometry::Radius<f64>| {
-            if r.x > 0.0 && r.y > 0.0 {
-                r
-            } else {
-                flui_foundation::geometry::Radius::ZERO
-            }
-        };
-        Some(
-            flui_foundation::geometry::RRect::from_rect_and_corners(
-                rrect.rect,
-                clean(corners[0]),
-                clean(corners[1]),
-                clean(corners[2]),
-                clean(corners[3]),
-            )
-            .normalized(),
-        )
+        ]
+        .into_iter()
+        .all(|corner| corner.x.is_finite() && corner.y.is_finite())
+        .then(|| rrect.normalized())
     }
 
-    fn clean_shadow_radii(fitted: &flui_foundation::geometry::RRect) -> ([f32; 4], [f32; 4]) {
-        let clean = |r: flui_foundation::geometry::Radius<f64>| {
-            if r.x > 0.0 && r.y > 0.0 && r.x.is_finite() && r.y.is_finite() {
-                (r.x as f32, r.y as f32)
-            } else {
-                (0.0, 0.0)
-            }
-        };
-        let (tl_x, tl_y) = clean(fitted.top_left);
-        let (tr_x, tr_y) = clean(fitted.top_right);
-        let (br_x, br_y) = clean(fitted.bottom_right);
-        let (bl_x, bl_y) = clean(fitted.bottom_left);
-        ([tl_x, tr_x, br_x, bl_x], [tl_y, tr_y, br_y, bl_y])
+    /// The radii of `fitted` along x and along y, `[top_left, top_right, bottom_right,
+    /// bottom_left]`.
+    fn shadow_radii(fitted: &flui_foundation::geometry::RRect) -> ([f32; 4], [f32; 4]) {
+        let corners = [
+            fitted.top_left,
+            fitted.top_right,
+            fitted.bottom_right,
+            fitted.bottom_left,
+        ];
+        (
+            corners.map(|corner| corner.x as f32),
+            corners.map(|corner| corner.y as f32),
+        )
     }
 
     fn shadow_affine_frame(
@@ -674,7 +655,7 @@ impl DrawBatcher {
         let Some(frame) = frame else {
             return;
         };
-        let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
+        let (outer_radii_x, outer_radii_y) = Self::shadow_radii(&fitted);
         let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,

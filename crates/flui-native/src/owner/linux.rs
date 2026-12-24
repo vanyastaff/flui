@@ -55,6 +55,9 @@ mod session {
     pub(crate) trait LinuxPreferences: SystemPreferenceSource + Send + Sync {
         /// The colour scheme the portal reports.
         fn appearance(&self) -> Brightness;
+
+        /// Whether the machine saves energy.
+        fn saves_energy(&self) -> bool;
     }
 
     /// A Linux loop as the sources of the host's notices reach it.
@@ -88,6 +91,13 @@ mod session {
         pub(crate) fn appearance(&self) -> Brightness {
             self.source()
                 .map_or(Brightness::Light, |source| source.appearance())
+        }
+
+        /// Whether the machine saves energy; not while the source is not
+        /// running.
+        #[cfg(wayland_host)]
+        pub(crate) fn saves_energy(&self) -> bool {
+            self.source().is_some_and(|source| source.saves_energy())
         }
 
         /// The source, while the loop runs.

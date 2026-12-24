@@ -963,7 +963,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`any_other_paint_of_a_path_made_as_one_shape_reads_its_curves`).
 - **The direct SDF route** draws rounded rectangles and superellipse path fills under
   antialiased `SrcOver` without a shader. A rounded rectangle's corners, fitted by
-  `RRect::normalized` and a corner zero on one axis taken as square, take `RectInstance` when all
+  `RRect::normalized` with a corner zero on one axis squared before the fit, take `RectInstance` when all
   are circular and at most half the shorter side, and `EllipticalRectInstance` otherwise, whose
   four corners are ellipse quarters under any affine
   (`elliptical_corners_are_ellipse_quarters_under_any_affine`). `draw_rrect` takes every finite

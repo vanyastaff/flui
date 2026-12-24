@@ -30,6 +30,8 @@ pub use owner::{
     Applied, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp, SceneOwner,
     ScenePublication, SceneWriter, SurfaceKey,
 };
+#[cfg(feature = "testing")]
+pub use version::SubtreeBounds;
 pub use version::{AnnotationScratch, EntryAddress, LeaderPlacement, SceneNode, SceneVersion};
 pub use watched::WatchedLeaders;
 

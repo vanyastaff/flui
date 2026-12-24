@@ -34,11 +34,11 @@ pub(super) fn ring_path(
         Err(_between_pixels) => (*outer, *inner),
     };
     let has_area = |rrect: &RRect| rrect.width() > 0.0 && rrect.height() > 0.0;
-    let outer = clean_and_normalize_rrect(&outer);
+    let outer = fitted_rrect(&outer);
     if !has_area(&outer) {
         return None;
     }
-    let inner = clean_and_normalize_rrect(&inner);
+    let inner = fitted_rrect(&inner);
     let mut ring = Path::from_rrect(outer);
     if !has_area(&inner) {
         return Some(ring);
@@ -75,38 +75,21 @@ pub(super) fn ring_path(
     Some(ring)
 }
 
-/// Cleans finite non-positive corners to `Radius::ZERO` before calling
-/// [`RRect::normalized`], preserving any non-finite input so downstream finiteness
-/// checks reject invalid geometry instead of converting `NaN` into sharp corners.
-pub(super) fn clean_and_normalize_rrect(rrect: &RRect) -> RRect {
+/// `rrect` with the corners it is drawn with ([`RRect::normalized`]). One with a value that is not
+/// finite stays as it is, for the checks downstream to refuse: `normalized` would square a corner
+/// that is not a number.
+pub(super) fn fitted_rrect(rrect: &RRect) -> RRect {
     let corners = [
         rrect.top_left,
         rrect.top_right,
         rrect.bottom_right,
         rrect.bottom_left,
     ];
-    if !rrect.rect.is_finite()
-        || !corners
+    let finite = rrect.rect.is_finite()
+        && corners
             .into_iter()
-            .all(|r| r.x.is_finite() && r.y.is_finite())
-    {
-        return *rrect;
-    }
-    let clean = |r: Radius<f64>| {
-        if r.x > 0.0 && r.y > 0.0 {
-            r
-        } else {
-            Radius::ZERO
-        }
-    };
-    RRect::from_rect_and_corners(
-        rrect.rect,
-        clean(corners[0]),
-        clean(corners[1]),
-        clean(corners[2]),
-        clean(corners[3]),
-    )
-    .normalized()
+            .all(|corner| corner.x.is_finite() && corner.y.is_finite());
+    if finite { rrect.normalized() } else { *rrect }
 }
 
 /// Conservative `O(1)` check that `inner` lies strictly inside `outer` (`inner ⊆ outer`),
@@ -201,7 +184,7 @@ pub(super) fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
 mod tests {
     use flui_foundation::geometry::{Point, RRect, Radius, Rect};
 
-    use super::{clean_and_normalize_rrect, ring_path};
+    use super::{fitted_rrect, ring_path};
     use crate::record::state_stack::NotSnapped;
 
     /// Whether the ring of the two boxes, `[left, top, width, height, radius]`
@@ -269,7 +252,7 @@ mod tests {
     #[test]
     fn a_negative_corner_is_square_before_the_radii_are_fitted() {
         let round = Radius::circular(20.0);
-        let rrect = clean_and_normalize_rrect(&RRect::from_rect_and_corners(
+        let rrect = fitted_rrect(&RRect::from_rect_and_corners(
             Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
             Radius::circular(-30.0),
             round,

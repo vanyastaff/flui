@@ -9,7 +9,7 @@
 //! A program built for another target cannot be started here: cargo runs it whole in that second
 //! `cargo test`, through the runner configured for its target.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::num::NonZeroUsize;
@@ -26,6 +26,7 @@ use super::built_of::Artifacts;
 use super::harness_args::HarnessArgs;
 use super::harness_report::Target;
 use super::host_runner;
+use super::instrumented::THROUGH;
 use crate::build::util::cargo::metadata_failed;
 use crate::build::util::environment::rust_host_triple;
 use crate::error::{CliError, CliResult, ResultExt};
@@ -116,6 +117,12 @@ impl Program {
     /// Its file.
     pub(super) fn executable(&self) -> &Path {
         &self.start.executable
+    }
+
+    /// Has it started with `value` in the variable `name`.
+    pub(super) fn set_variable(&mut self, name: &str, value: &str) {
+        let variables = &mut self.start.variables;
+        variables.insert(name.to_owned(), value.to_owned());
     }
 
     /// The value cargo starts it with of the variable `name`.
@@ -270,6 +277,14 @@ impl Build {
             .map(|(_, binary)| at(binary));
         starts.fold(at(&built.executable), Option::max)
     }
+
+    /// The programs that run while the tests of this machine do.
+    pub(super) fn run_by_the_tests(&self) -> impl Iterator<Item = &Path> {
+        let tests = self.programs.iter().filter(|built| built.is_native);
+        let started = self.binaries.iter().map(|(_, binary)| binary);
+        let tests = tests.map(|built| &built.executable);
+        tests.chain(started).map(|program| program.as_std_path())
+    }
 }
 
 /// A test program cargo built.
@@ -309,7 +324,7 @@ impl Start {
     /// Without what had this program stand in for the test program: a cargo that a test starts has
     /// the runner and the search path this process was given.
     fn without_the_stand_in(mut self, host: &str, found_in: Option<&Path>) -> Self {
-        for variable in [COLLECT_VARIABLE, &host_runner::variable(host)] {
+        for variable in [COLLECT_VARIABLE, THROUGH, &host_runner::variable(host)] {
             self.variables.remove(variable);
         }
         let path = self
@@ -377,6 +392,43 @@ impl Project {
     /// The directory cargo builds into.
     pub(super) fn target_directory(&self) -> &Path {
         self.metadata.target_directory.as_std_path()
+    }
+
+    /// The directories cargo writes what it builds to.
+    pub(super) fn build_directories(&self) -> impl Iterator<Item = &Path> {
+        let build = self.metadata.build_directory.as_ref();
+        let build = build.map(|build| build.as_std_path());
+        std::iter::once(self.target_directory()).chain(build)
+    }
+
+    /// Where the project is.
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The target triple of this machine.
+    pub(super) fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The sources of the project's libraries and programs that `build` built, canonical, and
+    /// whether each is the first of one.
+    pub(super) fn sources(&self, build: &Build) -> BTreeMap<PathBuf, bool> {
+        let packages = self.package_roots();
+        build.artifacts.sources_of_the_app(&packages, self.root())
+    }
+
+    /// The files of the project's libraries that `build` built for other crates.
+    pub(super) fn libraries<'a>(&self, build: &'a Build) -> Vec<&'a Path> {
+        let packages = self.package_roots();
+        build.artifacts.libraries_of_the_app(&packages).collect()
+    }
+
+    fn package_roots(&self) -> BTreeSet<&Path> {
+        let packages = self.metadata.packages.iter();
+        packages
+            .filter_map(|package| Some(package.manifest_path.parent()?.as_std_path()))
+            .collect()
     }
 
     /// Whether the library a run names `label` where it runs its documentation examples may hold
@@ -499,10 +551,7 @@ impl Project {
 
     /// Whether `executable` is built for this machine.
     fn is_native(&self, executable: &Path) -> bool {
-        let target = self.metadata.target_directory.as_std_path();
-        let build = self.metadata.build_directory.as_ref();
-        let directories = [Some(target), build.map(|build| build.as_std_path())];
-        is_built_for(&self.host, directories.into_iter().flatten(), executable)
+        is_built_for(&self.host, self.build_directories(), executable)
     }
 
     /// `cargo`, a `cargo test` over programs just built, told to write down what it starts each
@@ -610,7 +659,7 @@ fn is_built_for<'a>(
     above.is_none_or(|above| [host, "debug", "release"].contains(&above.to_string_lossy().as_ref()))
 }
 
-fn is_library(target: &cargo_metadata::Target) -> bool {
+pub(super) fn is_library(target: &cargo_metadata::Target) -> bool {
     target.kind.iter().any(|kind| {
         matches!(
             kind,

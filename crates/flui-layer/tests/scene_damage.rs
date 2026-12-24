@@ -16,11 +16,13 @@ use flui_layer::{
     SceneVersion, ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer,
     close_over, resolve_follower_transform,
 };
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTransform};
+use flui_painting::paint::{
+    BlendMode, BlurStyle, Clip, ImageFilter, ImageSampling, ImageTransform, MaskFilter,
+};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
-use crate::scene_cull::subtree_meets;
+use crate::scene_cull::{address, subtree_meets};
 
 pub(crate) const SURFACE: SurfaceKey = SurfaceKey {
     size: (800, 600),
@@ -1384,6 +1386,23 @@ impl Rng {
     }
 }
 
+/// A chunk of a [`Model`]: a red box, and in about one of five a blurred one, whose blur a map
+/// that scales the axes apart takes as wide along both.
+fn model_chunk(owner: u32, version: ContentVersion, rect: Rect<f64>) -> Arc<Chunk> {
+    if rect.width() % 5.0 != 0.0 {
+        return chunk(owner, version, rect);
+    }
+    let mut canvas = Canvas::new();
+    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a positive sigma");
+    canvas.draw_rect(rect, &Paint::fill(Color::RED).with_mask_filter(blur));
+    Arc::new(Chunk::new(
+        RenderId::new(owner as usize),
+        0,
+        version,
+        canvas.finish(),
+    ))
+}
+
 /// One entry of a model boundary.
 #[derive(Clone)]
 pub(crate) enum Item {
@@ -1543,7 +1562,7 @@ impl Model {
                         version,
                         rect,
                     } => {
-                        builder.chunk(chunk(*owner, *version, *rect));
+                        builder.chunk(model_chunk(*owner, *version, *rect));
                     }
                     Item::Effect {
                         owner,
@@ -1576,10 +1595,11 @@ pub(crate) fn effect(rng: &mut Rng) -> Effect {
             // matrices: each drops the depth its own gives (ADR-0437).
             let shape = [
                 Matrix4::scaling(0.5, 0.5, 1.0),
+                Matrix4::scaling(1.0, 0.25, 1.0),
                 Matrix4::IDENTITY,
                 Matrix4::scaling(2.0, 2.0, 1.0),
                 Matrix4::rotation_y(std::f64::consts::FRAC_PI_3),
-            ][rng.below(4)];
+            ][rng.below(5)];
             let matrix =
                 Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0) * shape;
             // A moving translation carries a pixel (ADR-0425 §3).
@@ -2201,16 +2221,24 @@ pub(crate) fn damage_under_a_fractional_clip_edge_takes_the_shared_pixel() {
     );
 }
 
+/// What [`content_clip_repaint`] saw.
+struct Repainted {
+    damage: DamageRegion,
+    /// Whether a cull of the pixels keeps the holder.
+    kept: bool,
+    /// Whether it keeps the box in it.
+    drawn: bool,
+}
+
 /// A holder slotted at the origin of the root, whose own content clips a box
 /// with an anti-aliased `clip`, under `transform` outside the clip
-/// when there is one, and a cull of the pixels `pixels` meet it after the
-/// box repaints; the damage of that repaint is returned.
+/// when there is one, the box painted a second time and `pixels` asked of a cull after.
 fn content_clip_repaint(
     clip: Rect<f64>,
     boxed: Rect<f64>,
     transform: Option<Matrix4>,
     pixels: Rect<f64>,
-) -> (DamageRegion, bool) {
+) -> Repainted {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -2249,9 +2277,13 @@ fn content_clip_repaint(
     let next = content(&mut writer);
     writer.push(publish(holder, next));
     owner.apply(SURFACE).expect("the box repaints");
-    let damage = owner.patch_damage();
-    let kept = subtree_meets(owner.current(), pixels, holder);
-    (damage, kept)
+    let version = owner.current();
+    let entry = 1 + usize::from(transform.is_some());
+    Repainted {
+        damage: owner.patch_damage(),
+        kept: subtree_meets(version, pixels, holder),
+        drawn: version.subtree_cull(pixels).missed(address(holder, entry)) == 0,
+    }
 }
 
 pub(crate) fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
@@ -2262,7 +2294,7 @@ pub(crate) fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
         ("a box up to the clip", 89.6, 89.6),
         ("a box 0.9 short, in the clip's edge pixel", 89.95, 89.05),
     ] {
-        let (damage, kept) = content_clip_repaint(
+        let Repainted { damage, kept, .. } = content_clip_repaint(
             Rect::from_ltrb(left, 0.0, 128.0, 40.0),
             Rect::from_ltrb(70.0, 4.0, right, 28.0),
             None,
@@ -2275,19 +2307,27 @@ pub(crate) fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
         );
         assert!(kept, "{name}: a cull of that pixel keeps the holder");
     }
-    // A box a pixel and more short of the clip shows nowhere.
-    let (damage, kept) = content_clip_repaint(
-        Rect::from_ltrb(89.6, 0.0, 128.0, 40.0),
-        Rect::from_ltrb(70.0, 4.0, 88.4, 28.0),
-        None,
-        column,
-    );
-    let damage = shown(damage);
-    assert!(damage.is_empty(), "a box apart from the clip: {damage:?}");
-    assert!(
-        !kept,
-        "a box apart from the clip: the cull drops the holder"
-    );
+    // A box a pixel and more short of the clip shows nowhere, however the content scales the two.
+    // The bound the holder stores knows no scale above it, so a cull may still enter the holder,
+    // and drops the box there.
+    for scale in [None, Some(0.25), Some(0.5), Some(2.0)] {
+        let to = |device: f64| device / scale.unwrap_or(1.0);
+        let Repainted { damage, drawn, .. } = content_clip_repaint(
+            Rect::from_ltrb(to(89.6), 0.0, to(128.0), to(40.0)),
+            Rect::from_ltrb(to(70.0), to(4.0), to(88.4), to(28.0)),
+            scale.map(|scale| Matrix4::scaling(scale, scale, 1.0)),
+            column,
+        );
+        let damage = shown(damage);
+        assert!(
+            damage.is_empty(),
+            "a box apart from the clip under {scale:?}: {damage:?}"
+        );
+        assert!(
+            !drawn,
+            "a box apart from the clip under {scale:?}: a cull drops it"
+        );
+    }
 }
 
 pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares() {
@@ -2326,7 +2366,8 @@ pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixe
             Rect::from_ltrb(89.0, 4.0, 90.0, 28.0),
         ),
     ] {
-        let (damage, kept) = content_clip_repaint(clip, boxed, Some(transform), pixels);
+        let Repainted { damage, kept, .. } =
+            content_clip_repaint(clip, boxed, Some(transform), pixels);
         let damage = shown(damage);
         let shared = DamageRect::try_covering(pixels, SURFACE.size)
             .expect("finite")
@@ -2346,7 +2387,7 @@ pub(crate) fn a_clip_under_a_perspective_keeps_the_whole_clip() {
         let mut transform = Matrix4::IDENTITY;
         // x feeds w, which divides what it maps, or z, which the plane drops.
         transform.m[entry] = 0.001;
-        let (_, met) = content_clip_repaint(
+        let Repainted { kept: met, .. } = content_clip_repaint(
             Rect::from_ltrb(89.6, 0.0, 128.0, 40.0),
             Rect::from_ltrb(70.0, 4.0, 80.0, 28.0),
             Some(transform),
@@ -2745,58 +2786,157 @@ pub(crate) fn a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows() {
     }
 }
 
-pub(crate) fn an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares() {
-    // The known gap of docs/gaps.md "A clip in a node's own content under an
-    // ancestor's scale below 1": the holder's bound is kept in its own space,
-    // where the scale above it is not known, so a box 1.1 short of the clip
-    // there is cut away although the surface shows it in the clip's edge
-    // pixel, by the cull and by the damage of a move. This test pins the
-    // misses; it flips when the gap closes.
-    let mut owner = SceneOwner::new();
-    let mut writer = owner.writer();
-    let root = writer.current().root();
-    let holder = writer.mint_node();
-    let version = writer.next_content_version().expect("a version");
-    let mut content = BoundaryContent::builder();
-    content.push_effect(
-        Effect::from(ClipRectLayer::new(
-            Rect::from_ltrb(179.2, 0.0, 256.0, 80.0),
-            Clip::AntiAlias,
-        )),
-        RenderId::new(1),
-        0,
-    );
-    content.chunk(chunk(2, version, Rect::from_ltrb(140.0, 8.0, 178.1, 56.0)));
-    content.pop_effect();
-    writer.push(publish(holder, content.finish()));
-    let mut top = BoundaryContent::builder();
-    top.push_effect(
-        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
-        RenderId::new(3),
-        0,
-    );
-    top.slot(holder);
-    top.pop_effect();
-    writer.push(publish(root, top.finish()));
-    writer.push(place(holder, 0.0, 0.0));
-    owner.apply(SURFACE).expect("a clipped box under a scale");
-    assert!(
-        !subtree_meets(
-            owner.current(),
-            Rect::from_ltrb(89.0, 4.0, 90.0, 28.0),
-            holder
-        ),
-        "the known gap: a cull of the shared pixel drops the holder"
-    );
-    // A placement reads the same stored bound: moving the holder damages
-    // neither the pixel it leaves nor the one it comes to.
-    let mut writer = owner.writer();
-    writer.push(place(holder, 0.0, 100.0));
-    owner.apply(SURFACE).expect("the holder moves");
-    assert!(
-        shown(owner.patch_damage()).is_empty(),
-        "the known gap: the move damages nothing"
-    );
+/// A scale below 1 above a node makes a device pixel wider than a unit of the node's space, so
+/// a box several units short of the clip in the node's own content may share a pixel with it.
+/// The bound the node stores does not know that scale: a cull of the pixel keeps the node all
+/// the same, and a move of it damages the pixel it leaves and the one it comes to.
+///
+/// Fails against a stored bound that takes a device pixel as no wider than a unit.
+pub(crate) fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() {
+    for scale in [0.5, 0.25, 0.1] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let holder = writer.mint_node();
+        let version = writer.next_content_version().expect("a version");
+        // On the surface the box ends at 89.05 and the clip starts at 89.6.
+        let device = |l: f64, t: f64, r: f64, b: f64| {
+            Rect::from_ltrb(l / scale, t / scale, r / scale, b / scale)
+        };
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(ClipRectLayer::new(
+                device(89.6, 0.0, 128.0, 40.0),
+                Clip::AntiAlias,
+            )),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(2, version, device(70.0, 4.0, 89.05, 28.0)));
+        content.pop_effect();
+        writer.push(publish(holder, content.finish()));
+        let mut top = BoundaryContent::builder();
+        top.push_effect(
+            Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
+            RenderId::new(3),
+            0,
+        );
+        top.slot(holder);
+        top.pop_effect();
+        writer.push(publish(root, top.finish()));
+        writer.push(place(holder, 0.0, 0.0));
+        owner.apply(SURFACE).expect("a clipped box under a scale");
+        let shared = Rect::from_ltrb(89.0, 4.0, 90.0, 28.0);
+        assert!(
+            subtree_meets(owner.current(), shared, holder),
+            "a cull of the shared pixel keeps the holder under {scale}"
+        );
+        owner.writer().push(place(holder, 0.0, 100.0 / scale));
+        owner.apply(SURFACE).expect("the holder moves");
+        let damage = shown(owner.patch_damage());
+        for pixel in [
+            covering(89.0, 4.0, 90.0, 28.0),
+            covering(89.0, 104.0, 90.0, 128.0),
+        ] {
+            assert!(
+                covered(&damage, pixel),
+                "under {scale} the move damages {pixel:?}: {damage:?}"
+            );
+        }
+    }
+}
+
+/// The renderer blurs a shadow as wide along both axes of the surface as the transform stretches
+/// the longer one. Under a transform that squeezes one axis the shadow reaches past its box
+/// along that axis by as much as along the other, and a repaint, a move and a cull take it so,
+/// whether the transform stands in the content of the shadow or above its boundary, and through
+/// a clip between the two.
+///
+/// Fails against bounds grown by the blur in the shadow's own space and mapped after.
+pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both() {
+    let blurred = |version: ContentVersion| {
+        let mut canvas = Canvas::new();
+        let blur = MaskFilter::blur(BlurStyle::Normal, 5.0).expect("a positive sigma");
+        let paint = Paint::fill(Color::RED).with_mask_filter(blur);
+        canvas.draw_rect(Rect::from_ltrb(100.0, 1000.0, 200.0, 2000.0), &paint);
+        Arc::new(Chunk::new(RenderId::new(2), 0, version, canvas.finish()))
+    };
+    let squeezed = || Effect::from(TransformLayer::at_rest(Matrix4::scaling(1.0, 0.1, 1.0)));
+    let clip = || {
+        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+            0.0, 0.0, 800.0, 9000.0,
+        )))
+    };
+    // The box shows from 100 to 200 on the surface, and the blur ten pixels above and below it.
+    let above = Rect::from_ltrb(140.0, 90.0, 150.0, 91.0);
+    let below = Rect::from_ltrb(140.0, 209.0, 150.0, 210.0);
+    for (named, around, inside) in [
+        ("over its boundary", vec![squeezed()], vec![]),
+        ("in its content", vec![], vec![squeezed()]),
+        ("over a clip of its content", vec![squeezed()], vec![clip()]),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let holder = writer.mint_node();
+        let under = |effects: &[Effect], fill: &dyn Fn(&mut flui_layer::ContentBuilder)| {
+            let mut content = BoundaryContent::builder();
+            for (at, effect) in effects.iter().enumerate() {
+                content.push_effect(effect.clone(), RenderId::new(3 + at), 0);
+            }
+            fill(&mut content);
+            for _ in effects {
+                content.pop_effect();
+            }
+            content.finish()
+        };
+        let shadow = |version: ContentVersion| {
+            under(&inside, &|content| {
+                content.chunk(blurred(version));
+            })
+        };
+        let version = writer.next_content_version().expect("a version");
+        writer.push(publish(holder, shadow(version)));
+        writer.push(publish(
+            root,
+            under(&around, &|content| {
+                content.slot(holder);
+            }),
+        ));
+        writer.push(place(holder, 0.0, 0.0));
+        owner.apply(SURFACE).expect("a shadow under a squeeze");
+        let entry = inside.len();
+        for pixel in [above, below] {
+            let version = owner.current();
+            assert!(
+                subtree_meets(version, pixel, holder),
+                "{named}: a cull of {pixel:?} keeps the boundary"
+            );
+            assert_eq!(
+                version.subtree_cull(pixel).missed(address(holder, entry)),
+                0,
+                "{named}: a cull of {pixel:?} keeps the shadow"
+            );
+        }
+        let version = owner.writer().next_content_version().expect("a version");
+        owner.writer().push(publish(holder, shadow(version)));
+        owner.apply(SURFACE).expect("the shadow repaints");
+        let repainted = shown(owner.patch_damage());
+        owner.writer().push(place(holder, 300.0, 0.0));
+        owner.apply(SURFACE).expect("the shadow moves");
+        let moved = shown(owner.patch_damage());
+        for (how, damage) in [("a repaint", repainted), ("a move", moved)] {
+            for pixel in [above, below] {
+                let pixel = DamageRect::try_covering(pixel, SURFACE.size)
+                    .expect("finite")
+                    .expect("on the surface");
+                assert!(
+                    covered(&damage, pixel),
+                    "{named}: {how} damages {pixel:?}: {damage:?}"
+                );
+            }
+        }
+    }
 }
 
 /// The rects of `damage`, none when the patch changed nothing.

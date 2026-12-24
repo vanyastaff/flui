@@ -584,6 +584,11 @@ impl X11Window {
             .map_or(Brightness::Light, |windows| windows.appearance.get())
     }
 
+    /// Whether the machine saves energy, as the platform last heard it.
+    fn saves_energy(&self) -> bool {
+        (self.windows.upgrade()).is_some_and(|windows| windows.saves_energy.get())
+    }
+
     /// The display snapshot, or none when it cannot be read.
     fn display_snapshot(&self) -> Option<DisplaySnapshot> {
         self.displays.snapshot().ok()

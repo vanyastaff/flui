@@ -377,14 +377,7 @@ impl DrawBatcher {
                 rrect.top_right,
                 rrect.bottom_right,
                 rrect.bottom_left,
-            ]
-            .map(|radius| {
-                if radius.x > 0.0 && radius.y > 0.0 {
-                    radius
-                } else {
-                    flui_foundation::geometry::Radius::ZERO
-                }
-            });
+            ];
             if Self::dispatch_shader(
                 target,
                 state,

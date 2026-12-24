@@ -133,9 +133,9 @@ The surface is `flui_platform::text::store`:
   through post-frame callbacks) and runs the commit anchor (`run_deferred_grants`) after it
   returns, with the scheduler `Idle`, per ADR-0027 §3. A store replaced or detached inside the
   transaction keeps its queued grants for that anchor.
-- One read-write session is one change notification to the widget. There is no undo stack in
-  the framework yet, so "one undo step" has nothing to apply to; it binds the first undo
-  implementation. Under [ADR-0142](ADR-0142-text-store-commit-gate-and-owner-code-containment.md)
+- One read-write session is one change notification to the widget and one change the controller's
+  undo history hears of, a composition being told of once, when it ends.
+  Under [ADR-0142](ADR-0142-text-store-commit-gate-and-owner-code-containment.md)
   items 1 and 2, the owner of the field — `on_changed`, a form field — hears of a session only
   when it changed the committed text, and only after the session's lock is released.
 
@@ -202,7 +202,7 @@ contained.
 behind the same trait. The controller's `Arc<Mutex<…>>` survives behind the trait for now: the
 store reads a snapshot of it when a lock opens and writes a read-write session back once,
 checking the controller's generation in the same critical section (ADR-0142 item 3); its
-listeners and `on_changed` run in `settle` (ADR-0142 item 2). There is no undo stack. Converting an
+listeners and `on_changed` run in `settle` (ADR-0142 item 2). Converting an
 offset counts the text from its start, some 10 µs over 160 kB. A push event queued behind a
 frame lands before a later key press (the key handler runs queued grants first), but a programmatic
 `set_text` made while a grant is queued goes ahead of it. App edits reach the observer at the next

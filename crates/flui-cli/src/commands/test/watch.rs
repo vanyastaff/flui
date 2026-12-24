@@ -8,11 +8,11 @@ use std::time::{Duration, Instant, SystemTime};
 use console::style;
 use serde_json::json;
 
-use super::covered::Covered;
 use super::own_files::OwnFiles;
 use super::programs::Project;
 use super::sources::{Change, Sources};
-use super::{Request, Told};
+use super::up_to_date::UpToDate;
+use super::{Of, Request, Told};
 use crate::error::{CliError, CliResult};
 use crate::interrupt::{self, Stop};
 use crate::keys::KeyReader;
@@ -177,9 +177,9 @@ pub(super) fn watch(directory: &Path, request: &Request<'_>) -> CliResult<()> {
         ended: SystemTime::now(),
     };
     let mut project = Project::at(directory.to_owned())?;
-    let mut covered = Covered::default();
+    let mut up_to_date = UpToDate::default();
     loop {
-        let next = run(directory, &project, request, &mut covered, &mut awaited)?;
+        let next = run(directory, &project, request, &mut up_to_date, &mut awaited)?;
         if interrupt::is_set() {
             return Err(CliError::Interrupted);
         }
@@ -195,13 +195,13 @@ pub(super) fn watch(directory: &Path, request: &Request<'_>) -> CliResult<()> {
             Next::Changed(change) => (change, false),
         };
         if are_all {
-            covered = Covered::default();
+            up_to_date = UpToDate::default();
         } else {
             say_changed(&change)?;
         }
-        covered.take_up(&change);
+        up_to_date.take_up(&change);
         if are_all || change.is_of_the_project() {
-            match read_again(directory, &mut awaited, &mut covered)? {
+            match read_again(directory, &mut awaited, &mut up_to_date)? {
                 Some(read) => project = read,
                 None => return Ok(()),
             }
@@ -214,7 +214,7 @@ pub(super) fn watch(directory: &Path, request: &Request<'_>) -> CliResult<()> {
 fn read_again(
     directory: &Path,
     awaited: &mut Awaited,
-    covered: &mut Covered,
+    up_to_date: &mut UpToDate,
 ) -> CliResult<Option<Project>> {
     loop {
         let read = awaited
@@ -236,11 +236,11 @@ fn read_again(
             match awaited.after_run()? {
                 Next::Quit => return Ok(None),
                 Next::All(_) => {
-                    *covered = Covered::default();
+                    *up_to_date = UpToDate::default();
                     break;
                 }
                 Next::Changed(change) => {
-                    covered.take_up(&change);
+                    up_to_date.take_up(&change);
                     if change.files.values().any(|saved| saved.is_built) {
                         say_changed(&change)?;
                         break;
@@ -251,12 +251,12 @@ fn read_again(
     }
 }
 
-/// Runs what `covered` does not hold. What there is to do next is returned if it came meanwhile.
+/// Runs what `up_to_date` does not hold. What there is to do next is returned if it came meanwhile.
 fn run(
     directory: &Path,
     project: &Project,
     request: &Request<'_>,
-    covered: &mut Covered,
+    up_to_date: &mut UpToDate,
     awaited: &mut Awaited,
 ) -> CliResult<Option<Next>> {
     /// Tells the other side of a run that this one is over, by a panic too: it would wait for good.
@@ -281,7 +281,12 @@ fn run(
         });
         let over = Over(|| has_ended.store(true, Ordering::SeqCst));
         let revision = super::revision(directory);
-        let ran = request.run(project, revision.as_ref(), &stop, Some(covered));
+        let of = Of {
+            project,
+            revision: revision.as_ref(),
+            coverage: None,
+        };
+        let ran = request.run(of, &stop, Some(up_to_date));
         // The clock files are stamped by may be a tick behind.
         let ended = SystemTime::now() - LAG;
         drop(over);

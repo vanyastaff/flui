@@ -570,6 +570,13 @@ fn spread_after(filter: &ImageFilter, inner: f64, scale: &mut f64) -> f64 {
     }
 }
 
+/// The factor `filter` scales the lengths of what it draws by: that of its magnifiers.
+pub(crate) fn magnification(filter: &ImageFilter) -> f64 {
+    let mut scale = 1.0;
+    spread_after(filter, 0.0, &mut scale);
+    scale
+}
+
 /// What a blur whose tile mode is not `Decal` reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TiledBlur {

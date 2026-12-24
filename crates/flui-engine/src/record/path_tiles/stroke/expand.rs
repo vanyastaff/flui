@@ -663,7 +663,7 @@ mod tests {
             let mut contours = Vec::new();
             let mut point = || Point::new(coordinate(), coordinate());
             contours.push(PathCommand::MoveTo(point()));
-            for piece in 0..1 + round % 5 {
+            for piece in 0..=(round % 5) {
                 contours.push(if (round + piece) % 3 == 0 {
                     PathCommand::LineTo(point())
                 } else {

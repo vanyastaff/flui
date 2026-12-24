@@ -13,7 +13,9 @@ use crate::{EventTime, RefreshPeriod};
 /// this frame will be shown. A host that chose when the frame starts (ADR-0514) names both: the
 /// refresh it chose the start for, which the frame is seen at if it is done in time, and one so
 /// many refreshes before it as for the frame before, so an animation moves on by as much as the
-/// display does however late in its refresh each frame starts.
+/// display does however late in its refresh each frame starts. A host that shows each frame for
+/// several refreshes, on a machine that saves energy (ADR-0518), says for how long:
+/// [`interval`](Self::interval).
 /// [`presented`](Self::presented) is the
 /// platform's newest report, since the window's last request, of an earlier frame shown, naming
 /// that frame (ADR-0347), so a request and the input before it are measured on one timeline.
@@ -24,7 +26,7 @@ use crate::{EventTime, RefreshPeriod};
 /// use flui_foundation::{
 ///     FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration, UiRuntimeId,
 /// };
-/// use flui_platform::{EventTime, FramePresented, FrameRequest};
+/// use flui_platform::{EventTime, FramePresented, FrameRequest, RefreshPeriod};
 ///
 /// let vsync = EventTime::from_nanos(16_000_000);
 /// let shown = EventTime::from_nanos(33_000_000);
@@ -32,6 +34,9 @@ use crate::{EventTime, RefreshPeriod};
 /// assert_eq!(request.vsync, vsync);
 /// assert_eq!(request.target_present, Some(shown));
 /// assert_eq!(FrameRequest::new(vsync).target_present, None);
+///
+/// let each_second = RefreshPeriod::from_hz(72.0).expect("a cadence");
+/// assert_eq!(FrameRequest::new(vsync).interval(each_second).interval, Some(each_second));
 /// assert!(!FrameRequest::new(vsync).content_lost);
 /// assert!(FrameRequest::new(vsync).content_lost().content_lost);
 /// assert!(!FrameRequest::new(vsync).resize_step);
@@ -58,6 +63,10 @@ pub struct FrameRequest {
     /// When the frame will be shown if it is done in time, where the platform says so or the host
     /// chose its start for a refresh.
     pub target_present: Option<EventTime>,
+    /// The time from this frame to the next of an animation, where the host shows a frame for
+    /// more than a refresh. `None` is a frame at each refresh, or a host that does not decide
+    /// it. What counts the time between two frames of the window goes by it.
+    pub interval: Option<RefreshPeriod>,
     /// The platform's newest report, since the window's last request, of an earlier frame shown,
     /// if it made one. A window whose capabilities say it reports no presentation
     /// ([`WindowCapabilities::reports_presentation`](crate::WindowCapabilities::reports_presentation))
@@ -95,6 +104,7 @@ impl FrameRequest {
         Self {
             vsync,
             target_present: None,
+            interval: None,
             presented: None,
             content_lost: false,
             present_grant: None,
@@ -114,6 +124,13 @@ impl FrameRequest {
     #[must_use]
     pub const fn target_present(mut self, target_present: EventTime) -> Self {
         self.target_present = Some(target_present);
+        self
+    }
+
+    /// The same request, of a window whose frames follow one another by `interval`.
+    #[must_use]
+    pub const fn interval(mut self, interval: RefreshPeriod) -> Self {
+        self.interval = Some(interval);
         self
     }
 

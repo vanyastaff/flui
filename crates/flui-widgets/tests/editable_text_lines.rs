@@ -62,20 +62,20 @@ impl SelectionHandles for Squares {
 }
 
 /// A field in an app with an overlay, over a box that takes the focus too.
-struct Scene {
-    t: Tester,
-    controller: TextEditingController,
-    focus: Rc<FocusNode>,
-    changed: Rc<Cell<usize>>,
+pub(crate) struct Scene {
+    pub(crate) t: Tester,
+    pub(crate) controller: TextEditingController,
+    pub(crate) focus: Rc<FocusNode>,
+    pub(crate) changed: Rc<Cell<usize>>,
     submitted: Rc<RefCell<Vec<String>>>,
 }
 
 impl Scene {
-    fn new(text: &str, lines: FieldLines) -> Self {
+    pub(crate) fn new(text: &str, lines: FieldLines) -> Self {
         Self::with(text, None, |field| field.lines(lines), ViewExt::boxed)
     }
 
-    fn on(platform: TargetPlatform, text: &str, lines: FieldLines) -> Self {
+    pub(crate) fn on(platform: TargetPlatform, text: &str, lines: FieldLines) -> Self {
         Self::with(
             text,
             Some(platform),
@@ -85,7 +85,7 @@ impl Scene {
     }
 
     /// `configure` finishes the field and `around` puts it in the page.
-    fn with(
+    pub(crate) fn with(
         text: &str,
         platform: Option<TargetPlatform>,
         configure: impl FnOnce(EditableText) -> EditableText,
@@ -125,13 +125,13 @@ impl Scene {
         }
     }
 
-    fn focused(mut self) -> Self {
+    pub(crate) fn focused(mut self) -> Self {
         let _ = self.focus.request_focus();
         self.t.pump();
         self
     }
 
-    fn caret_at(mut self, offset: usize) -> Self {
+    pub(crate) fn caret_at(mut self, offset: usize) -> Self {
         self.controller.set_caret_byte_offset(offset);
         self.t.pump();
         self
@@ -195,7 +195,7 @@ impl Scene {
         );
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for _ in 0..4 {
             self.t.pump_for(Duration::from_millis(16));
         }

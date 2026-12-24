@@ -19,7 +19,7 @@ impl UiRuntime {
     ) -> Option<TrackCadence> {
         presentation.state_track_cadence(
             self.track_time(frame_time),
-            self.refresh_interval(presentation.id()),
+            self.frame_interval(presentation.id()),
         )
     }
 

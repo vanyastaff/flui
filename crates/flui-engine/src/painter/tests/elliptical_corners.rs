@@ -119,10 +119,10 @@ fn elliptical_corners_are_ellipse_quarters_under_any_affine() {
         Radius::circular(16.0),
         Radius::ZERO,
     ];
-    // Fitted by 0.8 (the top and right sides), the top left is `(56, 0)`,
-    // a square corner.
+    // The top left is square and takes no room of the top, though it names a radius longer than
+    // the top; the right side fits the others by 0.8.
     let degenerate = [
-        Radius::elliptical(70.0, 0.0),
+        Radius::elliptical(200.0, 0.0),
         Radius::elliptical(40.0, 50.0),
         Radius::circular(30.0),
         Radius::elliptical(10.0, 20.0),
@@ -185,17 +185,16 @@ fn elliptical_corners_are_ellipse_quarters_under_any_affine() {
         let [top_left, top_right, bottom_right, bottom_left] = corners;
         let rrect =
             RRect::from_rect_and_corners(BOX, top_left, top_right, bottom_right, bottom_left);
-        // The old route: each corner the circle of its longer radius, no
+        // The old route: each corner the circle of the longer radius it names, no
         // longer than half the shorter side.
         let half = BOX.width().min(BOX.height()) * 0.5;
-        let fitted = rrect.normalized();
         let circle = |radius: Radius<f64>| Radius::circular(radius.x.max(radius.y).min(half));
         let old = RRect::from_rect_and_corners(
             BOX,
-            circle(fitted.top_left),
-            circle(fitted.top_right),
-            circle(fitted.bottom_right),
-            circle(fitted.bottom_left),
+            circle(rrect.top_left),
+            circle(rrect.top_right),
+            circle(rrect.bottom_right),
+            circle(rrect.bottom_left),
         );
 
         let mut counts = None;
@@ -273,14 +272,13 @@ fn assert_matches_elliptical_outline(
     check_soft_edge: bool,
 ) {
     let half = BOX.width().min(BOX.height()) * 0.5;
-    let fitted = rrect.normalized();
     let circle = |radius: Radius<f64>| Radius::circular(radius.x.max(radius.y).min(half));
     let old = RRect::from_rect_and_corners(
         BOX,
-        circle(fitted.top_left),
-        circle(fitted.top_right),
-        circle(fitted.bottom_right),
-        circle(fitted.bottom_left),
+        circle(rrect.top_left),
+        circle(rrect.top_right),
+        circle(rrect.bottom_right),
+        circle(rrect.bottom_left),
     );
     let to_local = placement.to_device().inverse();
     let (mut decided, mut edge) = (0, 0);
@@ -453,7 +451,7 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
         Radius::ZERO,
     ];
     let degenerate = [
-        Radius::elliptical(70.0, 0.0),
+        Radius::elliptical(200.0, 0.0),
         Radius::elliptical(40.0, 50.0),
         Radius::circular(30.0),
         Radius::elliptical(10.0, 20.0),

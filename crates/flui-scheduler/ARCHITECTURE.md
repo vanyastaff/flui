@@ -8,13 +8,14 @@ decisions` entries below; a full crate architecture writeup is deferred.
 
 ## Mapping decisions
 
-### Frames are labelled with the display's period, set before the frame begins
+### Frames are labelled with their interval, set before the frame begins
 
-`UpdateScheduler::set_display_period` takes the refresh period of the display the frames are
-produced for, as an exact `Duration` (59.94 Hz does not round to 60). The runtime sets it before
+`UpdateScheduler::set_frame_interval` takes the time from one frame to the next: the refresh period
+of the display the frames are produced for, or several where each is shown for as many, as an exact
+`Duration` (59.94 Hz does not round to 60). The runtime sets it before
 `drive_frame` opens the frame; the `frame` span records it as `period_us` once the frame has
-begun, which is how a profiler that cannot be a framework dependency judges a frame late against
-the display (`frame_span_carries_the_display_period`). The scheduler gates nothing on it: it keeps
+begun, which is how a profiler that cannot be a framework dependency judges a frame late
+(`frame_span_carries_the_frame_interval`). The scheduler gates nothing on it: it keeps
 no frame-rate target, budget or jank count of its own.
 
 ### Lifecycle observers preserve accepted delivery

@@ -1627,8 +1627,11 @@ one's (`each_orientation_shows_its_pixels_in_place`,
 where its texture coordinates address it (`a_models_texture_stays_as_it_is_stored`).
 
 A PNG decodes through `png` (`paint/image_png.rs`), which hands over its `cICP` code points; its
-`iCCP` profile is inflated here, bounded at 1 MiB as it inflates. JPEG and GIF decode through
-`image`, which reads a JPEG's APP2 profile. The `cICP` chunk names the colour first, then the
+`iCCP` profile is inflated here, bounded at 1 MiB as it inflates. A JPEG decodes through
+`zune-jpeg` straight into RGBA (`paint/image_jpeg.rs`), which hands over its APP2 profile; a file
+cut short keeps an opaque grey where its rows are missing (`a_jpeg_cut_short_stays_opaque`). GIF
+decodes through `image`, and so does a JPEG of four components, since `zune-jpeg` 0.5 writes those
+into RGBA rows at the RGB stride. The `cICP` chunk names the colour first, then the
 profile's own `cicp` tag, read with the matrix and range it states, then the profile's curves. PQ
 and HLG over full-range RGB decode scene-referred (`paint/image_hdr.rs`, ADR-0477 §1): linear
 light over 203-nit white, the HLG OOTF applied on the scene luminance for a 1000-nit peak, stored
@@ -1651,6 +1654,17 @@ refuses, decodes as sRGB and logs `image_profile_refused` at `warn` on `flui.pai
 (`an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
 `a_float_image_is_bounded_at_its_stored_depth`, `a_reduced_icc_tagged_png_converts_at_its_size`,
 `a_grey_profile_converts_at_decode`).
+
+Every conversion runs in blocks of 256 pixels, a plane a channel, and calls no power function a
+pixel (`paint/image_channels.rs`). A matrix or grey profile over a large enough image, and PQ, read
+each channel's light from a table over the source's codes and mix the three by a matrix; HLG reads
+its scene light so and applies its OOTF to it. A profile's tables are read off `moxcms`' own
+transform, one ramp a channel, and used only where they answer a lattice of colours as that transform
+does within `1e-5` of light: a profile with a table over the three channels keeps the transform,
+block by block (`a_large_tagged_image_converts_as_a_small_one`). The sRGB byte of a light is a look
+and a comparison, the byte that rounding the transfer gives (`a_byte_is_the_encoding_rounded`); its
+float is a line per 1/128 of an octave, within `1e-5` of the transfer
+(`a_curve_follows_the_encoding`).
 
 `ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
 or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.

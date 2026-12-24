@@ -206,9 +206,7 @@ impl<'v> SubtreeCull<'v> {
     fn misses_entry(&mut self, content: &BoundaryContent, position: usize) -> bool {
         let chain = self.space().chain;
         match &content.entries()[position] {
-            Entry::Chunk { chunk, .. } => {
-                self.misses(chain, Scope::drawn(Reach::of(chunk.bounds())))
-            }
+            Entry::Chunk { chunk, .. } => self.misses(chain, chunk.scope()),
             Entry::Effect { .. } => content
                 .effect_position(EntryIndex::at(position))
                 .and_then(|effect| content.effect_draws(effect))
@@ -266,7 +264,7 @@ impl<'v> SubtreeCull<'v> {
         if !self.stand(at.node.key(), *parent) {
             return 0;
         }
-        let draws = Scope::drawn(Reach::of(chunk.bounds()));
+        let draws = chunk.scope();
         let reach = self
             .space()
             .chain
