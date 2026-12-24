@@ -646,3 +646,69 @@ fn a_frame_of_one_window_is_none_of_another() {
     t.expect(&line("handler: Caption"), gone());
     t.finish();
 }
+
+/// The app tells what came of a long press after the frame that shows it: the press comes true as
+/// that frame begins.
+#[test]
+fn a_long_press_is_told_with_the_frame_it_led_to() {
+    let (mut app, mut t) = inspecting();
+    app.count_to(1);
+    eventually(&mut t, &row("Caption"), exists);
+    app.press_caption_long();
+    eventually(&mut t, &row("Text  \"Count 101\""), exists);
+    let_come(&mut t);
+    point_at_the_last_frame(&mut t, true);
+    let_come(&mut t);
+    t.expect(&line("LongPress: had waited long enough"), exists());
+    t.expect(&line("build: Counter"), exists());
+    t.finish();
+}
+
+/// While nothing is followed, or under the pointer, the strip of another window has its first
+/// frame still.
+#[test]
+fn the_frames_of_another_window_are_shown_while_the_app_is_not_followed() {
+    let (mut app, mut t) = inspecting();
+    let aside = app.open_aside();
+    app.count_to(1);
+    eventually(
+        &mut t,
+        &find::text_containing("Window w").all().nth(1),
+        exists,
+    );
+    t.tap(&find::id("live"));
+    t.tap(&find::text_containing("Window w").all().nth(1));
+    eventually(&mut t, &row("Text  \"Aside\""), exists);
+    t.expect(&frames(), gone());
+    app.click(aside);
+    eventually(&mut t, &frames(), exists);
+    t.finish();
+}
+
+/// The app has shown so many frames since that the chosen one is out of the strip: it is told
+/// still, and the keys go on from before the first one that is kept.
+#[test]
+fn a_chosen_frame_stays_told_after_the_strip_let_it_go() {
+    let (mut app, mut t) = inspecting();
+    app.count_to(1);
+    eventually(&mut t, &row("Text  \"Count 1\""), exists);
+    let_come(&mut t);
+    point_at_the_last_frame(&mut t, true);
+    let chosen = told(&mut t);
+    point_away(&mut t);
+    t.tap(&find::id("live"));
+    for count in 2..310 {
+        app.count_to(count);
+    }
+    t.tap(&find::id("live"));
+    let_come(&mut t);
+    assert_eq!(told(&mut t), chosen);
+    t.press_keys(&["ArrowRight"]);
+    let_come(&mut t);
+    let first_kept = told(&mut t);
+    t.press_keys(&["Home"]);
+    let_come(&mut t);
+    assert_eq!(told(&mut t), first_kept);
+    assert_ne!(first_kept, chosen);
+    t.finish();
+}

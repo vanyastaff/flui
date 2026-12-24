@@ -135,6 +135,7 @@ impl StatelessView for Caption {
         let shown = self.shown;
         GestureDetector::new()
             .on_tap(move |ctx| shown.update(ctx, |showing| showing.count += 1))
+            .on_long_press(move |ctx| shown.update(ctx, |showing| showing.count += 100))
             .drag(DragSlot::horizontal().on_update(|_, _| {}))
             .child(
                 ColoredBox::new(Color::WHITE)
@@ -274,6 +275,19 @@ impl LookedInto {
     pub fn click_caption(&mut self) {
         let window = self.with_host(|host, _| host.primary_window());
         self.click(window);
+    }
+
+    /// Presses the caption of the app until it counts a hundred on.
+    pub fn press_caption_long(&mut self) {
+        let mouse = PointerKind::Mouse;
+        let input = |event: Result<_, _>| PlatformInput::Pointer(event.expect("a finite point"));
+        let down = input(make_down_event(IN_CAPTION, mouse));
+        let up = input(make_up_event(IN_CAPTION, mouse));
+        self.with_host(move |host, _| {
+            host.dispatch(down);
+            host.clock().advance(Duration::from_secs(1));
+        });
+        self.with_host(move |host, _| host.dispatch(up));
     }
 
     /// Clicks `window` where its page listens for a click.

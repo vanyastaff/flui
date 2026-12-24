@@ -515,7 +515,9 @@ impl UiRuntime {
             // fresh streak. An older frame's commit leaves the streak and the paced retry a newer
             // failed frame armed, which still owes the current tree.
             if shown_on_screen {
-                producer.record_shown_frame(epoch, streak_before);
+                let is_counted = matches!(render_verdict, SubmitVerdict::Presented);
+                let number = is_counted.then(|| producer.last_frame_number() + 1);
+                producer.record_shown_frame(epoch, number, streak_before);
             }
             if shows_current_tree
                 && matches!(
@@ -598,7 +600,7 @@ impl UiRuntime {
                     // The frame never reached the screen, so frame-aligned
                     // haptics wait: a retry that presents before their
                     // deadline plays them, otherwise they resolve `Suppressed`.
-                    producer.record_frame_dropped(Some(&settled));
+                    producer.record_frame_dropped(&settled);
                     let streak = producer.record_frame_withheld();
                     if streak <= MAX_NOT_SHOWN_RETRIES {
                         // Armed before the trace: a subscriber's panic there keeps the retry.
@@ -682,7 +684,7 @@ impl UiRuntime {
                     }
                 }
                 SubmitVerdict::Retry | SubmitVerdict::SurfaceStale => {
-                    producer.record_frame_dropped(Some(&settled));
+                    producer.record_frame_dropped(&settled);
                     // The failed submit consumed painting work. A wake alone
                     // cannot repaint a clean static tree, so retain its epochs
                     // and dirty the producer for the ordinary paced retry,
@@ -703,7 +705,7 @@ impl UiRuntime {
                     );
                 }
                 SubmitVerdict::DeviceLost => {
-                    producer.record_frame_dropped(Some(&settled));
+                    producer.record_frame_dropped(&settled);
                     // Paced like any dropped frame (ADR-0267): a frame asked
                     // for at once would run again before the renderer's owner
                     // next rebuilds the device, and fail the same way. A
@@ -751,7 +753,7 @@ impl UiRuntime {
                     }
                 }
                 SubmitVerdict::Failed | SubmitVerdict::Refused => {
-                    producer.record_frame_dropped(Some(&settled));
+                    producer.record_frame_dropped(&settled);
                     // No retry fixes this frame, but its tree is still not shown and nothing else
                     // may ask for a frame: unless a pending frame painted from this tree or a
                     // later one will settle, the frame is tried again after the dropped-frame

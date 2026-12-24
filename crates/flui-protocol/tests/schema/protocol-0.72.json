@@ -13299,6 +13299,16 @@
               "type": "null"
             }
           ]
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WindowId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"

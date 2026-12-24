@@ -12,7 +12,7 @@ use crate::timeline::{Frame, GestureTurn, Turn};
 pub(crate) fn summary(frame: &Frame) -> String {
     let mut text = format!("Frame {}", frame.number);
     match frame.work {
-        None => text.push_str(": nothing was drawn anew"),
+        None => text.push_str(": the app does not say what it took"),
         Some(work) => {
             text.push_str(&format!(": {}", ms(work.took_us)));
             if let Some(over_us) = late_by(work) {
@@ -21,7 +21,7 @@ pub(crate) fn summary(frame: &Frame) -> String {
         }
     }
     if !frame.presented {
-        text.push_str(", never shown");
+        text.push_str(", not shown");
     }
     text
 }
@@ -80,6 +80,15 @@ pub(crate) fn inputs(frame: &Frame) -> Vec<Property> {
         Property::new(last.kind.name(), value)
     }));
     told
+}
+
+/// What the app had no room to tell before `frame`.
+pub(crate) fn missing(frame: &Frame) -> Vec<Property> {
+    let missed = (frame.missed > 0).then(|| {
+        let told = format!("{} before it, for want of room", frame.missed);
+        Property::new("events", told)
+    });
+    missed.into_iter().collect()
 }
 
 /// What came of the gestures of `frame`.

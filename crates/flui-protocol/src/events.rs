@@ -148,7 +148,8 @@ impl Subscription {
     }
 }
 
-/// `window.frame`: a frame presented, or was skipped.
+/// `window.frame`: a frame presented, or was skipped. One that was told as presented is told again
+/// under its number, as one that was not, where the GPU reports after it that the frame was lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -161,31 +162,32 @@ pub struct FrameEvent {
     /// Whether it reached the screen.
     pub presented: bool,
     /// When the backend answered that it presented, or did not, in microseconds of the runtime's
-    /// clock; absent for a frame that is told a second time. The time since the end of its paint
-    /// is no part of its `work`: where the backend's present blocks, it holds the wait for the
-    /// next vsync.
+    /// clock; absent where a lost frame is told of. The time since the end of its paint is no part
+    /// of its `work`: where the backend's present blocks, it holds the wait for the next vsync.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub time_us: Option<u64>,
-    /// What it took; absent for a frame nothing was built, laid out or painted for, as one that
-    /// shows a picture its surface withheld before, and for one that is told a second time, since
-    /// it turned out to have failed after it was told as presented.
+    /// What it took: next to nothing for one that shows again what its surface withheld before.
+    /// Absent where a lost frame is told of.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub work: Option<FrameWork>,
     /// The entries of the window's input journal that were delivered since the last frame that
-    /// presented, and before this one was painted; absent when there are none.
+    /// presented, and before this one was painted; absent when there are none. A pointer's input
+    /// that waits for a frame to show the tree it is for, and all that comes after it, led to the
+    /// frame that is painted once it was delivered.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub inputs: Option<JournalSpan>,
-    /// The application's code that ran in that time, in every window; absent when none did, and in
-    /// a build of the app that keeps no trail.
+    /// The part of the application's trail that was written in that time, by every window: code of
+    /// the framework's own may be all there is in it. Absent when nothing was written, and in a
+    /// build of the app that keeps no trail.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

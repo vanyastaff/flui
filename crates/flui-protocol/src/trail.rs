@@ -340,6 +340,13 @@ pub struct TrailParams {
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
     pub include_framework: bool,
+    /// The entries of this window and those of none, without the ones of other windows; every
+    /// window's when absent.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub window: Option<WindowId>,
 }
 
 impl TrailParams {
@@ -354,6 +361,7 @@ impl TrailParams {
             until: None,
             max_entries: None,
             include_framework: false,
+            window: None,
         }
     }
 
@@ -369,6 +377,13 @@ impl TrailParams {
     pub const fn within(mut self, span: TrailSpan) -> Self {
         self.since = span.since;
         self.until = Some(span.until);
+        self
+    }
+
+    /// The same, without the entries of windows other than `window`.
+    #[must_use]
+    pub const fn of_window(mut self, window: WindowId) -> Self {
+        self.window = Some(window);
         self
     }
 }

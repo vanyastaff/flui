@@ -181,8 +181,15 @@ pub(crate) struct Code {
     pub(crate) dropped: u64,
     /// How many came after these and were too many for one answer.
     pub(crate) omitted: u64,
-    /// How many of any window were FLUI's own code, which `entries` leaves out.
+    /// How many of this window's and of none's were FLUI's own code, which `entries` leaves out.
     pub(crate) framework: u64,
+}
+
+impl Code {
+    /// Whether none of the app's own code ran, as far as the app knows.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.dropped == 0 && self.omitted == 0
+    }
 }
 
 /// Why a reading failed.
@@ -349,28 +356,26 @@ impl Subject {
     pub(crate) fn read_code(
         &mut self,
         chosen: &ChosenFrame,
-    ) -> Result<Result<Code, Arc<str>>, ReadError> {
+    ) -> Result<Result<Code, Refusal>, ReadError> {
         let Some(span) = chosen.frame.trail else {
             return Ok(Ok(Code::default()));
         };
         if chosen.stage.run != self.driver.hello().epoch {
-            return Ok(Err("another run of the app showed this frame".into()));
+            return Ok(Err(Refusal {
+                why: "another run of the app showed this frame".into(),
+                cure: None,
+            }));
         }
-        let answer = self
-            .driver
-            .call::<AppTrail>(TrailParams::new().within(span));
+        let asked = TrailParams::new()
+            .within(span)
+            .of_window(chosen.stage.window);
+        let answer = self.driver.call::<AppTrail>(asked);
         let answer = self.or_why(answer).map_err(|error| self.failed(error))?;
-        Ok(answer.map_err(|refusal| refusal.why).map(|mut trail| {
-            let window = chosen.stage.window;
-            trail
-                .entries
-                .retain(|entry| entry.window.is_none_or(|ran_in| ran_in == window));
-            Code {
-                entries: trail.entries,
-                dropped: trail.dropped,
-                omitted: trail.omitted,
-                framework: trail.framework,
-            }
+        Ok(answer.map(|trail| Code {
+            entries: trail.entries,
+            dropped: trail.dropped,
+            omitted: trail.omitted,
+            framework: trail.framework,
         }))
     }
 

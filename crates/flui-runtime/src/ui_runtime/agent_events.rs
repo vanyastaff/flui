@@ -18,6 +18,7 @@
 //! what they come from. `app.reloaded` is the application's, not a window's: a conversation
 //! subscribes to it on its own cursor, and a lease refuses it.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use flui_foundation::MonotonicClock as _;
@@ -39,7 +40,7 @@ use super::UiRuntime;
 use super::agent::AgentError;
 use super::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
 use super::agent_serve::{Answer, Serve, ServeContext};
-use crate::presentation::PresentationState;
+use crate::presentation::{PresentationState, RECENT_SHOWN_CAP};
 use crate::semantics_host::SemanticsHandle;
 
 /// The most subscriptions one window holds over all its leases. A subscription past it is
@@ -95,8 +96,43 @@ pub(super) fn closed_event(state: &PresentationState) -> Event {
 pub(crate) struct EventHub {
     /// The last tree revision a `window.snapshot_changed` event named.
     revision: Option<flui_protocol::tree::TreeRevision>,
-    /// What the last frame that presented holds.
-    shown: FrameCut,
+    shown: ShownCuts,
+    /// The first entry of the input journal that the window holds for a frame to be shown; an old
+    /// one while it holds none.
+    held_from: Option<u64>,
+}
+
+/// How much of what led to frames the ones that were shown hold.
+#[derive(Default)]
+struct ShownCuts {
+    /// What the frames before `recent` hold.
+    before: FrameCut,
+    /// The numbers of the last frames that were shown and their cuts. One of them may turn out to
+    /// have been lost, and what led to it then waits for the next one.
+    recent: VecDeque<(u64, FrameCut)>,
+}
+
+impl ShownCuts {
+    /// Up to where what ran is in a frame that was shown.
+    fn cut(&self) -> FrameCut {
+        let recent = self.recent.iter().map(|&(_, cut)| cut);
+        recent.fold(self.before, FrameCut::max)
+    }
+
+    /// Frame `number` was shown.
+    fn add(&mut self, number: u64, cut: FrameCut) {
+        if self.recent.len() == RECENT_SHOWN_CAP
+            && let Some((_, oldest)) = self.recent.pop_front()
+        {
+            self.before = self.before.max(oldest);
+        }
+        self.recent.push_back((number, cut));
+    }
+
+    /// Frame `number` was not shown after all.
+    fn take_back(&mut self, number: u64) {
+        self.recent.retain(|&(shown, _)| shown != number);
+    }
 }
 
 /// How far the window's input journal and the application's trail had come when a frame was
@@ -137,7 +173,7 @@ impl FrameCut {
 /// What a frame came to, for the agents that are told of it once its sink has answered.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SettledFrame {
-    /// The span and the phases of its build, layout and paint; `None` where none ran.
+    /// The span and the phases of its build, layout and paint, once it had them.
     pub(super) segment: Option<(Instant, Instant, FramePhaseDurations)>,
     /// When the sink answered.
     pub(super) submit_at: Instant,
@@ -241,43 +277,62 @@ impl PresentationState {
 
     /// The window is first handed to an agent: what ran before led to frames nobody is told of.
     pub(super) fn begin_frame_cuts(&self) {
-        let cut = self.frame_cut();
-        self.agent_events.borrow_mut().shown = cut;
+        self.agent_events.borrow_mut().shown = ShownCuts {
+            before: self.frame_cut(),
+            recent: VecDeque::new(),
+        };
     }
 
-    /// How far the window's input journal and the application's trail have come.
+    /// How far the window's input journal and the application's trail have come. Input the window
+    /// holds has reached no code yet, so it ends before the first of it.
     pub(super) fn frame_cut(&self) -> FrameCut {
+        let holds_input = !self.held_pointer_input().borrow().is_empty();
+        let held_from = self.agent_events.borrow().held_from;
         let agent = self.dev_agent.borrow();
         agent.as_ref().map_or_default(|agent| FrameCut {
-            input: agent.journal.last_seq(),
+            input: match held_from {
+                Some(held) if holds_input => held.saturating_sub(1),
+                _ => agent.journal.last_seq(),
+            },
             trail: agent.trail.trail().last_seq(),
         })
     }
 
-    /// The number `window.frame` gives the last frame presented or skipped.
-    pub(crate) fn last_frame_number(&self) -> u64 {
-        self.frames_rendered() + self.frames_dropped()
+    /// The window holds the input that was journalled last, and held none before it.
+    pub(super) fn note_held_input(&self) {
+        let last = (self.dev_agent.borrow().as_ref()).map(|agent| agent.journal.last_seq());
+        self.agent_events.borrow_mut().held_from = last;
     }
 
     /// The window presented a frame, or skipped one, and counted it: that is told with the
     /// frame's number. A sink that queues its frames gives the verdict after the frame's turn, and
     /// no turn may follow it, so this waits for none.
     ///
-    /// `settled` is the frame's own account, which a frame told a second time has none of. It names
-    /// what led to it from the last frame that presented: the one that shows what a skipped frame
-    /// did not is told of all that led to both.
+    /// `settled` is the frame's own account; a frame that changed nothing and was lost after it
+    /// has none. It names what led to it from the last frame that presented: the one that shows
+    /// what a skipped frame did not is told of all that led to both.
     pub(crate) fn emit_frame_event(&self, presented: bool, settled: Option<&SettledFrame>) {
-        let mut told = FrameEvent::new(self.agent_window(), self.last_frame_number(), presented);
+        let number = self.last_frame_number();
+        let mut told = FrameEvent::new(self.agent_window(), number, presented);
         if let Some(settled) = settled {
             told.time_us = Some(clock_us(settled.submit_at, self));
             told.work = settled.work(self);
-            let shown = self.agent_events.borrow().shown;
+            let mut hub = self.agent_events.borrow_mut();
+            let shown = hub.shown.cut();
             told.inputs = settled.cut.inputs_since(shown);
             told.trail = settled.cut.trail_since(shown);
             if presented {
-                self.agent_events.borrow_mut().shown = shown.max(settled.cut);
+                hub.shown.add(number, settled.cut);
             }
         }
+        self.emit_agent_event(Event::WindowFrame(told));
+    }
+
+    /// Frame `number`, which was told as presented, was lost: it is told again as one that was not,
+    /// and what led to it is the next one's.
+    pub(crate) fn emit_lost_frame(&self, number: u64) {
+        self.agent_events.borrow_mut().shown.take_back(number);
+        let told = FrameEvent::new(self.agent_window(), number, false);
         self.emit_agent_event(Event::WindowFrame(told));
     }
 

@@ -2,7 +2,9 @@
 //! input led to. A click on one tells the rest of it.
 
 use std::any::Any;
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui::geometry::{Offset, Point, Rect, Size};
 use flui::interaction::{
@@ -21,7 +23,7 @@ use flui_driver::protocol::events::FrameWork;
 use super::Notice;
 use crate::desk::{Chosen, Desk};
 use crate::facts::frame::{ms, rest_us, summary};
-use crate::timeline::{Frame, KEPT, Strip};
+use crate::timeline::{ChosenFrame, Frame, KEPT, Strip};
 
 /// How high the bars are, with the marks over and under them.
 const BARS: f64 = 72.0;
@@ -121,7 +123,7 @@ impl TimelinePaneState {
                 .boxed();
         };
         let chosen = desk.chosen.with(ctx, |chosen| match chosen {
-            Some(Chosen::Frame(chosen)) if chosen.stage == strip.stage => Some(chosen.frame.number),
+            Some(Chosen::Frame(chosen)) if chosen.stage == strip.stage => Some(chosen.clone()),
             _ => None,
         });
         let frames = Frames {
@@ -147,8 +149,8 @@ struct Frames {
     desk: Desk,
     /// The frames, of which there is one at least.
     strip: Strip,
-    /// The number of the chosen one.
-    chosen: Option<u64>,
+    /// The chosen one, which may be kept in the strip no longer.
+    chosen: Option<ChosenFrame>,
     /// The number of the one under the pointer.
     pointed: Signal<Option<u64>>,
     focus: Rc<FocusNode>,
@@ -167,11 +169,25 @@ impl Frames {
         self.strip.frames.len().saturating_sub(1)
     }
 
-    /// Where the arrow keys go on from: the chosen frame, or the last one.
-    fn place(&self) -> usize {
-        self.chosen
-            .and_then(|number| self.strip.place_of(number))
-            .unwrap_or(self.last())
+    /// The frame a reader of the screen is told of: the chosen one, or the last one.
+    fn told(&self) -> &Arc<Frame> {
+        match &self.chosen {
+            Some(chosen) => self.strip.told_of(chosen).unwrap_or(&chosen.frame),
+            None => &self.strip.frames[self.last()],
+        }
+    }
+
+    /// The frames before the one that is told of, and those after it: the arrow keys and the
+    /// buttons go on from it. One that is kept no longer was before them all.
+    fn around(&self) -> (Range<usize>, Range<usize>) {
+        let count = self.strip.frames.len();
+        match &self.chosen {
+            None => (0..self.last(), count..count),
+            Some(chosen) => match self.strip.place_of(chosen.frame.number) {
+                Some(place) => (0..place, place + 1..count),
+                None => (0..0, 0..count),
+            },
+        }
     }
 
     fn choose(&self, ctx: &mut EventContext<'_>, place: usize) -> Result<(), SignalError> {
@@ -179,19 +195,25 @@ impl Frames {
         self.desk.choose(ctx, chosen.map(Chosen::Frame))
     }
 
-    /// The place of the last late frame before the one the keys go on from, or of the first one
-    /// after it.
+    /// The place of the frame next to the one that is told of; its own at the end of the strip.
+    fn beside(&self, way: Way) -> usize {
+        let (before, after) = self.around();
+        match way {
+            Way::Back => before.end.saturating_sub(1),
+            Way::On => after.start,
+        }
+    }
+
+    /// The place of the last late frame before the one that is told of, or of the first one after
+    /// it.
     fn next_late(&self, way: Way) -> Option<usize> {
-        let (frames, here) = (&self.strip.frames, self.place());
+        let (before, mut after) = self.around();
+        let is_late = |&place: &usize| self.strip.frames[place].is_late();
         match way {
             // With nothing chosen the last frame itself is not gone by yet.
-            Way::Back if self.chosen.is_none() => frames.iter().rposition(|frame| frame.is_late()),
-            Way::Back => frames[..here].iter().rposition(|frame| frame.is_late()),
-            Way::On => {
-                let after = frames.get(here + 1..)?;
-                let place = after.iter().position(|frame| frame.is_late())?;
-                Some(here + 1 + place)
-            }
+            Way::Back if self.chosen.is_none() => (0..=self.last()).rev().find(is_late),
+            Way::Back => before.rev().find(is_late),
+            Way::On => after.find(is_late),
         }
     }
 
@@ -200,10 +222,9 @@ impl Frames {
         if !matches!(event.state, KeyState::Down(_)) || !event.modifiers.is_empty() {
             return KeyEventResult::Ignored;
         }
-        let here = self.place();
         let place = match event.key {
-            Key::Named(NamedKey::ArrowLeft) => here.saturating_sub(1),
-            Key::Named(NamedKey::ArrowRight) => here + 1,
+            Key::Named(NamedKey::ArrowLeft) => self.beside(Way::Back),
+            Key::Named(NamedKey::ArrowRight) => self.beside(Way::On),
             Key::Named(NamedKey::Home) => 0,
             Key::Named(NamedKey::End) => self.last(),
             _ => return KeyEventResult::Ignored,
@@ -240,7 +261,7 @@ impl Frames {
         let bars = CustomPaint::new()
             .painter(Bars {
                 strip: self.strip.clone(),
-                chosen: self.chosen,
+                chosen: self.chosen.as_ref().map(|chosen| chosen.frame.number),
                 pointed,
                 inks,
             })
@@ -277,16 +298,17 @@ impl StatelessView for Frames {
             let spread = Spread::new(room.max_width, count);
             frames.bars(spread, inks, pointed)
         });
-        let here = self.place();
         let mut semantics = Semantics::new()
             .label("Frames")
             .identifier("frames")
-            .value(summary(&self.strip.frames[here]));
-        let step = |by: isize| {
-            let frames = self.clone();
-            move |ctx: &mut EventContext<'_>| frames.choose(ctx, here.saturating_add_signed(by))
+            .value(summary(self.told()));
+        let step = |way: Way| {
+            let (frames, place) = (self.clone(), self.beside(way));
+            move |ctx: &mut EventContext<'_>| frames.choose(ctx, place)
         };
-        semantics = semantics.on_decrement(step(-1)).on_increment(step(1));
+        semantics = semantics
+            .on_decrement(step(Way::Back))
+            .on_increment(step(Way::On));
         if let Some(range) = self.numbers() {
             let frames = self.clone();
             semantics = semantics
@@ -317,7 +339,9 @@ impl Frames {
                 .get(place)
                 .map(|frame| as_number(frame.number))
         };
-        NumericRange::try_new(number(self.place())?, number(0)?, number(self.last())?, 1.0).ok()
+        let (first, last) = (number(0)?, number(self.last())?);
+        let told = as_number(self.told().number).clamp(first, last);
+        NumericRange::try_new(told, first, last, 1.0).ok()
     }
 }
 
@@ -392,7 +416,9 @@ impl CustomPainter for Bars {
         let scale = Scale {
             floor: size.height - MARKS,
             height: size.height - 2.0 * MARKS,
-            full_us: 2 * period_us(&self.strip).unwrap_or(USUAL_PERIOD_US),
+            full_us: period_us(&self.strip)
+                .unwrap_or(USUAL_PERIOD_US)
+                .saturating_mul(2),
         };
         if let Some(period) = period_us(&self.strip) {
             let y = scale.top_of(period);
@@ -473,13 +499,14 @@ impl Bars {
                 color.with_opacity(0.4)
             }
         };
-        let mut below = 0;
+        let mut below = 0_u64;
         for (part_us, ink) in frame
             .work
             .map_or([(0, inks.rest); 4], |work| parts(work, inks))
         {
-            let (bottom, top) = (scale.top_of(below), scale.top_of(below + part_us));
-            below += part_us;
+            let above = below.saturating_add(part_us);
+            let (bottom, top) = (scale.top_of(below), scale.top_of(above));
+            below = above;
             if bottom > top {
                 let part = Rect::from_ltwh(left, top, wide, bottom - top);
                 ctx.canvas().draw_rect(part, &Paint::fill(shade(ink)));
@@ -561,11 +588,12 @@ impl StatelessView for Legend {
                 format!("{} a frame", ms(period)),
             ));
         }
-        let pointed = frames.pointed.get(ctx);
-        let told = pointed.or(frames.chosen).and_then(|number| {
+        let pointed = frames.pointed.get(ctx).and_then(|number| {
             let place = frames.strip.place_of(number)?;
             frames.strip.frames.get(place)
         });
+        let chosen = frames.chosen.is_some().then(|| frames.told());
+        let told = pointed.or(chosen);
         let late = frames.strip.frames.iter().filter(|frame| frame.is_late());
         // The strip tells of a frame itself.
         let is_said = told.is_some();

@@ -101,7 +101,10 @@ impl FactsPaneState {
         said: &Said,
         ctx: &dyn BuildContext,
     ) -> Vec<BoxedView> {
-        let frame = &chosen.frame;
+        let strip = desk.strip.get(ctx);
+        let strip = strip.as_ref();
+        let frame = strip.and_then(|strip| strip.told_of(chosen));
+        let frame = frame.unwrap_or(&chosen.frame);
         let mut parts = vec![Title(frame::summary(frame)).boxed()];
         let mut section = |title: &str, told: Vec<Property>| {
             if !told.is_empty() {
@@ -111,27 +114,28 @@ impl FactsPaneState {
         };
         section("Time", frame.work.map_or_default(frame::time));
         section("Input", frame::inputs(frame));
-        let refused = desk
-            .strip
-            .with(ctx, |strip| strip.as_ref()?.no_gestures.clone());
         section(
             "Gestures",
-            match refused {
-                Some(why) => vec![Property::new("not told", &*why)],
+            match strip.and_then(|strip| strip.no_gestures.as_ref()) {
+                Some(why) => vec![Property::new("not told", &**why)],
                 None => frame::gestures(frame),
             },
         );
+        let code = match said {
+            Said::OfFrame(of, code) if of == chosen => Some(code),
+            _ => None,
+        };
         section(
             "Code",
-            match said {
-                Said::OfFrame(of, code) if of == chosen => match code {
-                    Ok(code) => frame::code(code),
-                    Err(why) => vec![Property::new("not told", &**why)],
-                },
-                _ => Vec::new(),
+            match code {
+                Some(Ok(code)) => frame::code(code),
+                Some(Err(why)) => vec![Property::new("not told", &**why)],
+                None => Vec::new(),
             },
         );
-        if !frame.has_input() && frame.trail.is_none() {
+        section("Missing", frame::missing(frame));
+        let has_no_code = matches!(code, Some(Ok(code)) if code.is_empty());
+        if has_no_code && !frame.has_input() && frame.missed == 0 {
             parts.push(Section("No input and no code of the app led to it".to_owned()).boxed());
         }
         parts

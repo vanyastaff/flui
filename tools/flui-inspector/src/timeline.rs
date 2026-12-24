@@ -36,14 +36,23 @@ pub(crate) struct Frame {
     pub(crate) earlier_inputs: u64,
     /// What came of the gestures in that time.
     pub(crate) gestures: Vec<GestureTurn>,
-    /// The app's code that ran in that time, by its place in the app's trail.
+    /// The app's trail of that time.
     pub(crate) trail: Option<TrailSpan>,
+    /// How many events the app dropped before this one: frames may be missing before it, and
+    /// causes of its own.
+    pub(crate) missed: u64,
 }
 
 impl Frame {
     /// Whether it took longer than the display shows a frame.
     pub(crate) fn is_late(&self) -> bool {
         self.work.and_then(|work| work.is_late()) == Some(true)
+    }
+
+    /// When it was painted, on the clock the gestures are told on.
+    fn painted_us(&self) -> Option<u64> {
+        let work = self.work?;
+        Some(work.began_us.saturating_add(work.took_us))
     }
 
     /// Whether an input led to it.
@@ -81,9 +90,12 @@ pub(crate) struct Timeline {
     recording: GestureRecording,
     /// The oldest first.
     frames: VecDeque<Arc<Frame>>,
-    /// Told since the last frame that reached the screen.
+    /// The last ones that were told, whichever frames they led to: a frame that reached the screen
+    /// may turn out to have been lost, and its causes to be the next one's.
     inputs: VecDeque<JournalEntry>,
     gestures: VecDeque<GestureTurn>,
+    /// How many events the app dropped since the last frame.
+    missed: u64,
 }
 
 /// Where the turns of the gestures come from.
@@ -131,9 +143,12 @@ impl Timeline {
             }
             Event::RecordingRow(told) if told.window == window => {
                 if let Some(turn) = self.turn_of(told) {
+                    let is_told = self.tell_painted(&turn);
                     keep_last(&mut self.gestures, turn);
+                    return is_told;
                 }
             }
+            Event::EventsGap(gap) => self.missed = self.missed.saturating_add(gap.missed),
             _ => {}
         }
         false
@@ -162,11 +177,29 @@ impl Timeline {
         })
     }
 
+    /// Adds `turn` to the frames that were painted after it and are told already, and answers
+    /// whether there are any: an app whose window shows a frame at once tells what came of the
+    /// gestures as the frame began after the frame itself.
+    fn tell_painted(&mut self, turn: &GestureTurn) -> bool {
+        let is_after = |frame: &Arc<Frame>| frame.painted_us() >= Some(turn.time_us);
+        let first =
+            self.frames.len() - self.frames.iter().rev().take_while(|f| is_after(f)).count();
+        let mut is_told = false;
+        // Every frame up to the first one that reached the screen, which has shown it.
+        for frame in self.frames.range_mut(first..) {
+            Arc::make_mut(frame).gestures.push(turn.clone());
+            is_told = true;
+            if frame.presented {
+                break;
+            }
+        }
+        is_told
+    }
+
     fn add_frame(&mut self, told: &FrameEvent) {
-        // One that turned out not to have reached the screen is told a second time, and nothing
-        // new of it.
-        let known = self.frames.iter_mut().rev();
-        if let Some(known) = known.into_iter().find(|frame| frame.number == told.frame) {
+        // One that turned out to have been lost is told a second time, and nothing new of it.
+        let mut known = self.frames.iter_mut().rev();
+        if let Some(known) = known.find(|frame| frame.number == told.frame) {
             Arc::make_mut(known).presented = told.presented;
             return;
         }
@@ -174,13 +207,9 @@ impl Timeline {
             let within = |entry: &&JournalEntry| (span.from..=span.to).contains(&entry.seq);
             self.inputs.iter().filter(within).cloned().collect()
         });
-        let painted_us = told
-            .work
-            .map(|work| work.began_us.saturating_add(work.took_us));
-        // One that came while the frame waited for its turn to be shown is the next one's.
-        let is_in_it = |turn: &GestureTurn| painted_us.is_some_and(|at| turn.time_us <= at);
-        let gestures = self.gestures.iter().filter(|turn| is_in_it(turn));
-        let frame = Frame {
+        let shown_us = self.frames.iter().rev().find(|frame| frame.presented);
+        let shown_us = shown_us.and_then(|frame| frame.painted_us());
+        let mut frame = Frame {
             number: told.frame,
             presented: told.presented,
             work: told.work,
@@ -188,17 +217,18 @@ impl Timeline {
                 .inputs
                 .map_or(0, length)
                 .saturating_sub(inputs.len() as u64),
-            gestures: gestures.cloned().collect(),
+            gestures: Vec::new(),
             inputs,
             trail: told.trail,
+            missed: std::mem::take(&mut self.missed),
         };
-        // What a frame that was not shown holds, the next one shows, and is told of too.
-        if told.presented {
-            self.gestures.retain(|turn| !is_in_it(turn));
-            if let Some(span) = told.inputs {
-                self.inputs.retain(|entry| entry.seq > span.to);
-            }
-        }
+        // One that came while the frame waited for its turn to be shown is the next one's.
+        let painted_us = frame.painted_us();
+        let is_in_it = |turn: &&GestureTurn| {
+            let at = Some(turn.time_us);
+            at > shown_us && at <= painted_us
+        };
+        frame.gestures = self.gestures.iter().filter(is_in_it).cloned().collect();
         if self.frames.len() == KEPT {
             self.frames.pop_front();
         }
@@ -256,6 +286,14 @@ impl Strip {
             .checked_sub(1)
     }
 
+    /// The chosen frame as the app has told it by now: a frame may turn out to have been lost, and
+    /// what came of its gestures is told after it.
+    pub(crate) fn told_of(&self, chosen: &ChosenFrame) -> Option<&Arc<Frame>> {
+        let place = self.place_of(chosen.frame.number)?;
+        let frame = self.frames.get(place)?;
+        (self.stage == chosen.stage && frame.number == chosen.frame.number).then_some(frame)
+    }
+
     /// The frame at `place`, as a person chooses it.
     pub(crate) fn choose(&self, place: usize) -> Option<ChosenFrame> {
         Some(ChosenFrame {
@@ -276,5 +314,130 @@ pub(crate) struct ChosenFrame {
 impl PartialEq for ChosenFrame {
     fn eq(&self, other: &Self) -> bool {
         self.stage == other.stage && self.frame.number == other.frame.number
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use flui_driver::protocol::events::{GapEvent, InputEvent};
+    use flui_driver::protocol::input::{DeviceClass, InputKind};
+    use flui_driver::protocol::input_recording::Deadline;
+    use flui_driver::protocol::session::Epoch;
+    use flui_driver::protocol::tree::WindowId;
+
+    use super::*;
+
+    /// The number the recording's rows have for the window.
+    const RECORDED_AS: u64 = 7;
+
+    /// The app of a test, which tells of one window.
+    struct App {
+        window: WindowId,
+        recording: RecordingNumber,
+        timeline: Timeline,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let window = WindowId::from_u64(1 << 32).expect("a window");
+            let recording = RecordingNumber::new(NonZeroU32::MIN);
+            let run = Epoch::try_new(|| Ok::<_, ()>(1)).expect("a run");
+            let mut timeline = Timeline::of(Stage { run, window });
+            timeline.recording = GestureRecording::Runs(recording, Some(RECORDED_AS));
+            Self {
+                window,
+                recording,
+                timeline,
+            }
+        }
+
+        /// Tells frame `number`, which took 1 ms from `began_us` and holds the inputs of `span`.
+        fn tells_frame(&mut self, number: u64, began_us: u64, span: Option<(u64, u64)>) {
+            let mut frame = FrameEvent::new(self.window, number, true);
+            frame.work = Some(FrameWork::new(began_us, 1_000));
+            frame.inputs = span.map(|(from, to)| JournalSpan { from, to });
+            assert!(self.timeline.hear(&Event::WindowFrame(frame)));
+        }
+
+        /// Tells that frame `number` was lost.
+        fn loses(&mut self, number: u64) {
+            let lost = FrameEvent::new(self.window, number, false);
+            assert!(self.timeline.hear(&Event::WindowFrame(lost)));
+        }
+
+        fn tells_input(&mut self, seq: u64) {
+            let entry = JournalEntry::new(seq, DeviceClass::Mouse, InputKind::PointerDown, 0);
+            let told = InputEvent::new(self.window, entry);
+            assert!(!self.timeline.hear(&Event::InputEntryAdded(told)));
+        }
+
+        /// Tells that a long press had waited long enough at `at_us`, and answers whether the
+        /// frames changed.
+        fn tells_time_came(&mut self, at_us: u64) -> bool {
+            let row = Row::Deadline(Deadline {
+                window: RECORDED_AS,
+                pointer: Some(1),
+                sequence: None,
+                t: at_us * 1_000,
+                member: 1,
+                member_type: "LongPress".to_owned(),
+            });
+            let told = RecordEvent::new(self.recording, self.window, row);
+            self.timeline.hear(&Event::RecordingRow(Box::new(told)))
+        }
+
+        /// The last frame, how many inputs and gestures led to it, and whether it was shown.
+        fn last(&self) -> (u64, usize, usize, bool) {
+            let frame = self.timeline.frames.back().expect("a frame");
+            let (inputs, gestures) = (frame.inputs.len(), frame.gestures.len());
+            (frame.number, inputs, gestures, frame.presented)
+        }
+    }
+
+    #[test]
+    fn a_lost_frame_leaves_its_causes_to_the_next_one() {
+        let mut app = App::new();
+        app.tells_frame(1, 0, None);
+        app.tells_input(1);
+        assert!(!app.tells_time_came(5_000));
+        app.tells_frame(2, 10_000, Some((1, 1)));
+        assert_eq!(app.last(), (2, 1, 1, true));
+
+        app.loses(2);
+        assert_eq!(app.last(), (2, 1, 1, false), "it is the same frame");
+        app.tells_input(2);
+        app.tells_frame(3, 20_000, Some((1, 2)));
+        assert_eq!(app.last(), (3, 2, 1, true));
+        app.tells_frame(4, 30_000, None);
+        assert_eq!(app.last(), (4, 0, 0, true));
+    }
+
+    #[test]
+    fn a_gesture_that_is_told_after_its_frame_is_that_frames() {
+        let mut app = App::new();
+        app.tells_frame(1, 10_000, None);
+        app.tells_frame(2, 20_000, None);
+        assert!(app.tells_time_came(20_500), "it came while 2 was built");
+        assert_eq!(app.last(), (2, 0, 1, true));
+        assert!(app.timeline.frames[0].gestures.is_empty());
+
+        assert!(!app.tells_time_came(25_000), "no frame holds it yet");
+        app.tells_frame(3, 30_000, None);
+        assert_eq!(app.last(), (3, 0, 1, true));
+    }
+
+    #[test]
+    fn a_frame_says_how_many_events_the_app_dropped_before_it() {
+        let mut app = App::new();
+        for missed in [2, 3] {
+            let gap = Event::EventsGap(GapEvent::new(missed));
+            assert!(!app.timeline.hear(&gap));
+        }
+        app.tells_frame(9, 0, None);
+        app.tells_frame(10, 10_000, None);
+        let missed: Vec<u64> = app.timeline.frames.iter().map(|told| told.missed).collect();
+        assert_eq!(missed, [5, 0]);
     }
 }

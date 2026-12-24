@@ -15,6 +15,7 @@ use crate::desk::{Chosen, Desk, Said, Status};
 use crate::facts::Facts;
 use crate::subject::{Code, ReadError, Reading, Seen, Sight, Subject};
 use crate::timeline::{ChosenFrame, Strip, Timeline};
+use crate::tree::{Cure, Refusal};
 
 /// How many times longer the app is left alone than its last reading took, up to [`LONGEST_REST`].
 /// A reading runs on the app's own thread, so an app that is animating spends a fifth of its time
@@ -101,6 +102,8 @@ impl Reader {
         let mut seen: Option<Seen> = None;
         // The node or the frame that what the app said on the desk is of.
         let mut described: Option<Chosen> = None;
+        // When the app is asked again what led to that frame, which it was too busy to say.
+        let mut is_due = None;
         // When the app may be read again.
         let mut rested = self.timer.now();
         loop {
@@ -110,7 +113,8 @@ impl Reader {
             // What a person asks for is read at once.
             let reads_window =
                 asked != Some(choice.sight) || (is_owed && self.timer.now() >= rested);
-            let is_described = described == choice.chosen;
+            let is_described =
+                described == choice.chosen && is_due.is_none_or(|is_due| self.timer.now() < is_due);
             if !reads_window && is_described {
                 tokio::select! {
                     biased;
@@ -124,6 +128,7 @@ impl Reader {
                         }
                     }
                     () = self.timer.sleep_until(rested), if is_owed => {}
+                    () = self.timer.sleep_until(is_due.unwrap_or(rested)), if is_due.is_some() => {}
                 }
                 continue;
             }
@@ -167,6 +172,13 @@ impl Reader {
                             } else {
                                 ((now - began) * REST).min(LONGEST_REST)
                             };
+                    }
+                    match &told {
+                        Told::Nothing => {}
+                        Told::OfFrame(_, Err(refusal)) if refusal.cure == Some(Cure::AMoment) => {
+                            is_due = Some(now + RETRY);
+                        }
+                        Told::OfFrame(..) | Told::OfNode(_) => is_due = None,
                     }
                     described = chosen;
                     self.show(reading, told)?;
@@ -223,9 +235,12 @@ impl Reader {
             let stage = strip.stage;
             let is_still =
                 !desk.live.peek(ctx, |live| *live)? || desk.is_held.peek(ctx, |held| *held)?;
-            let is_of_it =
-                |strip: &Option<Strip>| strip.as_ref().is_some_and(|strip| strip.stage == stage);
-            if is_still && desk.strip.peek(ctx, is_of_it)? {
+            // One with no frame yet has nothing that could move away.
+            let has_frames_of_it = |strip: &Option<Strip>| {
+                let strip = strip.as_ref();
+                strip.is_some_and(|strip| strip.stage == stage && !strip.frames.is_empty())
+            };
+            if is_still && desk.strip.peek(ctx, has_frames_of_it)? {
                 return Ok(false);
             }
             desk.strip.set(ctx, Some(strip))?;
@@ -254,7 +269,10 @@ impl Reader {
             }
             let said = match told {
                 Told::OfNode(facts) => Said::OfNode(facts.into()),
-                Told::OfFrame(frame, code) => Said::OfFrame(frame, code.map(Rc::new)),
+                Told::OfFrame(frame, code) => {
+                    let code = code.map(Rc::new).map_err(|refusal| refusal.why);
+                    Said::OfFrame(frame, code)
+                }
                 Told::Nothing => return Ok(()),
             };
             self.desk.said.set(ctx, said)
@@ -283,7 +301,7 @@ enum Told {
     /// What a node says about itself; empty where nothing is chosen.
     OfNode(Vec<Facts>),
     /// The code that led to a frame, or why the app does not say.
-    OfFrame(ChosenFrame, Result<Code, Arc<str>>),
+    OfFrame(ChosenFrame, Result<Code, Refusal>),
     /// It was not asked again.
     Nothing,
 }

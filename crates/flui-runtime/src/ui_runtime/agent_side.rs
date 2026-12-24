@@ -93,6 +93,14 @@ pub(crate) trait AgentSide {
         settled: Option<&SettledFrame>,
     );
 
+    /// Frame `number` of `presentation`, which was told as presented, was lost: that is told in
+    /// its place. Only readers' wakers run, contained.
+    fn frame_lost(&self, presentation: &PresentationState, number: u64);
+
+    /// `presentation` holds the input that was journalled last, and all that comes after it, for a
+    /// frame that shows the tree it is for: the frames painted before then are not of its making.
+    fn input_held(&self, presentation: &PresentationState);
+
     /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
     /// without reading settledness see what it told.
     fn after_settlement(&self, ui_runtime: &UiRuntime);
@@ -245,6 +253,14 @@ impl AgentSide for AgentOwnerSide {
         settled: Option<&SettledFrame>,
     ) {
         presentation.emit_frame_event(presented, settled);
+    }
+
+    fn frame_lost(&self, presentation: &PresentationState, number: u64) {
+        presentation.emit_lost_frame(number);
+    }
+
+    fn input_held(&self, presentation: &PresentationState) {
+        presentation.note_held_input();
     }
 
     fn after_settlement(&self, ui_runtime: &UiRuntime) {

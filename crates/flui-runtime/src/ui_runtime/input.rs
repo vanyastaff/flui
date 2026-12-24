@@ -604,10 +604,16 @@ impl UiRuntime {
         recording: bool,
         origin: InputOrigin,
     ) -> Applied {
-        if let Some(agent) = self.agent_side.get() {
-            agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent);
+        let Some(agent) = self.agent_side.get() else {
+            return self.route_platform_input(target, presentation, input, recording);
+        };
+        agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent);
+        let was_none_held = presentation.held_pointer_input().borrow().is_empty();
+        let applied = self.route_platform_input(target, presentation, input, recording);
+        if applied.held && was_none_held {
+            agent.input_held(presentation);
         }
-        self.route_platform_input(target, presentation, input, recording)
+        applied
     }
 
     /// Route `input`, which `presentation` accepts, at `target`.

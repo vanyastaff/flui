@@ -4,8 +4,11 @@
 
 use std::time::Duration;
 
-use flui_foundation::ManualClock;
+use flui_foundation::geometry::Offset;
 use flui_foundation::trail::{Ran, Trail};
+use flui_foundation::{FrameEpoch, GpuFault, ManualClock, PresentationAddress};
+use flui_interaction::events::{PointerKind, make_down_event, make_up_event};
+use flui_platform::PlatformInput;
 use flui_protocol::method;
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::Retry, events::Event, events::EventFilter,
@@ -19,6 +22,7 @@ use flui_view::dev_agent::WindowLease;
 use super::agent_semantics::{act_params, answer, counter, find, frame, read};
 use super::pump_transaction::manual_clock_ui_runtime;
 use super::*;
+use crate::sink::{FrameSettlement, Settled};
 use crate::ui_runtime::agent_events::MAX_SUBSCRIPTIONS;
 use crate::ui_runtime::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
 
@@ -328,10 +332,6 @@ fn a_frame_names_the_code_that_ran_since_the_last_one_that_presented() {
 /// What ran while a frame waited for its raster thread is the next one's: it is not in the picture.
 #[test]
 fn a_queued_frame_names_no_code_that_ran_after_it_was_painted() {
-    use flui_foundation::PresentationAddress;
-
-    use crate::sink::{FrameSettlement, Settled};
-
     let (mut ui_runtime, window, _sink) = shown();
     let stream =
         subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
@@ -347,11 +347,11 @@ fn a_queued_frame_names_no_code_that_ran_after_it_was_painted() {
     let after = trail.last_seq().max(painted);
     let later = ran();
 
-    let address = PresentationAddress {
-        ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.presentation_id(),
-    };
-    let settlement = FrameSettlement::new(address, queues.epochs[0], SubmitVerdict::Presented);
+    let settlement = FrameSettlement::new(
+        address(&ui_runtime),
+        queues.epochs[0],
+        SubmitVerdict::Presented,
+    );
     assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
     let queued = told(&stream).trail.expect("code ran");
     assert_eq!(queued.until.get(), after);
@@ -379,10 +379,6 @@ impl StatelessView for Slow {
 /// shows one; a fault found after it was told is told with none of it.
 #[test]
 fn a_frame_says_what_it_took() {
-    use flui_foundation::{GpuFault, PresentationAddress};
-
-    use crate::sink::Settled;
-
     let clock = ManualClock::new();
     let mut ui_runtime = manual_clock_ui_runtime(&clock);
     let window = ui_runtime
@@ -416,20 +412,103 @@ fn a_frame_says_what_it_took() {
     assert_eq!(frame.time_us, Some(work.began_us + 3_000 + 5_000));
     assert_eq!((work.period_us, work.is_late()), (Some(2_000), Some(true)));
 
-    let address = PresentationAddress {
+    lose(&mut ui_runtime, sink.epochs[0]);
+    let lost = told(&stream);
+    assert_eq!((lost.frame, lost.presented), (frame.frame, false));
+    assert_eq!((lost.time_us, lost.work), (None, None));
+}
+
+/// The GPU reports that the shown frame of `epoch` was lost, which is drawn again at once.
+fn lose(ui_runtime: &mut UiRuntime, epoch: FrameEpoch) {
+    let address = address(ui_runtime);
+    let fault = GpuFault::Validation;
+    let lost = ui_runtime.correct_settled_frame(address, epoch, SubmitVerdict::Retry, fault);
+    assert_eq!(lost, Settled::Applied);
+}
+
+/// What led to a frame that was lost after it was told as presented led to the next one, which
+/// shows it first; where a later frame has shown it by then, that one was told of its own alone.
+#[test]
+fn what_led_to_a_lost_frame_led_to_the_next_one_that_presented() {
+    let (mut ui_runtime, window, _sink) = shown();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let trail = trail(&ui_runtime);
+    let mut sink = ScriptedSink::always_presents();
+    let mut change = |ui_runtime: &UiRuntime| {
+        tap(ui_runtime, &window);
+        trail.add(None, None, Ran::Key { taken: true });
+        frame(ui_runtime, &mut sink);
+        let frame = told(&stream);
+        let epoch = *sink.epochs.last().expect("a frame was submitted");
+        (frame, frame.trail.expect("code ran"), epoch)
+    };
+    let (first, of_first, _) = change(&ui_runtime);
+    let (second, _, lost) = change(&ui_runtime);
+    lose(&mut ui_runtime, lost);
+    assert_eq!(frames(&drain(&stream)), [(second.frame, false)]);
+
+    let (third, of_third, older) = change(&ui_runtime);
+    assert_eq!(third.frame, first.frame + 2, "a lost frame takes no number");
+    assert_eq!(of_third.since, Some(of_first.until));
+
+    let (fourth, of_fourth, _) = change(&ui_runtime);
+    lose(&mut ui_runtime, older);
+    assert_eq!(frames(&drain(&stream)), [(third.frame, false)]);
+    let (fifth, of_fifth, _) = change(&ui_runtime);
+    assert_eq!(fifth.frame, fourth.frame + 1);
+    assert_eq!(of_fifth.since, Some(of_fourth.until));
+}
+
+/// A press that the window holds until a frame shows the tree it is for led to no frame that was
+/// painted before it was delivered.
+#[test]
+fn input_held_for_a_frame_led_to_the_one_after_its_delivery() {
+    let (mut ui_runtime, window, _sink) = shown();
+    let stream = subscribe(
+        &ui_runtime,
+        &window,
+        &[EventName::WindowFrame, EventName::InputEntryAdded],
+    )
+    .expect("the window admits it");
+    let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut queues);
+    let id = ui_runtime.presentation_id();
+    ui_runtime.enter(|ui_runtime| {
+        for event in [make_down_event, make_up_event] {
+            let event = event(Offset::new(4.0, 6.0), PointerKind::Touch);
+            let event = event.expect("a finite point");
+            ui_runtime.handle_input_addressed(id, PlatformInput::Pointer(event));
+        }
+    });
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut queues);
+    let held: Vec<u64> = drain(&stream)
+        .iter()
+        .map(|event| match event {
+            Event::InputEntryAdded(added) => added.entry.seq,
+            other => panic!("no frame has settled: {other:?}"),
+        })
+        .collect();
+
+    for epoch in queues.epochs.clone() {
+        let settlement =
+            FrameSettlement::new(address(&ui_runtime), epoch, SubmitVerdict::Presented);
+        assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
+        assert_eq!(told(&stream).inputs, None, "the press has reached no code");
+    }
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    let shows_it = told(&stream).inputs.expect("the press was delivered");
+    assert_eq!([shows_it.from, shows_it.to], held[..]);
+}
+
+fn address(ui_runtime: &UiRuntime) -> PresentationAddress {
+    PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
         presentation_id: ui_runtime.presentation_id(),
-    };
-    let faulty = ui_runtime.correct_settled_frame(
-        address,
-        sink.epochs[0],
-        SubmitVerdict::Failed,
-        GpuFault::Validation,
-    );
-    assert_eq!(faulty, Settled::Applied);
-    let corrected = told(&stream);
-    assert!(!corrected.presented);
-    assert_eq!((corrected.time_us, corrected.work), (None, None));
+    }
 }
 
 /// A sink with a raster thread of its own gives a frame's verdict after the frame's turn, and an
@@ -437,10 +516,6 @@ fn a_frame_says_what_it_took() {
 /// answered then.
 #[test]
 fn a_frame_that_settles_after_its_turn_is_told_with_no_other_turn() {
-    use flui_foundation::PresentationAddress;
-
-    use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
-
     let (mut ui_runtime, window, _sink) = shown();
     // As an application's host does, which answers for its own half after its own turns alone.
     ui_runtime.composes_host_half = true;
@@ -462,11 +537,11 @@ fn a_frame_that_settles_after_its_turn_is_told_with_no_other_turn() {
     assert!(drain(&stream).is_empty(), "nothing is known of it yet");
     assert!(wait.try_take().is_none());
 
-    let address = PresentationAddress {
-        ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.presentation_id(),
-    };
-    let settlement = FrameSettlement::new(address, queues.epochs[0], SubmitVerdict::Presented);
+    let settlement = FrameSettlement::new(
+        address(&ui_runtime),
+        queues.epochs[0],
+        SubmitVerdict::Presented,
+    );
     assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
     assert_eq!(frames(&drain(&stream)), [(last + 1, true)]);
     let outcome: WaitOutcome = wait
@@ -480,10 +555,6 @@ fn a_frame_that_settles_after_its_turn_is_told_with_no_other_turn() {
 /// to an application that takes no other turn.
 #[test]
 fn a_fault_found_after_a_frame_is_told_with_no_other_turn() {
-    use flui_foundation::{GpuFault, PresentationAddress};
-
-    use crate::sink::{Settled, SubmitVerdict};
-
     let (mut ui_runtime, window, _sink) = shown();
     ui_runtime.composes_host_half = true;
     tap(&ui_runtime, &window);
@@ -503,19 +574,9 @@ fn a_fault_found_after_a_frame_is_told_with_no_other_turn() {
     let _report = ui_runtime.drain_commands();
     assert!(wait.try_take().is_none());
 
-    let address = PresentationAddress {
-        ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.presentation_id(),
-    };
     let epoch = *presents.epochs.last().expect("the frame reached the sink");
-    let settled = ui_runtime.correct_settled_frame(
-        address,
-        epoch,
-        SubmitVerdict::Failed,
-        GpuFault::Validation,
-    );
-    assert_eq!(settled, Settled::Applied);
-    assert_eq!(frames(&drain(&stream)), [(shown + 1, false)]);
+    lose(&mut ui_runtime, epoch);
+    assert_eq!(frames(&drain(&stream)), [(shown, false)]);
     let outcome = wait
         .try_take()
         .expect("the correction answered")

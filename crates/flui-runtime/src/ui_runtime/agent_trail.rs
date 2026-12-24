@@ -65,7 +65,8 @@ pub(super) fn input_waits(state: &PresentationState) -> bool {
         || !state.held_pointer_input().borrow().is_empty()
 }
 
-/// `app.trail`: what `trail` holds after `params.since`, up to `params.until`.
+/// `app.trail`: what `trail` holds after `params.since`, up to `params.until`, without what ran in
+/// windows other than `params.window`: one that has closed is asked of as one that is open.
 pub(crate) fn read(trail: &Trail, params: wire::TrailParams) -> wire::Trail {
     let since = params.since.map_or(0, wire::TrailEntryId::get);
     let max_entries = params
@@ -74,7 +75,7 @@ pub(crate) fn read(trail: &Trail, params: wire::TrailParams) -> wire::Trail {
     let reading = trail.read(&Query {
         since,
         until: params.until.map(wire::TrailEntryId::get),
-        window: None,
+        window: (params.window).and_then(|window| PresentationId::from_u64(window.as_u64())),
         framework: params.include_framework,
         max_entries: usize::try_from(max_entries).unwrap_or(usize::MAX),
     });
