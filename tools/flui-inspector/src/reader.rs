@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 use crate::desk::{Desk, Said, Status};
 use crate::facts::Facts;
-use crate::look::Chosen;
+use crate::look::{Chosen, SceneNow};
 use crate::subject::{Code, ReadError, Reading, Seen, Sight, Subject};
 use crate::timeline::{ChosenFrame, Strip, Timeline};
 use crate::tree::{Cure, Refusal};
@@ -265,7 +265,8 @@ impl Reader {
         self.writer.write(|ctx| {
             if let Some(reading) = reading {
                 if let Some(scene) = reading.scene {
-                    self.desk.look.scene.set(ctx, Some(Rc::new(scene)))?;
+                    let scene = SceneNow::Here(Rc::new(scene));
+                    self.desk.look.scene.set(ctx, scene)?;
                 }
                 self.desk.status.set_if_changed(ctx, Status::Reading)?;
             }

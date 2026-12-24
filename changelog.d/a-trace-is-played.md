@@ -9,6 +9,13 @@
   `took` how long it was, and `trace::Trace::element_of` which element it was about. `rows::unmet` judges an
   answer the same way, and `pixels::Image::into_rgba` gives the pixels away.
 
+### Changed
+
+- **`flui-driver`**: `trace::Trace::open` refuses a trace whose commands are not numbered upwards, and not only one
+  with a number twice.
+- **`flui-cli`**: `flui drive` tells a reload whose build failed as `the build failed`, and a wait of one frame as
+  `after 1 frame`.
+
 ### Fixed
 
 - **`flui-testing`**: the errors of an act that was declined and of an expectation that did not hold name what

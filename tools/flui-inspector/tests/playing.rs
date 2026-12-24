@@ -1,13 +1,14 @@
 //! A person goes through the trace of a driver session: what each step was, what the window showed
 //! before and after it, and what it changed.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use flui::geometry::Rect;
 use flui::painting::DrawOp;
 use flui::painting::paint::PaintStyle;
-use flui::testing::scenario::gesture::{Gesture, Pointer, tap_at};
+use flui::testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 use flui::testing::scenario::matcher::{disabled, exists, gone, value_contains};
 use flui::testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui::testing::{LogicalPoint, LogicalRect, Role};
@@ -15,11 +16,11 @@ use flui_driver::trace::TraceOptions;
 use flui_driver::{Locator, StateFilter, TextMatch, Window, expect};
 use flui_inspector::{Player, Recording};
 use rustc_hash::FxHashMap;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::app::{DONE, LookedInto};
-use crate::window::{eventually, filled, fills, line};
+use crate::window::{eventually, filled, fills, line, tap_and_press};
 
 /// A trace of the app of a test, in a directory that goes with it.
 struct Kept {
@@ -53,6 +54,33 @@ impl Kept {
             |options| options.keep_text(true).keep_captures(true),
             count_on,
         )
+    }
+
+    /// A trace whose `answers` to `window.list` were written by hand, the first one to step 1.
+    fn written(answers: impl IntoIterator<Item = Value>) -> Self {
+        let kept = Self::of(1, |options| options, |_window| {});
+        kept.rewrite(|rows| {
+            let header = rows.lines().next().expect("a header");
+            let mut text = format!("{header}\n");
+            for (seq, mut answer) in (1..).zip(answers) {
+                let command =
+                    json!({ "seq": seq, "t_ms": seq, "method": "window.list", "params": {} });
+                answer["seq"] = json!(seq);
+                answer["t_ms"] = json!(seq);
+                let (command, answer) =
+                    (json!({ "command": command }), json!({ "result": answer }));
+                let _ = write!(text, "{command}\n{answer}\n");
+            }
+            text
+        });
+        kept
+    }
+
+    /// Has the rows be what `edit` makes of them.
+    fn rewrite(&self, edit: impl FnOnce(&str) -> String) {
+        let rows = self.dir().join("trace.jsonl");
+        let text = std::fs::read_to_string(&rows).expect("the rows");
+        std::fs::write(&rows, edit(&text)).expect("the rows");
     }
 
     fn dir(&self) -> PathBuf {
@@ -131,6 +159,11 @@ fn outlined(t: &mut Tester, room: LogicalRect) -> usize {
         _ => false,
     });
     outlines.count()
+}
+
+/// The answer of an app without a window.
+fn nothing() -> Value {
+    json!({ "ok": { "windows": [] } })
 }
 
 /// Lists the elements of the window at the place.
@@ -308,22 +341,14 @@ fn a_pointer_on_the_strip_goes_to_the_side_of_the_step_it_is_on() {
 #[test]
 fn a_long_trace_is_gone_through_whole() {
     const STEPS: usize = 3000;
-    let kept = Kept::of(1, |options| options, |_window| {});
-    let rows = kept.dir().join("trace.jsonl");
-    let text = std::fs::read_to_string(&rows).expect("the rows");
-    let header = text.lines().next().expect("a header");
     const FAILED: [usize; 5] = [7, 500, 1003, 1777, 2901];
-    let commands = (1..=STEPS).fold(format!("{header}\n"), |text, seq| {
-        let command = json!({ "seq": seq, "t_ms": seq, "method": "window.list", "params": {} });
-        let result = if FAILED.contains(&seq) {
-            json!({ "seq": seq, "t_ms": seq, "error": { "code": "busy", "message": "not now" } })
+    let kept = Kept::written((1..=STEPS).map(|seq| {
+        if FAILED.contains(&seq) {
+            json!({ "error": { "code": "busy", "message": "not now" } })
         } else {
-            json!({ "seq": seq, "t_ms": seq, "ok": { "windows": [] } })
-        };
-        let (command, result) = (json!({ "command": command }), json!({ "result": result }));
-        format!("{text}{command}\n{result}\n")
-    });
-    std::fs::write(&rows, commands).expect("the rows");
+            nothing()
+        }
+    }));
     let mut t = kept.played();
     at(&mut t, "before Step 7: window.list, took 0 ms, failed");
     let strip = t.rect(&film());
@@ -351,6 +376,142 @@ fn a_long_trace_is_gone_through_whole() {
     t.press_keys(&["End"]);
     at(&mut t, "Step 3000:");
     t.expect(&selected("3000  at"), exists());
+    t.finish();
+}
+
+/// The width of a step times their number may be more than the strip by the last bit of it.
+#[test]
+fn a_drag_past_the_end_of_the_strip_goes_to_the_last_step() {
+    let kept = Kept::written((0..132).map(|_| nothing()));
+    let mut t = kept.played();
+    let strip = t.rect(&film());
+    let on = |x: f64| LogicalPoint::new(strip.x + x, strip.y + strip.height / 2.0);
+    let along = Pointer::touch(on(strip.width / 2.0)).down();
+    let along = along.move_to(on(strip.width + 11.0), Duration::from_millis(200));
+    t.perform(&Gesture::new().pointer(along.up()).build());
+    t.settle();
+    at(&mut t, "before Step 132");
+    t.finish();
+}
+
+/// What comes before a frame is drawn goes on from where the event before it led.
+#[test]
+fn events_of_one_frame_each_go_on_from_the_one_before() {
+    let kept = Kept::whole();
+    let mut t = kept.played();
+    list_elements(&mut t);
+    eventually(&mut t, &element("Label  \"Count 2\""), exists);
+    let (strip, window) = (t.rect(&film()), t.rect(&find::id("picture")));
+    let first = LogicalPoint::new(strip.x + 7.0, strip.y + strip.height / 2.0);
+    let last = LogicalPoint::new(first.x + 56.0, first.y);
+    let tap = |at: LogicalPoint| Pointer::touch(at).down().up();
+    t.tap(&film());
+    t.press_keys(&["End"]);
+    t.perform(&tap_and_press(first, "ArrowRight"));
+    t.settle();
+    at(&mut t, "after Step 2");
+
+    // A click falls on the window of the step that was left: it picks nothing of the other one.
+    t.press_keys(&["End"]);
+    eventually(&mut t, &element("Label  \"Count 2\""), exists);
+    let label = LogicalPoint::new(window.x + 135.0 * window.width / 800.0, window.y + 6.0);
+    let there = Gesture::new().pointer(tap(first)).pointer(tap(label));
+    t.perform(&there.build());
+    let marks = outlined(&mut t, window);
+    assert_eq!(
+        marks, 0,
+        "what the step was about is not marked on it either"
+    );
+    at(&mut t, "before Step 2");
+    eventually(&mut t, &chosen("Counting"), exists);
+    assert_eq!(outlined(&mut t, window), 1);
+
+    // A window that was left and come back to is the one a person is at.
+    t.perform(&tap_and_press(last, "Home"));
+    t.settle();
+    at(&mut t, "before Step 2");
+    assert_eq!(outlined(&mut t, window), 1);
+    t.finish();
+}
+
+/// Another program may have written the trace: a scale of nothing leaves the window its size, a
+/// name as long as it likes the count of the failures its room.
+#[test]
+fn a_header_that_makes_no_sense_leaves_the_window_to_be_seen() {
+    let kept = Kept::whole();
+    kept.rewrite(|rows| {
+        let (header, rest) = rows.split_once('\n').expect("a header");
+        let mut header: Value = serde_json::from_str(header).expect("a header");
+        header["window"]["scale"] = json!(0.0);
+        header["target"]["app"] = json!("Counter ".repeat(200));
+        format!("{header}\n{rest}")
+    });
+    let mut t = kept.played();
+    eventually(&mut t, &find::id("picture").all().first(), exists);
+    let picture = t.rect(&find::id("picture"));
+    assert!(picture.width > 100.0, "{picture:?}");
+    let told = t.rect(&line("4 steps, 1 failed"));
+    let chips = t.rect(&find::id("steps"));
+    assert!(
+        told.width > 60.0 && told.x + told.width <= chips.x,
+        "{told:?}"
+    );
+    t.finish();
+}
+
+/// An answer or a failure may be as long as a file: what is not in view is not built, and a text is
+/// told up to where a person stops reading.
+#[test]
+fn a_step_that_says_more_than_fits_is_told_as_it_is_scrolled_to() {
+    let fields = (0..3000).map(|at| (format!("field{at}"), json!(at)));
+    let fields = json!({ "ok": Value::Object(fields.collect()) });
+    let long = json!({ "error": { "code": "busy", "message": "not now ".repeat(10_000) } });
+    let kept = Kept::written([fields.clone(), long, fields]);
+    let mut t = kept.played();
+    at(&mut t, "before Step 2");
+    t.expect(&line("bytes in all"), exists());
+    t.tap(&find::id("reads"));
+    t.settle();
+    t.tap(&film());
+    t.press_keys(&["Home"]);
+    t.settle();
+    t.expect(&line("field0: 0"), exists());
+    let built = t.find_all(&find::text_containing("field").all()).len();
+    assert!((10..200).contains(&built), "{built} rows are built");
+    // Another step is told from its start, however far down this one was read.
+    let row = t.rect(&line("field0: 0"));
+    let down = Wheel::at(LogicalPoint::new(row.x + 5.0, row.y + 5.0)).scroll(0.0, 3000.0);
+    t.perform(&Gesture::new().wheel(down).build());
+    t.settle();
+    t.expect(&line("field0: 0"), gone());
+    t.press_keys(&["End"]);
+    t.settle();
+    t.expect(&line("sent at: 3 ms"), exists());
+    t.expect(&line("field0: 0"), exists());
+    t.finish();
+}
+
+/// A picture may be missing for one moment of a trace that keeps them, as when the app had none.
+#[test]
+fn a_moment_without_a_picture_is_told_apart_from_a_trace_without_them() {
+    let kept = Kept::whole();
+    kept.rewrite(|rows| {
+        let rows = rows.lines().map(|row| {
+            let mut row: Value = serde_json::from_str(row).expect("a row");
+            if let Some(shown) = row.pointer_mut("/command/shown") {
+                shown["picture"].take();
+            }
+            row.to_string() + "\n"
+        });
+        rows.collect()
+    });
+    let mut t = kept.played();
+    t.expect(&line("No picture"), gone());
+    // What was taken before the first act; the later steps begin with what the one before left.
+    t.tap(&film());
+    t.press_keys(&["Home"]);
+    let none = line("No picture: the trace holds none of it here");
+    eventually(&mut t, &none, exists);
     t.finish();
 }
 
@@ -396,6 +557,13 @@ fn what_does_not_read_of_a_trace_is_told_beside_the_rest() {
     let mut t = kept.played();
     at(&mut t, "before Step 4");
     eventually(&mut t, &line("not read: "), exists);
+    t.expect(&line("No picture: it does not read"), exists());
+    // The element the step was about may well have been there.
+    t.tap(&film());
+    t.press_keys(&["Home"]);
+    let unknown = line("The trace does not hold the window's elements here");
+    eventually(&mut t, &unknown, exists);
+    t.expect(&line("is not in the window here"), gone());
     list_elements(&mut t);
     t.expect(&element("Label  \"Count 2\""), gone());
     t.finish();
@@ -405,12 +573,11 @@ fn what_does_not_read_of_a_trace_is_told_beside_the_rest() {
 #[test]
 fn a_trace_that_was_cut_off_plays_up_to_where_it_ends() {
     let kept = Kept::whole();
-    let rows = kept.dir().join("trace.jsonl");
-    let text = std::fs::read_to_string(&rows).expect("the rows");
-    let lines: Vec<&str> = text.lines().collect();
-    // Without the end and the answer before it.
-    let cut = lines[..lines.len() - 2].join("\n");
-    std::fs::write(&rows, cut + "\n").expect("the rows");
+    kept.rewrite(|rows| {
+        let lines: Vec<&str> = rows.lines().collect();
+        // Without the end and the answer before it.
+        lines[..lines.len() - 2].join("\n") + "\n"
+    });
     let mut t = kept.played();
     at(&mut t, "Step 4");
     t.expect(&line("the trace ends before its session did"), exists());
@@ -425,6 +592,13 @@ fn a_trace_of_a_session_that_did_nothing_says_so() {
     // It looked for the app's windows, and that is all there is to go through.
     at(&mut t, "before Step 1: window.list");
     t.expect(&step("window.list"), exists());
+    t.expect(&line("1 step"), exists());
+    t.tap(&find::id("reads"));
+    t.settle();
+    t.expect(
+        &line("Every step of the trace only reads the app"),
+        exists(),
+    );
     t.finish();
 }
 

@@ -5,12 +5,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use flui::painting::paint::Image as PixelImage;
+use flui_driver::pixels::Image as Pixels;
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::tree::{ElementId, ElementRef, Node, Tree as Snapshot, WindowId};
-use flui_driver::trace::{Difference, Shown, Trace, TraceWindow};
+use flui_driver::trace::{Difference, Shown, Trace};
 use rustc_hash::FxHashMap;
-use serde_json::Value;
 
+use crate::facts::Property;
+use crate::facts::step::{answer, cut};
 use crate::subject::Scene;
 use crate::tree::{Refusal, Stage, Tree};
 
@@ -19,6 +21,8 @@ use crate::tree::{Refusal, Stage, Tree};
 pub struct Recording {
     trace: Trace,
     steps: Vec<Step>,
+    /// Whether it has a picture of any moment.
+    has_pictures: bool,
 }
 
 /// A command of the trace and what it came to.
@@ -39,7 +43,7 @@ pub(crate) struct Step {
     /// The element it was about.
     pub(crate) element: Option<ElementRef>,
     /// What the app answered.
-    pub(crate) answer: Option<Value>,
+    pub(crate) answer: Vec<Property>,
     before: Option<Shown>,
     after: Option<Shown>,
 }
@@ -96,18 +100,13 @@ pub(crate) struct Moment {
     pub(crate) window: Option<WindowId>,
     /// None where the trace does not say what the window showed.
     pub(crate) scene: Option<Scene>,
-    nodes: FxHashMap<ElementId, Node>,
+    /// What each element of the window said about itself; none where the trace does not say which
+    /// there were.
+    pub(crate) nodes: Option<FxHashMap<ElementId, Node>>,
     /// What the step changed, where the trace holds both sides of it.
     pub(crate) difference: Option<Difference>,
     /// What of it does not read: a trace is a directory, which a copy may lack files of.
     pub(crate) unread: Vec<String>,
-}
-
-impl Moment {
-    /// What the window's `element` says about itself.
-    pub(crate) fn node(&self, element: ElementId) -> Option<&Node> {
-        self.nodes.get(&element)
-    }
 }
 
 impl Recording {
@@ -123,23 +122,39 @@ impl Recording {
             seq: step.command.seq,
             at: Duration::from_millis(step.command.t_ms),
             took: step.took(),
-            words: trace.in_words(step.command),
-            failure: step.failure(),
+            words: cut(trace.in_words(step.command)),
+            failure: step.failure().map(cut),
             only_reads: step.only_reads(),
             element: trace.element_of(step),
-            answer: step.result.and_then(|result| result.ok.clone()),
+            answer: step
+                .result
+                .and_then(|result| result.ok.as_ref())
+                .map_or_default(answer),
             before: step.before.cloned(),
             after: step.after().cloned(),
         });
-        let steps = steps.collect();
-        Ok(Self { trace, steps })
+        let steps: Vec<Step> = steps.collect();
+        let has_picture = |step: &Step| {
+            let mut shown = [&step.before, &step.after].into_iter().flatten();
+            shown.any(|shown| shown.picture.is_some())
+        };
+        let has_pictures = steps.iter().any(has_picture);
+        Ok(Self {
+            trace,
+            steps,
+            has_pictures,
+        })
     }
 
-    /// The app, as it introduced itself, or else the trace's directory.
+    /// The app, as it introduced itself, or else the name of the trace's directory.
     #[must_use]
     pub fn name(&self) -> String {
-        let app = self.trace.header().target.app.clone();
-        app.unwrap_or_else(|| self.trace.dir().display().to_string())
+        if let Some(app) = &self.trace.header().target.app {
+            return app.clone();
+        }
+        let dir = self.trace.dir();
+        let name = dir.file_name().unwrap_or(dir.as_os_str());
+        name.display().to_string()
     }
 
     /// The trace itself.
@@ -168,7 +183,7 @@ impl Recording {
         let mut unread = Vec::new();
         let mut tree = |shown: Option<&Shown>| -> Option<Snapshot> {
             self.trace.tree(shown?).unwrap_or_else(|why| {
-                unread.push(why.to_string());
+                unread.push(cut(why.to_string()));
                 None
             })
         };
@@ -185,16 +200,24 @@ impl Recording {
             Side::Before => before,
             Side::After => after,
         };
-        let picture = step.shown(place.side).map(|shown| {
-            let picture = self.trace.picture(shown).unwrap_or_else(|why| {
-                unread.push(why.to_string());
-                None
-            });
-            (shown, picture)
+        let nodes = elements.as_ref().map(|tree| {
+            let nodes = tree.nodes.iter();
+            nodes.map(|node| (node.id, node.node().clone())).collect()
         });
-        let nodes = elements.iter().flat_map(|tree| tree.nodes.iter());
-        let nodes = nodes.map(|node| (node.id, node.node().clone())).collect();
-        let scene = picture.map(|(shown, picture)| self.scene(shown.window, elements, picture));
+        let scene = step.shown(place.side).map(|shown| {
+            let picture = match self.trace.picture(shown) {
+                Ok(Some(picture)) => Ok(picture),
+                Ok(None) if self.has_pictures => Err("the trace holds none of it here".to_owned()),
+                Ok(None) => {
+                    Err("the trace holds none. Record it with --keep-captures to see one".into())
+                }
+                Err(why) => {
+                    unread.push(cut(why.to_string()));
+                    Err("it does not read".into())
+                }
+            };
+            self.scene(shown.window, elements, picture)
+        });
         Some(Moment {
             place,
             window: step.shown(place.side).map(|shown| shown.window),
@@ -205,37 +228,39 @@ impl Recording {
         })
     }
 
-    /// `window` with its `elements` and its `picture`, as far as the trace holds them.
+    /// `window` with its `elements` and its `picture`, or why there is none.
     fn scene(
         &self,
         window: WindowId,
         elements: Option<Snapshot>,
-        picture: Option<flui_driver::pixels::Image>,
+        picture: Result<Pixels, String>,
     ) -> Scene {
         let stage = Stage { run: None, window };
         let main = self.trace.header().window;
         // Another window of the app is most often on the same display.
-        let scale = main.map_or(1.0, |main| main.scale).max(f64::MIN_POSITIVE);
+        let scale = main
+            .map(|main| main.scale)
+            .filter(|&scale| is_length(scale));
+        let scale = scale.unwrap_or(1.0);
+        let in_window =
+            |(width, height)| LogicalSize::new(f64::from(width) / scale, f64::from(height) / scale);
         // The elements are where they are in the window itself, whatever size its picture has.
         let root = elements.as_ref().and_then(|tree| tree.nodes.iter().next());
         let root = root.and_then(|root| root.surface_rect);
-        let size = root
-            .map(|root| (root.width, root.height))
-            .filter(|&(width, height)| width > 0 && height > 0)
-            .or_else(|| Some((picture.as_ref()?.width(), picture.as_ref()?.height())))
-            .map(|(width, height)| {
-                LogicalSize::new(f64::from(width) / scale, f64::from(height) / scale)
-            });
-        let of_main = |main: TraceWindow| LogicalSize::new(main.width, main.height);
-        let size = size.or(main.map(of_main)).unwrap_or_default();
-        let picture = match picture {
-            Some(picture) => {
-                let (width, height) = (picture.width(), picture.height());
-                PixelImage::try_from_rgba8(width, height, picture.into_rgba())
-                    .map_err(|error| error.to_string())
-            }
-            None => Err("the trace holds none. Record it with --keep-captures to see one".into()),
-        };
+        let root = root.map(|root| (root.width, root.height));
+        let pixels = picture.as_ref().ok();
+        let pixels = pixels.map(|pixels| (pixels.width(), pixels.height()));
+        let main = main.map(|main| LogicalSize::new(main.width, main.height));
+        let size = [root.map(in_window), pixels.map(in_window), main]
+            .into_iter()
+            .flatten()
+            .find(|size| is_length(size.width) && is_length(size.height))
+            .unwrap_or_default();
+        let picture = picture.and_then(|pixels| {
+            let (width, height) = (pixels.width(), pixels.height());
+            PixelImage::try_from_rgba8(width, height, pixels.into_rgba())
+                .map_err(|error| error.to_string())
+        });
         let tree = match elements {
             Some(elements) => Tree::recorded(stage, elements, size, scale),
             None => Tree::empty(stage),
@@ -246,4 +271,9 @@ impl Recording {
         });
         Scene::recorded(size, tree, picture)
     }
+}
+
+/// Whether something can be as long as `length`, or be scaled by it: a trace may say anything.
+fn is_length(length: f64) -> bool {
+    length.is_finite() && length > 0.0
 }

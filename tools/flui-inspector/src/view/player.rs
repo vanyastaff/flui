@@ -1,6 +1,7 @@
 //! The player's window: a bar, under it the steps of a trace or the elements of its window, the picture
 //! and what the step came to, and all the steps as a strip under them.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use flui::painting::typography::{FontWeight, TextOverflow, TextStyle};
@@ -127,30 +128,29 @@ impl StatelessView for Bar {
         let deck = &self.deck;
         let steps = deck.steps();
         let failed = steps.iter().filter(|step| step.failure.is_some()).count();
-        let (told, ink) = match (deck.recording.trace().is_complete(), failed) {
-            (true, 0) => (format!("{} steps", steps.len()), colors.on_surface_variant),
-            (true, _) => (
-                format!("{} steps, {failed} failed", steps.len()),
-                colors.error,
-            ),
-            (false, _) => (
-                format!(
-                    "{} steps, {failed} failed; the trace ends before its session did",
-                    steps.len()
-                ),
-                colors.error,
-            ),
+        let mut told = match steps.len() {
+            1 => "1 step".to_owned(),
+            count => format!("{count} steps"),
         };
+        let is_whole = deck.recording.trace().is_complete();
+        let ink = if failed == 0 && is_whole {
+            colors.on_surface_variant
+        } else {
+            let _ = write!(told, ", {failed} failed");
+            colors.error
+        };
+        if !is_whole {
+            told.push_str("; the trace ends before its session did");
+        }
+        let line = |text: String, style| {
+            let text = Text::new(text).max_lines(1).style(style);
+            text.overflow(TextOverflow::Ellipsis)
+        };
+        let bold = small(colors.on_surface).with_font_weight(FontWeight::BOLD);
+        // An app may call itself anything: what the trace came to has the more room of the two.
         let name = Row::new((
-            Text::new(deck.recording.name())
-                .max_lines(1)
-                .style(small(colors.on_surface).with_font_weight(FontWeight::BOLD)),
-            Flexible::new(
-                Text::new(told)
-                    .max_lines(1)
-                    .overflow(TextOverflow::Ellipsis)
-                    .style(small(ink)),
-            ),
+            Flexible::new(line(deck.recording.name(), bold)),
+            Flexible::new(line(told, small(ink))).flex(2),
         ))
         .spacing(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Center);

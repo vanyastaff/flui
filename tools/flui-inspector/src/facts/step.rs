@@ -37,31 +37,31 @@ pub(crate) fn summary(step: &Step) -> String {
     format!("Step {}: {}, {}{failed}", step.seq, step.words, took(step))
 }
 
-/// What the app answered `step`, a property for each of its fields.
-pub(crate) fn answer(step: &Step) -> Vec<Property> {
-    match &step.answer {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Object(fields)) => fields
+/// What the app answered, a property for each field of `answer`.
+pub(crate) fn answer(answer: &Value) -> Vec<Property> {
+    let text = |value: &Value| match value {
+        Value::String(text) => cut(text.clone()),
+        value => cut(value.to_string()),
+    };
+    match answer {
+        Value::Null => Vec::new(),
+        Value::Object(fields) => fields
             .iter()
             .map(|(name, value)| Property::new(name, text(value)))
             .collect(),
-        Some(value) => vec![Property::new("answer", text(value))],
+        value => vec![Property::new("answer", text(value))],
     }
 }
 
-/// The most characters of an answer that are shown: a tree of a window is as long as it likes, and
-/// stands beside the step itself.
+/// The most characters that are shown of one text of a trace.
 const LONGEST: usize = 500;
 
-/// `value` as a person reads it, cut where it is long.
-fn text(value: &Value) -> String {
-    let whole = match value {
-        Value::String(text) => text.clone(),
-        value => value.to_string(),
-    };
-    match whole.char_indices().nth(LONGEST) {
-        Some((cut, _)) => format!("{}… {} bytes in all", &whole[..cut], whole.len()),
-        None => whole,
+/// `text` up to where it gets too long to be read, or to be laid out while a person goes along the
+/// trace: the tree of a window is an answer too.
+pub(crate) fn cut(text: String) -> String {
+    match text.char_indices().nth(LONGEST) {
+        Some((cut, _)) => format!("{}… {} bytes in all", &text[..cut], text.len()),
+        None => text,
     }
 }
 

@@ -6,10 +6,12 @@ use flui::geometry::Rect;
 use flui::painting::DrawOp;
 use flui::painting::paint::PaintStyle;
 use flui::prelude::Color;
-use flui::testing::LogicalRect;
 use flui::testing::scenario::find::Quantity;
+use flui::testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui::testing::scenario::matcher::Matcher;
 use flui::testing::scenario::{Find, Tester, find};
+use flui::testing::{LogicalPoint, LogicalRect};
+use flui_driver::protocol::input::ActionSequence;
 
 /// Waits, in real time, until `find` is as `matcher` says: the app is a thread of its own, and
 /// what it tells takes a moment to come. The window need not settle: while there is no app it asks
@@ -57,4 +59,13 @@ pub fn fills(t: &mut Tester, room: LogicalRect) -> Vec<(Rect, Color)> {
                 && rect.height() * rect.width() < room.height * room.width * 1.01
         })
         .collect()
+}
+
+/// A tap at `at`, and `key` pressed before a frame shows what came of it.
+pub fn tap_and_press(at: LogicalPoint, key: &str) -> ActionSequence {
+    // A tick for each: the finger comes, goes down and goes up, and the key is pressed in the last.
+    let tap = Pointer::touch(at).down().up();
+    let keys = Keys::new().hold(Duration::ZERO).hold(Duration::ZERO);
+    let keys = keys.down(key).up(key);
+    Gesture::new().pointer(tap).keys(keys).build()
 }

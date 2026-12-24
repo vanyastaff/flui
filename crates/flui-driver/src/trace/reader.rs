@@ -189,7 +189,9 @@ impl Trace {
         let mut rows = Vec::new();
         let mut complete = false;
         let mut open: BTreeSet<u64> = BTreeSet::new();
-        let mut sent: BTreeSet<u64> = BTreeSet::new();
+        // The number of the last command. A driver counts them up, and whoever goes through a trace
+        // by its numbers relies on that.
+        let mut last: Option<u64> = None;
         let mut number: u64 = 1;
         loop {
             number += 1;
@@ -229,12 +231,13 @@ impl Trace {
                 .map_err(|error| bad(number, format!("not a row: {error}")))?;
             match &row {
                 Row::Command(command) => {
-                    if !sent.insert(command.seq) {
+                    if let Some(last) = last.filter(|&last| last >= command.seq) {
                         return Err(bad(
                             number,
-                            format!("a second command numbered {}", command.seq),
+                            format!("a command numbered {} after {last}", command.seq),
                         ));
                     }
+                    last = Some(command.seq);
                     open.insert(command.seq);
                 }
                 Row::Result(result) => {

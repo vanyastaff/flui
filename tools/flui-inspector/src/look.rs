@@ -26,11 +26,66 @@ pub(crate) enum Way {
     On,
 }
 
+/// What there is to see of the window now. Two are equal when they are the same scene or nothing for
+/// the same reason.
+#[derive(Debug, Clone)]
+pub(crate) enum SceneNow {
+    /// The window as it is where a person looks.
+    Here(Rc<Scene>),
+    /// The window as it was where a person looked before. It stays until the other one is read, and
+    /// nothing is marked on it or picked from it: a node there is not where it is now.
+    Left(Rc<Scene>),
+    /// None, and what is said in its place.
+    Absent(&'static str),
+}
+
+impl PartialEq for SceneNow {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Here(this), Self::Here(other)) | (Self::Left(this), Self::Left(other)) => {
+                Rc::ptr_eq(this, other)
+            }
+            (Self::Absent(this), Self::Absent(other)) => this == other,
+            _ => false,
+        }
+    }
+}
+
+impl SceneNow {
+    /// The scene to draw, or what is said in its place.
+    pub(crate) fn scene(&self) -> Result<&Rc<Scene>, &'static str> {
+        match self {
+            Self::Here(scene) | Self::Left(scene) => Ok(scene),
+            Self::Absent(why) => Err(why),
+        }
+    }
+
+    pub(crate) const fn is_here(&self) -> bool {
+        matches!(self, Self::Here(_))
+    }
+
+    /// The same as a person goes elsewhere.
+    pub(crate) fn left(&self) -> Self {
+        match self {
+            Self::Here(scene) | Self::Left(scene) => Self::Left(Rc::clone(scene)),
+            Self::Absent(why) => Self::Absent(why),
+        }
+    }
+
+    /// The same as a person comes back before another one was read.
+    pub(crate) fn back(&self) -> Self {
+        match self {
+            Self::Here(scene) | Self::Left(scene) => Self::Here(Rc::clone(scene)),
+            Self::Absent(why) => Self::Absent(why),
+        }
+    }
+}
+
 /// The signals the panes of the tree and the picture read and write, whether the scene is of an app
 /// that runs or of a trace. Two are equal when they are the same one.
 #[derive(Debug, Clone)]
 pub(crate) struct Look {
-    pub(crate) scene: Signal<Option<Rc<Scene>>>,
+    pub(crate) scene: Signal<SceneNow>,
     /// The tree that is listed.
     pub(crate) tree: Signal<TreeKind>,
     /// Which widgets are listed; the other trees are listed whole.
@@ -40,8 +95,6 @@ pub(crate) struct Look {
     pub(crate) pointed: Signal<Option<Pick>>,
     /// Rung when a person asked for something that has to be read.
     pub(crate) asked: Rc<Notify>,
-    /// What is said in place of a scene that is not there.
-    pub(crate) absent: &'static str,
 }
 
 impl PartialEq for Look {
@@ -51,7 +104,7 @@ impl PartialEq for Look {
 }
 
 impl Look {
-    /// A look at `tree` with `chosen` in it, which says `absent` while there is no scene.
+    /// A look at `tree` with `chosen` in it, which says `absent` until there is a scene.
     pub(crate) fn at(
         ctx: &dyn LifecycleContext,
         tree: TreeKind,
@@ -59,13 +112,12 @@ impl Look {
         absent: &'static str,
     ) -> Self {
         Self {
-            scene: ctx.signal(None),
+            scene: ctx.signal(SceneNow::Absent(absent)),
             tree: ctx.signal(tree),
             widgets: ctx.signal(Listed::Own),
             chosen: ctx.signal(chosen),
             pointed: ctx.signal(None),
             asked: Rc::new(Notify::new()),
-            absent,
         }
     }
 
@@ -92,6 +144,18 @@ impl Look {
         Ok(())
     }
 
+    /// Chooses what a person picked of the scene they see, a node or nothing.
+    pub(crate) fn pick(
+        &self,
+        ctx: &mut EventContext<'_>,
+        node: Option<Pick>,
+    ) -> Result<(), SignalError> {
+        if self.scene.peek(ctx, SceneNow::is_here)? {
+            self.choose(ctx, node.map(Chosen::Node))?;
+        }
+        Ok(())
+    }
+
     /// The node that is chosen, for a view that shows where it is.
     pub(crate) fn chosen_node(&self, ctx: &dyn BuildContext) -> Option<Pick> {
         match self.chosen.get(ctx)? {
@@ -106,7 +170,8 @@ impl Look {
         ctx: &mut EventContext<'_>,
         node: Option<Pick>,
     ) -> Result<(), SignalError> {
-        self.pointed.set_if_changed(ctx, node)?;
+        let is_here = self.scene.peek(ctx, SceneNow::is_here)?;
+        self.pointed.set_if_changed(ctx, node.filter(|_| is_here))?;
         Ok(())
     }
 

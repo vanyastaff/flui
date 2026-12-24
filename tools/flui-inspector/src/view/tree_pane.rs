@@ -19,7 +19,7 @@ use rustc_hash::FxHashMap;
 
 use super::scrolling::{reveal, scroll_to};
 use super::{Notice, POINTED};
-use crate::look::{Chosen, Look};
+use crate::look::Look;
 use crate::outline::{Chain, Outline};
 use crate::tree::{Answer, Handle, Item, Listed, Pick, Stage, Tree, TreeKind, is_same_answer};
 
@@ -39,12 +39,15 @@ impl StatelessView for TreePane {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let look = &self.look;
         let kind = look.tree.get(ctx);
-        let Some(scene) = look.scene.get(ctx) else {
-            return Notice::new(look.absent).boxed();
+        let now = look.scene.get(ctx);
+        let scene = match now.scene() {
+            Ok(scene) => scene,
+            Err(why) => return Notice::new(why).boxed(),
         };
         let forest = &scene.forest;
         let widgets = look.widgets.get(ctx);
-        let shown = look.chosen_node(ctx).and_then(|selected| {
+        let chosen = look.chosen_node(ctx).filter(|_| now.is_here());
+        let shown = chosen.and_then(|selected| {
             let row = forest.listed(&selected, kind, widgets)?;
             Some(row.handle.clone())
         });
@@ -351,7 +354,7 @@ impl StatelessView for NodeRow {
         });
         let select = {
             let (look, node) = (self.look.clone(), self.node.clone());
-            move |ctx: &mut EventContext<'_>| look.choose(ctx, Some(Chosen::Node(node.clone())))
+            move |ctx: &mut EventContext<'_>| look.pick(ctx, Some(node.clone()))
         };
         let enter = {
             let (look, node) = (self.look.clone(), self.node.clone());

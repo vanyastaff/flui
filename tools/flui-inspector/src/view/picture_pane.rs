@@ -19,7 +19,7 @@ use flui::view::SignalError;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect, LogicalSize};
 
 use super::{Notice, POINTED};
-use crate::look::{Chosen, Look};
+use crate::look::{Chosen, Look, SceneNow};
 use crate::subject::Scene;
 use crate::tree::{Pick, Tree};
 
@@ -34,8 +34,10 @@ pub(super) struct PicturePane {
 
 impl StatelessView for PicturePane {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let Some(scene) = self.look.scene.get(ctx) else {
-            return Notice::new(self.look.absent).boxed();
+        let now = self.look.scene.get(ctx);
+        let scene = match now.scene() {
+            Ok(scene) => Rc::clone(scene),
+            Err(why) => return Notice::new(why).boxed(),
         };
         let look = self.look.clone();
         Padding::all(12.0)
@@ -212,8 +214,7 @@ impl Picture {
             .filter(|_| is_again)
             .and_then(|selected| found.iter().position(|node| node.is_same_node(&selected)))
             .map_or(0, |at| (at + 1) % found.len());
-        self.look
-            .choose(ctx, found.get(next).cloned().map(Chosen::Node))
+        self.look.pick(ctx, found.get(next).cloned())
     }
 }
 
@@ -289,8 +290,9 @@ impl StatelessView for Marks {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
         let colors = &theme.color_scheme;
+        let is_here = self.look.scene.with(ctx, SceneNow::is_here);
         let mark = |node: Option<Pick>| {
-            let item = self.scene.forest.get(&node?)?;
+            let item = self.scene.forest.get(&node.filter(|_| is_here)?)?;
             let shown = item.shown?;
             Some(Mark {
                 rect: self.fit.to_pane(&shown.rect),

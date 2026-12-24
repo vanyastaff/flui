@@ -70,8 +70,9 @@ struct WindowChoice {
 
 impl StatelessView for WindowChoice {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let scene = self.desk.look.scene.get(ctx);
-        let windows = scene.as_ref().map_or(&[][..], |scene| &scene.windows);
+        let now = self.desk.look.scene.get(ctx);
+        let scene = now.scene().ok();
+        let windows = scene.map_or(&[][..], |scene| &scene.windows);
         let choices: Vec<FilterChip> = scene
             .iter()
             .filter(|_| windows.len() > 1)

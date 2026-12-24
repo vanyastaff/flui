@@ -14,7 +14,7 @@ use flui_inspector::Inspector;
 use flui_runtime::snapshot::WindowSnapshotRefusal;
 
 use crate::app::LookedInto;
-use crate::window::{eventually, filled, line};
+use crate::window::{eventually, filled, line, tap_and_press};
 
 /// The app, and the inspector's window once it has read it.
 fn inspecting() -> (LookedInto, Tester) {
@@ -504,6 +504,30 @@ fn a_frame_tells_the_click_the_gesture_and_the_code_that_led_to_it() {
     t.tap(&row("Caption"));
     t.settle();
     t.expect(&heading("Widgets", "Caption"), exists());
+    t.finish();
+}
+
+/// A key that comes before the click is shown goes on from the frame that was clicked.
+#[test]
+fn a_key_goes_on_from_the_frame_of_the_click_before_it() {
+    let (mut app, mut t) = inspecting();
+    for count in 1..=3 {
+        app.count_to(count);
+    }
+    eventually(&mut t, &row("Text  \"Count 3\""), exists);
+    let_come(&mut t);
+    let strip = t.rect(&frames());
+    let last = LogicalPoint::new(strip.x + strip.width - 2.0, strip.y + strip.height / 2.0);
+    t.perform(&tap_at(last));
+    t.press_keys(&["ArrowLeft"]);
+    t.settle();
+    let before_the_last = told(&mut t);
+    t.press_keys(&["Home"]);
+    t.settle();
+    assert_ne!(told(&mut t), before_the_last);
+    t.perform(&tap_and_press(last, "ArrowLeft"));
+    t.settle();
+    assert_eq!(told(&mut t), before_the_last);
     t.finish();
 }
 

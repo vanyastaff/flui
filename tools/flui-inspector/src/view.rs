@@ -1,6 +1,7 @@
 //! The inspector's window: a bar, under it the tree, the picture and the properties, and the app's
 //! last frames under them.
 
+mod along;
 mod bar;
 mod facts_pane;
 mod film_pane;

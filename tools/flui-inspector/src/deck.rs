@@ -9,7 +9,7 @@ use flui::view::background::{Background, BackgroundCapability};
 use flui::view::{SignalError, SignalWriteExt, WriterSource};
 use flui_driver::protocol::tree::{ElementId, ElementRef};
 
-use crate::look::{Chosen, Look, Way};
+use crate::look::{Chosen, Look, SceneNow, Way};
 use crate::recording::{Moment, Place, Recording, Side, Step};
 use crate::tree::{Pick, TreeKind};
 
@@ -45,6 +45,9 @@ impl Reel {
         (before, self.step(self.rows(|listed| listed <= step)))
     }
 }
+
+/// What is said until the first window of the trace is read.
+const READING: &str = "Reading the trace…";
 
 /// The signals the panes of the player read and write. Two decks are equal when they are the same
 /// one.
@@ -93,13 +96,16 @@ impl Deck {
             .unwrap_or(0);
         let place = recording.place(first, Side::Before);
         let element = steps.get(first).and_then(|step| step.element);
+        let hands = ctx
+            .capability::<BackgroundCapability>()
+            .ok()
+            .zip(ctx.async_driver());
+        let absent = match hands {
+            Some(_) => READING,
+            None => "This window has no background work to read the trace with.",
+        };
         let deck = Self {
-            look: Look::at(
-                ctx,
-                TreeKind::Semantics,
-                element.map(pick),
-                "The trace does not hold what the window showed here.",
-            ),
+            look: Look::at(ctx, TreeKind::Semantics, element.map(pick), absent),
             place: ctx.signal(place),
             moment: ctx.signal(None),
             // A trace that only read has nothing else to go through.
@@ -109,38 +115,56 @@ impl Deck {
             acts,
             recording,
         };
-        let background = ctx.capability::<BackgroundCapability>().ok();
-        let reading = background
-            .zip(ctx.async_driver())
-            .map(|(background, tasks)| {
-                let reading = deck.clone().read(background, ctx.writer_source());
-                tasks.spawn_local(Box::pin(async move {
-                    // Refused only once the player's element has gone, and this task goes with it.
-                    let _ = reading.await;
-                }))
-            });
+        let reading = hands.map(|(background, tasks)| {
+            let reading = deck.clone().read(background, ctx.writer_source());
+            tasks.spawn_local(Box::pin(async move {
+                // Refused only once the player's element has gone, and this task goes with it.
+                let _ = reading.await;
+            }))
+        });
         (deck, reading)
     }
 
     /// Reads each place a person goes to, one after another: while they drag through the trace the
     /// window follows as fast as it is read.
     async fn read(self, background: Background, writer: WriterSource) -> Result<(), SignalError> {
-        let mut shown = None;
+        let scene = self.look.scene;
+        let mut read = None;
         loop {
-            let place = writer.write(|ctx| self.place.peek(ctx, |place| *place))?;
-            if shown == Some(place) {
+            let place = writer.write(|ctx| {
+                let place = self.place.peek(ctx, |place| *place)?;
+                let now = scene.peek(ctx, |now| match now {
+                    now if read == Some(place) => now.back(),
+                    SceneNow::Absent(_) => SceneNow::Absent(READING),
+                    now => now.clone(),
+                })?;
+                scene.set_if_changed(ctx, now)?;
+                Ok::<_, SignalError>(place)
+            })?;
+            if read == Some(place) {
                 self.look.asked.notified().await;
                 continue;
             }
             let recording = Arc::clone(&self.recording);
-            let read = background.compute(move || recording.moment(place));
-            // One whose reading was lost has nothing to show, as one that the trace does not hold.
-            let mut moment = read.into_future().await.ok().flatten();
-            shown = Some(place);
+            let moment = background.compute(move || recording.moment(place));
+            let (moment, now) = match moment.into_future().await {
+                Ok(Some(mut moment)) => {
+                    let now = match moment.scene.take() {
+                        Some(scene) => SceneNow::Here(Rc::new(scene)),
+                        None => {
+                            SceneNow::Absent("The trace does not hold what the window showed here.")
+                        }
+                    };
+                    (Some(Rc::new(moment)), now)
+                }
+                Ok(None) => (None, SceneNow::Absent("The trace holds no step.")),
+                Err(_) => (None, SceneNow::Absent("Reading this step broke off.")),
+            };
+            read = Some(place);
             writer.write(|ctx| {
-                let scene = moment.as_mut().and_then(|moment| moment.scene.take());
-                self.look.scene.set(ctx, scene.map(Rc::new))?;
-                self.moment.set(ctx, moment.map(Rc::new))
+                let is_there = self.place.peek(ctx, |at| *at == place)?;
+                scene.set(ctx, if is_there { now } else { now.left() })?;
+                self.moment.set(ctx, moment)
             })?;
         }
     }
@@ -161,6 +185,8 @@ impl Deck {
             return Ok(());
         }
         self.place.set(ctx, place)?;
+        let left = self.look.scene.peek(ctx, SceneNow::left)?;
+        self.look.scene.set_if_changed(ctx, left)?;
         self.look.pointed.set(ctx, None)?;
         if place.step != was.step {
             let element = self.steps()[place.step].element;

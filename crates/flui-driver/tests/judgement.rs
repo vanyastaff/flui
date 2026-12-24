@@ -43,7 +43,7 @@ fn a_check_that_did_not_pass_says_why() {
         (
             "app.reload",
             json!({ "outcome": { "failed": { "diagnostics": [], "omitted": 0 } }, "elapsed_ms": 4 }),
-            Some("the build failed; the errors are above"),
+            Some("the build failed"),
         ),
         (
             "app.explore",

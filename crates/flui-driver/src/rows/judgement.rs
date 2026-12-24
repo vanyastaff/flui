@@ -59,7 +59,7 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
             }
         }
         "app.reload" => match read::<ReloadReport>(answer)?.outcome {
-            Reloaded::Failed(_) => Some("the build failed; the errors are above".into()),
+            Reloaded::Failed(_) => Some("the build failed".into()),
             _ => None,
         },
         "app.explore" => {

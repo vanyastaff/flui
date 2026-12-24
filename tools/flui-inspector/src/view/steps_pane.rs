@@ -24,7 +24,11 @@ impl StatelessView for StepsPane {
         let deck = self.deck.clone();
         let reads = deck.reads.get(ctx);
         if deck.reel(reads).len() == 0 {
-            return Notice::new("The trace holds no step.").boxed();
+            let nothing = match deck.steps() {
+                [] => "The trace holds no step.",
+                _ => "Every step of the trace only reads the app. \"Readings\" lists them.",
+            };
+            return Notice::new(nothing).boxed();
         }
         let step = deck.place.get(ctx).step;
         Rows { deck, reads, step }.boxed()
