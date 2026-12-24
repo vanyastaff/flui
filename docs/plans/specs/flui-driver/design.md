@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.68","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.68","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.69","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.69","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 → {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
@@ -239,6 +239,8 @@ pub struct InspectNode { pub id: InspectHandle, pub kind: String, pub fields: Ve
                          pub omitted_children: u32 }   // in a `Preorder`: one list, each node with its depth
 pub struct InspectShown { pub rect: LogicalRect, pub visible: Option<LogicalRect>,
                           pub opacity: f64, pub order: u32 }   // in the window, after its last frame
+pub struct InspectReading { pub nodes: Preorder<InspectNode>, pub truncated: bool,
+                            pub frame: Option<u64> }   // the last frame in it, as `window.frame` numbers it
 pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
                         pub scale: f64, pub frame: Option<u64>,
                         pub region: Option<LogicalRect>, pub blob: BlobRef,
@@ -960,11 +962,21 @@ becomes a cannot-verify check, never a failure.
   can end before the caller's next call, which tools reach beyond the app, which MCP revisions are
   served and how events reach a client is ADR-0421 §7 to §10.
 - **Inspector:** `flui inspect` starts `tools/flui-inspector`. It is a FLUI app with material
-  widgets, built on `flui-driver`, with tree panes for semantics, widgets, render and layers
-  linked by the `links` ids; a live presented-frame view with click-to-pick (`element.actionability`
-  at the point gives the hit node) and highlight; a properties pane; a timeline of frames, input
-  journal entries and arena decisions from `events.subscribe`; and a trace player scrubbing
-  `trace.jsonl` with its evidence. It has its own scenario suite driven by `flui-driver`.
+  widgets, built on `flui-driver`: one pane lists the semantics, widget, render or layer tree, whose
+  nodes are joined by the `links` ids; one shows the presented frame, where a click picks and a node
+  is marked; one lists the properties of the selected node and its counterparts. A timeline of
+  frames, input journal entries and arena decisions from `events.subscribe`, and a trace player
+  scrubbing `trace.jsonl` with its evidence, follow.
+  - A click is answered from the rectangles of the reading that is shown (`InspectNode::shown`), so
+    it picks what the person sees, also on an app that moved on; a second click there picks what is
+    behind. Asking the app (`element.actionability`) answers for its frame now, and for elements that
+    act alone.
+  - It reads as an observer on a background thread, a frame at a time and with a rest of four times
+    what the reading took, so an app that is animating spends at most a fifth of its time on it.
+  - It is built from the FLUI sources the project depends on, so it speaks the app's protocol, and
+    it finds the app through the session file (`flui_driver::session`), anew for each connection.
+  - Its scenario suite runs headless, over an app of its own.
+
   When a FLUI defect breaks the inspector, the CLI is the fallback that renders nothing with FLUI:
   `flui drive window snapshot`, `inspect widget-tree|render-tree|layer-tree --json`, `window screenshot -o` and
   `trace show` cover everything the inspector shows except picking on a live image.

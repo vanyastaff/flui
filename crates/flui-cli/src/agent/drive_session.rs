@@ -304,7 +304,7 @@ impl Session {
         trace: Option<TraceOptions>,
         connect: impl FnOnce(&Credentials) -> CliResult<Driver>,
     ) -> CliResult<Self> {
-        let app = Credentials::find(session).map_err(CliError::Missing)?;
+        let app = super::find(session)?;
         let Some(place) = Place::of(session) else {
             return Err(CliError::Unsupported {
                 what: "a drive session of an app the environment names".into(),

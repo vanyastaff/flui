@@ -393,7 +393,7 @@ fn start_agent_session(
     };
     let start = std::env::current_dir().context("could not read current directory")?;
     let workspace = find_workspace_root(&start);
-    let target_dir = agent::target_dir_override();
+    let target_dir = flui_driver::session::target_dir_override();
     let mut session = match target {
         Target::Android(device) => Session::create_forwarded(
             &start,
@@ -418,7 +418,7 @@ fn start_agent_session(
         .expect("BUG: every session `--agent` opens is listed")
         .to_owned();
     ui::success(format!(
-        "Agent session: {} (connect with `flui mcp`)",
+        "Agent session: {} (`flui mcp` drives it, `flui inspect` shows it)",
         style(file.display()).cyan()
     ))?;
     let mut ready = serde_json::json!({
@@ -432,7 +432,7 @@ fn start_agent_session(
         (agent::Endpoint::Local(address), Target::Browser(_)) => {
             ready["relayed"] = serde_json::json!(address);
         }
-        (agent::Endpoint::Local(_), _) => {}
+        _ => {}
     }
     let run_endpoint = if serves_reloads {
         serve_reloads(&mut session, target.starts_its_own_process())?

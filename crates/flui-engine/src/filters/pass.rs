@@ -132,6 +132,7 @@ pub(crate) fn create_fullscreen_replace_pipeline(
 /// Inputs for encoding a vertex-less fullscreen filter pass with the canonical
 /// 3-binding group-0 layout (`0`: uniform block, `1`: source 2D texture view,
 /// `2`: sampler).
+#[derive(Clone, Copy)]
 pub(crate) struct SingleSourceFilterPass<'a> {
     pub(crate) label: &'static str,
     pub(crate) pipeline: &'a wgpu::RenderPipeline,
@@ -140,7 +141,6 @@ pub(crate) struct SingleSourceFilterPass<'a> {
     pub(crate) uniform_bytes: &'a [u8],
     pub(crate) source: &'a wgpu::TextureView,
     pub(crate) target: &'a PassTarget,
-    pub(crate) timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
 }
 
 /// Allocate `pass.uniform_bytes` from `uniform_pool`, bind group 0, and encode a
@@ -171,19 +171,22 @@ pub(crate) fn encode_single_source_filter(
             },
         ],
     });
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(pass.label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &pass.target.view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: pass.target.ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: pass.timestamp_writes,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let mut render_pass = encoder.begin_named_pass(
+        pass.label,
+        &wgpu::RenderPassDescriptor {
+            label: Some(pass.label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &pass.target.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: pass.target.ops,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    );
     render_pass.set_pipeline(pass.pipeline);
     render_pass.set_bind_group(0, &bind_group, &[]);
     render_pass.draw(0..3, 0..1);

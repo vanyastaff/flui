@@ -1364,10 +1364,9 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
             painter.draw_image(image, dst, BlendMode::SrcOver);
         }
         let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
-        let (timed, scopes) = ring
+        let timed = ring
             .begin(&mut encoder, epoch)
             .expect("timestamp ring entry available after synchronous poll");
-        painter.lend_pass_scopes(scopes);
         painter
             .render_to_view_with_load(
                 &target_view,
@@ -1375,8 +1374,7 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
                 &mut encoder,
             )
             .expect("encode draw");
-        let scopes = painter.take_pass_scopes();
-        ring.end(&mut encoder, timed, scopes.as_ref());
+        ring.end(&mut encoder, timed);
         let sub = painter.submit_encoder(encoder).expect("submit draw");
         ring.submitted(timed);
         painter.finish_frame();
@@ -1430,8 +1428,7 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
         painter.sample_images_for(4.0);
         crate::painter::scene3d::record_spatial_draw(&mut painter, dst, placement, |_, _| {});
         let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
-        let (timed, scopes) = ring.begin(&mut encoder, epoch).expect("ring entry");
-        painter.lend_pass_scopes(scopes);
+        let timed = ring.begin(&mut encoder, epoch).expect("ring entry");
         painter
             .render_to_view_with_load(
                 &target_view,
@@ -1439,8 +1436,7 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
                 &mut encoder,
             )
             .expect("encode card draw");
-        let scopes = painter.take_pass_scopes();
-        ring.end(&mut encoder, timed, scopes.as_ref());
+        ring.end(&mut encoder, timed);
         let sub = painter.submit_encoder(encoder).expect("submit card draw");
         ring.submitted(timed);
         painter.finish_frame();

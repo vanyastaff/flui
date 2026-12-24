@@ -57,6 +57,8 @@ pub mod pixels;
 pub mod projection;
 pub mod rows;
 pub mod scenario;
+#[cfg(any(unix, windows))]
+pub mod session;
 pub mod steps;
 #[cfg(all(feature = "testing", any(unix, windows)))]
 pub mod testing;

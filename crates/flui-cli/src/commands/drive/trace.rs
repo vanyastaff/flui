@@ -290,7 +290,7 @@ fn replay(dir: &Path, session: Option<&Path>) -> CliResult<()> {
                 .into(),
         ));
     }
-    let mut driver = super::connect_to_drive(&super::app(session)?)?;
+    let mut driver = super::connect_to_drive(&crate::agent::find(session)?)?;
     let mut report = trace::replay(&trace, &mut driver).map_err(|error| {
         CliError::Refused(format!("the trace was not replayed: {}", printable(&error)))
     })?;

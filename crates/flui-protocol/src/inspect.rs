@@ -31,6 +31,15 @@ impl InspectHandle {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The name of the render object at `slot`, the `generation`th that stood there.
+    pub(crate) fn render_object(slot: u32, generation: u32) -> Self {
+        Self(if generation > 1 {
+            format!("r{slot}.{generation}").into()
+        } else {
+            format!("r{slot}").into()
+        })
+    }
 }
 
 impl fmt::Display for InspectHandle {
@@ -531,6 +540,14 @@ pub struct InspectReading {
     /// Whether the depth or node budget left anything out; each cut node counts its
     /// `omitted_children`.
     pub truncated: bool,
+    /// The window's last frame that is in what was read, by its number in `window.frame`: once a
+    /// later one is told, a new reading may differ. Of a layer tree it is the frame that shows the
+    /// layers, which the reading itself asked the window for.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub frame: Option<u64>,
 }
 
 #[cfg(test)]

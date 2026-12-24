@@ -947,13 +947,13 @@ fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
 }
 
 /// A warm slot frame read back from its timestamp ring allocates nothing of
-/// the ring's own, with pass scopes disarmed and with 64 of them armed: the
-/// ring's entries, its published times and its pass times are fixed arrays
-/// built with the ring (ADR-0459 §1, ADR-0328). The no-op backend offers
+/// the ring's own, with pass scopes disarmed and with a full entry of them armed: the
+/// ring's entries, its published times and its pass times have their room from
+/// the start (ADR-0516, ADR-0328). The no-op backend offers
 /// timestamp queries, so this runs on a host without a GPU.
 ///
-/// Red-check: collect a frame's pass times into a `Vec` in
-/// `GpuTimestamps::read` and the armed step allocates.
+/// Red-check: collect a frame's pass times into a new `Vec` in
+/// `GpuTimestamps::publish_stamps` and the armed step allocates.
 #[test]
 fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
     let _guard = HEAP_LOCK.lock();
@@ -975,7 +975,7 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
         ..Default::default()
     }))
     .expect("a no-op device with timestamp queries");
-    for (armed, passes) in [(false, 0), (true, 64)] {
+    for (armed, passes) in [(false, 1), (true, 128)] {
         let spent = flui_engine::testing::measure_warm_timestamp_readback(
             &device,
             &queue,

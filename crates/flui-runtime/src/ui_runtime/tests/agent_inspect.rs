@@ -607,6 +607,53 @@ fn a_window_parks_a_bounded_number_of_layer_reads() {
     }
 }
 
+/// A covered window shows no scene, so a client that gives up on one read and asks again would
+/// fill the list for everyone.
+#[test]
+fn a_layer_read_nobody_waits_for_takes_no_place() {
+    let (ui_runtime, window) = shown();
+    let layers = || {
+        park_layers(
+            &ui_runtime,
+            &window,
+            InspectParams::new(window_id(&ui_runtime)),
+        )
+    };
+    for _ in 0..16 {
+        drop(layers());
+    }
+    let mut awaited = layers();
+    assert!(awaited.try_take().is_none(), "it waits for a scene");
+    let parked = &ui_runtime.presentations.primary().agent_layer_reads;
+    assert_eq!(parked.borrow().len(), 1);
+
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    assert!(awaited.try_take().expect("answered by the scene").is_ok());
+}
+
+/// The layers are described for a reader, which costs a walk of the scene for each.
+#[test]
+fn a_scene_is_not_read_for_a_reader_that_is_gone() {
+    use crate::sink::SubmitVerdict;
+
+    let (ui_runtime, window) = shown();
+    drop(park_layers(
+        &ui_runtime,
+        &window,
+        InspectParams::new(window_id(&ui_runtime)),
+    ));
+    let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    frame(&ui_runtime, &mut queues);
+    let presentation = ui_runtime.presentations.primary();
+    let staged: usize = presentation
+        .pending_frames
+        .borrow()
+        .iter()
+        .map(PendingFrame::staged_layer_reads)
+        .sum();
+    assert_eq!((queues.epochs.len(), staged), (1, 0));
+}
+
 #[test]
 fn a_layer_read_names_a_layer_before_it_waits() {
     let (ui_runtime, window) = shown();
@@ -847,18 +894,24 @@ fn a_sink_that_panics_on_submit_leaves_the_layer_reads_parked_for_the_next_scene
 fn the_first_panic_after_a_shown_scene_is_the_one_that_resumes() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use crate::sink::SubmitVerdict;
+
     let (ui_runtime, window) = shown();
-    // A read nobody waits for any more: answering it traces, and the trace panics.
-    drop(park_layers(
+    // Its asker leaves while the frame is on its way: answering it traces, and the trace panics.
+    let mut asked = Some(park_layers(
         &ui_runtime,
         &window,
         InspectParams::new(window_id(&ui_runtime)),
     ));
+    let mut sink = ScriptedSink::new(move |_, _| {
+        drop(asked.take());
+        SubmitVerdict::Presented
+    });
 
     let unwound =
         with_panicking_subscriber(&["nobody waits for", "tree_revision_committed"], || {
             catch_unwind(AssertUnwindSafe(|| {
-                frame(&ui_runtime, &mut ScriptedSink::always_presents());
+                frame(&ui_runtime, &mut sink);
             }))
         })
         .expect_err("the traces' panics continue");

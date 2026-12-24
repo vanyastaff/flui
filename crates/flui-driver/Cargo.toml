@@ -101,8 +101,8 @@ interprocess = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 tempfile = { workspace = true }
 # The user id that names the private directory of the OS-input lock, and the process group a launched
-# app is in.
-rustix = { workspace = true, features = ["process"] }
+# app is in; how the session file is opened.
+rustix = { workspace = true, features = ["fs", "process"] }
 # The dispositions of the signals held back while OS input is out.
 libc = { workspace = true }
 

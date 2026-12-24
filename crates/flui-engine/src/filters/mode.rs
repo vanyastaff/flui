@@ -74,7 +74,6 @@ pub(crate) fn apply_mode(
             uniform_bytes: cast_slice(&[uniform]),
             source,
             target,
-            timestamp_writes: None,
         },
         uniform_pool,
         device,

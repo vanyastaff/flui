@@ -74,6 +74,8 @@ mod private_desktop;
 mod report;
 mod scenarios;
 #[cfg(any(unix, windows))]
+mod session;
+#[cfg(any(unix, windows))]
 mod socket;
 #[cfg(any(target_os = "linux", windows))]
 mod spoken;

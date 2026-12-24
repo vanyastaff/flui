@@ -394,7 +394,7 @@ pub(crate) fn apply_lut(
         encoder,
     } = env;
     let cached_lut = luts.get_or_upload(device, queue, lut);
-    let (uniform_pool, profiler) = resources.pools_mut();
+    let uniform_pool = resources.uniform_pool_mut();
 
     let uniform_slice = if cached_lut.is_3d {
         let u = Lut3dUniforms {
@@ -448,20 +448,22 @@ pub(crate) fn apply_lut(
         ],
     });
 
-    let ts = profiler.pass_writes(label);
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &target.view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: target.ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: ts,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let mut pass = encoder.begin_named_pass(
+        label,
+        &wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: target.ops,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    );
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[]);
     pass.draw(0..3, 0..1);

@@ -322,30 +322,32 @@ impl GpuReplay {
                 let depth_decl = compiled_pass
                     .depth_attachment
                     .expect("BUG: opaque card pass declares depth attachment");
-                let ts = resources.pass_scopes_mut().pass_writes(compiled_pass.label);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(compiled_pass.label),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: resolved.view(),
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: color_decl.load,
-                            store: color_decl.store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: depth_decl.load,
-                            store: depth_decl.store,
+                let mut pass = encoder.begin_named_pass(
+                    compiled_pass.label,
+                    &wgpu::RenderPassDescriptor {
+                        label: Some(compiled_pass.label),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: resolved.view(),
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: color_decl.load,
+                                store: color_decl.store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: depth_decl.load,
+                                store: depth_decl.store,
+                            }),
+                            stencil_ops: None,
                         }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    },
+                );
                 let mut active_double_sided = None;
                 for (double_sided, bg) in &opaque_cards {
                     if active_double_sided != Some(*double_sided) {
@@ -368,41 +370,43 @@ impl GpuReplay {
                 let depth_decl = compiled_pass
                     .depth_attachment
                     .expect("BUG: WBOIT accum pass declares depth attachment");
-                let ts = resources.pass_scopes_mut().pass_writes(compiled_pass.label);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(compiled_pass.label),
-                    color_attachments: &[
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: accum_view,
-                            resolve_target: None,
-                            depth_slice: None,
-                            ops: wgpu::Operations {
-                                load: accum_decl.load,
-                                store: accum_decl.store,
-                            },
+                let mut pass = encoder.begin_named_pass(
+                    compiled_pass.label,
+                    &wgpu::RenderPassDescriptor {
+                        label: Some(compiled_pass.label),
+                        color_attachments: &[
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: accum_view,
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: wgpu::Operations {
+                                    load: accum_decl.load,
+                                    store: accum_decl.store,
+                                },
+                            }),
+                            Some(wgpu::RenderPassColorAttachment {
+                                view: weight_view,
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: wgpu::Operations {
+                                    load: weight_decl.load,
+                                    store: weight_decl.store,
+                                },
+                            }),
+                        ],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: depth_decl.load,
+                                store: depth_decl.store,
+                            }),
+                            stencil_ops: None,
                         }),
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: weight_view,
-                            resolve_target: None,
-                            depth_slice: None,
-                            ops: wgpu::Operations {
-                                load: weight_decl.load,
-                                store: weight_decl.store,
-                            },
-                        }),
-                    ],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: depth_decl.load,
-                            store: depth_decl.store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    },
+                );
                 let mut active_double_sided = None;
                 for (double_sided, bg) in &wboit_cards {
                     if active_double_sided != Some(*double_sided) {
@@ -421,23 +425,25 @@ impl GpuReplay {
                     .as_ref()
                     .expect("BUG: WBOIT views allocated when resolve pass exists");
                 let color_decl = compiled_pass.color_attachments[0];
-                let ts = resources.pass_scopes_mut().pass_writes(compiled_pass.label);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(compiled_pass.label),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: resolved.view(),
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: color_decl.load,
-                            store: color_decl.store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                let mut pass = encoder.begin_named_pass(
+                    compiled_pass.label,
+                    &wgpu::RenderPassDescriptor {
+                        label: Some(compiled_pass.label),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: resolved.view(),
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: color_decl.load,
+                                store: color_decl.store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    },
+                );
                 pass.set_pipeline(&pipes_3d.wboit_resolve_pipeline);
                 pass.set_bind_group(0, resolve_bg, &[]);
                 pass.draw(0..3, 0..1);

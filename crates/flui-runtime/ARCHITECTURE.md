@@ -1547,9 +1547,11 @@ registry that knows it runs does not expose where its controller was made.
 **Events.** A subscription is a hold of the lease `events.subscribe` was asked through
 (`agent_events.rs`, ADR-0421 §1): its filters sit in the lease's `ObserverHolds`, and the events
 they select go to the lease's one stream, beside its recordings' rows; `events.unsubscribe` or the
-lease's end ends it. After each frame `drive_frame` ran, the presentation emits what the frame
-left: a `window.frame` event per frame presented or dropped since the last report, and a
-`window.snapshot_changed` event when the tree's revision changed. Closing pushes a last
+lease's end ends it. A `window.frame` event goes out as a presentation counts a frame it presented or
+dropped, whichever turn that is in: a sink with a raster thread of its own settles a frame after its
+pump, and an application gone idle runs no other. The settlement then evaluates the waits parked on
+the window as well (`AgentSide::after_settlement`). After each frame `drive_frame` ran, a
+`window.snapshot_changed` event goes out when the tree's revision changed. Closing pushes a last
 `window.closed` to each lease whose subscriptions select it, past the stream's bound, before the
 lease ends. Each emission also notes the event's name on the waits parked on the window, which is
 what a `Condition::Event` reads, so a wait and a subscription see one stream. A window with nothing
@@ -1577,8 +1579,11 @@ the caller asks. A render object says where the window shows it (`InspectNode::s
 `PipelineOwner::presented_nodes`: one walk over all the window draws, however small the part of the
 tree asked for, since a place in the paint order is known only from the whole. A window whose layout
 is withdrawn answers no places, and neither does one with a render object that panics when asked
-where it is drawn: that panic is logged and the tree is answered. Ids on the wire are the
-tree's own handles (`v3.2`, `r12`), an `InspectHandle`; a
+where it is drawn: that panic is logged and the tree is answered. A reading names the window's last
+frame that is in it (`InspectReading::frame`), by the number `window.frame` tells, so a client that
+follows the frames reads again after a later one and not after the frame it has read: a layer tree is
+read by asking for a frame, and a client that took that frame for news would ask forever. Ids on the
+wire are the tree's own handles (`v3.2`, `r12`), an `InspectHandle`; a
 `root` that is a node of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
 (`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layer_tree` is read from
 the next scene the window shows: the sink takes the scene a frame paints and the window keeps no

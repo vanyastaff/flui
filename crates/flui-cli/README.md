@@ -92,6 +92,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui run` | Build and run with hot reload; hot-keys while running. |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. See [From the command line](#from-the-command-line). |
+| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click. See [Looking into a running app](#looking-into-a-running-app). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
@@ -503,6 +504,31 @@ follows `--` is handed to the app.
 
 It opens the app's windows on this desktop and does what the app's buttons do, so start it where that does
 no harm, or name what to leave alone with `--avoid`.
+
+### Looking into a running app
+
+`flui inspect` opens the inspector beside an app started with `flui run --agent`:
+
+- **The tree** on the left: the widgets, the render objects, the layers or the semantics. The widgets
+  listed are those your code made; "Library widgets" adds what they are built of.
+- **The picture** in the middle, as the app shows it. A click selects the widget in front there, and a
+  second click at the same place the one behind it. The selected node is outlined, and the one under
+  the pointer is tinted, in the tree as well.
+- **The properties** on the right: those of the selected node, with the line of code that made its
+  widget, and those of the render object it became. While the tree lists the layers or the semantics,
+  those of the layer or the semantics node that belongs to it as well. The heading of each leads to it
+  in its own tree. A node stays selected as you go from one tree to another.
+
+It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
+frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A
+widget that was rebuilt and draws the same is read with the next frame. An app that was closed stays on
+the screen, and its next run is looked into by itself. A web page, a phone and an emulator are looked
+into the same way: the window is on this machine.
+
+The inspector is built from the FLUI sources the project depends on, so the first call takes as long as
+building an app, into `target/flui-inspector`. A FLUI from a registry has no sources of it. Where no
+window can open, [`flui drive`](#from-the-command-line) reads the same: `window snapshot`,
+`inspect widget-tree` and `window screenshot`.
 
 ### Recording
 
