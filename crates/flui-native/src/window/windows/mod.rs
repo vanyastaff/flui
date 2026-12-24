@@ -9,6 +9,8 @@
 //!   chrome regions (ADR-0286);
 //! - `rescale`: the pure half too: the outer size that keeps a window's
 //!   content at its logical size when its DPI changes;
+//! - `resize_step`: the pure half too: which size a drag is about to give the
+//!   window, and when a frame of that size may be shown;
 //! - `record`: the pure half too: what the window procedure records of a
 //!   window, which its wrappers and its context share without a lock;
 //! - `standing`: the pure half too: where the window stands in the desktop's
@@ -38,6 +40,7 @@
 //! - `fullscreen`: how it enters and leaves fullscreen;
 //! - `visibility`: what hides it from the screen while it is shown;
 //! - `frames`: when a window's frame is asked for and when it starts;
+//! - `live_resize`: how a step of the user's drag draws its size;
 //! - `layers`: the `DirectComposition` tree that shows the renderer's swap
 //!   chains in the window, one at a time (ADR-0500);
 //! - `close`: how a window ends, its retirement and the destruction or keep
@@ -88,6 +91,8 @@ pub(crate) mod icon;
 #[cfg(windows)]
 mod layers;
 pub(crate) mod limits;
+#[cfg(windows)]
+mod live_resize;
 #[cfg(any(windows, test))]
 pub(crate) mod occlusion;
 #[cfg(windows)]
@@ -98,6 +103,8 @@ pub(crate) mod proc;
 mod record;
 #[cfg(any(windows, test))]
 mod rescale;
+#[cfg(any(windows, test))]
+mod resize_step;
 #[cfg(windows)]
 mod sent_messages;
 #[cfg(windows)]

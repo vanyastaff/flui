@@ -88,10 +88,10 @@ pub struct FrameRequest {
     /// a frame, and where the host's renderer holds no surface.
     pub present_grant: Option<PresentGrant>,
     /// Whether the user's drag stands still until this call returns: a step of a Win32 live
-    /// resize, inside `WM_SIZE`. The window has its new size already, and the desktop shows what
-    /// the window presented last in it until the frame of that size is presented. So a handler
-    /// whose frames another thread draws answers once this one is presented, or the drag goes on
-    /// and the content falls further behind; it bounds that wait (ADR-0504). A host whose
+    /// resize. The window takes the size the frame is drawn for right after, or has it already, and
+    /// the desktop shows it with what the window presented last. So a handler whose frames
+    /// another thread draws answers once this one is presented, or the content falls behind the
+    /// window's edge; it bounds that wait (ADR-0523 §3). A host whose
     /// compositor waits for the content itself (Wayland's configure, X11's
     /// `_NET_WM_SYNC_REQUEST`) never sets it.
     pub resize_step: bool,

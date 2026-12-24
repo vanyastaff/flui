@@ -10,7 +10,7 @@ use flui_scheduler::AppLifecycleState;
 use super::host::APP_RUNTIME;
 
 /// The longest a step of a live resize waits for a raster thread, once for the
-/// frames before it and once for its own (ADR-0504). Past it the drag goes on, with
+/// frames before it and once for its own (ADR-0523 §3). Past it the drag goes on, with
 /// the window around the content it has.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const RESIZE_STEP_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
@@ -678,11 +678,11 @@ pub(super) fn dispatch_platform_frame(
             .ok()
             .map(|runtime| runtime.raster_host.clone())
     });
-    // The user's drag gives a window no further size until this call returns, so
-    // a step returns with its frame presented, and what the window shows is never
-    // more than the step behind its size. The frames before it settle first: a
-    // window with as many in flight as it may have would skip this one. A thread
-    // late with those is not waited for twice.
+    // The user's drag gives a window no size until this call returns, so a step
+    // returns with its frame presented: the window takes a size with its content on
+    // the screen, or shows it no more than the step behind. The frames before it settle
+    // first: a window with as many in flight as it may have would skip this one. A
+    // thread late with those is not waited for twice.
     #[cfg(not(target_arch = "wasm32"))]
     let step = raster_host.as_ref().filter(|raster_host| {
         request.resize_step && raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND)

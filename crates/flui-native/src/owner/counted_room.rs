@@ -1,5 +1,5 @@
 //! The room of a swap chain whose signal counts, shared by the frames a window's thread
-//! starts and the ticks of an animation its renderer draws alone (ADR-0495, ADR-0504,
+//! starts and the ticks of an animation its renderer draws alone (ADR-0495, ADR-0523,
 //! ADR-0514).
 
 #![forbid(unsafe_code)]

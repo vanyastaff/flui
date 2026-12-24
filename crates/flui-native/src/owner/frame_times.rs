@@ -73,6 +73,12 @@ impl FrameTimes {
         }
     }
 
+    /// The frame that started last is not measured.
+    #[cfg(any(windows, test))]
+    pub(crate) fn leaves_out_started(&mut self) {
+        self.frames.retain(|frame| frame.stamp.is_some());
+    }
+
     /// The window's thread is done with the frame it started, which is `stamp`.
     pub(crate) fn stamped(&mut self, stamp: FrameStamp) {
         self.newest = Some(stamp);
@@ -161,13 +167,15 @@ mod tests {
         /// One starts whose time is not to be learned from, or a frame of an application
         /// that draws by itself.
         StartsUnmeasured,
+        /// The one that started waits before it is presented.
+        HeldBack,
         /// The window's thread is done with the frame of this epoch.
         Drawn(u64),
         Presents(u64, u64),
         /// The time the GPU took for it.
         Gpu(u64, u64),
     }
-    use Told::{Drawn, Gpu, Presents, Starts, StartsUnmeasured};
+    use Told::{Drawn, Gpu, HeldBack, Presents, Starts, StartsUnmeasured};
 
     fn frame(epoch: u64) -> FrameStamp {
         let address = PresentationAddress {
@@ -209,6 +217,7 @@ mod tests {
                     started += 1;
                     times.starts(None);
                 }
+                HeldBack => times.leaves_out_started(),
                 Drawn(epoch) => times.stamped(frame(epoch)),
                 Presents(epoch, now) => times.presents(frame(epoch), at(now)),
 
@@ -228,11 +237,12 @@ mod tests {
     /// thread presents it, whatever comes between, and once.
     /// Red-check: count the GPU's time from the present, where the frame before it was
     /// still being drawn, and the second frame took 6 ms less; take a tick's present for
-    /// the frame's, and it took 10 more.
+    /// the frame's, and it took 10 more; measure one that waited for its window's size, and
+    /// the frames after a resize start too early.
     #[test]
     fn a_frame_takes_until_the_gpu_is_done_with_it() {
         type Row<'a> = (&'a str, &'a [Told], &'a [(u32, u64)]);
-        let rows: [Row<'_>; 10] = [
+        let rows: [Row<'_>; 11] = [
             (
                 "one",
                 &[Starts(0), Drawn(1), Presents(1, 3), Gpu(1, 4)],
@@ -346,6 +356,25 @@ mod tests {
                     Gpu(2, 4),
                 ],
                 &[(1, 7)],
+            ),
+            (
+                "one is held back while the GPU draws the one before",
+                &[
+                    Starts(0),
+                    Drawn(1),
+                    Presents(1, 3),
+                    Starts(10),
+                    HeldBack,
+                    Drawn(2),
+                    Gpu(1, 4),
+                    Presents(2, 17),
+                    Gpu(2, 4),
+                    Starts(20),
+                    Drawn(3),
+                    Presents(3, 23),
+                    Gpu(3, 4),
+                ],
+                &[(1, 7), (3, 7)],
             ),
         ];
         for (named, told, took) in rows {
