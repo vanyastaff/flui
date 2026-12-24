@@ -122,7 +122,7 @@ tick, since that frame shows the animation too, and sooner without a tick before
 that started longer ago than a tick lasts has missed its refresh, and one that waits and did not ask for
 room for two ticks belongs to a thread that is busy: the ticks go on in its place, or the animation would
 stop with the owner. A tick refused is asked for again within its refresh (ADR-0439 §3). A step of a resize
-that waits for the display (ADR-0500 §5) holds the ticks back in the same way. A tick holds the room it got
+that waits for the display (ADR-0523 §4) holds the ticks back in the same way. A tick holds the room it got
 until its present, as a frame does, or gives it back (`tick_settled_notify`). Of a chain that is gone nothing
 is waited for: a present it left uncompleted takes no room of the next one.
 
@@ -134,8 +134,8 @@ window procedures give back every hidden one before they run code of the applica
 (`room::release_held_paints`), so none runs with a paint hidden. Where another loop dispatches the paint (a move, a menu, a message box), the window's procedure
 waits for room itself and handles the messages other threads send meanwhile. After 50 ms it returns
 with the paint still pending, and that loop takes its input before it asks again. A step of a live
-resize waits once more after its frame, until the display shows it
-([ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md) §5).
+resize waits once more, until the display shows its frame
+([ADR-0523](ADR-0523-a-live-resize-on-windows-draws-a-size-before-the-window-takes-it.md) §4).
 
 §4. **A hold has an end.** A frame waits at most a grace of one second, doubled up to eight for each
 one in a row that went ahead unanswered. It then starts without room. What its present lacks on

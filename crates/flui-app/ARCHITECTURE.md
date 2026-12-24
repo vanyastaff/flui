@@ -259,7 +259,7 @@ the dispatch layer moves there too.
   is resumed at the end of that window's own wake. A step of a live resize on
   Win32 (`FrameRequest::resize_step`) waits for the window's frames before its
   turn and for its own after it, each for at most `RESIZE_STEP_BOUND`
-  (ADR-0504). The host stamps each
+  (ADR-0523 §3). The host stamps each
   frame with the generation the executor's record requires at that moment, and
   makes a window's surface again over its kept `SurfaceTarget` when the record
   asks for one. The context retires with the loop's owner platform

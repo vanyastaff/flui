@@ -1,7 +1,9 @@
 # ADR-0504: A step of a live resize on Windows returns with its frame drawn
 
-- **Status:** Accepted (2026-12-23)
+- **Status:** Superseded (2026-12-24)
 - **Date:** 2026-12-23
+- **Superseded-by:** [ADR-0523](ADR-0523-a-live-resize-on-windows-draws-a-size-before-the-window-takes-it.md)
+  in full: a step is drawn in the message that proposes its size, and §2 stands there as §3.
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §5 (the frames a slot may have in flight), §9 (what an owner waits for) and §10 (which host draws on
   a raster thread), [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)

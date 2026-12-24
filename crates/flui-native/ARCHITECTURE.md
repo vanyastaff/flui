@@ -1466,7 +1466,7 @@ trait depends on `flui-platform` instead.
   held) without announcing anything; `publish_state` runs it and
   raises the handler's `state_changed` when the revision grew, so each fact the OS
   reports is one revision and one notification. This happens in the OS
-  callback that reported the fact (each `WM_SIZE` of a Win32 live resize
+  callback that reported the fact (each `WM_SIZING` of a Win32 live resize
   inside its modal loop). While a window holds its publishing back (Win32
   through a DPI change or a fullscreen switch), the change publishes and
   announces once, when the hold ends, so a callback reads the finished new
@@ -3931,9 +3931,13 @@ though they fitted their time.
   is entered, before any code of the application's. Where another loop dispatches the paint, and in a
   step of a live resize, the window's procedure waits for room itself for a slice
   (`WindowContext::starts_frame`), serving the messages other threads send, and leaves the paint pending
-  when it gets none. A step of a live resize (`WindowContext::draws_step`) then waits, in the same slice,
-  until the display shows its frame, and `WM_SIZING` for one drawn since (`awaits_step`, ADR-0500 §5): the
-  window's next size and the frame of that size then fall between the same two refreshes.
+  when it gets none.
+- **A step of a live resize** (`window::windows::live_resize`, ADR-0523) draws the size `WM_SIZING`
+  proposes before the window takes it, and `WindowContext::draws_ahead` has it presented between two
+  refreshes with time for the window's size to follow (`resize_step::until_shown_with_size`). `WM_SIZE` ends
+  the step once the display shows that frame (`WindowContext::ends_step`). `resize_step::NextSize` is what the
+  window knows of its next size: while one is coming, whoever reads the window reads that one
+  (`proc::sample_state`), and a size that did not come ends the drawing ahead for the drag.
 - A resize in place keeps DXGI's object and the room taken of it. `CompareObjectHandles` tells that
   from another chain, whose count starts over, as each chain on a window's layers is. A chain set to hold
   fewer presents takes nothing back from the object, so `CountedRoom::holds_fewer` takes it.

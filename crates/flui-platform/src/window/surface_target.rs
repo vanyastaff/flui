@@ -86,6 +86,19 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// that reads nothing passes [`SwapChainStatistics::None`].
     fn pre_present_notify(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics);
 
+    /// A frame is about to be seen, by its present or by its layer's
+    /// ([`SurfaceLayers::show`]): called on the thread that presents, once it has
+    /// nothing else to do for the frame but that. `finish` waits until the GPU has
+    /// drawn it, for a tenth of a second at the longest.
+    ///
+    /// Win32 has no word for a window's size and its content together. While the
+    /// user drags an edge its host has the frame of the next size drawn before the
+    /// window takes that size, and here it calls `finish` and waits until both fall
+    /// between the same two compositions of the desktop (ADR-0523 §2). Every other
+    /// host, and Win32 outside a drag, returns at once, the default. A target that
+    /// wraps another passes it on.
+    fn before_shown(&self, _finish: &dyn Fn()) {}
+
     /// The surface has another swap chain, about to make its first present, or
     /// none. With a chain it is called by the thread that presents, right before
     /// that present's [`pre_present_notify`](Self::pre_present_notify), after every
