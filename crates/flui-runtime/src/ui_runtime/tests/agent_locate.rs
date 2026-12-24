@@ -114,6 +114,13 @@ fn a_located_element_acts_through_the_owner_and_its_handle_goes_gone_with_it() {
         )
     );
 
+    let taken = find(&read(&ui_runtime, &window), "Done").id;
+    assert_eq!(
+        taken.to_string(),
+        format!("{button}.2"),
+        "what stands in the button's place is the second there"
+    );
+
     let facts = actionability(
         &ui_runtime,
         &window,
@@ -222,8 +229,8 @@ fn an_element_is_stable_once_a_frame_has_passed_with_the_same_bounds() {
 fn an_element_of_another_window_is_refused_not_looked_up_here() {
     let (ui_runtime, _presses, window, _sink) = shown(None);
     let button = find(&read(&ui_runtime, &window), "Increment").id;
-    let other =
-        WindowId::from_u64(window_of(&ui_runtime).get() + (1 << 32)).expect("a non-zero window id");
+    let other = WindowId::from_u64(window_of(&ui_runtime).as_u64() + (1 << 32))
+        .expect("a non-zero window id");
 
     let refused = window
         .call::<method::ElementActionability>(ActionabilityParams::new(ElementRef::new(

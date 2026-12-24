@@ -41,9 +41,9 @@ pub use flui_testing::scenarios;
     reason = "ADR-0400: the old tester stays until its users move"
 )]
 pub use flui_testing::tester::{
-    Expectation, InspectField, InspectNode, InspectReading, InspectValue, Locator, LogicalPoint,
-    LogicalRect, Match, Node, Pick, Role, StateFilter, TestError, TestWindow, Tester, TextMatch,
-    Tree,
+    Expectation, InspectField, InspectHandle, InspectNode, InspectReading, InspectValue, Locator,
+    LogicalPoint, LogicalRect, Match, Node, Pick, Place, Preorder, Role, StateFilter, TestError,
+    TestWindow, Tester, TextMatch, Tree,
 };
 
 /// Render-object tests that drive layout and queries without a widget tree,

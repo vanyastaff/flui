@@ -18,10 +18,10 @@ use flui_protocol::{
     locator::Locator, locator::Matches, locator::Target, locator::TextMatch, perf::FramePhase,
     perf::PerfExpectParams, perf::PerfReport, session::ClientRole, session::Hello,
     session::Isolation, session::Placement, session::Platform, snapshot::ChangedField,
-    snapshot::Snapshot, tree::ElementRef, verdict::Verdict, version::ProtocolVersion,
-    wait::ClearedBy, wait::Condition, wait::SettleScope, wait::UnsettledReason, wait::WaitEnd,
-    wait::WaitOutcome, wait::WaitParams, window::CaptureSource, window::Screenshot,
-    wire::ActionName, wire::Role,
+    snapshot::Snapshot, tree::ElementId, tree::ElementRef, tree::WindowId, verdict::Verdict,
+    version::ProtocolVersion, wait::ClearedBy, wait::Condition, wait::SettleScope,
+    wait::UnsettledReason, wait::WaitEnd, wait::WaitOutcome, wait::WaitParams,
+    window::CaptureSource, window::Screenshot, wire::ActionName, wire::Role,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -166,6 +166,69 @@ fn a_locator_writes_only_what_it_requires() {
         serde_json::from_value(json!({"match": "contains", "text": "Save", "ignore_case": true}))
             .expect("a text match reads")
     );
+}
+
+/// Generational ids that differ in their place, in which of the things there they name and in
+/// whose places they are of, each with its one spelling.
+#[test]
+fn a_handle_is_its_place_and_which_of_the_things_there() {
+    let region = 1 << 63;
+    for (packed, spelled) in [
+        (1 << 32, "e1"),
+        ((1 << 32) + 11, "e12"),
+        ((3 << 32) + 11, "e12.3"),
+        (region + (1 << 32) + 11, "e12r"),
+        (region + (3 << 32) + 11, "e12r.3"),
+        (u64::MAX, "e4294967296r.2147483647"),
+    ] {
+        let element = ElementId::from_u64(packed).expect("a generation");
+        assert_eq!(json!(element), json!(spelled));
+        assert_eq!(round_trips::<ElementId>(json!(spelled)).as_u64(), packed);
+    }
+    assert_eq!(
+        round_trips::<WindowId>(json!("w3.2")).as_u64(),
+        (2 << 32) + 2
+    );
+    assert_eq!(ElementId::nth(12), "e12".parse().ok());
+    assert_eq!(WindowId::nth(3), "w3".parse().ok());
+}
+
+#[test]
+fn a_handle_has_one_spelling() {
+    for refused in [
+        "",
+        "e",
+        "12",
+        "E1",
+        " e1",
+        "e1 ",
+        "e-1",
+        "e0",
+        "e012",
+        "e+1",
+        "e12.",
+        "e12.0",
+        "e12.1",
+        "e12.03",
+        "e12.3.1",
+        "e12.3r",
+        "er",
+        "e12rr",
+        "e4294967297",
+        "e1.2147483648",
+        "e1.4294967296",
+        "w1",
+    ] {
+        assert!(refused.parse::<ElementId>().is_err(), "{refused}");
+    }
+    for refused in ["w3r", "w0", "w3.1", "e3"] {
+        assert!(refused.parse::<WindowId>().is_err(), "{refused}");
+    }
+    // A number with no generation names no thing, and a window is no region of a text.
+    assert_eq!(ElementId::from_u64(12), None);
+    assert_eq!(ElementId::from_u64((1 << 63) + 11), None);
+    assert_eq!(WindowId::from_u64((1 << 63) + (1 << 32)), None);
+    assert_eq!((ElementId::nth(0), WindowId::nth(0)), (None, None));
 }
 
 #[test]
@@ -333,7 +396,7 @@ fn an_action_answers_its_path_its_effect_and_a_delta() {
     round_trips::<ActOutcome>(json!({
         "via": "semantic",
         "effect": {"kind": "ran"},
-        "snapshot": {"full": {"protocol": "0.5", "revision": 8, "roots": [], "count": 0,
+        "snapshot": {"full": {"protocol": "0.5", "revision": 8, "nodes": [],
                               "truncated": false}},
     }));
     let typed: ActOutcome = round_trips(json!({

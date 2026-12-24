@@ -155,7 +155,7 @@ pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
     );
     let node = t.read(&find::text("Increment"));
     let tree = t.snapshot();
-    let shown = outline(&tree.roots);
+    let shown = outline(&tree.nodes);
 
     assert_eq!(node.role, Role::Button, "Tree was:\n{shown}");
     assert!(
@@ -163,7 +163,7 @@ pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
         "an ElevatedButton with on_pressed set must announce enabled. Tree was:\n{shown}",
     );
     assert!(
-        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+        children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
         "the child paragraph's label must merge into the button's own node, not form a \
          separate child node. Tree was:\n{shown}",
     );
@@ -184,7 +184,7 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
         let save = find::text("Save");
         let node = t.read(&save);
         let tree = t.snapshot();
-        let shown = outline(&tree.roots);
+        let shown = outline(&tree.nodes);
         assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
         assert_eq!(node.disabled, !enabled, "{name}:\n{shown}");
         assert_eq!(
@@ -199,7 +199,7 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
             );
         }
         assert!(
-            children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+            children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
             "{name}:\n{shown}"
         );
         let bounds = t.rect(&save);
@@ -327,7 +327,7 @@ pub fn material_controls_publish_their_identifier() {
             failed.push(format!(
                 "{identifier}: {} nodes carry it\n{}",
                 carriers.len(),
-                outline(&tree.roots)
+                outline(&tree.nodes)
             ));
             t.finish();
             continue;

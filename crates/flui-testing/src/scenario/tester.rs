@@ -1600,7 +1600,7 @@ fn line_of(node: &Node) -> String {
 
 /// The window's outline, cut to its first lines.
 pub(super) fn excerpt(tree: &Tree) -> String {
-    let full = outline(&tree.roots);
+    let full = outline(&tree.nodes);
     let mut lines: Vec<&str> = full.lines().take(SHOWN_LINES).collect();
     if full.lines().count() > SHOWN_LINES {
         lines.push("…");
@@ -1630,9 +1630,7 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
         .map(|name| name.needle().to_lowercase())
         .filter(|needle| !needle.is_empty());
     let mut found = Vec::new();
-    let mut pending: Vec<&Node> = tree.roots.iter().collect();
-    while let Some(node) = pending.pop() {
-        pending.extend(node.children.iter().rev());
+    for node in &tree.nodes {
         let by_identifier = find
             .identifier
             .as_ref()
@@ -1646,7 +1644,7 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
         });
         let by_role = find.role.is_some_and(|role| role == node.role);
         if by_identifier || by_name || by_role {
-            found.push(line_of(node));
+            found.push(line_of(&node));
             if found.len() == NEAREST {
                 break;
             }
@@ -1657,7 +1655,6 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU64;
 
     use flui_protocol::client::CallError;
     use flui_protocol::locator::STRICT_CANDIDATES;
@@ -1706,7 +1703,7 @@ mod tests {
             may_have_run: true,
             released: false,
         };
-        let window = WindowId::new(NonZeroU64::MIN);
+        let window = WindowId::nth(1).expect("one is a handle");
         let mut t = Tester::over(WindowlessConnection::new(silent), window);
         let unanswered = t.try_read(&find::text("Hello"));
         assert!(

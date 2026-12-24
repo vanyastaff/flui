@@ -240,13 +240,12 @@ impl TextPainter {
             .current()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
-        let root = text.style().and_then(crate::text_layout::paint_color);
-        let color = root.unwrap_or(crate::styling::Color::BLACK);
+        let color = crate::text_layout::drawn_color(text.style());
         let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds(canvas, &cache.layout, offset);
             decor.paint_shadows(canvas, &cache.layout, offset);
-            stretches = decor.decorated(&cache.layout, color);
+            stretches = decor.decorated(&cache.layout, &cache.colors, color);
         }
         for (range, decoration) in ranges {
             if range.is_empty() || decoration.is_none() {
@@ -255,7 +254,7 @@ impl TextPainter {
             stretches
                 .to_mut()
                 .extend(cache.layout.decorated_stretches(&|site| {
-                    let drawn = Drawn::of(*decoration, site.glyph, color);
+                    let drawn = Drawn::of(*decoration, cache.colors.at(site.span), color);
                     drawn.filter(|_| site.is_in(range))
                 }));
         }
@@ -266,7 +265,7 @@ impl TextPainter {
         canvas.draw_or_measure(
             || Footprint::of(&cache.layout).glyphs_at(offset),
             |canvas| {
-                let painted = built_once(&cache.paragraph, || cache.layout.painted(root));
+                let painted = built_once(&cache.paragraph, || cache.layout.painted(&cache.colors));
                 canvas.draw_paragraph(painted, offset, color);
             },
         );

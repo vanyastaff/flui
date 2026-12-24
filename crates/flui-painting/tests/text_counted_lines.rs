@@ -13,7 +13,9 @@ use flui_painting::{
     TextSizing,
 };
 
-use super::text_rewrap::{NARROW, PROSE, WIDE, dragged, everything, fonts, painted, painter};
+use super::text_rewrap::{
+    NARROW, PROSE, WIDE, dragged, everything, fonts, keeping_nothing, painted, painter,
+};
 
 /// A text laid out in a box as wide as it said it is has the lines it said it has, and
 /// says so again: alone in its box or widest of its lines, however long the line, at
@@ -33,7 +35,7 @@ pub(crate) fn a_text_fits_the_width_it_says_it_has() {
                 .with_letter_spacing(letters);
             let set = || painter(TextSpan::new(text).with_style(style.clone()));
             let fonts = fonts();
-            let mut ctx = TextContext::new(&fonts);
+            let mut ctx = keeping_nothing(&fonts);
             let mut fresh = |width: f64| {
                 let mut text = set();
                 text.layout(&mut ctx, 0.0, width).expect("lays out");
@@ -81,7 +83,7 @@ pub(crate) fn a_text_fits_the_width_it_says_it_has() {
 /// size in ten, and the last word moves to a line of its own.
 pub(crate) fn a_line_whose_last_space_is_shaped_again_fits_its_own_width() {
     let fonts = fonts();
-    let mut ctx = TextContext::new(&fonts);
+    let mut ctx = keeping_nothing(&fonts);
     let mut kerned = 0;
     for size in (800..4000).step_by(7).map(|size| f64::from(size) / 100.0) {
         let mut fresh = |text: &str, width: f64| {
@@ -110,7 +112,7 @@ pub(crate) fn a_line_whose_last_space_is_shaped_again_fits_its_own_width() {
 pub(crate) fn a_caret_behind_the_last_break_is_on_the_line_it_opens() {
     let text = format!("{PROSE}\n");
     let fonts = fonts();
-    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
     let mut heights = Vec::new();
     for width in dragged(31.0) {
         let caret =
@@ -142,7 +144,7 @@ pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
             .with_overflow(TextOverflow::Ellipsis)
     };
     let fonts = fonts();
-    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
     // The third shares the layout the second left, and reads where its lines may end.
     for widths in [&[600.0][..], &[600.0], &[600.0, 400.0]] {
         let mut other = set();
@@ -195,7 +197,7 @@ pub(crate) fn a_line_that_fits_by_a_rounding_is_as_wide_as_each_box() {
         painter(TextSpan::new("👨\u{200d}👩 👨\u{200d}👩 👨\u{200d}👩").with_style(style))
     };
     let fonts = fonts();
-    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
     let mut width_in = |painter: &mut TextPainter, width: f64| {
         painter.layout(&mut ctx, 0.0, width).expect("lays out");
         painter.width().to_bits()
@@ -263,7 +265,7 @@ pub(crate) fn what_is_drawn_beside_the_glyphs_moves_with_the_lines() {
         let set_blocks =
             || LongTextPainter::new(paragraphs.as_str(), style.clone(), TextDirection::Ltr);
         let fonts = fonts();
-        let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+        let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
         let of_one = |text: &mut TextPainter, ctx: &mut TextContext, width: f64| {
             text.layout(ctx, 0.0, width).expect("lays out");
             drawn(|canvas| text.paint(canvas, Offset::ZERO))
@@ -380,7 +382,7 @@ pub(crate) fn placed_lines_stand_where_a_fresh_layout_has_them() {
             .with_text_direction(direction)
         };
         let fonts = fonts();
-        let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+        let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
         let mut moved = set();
         for width in dragged(13.0) {
             moved.layout(&mut ctx, width, width).expect("lays out");

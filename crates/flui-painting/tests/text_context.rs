@@ -120,7 +120,7 @@ pub(crate) fn aligned_extreme_text_keeps_finite_paint_bounds() {
     let layout = context
         .shape(&paragraph)
         .expect("the line geometry is finite");
-    let shaped = layout.to_shaped(None);
+    let shaped = layout.to_shaped();
     assert!(
         shaped.runs().any(|run| !run.glyphs().is_empty()),
         "the fixture must paint an actual glyph"

@@ -30,6 +30,8 @@ use std::time::Duration;
 
 use flui_foundation::{FrameLatency, FrameStamp};
 
+use crate::owner::frame_lead::ChainState;
+
 /// How many presents a window keeps until the server completes them: more
 /// than the images of any swap chain, so the driver holds no older one.
 const PRESENTS_KEPT: usize = 16;
@@ -151,6 +153,8 @@ pub(crate) struct PresentsInFlight {
     /// What the renderer's swap chain was given of what it holds; `None` while it
     /// has none.
     chain: Option<ChainRoom>,
+    /// When the refresh began that took the last present taken.
+    refreshed: Option<Duration>,
 }
 
 /// How full the renderer's swap chain is, by its own presents: those of the chain
@@ -179,8 +183,17 @@ impl ChainRoom {
         }
     }
 
-    fn has_room(self) -> bool {
-        self.made.saturating_sub(self.completed) < self.holds
+    /// The presents it made that the server has not completed.
+    fn in_it(self) -> u64 {
+        self.made.saturating_sub(self.completed)
+    }
+
+    fn state(self) -> ChainState {
+        match self.in_it() {
+            0 => ChainState::Empty,
+            some if some < self.holds => ChainState::Room,
+            _ => ChainState::Full,
+        }
     }
 }
 
@@ -218,16 +231,30 @@ impl PresentsInFlight {
         });
     }
 
-    /// Whether the renderer's swap chain takes another present at once: fewer of
-    /// its presents than it holds wait for the server to complete them. A window
-    /// whose driver's completions name none of its presents has nothing to wait
-    /// for, so its frames start and the driver holds them.
-    pub(crate) fn has_room(&self) -> bool {
-        self.numbering != Numbering::PerChain || self.chain.is_none_or(ChainRoom::has_room)
+    /// What the renderer's swap chain holds: the presents made on it that wait for the
+    /// server to complete them. A window whose driver's completions name none of its
+    /// presents has nothing to wait for, so its frames start and the driver holds
+    /// them.
+    pub(crate) fn chain_state(&self) -> ChainState {
+        match self.chain {
+            Some(chain) if self.numbering == Numbering::PerChain => chain.state(),
+            _ => ChainState::Unawaited,
+        }
+    }
+
+    /// When the refresh of the newest present taken began, on the server's monotonic
+    /// clock.
+    pub(crate) fn refreshed(&self) -> Option<Duration> {
+        self.refreshed
     }
 
     /// The server completed a present, heard at the monotonic clock's `now`.
     pub(crate) fn completed(&mut self, completion: Completion, now: Duration) -> Answer {
+        if completion.taken {
+            // The kernel stamps the first line of a picture, and the server may tell of it
+            // in the blank before: the refresh began by the moment it is heard of.
+            self.refreshed = Some(completion.ust.min(now));
+        }
         let position = self
             .presents
             .iter()
@@ -328,6 +355,7 @@ fn serial_of(place: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owner::frame_lead::ChainState::{Empty, Full, Room, Unawaited};
 
     fn frame(epoch: u64) -> FrameStamp {
         FrameStamp::new(
@@ -383,7 +411,8 @@ mod tests {
     }
 
     /// A swap chain takes as many presents as it holds, and one more for each the
-    /// server completes, shown or skipped. A driver that has completed none yet,
+    /// server completes, shown or skipped; it is empty once each of them completed.
+    /// A driver that has completed none yet,
     /// and one that numbers its presents its own way, hold no frame back. The
     /// first two may complete in either order.
     #[test]
@@ -392,12 +421,18 @@ mod tests {
         presents.swap_chain(Some(FrameLatency::Balanced));
         for made in 0..3 {
             presents.presenting(made, Some(frame(made)), ms(made));
-            assert!(presents.has_room(), "nothing is known of the driver yet");
+            assert_eq!(
+                presents.chain_state(),
+                Unawaited,
+                "nothing is known of the driver yet"
+            );
         }
         let _ = presents.completed(taken(1, 16), ms(17));
-        assert!(!presents.has_room(), "two wait");
+        assert_eq!(presents.chain_state(), Full, "two wait");
         let _ = presents.completed(skipped(2, 33), ms(34));
-        assert!(presents.has_room(), "one waits");
+        assert_eq!(presents.chain_state(), Room, "one waits");
+        let _ = presents.completed(taken(3, 50), ms(51));
+        assert_eq!(presents.chain_state(), Empty, "none waits");
 
         let mut swapped = PresentsInFlight::default();
         swapped.swap_chain(Some(FrameLatency::Low));
@@ -406,16 +441,16 @@ mod tests {
         }
         let _ = swapped.completed(taken(2, 16), ms(17));
         let _ = swapped.completed(skipped(1, 16), ms(17));
-        assert!(swapped.has_room(), "none waits");
+        assert_eq!(swapped.chain_state(), Empty, "none waits");
         swapped.presenting(2, Some(frame(3)), ms(18));
-        assert!(!swapped.has_room(), "one waits");
+        assert_eq!(swapped.chain_state(), Full, "one waits");
 
         let mut foreign = PresentsInFlight::default();
         foreign.swap_chain(Some(FrameLatency::Low));
         foreign.presenting(0, Some(frame(1)), ms(0));
         let _ = foreign.completed(taken(7, 16), ms(17));
         foreign.presenting(1, Some(frame(2)), ms(18));
-        assert!(foreign.has_room());
+        assert_eq!(foreign.chain_state(), Unawaited);
     }
 
     /// What a chain before it left in flight takes no room of the next one, which
@@ -431,27 +466,31 @@ mod tests {
         presents.presenting(0, Some(frame(1)), ms(0));
         let _ = presents.completed(taken(1, 16), ms(17));
         presents.presenting(1, Some(frame(2)), ms(18));
-        assert!(!presents.has_room());
+        assert_eq!(presents.chain_state(), Full);
         presents.swap_chain(None);
-        assert!(presents.has_room(), "no chain");
+        assert_eq!(presents.chain_state(), Unawaited, "no chain");
 
         // The second present of the first chain is lost.
         presents.swap_chain(Some(FrameLatency::Low));
-        assert!(presents.has_room(), "it made none");
+        assert_eq!(presents.chain_state(), Empty, "it made none");
         presents.presenting(0, Some(frame(3)), ms(20));
-        assert!(!presents.has_room());
+        assert_eq!(presents.chain_state(), Full);
         let _ = presents.completed(taken(1, 33), ms(34));
-        assert!(presents.has_room());
+        assert_eq!(presents.chain_state(), Empty);
         presents.presenting(1, Some(frame(4)), ms(35));
-        assert!(!presents.has_room());
+        assert_eq!(presents.chain_state(), Full);
         let _ = presents.completed(taken(2, 50), ms(51));
-        assert!(presents.has_room(), "its own second present is shown");
+        assert_eq!(
+            presents.chain_state(),
+            Empty,
+            "its own second present is shown"
+        );
 
         // A present of a chain before it, with a number it has not reached.
         presents.swap_chain(Some(FrameLatency::Low));
         presents.presenting(0, Some(frame(5)), ms(52));
         let _ = presents.completed(taken(2, 66), ms(67));
-        assert!(!presents.has_room());
+        assert_eq!(presents.chain_state(), Full);
     }
 
     /// Each completion names the frame its own present carried, not the
@@ -480,6 +519,25 @@ mod tests {
         ] {
             let now = completion.ust + ms(1);
             assert_eq!(shown(&mut presents, completion, now), frame, "{why}");
+        }
+    }
+
+    /// The refresh a completion names is known until the next present is taken; a
+    /// skipped one names none. One heard of before the moment it names began by then.
+    /// Red-check: keep a moment to come, and on a display whose blank is a tenth of its
+    /// refresh every frame counts as late.
+    #[test]
+    fn the_newest_refresh_is_the_last_present_takens() {
+        let mut presents = PresentsInFlight::default();
+        assert_eq!(presents.refreshed(), None);
+        for (completion, now, refreshed) in [
+            (taken(1, 1016), 1017, 1016),
+            (skipped(2, 1030), 1031, 1016),
+            (taken(3, 1033), 1040, 1033),
+            (taken(4, 1050), 1049, 1049),
+        ] {
+            let _ = presents.completed(completion, ms(now));
+            assert_eq!(presents.refreshed(), Some(ms(refreshed)), "{completion:?}");
         }
     }
 

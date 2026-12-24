@@ -15,12 +15,11 @@ use parley::{Layout, SpanMetrics};
 use smallvec::SmallVec;
 
 use super::{
-    ParagraphSpec, Shaped, ShapedSpan, SpanBrush, SpanEnds, break_above, set_one_line_box,
-    trim_hard_breaks,
+    ParagraphSpec, ShapedSpan, SpanEnds, Unpainted, break_above, set_one_line_box, trim_hard_breaks,
 };
 use crate::parley_text::cut::{Unit, fit, hard_lines, units_of};
 use crate::parley_text::line_ends::{LineEnds, Lines, hangs, lines_reach};
-use crate::parley_text::shape_cache::KeptShaping;
+use crate::parley_text::shape_cache::Shaping;
 use crate::parley_text::stable_widths::{all_fit, steps_back_by};
 use crate::typography::{TextOverflow, TextStyle};
 
@@ -36,7 +35,7 @@ pub(in crate::parley_text) struct Cutting {
     max_height: Option<f32>,
     reads_height: bool,
     /// `…` in the paragraph's own style.
-    pub(super) ellipsis: Arc<KeptShaping>,
+    pub(super) ellipsis: Arc<Shaping>,
     pub(super) ellipsis_width: f32,
     /// The text's units, where all its lines end at hard breaks alone.
     units: Option<Arc<[Unit]>>,
@@ -48,9 +47,6 @@ pub(in crate::parley_text) struct Cutting {
     /// How far back the clusters of a line move the pen at most, all of them together, where letters
     /// are set closer than they are wide.
     pub(super) back: f32,
-    /// Whether the lines were cut again since the paragraph was laid out, so that what its
-    /// shaping was painted as is not what it shows.
-    pub(super) recut: bool,
 }
 
 /// A kept line that runs to its hard break, as its box shows it.
@@ -114,8 +110,8 @@ impl Cutting {
     /// is `ellipsis_width` wide.
     pub(super) fn new(
         paragraph: &ParagraphSpec<'_>,
-        shaped: &Shaped,
-        ellipsis: Arc<KeptShaping>,
+        shaped: &Shaping,
+        ellipsis: Arc<Shaping>,
         ellipsis_width: f32,
     ) -> Self {
         let (layout, text) = (&shaped.layout, &shaped.text);
@@ -140,7 +136,6 @@ impl Cutting {
             } else {
                 0.0
             },
-            recut: false,
         }
     }
 
@@ -163,7 +158,7 @@ impl Cutting {
     pub(super) fn move_to_height(
         &mut self,
         max_height: Option<f32>,
-        layout: &Layout<SpanBrush>,
+        layout: &Layout<Unpainted>,
         max_lines: Option<NonZeroUsize>,
         height: f32,
         truncated: bool,
@@ -196,7 +191,7 @@ impl Cutting {
     /// end at hard breaks alone; `None` for another text.
     pub(super) fn cut_hard_lines(
         &mut self,
-        layout: &Layout<SpanBrush>,
+        layout: &Layout<Unpainted>,
         text: &str,
         width: f32,
         max_lines: Option<NonZeroUsize>,
@@ -230,7 +225,7 @@ impl Cutting {
     /// Breaks `layout`, a layout of `text`, into the lines a box `width` wide keeps.
     pub(super) fn break_lines(
         &mut self,
-        layout: &mut Layout<SpanBrush>,
+        layout: &mut Layout<Unpainted>,
         text: &str,
         width: f32,
         max_lines: Option<NonZeroUsize>,
@@ -279,7 +274,7 @@ impl Cutting {
     pub(super) fn count_lines(
         &mut self,
         ends: &LineEnds,
-        layout: &Layout<SpanBrush>,
+        layout: &Layout<Unpainted>,
         text: &str,
         width: f32,
         max_lines: Option<NonZeroUsize>,
@@ -355,7 +350,7 @@ impl Cutting {
 
     /// How many lines are kept at most: as many as `max_lines` allows and, where all have the box
     /// of the first one of `layout`, as end within the height.
-    fn line_limit(&self, layout: &Layout<SpanBrush>, max_lines: Option<NonZeroUsize>) -> usize {
+    fn line_limit(&self, layout: &Layout<Unpainted>, max_lines: Option<NonZeroUsize>) -> usize {
         let limit = max_lines.map_or(usize::MAX, NonZeroUsize::get);
         let line_height = layout.get(0).map_or(0.0, |line| line.metrics().line_height);
         match self.max_height {
@@ -378,7 +373,7 @@ impl Cutting {
     ///
     /// The lines that end within it stay as they are, and the one after them may be lower once it
     /// is the last: what makes it high may be what its ellipsis hides.
-    fn fewer(&self, layout: &Layout<SpanBrush>, count: usize) -> Option<usize> {
+    fn fewer(&self, layout: &Layout<Unpainted>, count: usize) -> Option<usize> {
         let (height, boxes) = (self.max_height?, self.boxes.as_deref()?);
         let height = f64::from(height) + PAST_THE_BOX;
         let (mut within, mut bottom) = (0, 0.0);
@@ -433,7 +428,7 @@ fn before_carriage_return(text: &str, end: usize) -> usize {
 /// and its own in `layout`: what a cut line shows holds no break.
 fn line_boxes(
     paragraph: &ParagraphSpec<'_>,
-    layout: &Layout<SpanBrush>,
+    layout: &Layout<Unpainted>,
     spans: &[ShapedSpan],
 ) -> Option<Arc<[LineBox]>> {
     if spans.len() < 2 {

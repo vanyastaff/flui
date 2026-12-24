@@ -841,6 +841,18 @@ impl WindowStateCell {
         self.last.lock().state.is_seen()
     }
 
+    /// How long the display the window is on shows a frame, by the last published
+    /// snapshot and `displays`, without reading the OS; `None` where that is not
+    /// known.
+    #[cfg(any(windows, x11_host))]
+    pub(crate) fn refresh_period(
+        &self,
+        displays: &flui_platform::DisplaySnapshot,
+    ) -> Option<std::time::Duration> {
+        let display = self.last.lock().state.outer.position()?.display();
+        Some(displays.get(display)?.refresh_period?.get())
+    }
+
     /// The last published snapshot, without reading the OS.
     #[cfg(any(windows, linux_host))]
     pub(crate) fn published(&self) -> WindowState {

@@ -360,7 +360,7 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                 let chip = find::text("Tag");
                 let node = t.read(&chip);
                 let tree = t.snapshot();
-                let shown = outline(&tree.roots);
+                let shown = outline(&tree.nodes);
                 assert_ne!(
                     node.role,
                     Role::Toolbar,
@@ -493,7 +493,7 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
                 chip
             };
             let mut t = Tester::mount_in(themed(view), TestWindow::default());
-            let shown = outline(&t.snapshot().roots);
+            let shown = outline(&t.snapshot().nodes);
             assert!(
                 t.try_read(&find::button(other)).is_err(),
                 "{case}: no delete button is named {other:?}\n{shown}"

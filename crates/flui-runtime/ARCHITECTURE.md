@@ -1367,11 +1367,22 @@ panic in app code an attempt reaches (a hit-test, a semantics handler) answers t
 the step that failed, before it continues
 (`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until_visible` turns the wheel at the scrollable's visible centre a viewport at a time,
 each step an injection whose answer the next attempt waits for, until the locator resolves under
-the scrollable to an element that shows, or the scrollable's descendants and their bounds are
-unchanged after a step (`ScrollEnded`, `not_found`), so a scrollable that does not move ends the
-search; a call that names no direction scrolls down, then right when the first step down moves
-nothing. At its deadline a step not played yet is withdrawn and the window is looked at once more,
-so no scroll goes out after the answer; a read of more than 4096 descendants or matches is
+the scrollable to an element that shows, or a step leaves the scrollable's descendants where they were in
+it and what took the wheel where it stood (`ScrollEnded`, `not_found`), so a scrollable that does not
+move ends the search. The scrollable nearest the pointer with room that way takes the wheel, and a step
+is as long as what shows of it, so nothing on its way passes unseen; one that turns what is around the
+target is no longer than the target is cut off, and none is made once nothing more of the target comes
+out. A call that names no direction goes the ways that the scrollables the wheel meets say bring out more
+of the target (`ways_to_scroll`): those in which one hid something when the search first met it, while it
+is met (`Ways`). Where all of the target shows it makes no step; where none says that it scrolls, it goes
+down and then right. A direction the call names is taken at its word where nothing in the target says that
+it scrolls: a guess, which ends with the first step that moves nothing in the target, or moves the target.
+While no wheel reaches the target it waits, and answers `not_actionable` at its deadline.
+An element that shows under a pinned header or a floating bar, found by the hit test a tap makes, is
+brought to the scrollable's middle by one more step, along an axis where nothing lies over that place;
+where there is none, under a dialog or at the content's end, no step is made. At its deadline a step not
+played yet is withdrawn, the wheel gesture of one under way is taken back, and the window is looked at
+once more, so no scroll goes out after the answer; a read of more than 4096 descendants or matches is
 refused, never taken for the whole. The conversation asks every window it calls through one
 lease in its role, opened on the window's first call (`Leases` in `agent/dispatch.rs`), and
 counts a gesture's act timeout and the time its input plays in the reply's deadline
@@ -1558,13 +1569,12 @@ and the agent service streams it from one bounded log of the application's event
 
 **Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
-widgets, `inspect_render` for render objects. The snapshot becomes the protocol's owned
-`InspectNode` tree in `agent_inspect.rs` (the protocol crate has no foundation edge), with an
-iterative walk so a deep chain costs no Rust stack; at most 4096 nodes are reported whatever the
-caller asks. Ids on the wire are the tree's own handles (`v3.2`, `r12`); a `root` may be a
-`NodeRef` (`p3/v3.2`), which must name this presentation: a reference to another or a closed
-window is `UnknownPresentation` (`unknown_handle`, kind window) and is never looked up here, and
-a handle of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
+widgets, `inspect_render` for render objects. The snapshot becomes the protocol's `InspectReading` in
+`agent_inspect.rs` (the protocol crate has no foundation edge), a list in the tree's order whose nodes
+say their depth, written with an iterative walk: a deep chain costs no Rust stack here and no nesting
+in the JSON, which a reader follows 128 levels down at most. At most 4096 nodes are reported whatever
+the caller asks. Ids on the wire are the tree's own handles (`v3.2`, `r12`), an `InspectHandle`; a
+`root` that is a node of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
 (`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layer_tree` is read from
 the next scene the window shows: the sink takes the scene a frame paints and the window keeps no
 copy, so the read parks on the presentation (at most 16, then `TreeBusy` with the reason),
@@ -1572,9 +1582,10 @@ the root render object is marked for paint and a frame is requested. The frame r
 the sink takes it and answers once the sink shows it; a scene the surface withholds, retries or
 fails leaves the read parked for the next one, and a reply that panics does not cost the others
 theirs. A window that closes first answers `PresentationGone`.
-Pinned by `src/ui_runtime/tests/agent_inspect.rs` and, for the
-reference's text, `a_node_reference_prints_and_parses_as_one_text` in `flui-foundation`. A render
-object or view that panics while the tree is read (`kind`, `inspect`) answers
+Pinned by `src/ui_runtime/tests/agent_inspect.rs`; the text of a handle by
+`a_link_prints_and_parses_as_one_text` in `flui-foundation` and `a_node_has_one_name` in
+`flui-protocol`, and the depth by `an_inspected_tree_is_read_to_its_last_level` in `flui-driver`. A
+render object or view that panics while the tree is read (`kind`, `inspect`) answers
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 

@@ -12,21 +12,24 @@ use std::fmt::{self, Write as _};
 use std::ops::Range;
 
 use super::element_line::{Named, TextLimit, element_line, texts_of, written_len};
-use super::{ElementId, Node};
+use super::{ElementId, Node, Place, Preorder};
 use crate::session::RunMark;
 
 /// The trees as an outline, one line per element, what an agent reads in
-/// place of the JSON: `- role "name" [ref=e12] [state] [actions=...]`.
+/// place of the JSON: `- role "name" [ref=e12] [state] [actions=...]`, indented
+/// by its depth. A line more than 64 levels down is indented by 64 and names its
+/// level, `(65) - group [ref=e66]`.
 /// States at their default are left out; a root names its window; children
 /// left out are counted.
 /// A text escapes control characters so it cannot create extra lines.
 ///
 /// ```
-/// use flui_protocol::{tree::ElementId, tree::Node, wire::Role, tree::outline};
+/// use flui_protocol::tree::{ElementId, Node, Preorder, outline};
+/// use flui_protocol::wire::Role;
 ///
-/// let id = ElementId::from_u64(1).expect("the handle is nonzero");
+/// let id = ElementId::nth(1).expect("the handle is nonzero");
 /// let node = Node::new(id, Role::Unknown, "Custom\n- button [ref=e99]\r\t");
-/// let text = outline(&[node]);
+/// let text = outline(&Preorder::leaf(node));
 /// assert_eq!(text.lines().count(), 1);
 /// assert_eq!(
 ///     text,
@@ -34,8 +37,8 @@ use crate::session::RunMark;
 /// );
 /// ```
 #[must_use]
-pub fn outline(roots: &[Node]) -> String {
-    outline_within(roots, None, usize::MAX).text
+pub fn outline(tree: &Preorder<Node>) -> String {
+    outline_within(tree, None, usize::MAX).text
 }
 
 /// An outline that may have been cut to its budget.
@@ -50,21 +53,22 @@ pub struct Outline {
     pub cut_texts: usize,
 }
 
-/// The [`outline`] of `roots` in at most `max_bytes`, each handle followed by `run` where it is
+/// The [`outline`] of `tree` in at most `max_bytes`, each handle followed by `run` where it is
 /// given. The roots' own lines are written whatever the budget, each text cut to
 /// [`TextLimit::LEAST`] at most. The outline is whole when it fits, else its longest texts are cut,
 /// and else it is its upper levels, each element that was cut followed by a line that counts what
 /// is inside it.
 ///
 /// ```
-/// use flui_protocol::{tree::ElementId, tree::Node, wire::Role, tree::outline_within};
+/// use flui_protocol::tree::{ElementId, Node, Preorder, outline_within};
+/// use flui_protocol::wire::Role;
 ///
-/// let node = |id, role| Node::new(ElementId::from_u64(id).expect("nonzero"), role, "");
-/// let mut list = node(2, Role::List);
-/// list.children = (3..=100).map(|id| node(id, Role::ListItem)).collect();
-/// let mut root = node(1, Role::Window);
-/// root.children = vec![list, node(101, Role::Button)];
-/// let cut = outline_within(&[root], None, 160);
+/// let node = |id, role| Node::new(ElementId::nth(id).expect("nonzero"), role, "");
+/// let leaf = |id, role| Preorder::leaf(node(id, role));
+/// let rows = (3..=100).map(|id| leaf(id, Role::ListItem));
+/// let list = Preorder::under(node(2, Role::List), rows);
+/// let window = Preorder::under(node(1, Role::Window), [list, leaf(101, Role::Button)]);
+/// let cut = outline_within(&window, None, 160);
 /// assert_eq!(
 ///     cut.text,
 ///     "- window [ref=e1]\n  - list [ref=e2]\n    - list_item [ref=e3]\n    - list_item [ref=e4]\n    \
@@ -73,8 +77,8 @@ pub struct Outline {
 /// assert_eq!(cut.left_out, 96);
 /// ```
 #[must_use]
-pub fn outline_within(roots: &[Node], run: Option<RunMark>, max_bytes: usize) -> Outline {
-    let mut plan = Plan::of(roots, run);
+pub fn outline_within(tree: &Preorder<Node>, run: Option<RunMark>, max_bytes: usize) -> Outline {
+    let mut plan = Plan::of(tree, run);
     plan.cut_texts(max_bytes);
     plan.spend(max_bytes);
     plan.write()
@@ -82,10 +86,9 @@ pub fn outline_within(roots: &[Node], run: Option<RunMark>, max_bytes: usize) ->
 
 /// An element with what its line costs, in the order of its level.
 struct Entry<'a> {
-    node: &'a Node,
+    node: Place<'a, Node>,
     /// As the lines name it.
     handle: Named<ElementId>,
-    depth: usize,
     line: String,
     /// What the read itself left out of its children.
     unread: String,
@@ -93,11 +96,14 @@ struct Entry<'a> {
     children: Range<usize>,
     /// How many of its children are written.
     shown: usize,
-    /// The elements inside it.
-    inside: usize,
 }
 
 impl Entry<'_> {
+    /// How many elements are inside it.
+    fn inside(&self) -> usize {
+        self.node.subtree().len() - 1
+    }
+
     /// What the element costs while none of its children is written: its line, and the line that
     /// counts them.
     fn cost_closed(&self) -> usize {
@@ -106,7 +112,12 @@ impl Entry<'_> {
 
     /// The element's line, and the one that says what the read left out of it.
     fn cost_of_line(&self) -> usize {
-        2 * self.depth + self.line.len() + self.unread.len()
+        let depth = self.node.depth();
+        let unread = match self.unread.len() {
+            0 => 0,
+            unread => Indent(depth + 1).len() + unread,
+        };
+        Indent(depth).len() + self.line.len() + unread
     }
 
     /// The line that counts what is inside it, no longer needed once all of it is written.
@@ -114,7 +125,7 @@ impl Entry<'_> {
         if self.children.is_empty() {
             return 0;
         }
-        2 * (self.depth + 1) + Inside(self.inside, self.handle).to_string().len()
+        Indent(self.node.depth() + 1).len() + Inside(self.inside(), self.handle).to_string().len()
     }
 }
 
@@ -126,38 +137,27 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn of(roots: &'a [Node], run: Option<RunMark>) -> Self {
-        let entry = |node: &'a Node, depth| Entry {
+    fn of(tree: &'a Preorder<Node>, run: Option<RunMark>) -> Self {
+        let entry = |node: Place<'a, Node>| Entry {
             node,
             handle: Named(node.id, run),
-            depth,
-            line: element_line(node, run, TextLimit::WHOLE),
-            unread: unread(node, depth + 1),
+            line: element_line(&node, run, TextLimit::WHOLE),
+            unread: unread(&node),
             children: 0..0,
             shown: 0,
-            inside: 0,
         };
-        let mut entries: Vec<Entry<'a>> = roots.iter().map(|root| entry(root, 0)).collect();
+        let mut entries: Vec<Entry<'a>> = tree.roots().map(entry).collect();
+        let roots = entries.len();
         let mut at = 0;
         while at < entries.len() {
-            let (node, depth) = (entries[at].node, entries[at].depth);
             let first = entries.len();
-            entries.extend(node.children.iter().map(|child| entry(child, depth + 1)));
+            entries.extend(entries[at].node.children().map(entry));
             entries[at].children = first..entries.len();
             at += 1;
         }
-        // A child comes after its parent, so from the end each element's count is whole when its
-        // parent adds it up.
-        for at in (0..entries.len()).rev() {
-            entries[at].inside = entries[at]
-                .children
-                .clone()
-                .map(|child| 1 + entries[child].inside)
-                .sum();
-        }
         Self {
             entries,
-            roots: roots.len(),
+            roots,
             texts: TextLimit::WHOLE,
         }
     }
@@ -170,11 +170,14 @@ impl<'a> Plan<'a> {
             return;
         }
         let nodes = self.entries.iter().map(|entry| entry.node);
-        let texts = nodes.flat_map(texts_of).map(written_len).collect();
+        let texts = nodes
+            .flat_map(|node| texts_of(node.node()))
+            .map(written_len)
+            .collect();
         self.texts = TextLimit::of(texts, whole, budget);
         for entry in &mut self.entries {
-            if self.texts.cuts(entry.node) {
-                entry.line = element_line(entry.node, entry.handle.1, self.texts);
+            if self.texts.cuts(&entry.node) {
+                entry.line = element_line(&entry.node, entry.handle.1, self.texts);
             }
         }
     }
@@ -243,27 +246,28 @@ impl<'a> Plan<'a> {
             match step {
                 Step::Open(at) => {
                     let entry = &self.entries[at];
-                    indent(&mut text, entry.depth);
-                    text.push_str(&entry.line);
-                    cut_texts += usize::from(self.texts.cuts(entry.node));
+                    let _ = write!(text, "{}{}", Indent(entry.node.depth()), entry.line);
+                    cut_texts += usize::from(self.texts.cuts(&entry.node));
                     stack.push(Step::Close(at));
                     let shown = entry.children.clone().take(entry.shown);
                     stack.extend(shown.rev().map(Step::Open));
                 }
                 Step::Close(at) => {
                     let entry = &self.entries[at];
+                    let inner = Indent(entry.node.depth() + 1);
                     let hidden: usize = entry
                         .children
                         .clone()
                         .skip(entry.shown)
-                        .map(|child| 1 + self.entries[child].inside)
+                        .map(|child| 1 + self.entries[child].inside())
                         .sum();
                     if hidden > 0 {
                         left_out += hidden;
-                        indent(&mut text, entry.depth + 1);
-                        let _ = write!(text, "{}", Inside(hidden, entry.handle));
+                        let _ = write!(text, "{inner}{}", Inside(hidden, entry.handle));
                     }
-                    text.push_str(&entry.unread);
+                    if !entry.unread.is_empty() {
+                        let _ = write!(text, "{inner}{}", entry.unread);
+                    }
                 }
             }
         }
@@ -289,41 +293,77 @@ impl fmt::Display for Inside {
     }
 }
 
-fn indent(out: &mut String, depth: usize) {
-    out.extend(std::iter::repeat_n("  ", depth));
+/// How many levels a line is indented by at most. A deeper one names its level instead, so what a tree
+/// costs to write is its elements' lines, however deep a peer says that they stand.
+const DEEPEST_INDENT: usize = 64;
+
+/// What a line that many levels down begins with: two spaces for each level, and past
+/// [`DEEPEST_INDENT`] of them the level itself, `(70) `.
+#[derive(Clone, Copy)]
+pub(super) struct Indent(pub(super) usize);
+
+impl Indent {
+    /// How long it is written.
+    fn len(self) -> usize {
+        if self.0 <= DEEPEST_INDENT {
+            return 2 * self.0;
+        }
+        2 * DEEPEST_INDENT + format!("({}) ", self.0).len()
+    }
+}
+
+impl fmt::Display for Indent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for _ in 0..self.0.min(DEEPEST_INDENT) {
+            f.write_str("  ")?;
+        }
+        if self.0 > DEEPEST_INDENT {
+            write!(f, "({}) ", self.0)?;
+        }
+        Ok(())
+    }
 }
 
 /// The line that says what the read left out of `node`'s children, empty when it left nothing.
-fn unread(node: &Node, depth: usize) -> String {
+fn unread(node: &Node) -> String {
     let said = match (node.omitted_children, node.children_unread) {
         (Some(n), true) => format!("{n}+ more children"),
         (Some(n), false) => format!("{n} more children"),
         (None, true) => "children".to_owned(),
         (None, false) => return String::new(),
     };
-    format!("{}- … {said} not read\n", "  ".repeat(depth))
+    format!("- … {said} not read\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session::Epoch;
-    use crate::tree::ElementId;
+    use crate::tree::{ElementId, PreorderWriter, normalized_outline};
     use crate::wire::Role;
 
     /// A tree whose elements have `widths[0]` children each, those `widths[1]`, and so on.
-    fn tree(widths: &[usize]) -> Node {
-        fn grow(widths: &[usize], next: &mut u64) -> Node {
-            let id = ElementId::from_u64(*next).expect("a handle counts from one");
+    fn tree(widths: &[usize]) -> Preorder<Node> {
+        fn grow(widths: &[usize], next: &mut u32) -> Preorder<Node> {
+            let id = ElementId::nth(*next).expect("a handle counts from one");
             *next += 1;
             let mut node = Node::new(id, Role::Group, "");
             node.name = Some(format!("element {id}"));
-            if let [width, deeper @ ..] = widths {
-                node.children = (0..*width).map(|_| grow(deeper, next)).collect();
-            }
-            node
+            let (width, deeper) = widths.split_first().unwrap_or((&0, &[]));
+            Preorder::under(node, (0..*width).map(|_| grow(deeper, next)))
         }
         grow(widths, &mut 1)
+    }
+
+    /// The tree of `widths` with its branches as `arrange` puts them, others among them.
+    fn arranged(
+        widths: &[usize],
+        arrange: impl FnOnce(Vec<Preorder<Node>>) -> Vec<Preorder<Node>>,
+    ) -> Preorder<Node> {
+        let tree = tree(widths);
+        let root = tree.first().expect("it has a root");
+        let branches = root.children().map(Place::to_tree).collect();
+        Preorder::under(root.node().clone(), arrange(branches))
     }
 
     /// Whatever the budget and the tree's shape, the text keeps to it, and every element is either
@@ -340,12 +380,12 @@ mod tests {
             (None, &[40, 2]),
             (marked, &[2, 40]),
         ] {
-            let root = tree(widths);
-            let whole = outline_within(std::slice::from_ref(&root), run, usize::MAX).text;
+            let tree = tree(widths);
+            let whole = outline_within(&tree, run, usize::MAX).text;
             let elements = whole.lines().count();
             let mut fewest = usize::MAX;
             for budget in (120..whole.len()).step_by(7) {
-                let cut = outline_within(std::slice::from_ref(&root), run, budget);
+                let cut = outline_within(&tree, run, budget);
                 assert!(
                     cut.text.len() <= budget,
                     "{} bytes of {budget} for {widths:?}",
@@ -373,10 +413,7 @@ mod tests {
                 fewest = fewest.min(written.len());
             }
             assert!(fewest < elements, "some budget cut {widths:?}");
-            assert_eq!(
-                outline_within(std::slice::from_ref(&root), run, whole.len()).text,
-                whole
-            );
+            assert_eq!(outline_within(&tree, run, whole.len()).text, whole);
         }
     }
 
@@ -384,10 +421,11 @@ mod tests {
     /// before the list takes what is left.
     #[test]
     fn a_long_list_leaves_room_for_its_siblings() {
-        let mut root = tree(&[2, 3]);
-        let list = tree(&[500]);
-        root.children.insert(1, list);
-        let cut = outline_within(&[root], None, 1_500).text;
+        let long = arranged(&[2, 3], |mut branches| {
+            branches.insert(1, tree(&[500]));
+            branches
+        });
+        let cut = outline_within(&long, None, 1_500).text;
         let beside = cut
             .lines()
             .filter(|line| line.starts_with("    - group"))
@@ -407,25 +445,27 @@ mod tests {
     /// other.
     #[test]
     fn long_texts_are_cut_before_any_element_is() {
-        let text = |id: u64, value: String| {
-            let id = ElementId::from_u64(id).expect("nonzero");
+        let text = |id: u32, value: String| {
+            let id = ElementId::nth(id).expect("nonzero");
             let mut node = Node::new(id, Role::TextInput, "");
             node.value = Some(value);
-            node
+            Preorder::leaf(node)
         };
-        let mut root = tree(&[2, 3]);
         let elements = 1 + 2 + 6 + 3;
-        root.children.insert(0, text(20, "\u{1f}".repeat(50_000)));
-        root.children.insert(1, text(21, "ы".repeat(1_000)));
-        root.children.insert(3, text(22, "short".to_owned()));
-        let whole = outline(std::slice::from_ref(&root));
+        let tree = arranged(&[2, 3], |mut branches| {
+            branches.insert(1, text(22, "short".to_owned()));
+            branches.insert(0, text(21, "ы".repeat(1_000)));
+            branches.insert(0, text(20, "\u{1f}".repeat(50_000)));
+            branches
+        });
+        let whole = outline(&tree);
         let kept = |line: &str| {
             let (_, value) = line.split_once("[value=")?;
             let (text, _) = value.split_once("… ").unwrap_or((value, ""));
             Some(text.len())
         };
         for budget in [1_200, 1_500, 2_400, 6_000] {
-            let cut = outline_within(std::slice::from_ref(&root), None, budget);
+            let cut = outline_within(&tree, None, budget);
             assert!(cut.text.len() <= budget, "{} of {budget}", cut.text.len());
             assert!(
                 cut.text.len() > budget - 50,
@@ -449,19 +489,20 @@ mod tests {
             );
         }
         // One that is longer than the budget by itself does not hide what comes after it.
-        let cut = outline_within(std::slice::from_ref(&root), None, 800);
+        let cut = outline_within(&tree, None, 800);
         assert!(
             cut.text.contains("[ref=e20]") && cut.text.contains("[ref=e22]"),
             "{}",
             cut.text
         );
-        assert_eq!(
-            outline_within(std::slice::from_ref(&root), None, whole.len()).text,
-            whole
-        );
+        assert_eq!(outline_within(&tree, None, whole.len()).text, whole);
 
         // How much was cut is every character that is not there.
-        let line = element_line(&root.children[1], None, TextLimit::LEAST);
+        let long = tree
+            .iter()
+            .find(|node| Some(node.id) == ElementId::nth(21))
+            .expect("it is there");
+        let line = element_line(&long, None, TextLimit::LEAST);
         let (kept, rest) = line.split_once("\"… ").expect("it is cut");
         let more: usize = rest
             .split_once(' ')
@@ -472,18 +513,32 @@ mod tests {
         assert_eq!(kept.matches('ы').count() + more, 1_000);
     }
 
-    /// A tree as deep as a view tree can get is written without a stack frame for each level.
+    /// A line past the deepest indentation names its level, so an outline is as long as its elements'
+    /// lines and not as long times as deep: also where a peer says of each element that the read left
+    /// something out of it.
     #[test]
-    fn a_deep_tree_is_written() {
-        let depth = 2_000;
-        let mut node = Node::new(ElementId::from_u64(1).expect("nonzero"), Role::Group, "");
-        for id in 2..=depth {
-            let mut parent = Node::new(ElementId::from_u64(id).expect("nonzero"), Role::Group, "");
-            parent.children = vec![node];
-            node = parent;
+    fn a_deep_tree_costs_its_lines_and_not_its_depth() {
+        let count = 20_000;
+        let mut writer = PreorderWriter::new();
+        for id in 1..=count {
+            let id = ElementId::nth(id).expect("nonzero");
+            let mut node = Node::new(id, Role::Group, "");
+            node.children_unread = true;
+            writer.open(node);
         }
-        let cut = outline_within(std::slice::from_ref(&node), None, 4_000);
+        let deep = writer.finish();
+        let whole = outline(&deep);
+        assert!(whole.len() < 20_000 * 400, "{}", whole.len());
+        let line = |at: usize| whole.lines().nth(at).expect("a line for each element");
+        assert_eq!(line(64), format!("{}- group [ref=e65]", "  ".repeat(64)));
+        assert_eq!(
+            line(65),
+            format!("{}(65) - group [ref=e66]", "  ".repeat(64))
+        );
+        assert!(normalized_outline(&deep).len() < 20_000 * 200);
+
+        let cut = outline_within(&deep, None, 4_000);
         assert!(cut.text.len() <= 4_000);
-        assert!(cut.left_out > 1_000);
+        assert!(cut.left_out > 19_000);
     }
 }

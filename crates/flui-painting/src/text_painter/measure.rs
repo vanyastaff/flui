@@ -14,7 +14,8 @@ use super::decor::SpanDecor;
 use super::{
     Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
 };
-use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
+use crate::parley_text::GlyphColors;
+use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult, drawn_color};
 
 impl TextPainter {
     /// What a cached layout was taken against: `text_ctx`'s collection and
@@ -64,6 +65,10 @@ impl TextPainter {
         let spec = self.paragraph_spec(&resolved, shaped);
         let layout = text_ctx.relayout(&spec, before)?;
         let metrics = Self::metrics_from(&layout.metrics(), constraints.min_width);
+        let colors = GlyphColors::of(
+            resolved.spans.iter().map(|(_, style)| style.as_ref()),
+            drawn_color(resolved.default_style.as_ref()),
+        );
         let decor = SpanDecor::of(
             resolved.spans.iter().map(|(_, style)| style.as_ref()),
             self.ellipsis_style(resolved.default_style.as_ref()),
@@ -77,51 +82,11 @@ impl TextPainter {
             size: metrics.size,
             paragraph: OnceLock::new(),
             layout,
+            colors,
             decor,
         });
         text_ctx.keep_spans(resolved.spans);
         Ok(())
-    }
-
-    /// The colour each span `text` is shaped from paints with, in shaping
-    /// order: what a layout of `text` holds as its run colours
-    /// (`crate::parley_text::span_paint_color` over the spans
-    /// [`collect_authored_spans`] gives, the root's style the default).
-    pub(super) fn span_paint_colors(text: &InlineSpan) -> SpanColors {
-        Self::paint_colors_of(text, &authored_styles(text))
-    }
-
-    /// [`Self::span_paint_colors`] over `styles`, the styles
-    /// [`authored_styles`] gives for `text`.
-    pub(super) fn paint_colors_of(
-        text: &InlineSpan,
-        styles: &[Option<crate::typography::TextStyle>],
-    ) -> SpanColors {
-        let root = text.style();
-        styles
-            .iter()
-            .map(|style| crate::parley_text::span_paint_color(style.as_ref(), root))
-            .collect::<SpanColors>()
-    }
-
-    /// Whether span colours `colors` over a root colour `root` paint alike
-    /// with `other` over `other_root`, compared relative to each root: a
-    /// span painted in its root's colour counts as `None`, as the paragraph
-    /// command paints it. Two texts that paint alike paint one cached
-    /// paragraph alike.
-    pub(super) fn paint_alike(
-        colors: &[Option<crate::styling::Color>],
-        root: Option<crate::styling::Color>,
-        other: &[Option<crate::styling::Color>],
-        other_root: Option<crate::styling::Color>,
-    ) -> bool {
-        let relative = |root: Option<crate::styling::Color>| {
-            move |color: &Option<crate::styling::Color>| color.filter(|color| Some(*color) != root)
-        };
-        colors
-            .iter()
-            .map(relative(root))
-            .eq(other.iter().map(relative(other_root)))
     }
 
     /// Shapes resolved typography on Parley through `text_ctx`, with the
@@ -468,10 +433,6 @@ pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
 
 /// The merged styles of a paragraph's shaped spans, in shaping order.
 pub(super) type SpanStyles = SmallVec<[Option<TextStyle>; 1]>;
-
-/// The colour each of a paragraph's shaped spans paints with, in shaping
-/// order; up to two sit inline.
-pub(super) type SpanColors = SmallVec<[Option<crate::styling::Color>; 2]>;
 
 /// Visits each shaped span of `span` in document order with its text and
 /// its style merged over its ancestors'; a placeholder is visited as

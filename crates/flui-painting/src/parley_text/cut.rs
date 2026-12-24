@@ -10,7 +10,7 @@ use std::ops::Range;
 use parley::Line;
 
 use super::line_ends::{hangs, in_text_order};
-use super::shape::SpanBrush;
+use super::shape::Unpainted;
 use crate::typography::TextOverflow;
 
 /// What a cut hides whole or leaves whole: a cluster, or the clusters one ligature draws.
@@ -49,7 +49,7 @@ impl Unit {
 }
 
 /// Adds the units of `line`, a line of `text`, to `units`.
-pub(super) fn units_of(line: &Line<'_, SpanBrush>, text: &str, units: &mut Vec<Unit>) {
+pub(super) fn units_of(line: &Line<'_, Unpainted>, text: &str, units: &mut Vec<Unit>) {
     for cluster in in_text_order(line) {
         let range = cluster.text_range();
         if cluster.is_ligature_continuation()

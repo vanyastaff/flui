@@ -175,7 +175,7 @@ mod tests {
     fn a_placement_differs_by_more_than_half_a_pixel_and_by_what_it_does_not_say() {
         let spec = WindowSpec::new(390, 844);
         let sized = |width: f64, height: f64| {
-            let window = WindowId::new(std::num::NonZeroU64::MIN);
+            let window = WindowId::nth(1).expect("one is a handle");
             Placement::new(window, LogicalSize::new(width, height), 1.0)
         };
         assert_eq!(spec.differences(&sized(390.5, 843.5)), Vec::<String>::new());

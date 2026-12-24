@@ -144,6 +144,20 @@ fn a_body_is_held_to_what_its_head_says() {
     assert!(matches!(cut, Err(HttpError::Protocol { .. })), "{cut:?}");
 }
 
+/// A connection the server ends before any byte of an answer failed to
+/// connect: the cut above is a broken response only because its head came.
+/// Pinned where it ran, on `NSURLSession`; what WinHTTP and ureq answer has
+/// not been run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_connection_ended_before_an_answer_failed_to_connect() {
+    // Every connection, a retry's too, is ended unanswered.
+    let server = Server::start(|_| Vec::new());
+    let ended = fetch(&HostClient::new(), HttpRequest::get(server.url("/"))).map(|_| ());
+    assert!(matches!(ended, Err(HttpError::Connect { .. })), "{ended:?}");
+    assert!(!server.seen().is_empty(), "the request reached the server");
+}
+
 /// A redirect is followed by [`HttpRequest::follow`], not by the stack: a
 /// `POST` answered 302 asks again with a `GET`, and another origin is sent no
 /// key.

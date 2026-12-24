@@ -13,8 +13,10 @@ use flui_foundation::geometry::{Axis, EdgeInsets};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_foundation::trail::Trail;
+use flui_interaction::events::PointerEvent;
 use flui_interaction::focus::FocusNode;
-use flui_interaction::pointer::HitTestBehavior;
+use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
+use flui_painting::Alignment;
 use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
 use flui_protocol::session::ClientRole;
@@ -35,8 +37,10 @@ use flui_view::Signal;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
-    AnimatedPadding, Column, EditableText, ListView, Listener, Padding, Positioned, RawButton,
-    ScrollView, Semantics, SingleChildScrollView, SizedBox, Stack, Text, TextEditingController,
+    Align, AnimatedPadding, Column, CustomScrollView, EditableText, IgnorePointer, ListView,
+    Listener, Padding, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, ScrollView,
+    Semantics, SingleChildScrollView, SizedBox, SliverFixedExtentList, Stack, Text,
+    TextEditingController,
 };
 use serde_json::json;
 use web_time::Instant;
@@ -192,15 +196,23 @@ fn shown() -> (
     WindowLease,
     Presses,
 ) {
+    let presses = Presses::default();
+    let (host, agent, window, lease) = showing(&Board {
+        presses: presses.clone(),
+    });
+    (host, agent, window, lease, presses)
+}
+
+/// `view` shown in a window 200 px wide and 400 px tall, its first frame presented, its agent window
+/// and a lease on its input.
+fn showing(
+    view: &(impl View + Clone + 'static),
+) -> (HeadlessHost, HeadlessDevAgent, AgentWindow, WindowLease) {
     let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 400).with_text_input())
         .with_dev_agent(&mut agent);
-    let presses = Presses::default();
-    host.attach(&Board {
-        presses: presses.clone(),
-    })
-    .expect("mount");
+    host.attach(view).expect("mount");
     let _ = host.pump(Duration::from_millis(16));
     let window = windows
         .lock()
@@ -210,7 +222,7 @@ fn shown() -> (
     let lease = host
         .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
-    (host, agent, window, lease, presses)
+    (host, agent, window, lease)
 }
 
 /// Pumps 16 ms frames until `answer` is answered, at most `frames` of them; the frames it took.
@@ -944,7 +956,7 @@ fn a_held_act_is_input_its_lease_still_has_to_play() {
 /// that does not scroll, well before its timeout.
 #[test]
 fn scroll_until_finds_a_far_element_and_ends_where_the_content_stops() {
-    // A call naming no direction scrolls down, and a row that does not move down rightwards.
+    // A call naming no direction scrolls the way the list goes.
     let found_cases = [("Items", "Item 60"), ("Columns", "Col 30")];
     for (scrollable, sought) in found_cases {
         let (mut host, _agent, window, lease, _presses) = shown();
@@ -982,6 +994,966 @@ fn scroll_until_finds_a_far_element_and_ends_where_the_content_stops() {
             "{scrollable}: ended by the content, not the timeout"
         );
     }
+}
+
+/// A page of a book that turns sideways, whose panel has a title and a list of this many rows below it.
+#[derive(Clone, StatelessView)]
+struct Book {
+    rows: usize,
+}
+
+impl StatelessView for Book {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.rows;
+        let page = move |index: usize| {
+            let rows = ListView::builder(count, 20.0, move |row| {
+                Some(Text::new(format!("Row {index}.{row}")).into_view().boxed())
+            });
+            let panel = Column::new(vec![
+                SizedBox::new(200.0, 20.0)
+                    .child(Text::new(format!("Title {index}")))
+                    .into_view()
+                    .boxed(),
+                SizedBox::new(200.0, 300.0).child(rows).into_view().boxed(),
+            ]);
+            let panel = Semantics::new()
+                .container(true)
+                .explicit_child_nodes(true)
+                .label(format!("Panel {index}"))
+                .child(panel);
+            Some(panel.into_view().boxed())
+        };
+        let pages = ListView::builder(3, 200.0, page).scroll_direction(Axis::Horizontal);
+        pages.semantics_label("Book")
+    }
+}
+
+/// A call naming no direction scrolls what it aims at the way that goes on, though it stands in
+/// something that scrolls the other way: the wheel turned there is the list's, and turned sideways it
+/// would turn the page.
+#[test]
+fn scroll_until_scrolls_the_list_in_a_panel_and_not_the_page_it_is_on() {
+    let (mut host, _agent, window, lease) = showing(&Book { rows: 100 });
+    let panel = element(&mut host, &window, "Panel 0");
+    let until = ScrollUntilVisibleParams::new(panel, Locator::named("Row 0.60"));
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let found = answered(&mut host, &mut until, 200).0;
+    let found = found.unwrap_or_else(|error| panic!("the row shows: {error:?}"));
+    assert_eq!(found.element, Some(element(&mut host, &window, "Row 0.60")));
+    assert_eq!(
+        element(&mut host, &window, "Panel 0"),
+        panel,
+        "the page is as it was"
+    );
+}
+
+/// A search in the book turns its pages before it goes along the rows of one.
+#[test]
+fn scroll_until_goes_along_the_target_before_what_it_holds_across() {
+    let (mut host, _agent, window, lease) = showing(&Book { rows: 100 });
+    let until = ScrollUntilVisibleParams::new(named("Book"), Locator::named("Title 2"));
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let found = answered(&mut host, &mut until, 200).0;
+    let found = found.unwrap_or_else(|error| panic!("the title shows: {error:?}"));
+    assert_eq!(found.element, Some(element(&mut host, &window, "Title 2")));
+    assert_eq!(steps_of(&journal(&mut host, &window).entries), 2);
+}
+
+/// Rows that go on up or to the left, as a chat's do, are scrolled that way.
+#[test]
+fn scroll_until_goes_on_the_way_a_reversed_list_does() {
+    for axis in [Axis::Vertical, Axis::Horizontal] {
+        let (mut host, _agent, window, lease) = showing(&Reversed(axis));
+        let until = ScrollUntilVisibleParams::new(named("Rows"), Locator::named("Row 60"));
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 200).0;
+        let found = found.unwrap_or_else(|error| panic!("{axis:?}: the row shows: {error:?}"));
+        assert_eq!(found.element, Some(element(&mut host, &window, "Row 60")));
+    }
+}
+
+/// 100 rows along this axis, the first at its end.
+#[derive(Clone, StatelessView)]
+struct Reversed(Axis);
+
+impl StatelessView for Reversed {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        ListView::builder(100, 40.0, |row| {
+            Some(Text::new(format!("Row {row}")).into_view().boxed())
+        })
+        .scroll_direction(self.0)
+        .reverse(true)
+        .semantics_label("Rows")
+    }
+}
+
+/// A page of 1000 px whose form, 600 px of it, has the field "Name" at its start, a row of this many chips
+/// 40 px wide in the middle of what the window shows of it, and the field "Note" at its end. The form may
+/// stand in a row of its own, which shows whole.
+#[derive(Clone, StatelessView)]
+struct Form {
+    chips: usize,
+    is_in_a_row: bool,
+}
+
+impl StatelessView for Form {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let chips = ListView::builder(self.chips, 40.0, |chip| {
+            Some(Text::new(format!("Chip {chip}")).into_view().boxed())
+        });
+        let boxed = |height, child: BoxedView| {
+            SizedBox::new(200.0, height)
+                .child(child)
+                .into_view()
+                .boxed()
+        };
+        let chips = chips.scroll_direction(Axis::Horizontal);
+        let form = Column::new(vec![
+            boxed(100.0, Text::new("Name").into_view().boxed()),
+            boxed(200.0, chips.into_view().boxed()),
+            SizedBox::new(200.0, 280.0).into_view().boxed(),
+            boxed(20.0, Text::new("Note").into_view().boxed()),
+        ]);
+        let form = Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Form")
+            .child(form);
+        let form = if self.is_in_a_row {
+            let row = SingleChildScrollView::new().scroll_direction(Axis::Horizontal);
+            row.child(form).into_view().boxed()
+        } else {
+            form.into_view().boxed()
+        };
+        let page = Column::new(vec![form, SizedBox::new(200.0, 400.0).into_view().boxed()]);
+        SingleChildScrollView::new().child(page)
+    }
+}
+
+/// A search goes on until nothing of the form is left to bring out, whatever scrolls where the wheel is
+/// turned: past a row that shows whole, in the form or around it, and past one that it has gone along to its
+/// end. Then the form is cut at its start, and a search goes back.
+#[test]
+fn scroll_until_brings_out_every_part_of_a_form() {
+    for (chips, is_in_a_row) in [(2, false), (2, true), (20, false), (20, true)] {
+        let (mut host, _agent, window, lease) = showing(&Form { chips, is_in_a_row });
+        for sought in ["Note", "Name"] {
+            let until = ScrollUntilVisibleParams::new(named("Form"), Locator::named(sought));
+            let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+            let found = answered(&mut host, &mut until, 200).0;
+            let found = found.unwrap_or_else(|error| {
+                panic!("{sought} shows, {chips} chips, {is_in_a_row}: {error:?}")
+            });
+            assert_eq!(found.element, Some(element(&mut host, &window, sought)));
+        }
+    }
+}
+
+/// A form of a button "Send" 40 px tall, 60 px down it, at the start of a page that goes on past the window,
+/// with a bar over the button.
+#[derive(Clone, StatelessView)]
+struct Barred;
+
+impl StatelessView for Barred {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let send = RawButton::new(SizedBox::new(200.0, 40.0).child(Text::new("Send")));
+        let form = Column::new(vec![
+            SizedBox::new(200.0, 60.0).into_view().boxed(),
+            send.on_pressed(|_| {}).into_view().boxed(),
+        ]);
+        let form = Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Form")
+            .child(form);
+        let page = Column::new(vec![
+            form.into_view().boxed(),
+            SizedBox::new(200.0, 1000.0).into_view().boxed(),
+        ]);
+        let bar = Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(200.0, 40.0));
+        Stack::new(vec![
+            SingleChildScrollView::new().child(page).into_view().boxed(),
+            Positioned::new(bar).left(0.0).top(60.0).into_view().boxed(),
+        ])
+    }
+}
+
+/// All of the form shows, and still its button lies under a bar: the page around it has room to bring it
+/// out.
+#[test]
+fn scroll_until_uncovers_a_button_of_a_form_that_shows_whole() {
+    let (mut host, _agent, window, lease) = showing(&Barred);
+    let until = ScrollUntilVisibleParams::new(named("Form"), Locator::named("Send"));
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let found = answered(&mut host, &mut until, 200).0;
+    let found = found.unwrap_or_else(|error| panic!("the button shows: {error:?}"));
+    assert_eq!(found.element, Some(element(&mut host, &window, "Send")));
+    let mut tap = TapParams::new(named("Send"));
+    tap.options = timeout(tap.options, 200);
+    let mut tap = ask::<method::ElementTap>(&lease, tap);
+    let tapped = answered(&mut host, &mut tap, 100).0;
+    assert!(tapped.is_ok(), "{tapped:?}");
+}
+
+/// Nothing of a panel that shows whole is brought out by a scroll: the search ends where it stands, and
+/// does not turn the page the panel is on.
+#[test]
+fn scroll_until_makes_no_step_where_all_of_the_target_shows() {
+    let (mut host, _agent, window, lease) = showing(&Book { rows: 3 });
+    let panel = element(&mut host, &window, "Panel 0");
+    let until = ScrollUntilVisibleParams::new(panel, Locator::named("Row 0.60"));
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let ended = answered(&mut host, &mut until, 200).0;
+    let ended = ended.expect_err("the panel has three rows");
+    assert_eq!(ended.code, ErrorCode::NotFound, "{ended:?}");
+    let scrolls = steps_of(&journal(&mut host, &window).entries);
+    assert_eq!(scrolls, 0);
+}
+
+/// Five frames side by side, each as wide as the window, that the application moves itself by what the
+/// wheel turns sideways: nothing in its tree says that it scrolls.
+#[derive(Clone, StatefulView)]
+struct Strip;
+
+struct StripState {
+    offset: Signal<f64>,
+}
+
+impl StatefulView for Strip {
+    type State = StripState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        StripState {
+            offset: ctx.signal(0.0),
+        }
+    }
+}
+
+impl ViewState<Strip> for StripState {
+    fn build(&self, _view: &Strip, ctx: &dyn BuildContext) -> impl IntoView {
+        let offset = self.offset;
+        let start = offset.get(ctx);
+        let frames = [0.0, 1.0, 2.0, 3.0, 4.0].map(|frame| {
+            let text = SizedBox::new(200.0, 100.0).child(Text::new(format!("Frame {frame}")));
+            let at = Positioned::new(text).left(200.0 * frame - start).top(0.0);
+            at.into_view().boxed()
+        });
+        let turned = move |ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
+            if let PointerEvent::Scroll(scroll) = dispatch.global {
+                let by = scroll.delta.x();
+                let update = |offset: &mut f64| *offset = (*offset + by).clamp(0.0, 800.0);
+                offset.update(ctx, update).expect("the strip is mounted");
+            }
+        };
+        let strip = Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_signal(turned)
+            .child(SizedBox::new(200.0, 100.0).child(Stack::new(frames.to_vec())));
+        Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Strip")
+            .child(strip)
+    }
+}
+
+/// Where nothing says that it scrolls, the first step is down and, as it moves nothing, the search turns
+/// sideways and goes on.
+#[test]
+fn scroll_until_tries_the_other_axis_where_nothing_says_that_it_scrolls() {
+    let (mut host, _agent, window, lease) = showing(&Strip);
+    let until = ScrollUntilVisibleParams::new(named("Strip"), Locator::named("Frame 3"));
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let found = answered(&mut host, &mut until, 200).0;
+    let found = found.unwrap_or_else(|error| panic!("the frame shows: {error:?}"));
+    assert_eq!(found.element, Some(element(&mut host, &window, "Frame 3")));
+    let scrolls = steps_of(&journal(&mut host, &window).entries);
+    assert_eq!(scrolls, 4, "one down and three sideways");
+}
+
+/// 100 rows on a box turned this many quarters.
+#[derive(Clone, StatelessView)]
+struct Turned(i32);
+
+impl StatelessView for Turned {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows = ListView::builder(100, 40.0, |row| {
+            Some(Text::new(format!("Row {row}")).into_view().boxed())
+        });
+        RotatedBox::new(self.0).child(rows.semantics_label("Rows"))
+    }
+}
+
+/// A list says that it goes on down in its own space; the wheel is turned the way that is on screen.
+#[test]
+fn scroll_until_goes_on_the_way_a_turned_list_does_on_screen() {
+    for quarters in 0..4 {
+        let (mut host, _agent, window, lease) = showing(&Turned(quarters));
+        let until = ScrollUntilVisibleParams::new(named("Rows"), Locator::named("Row 60"));
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 200).0;
+        let found = found.unwrap_or_else(|error| panic!("{quarters}: the row shows: {error:?}"));
+        assert_eq!(found.element, Some(element(&mut host, &window, "Row 60")));
+    }
+}
+
+/// What lies over a scrollable "Rows" of 100 buttons "Row n", 200 by 100 px on the screen. What lies
+/// over it takes what is pressed there and publishes nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cover {
+    /// A header and a bar 30 px tall each over its ends, both drawn over it. The buttons take the left
+    /// half of their rows, off the middle of the scrollable.
+    Bars,
+    /// The same under a pane over the whole window that hears a pointer and lets it through.
+    Pane,
+    /// A header 30 px tall pinned in the scroll view, the first of what it scrolls.
+    PinnedHeader,
+    /// The rows stand side by side, 50 px wide, and a bar 60 px wide each lies over their ends.
+    SideBars,
+    /// One over the whole window.
+    Dialog,
+}
+
+#[derive(Clone, StatelessView)]
+struct Covered {
+    cover: Cover,
+    presses: Arc<AtomicU32>,
+}
+
+/// The place of "Note" among the rows, the one that is a text no pointer reaches: in the middle of
+/// what ten steps show.
+const NOTE: usize = 52;
+
+impl StatelessView for Covered {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let row = |width: f64, height: f64| {
+            let presses = Arc::clone(&self.presses);
+            move |index: usize| {
+                let shown = if index == NOTE {
+                    IgnorePointer::new()
+                        .child(Text::new("Note"))
+                        .into_view()
+                        .boxed()
+                } else {
+                    RawButton::new(Text::new(format!("Row {index}")))
+                        .on_pressed(counting(&presses))
+                        .into_view()
+                        .boxed()
+                };
+                Some(
+                    SizedBox::new(width, height)
+                        .child(shown)
+                        .into_view()
+                        .boxed(),
+                )
+            }
+        };
+        let bar = |width, height| {
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(width, height))
+        };
+        let at =
+            |left, top, bar: Listener| Positioned::new(bar).left(left).top(top).into_view().boxed();
+        let (rows, over) = match self.cover {
+            Cover::Bars | Cover::Pane | Cover::Dialog => {
+                let row = row(100.0, 20.0);
+                let left = Align::new(Alignment::CENTER_LEFT);
+                let rows = ListView::builder(100, 20.0, move |index| {
+                    Some(left.clone().child(row(index)?).into_view().boxed())
+                })
+                .semantics_label("Rows");
+                let mut over = if self.cover == Cover::Dialog {
+                    vec![at(0.0, 0.0, bar(200.0, 100.0))]
+                } else {
+                    vec![
+                        at(0.0, 0.0, bar(200.0, 30.0)),
+                        at(0.0, 70.0, bar(200.0, 30.0)),
+                    ]
+                };
+                if self.cover == Cover::Pane {
+                    let pane = bar(200.0, 100.0).behavior(HitTestBehavior::Translucent);
+                    over.push(at(0.0, 0.0, pane));
+                }
+                (rows.into_view().boxed(), over)
+            }
+            Cover::PinnedHeader => {
+                let rows = SliverFixedExtentList::builder(20.0, 100, row(200.0, 20.0))
+                    .semantics_label("Rows");
+                let slivers = (PinnedHeaderSliver::new(bar(200.0, 30.0)), rows);
+                (CustomScrollView::new(slivers).into_view().boxed(), vec![])
+            }
+            Cover::SideBars => {
+                let rows = ListView::builder(100, 50.0, row(50.0, 100.0))
+                    .scroll_direction(Axis::Horizontal)
+                    .semantics_label("Rows");
+                let over = vec![
+                    at(0.0, 0.0, bar(60.0, 100.0)),
+                    at(140.0, 0.0, bar(60.0, 100.0)),
+                ];
+                (rows.into_view().boxed(), over)
+            }
+        };
+        let mut layers = vec![rows];
+        layers.extend(over);
+        Column::new(vec![
+            SizedBox::new(200.0, 100.0)
+                .child(Stack::new(layers))
+                .into_view()
+                .boxed(),
+        ])
+    }
+}
+
+/// An element `scroll_until_visible` shows under something that lies over the scrollable is brought
+/// out from under it by one more step, so a tap reaches it, along the way the scrollable goes. No such
+/// step is taken for an element nothing lies over, one no pointer reaches among them, where the
+/// middle is covered too, nor at the end of the content.
+#[test]
+fn scroll_until_brings_an_element_out_from_under_what_lies_over_the_scrollable() {
+    // Ten steps of 100 px show rows 50 to 54. A page below a pinned header 30 px tall is 70 px, so 14
+    // steps show rows 49 to 52, the first of them right below it. The two rows that show at first under
+    // a side bar are 0 and 3, whose middles are 75 px off.
+    let cases = [
+        (Cover::Bars, "Row 50", 11, true),
+        (Cover::Bars, "Row 54", 11, true),
+        (Cover::Bars, "Row 51", 10, true),
+        (Cover::Bars, "Note", 10, false),
+        // The first row lies under the header, and the last under the bar where the content ends: the list
+        // has no way left to go.
+        (Cover::Bars, "Row 0", 0, false),
+        (Cover::Bars, "Row 99", 19, false),
+        // What lets the pointer through hides nothing under it.
+        (Cover::Pane, "Row 50", 11, true),
+        (Cover::Pane, "Row 51", 10, true),
+        (Cover::PinnedHeader, "Row 49", 14, true),
+        (Cover::PinnedHeader, "Row 51", 14, true),
+        (Cover::SideBars, "Row 3", 1, true),
+        (Cover::SideBars, "Row 1", 0, true),
+        (Cover::Dialog, "Row 3", 0, false),
+    ];
+    for (cover, sought, steps, is_reached) in cases {
+        let presses = Arc::new(AtomicU32::new(0));
+        let (mut host, _agent, window, lease) = showing(&Covered {
+            cover,
+            presses: Arc::clone(&presses),
+        });
+        let mut until = ScrollUntilVisibleParams::new(named("Rows"), Locator::named(sought));
+        until.options = timeout(until.options, 60_000);
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 400)
+            .0
+            .unwrap_or_else(|error| panic!("{cover:?}: {sought} shows: {error:?}"));
+        assert_eq!(found.element, Some(element(&mut host, &window, sought)));
+        let scrolls = steps_of(&journal(&mut host, &window).entries);
+        assert_eq!(scrolls, steps, "{cover:?}: {sought}");
+        if sought != "Note" {
+            let mut tap = TapParams::new(named(sought));
+            tap.options = timeout(tap.options, 200);
+            let mut tap = ask::<method::ElementTap>(&lease, tap);
+            let tapped = answered(&mut host, &mut tap, 100).0;
+            assert_eq!(
+                tapped.is_ok(),
+                is_reached,
+                "{cover:?}: {sought}: {tapped:?}"
+            );
+            let pressed = presses.load(Ordering::SeqCst);
+            assert_eq!(pressed, u32::from(is_reached), "{cover:?}: {sought}");
+        }
+    }
+}
+
+/// A search that names no direction looks at all that the list hides from where it stands: on to its end,
+/// then back to its start. What it has passed on its way is not gone over again.
+#[test]
+fn scroll_until_looks_both_ways_from_where_a_list_stands() {
+    let (mut host, _agent, window, lease, _presses) = shown();
+    let mut search = |sought: &str| {
+        let before = steps_of(&journal(&mut host, &window).entries);
+        let mut until = ScrollUntilVisibleParams::new(named("Items"), Locator::named(sought));
+        until.options = timeout(until.options, 60_000);
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 400).0;
+        let steps = steps_of(&journal(&mut host, &window).entries) - before;
+        (found.map(|_| ()).map_err(|error| error.code), steps)
+    };
+    let (none, to_the_end) = search("Item 100");
+    assert_eq!(none, Err(ErrorCode::NotFound), "past the last");
+    assert_eq!(search("Item 99"), (Ok(()), 0), "it stands at the end");
+    let (first, back) = search("Item 0");
+    assert_eq!(first, Ok(()));
+    assert!(
+        back.abs_diff(to_the_end) <= 1,
+        "{back} back, {to_the_end} on"
+    );
+    assert_eq!(search("Item 50").0, Ok(()));
+    assert_eq!(search("Item 1").0, Ok(()), "above the middle");
+}
+
+/// A panel scrolled to its end, its rows going on down in a list 200 px tall in its middle and its head
+/// 600 px above them.
+#[derive(Clone, StatelessView)]
+struct Panel;
+
+impl StatelessView for Panel {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows = ListView::builder(100, 20.0, |row| {
+            Some(Text::new(format!("Row {row}")).into_view().boxed())
+        });
+        let column = Column::new(vec![
+            SizedBox::new(200.0, 20.0)
+                .child(Text::new("Head"))
+                .into_view()
+                .boxed(),
+            SizedBox::new(200.0, 580.0).into_view().boxed(),
+            SizedBox::new(200.0, 200.0).child(rows).into_view().boxed(),
+            SizedBox::new(200.0, 100.0).into_view().boxed(),
+        ]);
+        let panel = SingleChildScrollView::new().reverse(true).child(column);
+        Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Panel")
+            .child(panel)
+    }
+}
+
+/// Two that scroll along one axis, one with more ahead and one with more behind, are each searched.
+#[test]
+fn scroll_until_searches_a_list_in_a_panel_that_goes_on_the_other_way() {
+    for sought in [["Row 99", "Head"], ["Head", "Row 99"]] {
+        let (mut host, _agent, window, lease) = showing(&Panel);
+        for sought in sought {
+            let until = ScrollUntilVisibleParams::new(named("Panel"), Locator::named(sought));
+            let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+            let found = answered(&mut host, &mut until, 200).0;
+            let found = found.unwrap_or_else(|error| panic!("{sought} shows: {error:?}"));
+            assert_eq!(found.element, Some(element(&mut host, &window, sought)));
+        }
+    }
+}
+
+/// A list 60 px tall in the middle of a panel of 400 px.
+#[derive(Clone, StatelessView)]
+struct Slot;
+
+impl StatelessView for Slot {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows = ListView::builder(100, 20.0, |row| {
+            let row = SizedBox::new(200.0, 20.0).child(Text::new(format!("Row {row}")));
+            Some(row.into_view().boxed())
+        });
+        let column = Column::new(vec![
+            SizedBox::new(200.0, 170.0).into_view().boxed(),
+            SizedBox::new(200.0, 60.0).child(rows).into_view().boxed(),
+            SizedBox::new(200.0, 170.0).into_view().boxed(),
+        ]);
+        Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Panel")
+            .child(column)
+    }
+}
+
+/// A step is as long as what it turns shows, not as what the call aims at: no row passes unseen.
+#[test]
+fn scroll_until_steps_by_the_list_it_turns() {
+    for direction in [None, Some(Direction::Down)] {
+        let (mut host, _agent, window, lease) = showing(&Slot);
+        let mut until = ScrollUntilVisibleParams::new(named("Panel"), Locator::named("Row 31"));
+        until.direction = direction;
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 200).0;
+        let found = found.unwrap_or_else(|error| panic!("{direction:?}: {error:?}"));
+        assert_eq!(found.element, Some(element(&mut host, &window, "Row 31")));
+        let steps = steps_of(&journal(&mut host, &window).entries);
+        assert_eq!(steps, 10, "{direction:?}: rows 30 to 32 show");
+    }
+}
+
+/// A page of a list "Rows" of 20 rows, 200 px of it, this far down, a gap of 1000 px, and another list like
+/// it, "Below".
+#[derive(Clone, StatelessView)]
+struct Feed {
+    down: f64,
+}
+
+impl StatelessView for Feed {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let list = |label: &'static str| {
+            let rows = ListView::builder(20, 20.0, move |row| {
+                let text = Text::new(format!("{label} {row}"));
+                let row = SizedBox::new(200.0, 20.0).child(text);
+                Some(row.into_view().boxed())
+            });
+            let rows = rows.semantics_label(label);
+            SizedBox::new(200.0, 200.0).child(rows).into_view().boxed()
+        };
+        let gap = SizedBox::new(200.0, 1000.0).into_view().boxed();
+        let above = SizedBox::new(200.0, self.down).into_view().boxed();
+        let page = Column::new(vec![above, list("Rows"), gap, list("Below")]);
+        SingleChildScrollView::new().child(page)
+    }
+}
+
+/// A call that names a direction ends where the target ends, and does not turn the page the target is on.
+#[test]
+fn scroll_until_ends_a_named_direction_with_the_target() {
+    let (mut host, _agent, window, lease) = showing(&Feed { down: 0.0 });
+    let mut until = until("Rows", Locator::named("Rows 99"));
+    until.direction = Some(Direction::Down);
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let ended = answered(&mut host, &mut until, 200).0;
+    let ended = ended.expect_err("the list has 20 rows");
+    assert_eq!(ended.code, ErrorCode::NotFound, "{ended:?}");
+    assert_eq!(steps_of(&journal(&mut host, &window).entries), 1);
+    assert_eq!(bounds(&mut host, &window, "Rows").y, 0.0);
+}
+
+/// While no wheel reaches the target, as it is scrolled off or a dialog lies over it, a search turns none:
+/// it waits, and says why at its deadline.
+#[test]
+fn scroll_until_waits_while_no_wheel_reaches_the_target() {
+    let presses = Arc::new(AtomicU32::new(0));
+    let cover = Cover::Dialog;
+    let off = (showing(&Feed { down: 0.0 }), "Below", "Below 15", "visible");
+    let under = (
+        showing(&Covered { cover, presses }),
+        "Rows",
+        "Row 60",
+        "receives",
+    );
+    for ((mut host, _agent, window, lease), scrollable, sought, failed) in [off, under] {
+        let mut until = until(scrollable, Locator::named(sought));
+        until.options = timeout(until.options, 300);
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let kept = answered(&mut host, &mut until, 200).0;
+        let kept = kept.expect_err("no wheel reaches it");
+        assert_eq!(kept.code, ErrorCode::NotActionable, "{sought}: {kept:?}");
+        let said = serde_json::to_value(&kept)
+            .expect("an error writes")
+            .to_string();
+        assert!(said.contains(failed), "{sought}: {said}");
+        let steps = steps_of(&journal(&mut host, &window).entries);
+        assert_eq!(steps, 0, "{sought}");
+    }
+}
+
+/// A list that the window cuts off by a little is gone along by what it shows, not by the little it hides.
+#[test]
+fn scroll_until_steps_as_far_in_a_list_that_is_cut_off() {
+    for direction in [None, Some(Direction::Down)] {
+        let (mut host, _agent, window, lease) = showing(&Feed { down: 205.0 });
+        let mut until = until("Rows", Locator::named("Rows 19"));
+        until.direction = direction;
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 200).0;
+        let found = found.unwrap_or_else(|error| panic!("the last row shows: {error:?}"));
+        assert_eq!(found.element, Some(element(&mut host, &window, "Rows 19")));
+        let steps = steps_of(&journal(&mut host, &window).entries);
+        assert_eq!(steps, 1, "{direction:?}: rows 9 to 19 show");
+    }
+}
+
+/// A list under a pinned header is gone along once, on to its end, by what shows of it; and back to its
+/// first row, which the header hides last.
+#[test]
+fn scroll_until_goes_along_a_list_under_a_pinned_header() {
+    let cover = Cover::PinnedHeader;
+    let presses = Arc::new(AtomicU32::new(0));
+    let (mut host, _agent, window, lease) = showing(&Covered { cover, presses });
+    // 2000 px of rows, 70 px of them showing at a time.
+    let cases = [
+        ("Row 100", 28, false),
+        ("Row 99", 0, true),
+        ("Row 0", 28, true),
+    ];
+    for (sought, steps, is_there) in cases {
+        let before = steps_of(&journal(&mut host, &window).entries);
+        let mut until = until("Rows", Locator::named(sought));
+        until.options = timeout(until.options, 60_000);
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 400).0;
+        assert_eq!(found.is_ok(), is_there, "{sought}: {found:?}");
+        let made = steps_of(&journal(&mut host, &window).entries) - before;
+        assert_eq!(made, steps, "{sought}");
+    }
+}
+
+/// [`Strip`] this many pixels down a page.
+#[derive(Clone, StatelessView)]
+struct StripOnAPage(f64);
+
+impl StatelessView for StripOnAPage {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let gap = |height| SizedBox::new(200.0, height).into_view().boxed();
+        let page = Column::new(vec![gap(self.0), Strip.into_view().boxed(), gap(1000.0)]);
+        SingleChildScrollView::new().child(page)
+    }
+}
+
+/// Where only the page around the target says that it scrolls, a direction the call names is taken at its
+/// word: the application may move the target itself. A step that moves the page and nothing in the target
+/// is the last, also where it leaves half of the target on the page (50 px down it).
+#[test]
+fn scroll_until_takes_a_named_direction_at_its_word() {
+    let cases = [
+        (Direction::Right, "Frame 3", 3, true),
+        // One step more shows the last frame, and one moves nothing.
+        (Direction::Right, "Frame 5", 2, false),
+        (Direction::Down, "Frame 5", 1, false),
+    ];
+    for at in [200.0, 50.0] {
+        let (mut host, _agent, window, lease) = showing(&StripOnAPage(at));
+        for (direction, sought, steps, is_there) in cases {
+            let before = steps_of(&journal(&mut host, &window).entries);
+            let mut until = until("Strip", Locator::named(sought));
+            until.direction = Some(direction);
+            let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+            let found = answered(&mut host, &mut until, 400).0;
+            let code = found.err().map(|error| error.code);
+            let ended = (!is_there).then_some(ErrorCode::NotFound);
+            assert_eq!(code, ended, "{direction:?}: {sought}, {at} px down");
+            let made = steps_of(&journal(&mut host, &window).entries) - before;
+            assert_eq!(made, steps, "{direction:?}: {sought}, {at} px down");
+        }
+    }
+}
+
+/// A form of 800 px, "Name" at its start and "Note" at its end and nothing a pointer meets between them,
+/// drawn over a background that takes the pointer, on a page.
+#[derive(Clone, StatelessView)]
+struct Backed;
+
+impl StatelessView for Backed {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let field = |name: &str| {
+            let text = SizedBox::new(200.0, 20.0).child(Text::new(name));
+            text.into_view().boxed()
+        };
+        let gap = SizedBox::new(200.0, 760.0).into_view().boxed();
+        let form = Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Form")
+            .child(Column::new(vec![field("Name"), gap, field("Note")]));
+        let background = Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(200.0, 800.0));
+        let layers = vec![background.into_view().boxed(), form.into_view().boxed()];
+        SingleChildScrollView::new().child(Stack::new(layers))
+    }
+}
+
+/// What takes the pointer in the target's place keeps no wheel from the page they both are on.
+#[test]
+fn scroll_until_turns_the_page_past_what_covers_the_target_on_it() {
+    let (mut host, _agent, window, lease) = showing(&Backed);
+    let until = until("Form", Locator::named("Note"));
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let found = answered(&mut host, &mut until, 200).0;
+    let found = found.unwrap_or_else(|error| panic!("the field shows: {error:?}"));
+    assert_eq!(found.element, Some(element(&mut host, &window, "Note")));
+}
+
+/// Two lists of rows 20 px tall in one scroll view: "First" of 10 rows, then "Second" of 100.
+#[derive(Clone, StatelessView)]
+struct Sections;
+
+impl StatelessView for Sections {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows = |label: &'static str, count| {
+            let row = move |row| {
+                let text = Text::new(format!("{label} {row}"));
+                Some(text.into_view().boxed())
+            };
+            SliverFixedExtentList::builder(20.0, count, row).semantics_label(label)
+        };
+        CustomScrollView::new((rows("First", 10), rows("Second", 100)))
+    }
+}
+
+/// A list that is one part of a scroll view is searched as far as it goes: back to what of it is hidden,
+/// and not on into the part that follows.
+#[test]
+fn scroll_until_keeps_to_the_part_of_a_scroll_view_it_aims_at() {
+    use flui_protocol::input::InputParams;
+    let (mut host, _agent, window, lease) = showing(&Sections);
+    let middle = LogicalPoint::new(100.0, 200.0);
+    let turn = gestures::scroll(middle, Direction::Down, 100.0);
+    let mut turn = lease
+        .call::<method::InputInject>(InputParams::new(window.id(), turn))
+        .expect("the inbox has room");
+    let turned = answered(&mut host, &mut turn, 20).0;
+    turned.expect("the first list shows its second half");
+    let first = until("First", Locator::named("First 1"));
+    let mut first = ask::<method::ElementScrollUntilVisible>(&lease, first);
+    let found = answered(&mut host, &mut first, 200).0;
+    let found = found.unwrap_or_else(|error| panic!("the row shows: {error:?}"));
+    assert_eq!(found.element, Some(element(&mut host, &window, "First 1")));
+    let none = until("First", Locator::named("First 10"));
+    let mut none = ask::<method::ElementScrollUntilVisible>(&lease, none);
+    let ended = answered(&mut host, &mut none, 200).0;
+    let ended = ended.expect_err("it has 10 rows");
+    assert_eq!(ended.code, ErrorCode::NotFound, "{ended:?}");
+    assert_eq!(steps_of(&journal(&mut host, &window).entries), 2);
+}
+
+/// 100 rows 40 px tall that say nothing, but for the last.
+#[derive(Clone, StatelessView)]
+struct Blank;
+
+impl StatelessView for Blank {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows = ListView::builder(100, 40.0, |row| {
+            let blank = SizedBox::new(200.0, 40.0);
+            Some(if row == 99 {
+                blank.child(Text::new("More")).into_view().boxed()
+            } else {
+                blank.into_view().boxed()
+            })
+        });
+        rows.semantics_label("Rows")
+    }
+}
+
+/// A list whose rows say nothing moves all the same: the search goes on by where the list stands.
+#[test]
+fn scroll_until_goes_on_past_rows_that_say_nothing() {
+    let (mut host, _agent, window, lease) = showing(&Blank);
+    let until = until("Rows", Locator::named("More"));
+    let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+    let found = answered(&mut host, &mut until, 200).0;
+    let found = found.unwrap_or_else(|error| panic!("the last row shows: {error:?}"));
+    assert_eq!(found.element, Some(element(&mut host, &window, "More")));
+}
+
+/// A page of 1400 px with a row of 20 buttons "Chip n" 50 px wide and 40 px tall, 340 px down it, and
+/// something opaque over this part of the window.
+#[derive(Clone, StatelessView)]
+struct Chips {
+    under: LogicalRect,
+}
+
+impl StatelessView for Chips {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let chips = ListView::builder(20, 50.0, |chip| {
+            let chip = Text::new(format!("Chip {chip}"));
+            let chip = RawButton::new(SizedBox::new(50.0, 40.0).child(chip));
+            Some(chip.on_pressed(|_| {}).into_view().boxed())
+        });
+        let chips = chips.scroll_direction(Axis::Horizontal);
+        let page = Column::new(vec![
+            SizedBox::new(200.0, 340.0).into_view().boxed(),
+            SizedBox::new(200.0, 40.0).child(chips).into_view().boxed(),
+            SizedBox::new(200.0, 1020.0).into_view().boxed(),
+        ]);
+        let page = Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Page")
+            .child(SingleChildScrollView::new().child(page));
+        let over = Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(self.under.width, self.under.height));
+        let over = Positioned::new(over).left(self.under.x).top(self.under.y);
+        Stack::new(vec![page.into_view().boxed(), over.into_view().boxed()])
+    }
+}
+
+/// An element is brought out along the axis that leads it out from under what lies over it, turning the
+/// wheel where that axis scrolls; a call that names a direction keeps to its axis.
+#[test]
+fn scroll_until_uncovers_an_element_along_the_axis_that_leads_out() {
+    let bottom = LogicalRect::new(0.0, 340.0, 200.0, 60.0);
+    let side = LogicalRect::new(140.0, 0.0, 60.0, 400.0);
+    let cases = [
+        (bottom, None, Some((0.0, 160.0))),
+        (bottom, Some(Direction::Down), Some((0.0, 160.0))),
+        (bottom, Some(Direction::Right), None),
+        (side, None, Some((75.0, 0.0))),
+        (side, Some(Direction::Right), Some((75.0, 0.0))),
+        (side, Some(Direction::Down), None),
+    ];
+    for (under, direction, moved) in cases {
+        let (mut host, _agent, window, lease) = showing(&Chips { under });
+        let before = bounds(&mut host, &window, "Chip 3");
+        let mut until = ScrollUntilVisibleParams::new(named("Page"), Locator::named("Chip 3"));
+        until.direction = direction;
+        let mut until = ask::<method::ElementScrollUntilVisible>(&lease, until);
+        let found = answered(&mut host, &mut until, 200).0;
+        assert!(found.is_ok(), "{under:?} {direction:?}: {found:?}");
+        let after = bounds(&mut host, &window, "Chip 3");
+        let by = (before.x - after.x, before.y - after.y);
+        assert_eq!(by, moved.unwrap_or((0.0, 0.0)), "{under:?} {direction:?}");
+        let mut tap = TapParams::new(named("Chip 3"));
+        tap.options = timeout(tap.options, 200);
+        let mut tap = ask::<method::ElementTap>(&lease, tap);
+        let tapped = answered(&mut host, &mut tap, 100).0;
+        assert_eq!(tapped.is_ok(), moved.is_some(), "{under:?}: {tapped:?}");
+    }
+}
+
+/// A pad that counts the scrolls turned over it and moves nothing.
+#[derive(Clone, StatelessView)]
+struct Pad {
+    scrolls: Arc<AtomicU32>,
+}
+
+impl StatelessView for Pad {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let scrolls = Arc::clone(&self.scrolls);
+        let turned = move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
+            if matches!(dispatch.global, PointerEvent::Scroll(_)) {
+                scrolls.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let pad = Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_signal(turned)
+            .child(SizedBox::new(200.0, 100.0).child(Text::new("Here")));
+        Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Pad")
+            .child(pad)
+    }
+}
+
+/// A search answered between the two halves of a step, on a turn without a frame, takes back the wheel
+/// gesture it began: nothing of it is left to the lease, nor under way in the window.
+#[test]
+fn scroll_until_cut_in_a_step_takes_back_its_gesture() {
+    let scrolls = Arc::new(AtomicU32::new(0));
+    let mut rig = crate::agent_rig::Rig::showing(&Pad {
+        scrolls: Arc::clone(&scrolls),
+    });
+    let mut until = until("Pad", Locator::named("Nowhere"));
+    until.options = timeout(until.options, 300);
+    let mut until = ask::<method::ElementScrollUntilVisible>(&rig.lease, until);
+    for _ in 0..10 {
+        rig.frame();
+        if scrolls.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+    }
+    assert_eq!(scrolls.load(Ordering::SeqCst), 1, "a step has begun");
+    rig.clock.advance(Duration::from_millis(300));
+    rig.runtime.pump_background();
+    let ended = until.try_take().expect("answered at its deadline");
+    assert_eq!(steps_of(&rig.journal().entries), 1);
+    assert_eq!(ended.expect_err("nothing shows").code, ErrorCode::NotFound);
+    let window = flui_protocol::session::WindowParams::new(rig.lease.window());
+    let mut released = rig
+        .lease
+        .call::<method::InputReleaseActions>(window)
+        .expect("the inbox has room");
+    rig.frame();
+    let released = released.try_take().expect("answered at the next frame");
+    assert_eq!(released.expect("the lease lets go").gestures, 0);
 }
 
 /// The conversation counts a gesture's own timeout and the time its input takes to play in the
@@ -1491,6 +2463,13 @@ fn a_reading_an_act_owes_is_taken_on_a_host_that_drains_before_its_frame() {
         "the delta it asked for: {outcome:?}"
     );
     assert_eq!(presses.go.load(Ordering::SeqCst), 1, "Go was invoked");
+}
+
+/// How many steps of a scroll search are among `entries`: each is a wheel gesture, begun and ended.
+fn steps_of(entries: &[flui_protocol::input::JournalEntry]) -> usize {
+    let scrolls = count_of(entries, InputKind::Scroll);
+    assert_eq!(scrolls % 2, 0, "a step has no end: {entries:?}");
+    scrolls / 2
 }
 
 /// How many of `entries` are of `kind`.
@@ -2604,7 +3583,8 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
                         )
                         .expect("the inbox has room");
                     let tree = answered(&mut host, &mut read, 2).0.expect("read");
-                    assert!(tree.roots[0].focused, "{case}: Note has focus: {tree:?}");
+                    let note = tree.nodes.first().expect("the element read");
+                    assert!(note.focused, "{case}: Note has focus: {tree:?}");
                 }
             }
             (Err(refused), Err((code, says))) => {
@@ -3082,12 +4062,11 @@ fn scroll_until_goes_on_once_its_scrollable_is_back() {
     assert_eq!(found.element, Some(element(&mut host, &window, "Item 40")));
 }
 
-/// A search naming no direction that moved down to the end of a vertical list ends there,
-/// `not_found`: it turns rightwards only when its first step down moved nothing. Each step is one
-/// wheel input in the window's journal: 100 rows of 20 px in a 100 px viewport take 19 steps that
-/// move and one that does not.
+/// A search naming no direction ends, `not_found`, where the list does: with nothing more ahead it makes no
+/// step that would scroll what the list is in, and none along the other axis. Each step is one wheel gesture
+/// in the window's journal: 100 rows of 20 px in a 100 px viewport take 19.
 #[test]
-fn scroll_until_turns_only_when_its_first_step_moves_nothing() {
+fn scroll_until_makes_no_step_past_the_end_of_a_list() {
     let (mut host, _agent, window, lease, _presses) = shown();
     let journaled = journal(&mut host, &window).entries.len();
     let mut until = ScrollUntilVisibleParams::new(named("Items"), Locator::named("Item 100"));
@@ -3097,11 +4076,8 @@ fn scroll_until_turns_only_when_its_first_step_moves_nothing() {
         .0
         .expect_err("the list ends first");
     assert_eq!(ended.code, ErrorCode::NotFound, "{ended:?}");
-    let scrolls = journal(&mut host, &window).entries[journaled..]
-        .iter()
-        .filter(|entry| entry.kind == InputKind::Scroll)
-        .count();
-    assert_eq!(scrolls, 20, "steps");
+    let scrolls = steps_of(&journal(&mut host, &window).entries[journaled..]);
+    assert_eq!(scrolls, 19, "steps");
 }
 
 /// The element `scroll_until_visible` found is reported as the agent's: once it scrolls away, a tap on
@@ -3142,7 +4118,7 @@ fn a_gesture_on_a_handle_never_given_is_unknown() {
     let (mut host, _agent, window, lease, _presses) = shown();
     let made_up = ElementRef::new(
         window.id(),
-        flui_protocol::tree::ElementId::from_u64(987_654_321).expect("an element id"),
+        flui_protocol::tree::ElementId::nth(987_654_321).expect("an element id"),
     );
     let mut tap = TapParams::new(Target::Element(made_up));
     tap.options = timeout(tap.options, 200);

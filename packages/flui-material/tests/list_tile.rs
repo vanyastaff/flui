@@ -115,7 +115,7 @@ pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
         "below the window, exactly one merged node for the tile and its radio, resolving \
          RadioButton: a Button here means the checkable roles fell below Button again, \
          and a second node means the tile and the radio stopped merging. Tree:\n{}",
-        outline(&tree.roots)
+        outline(&tree.nodes)
     );
     t.finish();
 }
@@ -151,7 +151,7 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
         let click = click_of(&node).unwrap_or_else(|| {
             panic!(
                 "the merged radio button takes a click:\n{}",
-                outline(&t.snapshot().roots)
+                outline(&t.snapshot().nodes)
             )
         });
         t.semantics_action(&radio, click);

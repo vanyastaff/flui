@@ -1,7 +1,7 @@
 //! Wait conditions over the published tree (ADR-0238 §7, R18), through the public API: what
 //! holds, what does not, and what the evaluation saw while deciding.
 
-use flui_protocol::{events::EventFilter, events::EventName};
+use flui_protocol::{events::EventFilter, events::EventName, tree::WindowId};
 use flui_protocol::{
     input::InputCount, input::InputKind, locator::Locator, locator::StateFilter,
     locator::TextMatch, wait::Condition, wait::Expectation, wire::Role,
@@ -348,13 +348,13 @@ fn a_condition_holds_or_not_against_the_published_tree() {
         ),
         (
             "an event of another window",
-            Condition::Event(on_window(placement().window.get() + 1)),
+            Condition::Event(on_window(WindowId::nth(2).expect("another window"))),
             emitted(&[EventName::WindowFrame]),
             false,
         ),
         (
             "an event of this window",
-            Condition::Event(on_window(placement().window.get())),
+            Condition::Event(on_window(placement().window)),
             emitted(&[EventName::WindowFrame]),
             true,
         ),
@@ -437,10 +437,10 @@ fn a_composite_reports_what_it_needs_from_the_runtime() {
     assert!(!awaits_input(&frames) && !counts_frames(&input));
 }
 
-/// A filter for frames of window `window`.
-fn on_window(window: u64) -> EventFilter {
+/// A filter for frames of `window`.
+fn on_window(window: WindowId) -> EventFilter {
     let mut filter = EventFilter::new(EventName::WindowFrame);
-    filter.window = Some(flui_protocol::tree::WindowId::from_u64(window).expect("a window number"));
+    filter.window = Some(window);
     filter
 }
 

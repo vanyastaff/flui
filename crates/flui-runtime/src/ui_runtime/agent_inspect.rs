@@ -2,10 +2,8 @@
 //! the owner inbox.
 //!
 //! The owner takes the typed snapshot the trees describe themselves with
-//! (`flui_foundation::inspect`) and turns it into the protocol's owned [`InspectNode`] tree. Ids
-//! on the wire are the trees' own handles (`v3.2`); a root named as a [`NodeRef`] (`p3/v3.2`) is
-//! accepted too, and a reference to another or a closed window is
-//! [`AgentError::UnknownPresentation`], never the node of that name in this window.
+//! (`flui_foundation::inspect`) and writes it as the protocol's list of nodes. A node is named by
+//! the tree's own handle (`v3.2`), in the window the call names.
 //!
 //! The element and render trees are read at the owner's turn. The layer tree belongs to the scene
 //! a frame paints, which the sink takes, so the window keeps no copy of it: a read of the layers
@@ -15,17 +13,16 @@
 
 use std::num::NonZeroU32;
 
-use flui_foundation::PresentationId;
 use flui_foundation::inspect::{
-    InspectId, Level, Link, NodeRef, OwnedField, OwnedValue, SnapshotError, SnapshotNode,
-    SnapshotQuery, Unit, snapshot,
+    InspectId, Level, Link, OwnedField, OwnedValue, SnapshotError, SnapshotNode, SnapshotQuery,
+    Unit, snapshot,
 };
 
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::{
-    geometry::LogicalRect, inspect::InspectField, inspect::InspectLevel, inspect::InspectNode,
-    inspect::InspectParams, inspect::InspectReading, inspect::InspectUnit, inspect::InspectValue,
-    inspect::NonFinite,
+    geometry::LogicalRect, inspect::InspectField, inspect::InspectHandle, inspect::InspectLevel,
+    inspect::InspectNode, inspect::InspectParams, inspect::InspectReading, inspect::InspectUnit,
+    inspect::InspectValue, inspect::NonFinite, tree::PreorderWriter,
 };
 
 use flui_view::__runtime::LeaseId;
@@ -68,7 +65,7 @@ pub(crate) enum InspectTarget {
     Widgets,
     /// The render tree (`inspect.render_tree`, ids `r12`).
     Render,
-    /// The layers of the next scene the window shows (`inspect.layer_tree`, ids `l4.2:3@7`).
+    /// The layers of the next scene the window shows (`inspect.layer_tree`, ids `l7:4.2:3`).
     Layers,
 }
 
@@ -78,7 +75,7 @@ pub(super) fn inspect(
     target: InspectTarget,
     params: &InspectParams,
 ) -> Result<InspectReading, AgentError> {
-    let query = query_of(params, state.id(), target)?;
+    let query = query_of(params, target)?;
     let taken = match target {
         InspectTarget::Widgets => state.widgets().inspect_elements(query),
         InspectTarget::Render => state.pipeline().inspect_render(query),
@@ -102,7 +99,7 @@ impl UiRuntime {
         lease: LeaseId,
         reply: ReplySender<InspectReading>,
     ) {
-        let query = match query_of(params, state.id(), InspectTarget::Layers) {
+        let query = match query_of(params, InspectTarget::Layers) {
             Ok(query) => query,
             Err(error) => {
                 send_reply(&reply, None, Err(error));
@@ -270,16 +267,12 @@ impl PresentationState {
 }
 
 /// What `params` asks for, as the query the trees answer.
-fn query_of(
-    params: &InspectParams,
-    presentation: PresentationId,
-    target: InspectTarget,
-) -> Result<SnapshotQuery, AgentError> {
+fn query_of(params: &InspectParams, target: InspectTarget) -> Result<SnapshotQuery, AgentError> {
     Ok(SnapshotQuery {
         root: params
             .root
-            .as_deref()
-            .map(|text| root_of(text, presentation, target))
+            .as_ref()
+            .map(|handle| root_of(handle, target))
             .transpose()?,
         max_depth: params.max_depth,
         max_nodes: Some(
@@ -300,34 +293,21 @@ fn reading_from(taken: Result<SnapshotNode, SnapshotError>) -> Result<InspectRea
         Ok(node) => Ok(reading_of(node)),
         Err(SnapshotError::Empty) => Ok(InspectReading::default()),
         Err(SnapshotError::Gone(node)) => Err(AgentError::NodeGone {
-            node: node.to_string(),
+            node: handle_of(node),
         }),
         Err(SnapshotError::Busy(why)) => Err(AgentError::TreeBusy(why)),
         Err(_) => Err(AgentError::Malformed),
     }
 }
 
-/// The node a caller names as the root of an inspection of `target`: a tree-local handle, or a
-/// reference that must name this window.
-fn root_of(
-    text: &str,
-    presentation: PresentationId,
-    target: InspectTarget,
-) -> Result<InspectId, AgentError> {
-    const NOT_A_NODE: AgentError = AgentError::InvalidArgument {
-        reason: "root is not a node handle",
-    };
-    let link = if text.contains('/') {
-        let reference = text.parse::<NodeRef>().map_err(|_| NOT_A_NODE)?;
-        if reference.presentation != presentation {
-            return Err(AgentError::UnknownPresentation {
-                window: super::agent::window_of(reference.presentation),
-            });
-        }
-        reference.link
-    } else {
-        text.parse::<Link>().map_err(|_| NOT_A_NODE)?
-    };
+/// The node a caller names as the root of an inspection of `target`.
+fn root_of(handle: &InspectHandle, target: InspectTarget) -> Result<InspectId, AgentError> {
+    let link = handle
+        .as_str()
+        .parse::<Link>()
+        .map_err(|_| AgentError::InvalidArgument {
+            reason: "root is not a node handle",
+        })?;
     let of_target = matches!(
         (target, link),
         (InspectTarget::Widgets, Link::Element(_))
@@ -427,7 +407,9 @@ pub(super) fn value_to_wire(value: &OwnedValue) -> InspectValue {
         OwnedValue::Duration(duration) => InspectValue::Duration {
             nanos: u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX),
         },
-        OwnedValue::Link(link) => InspectValue::Link(link.to_string()),
+        OwnedValue::Link(link) => InspectValue::Link {
+            node: handle_of(link),
+        },
         // An object nodes share has no wire form of its own: it is named by type and number.
         // The number holds within one reading (the snapshot numbers in walk order), so two
         // readings name one link or texture alike only when their trees share it in one order.
@@ -458,9 +440,16 @@ fn field_to_wire(field: &OwnedField) -> InspectField {
     wire
 }
 
-/// The node itself, with no children.
+/// The name of `node`, a link or an id, on the wire.
+fn handle_of(node: impl std::fmt::Display) -> InspectHandle {
+    node.to_string()
+        .parse::<InspectHandle>()
+        .expect("BUG: a tree writes its node's name as the protocol reads it")
+}
+
+/// The node itself, without what is below it.
 fn node_to_wire(node: &SnapshotNode) -> InspectNode {
-    let mut wire = InspectNode::new(node.id.to_string(), node.kind);
+    let mut wire = InspectNode::new(handle_of(node.id), node.kind);
     wire.kind_args = node
         .kind_args
         .iter()
@@ -473,49 +462,30 @@ fn node_to_wire(node: &SnapshotNode) -> InspectNode {
         .map(field_to_wire)
         .collect::<Vec<_>>();
     wire.rect = node.rect.map(rect_to_wire);
-    wire.links = node
-        .links
-        .iter()
-        .map(|link| link.to_string())
-        .collect::<Vec<_>>();
+    wire.links = node.links.iter().map(handle_of).collect::<Vec<_>>();
     wire.omitted_children = node.omitted_children;
     wire.debug_fields = node.debug_fields;
     wire
 }
 
-/// The snapshot as the protocol's tree. The walk keeps its own stack, as the snapshot's does, so
+/// The snapshot as the protocol's list. The walk keeps its own stack, as the snapshot's does, so
 /// a deep chain costs no Rust stack.
-fn reading_of(mut root: SnapshotNode) -> InspectReading {
-    let mut count = 0_u32;
-    let mut truncated = false;
-    // A snapshot node frees its own children, so they are taken out rather than moved out.
-    let mut convert = |node: &mut SnapshotNode| {
-        count = count.saturating_add(1);
-        truncated |= node.omitted_children > 0;
-        (
-            node_to_wire(node),
-            std::mem::take(&mut node.children).into_iter(),
-        )
-    };
-    let mut open = Vec::new();
-    let mut current = convert(&mut root);
-    let done = loop {
-        if let Some(mut child) = current.1.next() {
-            let parent = std::mem::replace(&mut current, convert(&mut child));
-            open.push(parent);
-            continue;
-        }
-        match open.pop() {
-            Some(mut parent) => {
-                parent.0.children.push(current.0);
-                current = parent;
-            }
-            None => break current.0,
-        }
-    };
+fn reading_of(root: SnapshotNode) -> InspectReading {
     let mut reading = InspectReading::default();
-    reading.roots.push(done);
-    reading.count = count;
-    reading.truncated = truncated;
+    let mut nodes = PreorderWriter::new();
+    // What is left to write below each open node, after what is left of the root.
+    let mut path = vec![vec![root].into_iter()];
+    while let Some(siblings) = path.last_mut() {
+        let Some(mut node) = siblings.next() else {
+            path.pop();
+            nodes.close();
+            continue;
+        };
+        reading.truncated |= node.omitted_children > 0;
+        nodes.open(node_to_wire(&node));
+        // A snapshot node frees its own children, so they are taken out rather than moved out.
+        path.push(std::mem::take(&mut node.children).into_iter());
+    }
+    reading.nodes = nodes.finish();
     reading
 }

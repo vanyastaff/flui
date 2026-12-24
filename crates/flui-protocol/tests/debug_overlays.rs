@@ -9,7 +9,7 @@ use flui_protocol::tree::WindowId;
 use serde_json::{Value, json};
 
 fn window() -> WindowId {
-    WindowId::from_u64(3).expect("a window handle is numbered from 1")
+    WindowId::nth(3).expect("a window handle is numbered from 1")
 }
 
 #[test]

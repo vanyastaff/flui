@@ -49,7 +49,7 @@ fn each_gesture_constructor_names_its_inputs_and_leaves_the_rest_default() {
     );
     assert_eq!(typed.mode(TypeMode::Insert).mode, TypeMode::Insert);
 
-    let window = WindowId::from_u64(3).expect("a window handle is numbered from 1");
+    let window = WindowId::nth(3).expect("a window handle is numbered from 1");
     let keys = PressKeysParams::new(window, vec!["Control+a".to_owned()]);
     assert_eq!(keys.target, None, "the window's focused element");
     assert_eq!(keys.window, Some(window));

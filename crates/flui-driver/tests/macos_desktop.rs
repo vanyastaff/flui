@@ -27,6 +27,7 @@ use flui_driver::{
 };
 
 use crate::scenarios;
+use crate::trees::find;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
 /// the agent.
@@ -80,19 +81,6 @@ fn permitted_for(what: &str, permissions: &[Permission]) -> bool {
     false
 }
 
-fn find<'a>(
-    nodes: &'a [flui_driver::protocol::tree::Node],
-    identifier: &str,
-) -> Option<&'a flui_driver::protocol::tree::Node> {
-    nodes.iter().find_map(|node| {
-        if node.automation_id.as_deref() == Some(identifier) {
-            Some(node)
-        } else {
-            find(&node.children, identifier)
-        }
-    })
-}
-
 #[test]
 fn the_accessibility_api_reads_and_presses_the_app_as_voiceover_does() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -112,7 +100,7 @@ fn the_accessibility_api_reads_and_presses_the_app_as_voiceover_does() {
         return;
     }
     let tree = tree.expect("the accessibility API reads the window");
-    let like = find(&tree.roots, "like").expect("the accessibility API shows like");
+    let like = find(&tree, "like").expect("the accessibility API shows like");
     assert_eq!(like.role, Role::Button, "{like:?}");
     assert_eq!(like.name.as_deref(), Some("Like"));
     assert_eq!(like.native_role, "AXButton");

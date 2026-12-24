@@ -17,7 +17,7 @@ use flui_protocol::locator::{LocateParams, Locator, Matches, Target};
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::session::{Placement, WindowParams};
 use flui_protocol::snapshot::Snapshot;
-use flui_protocol::tree::{ElementRef, ReadParams, ReadQuery, Tree, WindowId};
+use flui_protocol::tree::{ElementRef, Preorder, ReadParams, ReadQuery, Tree, WindowId};
 use flui_protocol::wait::{Condition, WaitOutcome};
 
 use crate::compose;
@@ -113,7 +113,7 @@ impl<'d> Window<'d> {
         if self.lane_matches_app_tree()? {
             return self.read_against().map(|(_, os)| os);
         }
-        self.os_tree_against(Tree::new(Vec::new(), false))
+        self.os_tree_against(Tree::new(Preorder::new(), false))
     }
 
     /// The app's tree of the window and its OS tree read against it, both of one revision, as
@@ -220,7 +220,7 @@ impl<'d> Window<'d> {
         let app = if matches {
             self.read()?
         } else {
-            Tree::new(Vec::new(), false)
+            Tree::new(Preorder::new(), false)
         };
         let placement = self.placement()?;
         let lane = self.driver.lane().ok_or_else(no_lane)?;

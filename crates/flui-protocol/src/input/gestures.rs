@@ -16,9 +16,11 @@
 use std::fmt;
 use std::time::Duration;
 
+use icu_segmenter::GraphemeClusterSegmenter;
+
 use super::{
     ActionSequence, Direction, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
-    ScrollPrecision, ScrollUnit, WheelAction,
+    ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction,
 };
 use crate::geometry::{LogicalPoint, LogicalRect};
 use crate::wire::ActionName;
@@ -504,69 +506,32 @@ pub fn text(text: &str) -> ActionSequence {
 
 /// Whether `key` names one key, the one rule for a key a chord or a key action names: a key name,
 /// an upper-case ASCII letter then ASCII letters and digits (the shape of every W3C key name:
-/// `Enter`, `ArrowDown`, `F12`), or the text one key types, one Unicode scalar value and only what
-/// joins it into one character (a combining accent, a variation selector, an emoji's
-/// skin tone, tags or keycap, a flag's second regional indicator, or what a zero-width joiner
-/// joins). A name of that shape the window does not know is refused where it is lowered; anything
-/// else (`Ctrl-a`, `Page_Down`, `Arrow Down`, `ctrl`, two symbols such as `→→`) is not a key, and
-/// never typed as text.
+/// `Enter`, `ArrowDown`, `F12`), or the text one key types, one character as its reader counts them
+/// (an extended grapheme cluster: a letter with its accents, vowel signs and points, a syllable, an
+/// emoji with its skin tone or what a zero-width joiner joins, a flag). A name of that shape the
+/// window does not know is refused where it is lowered; anything else (`Ctrl-a`, `Page_Down`,
+/// `Arrow Down`, `ctrl`, two symbols such as `→→`) is not a key, and never typed as text. Neither is
+/// one of more than 128 bytes: a letter with every mark a text holds in Unicode's stream-safe form (30,
+/// UAX #15 §12.1.3) is shorter, and a cluster has no end of its own.
 #[must_use]
 pub fn is_one_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    let rest = chars.as_str();
-    if rest.is_empty() {
-        return true;
-    }
-    if first.is_ascii_uppercase() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return true;
-    }
-    let mut previous = first;
-    let mut flag_open = is_regional_indicator(first);
-    for next in rest.chars() {
-        let joined = if previous == ZERO_WIDTH_JOINER {
-            !next.is_ascii() && !next.is_whitespace()
-        } else if flag_open && is_regional_indicator(next) {
-            flag_open = false;
-            true
-        } else {
-            joins(next)
-        };
-        if !joined {
-            return false;
-        }
-        previous = next;
-    }
-    previous != ZERO_WIDTH_JOINER
+    const LONGEST: usize = 128;
+    let is_name = key.starts_with(|first: char| first.is_ascii_uppercase())
+        && key.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    key.len() <= LONGEST && (is_name || is_one_character(key))
 }
 
-/// U+200D, which joins the characters on either side of it into one (an emoji sequence).
-const ZERO_WIDTH_JOINER: char = '\u{200D}';
-
-/// Whether `c` joins the character before it into one character a key types: a combining mark of
-/// the combining blocks, the zero-width joiner, a variation selector, an emoji skin-tone modifier
-/// or a tag character.
-fn joins(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE20}'..='\u{FE2F}'
-            | ZERO_WIDTH_JOINER
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{E0100}'..='\u{E01EF}'
-            | '\u{1F3FB}'..='\u{1F3FF}'
-            | '\u{E0020}'..='\u{E007F}'
-    )
-}
-
-/// Whether `c` is a regional indicator, two of which make a flag.
-fn is_regional_indicator(c: char) -> bool {
-    matches!(c, '\u{1F1E6}'..='\u{1F1FF}')
+/// Whether `text` is one extended grapheme cluster a key types: with no control character (a line
+/// end is one cluster too, and no key types it: `Enter` is the key's name), and with nothing left to
+/// join, since one that ends with a zero-width joiner is the start of a character. ICU4X, FLUI's one
+/// Unicode source (ADR-0416 §6), says where a cluster ends.
+fn is_one_character(text: &str) -> bool {
+    const ZERO_WIDTH_JOINER: char = '\u{200D}';
+    let segmenter = const { GraphemeClusterSegmenter::new() };
+    let first_ends = segmenter.segment_str(text).find(|&boundary| boundary > 0);
+    first_ends == Some(text.len())
+        && !text.ends_with(ZERO_WIDTH_JOINER)
+        && !text.contains(char::is_control)
 }
 
 /// The keys of one chord, in the order they go down: its keys joined by `+`, where a `+` that
@@ -643,19 +608,27 @@ pub fn chords(chords: &[String]) -> Result<ActionSequence, GestureError> {
 
 /// One step of `element.scroll_until_visible`: the wheel turned at `at` by `distance` logical pixels
 /// towards `direction`, which scrolls a scrollable's content that way.
+///
+/// The step is a scroll gesture of its own, begun and ended. A window keeps a wheel with no phases to the
+/// scrollable that first took it, for up to a second and a half: the next step would go to a row that
+/// scrolls no further, and not to the page around it.
 #[must_use]
 pub fn scroll(at: LogicalPoint, direction: Direction, distance: f64) -> ActionSequence {
     let (dx, dy) = step_of(direction);
+    let turned = |distance: f64, phase| WheelAction::Scroll {
+        at,
+        delta_x: dx * distance,
+        delta_y: dy * distance,
+        unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Unknown,
+        phase: Some(phase),
+    };
     ActionSequence::new(vec![InputSource::Wheel {
         id: WHEEL.to_owned(),
-        actions: vec![WheelAction::Scroll {
-            at,
-            delta_x: dx * distance,
-            delta_y: dy * distance,
-            unit: ScrollUnit::Pixel,
-            precision: ScrollPrecision::Unknown,
-            phase: None,
-        }],
+        actions: vec![
+            turned(distance, ScrollPhase::Began),
+            turned(0.0, ScrollPhase::Ended),
+        ],
     }])
 }
 

@@ -498,9 +498,10 @@ impl Drawn {
     }
 }
 
-/// A window whose swap chain holds as many presents as it can is asked for no
-/// frame until the server completes one, so no frame ends in a wait for the
-/// driver; meanwhile the platform's other window has its frames, and the loop
+/// A window whose swap chain holds a present is asked for no frame until the server
+/// completes it, and one whose frames take longer than a refresh for none while the
+/// chain holds as many as it can, so no frame ends in a wait for the driver;
+/// meanwhile the platform's other window has its frames, and the loop
 /// sleeps. A server that completes none lets the frame go ahead after
 /// [`HOLD_GRACE`], and one that never completed a present of the chain before
 /// holds nothing of the next one. The frame a window manager waits for as it
@@ -549,6 +550,17 @@ fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
     turn_until(&fixture, "the driver's completions", || {
         reports_presentation(fixture.window.as_ref()) == WindowCapability::Native
     });
+
+    // A frame waits for the present in the chain only until that is sure to have
+    // missed its refresh, and where the server names no period not at all: it goes long
+    // before its grace, with nothing completed, and those after it need room alone.
+    driver.settle();
+    turn(100);
+    target.swap_chain_notify(Some(NewSwapChain::new(FrameLatency::Balanced)));
+    hand_over(0);
+    let asked = Instant::now();
+    draws("a frame over a present the server keeps");
+    assert!(asked.elapsed() < HOLD_GRACE, "{:?}", asked.elapsed());
 
     // Whether a round of a full chain ended before the frame's grace did: on a
     // machine that stood still for so long the frame goes ahead by right, and the

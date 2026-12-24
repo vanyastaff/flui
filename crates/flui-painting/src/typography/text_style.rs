@@ -264,9 +264,7 @@ impl TextStyle {
     /// selection (family, fallback, weight, style, features, variations),
     /// font size and sizing, spacing and line height.
     ///
-    /// Colour is not compared here. A run carries its span's colour, so
-    /// [`TextPainter::set_text`](crate::TextPainter::set_text) compares the
-    /// span colours itself, and only a root recolour keeps the shaped
+    /// A colour is not compared: it moves no glyph and is no part of a shaped
     /// layout. Every field is named below, so a field added to `TextStyle`
     /// does not compile until it is classified here.
     #[must_use]
@@ -283,9 +281,7 @@ impl TextStyle {
             font_family_fallback,
             font_features,
             font_variations,
-            // The glyph colour is a run's brush, not geometry; `set_text`
-            // compares the span colours the runs carry. Another attribute
-            // baked into a run's brush must join that comparison.
+            // Paint only: `GlyphColors` holds it beside the kept layout.
             color: _,
             // Paint only: `SpanPaint::of` reads them over the kept layout.
             background_color: _,

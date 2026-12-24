@@ -38,11 +38,12 @@ use flui_driver::projection::Projection;
 use flui_driver::protocol::error::Retry;
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::session::Placement;
-use flui_driver::protocol::tree::{ElementId, Node, Rect, Tree, WindowId};
+use flui_driver::protocol::tree::{ElementId, Node, Preorder, Rect, Tree, WindowId};
 use flui_driver::protocol::wire::{Checked, Role};
 use flui_driver::testing::ScriptedSimulatorScreen;
 
 use crate::ios_simulator_lane::{UDID, connect, listing, scripted};
+use crate::trees::{named, rearrange, root, top, window_of, window_of_leaves};
 
 /// The title of the scripted simulator's window: `iPhone 16` on iOS 18.0.
 pub(crate) const TITLE: &str = "iPhone 16 \u{2013} iOS 18.0";
@@ -74,8 +75,8 @@ fn request_shared(others: usize) -> ScreenRequest {
     ScreenRequest::new(TITLE, udid(), others, SIZE, 3.0)
 }
 
-fn id(number: u64) -> ElementId {
-    ElementId::from_u64(number).expect("test handles are non-zero")
+fn id(number: u32) -> ElementId {
+    ElementId::nth(number).expect("test handles are non-zero")
 }
 
 fn window() -> WindowId {
@@ -89,7 +90,7 @@ fn placement() -> Placement {
 /// An app node of `role`, published as the AccessKit role `accesskit`, named `name`, at `rect` on
 /// the surface.
 fn app_node(
-    number: u64,
+    number: u32,
     role: Role,
     accesskit: &str,
     name: Option<&str>,
@@ -131,7 +132,7 @@ fn controls() -> Tree {
         "comment",
     );
     comment.value = Some(String::new());
-    root.children = vec![
+    let below = [
         app_node(2, Role::Label, "Label", Some("Gallery"), (0, 0, 210, 51)),
         identified(
             app_node(3, Role::Button, "Button", Some("Like"), (0, 51, 180, 99)),
@@ -148,7 +149,7 @@ fn controls() -> Tree {
             "pad",
         ),
     ];
-    Tree::new(vec![root], false)
+    window_of_leaves(root, below)
 }
 
 /// An element of `role` (and `subrole`) framed at `frame` in the Mac's points.
@@ -1058,10 +1059,10 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
     assert_eq!((walked.children_unread, walked.cut), (list_gone, list_gone));
     let screen = walked.screen(SCREEN);
     let mut app = controls();
-    app.roots[0].children.truncate(2);
+    rearrange(&mut app, |below| below.truncate(2));
     let projected = tree::read(&screen, &app, placing()).expect("read");
     assert!(
-        projected.roots[0].children_unread,
+        root(&projected).children_unread,
         "the root says its children went unread"
     );
     assert!(
@@ -1078,11 +1079,11 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
         cut.cut = Some(ended);
         let projected = tree::read(&cut, &controls(), placing()).expect("read");
         assert_eq!(
-            projected.roots[0].children.len(),
-            whole.roots[0].children.len() + 2,
+            top(&projected).len(),
+            top(&whole).len() + 2,
             "{ended:?}: the last two elements read are kept"
         );
-        assert!(projected.roots[0].children_unread);
+        assert!(root(&projected).children_unread);
         assert!(projected.truncated);
     }
     assert!(!whole.truncated);
@@ -1094,11 +1095,11 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
     gap.cut = Some(Cut::ElementGone);
     let projected = tree::read(&gap, &controls(), placing()).expect("read");
     assert_eq!(
-        projected.roots[0].children.len(),
-        whole.roots[0].children.len() + 2,
+        top(&projected).len(),
+        top(&whole).len() + 2,
         "the last two elements read are kept"
     );
-    assert!(projected.roots[0].children_unread && projected.truncated);
+    assert!(root(&projected).children_unread && projected.truncated);
 
     // The app's root read as an unnamed group is lifted, and its own level cut is the root's,
     // alone or beside a cut of the screen's list, whatever the cause.
@@ -1116,35 +1117,35 @@ fn a_level_read_short_is_marked_whatever_stopped_it() {
         for screen_cut in [None, Some(Cut::Bound), Some(Cut::ElementGone)] {
             let projected = lifted(Some(cause), screen_cut);
             assert_eq!(
-                projected.roots[0].children.len(),
-                whole.roots[0].children.len() + 2,
+                top(&projected).len(),
+                top(&whole).len() + 2,
                 "{cause:?} beside {screen_cut:?}: the container's last elements are kept"
             );
             assert!(
-                projected.roots[0].children_unread && projected.truncated,
+                root(&projected).children_unread && projected.truncated,
                 "{cause:?} beside {screen_cut:?}: the root says its children went unread"
             );
         }
     }
     let projected = lifted(None, None);
     assert_eq!(
-        projected.roots[0].children.len(),
-        whole.roots[0].children.len(),
+        top(&projected).len(),
+        top(&whole).len(),
         "a container read whole ends at the announcers"
     );
-    assert!(!projected.roots[0].children_unread && !projected.truncated);
+    assert!(!root(&projected).children_unread && !projected.truncated);
     // A container read whole beside a cut of the screen's list (a sibling of it gone, or the
     // list gone after it; a bound leaves no single element) still ends at the announcers, which
     // its own list holds, and the root still says its children went unread.
     for screen_cut in [Cut::ElementGone, Cut::ListGone] {
         let projected = lifted(None, Some(screen_cut));
         assert_eq!(
-            projected.roots[0].children.len(),
-            whole.roots[0].children.len(),
+            top(&projected).len(),
+            top(&whole).len(),
             "{screen_cut:?} around a container read whole: its announcers are left out"
         );
         assert!(
-            projected.roots[0].children_unread && projected.truncated,
+            root(&projected).children_unread && projected.truncated,
             "{screen_cut:?}: the root says its children went unread"
         );
     }
@@ -1164,8 +1165,7 @@ fn a_gap_that_took_an_announcer_leaves_the_text_before_it() {
     whole.elements.insert(at, status.clone());
     let read = tree::read(&whole, &controls(), placing()).expect("read");
     let names = |tree: &Tree| {
-        tree.roots[0]
-            .children
+        top(tree)
             .iter()
             .map(|node| node.name.clone())
             .collect::<Vec<Option<String>>>()
@@ -1189,7 +1189,7 @@ fn a_gap_that_took_an_announcer_leaves_the_text_before_it() {
     let names = names(&read);
     assert_eq!(names.len(), at + 2, "{names:?}");
     assert_eq!(names[at].as_deref(), Some("Status"), "{names:?}");
-    assert!(read.roots[0].children_unread && read.truncated);
+    assert!(root(&read).children_unread && read.truncated);
 }
 
 /// What a node of a test's window does by the time its frame is read again, after the walk.
@@ -1899,7 +1899,7 @@ fn the_screens_scale_keeps_to_its_tolerance_and_its_finite_values() {
 fn the_projected_root_is_the_apps_window_at_any_drawn_scale() {
     let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
     root.window = Some(window());
-    let app = Tree::new(vec![root], false);
+    let app = Tree::new(Preorder::leaf(root), false);
     let turned = LogicalSize::new(852.0, 393.0);
     for (drawn, size) in [(0.74, SIZE), (2.0, SIZE), (0.74, turned), (2.0, turned)] {
         let screen = PointFrame::new(10.0, 20.0, 393.0 * drawn, 852.0 * drawn);
@@ -1912,7 +1912,7 @@ fn the_projected_root_is_the_apps_window_at_any_drawn_scale() {
             .expect("the screen projects");
         let pixels = |points: f64| (points * 3.0).round() as u32;
         assert_eq!(
-            projected.roots[0].rect,
+            projected.nodes.first().expect("the screen").rect,
             Some(Rect {
                 x: 0,
                 y: 0,
@@ -1930,7 +1930,7 @@ fn the_projected_root_is_the_apps_window_at_any_drawn_scale() {
     };
     let projected = tree::read(&HostScreen::new(unshaped, Vec::new()), &app, placing)
         .expect("the screen projects");
-    assert_eq!(projected.roots[0].rect, None);
+    assert_eq!(projected.nodes.first().expect("the screen").rect, None);
 }
 
 /// An element fits a node only with the node's checked state: a switch served on fits a node
@@ -2035,7 +2035,7 @@ fn a_text_input_matches_as_the_element_it_is_served_as_editable_or_read_only() {
     assert_eq!(roles::native_read_only("Button", false), None);
     let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
     root.window = Some(window());
-    root.children = vec![identified(
+    let shown = identified(
         app_node(
             2,
             Role::TextInput,
@@ -2044,8 +2044,8 @@ fn a_text_input_matches_as_the_element_it_is_served_as_editable_or_read_only() {
             (0, 0, 600, 90),
         ),
         "shown",
-    )];
-    let app = Tree::new(vec![root], false);
+    );
+    let app = window_of(root, [Preorder::leaf(shown)]);
     let served = |role: &str| {
         tagged(
             labelled(element(role, None, (258.0, 222.0, 200.0, 30.0)), "Shown"),
@@ -2650,23 +2650,19 @@ fn the_screen_projects_to_the_apps_tree() {
     for identifiers in [true, false] {
         let screen = controls_screen(identifiers);
         let projected = tree::read(&screen, &app, placing()).expect("the screen matches");
-        let like = tree::element_of(&projected.roots, "like").expect("like matched");
+        let like = tree::element_of(&projected.nodes, "like").expect("like matched");
         assert_eq!(
             (like.role, like.native_role.as_str()),
             (Role::Button, "AXButton")
         );
-        let subscribe = tree::element_of(&projected.roots, "subscribe").expect("matched");
+        let subscribe = tree::element_of(&projected.nodes, "subscribe").expect("matched");
         assert_eq!(subscribe.native_role, "AXCheckBox/AXSwitch");
         assert_eq!(subscribe.checked, Some(Checked::False));
-        let comment = tree::element_of(&projected.roots, "comment").expect("matched");
+        let comment = tree::element_of(&projected.nodes, "comment").expect("matched");
         assert_eq!(comment.value.as_deref(), Some(""));
-        let pad = tree::element_of(&projected.roots, "pad").expect("matched");
+        let pad = tree::element_of(&projected.nodes, "pad").expect("matched");
         assert_eq!(pad.name.as_deref(), Some("Pad: 0"));
-        assert_eq!(
-            projected.roots[0].children.len(),
-            6,
-            "the announcers are left out"
-        );
+        assert_eq!(top(&projected).len(), 6, "the announcers are left out");
         let projection = Projection::of(&app, &projected);
         assert!(
             projection.is_equal(),
@@ -2685,8 +2681,8 @@ fn the_screen_projects_to_the_apps_tree() {
 /// screen's own elements and still find their nodes; the root read as an unnamed group is lifted.
 #[test]
 fn the_elements_of_a_container_voiceover_skips_find_their_nodes() {
-    let mut list = app_node(2, Role::List, "List", None, (0, 0, 1179, 600));
-    list.children = vec![
+    let list = app_node(2, Role::List, "List", None, (0, 0, 1179, 600));
+    let items = [
         identified(
             app_node(
                 3,
@@ -2708,9 +2704,8 @@ fn the_elements_of_a_container_voiceover_skips_find_their_nodes() {
             "second",
         ),
     ];
-    let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
-    root.children = vec![list];
-    let app = Tree::new(vec![root], false);
+    let root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
+    let app = window_of(root, [Preorder::under(list, items.map(Preorder::leaf))]);
     let screen = HostScreen::new(
         SCREEN,
         vec![
@@ -2727,7 +2722,7 @@ fn the_elements_of_a_container_voiceover_skips_find_their_nodes() {
     let projected = tree::read(&screen, &app, placing()).expect("matched");
     for identifier in ["first", "second"] {
         assert_eq!(
-            tree::element_of(&projected.roots, identifier).map(|node| node.role),
+            tree::element_of(&projected.nodes, identifier).map(|node| node.role),
             Some(Role::ListItem),
             "{identifier}"
         );
@@ -2756,28 +2751,30 @@ fn an_app_node_is_matched_once() {
     )];
     screen.elements.insert(2, unmatched);
     let projected = tree::read(&screen, &controls(), placing()).expect("read");
-    let likes: usize = count(&projected.roots, "like");
-    assert_eq!(likes, 1, "{projected:#?}");
-}
-
-fn count(nodes: &[Node], identifier: &str) -> usize {
-    nodes
+    let likes = projected
+        .nodes
         .iter()
-        .map(|node| {
-            usize::from(node.identifier.as_deref() == Some(identifier))
-                + count(&node.children, identifier)
-        })
-        .sum()
+        .filter(|node| node.identifier.as_deref() == Some("like"))
+        .count();
+    assert_eq!(likes, 1, "{projected:#?}");
 }
 
 /// An app subtree past the walk's budget is compared in part, and the projection says so.
 #[test]
 fn an_app_past_the_budget_projects_as_truncated() {
     let mut app = controls();
-    let filler = (0..=u64::try_from(MAX_NODES).expect("the budget fits"))
-        .map(|number| app_node(100 + number, Role::Label, "Label", None, (0, 0, 1, 1)))
-        .collect::<Vec<Node>>();
-    app.roots[0].children.extend(filler);
+    let filler = (0..=u32::try_from(MAX_NODES).expect("the budget fits"))
+        .map(|number| {
+            Preorder::leaf(app_node(
+                100 + number,
+                Role::Label,
+                "Label",
+                None,
+                (0, 0, 1, 1),
+            ))
+        })
+        .collect::<Vec<_>>();
+    rearrange(&mut app, |below| below.extend(filler));
     let projected = tree::read(&controls_screen(true), &app, placing()).expect("read");
     assert!(projected.truncated);
     let whole = tree::read(&controls_screen(true), &controls(), placing()).expect("read");
@@ -2816,15 +2813,15 @@ fn an_element_fits_only_the_node_whose_facts_it_shows() {
     ];
     for (fact, change) in unmatched {
         let projected = changed(change);
-        assert_eq!(tree::element_of(&projected.roots, "like"), None, "{fact}");
-        assert_eq!(projected.roots[0].children[1].identifier, None, "{fact}");
+        assert_eq!(tree::element_of(&projected.nodes, "like"), None, "{fact}");
+        assert_eq!(top(&projected)[1].identifier, None, "{fact}");
     }
     let projected = changed(&|element| {
         if let Some(frame) = &mut element.frame {
             frame.x += 1.5;
         }
     });
-    assert!(tree::element_of(&projected.roots, "like").is_some());
+    assert!(tree::element_of(&projected.nodes, "like").is_some());
 }
 
 /// Two elements alike for one node, or two nodes alike for one element, are refused: the lane
@@ -2843,10 +2840,10 @@ fn an_ambiguous_match_is_refused() {
     );
 
     let mut alike = controls();
-    let mut copy = alike.roots[0].children[1].clone();
+    let mut copy = top(&alike)[1].node().clone();
     copy.id = id(50);
     copy.identifier = Some("like-again".to_owned());
-    alike.roots[0].children.push(copy);
+    rearrange(&mut alike, |below| below.push(Preorder::leaf(copy)));
     let refused = tree::read(&controls_screen(false), &alike, placing())
         .expect_err("two nodes fit one element");
     assert!(
@@ -2856,7 +2853,7 @@ fn an_ambiguous_match_is_refused() {
 
     let refused = tree::read(
         &controls_screen(false),
-        &Tree::new(Vec::new(), false),
+        &Tree::new(Preorder::new(), false),
         placing(),
     )
     .expect_err("no app tree");
@@ -3139,7 +3136,7 @@ fn the_lane_reads_and_presses_through_the_simulators_window() {
     assert!(!AccessibilityApi::UiAutomator.activates());
     let projected = lane.read_tree(&placement(), &app).expect("the tree");
     assert!(Projection::of(&app, &projected).is_equal());
-    assert_eq!(projected.roots[0].window, Some(window()));
+    assert_eq!(root(&projected).window, Some(window()));
     assert_eq!(screen.requests(), [request()]);
     lane.invoke(&placement(), "like", &app).expect("pressed");
     let pressed = screen.presses();
@@ -3163,7 +3160,7 @@ fn the_lane_presses_nothing_it_cannot_match() {
     assert_eq!(screen.requests(), Vec::<ScreenRequest>::new());
 
     let mut renamed = controls();
-    renamed.roots[0].children[1].name = Some("Liked".to_owned());
+    named(&mut renamed, "like").name = Some("Liked".to_owned());
     let unmatched = lane
         .invoke(&placement(), "like", &renamed)
         .expect_err("the element shows another label");

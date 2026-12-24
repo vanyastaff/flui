@@ -10,7 +10,7 @@
   },
   "shows": "the controls scenario app (ios-a11y), the device open",
   "placement": {
-    "window": "w4294967296",
+    "window": "w1",
     "size": {
       "width": 951.0,
       "height": 669.0
@@ -28,9 +28,10 @@
   },
   "app": {
     "protocol": "0.60",
-    "roots": [
+    "nodes": [
       {
-        "id": "e4294967296",
+        "depth": 0,
+        "id": "e1",
         "role": "window",
         "native_role": "Window",
         "surface_rect": {
@@ -40,104 +41,107 @@
           "height": 2007
         },
         "focusable": true,
-        "window": "w4294967296",
-        "children": [
-          {
-            "id": "e4294967300",
-            "role": "label",
-            "native_role": "Label",
-            "name": "Gallery",
-            "surface_rect": {
-              "x": 1362,
-              "y": 0,
-              "width": 129,
-              "height": 51
-            }
-          },
-          {
-            "id": "e4294967301",
-            "role": "button",
-            "native_role": "Button",
-            "name": "Like",
-            "identifier": "like",
-            "surface_rect": {
-              "x": 1388,
-              "y": 50,
-              "width": 77,
-              "height": 51
-            },
-            "focusable": true,
-            "actions": [
-              "invoke",
-              "focus"
-            ]
-          },
-          {
-            "id": "e4294967303",
-            "role": "label",
-            "native_role": "Label",
-            "name": "Likes: 0",
-            "identifier": "likes",
-            "surface_rect": {
-              "x": 1426,
-              "y": 100,
-              "width": 1,
-              "height": 1
-            }
-          },
-          {
-            "id": "e4294967304",
-            "role": "switch",
-            "native_role": "Switch",
-            "name": "Subscribe",
-            "identifier": "subscribe",
-            "surface_rect": {
-              "x": 1186,
-              "y": 100,
-              "width": 481,
-              "height": 121
-            },
-            "checked": false,
-            "actions": [
-              "toggle"
-            ]
-          },
-          {
-            "id": "e4294967307",
-            "role": "text_input",
-            "native_role": "TextInput",
-            "name": "Comment",
-            "value": "",
-            "identifier": "comment",
-            "surface_rect": {
-              "x": 0,
-              "y": 220,
-              "width": 2853,
-              "height": 100
-            },
-            "focusable": true,
-            "actions": [
-              "set_value",
-              "focus"
-            ]
-          },
-          {
-            "id": "e4294967318",
-            "role": "label",
-            "native_role": "Label",
-            "name": "Pad: 0",
-            "identifier": "pad",
-            "surface_rect": {
-              "x": 1066,
-              "y": 319,
-              "width": 721,
-              "height": 361
-            }
-          }
+        "window": "w1"
+      },
+      {
+        "depth": 1,
+        "id": "e5",
+        "role": "label",
+        "native_role": "Label",
+        "name": "Gallery",
+        "surface_rect": {
+          "x": 1362,
+          "y": 0,
+          "width": 129,
+          "height": 51
+        }
+      },
+      {
+        "depth": 1,
+        "id": "e6",
+        "role": "button",
+        "native_role": "Button",
+        "name": "Like",
+        "identifier": "like",
+        "surface_rect": {
+          "x": 1388,
+          "y": 50,
+          "width": 77,
+          "height": 51
+        },
+        "focusable": true,
+        "actions": [
+          "invoke",
+          "focus"
         ]
+      },
+      {
+        "depth": 1,
+        "id": "e8",
+        "role": "label",
+        "native_role": "Label",
+        "name": "Likes: 0",
+        "identifier": "likes",
+        "surface_rect": {
+          "x": 1426,
+          "y": 100,
+          "width": 1,
+          "height": 1
+        }
+      },
+      {
+        "depth": 1,
+        "id": "e9",
+        "role": "switch",
+        "native_role": "Switch",
+        "name": "Subscribe",
+        "identifier": "subscribe",
+        "surface_rect": {
+          "x": 1186,
+          "y": 100,
+          "width": 481,
+          "height": 121
+        },
+        "checked": false,
+        "actions": [
+          "toggle"
+        ]
+      },
+      {
+        "depth": 1,
+        "id": "e12",
+        "role": "text_input",
+        "native_role": "TextInput",
+        "name": "Comment",
+        "value": "",
+        "identifier": "comment",
+        "surface_rect": {
+          "x": 0,
+          "y": 220,
+          "width": 2853,
+          "height": 100
+        },
+        "focusable": true,
+        "actions": [
+          "set_value",
+          "focus"
+        ]
+      },
+      {
+        "depth": 1,
+        "id": "e23",
+        "role": "label",
+        "native_role": "Label",
+        "name": "Pad: 0",
+        "identifier": "pad",
+        "surface_rect": {
+          "x": 1066,
+          "y": 319,
+          "width": 721,
+          "height": 361
+        }
       }
     ],
-    "count": 7,
     "truncated": false
   },
   "windows": [

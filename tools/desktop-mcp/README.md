@@ -104,8 +104,10 @@ the last 8 screenshots.
 
 A node: `id`, `role`, `native_role`, `name`, `description`, `value`, `automation_id`, `class_name`,
 `rect`, `disabled`, `focused`, `focusable`, `checked` (`true`/`false`/`"mixed"`),
-`expanded`, `selected`, `actions`, `window` (on roots), `children`, `omitted_children`,
-`gone`. A flag at its default is left out. `role` is an AccessKit role name (`button`,
+`expanded`, `selected`, `actions`, `window` (on roots), `omitted_children`,
+`gone`. A tree is a list of nodes in reading order, each with its `depth`: its parent is the last
+node before it that is a level higher. A flag at its default is left out. `role` is an AccessKit
+role name (`button`,
 `check_box`, `text_input`, `list_item`, `menu_item`, `tab`, `window`, ...; `unknown` when
 the vocabulary has no name) and `native_role` what the OS calls it; `find`'s `role` matches
 either. `description` is UI Automation's `FullDescription`: supplementary text, and the text

@@ -1618,6 +1618,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     cadence,
                     settles,
                     passed: sampling.at,
+                    asks_again: None,
                 });
                 retire(None, extra, first);
             }

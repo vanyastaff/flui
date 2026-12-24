@@ -44,7 +44,7 @@ impl SemanticsOwner {
     pub fn focus_against(&self, element: ElementId) -> Result<FocusReading, WireReadError> {
         self.with_published(|state, root_claims_focus| {
             let node = state
-                .node_by_tree_local_id(NodeId(element.get()), TreeId::ROOT)
+                .node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)
                 .ok_or(WireReadError::NotFound { element })?;
             let focused = focused_node(state, root_claims_focus);
             let place = match focused {

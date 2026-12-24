@@ -13,8 +13,8 @@ ellipsis. One shaper, one font door, and a shaped paragraph on the wire make
   a `ShapedParagraph`)
 - **Date:** 2026-09-18
 - **Revised:** 2026-10-11 — original font-system doors are explicitly historical; live font registration and paragraph authority remain ADR-0092.
-- **Revised:** 2026-11-03 — a span recolour rebuilds the paragraph from the measuring layout
-  without shaping (Part 2).
+- **Revised:** 2026-12-23: every recolour is paint (Part 2). A span's colour was in the layout, so
+  recolouring one span of a run laid the text out again; the colours are held beside it now.
 - **Superseded-by:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)
   for Part 2's "one `Paragraph` op on the wire" only: a paragraph also crosses as the shadows
   its spans cast and the rectangles of their backgrounds.
@@ -98,10 +98,13 @@ measured (`Arc::ptr_eq` is the contract). `TextLayout` is immutable after
 construction (its caret query walks the laid-out runs, lock-free). The
 engine reads `TextLayout::buffer()` and hands it to glyphon; its shaper, its
 two caches, and its style→attrs copy are deleted. The root colour rides on
-the op, so a root-only recolour is `Invalidation::Paint` with the same
-shaped buffer; a span colour is baked into the layout's attrs, so a span
-recolour is `Invalidation::Layout` and shapes once at the next layout
-(`TextPainter::set_text` classifies by comparing the per-run colours).
+the op. A colour moves no glyph, so no layout holds one: `TextPainter` keeps the
+colours of its spans' glyphs beside the layout, every recolour is
+`Invalidation::Paint`, and none shapes a glyph or breaks a line. A recolour that
+leaves the spans' own colours as they were (the root's alone) records the very
+`Arc` again; one that changes them has the next paint build the paragraph
+from the same layout, so painted-as-measured holds by the identity of the layout
+that measured (ADR-0416 §4).
 `FramePainter::draw_text` (the hand-driven painter's plain-text
 convenience) shapes through `TextLayout` and records a paragraph.
 
@@ -112,19 +115,6 @@ public `draw_text` is gone: the performance overlay's labels are shaped through
 the UI runtime's `TextContext` at scene assembly into the chunk the overlay publishes
 and the engine replays them, and a hand-driven painter shapes a paragraph
 itself and calls `draw_paragraph`.
-
-**Amended 2026-11-03: a span recolour shapes nothing.** A colour is not shaped:
-Parley splits shaping items on font properties, never on the brush. The brush a
-glyph run carries is the index of its paint run (adjacent non-empty spans that
-paint one colour), and the layout keeps each paint run's colour beside its runs.
-`TextPainter::set_text` gives a span recolour's colours to the cached layout, and the
-next paint builds an `Arc<ShapedParagraph>` from that same layout, so painted-as-measured
-still holds by the identity of the layout that measured (ADR-0416 §4), and the
-recolour is `Invalidation::Paint`. A root-only recolour keeps the very `Arc`, as
-before. A recolour that gives two spans of one paint run different colours
-splits a glyph run, which only a new layout does: it stays
-`Invalidation::Layout`. The sentences above that make every span recolour a
-layout change record the original decision.
 
 ## Consequences
 

@@ -94,8 +94,8 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// with `None` as the surface is given up or its device lost, when nothing of
     /// the chain before is waited for any more.
     ///
-    /// A host that starts a window's frame once its swap chain has room for it
-    /// counts the chain's presents from here (ADR-0495): X11 against the
+    /// A host that starts a window's frame once its swap chain has room for it, or is
+    /// empty (ADR-0508), counts the chain's presents from here (ADR-0495): X11 against the
     /// presents the server completes, Win32 against the signal the chain itself
     /// gives. A host that waits for something else (Wayland's frame callback, a
     /// display link, the browser's animation frame) ignores it, the default. A
@@ -127,7 +127,7 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// drawn on the window's thread presents before its wake returns and is
     /// not told.
     ///
-    /// A host that starts a frame once its swap chain has room for it counts
+    /// A host that starts a frame by what its swap chain holds counts
     /// the frames on their way: each keeps the room it started with, or the
     /// next would start with the same (ADR-0495). A host that counts none
     /// ignores it, the default. A target that wraps another passes it on.
@@ -152,8 +152,9 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// Whether the renderer may draw a tick now: a scene the window sent before,
     /// drawn again for an animation in it, one every `interval`, with no frame of
     /// the window's (ADR-0439 §3). A raster thread asks before each tick, but for
-    /// the one an animation ends in; a tick refused is not drawn, and the next one
-    /// asks again.
+    /// the one an animation ends in. A tick refused is asked for again a few times
+    /// until the next one is due, since the window's frame may turn out to have nothing
+    /// to draw.
     ///
     /// On Win32 a tick would otherwise take the room in the swap chain that the
     /// window's next frame waits for, at every refresh. `true`, the default, where
@@ -241,8 +242,8 @@ pub enum FramePacing {
 /// as it is held, on any thread. Not implemented for a window's target, so
 /// passing one where the connection belongs does not compile.
 pub trait DisplayConnection: HasDisplayHandle + Send + Sync + 'static {
-    /// Whether the host starts a window's frame only once the window's swap
-    /// chain has room for its present, by the signal the chain gives
+    /// Whether the host waits for a window's swap chain before it starts a frame, by
+    /// the signal the chain gives as it has room for a present
     /// ([`NewSwapChain::room`], ADR-0495).
     ///
     /// The presenter then never waits for that signal itself, which takes room

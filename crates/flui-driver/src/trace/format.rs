@@ -14,8 +14,10 @@ use serde_json::Value;
 use crate::error::Error;
 
 /// The format's major version, `flui_trace` in the header: a change that is not additive bumps
-/// it and names its ADR, and a reader refuses a newer one.
-pub const FORMAT_VERSION: u32 = 1;
+/// it and names its ADR, and a reader refuses every other one.
+///
+/// 2: a handle is its place, `e12.3` (ADR-0238 §4), where it was a packed number.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The first line of a trace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

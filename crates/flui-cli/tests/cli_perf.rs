@@ -318,9 +318,15 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         .expect("spawn flui perf record");
     let mut peer = Peer::serving(&listener, SERVED);
     assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
-    let (id, method, _) = peer.request();
-    assert_eq!(method, "window.list");
-    peer.answer(&id, &json!({ "windows": ["w1"] }));
+    // The app has just started: its window is there at the second look.
+    for windows in [
+        json!({ "windows": [], "starting": true }),
+        json!({ "windows": ["w1"] }),
+    ] {
+        let (id, method, _) = peer.request();
+        assert_eq!(method, "window.list");
+        peer.answer(&id, &windows);
+    }
     let (id, method, params) = peer.request();
     assert_eq!(
         (method.as_str(), &params),
@@ -529,7 +535,12 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
     });
     // The request that fails, the app's answer (a refusal's message, or a result), what the
     // command says.
-    let cases: [(&str, Result<Value, &str>, &str); 5] = [
+    let cases: [(&str, Result<Value, &str>, &str); 6] = [
+        (
+            "window.list",
+            Ok(json!({ "windows": [] })),
+            "the app shows no window",
+        ),
         (
             "window.list",
             Err("no window yet"),

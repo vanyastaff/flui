@@ -576,7 +576,7 @@ mod lane {
             Self::permitted(Permission::Accessibility)?;
             let target = self.find(placement)?;
             let mut tree = ax::read(self.pid, target.frame, target.scale)?;
-            if let Some(root) = tree.roots.first_mut() {
+            if let Some(root) = tree.nodes.iter_mut().next() {
                 root.window = Some(placement.window);
             }
             Ok(tree)

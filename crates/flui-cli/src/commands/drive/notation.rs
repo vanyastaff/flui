@@ -13,6 +13,7 @@
 
 use flui_protocol::framing::MAX_LINE;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_protocol::inspect::InspectHandle;
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::session::{Qualified, ReadQualifiedError};
 use flui_protocol::trail::TrailEntryId;
@@ -104,6 +105,15 @@ pub(super) fn trail_entry(text: &str) -> Result<Value, String> {
     handle::<TrailEntryId>(text).ok_or_else(|| {
         format!(
             "`{text}` is not an entry of the trail; `flui drive app trail` names them (`t47@7f2m`)"
+        )
+    })
+}
+
+/// A node of an inspected tree.
+pub(super) fn inspect_node(text: &str) -> Result<Value, String> {
+    handle::<InspectHandle>(text).ok_or_else(|| {
+        format!(
+            "`{text}` is not a node of an inspected tree; `flui drive inspect` names them (`v3.2@7f2m`)"
         )
     })
 }
@@ -379,7 +389,7 @@ mod tests {
             (
                 r#"name="Save, then \"close\"",window=w3"#,
                 Locator::named(r#"Save, then "close""#)
-                    .in_window(WindowId::from_u64(3).expect("3 is a handle's number")),
+                    .in_window(WindowId::nth(3).expect("3 is a handle's number")),
             ),
             ("name=a=b", Locator::named("a=b")),
             ("identifier=save-button", Locator::identifier("save-button")),

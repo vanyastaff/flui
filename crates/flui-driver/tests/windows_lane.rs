@@ -21,8 +21,12 @@ use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalSize};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Isolation;
-use flui_driver::protocol::tree::{ElementId, Node, OUTLINE_TEXT_LIMIT, Tree, normalized_outline};
+use flui_driver::protocol::tree::{
+    ElementId, Node, OUTLINE_TEXT_LIMIT, Preorder, normalized_outline,
+};
 use flui_driver::protocol::wire::Role;
+
+use crate::trees::{named, root, top, window_of, window_of_leaves};
 
 fn virtual_key(code: u16, extended: bool) -> KeyName {
     KeyName::Virtual {
@@ -1765,9 +1769,9 @@ fn an_absolute_move_lands_on_the_pixel_it_names() {
     assert_eq!(screen::normalized(0, 0, 0), None);
 }
 
-fn node(id: u64, role: Role, name: &str) -> Node {
+fn node(id: u32, role: Role, name: &str) -> Node {
     let mut node = Node::new(
-        ElementId::from_u64(id).expect("a nonzero handle"),
+        ElementId::nth(id).expect("a nonzero handle"),
         role,
         "native",
     );
@@ -1777,33 +1781,34 @@ fn node(id: u64, role: Role, name: &str) -> Node {
 
 #[test]
 fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
-    let mut app_root = node(1, Role::Window, "the app");
+    let app_root = node(1, Role::Window, "the app");
     let mut like = node(2, Role::Button, "Like");
     like.identifier = Some("like".into());
     like.focused = true;
     let mut likes = node(3, Role::Label, "Likes");
     likes.value = Some("1".into());
-    app_root.children = vec![like, likes.clone()];
+    let app = window_of_leaves(app_root, [like, likes.clone()]);
 
-    let mut os_root = node(10, Role::Window, "flui-driver scenario");
-    let mut title = node(11, Role::TitleBar, "flui-driver scenario");
-    title.children = vec![node(12, Role::Button, "Close")];
+    let os_root = node(10, Role::Window, "flui-driver scenario");
+    let title = Preorder::under(
+        node(11, Role::TitleBar, "flui-driver scenario"),
+        [Preorder::leaf(node(12, Role::Button, "Close"))],
+    );
     let mut os_like = node(13, Role::Button, "Like");
     os_like.automation_id = Some("like".into());
     os_like.class_name = Some("FluiWindow".into());
     let mut os_likes = likes;
-    os_likes.id = ElementId::from_u64(14).expect("a nonzero handle");
+    os_likes.id = ElementId::nth(14).expect("a nonzero handle");
     // The native host publishes the announcer's live regions, which a read reports as
     // announcements, not nodes.
     let mut announcer = node(15, Role::Label, "");
     announcer.name = None;
     announcer.automation_id = Some("flui:announcer:polite".into());
-    os_root.children = vec![title, os_like, os_likes, announcer];
+    let leaves = [os_like, os_likes, announcer].map(Preorder::leaf);
+    let os = window_of(os_root, [title].into_iter().chain(leaves));
 
-    let app = Tree::new(vec![app_root], false);
-    let os = Tree::new(vec![os_root], false);
     assert_eq!(
-        normalized_outline(&app.roots),
+        normalized_outline(&app.nodes),
         "- button \"Like\" [identifier=\"like\"]\n- label \"Likes\" [value=\"1\"]\n"
     );
     let projection = Projection::of(&app, &os);
@@ -1811,7 +1816,7 @@ fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
     assert_eq!(projection.differences(), []);
 
     let mut renamed = os;
-    renamed.roots[0].children[1].name = Some("Liked".into());
+    named(&mut renamed, "like").name = Some("Liked".into());
     let differs = Projection::of(&app, &renamed);
     assert!(!differs.is_equal());
     assert_eq!(
@@ -1829,14 +1834,9 @@ fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
 fn a_long_text_is_cut_at_the_same_place_on_both_sides() {
     let long: String = "é".repeat(OUTLINE_TEXT_LIMIT + 500);
     let cut: String = long.chars().take(OUTLINE_TEXT_LIMIT).collect();
-    let mut app_root = node(1, Role::Window, "app");
-    app_root.children = vec![node(2, Role::Label, &long)];
-    let mut os_root = node(10, Role::Window, "os");
-    os_root.children = vec![node(11, Role::Label, &cut)];
-    let projection = Projection::of(
-        &Tree::new(vec![app_root], false),
-        &Tree::new(vec![os_root], false),
-    );
+    let app = window_of_leaves(node(1, Role::Window, "app"), [node(2, Role::Label, &long)]);
+    let os = window_of_leaves(node(10, Role::Window, "os"), [node(11, Role::Label, &cut)]);
+    let projection = Projection::of(&app, &os);
     assert!(projection.is_equal(), "{:?}", projection.differences());
 }
 
@@ -1948,10 +1948,10 @@ fn the_walk_reads_the_window_and_leaves_a_gone_element_out() {
     tree.gone = Some(4);
     let read = walk::read(&mut tree, &0, UIA_TIMEOUT).expect("the window reads");
     assert!(read.truncated, "a gap is a short read");
-    let items = &read.roots[0].children[1];
+    let items = top(&read)[1];
     assert!(items.children_unread, "{items:?}");
-    assert!(!read.roots[0].children_unread);
-    let outline = normalized_outline(&read.roots);
+    assert!(!root(&read).children_unread);
+    let outline = normalized_outline(&read.nodes);
     assert_eq!(
         outline,
         "- button \"Like\" [identifier=\"like\"]\n- list \"items\"\n  - list_item \"first\"\n  \
@@ -1987,20 +1987,20 @@ fn an_element_gone_mid_walk_cuts_its_level_short() {
     tree.sibling_gone = Some(3);
     let read = walk::read(&mut tree, &0, UIA_TIMEOUT).expect("the window reads");
     assert!(read.truncated);
-    let items = &read.roots[0].children[1];
-    assert_eq!(items.children.len(), 1, "{items:?}");
+    let items = top(&read)[1];
+    assert_eq!(items.children().count(), 1, "{items:?}");
     assert!(
         items.children_unread,
         "the first item went away before its next sibling was asked"
     );
-    assert!(!read.roots[0].children_unread);
+    assert!(!root(&read).children_unread);
 
     let mut tree = fake_window();
     tree.children_gone = Some(2);
     let read = walk::read(&mut tree, &0, UIA_TIMEOUT).expect("the window reads");
     assert!(read.truncated);
-    let items = &read.roots[0].children[1];
-    assert!(items.children.is_empty(), "{items:?}");
+    let items = top(&read)[1];
+    assert!(items.children().next().is_none(), "{items:?}");
     assert!(
         items.children_unread,
         "the list went away before its first item was asked"

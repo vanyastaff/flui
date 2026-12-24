@@ -1,57 +1,21 @@
-//! A reference to a node that names its window, for ids that cross windows (ADR-0238).
-//!
-//! A [`Link`] belongs to the tree that holds it: `r12` means nothing without the window whose
-//! render tree it is in. A [`NodeRef`] adds that window, printed `p3/r12`, so an id read from one
-//! window and sent to another is recognised for what it is instead of naming an unrelated node.
+//! Reading a [`Link`] back from the text it writes.
 
-use core::fmt;
 use core::num::{NonZeroU32, NonZeroU64};
 use core::str::FromStr;
 
 use crate::generation::Generation;
-use crate::id::{ElementId, PresentationId, RenderId, SemanticsId};
+use crate::id::{ElementId, RenderId, SemanticsId};
 
 use super::tree::{Link, SceneLayer};
 
-/// A node of one of a window's trees, with the window.
-///
-/// Its text form is the presentation's slot (`p3`, with `.2` for a generation past the first,
-/// as a [`Link`] does) and the node's link: `p3/v12.4`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NodeRef {
-    /// The window.
-    pub presentation: PresentationId,
-    /// The node, in that window's trees.
-    pub link: Link,
-}
-
-impl NodeRef {
-    /// `link` in `presentation`'s trees.
-    #[must_use]
-    pub const fn new(presentation: PresentationId, link: Link) -> Self {
-        Self { presentation, link }
-    }
-}
-
-impl fmt::Display for NodeRef {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "p{}", self.presentation.index())?;
-        let generation = self.presentation.generation().as_u32();
-        if generation > 1 {
-            write!(f, ".{generation}")?;
-        }
-        write!(f, "/{}", self.link)
-    }
-}
-
-/// Text that is not a [`Link`] or a [`NodeRef`].
+/// Text that is not a [`Link`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("`{text}` is not a node reference")]
-pub struct ParseRefError {
+#[error("`{text}` is not a link to a node")]
+pub struct ParseLinkError {
     text: String,
 }
 
-impl ParseRefError {
+impl ParseLinkError {
     fn of(text: &str) -> Self {
         Self {
             text: text.to_owned(),
@@ -81,10 +45,10 @@ fn slot_and_generation(text: &str) -> Option<(u64, Option<NonZeroU64>)> {
 }
 
 impl FromStr for Link {
-    type Err = ParseRefError;
+    type Err = ParseLinkError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let error = || ParseRefError::of(text);
+        let error = || ParseLinkError::of(text);
         let prefix = text.chars().next().ok_or_else(error)?;
         let body = &text[prefix.len_utf8()..];
         if prefix == 'l' {
@@ -123,9 +87,9 @@ fn number(text: &str) -> Option<u64> {
     canonical.then(|| text.parse::<u64>().ok()).flatten()
 }
 
-/// A layer's text after its prefix: `4.2:3@7`, `4@7`.
+/// A layer's text after its prefix: `7:4.2:3`, `7:4`.
 fn layer_of(body: &str) -> Option<SceneLayer> {
-    let (node, scene) = body.split_once('@')?;
+    let (scene, node) = body.split_once(':')?;
     let scene = NonZeroU64::new(number(scene)?)?;
     let (node, entry) = match node.split_once(':') {
         Some((node, entry)) => (node, Some(u32::try_from(number(entry)?).ok()?)),
@@ -138,26 +102,4 @@ fn layer_of(body: &str) -> Option<SceneLayer> {
         generation: generation32(generation)?,
         entry,
     })
-}
-
-impl FromStr for NodeRef {
-    type Err = ParseRefError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let error = || ParseRefError::of(text);
-        let (window, link) = text.split_once('/').ok_or_else(error)?;
-        let window = window.strip_prefix('p').ok_or_else(error)?;
-        let (slot, generation) = slot_and_generation(window).ok_or_else(error)?;
-        let generation = generation.map_or(1, NonZeroU64::get);
-        let generation =
-            NonZeroU32::new(u32::try_from(generation).map_err(|_| error())?).ok_or_else(error)?;
-        let presentation = PresentationId::new_gen(
-            u32::try_from(slot).map_err(|_| error())?,
-            Generation::try_from(generation).map_err(|_| error())?,
-        );
-        Ok(Self {
-            presentation,
-            link: link.parse::<Link>()?,
-        })
-    }
 }

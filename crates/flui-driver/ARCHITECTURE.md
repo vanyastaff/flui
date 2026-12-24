@@ -613,11 +613,13 @@ app's trees, frames and input, and this crate composes that with what only the O
   recorded run other than the main window's is never sent, and a recording's or a subscription's
   number is the one the test's own start answered.
 - **The first look for a window holds out for it.** An app that was launched or attached to a moment ago
-  shows its window later than its endpoint. `Driver::main_window` is the one place that looks: it asks
-  again for as long as the session was given to connect, once, and a session in process, where no window
-  opens while the caller waits, not at all
-  (`only_the_first_look_for_a_window_holds_out_for_it`). A trace's start, a generated test and a
-  `Connection`'s first call go through it.
+  shows its window later than its endpoint, and `window.list` says that it is `starting`.
+  `Driver::windows_once_shown` is the one place that looks: while the app says so it asks again, for as
+  long as the session was given to connect, once, and a session in process, where no window opens while
+  the caller waits, not at all (`only_the_first_look_for_a_window_holds_out_for_it`). An app whose windows
+  are closed has none at once. `Driver::main_window`, with it a trace's start, a generated test and a
+  `Connection`'s first call, and the calls of `flui drive`, `flui mcp` and `flui perf` that name no window
+  go through it, `flui mcp`'s for as long as it waits for an app that restarts.
 - **A trace replays against the protocol it was recorded at.** A replay compares each result
   field by field, so `trace::replay` refuses a trace whose header names another protocol than the
   app speaks (`Error::Version`), before any command.

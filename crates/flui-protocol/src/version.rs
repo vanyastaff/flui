@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 64);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 66);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +399,46 @@ pub const BREAKING: &[Break] = &[
             "/$defs/TrailEntry/properties/seq",
         ],
         required: &["/$defs/TrailEntry/required/id"],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 65),
+        adr: "ADR-0238",
+        // A handle is written as the place of its window or element and, where that is not the first
+        // to stand there, which one it is: `e12`, `e12.3`. An app speaking 0.65 refuses older
+        // clients, whose `e4294967307` is no handle.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 66),
+        adr: "ADR-0403",
+        // A tree, of a window or an inspected one, is a list whose nodes say how deep each stands,
+        // where a node held its children: JSON nested as deep as the interface is more than a
+        // reader follows. The nodes of an inspected tree are handles (ADR-0502), a layer's
+        // `l7:4.2:3`, its scene first, where it was `l4.2:3@7`, and a link's value holds one as its
+        // `node`. A refusal may name one, as the kind `inspect_node`. A key an action or a chord names
+        // is no longer a control character, nor more than 128 bytes. An app speaking 0.66 refuses
+        // older clients, which look for the roots.
+        renamed: &[],
+        removed: &[
+            "/Tree/properties/roots",
+            "/Tree/properties/count",
+            "/Tree/$defs/Node",
+            "/Node/properties/children",
+            "/$defs/Tree/properties/roots",
+            "/$defs/Tree/properties/count",
+            "/$defs/Node/properties/children",
+            "/$defs/InspectReading/properties/roots",
+            "/$defs/InspectReading/properties/count",
+            "/$defs/InspectNode",
+        ],
+        required: &[
+            "/Tree/required/nodes",
+            "/$defs/Tree/required/nodes",
+            "/$defs/InspectReading/required/nodes",
+            "/$defs/InspectValue/oneOf/type=link/properties/value/required/node",
+        ],
     },
 ];
 

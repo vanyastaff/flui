@@ -374,6 +374,9 @@ impl LoopControl {
     /// `application:openURLs:`: the application hears what `urls`, the
     /// absolute strings of AppKit's `NSURL`s, open, as its launch until
     /// `applicationDidFinishLaunching:` and as reaching it running after.
+    /// AppKit calls the delegate's open before that notice when the open
+    /// launched the application, and posts the notice after its loop has
+    /// started, so an open sent from the loop's first turns is the launch.
     fn opened_urls(&self, main: MainThreadMarker, urls: Vec<String>) {
         let launch = if self.owner(main).requests.get().launched() {
             Launch::Running
@@ -577,8 +580,12 @@ define_class!(
 
         // What AppKit opens: the links and documents that launched the
         // application come before `applicationDidFinishLaunching:`, later
-        // ones while it runs. Implementing this, AppKit hands documents here
-        // as `file:` URLs and calls no `application:openFiles:`.
+        // ones while it runs. AppKit tells the delegate the launch finished
+        // after its loop has started, so the loop's first turns (the main
+        // queue's work that bootstrap queued) run inside the launch, and an
+        // open they send is heard as the launch too: nothing tells it from
+        // the one that launched the process. Implementing this, AppKit hands
+        // documents here as `file:` URLs and calls no `application:openFiles:`.
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
             os_entry("application:openURLs:", (), AfterPanic::Answer(|()| ()), || {

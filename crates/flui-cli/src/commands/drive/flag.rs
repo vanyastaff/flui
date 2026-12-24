@@ -35,6 +35,8 @@ enum Notation {
     ElementId,
     /// An entry of the application's trail.
     TrailEntry,
+    /// A node of an inspected tree.
+    InspectNode,
     Locator,
     Target,
     TextMatch,
@@ -53,6 +55,7 @@ impl Notation {
             "ElementId" => Self::ElementId,
             "ElementRef" => Self::Element,
             "TrailEntryId" => Self::TrailEntry,
+            "InspectHandle" => Self::InspectNode,
             "Locator" => Self::Locator,
             "Target" => Self::Target,
             "TextMatch" => Self::TextMatch,
@@ -103,6 +106,7 @@ impl Notation {
             Self::Window => "WINDOW",
             Self::Element | Self::ElementId => "ELEMENT",
             Self::TrailEntry => "ENTRY",
+            Self::InspectNode => "NODE",
             Self::Locator => "LOCATOR",
             Self::Target => "TARGET",
             Self::Point => "X,Y",
@@ -146,6 +150,7 @@ impl Notation {
             Self::Element => ValueParser::new(notation::element),
             Self::ElementId => ValueParser::new(notation::element_id),
             Self::TrailEntry => ValueParser::new(notation::trail_entry),
+            Self::InspectNode => ValueParser::new(notation::inspect_node),
             Self::Locator => ValueParser::new(notation::locator),
             Self::Target => ValueParser::new(notation::target),
             Self::TextMatch => ValueParser::new(notation::text_match),

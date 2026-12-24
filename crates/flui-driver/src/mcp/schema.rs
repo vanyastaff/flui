@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::budget;
 use crate::rows::schema::plain;
-use crate::rows::{PLACES, Row};
+use crate::rows::{Row, SINCE};
 use crate::trace::HANDLES;
 
 /// The longest definition each tool that uses it writes whole, in bytes: a target fits, so what an
@@ -57,10 +57,10 @@ impl Written {
         });
         // A place in one run of the app, which only a handle beside it says; one that no window stands
         // beside is a handle itself.
-        for place in PLACES.iter().filter(|_| row.takes("window")) {
-            at(&format!("/properties/{place}"), &|place| {
-                let said = place["description"].as_str().unwrap_or_default();
-                place["description"] =
+        if row.takes("window") {
+            at(&format!("/properties/{SINCE}"), &|since| {
+                let said = since["description"].as_str().unwrap_or_default();
+                since["description"] =
                     json!(format!("{}; needs `window`.", said.trim_end_matches('.')));
             });
         }
@@ -76,6 +76,9 @@ impl Written {
         });
         at("/$defs/TrailEntryId", &|entry| {
             entry["description"] = json!("`t47@7f2m`, as a trail names an entry.");
+        });
+        at("/$defs/InspectHandle", &|node| {
+            node["description"] = json!("`v3.2@7f2m`, as the `inspect_` tools name a node.");
         });
         at("/$defs/InputPath/oneOf", &|paths| {
             if let Some(paths) = paths.as_array_mut() {

@@ -184,7 +184,8 @@ impl<'s> Facts<'s> {
         if element.window != placement.window {
             return absent;
         }
-        let Some(node) = state.node_by_tree_local_id(NodeId(element.element.get()), TreeId::ROOT)
+        let Some(node) =
+            state.node_by_tree_local_id(NodeId(element.element.as_u64()), TreeId::ROOT)
         else {
             return absent;
         };
@@ -313,7 +314,7 @@ impl<'h> Hit<'h> {
 /// its bounds for it (the glyph boxes of a region that wraps), in logical
 /// pixels.
 fn hit_rects_of(owner: &SemanticsOwner, element: ElementRef) -> Option<Vec<Bounds<f64>>> {
-    let id = crate::AccessibilityNodeId::from_u64(element.element.get())?;
+    let id = crate::AccessibilityNodeId::from_u64(element.element.as_u64())?;
     let sid = owner.tree().find_by_accessibility_id(id)?;
     owner.tree().window_hit_rects(sid)
 }

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-17
+- **Revised:** 2026-12-23 (§4: how the app's generational id is written, `e12.3`)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -85,8 +86,13 @@ API, a CLI and MCP.
    (ADR-0240), state filter, `within`, `has`, window and `pick`. `pick` defaults to strict: an
    action through a locator with several matches fails `ambiguous`. A locator is re-resolved at
    every use. A resolved element is an `ElementRef` (`w3/e12`), whose element part is the app's
-   generational id. Across windows the window part disambiguates, which is the handle table §3 of
-   ADR-0095 left open. The app mints every id; clients and the MCP adapter never do.
+   generational id: its place, counted from 1, and behind a dot which of the elements that stood in
+   the place it is, where that is not the first (`e12.3`). A region that a render object marks inside
+   itself, such as a link in a text or a bar of a painted chart, has places numbered apart and an `r`
+   behind its own (`e12r`). A window's handle is written in the same way.
+   So most handles are as short as the tree is small, which a model pays for in every line it reads.
+   Across windows the window part disambiguates, which is the handle table §3 of ADR-0095 left open.
+   The app mints every id; clients and the MCP adapter never do.
 5. **Input paths are explicit.** Every action names `semantic`, `synthetic` or `os`. A session has a
    preferred path, `synthetic` by default on every target. Each result names the path used and
    its `effect`, and `require` refuses a fallback. OS input is opt-in and never takes a

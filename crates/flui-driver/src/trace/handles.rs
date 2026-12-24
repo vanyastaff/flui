@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flui_protocol::error::HandleKind;
-
+use flui_protocol::inspect::InspectHandle;
 use flui_protocol::method::{
     EventsSubscribe, EventsUnsubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
     RecordingStop,
@@ -24,16 +24,25 @@ use flui_protocol::tree::{ElementId, ElementRef, WindowId};
 use serde_json::{Map, Value};
 
 /// The definitions of a handle's schema.
-pub(crate) const HANDLES: [&str; 4] = ["WindowId", "ElementId", "ElementRef", "TrailEntryId"];
+pub(crate) const HANDLES: [&str; 5] = [
+    "WindowId",
+    "ElementId",
+    "ElementRef",
+    "TrailEntryId",
+    "InspectHandle",
+];
 
-/// What `handle` names, a window, an element of one or an entry of the application's trail; `None`
-/// when it is no handle.
+/// What `handle` names, a window, an element of one, an entry of the application's trail or a node of
+/// an inspected tree; `None` when it is no handle.
 pub(crate) fn kind_of(handle: &str) -> Option<HandleKind> {
     if handle.parse::<WindowId>().is_ok() {
         return Some(HandleKind::Window);
     }
     if handle.parse::<TrailEntryId>().is_ok() {
         return Some(HandleKind::TrailEntry);
+    }
+    if handle.parse::<InspectHandle>().is_ok() {
+        return Some(HandleKind::InspectNode);
     }
     let is_element = handle.parse::<ElementId>().is_ok() || handle.parse::<ElementRef>().is_ok();
     is_element.then_some(HandleKind::Element)

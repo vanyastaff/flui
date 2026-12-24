@@ -9,12 +9,13 @@ use parley::{Alignment, FontData, Glyph, GlyphRun, Layout, Line};
 use smallvec::SmallVec;
 
 use super::cutting::PAST_THE_BOX;
-use super::{ParagraphLayout, SpanBrush, SpanEnds};
+use super::{ParagraphLayout, SpanEnds, Unpainted};
 use crate::display_list::{FontBlob, FontFace, RunData, ShapedGlyph, ShapedParagraph};
 use crate::display_list::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, SpanDescription,
 };
 use crate::glyphs::{FaceKey, Synthesis};
+use crate::parley_text::glyph_colors::GlyphColors;
 use crate::parley_text::line_ends::ROUNDED;
 use crate::parley_text::shape_cache::Shaping;
 use crate::styling::Color;
@@ -123,70 +124,72 @@ impl ParagraphLayout {
         )))
     }
 
-    /// The paragraph with its paint runs coloured `runs`; with `casts`, only
+    /// The paragraph with its spans' glyphs in `colors`; with `casts`, only
     /// the glyphs whose cluster starts in a paragraph span it names, and the ellipsis where it
-    /// names the span after the last.
+    /// names the span after the last. The ellipsis takes the paragraph's colour.
     pub(super) fn shaped_with(
         &self,
-        root: Option<Color>,
-        runs: &[Option<Color>],
+        colors: &GlyphColors,
         casts: Option<&dyn Fn(usize) -> bool>,
     ) -> ShapedParagraph {
-        let run_color = |run: usize| {
-            runs.get(run)
-                .copied()
-                .flatten()
-                .filter(|color| Some(*color) != root)
-        };
-        let casts = casts.map(|casts| (casts, SpanEnds::of(&self.shaping.spans)));
-        let shows = |byte: usize| {
+        let ends =
+            (casts.is_some() || !colors.is_uniform()).then(|| SpanEnds::of(&self.shaping.spans));
+        // Where a glyph is drawn whose cluster starts at a byte, and what in.
+        let place = |byte: usize, across: f32| {
+            let Some(ends) = &ends else {
+                return Some(Placed {
+                    across,
+                    color: None,
+                });
+            };
+            let span = ends.at(byte);
             casts
-                .as_ref()
-                .is_none_or(|(casts, ends)| ends.at(byte).is_some_and(casts))
+                .is_none_or(|casts| span.is_some_and(casts))
+                .then(|| Placed {
+                    across,
+                    color: span.and_then(|span| colors.at(span)),
+                })
         };
         let mut painting = Painting::default();
         let hiding = self.cutting.as_deref().filter(|cutting| cutting.hides());
         if hiding.is_none() {
             // A paragraph that casts every glyph fills each list once and boxes it without
             // reallocating.
-            painting.reserve(self.layout().lines().take(self.kept()));
+            painting.reserve(self.layout().lines().take(self.kept()), colors.changes());
         }
-        // How far each glyph of a line is moved, in the order its runs come in.
-        let mut moved: SmallVec<[Option<f32>; LABEL_GLYPHS]> = SmallVec::new();
+        // What becomes of each glyph of a line, in the order its runs come in.
+        let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
         for shown in self.shown_lines() {
             let metrics = shown.line.metrics();
             let down = shown.baseline - metrics.baseline;
             let across = shown.start - (metrics.offset + metrics.inline_min_coord);
-            let each = casts.is_some() || shown.hidden.is_some();
-            moved.clear();
+            let each = ends.is_some() || shown.hidden.is_some();
+            placed.clear();
             let ellipsis_at = if each {
-                shown.move_glyphs(across, shows, &mut moved)
+                shown.place_glyphs(across, place, &mut placed)
             } else {
                 None
             };
             if let Some(cutting) = hiding.filter(|_| ellipsis_at.is_some()) {
-                painting.reserve_cut(moved.iter().flatten().count(), &cutting.ellipsis.layout);
+                painting.reserve_cut(placed.iter().flatten().count(), &cutting.ellipsis.layout);
             }
             let mut taken = 0;
             for glyph_run in glyph_runs(&shown.line) {
-                let color = run_color(glyph_run.style().brush.0);
                 if each {
-                    let of_run = &moved[taken..];
-                    taken += painting.add_some(&glyph_run, down, color, of_run);
+                    taken += painting.add_some(&glyph_run, down, &placed[taken..]);
                 } else {
-                    painting.add(&glyph_run, down, color, across);
+                    painting.add(&glyph_run, down, across);
                 }
             }
-            let cast = |(casts, _): &(&dyn Fn(usize) -> bool, _)| casts(self.ellipsis_span());
             if let (Some(cutting), Some(at)) = (hiding, ellipsis_at)
-                && casts.as_ref().is_none_or(cast)
+                && casts.is_none_or(|casts| casts(self.ellipsis_span()))
                 && let Some(line) = cutting.ellipsis.layout.get(0)
             {
                 let metrics = line.metrics();
                 let across = at - (metrics.offset + metrics.inline_min_coord);
                 for glyph_run in glyph_runs(&line) {
                     let down = shown.baseline - metrics.baseline;
-                    painting.add(&glyph_run, down, None, across);
+                    painting.add(&glyph_run, down, across);
                 }
             }
         }
@@ -194,7 +197,8 @@ impl ParagraphLayout {
             .shaping
             .spans
             .iter()
-            .map(|span| span.description(span.paint_run.and_then(run_color)))
+            .enumerate()
+            .map(|(index, span)| span.description(colors.at(index)))
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
         let ink = painting.ink.finish();
         if casts.is_none() && self.counted.is_none() && self.cutting.is_none() {
@@ -216,6 +220,15 @@ impl ParagraphLayout {
     }
 }
 
+/// Where a glyph is drawn, and what in.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Placed {
+    /// How far it is moved from where its line has it.
+    pub(super) across: f32,
+    /// Its span's colour; `None` for the paragraph's.
+    pub(super) color: Option<Color>,
+}
+
 /// How many glyphs of a line are worked out off the heap: a label's.
 const LABEL_GLYPHS: usize = 64;
 
@@ -229,8 +242,8 @@ impl Shaping {
 
 /// The glyph runs of `line`, from the left.
 fn glyph_runs<'l>(
-    line: &Line<'l, SpanBrush>,
-) -> impl Iterator<Item = GlyphRun<'l, SpanBrush>> + use<'l> {
+    line: &Line<'l, Unpainted>,
+) -> impl Iterator<Item = GlyphRun<'l, Unpainted>> + use<'l> {
     line.items().filter_map(|item| match item {
         PositionedLayoutItem::GlyphRun(glyph_run) => Some(glyph_run),
         PositionedLayoutItem::InlineBox(_) => None,
@@ -249,60 +262,57 @@ struct Painting {
 }
 
 impl Painting {
-    /// Makes room for every glyph of `lines`.
-    fn reserve<'l>(&mut self, lines: impl Iterator<Item = Line<'l, SpanBrush>>) {
+    /// Makes room for every glyph of `lines`, whose spans change colour `changes` times.
+    fn reserve<'l>(&mut self, lines: impl Iterator<Item = Line<'l, Unpainted>>, changes: usize) {
         let (runs, glyphs) = lines
             .flat_map(|line| glyph_runs(&line))
             .fold((0_usize, 0_usize), |(runs, glyphs), glyph_run| {
                 (runs + 1, glyphs + glyph_run.glyphs().count())
             });
-        self.runs.reserve_exact(runs);
+        self.runs.reserve_exact(runs + changes);
         self.glyphs.reserve_exact(glyphs);
     }
 
     /// Makes room for the `kept` glyphs of a cut line and those of the `ellipsis` in it.
-    fn reserve_cut(&mut self, kept: usize, ellipsis: &Layout<SpanBrush>) {
+    fn reserve_cut(&mut self, kept: usize, ellipsis: &Layout<Unpainted>) {
         let runs = ellipsis.lines().flat_map(|line| glyph_runs(&line));
         let of_ellipsis = runs.map(|run| run.glyphs().count()).sum::<usize>();
         self.glyphs.reserve(kept + of_ellipsis);
     }
 
-    /// Adds `glyph_run`, painted in `color`, moved `across` and `down`.
-    fn add(
-        &mut self,
-        glyph_run: &GlyphRun<'_, SpanBrush>,
-        down: f32,
-        color: Option<Color>,
-        across: f32,
-    ) {
+    /// Adds `glyph_run` in the paragraph's colour, moved `across` and `down`.
+    fn add(&mut self, glyph_run: &GlyphRun<'_, Unpainted>, down: f32, across: f32) {
         let glyphs = glyph_run.positioned_glyphs().map(|glyph| (glyph, across));
-        self.collect(glyph_run, down, color, glyphs);
+        self.collect(glyph_run, down, None, glyphs);
     }
 
-    /// [`add`](Self::add) of the glyphs `moved` moves, each its own way. The run is left out
-    /// where that is none of them. Answers how many of `moved` are the run's.
+    /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and in the colour it
+    /// says: a run for each stretch of one colour. Answers how many of `placed` are the run's.
     fn add_some(
         &mut self,
-        glyph_run: &GlyphRun<'_, SpanBrush>,
+        glyph_run: &GlyphRun<'_, Unpainted>,
         down: f32,
-        color: Option<Color>,
-        moved: &[Option<f32>],
+        placed: &[Option<Placed>],
     ) -> usize {
         let count = glyph_run.glyphs().count();
         let mut glyphs = glyph_run
             .positioned_glyphs()
-            .zip(moved)
-            .filter_map(|(glyph, across)| Some((glyph, (*across)?)))
+            .zip(placed)
+            .filter_map(|(glyph, placed)| Some((glyph, (*placed)?)))
             .peekable();
-        if glyphs.peek().is_some() {
-            self.collect(glyph_run, down, color, glyphs);
+        while let Some(&(_, Placed { color, .. })) = glyphs.peek() {
+            let stretch = std::iter::from_fn(|| {
+                let (glyph, placed) = glyphs.next_if(|(_, placed)| placed.color == color)?;
+                Some((glyph, placed.across))
+            });
+            self.collect(glyph_run, down, color, stretch);
         }
         count
     }
 
     fn collect(
         &mut self,
-        glyph_run: &GlyphRun<'_, SpanBrush>,
+        glyph_run: &GlyphRun<'_, Unpainted>,
         down: f32,
         color: Option<Color>,
         glyphs: impl Iterator<Item = (Glyph, f32)>,
@@ -522,15 +532,15 @@ impl Pens {
 }
 
 /// How far around its pen any glyph of `layout`, whose lines hold all of them, inks.
-fn glyph_overhang(layout: &Layout<SpanBrush>) -> Option<InkBox> {
+fn glyph_overhang(layout: &Layout<Unpainted>) -> Option<InkBox> {
     ink_of(layout.lines(), |run| Pens::of(run.glyphs()))
 }
 
 /// The box the glyphs of `lines` ink within, the pens of each run where `pens` puts
 /// them; `None` when a face gives no bounds to take it from.
 fn ink_of<'l>(
-    lines: impl Iterator<Item = Line<'l, SpanBrush>>,
-    pens: impl Fn(&GlyphRun<'l, SpanBrush>) -> Pens,
+    lines: impl Iterator<Item = Line<'l, Unpainted>>,
+    pens: impl Fn(&GlyphRun<'l, Unpainted>) -> Pens,
 ) -> Option<InkBox> {
     let mut faces = Faces::default();
     let mut ink = InkBounds::default();

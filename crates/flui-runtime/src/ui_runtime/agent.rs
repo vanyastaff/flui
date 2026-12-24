@@ -14,30 +14,34 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use crate::input_lowering::LoweringError;
 use crate::renderer_binding::ViewHitTest;
-use flui_foundation::PresentationId;
+use flui_foundation::geometry::{AxisDirection, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::trail::{Trail, WindowTrail};
+use flui_foundation::{PresentationId, RenderId};
 use flui_protocol::input::STEP;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
     act::Effect, act::EffectKind, act::EffectUnit, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, error::Retry, input::InputPath, locator::Ambiguity, locator::DerivedLocator,
-    locator::LocateParams, locator::Locator, locator::Matches, locator::Pick,
-    locator::STRICT_CANDIDATES, locator::resolve_strict, session::ClientRole,
+    error::HandleKind, error::Retry, geometry::LogicalPoint, geometry::LogicalRect,
+    input::Direction, input::InputPath, inspect::InspectHandle, locator::Ambiguity,
+    locator::DerivedLocator, locator::LocateParams, locator::Locator, locator::Matches,
+    locator::Pick, locator::STRICT_CANDIDATES, locator::resolve_strict, session::ClientRole,
     snapshot::DELTA_NODES, snapshot::SNAPSHOT_NODES, snapshot::Snapshot, snapshot::SnapshotReading,
     snapshot::TreeSnapshot, tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree,
     tree::WindowId, wait::WaitOutcome, wire::ActionName,
 };
+use flui_rendering::constraints::GrowthDirection;
+use flui_rendering::pipeline::PipelineOwner;
 use flui_semantics::{
-    FocusReading, Placement, SemanticsActionError, WireActionError, WireLocateError, WireReadError,
+    FocusReading, Placement, SemanticsActionError, SemanticsOwner, WireActionError,
+    WireLocateError, WireReadError,
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::{AgentWindow, WindowLease};
@@ -162,15 +166,8 @@ pub(crate) enum AgentError {
     /// An inspection's root is not in its tree: it was removed, or its slot holds a newer node.
     #[error("{node} is gone")]
     NodeGone {
-        /// The root asked for, as a handle.
-        node: String,
-    },
-    /// A node reference names a window that is not this one, or is closed: the node it names is
-    /// never looked up here.
-    #[error("the node reference names another window")]
-    UnknownPresentation {
-        /// The window the reference names.
-        window: WindowId,
+        /// The root asked for.
+        node: InspectHandle,
     },
     /// A locator matches no element now.
     #[error("the locator matches no element now")]
@@ -280,9 +277,9 @@ pub(crate) enum AgentError {
     /// taken.
     #[error("the window already holds as many acts as it admits")]
     TooManyActs,
-    /// A scroll's content stopped moving before the locator resolved under it: its extent
-    /// ended, or it does not scroll.
-    #[error("the scrollable stopped moving before the locator resolved under it")]
+    /// A search scrolled its content to the end without the locator resolving under it, or all of the
+    /// scrollable shows.
+    #[error("the content of the scrollable ended before the locator resolved under it")]
     ScrollEnded,
     /// Input a held act queued failed with this answer.
     #[error("{}", .0.message)]
@@ -334,9 +331,9 @@ impl AgentError {
             | Self::NodeNotFound { issued: true, .. }
             | Self::NodeGone { .. }
             | Self::SnapshotGone { .. } => ErrorCode::Gone,
-            Self::NodeNotFound { issued: false, .. }
-            | Self::UnknownPresentation { .. }
-            | Self::UnknownHold { .. } => ErrorCode::UnknownHandle,
+            Self::NodeNotFound { issued: false, .. } | Self::UnknownHold { .. } => {
+                ErrorCode::UnknownHandle
+            }
             Self::ActionUnsupported { .. } => ErrorCode::ActionUnsupported,
             Self::Disabled { .. } => ErrorCode::Disabled,
             Self::InvalidArgument { .. } | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
@@ -433,8 +430,8 @@ impl AgentError {
             Self::PresentationGone => {
                 ErrorObject::new(code, message).handle(HandleKind::Window, window.to_string())
             }
-            Self::UnknownPresentation { window: named } => {
-                ErrorObject::new(code, message).handle(HandleKind::Window, named.to_string())
+            Self::NodeGone { node } => {
+                ErrorObject::new(code, message).handle(HandleKind::InspectNode, node.to_string())
             }
             Self::UnknownHold { kind, number } => {
                 ErrorObject::new(code, message).handle(kind, number.to_string())
@@ -604,20 +601,18 @@ impl IssuedHandles {
     /// The most runs of reported generations one slot keeps.
     pub(super) const MAX_RUNS: usize = 16;
 
-    fn split(element: ElementId) -> (u32, Option<NonZeroU32>) {
-        let packed = element.get();
+    /// The element's place, and which of the things that stood in it it is.
+    fn split(element: ElementId) -> (u32, u32) {
+        let packed = element.as_u64();
         let slot = u32::try_from(packed & u64::from(u32::MAX))
             .expect("BUG: the low half of a u64 fits a u32");
         let generation =
             u32::try_from(packed >> 32).expect("BUG: the high half of a u64 fits a u32");
-        (slot, NonZeroU32::new(generation))
+        (slot, generation)
     }
 
     pub(super) fn record(&mut self, element: ElementId) {
-        let (slot, Some(generation)) = Self::split(element) else {
-            return;
-        };
-        let generation = generation.get();
+        let (slot, generation) = Self::split(element);
         let runs = self.runs.entry(slot).or_default();
         // The first run that ends at or after the generation's predecessor:
         // the only runs the generation can fall in, extend or join.
@@ -646,12 +641,9 @@ impl IssuedHandles {
 
     pub(super) fn was_issued(&self, element: ElementId) -> bool {
         let (slot, generation) = Self::split(element);
-        generation.is_some_and(|generation| {
-            let generation = generation.get();
-            self.runs.get(&slot).is_some_and(|runs| {
-                let at = runs.partition_point(|&(_, end)| end < generation);
-                runs.get(at).is_some_and(|&(start, _)| start <= generation)
-            })
+        self.runs.get(&slot).is_some_and(|runs| {
+            let at = runs.partition_point(|&(_, end)| end < generation);
+            runs.get(at).is_some_and(|&(start, _)| start <= generation)
         })
     }
 
@@ -669,13 +661,9 @@ impl IssuedHandles {
 /// Records the element handles a read reported, so a later call naming one
 /// that is no longer in the tree answers `gone` rather than `unknown_handle`.
 pub(super) fn record_issued(tree: &Tree, issued: &mut IssuedHandles) {
-    fn walk(nodes: &[flui_protocol::tree::Node], issued: &mut IssuedHandles) {
-        for node in nodes {
-            issued.record(node.id);
-            walk(&node.children, issued);
-        }
+    for node in &tree.nodes {
+        issued.record(node.id);
     }
-    walk(&tree.roots, issued);
 }
 
 /// Records the element an action reported acting on, which a locator may have named, and the
@@ -853,7 +841,7 @@ pub(super) fn send_reply<T>(
     };
     if !reply.reply.send(answer) {
         tracing::trace!(
-            element = element.map(ElementId::get),
+            element = element.map(tracing::field::display),
             code = code.map(ErrorCode::name),
             "dropping a development agent reply nobody waits for"
         );
@@ -987,7 +975,7 @@ fn field_value(
             .map_err(|error| AgentError::from_read(error, true))
     });
     match read {
-        Ok(tree) => Ok(tree.roots.into_iter().next().and_then(|field| field.value)),
+        Ok(tree) => Ok(tree.nodes.into_nodes().next().and_then(|field| field.value)),
         Err(AgentError::NodeNotFound { .. }) => Ok(None),
         Err(error) => Err(error),
     }
@@ -1225,6 +1213,7 @@ pub(super) fn actionability(
     Ok(ActionabilityRead {
         reading,
         compared: previous.is_some(),
+        met: hit,
     })
 }
 
@@ -1236,6 +1225,297 @@ pub(super) struct ActionabilityRead {
     /// its `stable` is `false` because nothing says yet whether it holds still, not because it
     /// moved.
     pub(super) compared: bool,
+    /// The render objects a pointer at the element's point meets, the topmost first; none where it meets
+    /// none, or the element has no such point.
+    pub(super) met: Vec<RenderId>,
+}
+
+/// Whether something lies over `element` where a pointer aimed at it lands, as `read` found it. Nothing
+/// does where the pointer reaches the element, or what holds it below where the two part: a pointer goes
+/// through an element that takes none (a text in an `IgnorePointer`) to what holds it, and past a pane
+/// that hears it and lets it through to what lies under the pane. An element that takes none, drawn
+/// over something beside it that does, reads as covered.
+pub(super) fn is_covered(
+    state: &PresentationState,
+    element: ElementId,
+    read: &ActionabilityRead,
+) -> bool {
+    if read.reading.facts.receives {
+        return false;
+    }
+    state.pipeline().with(|pipeline| {
+        let Some(own) = pipeline
+            .semantics_owner()
+            .and_then(|owner| owner.render_object_of(element))
+        else {
+            return false;
+        };
+        let tree = pipeline.render_tree();
+        let is_in = |inner, outer| {
+            std::iter::successors(Some(inner), |&at| tree.parent(at)).any(|at| at == outer)
+        };
+        // Beside the element, and met before anything that holds it alone.
+        let mut over: Vec<RenderId> = Vec::new();
+        for &met in &read.met {
+            if !is_in(met, own) && !is_in(own, met) {
+                over.push(met);
+            } else if !over.iter().any(|&over| is_in(over, met)) {
+                return false;
+            }
+        }
+        !over.is_empty()
+    })
+}
+
+/// One way a wheel may be turned to bring out more: what scrolls, and which way on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Way {
+    /// `None` where nothing met says that it scrolls: the way is a guess.
+    pub(super) scrollable: Option<RenderId>,
+    pub(super) direction: Direction,
+}
+
+/// What going one way may still bring out of an element, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Room {
+    pub(super) way: Way,
+    /// How far it goes until nothing more comes out; infinite where nothing says.
+    left: f64,
+    /// The longest step that passes over nothing unseen.
+    pub(super) step: f64,
+}
+
+/// The ways to turn a wheel at `at` over `element`, whose part `shown` shows, that bring out more of what
+/// is in it now. `read` met the objects under `at`. They are the ways of
+///
+/// 1. the scrollables in it, and the scroll view a sliver is in as far as the sliver goes: those along the
+///    axis of the outermost first, the ones across it after them;
+/// 2. the scrollables around it, as far as they cut it off.
+///
+/// Of those that go one way the nearest to the pointer comes first, which is the one that takes a wheel
+/// turned that way. So a list in a panel is searched before the page the panel is on moves, a pager is not
+/// turned to look in a list that shows whole, and there is no way where all of the element shows. Where
+/// nothing met says that it scrolls, the ways are guessed: down, then right, or the one the call has
+/// `named`, which is taken at its word too where only what is around the element says so.
+pub(super) fn ways_to_scroll(
+    state: &PresentationState,
+    element: ElementId,
+    read: &ActionabilityRead,
+    at: LogicalPoint,
+    shown: LogicalRect,
+    named: Option<Direction>,
+) -> Vec<Room> {
+    let guess = |direction| Room {
+        way: Way {
+            scrollable: None,
+            direction,
+        },
+        left: f64::INFINITY,
+        step: along(direction, shown),
+    };
+    // A wheel does not reach what is covered: only what is around both can move it.
+    let is_covered = is_covered(state, element, read);
+    let guessed = || match named {
+        _ if is_covered => Vec::new(),
+        Some(named) => vec![guess(named)],
+        None => vec![guess(Direction::Down), guess(Direction::Right)],
+    };
+    state.pipeline().with(|pipeline| {
+        let own = pipeline
+            .semantics_owner()
+            .and_then(|owner| Some((owner, owner.render_object_of(element)?)));
+        let Some((owner, own)) = own else {
+            return guessed();
+        };
+        let tree = pipeline.render_tree();
+        let is_in = |inner, outer| {
+            std::iter::successors(Some(inner), |&at| tree.parent(at)).any(|at| at == outer)
+        };
+        let mut inside: Vec<[Room; 2]> = Vec::new();
+        let mut around: Vec<[Room; 2]> = Vec::new();
+        for &met in &read.met {
+            let Some(ways) = ways_of(pipeline, owner, met, at) else {
+                continue;
+            };
+            let whole = whole_in_window(pipeline, met);
+            let shows = whole.map_or(shown, |whole| overlap(whole, shown));
+            let rooms = ways.map(|(way, left)| {
+                let step = along(way.direction, shows);
+                Room { way, left, step }
+            });
+            if is_in(met, own) {
+                inside.push(rooms);
+            } else if is_in(own, met) {
+                around.push(rooms);
+            } else {
+                // Beside the element, and over what the pointer meets after it: it takes the wheel.
+                break;
+            }
+        }
+        let is_told = !inside.is_empty() || !around.is_empty();
+        let up_to = |room: Room, left: f64| Room {
+            left: room.left.min(left),
+            step: room.step.min(left),
+            ..room
+        };
+        if let Some((ahead, behind)) = hidden_of_sliver(pipeline, own)
+            && !around.is_empty()
+        {
+            let [on, back] = around.remove(0);
+            inside.push([up_to(on, ahead), up_to(back, behind)]);
+        }
+        let sideways = |rooms: &[Room; 2]| is_sideways(rooms[0].way.direction);
+        if let Some(outermost) = inside.last().map(sideways) {
+            inside.sort_by_key(|rooms| sideways(rooms) != outermost);
+        }
+        let whole = whole_in_window(pipeline, own);
+        let around = around.into_iter().flatten().map(|room| {
+            let cut = whole.map_or(0.0, |whole| hidden_past(whole, shown, room.way.direction));
+            up_to(room, cut)
+        });
+        let is_guessed = !is_told || (inside.is_empty() && named.is_some());
+        let rooms = inside.into_iter().flatten().chain(around);
+        let mut rooms: Vec<Room> = rooms.filter(|room| room.left >= 1.0).collect();
+        if is_guessed {
+            rooms.extend(guessed());
+        }
+        rooms
+    })
+}
+
+/// How much of the sliver `own` its scroll view hides on the way it goes on, and on the way back; `None`
+/// for a box.
+fn hidden_of_sliver(pipeline: &PipelineOwner, own: RenderId) -> Option<(f64, f64)> {
+    let sliver = pipeline.render_tree().get(own)?.as_sliver()?.state();
+    let (geometry, constraints) = (sliver.geometry()?, sliver.constraints()?);
+    // What a sliver pinned ahead of it lies over is hidden too.
+    let before = constraints.scroll_offset + constraints.overlap.max(0.0);
+    let after = geometry.scroll_extent - constraints.scroll_offset - geometry.paint_extent;
+    Some(match constraints.growth_direction {
+        GrowthDirection::Forward => (after, before),
+        GrowthDirection::Reverse => (before, after),
+    })
+}
+
+/// The two ways `scrollable` scrolls on screen at `at`, on and back, each with the pixels it has left.
+fn ways_of(
+    pipeline: &PipelineOwner,
+    owner: &SemanticsOwner,
+    scrollable: RenderId,
+    at: LogicalPoint,
+) -> Option<[(Way, f64); 2]> {
+    let range = owner.scroll_range_of(scrollable)?;
+    let on = direction_on_screen(pipeline, scrollable, range.goes, at)?;
+    let way = |direction| Way {
+        scrollable: Some(scrollable),
+        direction,
+    };
+    Some([(way(on), range.ahead), (way(opposite(on)), range.behind)])
+}
+
+/// The ways on screen that the scrollables around `element` have left to go at `at`, the nearest first.
+pub(super) fn ways_around(
+    state: &PresentationState,
+    element: ElementId,
+    at: LogicalPoint,
+) -> Vec<Direction> {
+    state.pipeline().with(|pipeline| {
+        let own = pipeline
+            .semantics_owner()
+            .and_then(|owner| Some((owner, owner.render_object_of(element)?)));
+        let Some((owner, own)) = own else {
+            return Vec::new();
+        };
+        let tree = pipeline.render_tree();
+        std::iter::successors(Some(own), |&at| tree.parent(at))
+            .filter_map(|around| ways_of(pipeline, owner, around, at))
+            .flatten()
+            .filter(|&(_, left)| left >= 1.0)
+            .map(|(way, _)| way.direction)
+            .collect()
+    })
+}
+
+/// Whether `direction` is along the horizontal axis.
+pub(super) const fn is_sideways(direction: Direction) -> bool {
+    matches!(direction, Direction::Left | Direction::Right)
+}
+
+/// How long `bounds` are along `direction`.
+pub(super) const fn along(direction: Direction, bounds: LogicalRect) -> f64 {
+    if is_sideways(direction) {
+        bounds.width
+    } else {
+        bounds.height
+    }
+}
+
+const fn opposite(way: Direction) -> Direction {
+    match way {
+        Direction::Up => Direction::Down,
+        Direction::Left => Direction::Right,
+        Direction::Right => Direction::Left,
+        _ => Direction::Up,
+    }
+}
+
+/// The way on screen that scrolls `scrollable` on at `at`, whose content goes on along `goes` in its own
+/// space: a wheel is turned in the window's, and a list on its side goes on sideways.
+fn direction_on_screen(
+    pipeline: &PipelineOwner,
+    scrollable: RenderId,
+    goes: AxisDirection,
+    at: LogicalPoint,
+) -> Option<Direction> {
+    let (dx, dy) = match goes {
+        AxisDirection::TopToBottom => (0.0, 1.0),
+        AxisDirection::BottomToTop => (0.0, -1.0),
+        AxisDirection::LeftToRight => (1.0, 0.0),
+        AxisDirection::RightToLeft => (-1.0, 0.0),
+    };
+    let here = pipeline.global_to_local(scrollable, Point::new(at.x, at.y), None)?;
+    let ahead = Point::new(here.x + dx, here.y + dy);
+    let ahead = pipeline.local_to_global(scrollable, ahead, None)?;
+    let (dx, dy) = (ahead.x - at.x, ahead.y - at.y);
+    Some(match dx.abs() > dy.abs() {
+        true if dx < 0.0 => Direction::Left,
+        true => Direction::Right,
+        false if dy < 0.0 => Direction::Up,
+        false => Direction::Down,
+    })
+}
+
+/// The bounds in the window of all of `own`, by the object's size: the bounds of its node are cut to what a
+/// scroll view around it shows.
+fn whole_in_window(pipeline: &PipelineOwner, own: RenderId) -> Option<LogicalRect> {
+    let size = pipeline.render_tree().get(own)?.laid_out_size()?;
+    let to_window = pipeline.transform_to(own, pipeline.root_id()?)?;
+    let whole = to_window.transform_rect(&Rect::from_origin_size(Point::ZERO, size));
+    Some(LogicalRect::new(
+        whole.left(),
+        whole.top(),
+        whole.width(),
+        whole.height(),
+    ))
+}
+
+/// How far `whole` goes on `towards` there past the part `shown` of it.
+const fn hidden_past(whole: LogicalRect, shown: LogicalRect, towards: Direction) -> f64 {
+    match towards {
+        Direction::Up => shown.y - whole.y,
+        Direction::Left => shown.x - whole.x,
+        Direction::Right => (whole.x + whole.width) - (shown.x + shown.width),
+        _ => (whole.y + whole.height) - (shown.y + shown.height),
+    }
+}
+
+/// The part of `one` in `other`, empty where they do not meet.
+fn overlap(one: LogicalRect, other: LogicalRect) -> LogicalRect {
+    let x = one.x.max(other.x);
+    let y = one.y.max(other.y);
+    let right = (one.x + one.width).min(other.x + other.width);
+    let bottom = (one.y + one.height).min(other.y + other.height);
+    LogicalRect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
 }
 
 /// The owner half of `element.perform_action` once its target is an element: the tree the action starts
@@ -1482,8 +1762,7 @@ impl UiRuntime {
                     before.delta_to(now, false, DELTA_NODES),
                 )),
                 (Snapshot::Full, ..) => {
-                    let mut query = ReadQuery::new();
-                    query.max_nodes = Some(SNAPSHOT_NODES);
+                    let query = ReadQuery::new().max_nodes(SNAPSHOT_NODES);
                     state
                         .pipeline()
                         .with(|pipeline| {

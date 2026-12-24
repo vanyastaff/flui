@@ -104,11 +104,10 @@ impl InlineSpan {
     /// ([`TextStyle::layout_affecting_eq`]), and placeholder geometry.
     ///
     /// `true` means the two span trees produce identical glyph
-    /// geometry. [`TextPainter::set_text`](crate::TextPainter::set_text)
-    /// also compares the span colours its shaped runs carry, so only a root
-    /// recolour keeps the shaped layout. Interaction-only fields (semantic
-    /// labels, cursors, links) are ignored: they affect neither shaping nor
-    /// paint.
+    /// geometry: [`TextPainter::set_text`](crate::TextPainter::set_text)
+    /// keeps the shaped layout for it and repaints. Colours, backgrounds,
+    /// shadows and decorations paint over the shaping, and interaction-only
+    /// fields (semantic labels, cursors, links) affect neither.
     #[must_use]
     pub fn layout_affecting_eq(&self, other: &Self) -> bool {
         match (self, other) {

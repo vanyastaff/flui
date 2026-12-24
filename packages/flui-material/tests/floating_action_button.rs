@@ -122,7 +122,7 @@ pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
         let mut t = Tester::mount_in(Theme::new(ThemeData::light(), fab), fab_window());
         let add = find::text("Add");
         let node = t.read(&add);
-        let shown = outline(&t.snapshot().roots);
+        let shown = outline(&t.snapshot().nodes);
         assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
         assert_eq!(node.disabled, !enabled, "{name}:\n{shown}");
         assert_eq!(

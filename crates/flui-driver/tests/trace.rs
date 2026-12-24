@@ -337,23 +337,24 @@ fn a_trace_cut_short_reads_as_incomplete() {
 }
 
 #[test]
-fn a_reader_refuses_a_newer_format_an_unknown_row_and_a_row_after_the_end() {
+fn a_reader_refuses_another_format_an_unknown_row_and_a_row_after_the_end() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "valid");
     let mut driver = counter();
     record(&mut driver, &dir, TraceOptions::new(&dir), |_| Ok(()));
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     let (header, rest) = rows.split_once('\n').expect("a header line");
+    let ours = format!("\"flui_trace\":{}", trace::FORMAT_VERSION);
+    assert!(header.contains(&ours), "{header}");
+    let of_format = |format: u32| {
+        let header = header.replace(&ours, &format!("\"flui_trace\":{format}"));
+        format!("{header}\n{rest}")
+    };
 
     let cases = [
-        (
-            "newer",
-            format!(
-                "{}\n{rest}",
-                header.replace("\"flui_trace\":1", "\"flui_trace\":2")
-            ),
-            "format 2",
-        ),
+        ("newer", of_format(3), "a trace of format 3"),
+        // Its handles are packed numbers, which this version refuses as handles.
+        ("older", of_format(1), "a trace of format 1"),
         (
             "unknown_row",
             format!("{header}\n{{\"bookmark\":{{\"t_ms\":0}}}}\n{rest}"),
@@ -1042,7 +1043,7 @@ fn no_alternative_types_a_field_two_ways() {
             else {
                 break;
             };
-            if ["WindowId", "ElementId", "ElementRef", "TrailEntryId"].contains(&name) {
+            if HANDLES.contains(&name) {
                 break;
             }
             match definitions.get(name) {
@@ -1103,20 +1104,23 @@ fn collect_choices(schema: &serde_json::Value, found: &mut Vec<Vec<serde_json::V
     }
 }
 
+/// The definitions of a handle's schema.
+const HANDLES: [&str; 5] = [
+    "WindowId",
+    "ElementId",
+    "ElementRef",
+    "TrailEntryId",
+    "InspectHandle",
+];
+
 /// Whether a property's schema is a handle, alone, optional or in a list.
 fn is_handle_schema(schema: &serde_json::Value) -> bool {
     let reference = |schema: &serde_json::Value| {
         schema
             .get("$ref")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|reference| {
-                [
-                    "#/$defs/WindowId",
-                    "#/$defs/ElementId",
-                    "#/$defs/ElementRef",
-                ]
-                .contains(&reference)
-            })
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .is_some_and(|name| HANDLES.contains(&name))
     };
     reference(schema)
         || schema.get("items").is_some_and(reference)
@@ -1160,34 +1164,11 @@ fn no_field_the_trace_redacts_holds_a_handle() {
 /// The names of the properties anywhere in `schema` whose value is a handle, alone, optional or
 /// in a list.
 fn handle_properties(schema: &serde_json::Value, found: &mut std::collections::BTreeSet<String>) {
-    fn is_handle(schema: &serde_json::Value) -> bool {
-        let reference = |schema: &serde_json::Value| {
-            schema
-                .get("$ref")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|reference| {
-                    [
-                        "#/$defs/WindowId",
-                        "#/$defs/ElementId",
-                        "#/$defs/ElementRef",
-                    ]
-                    .contains(&reference)
-                })
-        };
-        reference(schema)
-            || schema.get("items").is_some_and(reference)
-            || ["anyOf", "oneOf"].iter().any(|key| {
-                schema
-                    .get(*key)
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|options| options.iter().any(&reference))
-            })
-    }
     match schema {
         serde_json::Value::Object(fields) => {
             if let Some(serde_json::Value::Object(properties)) = fields.get("properties") {
                 for (name, property) in properties {
-                    if is_handle(property) {
+                    if is_handle_schema(property) {
                         found.insert(name.clone());
                     }
                 }
@@ -1618,7 +1599,11 @@ fn a_trace_and_its_replay_wait_for_the_window_of_an_app_that_starts() {
                 Reply::Result(match name {
                     "window.list" => {
                         looked += 1;
-                        json!({ "windows": if looked > 2 { vec!["w1"] } else { vec![] } })
+                        if looked > 2 {
+                            json!({ "windows": ["w1"] })
+                        } else {
+                            json!({ "windows": [], "starting": true })
+                        }
                     }
                     _ => json!({
                         "window": "w1", "size": { "width": 320.0, "height": 200.0 }, "scale": 2.0,

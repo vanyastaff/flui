@@ -71,7 +71,7 @@ use std::collections::BTreeSet;
 
 use flui_protocol::error::{ErrorCode, Retry};
 use flui_protocol::geometry::LogicalSize;
-use flui_protocol::tree::{ElementId, Node, Rect, Tree};
+use flui_protocol::tree::{ElementId, Node, Place, Preorder, PreorderWriter, Rect, Tree};
 use flui_protocol::wire::{Checked, Role};
 
 use super::accessibility::{
@@ -941,7 +941,7 @@ pub fn matched_element<'s>(
     identifier: &str,
 ) -> std::result::Result<Option<&'s ScreenElement>, TreeError> {
     let (_, matched) = project(screen, app, placing)?;
-    let Some(node) = element_of(&app.roots, identifier) else {
+    let Some(node) = element_of(&app.nodes, identifier) else {
         return Ok(None);
     };
     Ok(matched
@@ -1059,14 +1059,11 @@ fn same_element(found: &ScreenElement, wanted: &ScreenElement) -> bool {
 
 /// The node of `nodes` whose identifier is `identifier`.
 #[must_use]
-pub fn element_of<'a>(nodes: &'a [Node], identifier: &str) -> Option<&'a Node> {
-    nodes.iter().find_map(|node| {
-        if node.identifier.as_deref() == Some(identifier) {
-            Some(node)
-        } else {
-            element_of(&node.children, identifier)
-        }
-    })
+pub fn element_of<'a>(nodes: &'a Preorder<Node>, identifier: &str) -> Option<&'a Node> {
+    nodes
+        .iter()
+        .find(|node| node.identifier.as_deref() == Some(identifier))
+        .map(Place::node)
 }
 
 /// [`read`]'s projection, and the path of the element each matched app node (by its handle)
@@ -1080,11 +1077,12 @@ fn project(
     app: &Tree,
     placing: Placing,
 ) -> std::result::Result<(Tree, Vec<(ElementId, Vec<usize>)>), TreeError> {
-    let Some(app_root) = app.roots.first() else {
+    let Some(app_root) = app.nodes.first() else {
         return Err(TreeError::NoAppTree);
     };
     let mut walk = Walk {
         placing,
+        tree: PreorderWriter::new(),
         tolerance: bounds_tolerance(placing.scale),
         next_id: 1,
         truncated: screen.cut.is_some(),
@@ -1096,35 +1094,38 @@ fn project(
     root.rect = window_bounds(placing);
     root.identifier.clone_from(&app_root.identifier);
     root.window = app_root.window;
-    let scope = walk.scope(app_root);
-    root.children = walk.children(elements, &mut path, &scope)?;
     // The root's children went unread when the list they come from was cut, or the screen's own
     // list around a lifted container.
     root.children_unread = list_cut.is_some() || screen.children_unread.is_some();
+    let scope = walk.scope(app_root);
+    let mut read = walk.matched_with(elements, &scope)?;
     // The announcers the app's read leaves out: the root's last children of their shape that no
     // app node fits, taken only from the list that holds them (the lifted container's, else the
     // screen's) read whole. A list that ended early ends where the read stopped, not at the
     // announcers; a list with a gap (`Cut::ElementGone`) may have lost an announcer to it, so its
     // last two of that shape need not both be announcers. Either way its last children are kept,
     // and the read is already marked short.
-    let mut left_out = 0;
-    while list_cut.is_none()
-        && left_out < ANNOUNCERS
-        && root
-            .children
-            .last()
-            .is_some_and(|last| last.identifier.is_none() && announcer_shaped(last))
-    {
-        root.children.pop();
-        left_out += 1;
+    if list_cut.is_none() {
+        let announcers = elements
+            .iter()
+            .zip(&read)
+            .rev()
+            .take(ANNOUNCERS)
+            .take_while(|(element, (node, app))| {
+                app.is_none() && element.children.is_empty() && announcer_shaped(node)
+            })
+            .count();
+        read.truncate(read.len() - announcers);
     }
-    Ok((Tree::new(vec![root], walk.truncated), walk.matched))
+    walk.tree.open(root);
+    walk.write(elements, read, &mut path, &scope)?;
+    Ok((Tree::new(walk.tree.finish(), walk.truncated), walk.matched))
 }
 
 /// Whether `node`, an element as [`describe`] reads it, has the shape of an announcer: static
 /// text with no frame on the window.
 fn announcer_shaped(node: &Node) -> bool {
-    node.native_role == "AXStaticText" && node.rect.is_none() && node.children.is_empty()
+    node.native_role == "AXStaticText" && node.rect.is_none()
 }
 
 /// The tolerance of [`BOUNDS_TOLERANCE_POINTS`] in device pixels at `scale`.
@@ -1161,7 +1162,7 @@ fn lifted(screen: &HostScreen) -> (&[ScreenElement], Vec<usize>, Option<Cut>) {
 
 /// Whether the element `os` fits the app node of `candidate`: see the [module docs](self).
 fn fits(candidate: &Candidate<'_>, os: &Node, tolerance: i64) -> bool {
-    let app = candidate.node;
+    let app = candidate.node.node();
     (os.native_role == candidate.native
         || candidate.read_only.as_deref() == Some(os.native_role.as_str()))
         && os.name.as_deref().unwrap_or_default() == app.name.as_deref().unwrap_or_default()
@@ -1240,18 +1241,22 @@ fn describe_app(node: &Node) -> String {
 /// node does not say whether a text input is read-only, so either form fits
 /// ([`roles::read_only_role`]).
 struct Candidate<'n> {
-    node: &'n Node,
+    node: Place<'n, Node>,
     native: String,
     read_only: Option<String>,
 }
+
+/// An element as [`describe`] reads it, and the app node it fits, if one does.
+type Read<'n> = (Node, Option<Place<'n, Node>>);
 
 /// The projection's walk: where it places elements, the bounds tolerance in device pixels, the
 /// next handle, whether the read or the scope's budget left something unread, the app nodes
 /// already matched, and the path each matched.
 struct Walk {
     placing: Placing,
+    tree: PreorderWriter<Node>,
     tolerance: i64,
-    next_id: u64,
+    next_id: u32,
     truncated: bool,
     used: BTreeSet<ElementId>,
     matched: Vec<(ElementId, Vec<usize>)>,
@@ -1259,56 +1264,73 @@ struct Walk {
 
 impl Walk {
     fn next(&mut self) -> ElementId {
-        let id = ElementId::from_u64(self.next_id)
+        let id = ElementId::nth(self.next_id)
             .expect("BUG: node numbers start at one and stay under the walk's node budget");
         self.next_id += 1;
         id
     }
 
-    /// The descendants of `node`, in document order, as candidates, at most [`MAX_NODES`]: a
-    /// subtree past that is compared in part, which the projection says.
-    fn scope<'n>(&mut self, node: &'n Node) -> Vec<Candidate<'n>> {
-        let mut found = Vec::new();
-        let mut pending: Vec<&'n Node> = node.children.iter().rev().collect();
-        while let Some(next) = pending.pop() {
-            if found.len() >= MAX_NODES {
-                self.truncated = true;
-                break;
-            }
-            let toggled = next.checked.is_some();
-            found.push(Candidate {
-                node: next,
-                native: roles::native_for(&next.native_role, toggled),
-                read_only: roles::native_read_only(&next.native_role, toggled),
-            });
-            pending.extend(next.children.iter().rev());
+    /// What is below `node`, in document order, as candidates, at most [`MAX_NODES`]: a subtree
+    /// past that is compared in part, which the projection says.
+    fn scope<'n>(&mut self, node: Place<'n, Node>) -> Vec<Candidate<'n>> {
+        let below = node.subtree().skip(1);
+        if below.len() > MAX_NODES {
+            self.truncated = true;
         }
-        found
+        below
+            .take(MAX_NODES)
+            .map(|next| {
+                let toggled = next.checked.is_some();
+                Candidate {
+                    node: next,
+                    native: roles::native_for(&next.native_role, toggled),
+                    read_only: roles::native_read_only(&next.native_role, toggled),
+                }
+            })
+            .collect()
     }
 
-    /// `elements`, at `path`, projected, each matched among `scope`, the candidates under the app
-    /// node their nearest matched ancestor fits.
+    /// Writes `elements`, at `path`, projected, each matched among `scope`, the candidates under the
+    /// app node their nearest matched ancestor fits.
     fn children(
         &mut self,
         elements: &[ScreenElement],
         path: &mut Vec<usize>,
         scope: &[Candidate<'_>],
-    ) -> std::result::Result<Vec<Node>, TreeError> {
+    ) -> std::result::Result<(), TreeError> {
+        let read = self.matched_with(elements, scope)?;
+        self.write(elements, read, path, scope)
+    }
+
+    /// `elements` as [`describe`] reads each, with the app node of `scope` it fits.
+    fn matched_with<'n>(
+        &mut self,
+        elements: &[ScreenElement],
+        scope: &[Candidate<'n>],
+    ) -> std::result::Result<Vec<Read<'n>>, TreeError> {
         let described: Vec<Node> = elements
             .iter()
             .map(|element| {
                 describe(
                     element,
-                    ElementId::from_u64(1).expect("BUG: one is a handle"),
+                    ElementId::nth(1).expect("BUG: one is a handle"),
                     self.placing,
                 )
             })
             .collect();
         let matched = self.matched_among(scope, &described)?;
-        let mut projected = Vec::with_capacity(elements.len());
-        for (index, ((element, mut node), app)) in
-            elements.iter().zip(described).zip(matched).enumerate()
-        {
+        Ok(described.into_iter().zip(matched).collect())
+    }
+
+    /// Writes the first elements of `elements`, those `read` holds, and what is below each.
+    fn write(
+        &mut self,
+        elements: &[ScreenElement],
+        read: Vec<Read<'_>>,
+        path: &mut Vec<usize>,
+        scope: &[Candidate<'_>],
+    ) -> std::result::Result<(), TreeError> {
+        for (index, (element, (mut node, app))) in elements.iter().zip(read).enumerate() {
             node.id = self.next();
             node.children_unread = element.children_unread.is_some();
             path.push(index);
@@ -1322,15 +1344,19 @@ impl Walk {
                 if node.value.is_none() && app.value.as_deref() == Some("") {
                     node.value = Some(String::new());
                 }
-                let inner = self.scope(app);
-                node.children = self.children(&element.children, path, &inner)?;
-            } else {
-                node.children = self.children(&element.children, path, scope)?;
             }
+            self.tree.open(node);
+            match app {
+                Some(app) => {
+                    let inner = self.scope(app);
+                    self.children(&element.children, path, &inner)?;
+                }
+                None => self.children(&element.children, path, scope)?,
+            }
+            self.tree.close();
             path.pop();
-            projected.push(node);
         }
-        Ok(projected)
+        Ok(())
     }
 
     /// The app node each of `elements` fits among `scope`, in their order; an app node matched
@@ -1339,8 +1365,8 @@ impl Walk {
         &mut self,
         scope: &[Candidate<'n>],
         elements: &[Node],
-    ) -> std::result::Result<Vec<Option<&'n Node>>, TreeError> {
-        let mut matched: Vec<Option<&'n Node>> = vec![None; elements.len()];
+    ) -> std::result::Result<Vec<Option<Place<'n, Node>>>, TreeError> {
+        let mut matched: Vec<Option<Place<'n, Node>>> = vec![None; elements.len()];
         for candidate in scope {
             if self.used.contains(&candidate.node.id) {
                 continue;
@@ -1356,7 +1382,7 @@ impl Walk {
                 [index] => *index,
                 several => {
                     return Err(TreeError::Ambiguous {
-                        node: describe_app(candidate.node),
+                        node: describe_app(&candidate.node),
                         candidates: several
                             .iter()
                             .take(MAX_CANDIDATES)
@@ -1368,7 +1394,7 @@ impl Walk {
             if let Some(other) = matched[index] {
                 return Err(TreeError::Ambiguous {
                     node: describe_os(&elements[index]),
-                    candidates: vec![describe_app(other), describe_app(candidate.node)],
+                    candidates: vec![describe_app(&other), describe_app(&candidate.node)],
                 });
             }
             matched[index] = Some(candidate.node);

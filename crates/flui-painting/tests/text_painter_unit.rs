@@ -318,7 +318,7 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
         .expect("valid fixture shapes");
     assert_eq!(
         inherited
-            .to_shaped(None)
+            .to_shaped()
             .runs()
             .next()
             .expect("default-style run")
@@ -958,12 +958,11 @@ fn a_relayout_reshapes_into_the_layout_it_dropped() {
     );
 }
 
-/// A recolour keeps the layout and asks the heap for the run colours it
-/// records, plus the decor of a paragraph that paints more than its glyphs.
-/// A plain paragraph builds no decor, and while its spans fit the painter's
-/// inline room (one style, two colours) the spans and colours it compares
-/// stay off the heap; a second span spills the styles of the old text and
-/// of the new.
+/// A recolour keeps the layout, and a plain paragraph of one colour asks the heap for
+/// nothing: it builds no decor, its span takes the paragraph's colour, and while its
+/// spans fit the painter's inline room (one style) the ones it compares stay off the
+/// heap. A paragraph that paints more than its glyphs builds its decor, and the styles of
+/// a second span spill.
 #[test]
 fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
@@ -985,9 +984,9 @@ fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
     let two_spans = |color| plain(color).with_child(TextSpan::new(" cccc"));
     type Fixture<'a> = &'a dyn Fn(Color) -> TextSpan;
     let rows: [(&str, Fixture<'_>, u64); 3] = [
-        ("plain", &plain, 1),
-        ("filled", &filled, 3),
-        ("two spans", &two_spans, 3),
+        ("plain", &plain, 0),
+        ("filled", &filled, 2),
+        ("two spans", &two_spans, 1),
     ];
     for (name, in_color, allocations) in rows {
         let mut painter = TextPainter::new()

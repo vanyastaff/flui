@@ -40,8 +40,7 @@ impl LaidBlock {
     }
 
     /// The block's glyphs with its first line `lead` below their top, built again
-    /// only for another `lead`. They take the colour they are drawn in: no style is
-    /// shaped with one.
+    /// only for another `lead`. They take the colour they are drawn in.
     ///
     /// The cell is free while they are built: collecting glyphs reports through
     /// `tracing`, whose subscriber may paint the same text.
@@ -51,7 +50,7 @@ impl LaidBlock {
         {
             return Arc::clone(&built.paragraph);
         }
-        let paragraph = Arc::new(self.layout.to_shaped(None).lowered(lead));
+        let paragraph = Arc::new(self.layout.to_shaped().lowered(lead));
         let replaced = self.glyphs.replace(Some(Glyphs {
             lead,
             paragraph: Arc::clone(&paragraph),

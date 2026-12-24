@@ -410,9 +410,8 @@ text, `name*=Save` for a part of it, `name^=Save` for its start, a text with a
 comma in quotes, and `checked`, `disabled=false`, `focused`, `nth=1`, `first`
 and `last`. A parameter with no short form takes the protocol's JSON, in place,
 from a file (`@FILE`) or from standard input (`@-`). `--window` may be left out
-when the app has one, but not beside a point (`--at`, or one in `--actions`), a place in a log (`--since`)
-or a node of an inspected tree (`--root`): the window's handle says which run of
-the app the place is in.
+when the app has one, but not beside a point (`--at`, or one in `--actions`) or a place in a log
+(`--since`): the window's handle says which run of the app the place is in.
 
 Each handle printed ends with a mark of the run it is of (`e5@7f2m`), and a command takes it as it was
 printed. After a restart of the app or a reload of the page the handles read before are refused

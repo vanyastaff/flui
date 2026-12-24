@@ -621,7 +621,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use flui_protocol::method::{ElementPerformAction, WindowSnapshot};
-    use flui_protocol::{tree::ReadParams, tree::Tree};
+    use flui_protocol::{tree::Preorder, tree::ReadParams, tree::Tree};
 
     use super::*;
     use crate::__runtime::Reply;
@@ -681,7 +681,7 @@ mod tests {
             });
             let port = self.0.me.get().expect("set at construction").clone();
             let lease = crate::__runtime::window_lease(
-                WindowId::from_u64(3).expect("non-zero"),
+                WindowId::nth(3).expect("non-zero"),
                 id,
                 role,
                 port,
@@ -697,7 +697,7 @@ mod tests {
         fn call(&self, _: LeaseId, call: WindowCall) -> Result<(), ErrorObject> {
             let call = call.take().expect("nobody withdrew it");
             if let Ok((_, reply)) = call.open::<WindowSnapshot>() {
-                reply.send(Ok(Tree::new(Vec::new(), false)));
+                reply.send(Ok(Tree::new(Preorder::new(), false)));
             }
             Ok(())
         }
@@ -718,8 +718,8 @@ mod tests {
     /// answer that holds a delivered lease; a closed window refuses a lease `gone`.
     #[test]
     fn a_window_is_asked_through_the_lease_its_owner_delivered() {
-        let id = WindowId::from_u64(3).expect("non-zero");
-        let other = WindowId::from_u64(4).expect("non-zero");
+        let id = WindowId::nth(3).expect("non-zero");
+        let other = WindowId::nth(4).expect("non-zero");
         let (leasing, port) = port();
         let collecting: Arc<dyn Any + Send + Sync> = Arc::new(());
         let window = crate::__runtime::agent_window(
@@ -788,7 +788,7 @@ mod tests {
     fn a_lease_stream_counts_a_gap_before_the_next_line_that_fits() {
         use flui_protocol::events::{GapEvent, WindowEvent};
         let lines = crate::__runtime::LeaseLines::default();
-        let closed = Event::WindowClosed(WindowEvent::new(WindowId::from_u64(3).expect("w3")));
+        let closed = Event::WindowClosed(WindowEvent::new(WindowId::nth(3).expect("w3")));
         for _ in 0..crate::__runtime::LeaseLines::CAPACITY {
             assert!(lines.push(closed.clone()));
         }
@@ -817,8 +817,8 @@ mod tests {
     fn a_window_call_shows_only_its_method_and_opens_only_as_it() {
         const VALUE: &str = "correct horse battery staple";
         let element = flui_protocol::tree::ElementRef::new(
-            WindowId::from_u64(3).expect("non-zero"),
-            flui_protocol::tree::ElementId::from_u64(7).expect("non-zero"),
+            WindowId::nth(3).expect("non-zero"),
+            flui_protocol::tree::ElementId::nth(7).expect("non-zero"),
         );
         let (call, _answer) = WindowCall::new::<ElementPerformAction>(
             flui_protocol::act::ActParams::set_value(element, VALUE),

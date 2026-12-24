@@ -19,6 +19,7 @@ use flui_driver::mcp::{App, Grant, Host, groups, serve};
 use flui_driver::pixels::read_png;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_driver::protocol::framing::{BlobId, Frame};
+use flui_driver::protocol::inspect::InspectHandle;
 use flui_driver::protocol::method::{Leaves, METHODS, MethodEffect, Tier};
 use flui_driver::protocol::session::{Capabilities, ClientRole, Epoch};
 use flui_driver::protocol::trail::TrailEntryId;
@@ -318,6 +319,12 @@ impl Drop for Client {
     }
 }
 
+/// `node` as a tree holds it, `depth` levels below a root.
+fn placed(depth: u32, mut node: Value) -> Value {
+    node["depth"] = json!(depth);
+    node
+}
+
 /// The answer's text: the last of a result's blocks that is one.
 fn text_of(result: &Value) -> &str {
     let blocks = result["content"].as_array().expect("a result has content");
@@ -459,14 +466,13 @@ fn every_tool_is_described_by_its_method() {
             let is_handle = quoted.parse::<WindowId>().is_ok()
                 || quoted.parse::<ElementId>().is_ok()
                 || quoted.parse::<ElementRef>().is_ok()
-                || quoted.parse::<TrailEntryId>().is_ok();
+                || quoted.parse::<TrailEntryId>().is_ok()
+                || quoted.parse::<InspectHandle>().is_ok();
             assert!(!is_handle, "{name}: `{quoted}` does not say its run");
         }
-        let places = ["since", "root"].map(|place| &input["properties"][place]);
-        let takes_window = !input["properties"]["window"].is_null();
-        for place in places.into_iter().filter(|place| !place.is_null()) {
-            let said = place["description"].as_str().expect("a description");
+        if let Some(said) = input["properties"]["since"]["description"].as_str() {
             // `app_trail` takes no window: its entry is a handle, which says its own run.
+            let takes_window = !input["properties"]["window"].is_null();
             assert_eq!(
                 said.ends_with("; needs `window`"),
                 takes_window,
@@ -787,6 +793,32 @@ fn an_app_of_several_windows_is_asked_which() {
     );
 }
 
+/// An app that starts answers before it has a window. The first call means the window that comes, however
+/// soon after the start it is made.
+#[test]
+fn a_call_right_after_the_start_waits_for_the_apps_window() {
+    let mut started = None;
+    let starts = ScriptedAgent::start(
+        &["window.list", "window.log"],
+        Box::new(move |name, params| match name {
+            // Longer than one try to connect takes.
+            "window.list"
+                if started.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(1) =>
+            {
+                Reply::Result(json!({ "windows": [], "starting": true }))
+            }
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            _ => {
+                assert_eq!(params["window"], "w1");
+                read()
+            }
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut client = Client::start(Grant::default(), vec![starts]);
+    client.call("window_log", json!({}));
+}
+
 /// A pixel of the image is a logical pixel of the window, so the point read off it is the point to
 /// tap, and the image is one the model's API does not scale again.
 #[test]
@@ -889,11 +921,14 @@ fn elements_are_read_as_lines() {
             "window_snapshot",
             json!({}),
             json!({
-                "revision": 7, "count": 2, "truncated": false,
-                "roots": [{
-                    "id": "e1", "role": "window", "native_role": "window", "name": "Notes",
-                    "window": "w1", "children": [button("e3", "Save")],
-                }],
+                "revision": 7, "truncated": false,
+                "nodes": [
+                    {
+                        "depth": 0, "id": "e1", "role": "window", "native_role": "window",
+                        "name": "Notes", "window": "w1",
+                    },
+                    placed(1, button("e3", "Save")),
+                ],
             }),
             "- window \"Notes\" [ref=e1@0001] [window=w1@0001]\n\
              \x20 - button \"Save\" [ref=e3@0001] [actions=invoke]\n",
@@ -945,7 +980,7 @@ fn elements_are_read_as_lines() {
             json!({
                 "via": "synthetic", "effect": { "kind": "ran" },
                 "snapshot": { "full": {
-                    "count": 1, "truncated": true, "roots": [button("e3", "Save")],
+                    "truncated": true, "nodes": [placed(0, button("e3", "Save"))],
                 } },
             }),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
@@ -1096,15 +1131,15 @@ fn elements_are_read_within_a_budget() {
         })
     };
     let rows: Vec<Value> = (10..4010).map(row).collect();
+    let mut nodes = vec![
+        json!({ "depth": 0, "id": "e1", "role": "window", "native_role": "window" }),
+        json!({ "depth": 1, "id": "e2", "role": "list", "native_role": "list" }),
+    ];
+    nodes.extend(rows.iter().map(|row| placed(2, row.clone())));
+    let save = json!({ "id": "e3", "role": "button", "native_role": "button", "name": "Save" });
+    nodes.push(placed(1, save));
     let tree = json!({
-        "count": 4002, "truncated": false,
-        "roots": [{
-            "id": "e1", "role": "window", "native_role": "window",
-            "children": [
-                { "id": "e2", "role": "list", "native_role": "list", "children": rows },
-                { "id": "e3", "role": "button", "native_role": "button", "name": "Save" },
-            ],
-        }],
+        "truncated": false, "nodes": nodes,
     });
     let delta = json!({
         "via": "synthetic", "effect": { "kind": "ran" },
@@ -1170,17 +1205,16 @@ fn a_long_text_leaves_room_for_the_other_elements() {
     let wrong: Vec<Value> = (0..400)
         .map(|n| json!({ "kind": "unpublished_identifier", "identifier": format!("id-{n}"), "parent": "e1" }))
         .collect();
-    let nodes = json!([field("e3"), field("e4"), button]);
+    let nodes = [field("e3"), field("e4"), button];
+    let tree = nodes.clone().map(|node| placed(0, node));
     let matches: Vec<Value> = nodes
-        .as_array()
-        .expect("three elements")
         .iter()
         .map(|node| json!({ "element": format!("w1/{}", node["id"].as_str().expect("its handle")), "revision": 7, "node": node }))
         .collect();
     let answer = move |name: &str, _: &Value| {
         Reply::Result(match name {
             "window.snapshot" => json!({
-                "count": 3, "truncated": false, "roots": nodes, "diagnostics": wrong,
+                "truncated": false, "nodes": tree, "diagnostics": wrong,
             }),
             "element.locate" => json!({ "matches": matches, "omitted": 0 }),
             "wait.until" => json!({
@@ -1295,7 +1329,7 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
         let schema = row.answer_schema();
-        let holds = ["Node", "TrailEntry"]
+        let holds = ["Node", "NodeInTree", "TrailEntry"]
             .iter()
             .any(|part| schema["$defs"][part].is_object());
         assert_eq!(row.is_lines(), holds, "{}", row.name);
@@ -1437,8 +1471,9 @@ fn process_for(
     let log: Shared<Vec<(String, Value)>> = Arc::clone(&heard);
     let agent = process_by(connections, run, move |name, params| match name {
         "window.snapshot" => Reply::Result(json!({
-            "count": 1,
-            "roots": [{ "id": "e3", "role": "button", "native_role": "button", "window": "w1" }],
+            "nodes": [{
+                "depth": 0, "id": "e3", "role": "button", "native_role": "button", "window": "w1",
+            }],
             "truncated": false,
         })),
         "session.holds" => Reply::Result(json!({ "windows": [], "app_subscriptions": [] })),
@@ -1547,14 +1582,35 @@ fn a_handle_of_a_replaced_run_is_refused_on_every_later_call() {
 }
 
 /// A handle says which run it is of by itself: a server that was started anew under a living
-/// conversation never saw the run before, and refuses its handles as the one that did would have.
+/// conversation never saw the run before, and refuses its handles as the one that did would have,
+/// saying where the ones of this run are read.
 #[test]
 fn a_server_refuses_a_handle_of_a_run_it_never_met() {
-    let (app, acts) = process(run(2), tapped);
-    let mut client = Client::start(Grant::default(), vec![app]);
-    let error = client.refused("element_tap", tap("w1/e3@0001"));
-    assert_eq!(error["code"], "stale", "{error}");
-    assert!(acts.lock().is_empty(), "nothing was sent");
+    // What acts and what reads have a connection each.
+    let (first, acts) = process(run(2), tapped);
+    let (second, heard) = process(run(2), tapped);
+    let mut client = Client::start(every_tier(), vec![first, second]);
+    for (tool, arguments, look) in [
+        ("element_tap", tap("w1/e3@0001"), "read the window again"),
+        (
+            "window_snapshot",
+            json!({ "window": "w1@0001" }),
+            "list the windows again",
+        ),
+        (
+            "inspect_render_tree",
+            json!({ "root": "r12@0001" }),
+            "inspect the tree again",
+        ),
+    ] {
+        let error = client.refused(tool, arguments);
+        assert_eq!(error["code"], "stale", "{tool}: {error}");
+        let said = error["message"].as_str().expect("a message");
+        assert!(said.ends_with(look), "{tool}: {said}");
+    }
+    for sent in [&acts, &heard] {
+        assert!(sent.lock().is_empty(), "nothing was sent");
+    }
     let result = client.call("element_tap", tap("w1/e3@0002"));
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["_meta"], Value::Null, "nothing was lost: {result}");
@@ -1635,7 +1691,7 @@ fn a_call_is_meant_for_one_run() {
         ("window_log", json!({ "since": 4 }), no_run),
         ("app_trail", json!({ "since": "t40" }), unmarked),
         ("app_trail", json!({ "since": 40 }), "expected a string"),
-        ("inspect_widget_tree", json!({ "root": "v3.2" }), no_run),
+        ("inspect_widget_tree", json!({ "root": "v3.2" }), unmarked),
         ("element_tap", at.clone(), no_run),
         ("input_perform_actions", input(&pointer), no_run),
         ("input_inject", input(&wheel), no_run),
@@ -1848,8 +1904,10 @@ fn an_element_a_refusal_names_can_be_acted_on() {
     let element = gone.clone().handle(HandleKind::Element, "w1/e7");
     let window = gone.clone().handle(HandleKind::Window, "w2");
     let entry = gone.clone().handle(HandleKind::TrailEntry, "t47");
+    let node = gone.clone().handle(HandleKind::InspectNode, "l7:4.2");
     let recording = gone.handle(HandleKind::Recording, "4");
-    let mut refusals = vec![ambiguous, covered, element, window, entry, recording].into_iter();
+    let mut refusals =
+        vec![ambiguous, covered, element, window, entry, node, recording].into_iter();
     let (app, acts) = process(run(1), move || {
         refusals.next().map_or_else(tapped, Reply::Error)
     });
@@ -1867,6 +1925,7 @@ fn an_element_a_refusal_names_can_be_acted_on() {
         ("handle", "w1/e7@0001"),
         ("handle", "w2@0001"),
         ("handle", "t47@0001"),
+        ("handle", "l7:4.2@0001"),
         ("handle", "4"),
     ] {
         let error = client.refused("element_tap", tap_by_name());
@@ -1875,7 +1934,7 @@ fn an_element_a_refusal_names_can_be_acted_on() {
 
     let result = client.call("element_tap", tap("e8@0001"));
     assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(acts.lock().len(), 7);
+    assert_eq!(acts.lock().len(), 8);
 }
 
 /// Everything an answer names is written with its run: the elements' lines and the JSON beside them,
@@ -1884,10 +1943,12 @@ fn an_element_a_refusal_names_can_be_acted_on() {
 fn every_handle_of_an_answer_names_its_run() {
     let button =
         |n: u32| json!({ "id": format!("e{n}"), "role": "button", "native_role": "button" });
-    let children: Vec<Value> = (3..200).map(button).collect();
+    let list = json!({ "id": "e2", "role": "list", "native_role": "list" });
+    let nodes: Vec<Value> = std::iter::once(placed(0, list))
+        .chain((3..200).map(|n| placed(1, button(n))))
+        .collect();
     let tree = json!({
-        "count": 198,
-        "roots": [{ "id": "e2", "role": "list", "native_role": "list", "children": children }],
+        "nodes": nodes,
         "truncated": false,
         "diagnostics": [
             {
@@ -1907,7 +1968,7 @@ fn every_handle_of_an_answer_names_its_run() {
         "appeared": [{ "id": "e8", "role": "dialog", "native_role": "dialog" }],
     } }));
     let whole = act(json!({ "full": {
-        "count": 1, "truncated": false, "roots": [button(3)],
+        "truncated": false, "nodes": [placed(0, button(3))],
     } }));
     let held = json!({
         "window": "w1", "pointers": [], "keys": [], "gesture": false, "input_queued": false,
@@ -1940,8 +2001,27 @@ fn every_handle_of_an_answer_names_its_run() {
         (
             "window_snapshot",
             json!({}),
-            json!({ "forest": "newer", "roots": [button(3)] }),
+            json!({ "forest": "newer", "nodes": [placed(0, button(3))] }),
             vec![r#""id":"e3@0001""#],
+        ),
+        (
+            "inspect_render_tree",
+            json!({}),
+            json!({ "truncated": false, "nodes": [placed(0, json!({
+                "id": "r12", "kind": "RenderFlex", "links": ["v3.2"],
+                "fields": [
+                    { "name": "label", "value": { "type": "str", "value": "r12" } },
+                    { "name": "layers", "value": { "type": "seq", "value": [
+                        { "type": "link", "value": { "node": "l7:4.2" } },
+                    ] } },
+                ],
+            }))] }),
+            vec![
+                r#""id":"r12@0001""#,
+                r#""links":["v3.2@0001"]"#,
+                r#""value":{"node":"l7:4.2@0001"}"#,
+                r#""type":"str","value":"r12"}"#,
+            ],
         ),
         (
             "element_locate",

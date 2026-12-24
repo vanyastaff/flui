@@ -44,7 +44,7 @@ use flui_driver::protocol::report::Check;
 use flui_driver::protocol::report::{Outcome, Report};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Platform;
-use flui_driver::protocol::tree::Node;
+use flui_driver::protocol::tree::{Node, Place, Tree};
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::testing::ScriptedSimulatorScreen;
@@ -57,6 +57,7 @@ use flui_view::environment::PlatformConvention;
 
 use crate::android_lane;
 use crate::apps::{Controls, Insets, KEY_ROWS, Keys, Notes, Roles, role_identifier, role_label};
+use crate::trees::find;
 
 /// The window every scenario app opens.
 pub const WINDOW: (u32, u32) = (800, 600);
@@ -195,19 +196,7 @@ pub fn gallery(driver: &mut Driver, report: &mut Report) -> Result<()> {
     Ok(())
 }
 
-/// The node `identifier` names in `nodes`.
-fn find<'a>(nodes: &'a [Node], identifier: &str) -> Option<&'a Node> {
-    nodes.iter().find_map(|node| {
-        let named = node.identifier.as_deref().or(node.automation_id.as_deref());
-        if named == Some(identifier) {
-            Some(node)
-        } else {
-            find(&node.children, identifier)
-        }
-    })
-}
-
-fn published(node: Option<&Node>, role: Role, name: &str) -> Result<()> {
+fn published(node: Option<Place<'_, Node>>, role: Role, name: &str) -> Result<()> {
     match node {
         Some(node) if node.role == role && node.name.as_deref() == Some(name) => Ok(()),
         other => Err(Error::Expectation {
@@ -226,11 +215,11 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
     driver.main_window()?;
     let _ = report.check("like is a button named Like", || {
         let tree = driver.main_window()?.read()?;
-        published(find(&tree.roots, "like"), Role::Button, "Like")
+        published(find(&tree, "like"), Role::Button, "Like")
     });
     let _ = report.check("subscribe is a switch named Subscribe", || {
         let tree = driver.main_window()?.read()?;
-        published(find(&tree.roots, "subscribe"), Role::Switch, "Subscribe")
+        published(find(&tree, "subscribe"), Role::Switch, "Subscribe")
     });
     let _ = report.check("like is invoked through the semantic path", || {
         let mut window = driver.main_window()?;
@@ -253,7 +242,7 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
         "the OS reads like as a button with its automation id",
         || {
             let tree = driver.main_window()?.os_tree()?;
-            published(find(&tree.roots, "like"), Role::Button, "Like")
+            published(find(&tree, "like"), Role::Button, "Like")
         },
     );
     let _ = report.check("the OS tree projects to what the app published", || {
@@ -334,7 +323,7 @@ pub fn roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
 fn published_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
     let tree = driver.main_window()?.read()?;
     let mut by_name = Vec::new();
-    collect(&tree.roots, &mut by_name);
+    collect(&tree, &mut by_name);
     for row in ROLES {
         let label = role_label(row.role);
         let expected = expected_wire_role(row);
@@ -361,8 +350,7 @@ fn os_roles(
     natives: &[(SemanticsRole, String)],
 ) -> Result<()> {
     let os = driver.main_window()?.os_tree()?;
-    let mut os_nodes = Vec::new();
-    collect_nodes(&os.roots, &mut os_nodes);
+    let os_nodes: Vec<&Node> = os.nodes.iter().map(Place::node).collect();
     for (role, native) in natives {
         let label = role_label(*role);
         let _ = report.check(
@@ -393,7 +381,7 @@ fn matched_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
         let name = row.named.then_some(label.as_str());
         let _ = report.check(
             format!("UI Automator reads {} as {}", row.role.name(), row.class),
-            || match find(&os.roots, &role_identifier(row.role)) {
+            || match find(&os, &role_identifier(row.role)) {
                 Some(node) if node.native_role == row.class && node.name.as_deref() == name => {
                     Ok(())
                 }
@@ -402,7 +390,12 @@ fn matched_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
                         "the node matched to {label:?}, a {} named {name:?}",
                         row.class
                     ),
-                    actual: format!("{:?}", found.map(|node| (&node.native_role, &node.name))),
+                    actual: format!(
+                        "{:?}",
+                        found
+                            .map(Place::node)
+                            .map(|node| (&node.native_role, &node.name))
+                    ),
                 }),
             },
         );
@@ -423,7 +416,7 @@ fn simulator_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 "the Simulator's accessibility bridge reads {} as {native}",
                 row.role.name()
             ),
-            || match find(&os.roots, &role_identifier(row.role)) {
+            || match find(&os, &role_identifier(row.role)) {
                 Some(node)
                     if node.native_role == native
                         && (node.name.as_deref() == Some(&label)
@@ -435,7 +428,11 @@ fn simulator_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
                     expected: format!("the element matched to {label:?}, a {native}"),
                     actual: format!(
                         "{:?}",
-                        found.map(|node| (&node.native_role, &node.name, &node.description))
+                        found.map(Place::node).map(|node| (
+                            &node.native_role,
+                            &node.name,
+                            &node.description
+                        ))
                     ),
                 }),
             },
@@ -446,19 +443,11 @@ fn simulator_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
 
 /// Each node by its name, and by its description: a role ARIA forbids a name (a paragraph, a
 /// caption) publishes its label as its description.
-fn collect(nodes: &[Node], into: &mut Vec<(String, Role)>) {
-    for node in nodes {
+fn collect(tree: &Tree, into: &mut Vec<(String, Role)>) {
+    for node in &tree.nodes {
         for text in [&node.name, &node.description].into_iter().flatten() {
             into.push((text.clone(), node.role));
         }
-        collect(&node.children, into);
-    }
-}
-
-fn collect_nodes<'a>(nodes: &'a [Node], into: &mut Vec<&'a Node>) {
-    for node in nodes {
-        into.push(node);
-        collect_nodes(&node.children, into);
     }
 }
 
@@ -580,7 +569,7 @@ pub fn safe_area(driver: &mut Driver, report: &mut Report) -> Result<()> {
         || {
             let size = driver.main_window()?.placement()?.size;
             let tree = driver.main_window()?.read()?;
-            let label = find(&tree.roots, "insets")
+            let label = find(&tree, "insets")
                 .and_then(|node| node.name.clone())
                 .unwrap_or_default();
             let padding: Vec<f64> = label
@@ -928,7 +917,7 @@ pub fn conformance(driver: &mut Driver, report: &mut Report) -> Result<()> {
         "a button is published with its name, role and identifier",
         || {
             let tree = driver.main_window()?.read()?;
-            published(find(&tree.roots, "like"), Role::Button, "Like")
+            published(find(&tree, "like"), Role::Button, "Like")
         },
     );
     let _ = report.check("activating the button changes what it controls", || {
@@ -941,7 +930,7 @@ pub fn conformance(driver: &mut Driver, report: &mut Report) -> Result<()> {
             "assistive technology reads the button as the app published it",
             || {
                 let tree = driver.main_window()?.os_tree()?;
-                published(find(&tree.roots, "like"), Role::Button, "Like")
+                published(find(&tree, "like"), Role::Button, "Like")
             },
         );
     }
@@ -1092,7 +1081,7 @@ fn the_android_roles_scenario_passes_through_the_lane_on_the_headless_app() {
         .and_then(|mut window| window.read())
         .expect("the app's tree");
     for row in android_roles::ROLES {
-        let node = find(&app.roots, &role_identifier(row.role))
+        let node = find(&app, &role_identifier(row.role))
             .unwrap_or_else(|| panic!("{} is published", row.role.name()));
         assert_eq!(node.native_role, row.accesskit, "{}", row.role.name());
     }
@@ -1198,8 +1187,7 @@ fn the_ios_roles_scenario_passes_through_the_lane_on_the_headless_app() {
         .main_window()
         .and_then(|mut window| window.read())
         .expect("the app's tree");
-    let mut nodes = Vec::new();
-    collect_nodes(&app.roots, &mut nodes);
+    let nodes: Vec<&Node> = app.nodes.iter().map(Place::node).collect();
     for row in ios_roles::ROLES {
         let label = role_label(row.role);
         let node = nodes
@@ -1352,7 +1340,7 @@ fn the_safe_area_scenario_measures_a_padded_window_on_the_headless_target() {
         .and_then(|mut window| window.read())
         .expect("the tree");
     assert_eq!(
-        find(&tree.roots, "insets").and_then(|node| node.name.as_deref()),
+        find(&tree, "insets").and_then(|node| node.node().name.as_deref()),
         Some("59 0 34 0"),
         "the app reads the window's padding"
     );

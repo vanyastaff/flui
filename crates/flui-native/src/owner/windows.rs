@@ -1367,6 +1367,11 @@ impl WindowsLoop {
             let woken = wait.wait(wake.handle(), &signals, next_deadline);
             if let Ok(Woken::Signal(place)) = woken {
                 held[place].took();
+                // One refresh ends the waits of several windows: each is asked now, or
+                // the frame of the first would pass for time the next one's chain took.
+                for paint in &held {
+                    let _ = self.windows.paint_without_room(paint.window());
+                }
             }
             paints.release();
             match woken {

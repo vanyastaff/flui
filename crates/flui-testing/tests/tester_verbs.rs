@@ -12,7 +12,6 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::TargetPlatform;
 use flui_protocol::input::{Direction, TypeMode};
 use flui_protocol::locator::StateFilter;
-use flui_protocol::tree::Node;
 use flui_protocol::wait::UnsettledReason;
 use flui_protocol::wire::Role;
 use flui_semantics::{SemanticsRole, Toggled};
@@ -476,11 +475,6 @@ fn each_matcher_holds_exactly_where_its_name_says() {
     t.finish();
 }
 
-/// Whether `node` or a node under it is named `name`.
-fn names(node: &Node, name: &str) -> bool {
-    node.name.as_deref() == Some(name) || node.children.iter().any(|child| names(child, name))
-}
-
 /// The reads answer from the published tree: every match of a `Find<Many>`, the one match's
 /// rectangle, the whole tree, and the settled frame.
 #[test]
@@ -494,9 +488,11 @@ fn the_reads_answer_from_the_published_tree() {
     );
     let tree = t.snapshot();
     assert!(
-        tree.roots.iter().any(|root| names(root, "Volume")),
+        tree.nodes
+            .iter()
+            .any(|node| node.name.as_deref() == Some("Volume")),
         "{}",
-        flui_protocol::tree::outline(&tree.roots)
+        flui_protocol::tree::outline(&tree.nodes)
     );
     assert!(
         matches!(

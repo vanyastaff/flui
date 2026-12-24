@@ -12,8 +12,9 @@
 //!
 //! - `shape` — [`ParagraphSpec`] in, [`ParagraphLayout`] out, through
 //!   `TextContext::shape`.
-//! - `shape_cache` — the laid-out paragraphs a [`TextContext`](crate::TextContext)
-//!   keeps by their whole spec, shared with the next layout of the same one.
+//! - `glyph_colors`: the colours of the spans' glyphs, which no shaping holds.
+//! - `shape_cache`: the laid-out paragraphs a [`TextContext`](crate::TextContext)
+//!   keeps by the text they are shaped from, for the next layout of it in any box.
 //! - `caret` — the caret, selection, hit-test, line and word queries on a
 //!   [`ParagraphLayout`], in the painted box's coordinates.
 //! - `cut`: which text of a line an ellipsis stands for (ADR-0503).
@@ -24,14 +25,16 @@
 
 mod caret;
 mod cut;
+mod glyph_colors;
 mod line_ends;
 mod shape;
 mod shape_cache;
 mod stable_widths;
 
+pub(crate) use glyph_colors::GlyphColors;
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
-pub(crate) use shape::{DecoratedStretch, LinePlacement, Moved, SpanBrush, span_paint_color};
+pub(crate) use shape::{DecoratedStretch, LinePlacement, Moved, Unpainted};
 pub use shape::{ParagraphLayout, ParagraphSpec};
 pub(crate) use shape_cache::ShapeCache;
 #[cfg(any(test, feature = "testing"))]

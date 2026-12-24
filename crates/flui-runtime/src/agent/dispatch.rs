@@ -40,7 +40,7 @@ use flui_protocol::{
     error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventName,
     events::Subscription, events::SubscriptionNumber, method::METHODS, method::MethodRow,
     method::ServedBy, session::ClientRole, session::Empty, session::Holds, session::WindowHolds,
-    tree::WindowId, window::Windows,
+    tree::WindowId,
 };
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, QueuedCall, WindowLease, Withdrawal};
 use serde::Serialize;
@@ -301,9 +301,9 @@ pub(super) fn start(
             let trail = shared.registry.trail();
             Ok(trail.map_or_default(|trail| crate::ui_runtime::read_trail(&trail, asked)))
         })),
-        WindowList::NAME => Routed::done(serve::<WindowList>(params, |_| {
-            Ok(Windows::new(shared.registry.list()))
-        })),
+        WindowList::NAME => {
+            Routed::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
+        }
         SessionHolds::NAME => match parse::<SessionHolds>(params) {
             Ok(Empty {}) => Routed {
                 work: Work::Holds(HoldsAsked::new(app, leases)),
@@ -407,12 +407,12 @@ fn window_route(
         ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method.name {
                 WindowScreenshot::NAME => {
-                    ask::<WindowScreenshot>(shared, role, leases, params, capture)
+                    ask_as_sent::<WindowScreenshot>(shared, role, leases, params, capture)
                 }
                 WindowRenderedScreenshot::NAME => {
-                    ask::<WindowRenderedScreenshot>(shared, role, leases, params, capture)
+                    ask_as_sent::<WindowRenderedScreenshot>(shared, role, leases, params, capture)
                 }
-                $($name => ask::<flui_protocol::method::$ty>(shared, role, leases, params, plain::<flui_protocol::method::$ty>),)+
+                $($name => ask_as_sent::<flui_protocol::method::$ty>(shared, role, leases, params, plain::<flui_protocol::method::$ty>),)+
                 _ => Routed::done(Err(not_supported(method))),
             }
         };
@@ -420,9 +420,8 @@ fn window_route(
     flui_protocol::for_each_window_method!(routes)
 }
 
-/// Ask the window `params` address `M` through the conversation's lease on it: the work that
-/// waits for the lease and then for the answer.
-fn ask<M: WindowMethod>(
+/// [`ask`] with the request's parameters as they came.
+fn ask_as_sent<M: WindowMethod>(
     shared: &Shared,
     role: ClientRole,
     leases: &mut Leases,
@@ -433,10 +432,25 @@ where
     M::Params: DeserializeOwned,
     M::Output: Serialize,
 {
-    let params = match parse::<M>(params) {
-        Ok(params) => params,
-        Err(error) => return Routed::done(Err(error)),
-    };
+    match parse::<M>(params) {
+        Ok(params) => ask::<M>(shared, role, leases, params, finish),
+        Err(error) => Routed::done(Err(error)),
+    }
+}
+
+/// Ask the window `params` address `M` through the conversation's lease on it: the work that
+/// waits for the lease and then for the answer.
+fn ask<M: WindowMethod>(
+    shared: &Shared,
+    role: ClientRole,
+    leases: &mut Leases,
+    params: M::Params,
+    finish: Finish<M>,
+) -> Routed
+where
+    M::Params: DeserializeOwned,
+    M::Output: Serialize,
+{
     let window = match params.window() {
         Some(id) => window(&shared.registry, id),
         None => only_window(&shared.registry),
@@ -693,7 +707,7 @@ fn window_gone(id: WindowId) -> ErrorObject {
 
 /// The app's only window, for a locator that names none.
 fn only_window(registry: &Registry) -> Result<AgentWindow, ErrorObject> {
-    match registry.list().as_slice() {
+    match registry.list().windows.as_slice() {
         [only] => window(registry, *only),
         [] => Err(
             ErrorObject::new(ErrorCode::NotFound, "the app has no window open")

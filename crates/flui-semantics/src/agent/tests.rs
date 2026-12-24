@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Rect as LogicalRect;
 use flui_foundation::{RenderId, SemanticsId};
-use flui_protocol::tree::outline;
+use flui_protocol::tree::{Place, outline};
 
 use super::*;
 use crate::accesskit_translation::resolve_role;
@@ -35,7 +35,7 @@ fn noop() -> crate::SemanticsActionHandler {
 fn placement() -> Placement {
     Placement::new(
         DevicePixelRatio::try_new(2.0).expect("2 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     )
 }
 
@@ -76,8 +76,16 @@ impl Fixture {
 
     fn only(&self, element: ElementId) -> Node {
         let tree = self.read(&ReadQuery::new().root(element));
-        tree.roots.into_iter().next().expect("one root")
+        at(&tree, &[]).node().clone()
     }
+}
+
+/// The node a path of child indexes leads to from `tree`'s root.
+fn at<'t>(tree: &'t Tree, path: &[usize]) -> Place<'t, Node> {
+    path.iter()
+        .fold(tree.nodes.first().expect("a root"), |node, &index| {
+            node.children().nth(index).expect("a child of that index")
+        })
 }
 
 fn published_role(role: SemanticsRole, label: bool) -> accesskit::Role {
@@ -394,15 +402,15 @@ fn generic_containers_are_lifted_and_hidden_subtrees_dropped() {
 
     let tree = f.read(&ReadQuery::new());
     assert_eq!(
-        outline(&tree.roots),
+        outline(&tree.nodes),
         format!(
             "- window [ref={}] [window=w1]\n  - button \"Kept\" [ref={}]\n",
             e(1),
             e(3)
         )
     );
-    assert_eq!((tree.count, tree.truncated), (2, false));
-    assert_eq!(tree.roots[0].native_role, "Window");
+    assert_eq!((tree.nodes.len(), tree.truncated), (2, false));
+    assert_eq!(at(&tree, &[]).native_role, "Window");
     assert_eq!(
         f.owner.read_wire(&ReadQuery::new().root(e(2)), placement()),
         Err(WireReadError::NotFound { element: e(2) }),
@@ -435,7 +443,7 @@ fn focus_is_reported_where_a_node_claims_it_and_nowhere_else() {
         c.set_label("Idle");
     });
     assert!(
-        !f.read(&ReadQuery::new()).roots[0].focused,
+        !at(&f.read(&ReadQuery::new()), &[]).focused,
         "AccessKit's fallback focus on the root is not a claim"
     );
     f.add(Some(root), 3, |c| {
@@ -443,14 +451,14 @@ fn focus_is_reported_where_a_node_claims_it_and_nowhere_else() {
         c.set_focused(true);
     });
     let tree = f.read(&ReadQuery::new());
-    let focused: Vec<ElementId> = tree.roots[0]
-        .children
+    let focused: Vec<ElementId> = tree
+        .nodes
         .iter()
         .filter(|n| n.focused)
         .map(|n| n.id)
         .collect();
     assert_eq!(focused, [e(3)]);
-    assert!(!tree.roots[0].focused);
+    assert!(!at(&tree, &[]).focused);
 }
 
 #[test]
@@ -642,7 +650,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     let platform = |action| accesskit::ActionRequest {
         action,
         target_tree: accesskit::TreeId::ROOT,
-        target_node: accesskit::NodeId(e(2).get()),
+        target_node: accesskit::NodeId(e(2).as_u64()),
         data: None,
     };
     let translated = crate::semantics_action_request_for(&platform(ak_allowed))
@@ -946,20 +954,20 @@ fn read_honours_max_depth_and_max_nodes_and_says_truncated() {
     f.add(Some(root), 4, |c| c.set_label("third"));
 
     let whole = f.read(&ReadQuery::new());
-    assert_eq!((whole.count, whole.truncated), (6, false));
+    assert_eq!((whole.nodes.len(), whole.truncated), (6, false));
 
     let shallow = f.read(&ReadQuery::new().max_depth(0));
-    assert_eq!((shallow.count, shallow.truncated), (1, true));
-    assert_eq!(shallow.roots[0].omitted_children, Some(3));
+    assert_eq!((shallow.nodes.len(), shallow.truncated), (1, true));
+    assert_eq!(at(&shallow, &[]).omitted_children, Some(3));
 
     let one_level = f.read(&ReadQuery::new().max_depth(1));
-    assert_eq!((one_level.count, one_level.truncated), (4, true));
-    assert_eq!(one_level.roots[0].children[0].omitted_children, Some(2));
+    assert_eq!((one_level.nodes.len(), one_level.truncated), (4, true));
+    assert_eq!(at(&one_level, &[0]).omitted_children, Some(2));
 
     let budget = f.read(&ReadQuery::new().max_nodes(3));
-    assert_eq!((budget.count, budget.truncated), (3, true));
+    assert_eq!((budget.nodes.len(), budget.truncated), (3, true));
     assert_eq!(
-        outline(&budget.roots),
+        outline(&budget.nodes),
         format!(
             "- window [ref={}] [window=w1]\n  - label \"first\" [ref={}]\n    - label \
              \"first.a\" [ref={}]\n    - … 1 more children not read\n  - … 2 more \
@@ -971,9 +979,10 @@ fn read_honours_max_depth_and_max_nodes_and_says_truncated() {
     );
 
     let scoped = f.read(&ReadQuery::new().root(e(2)));
-    assert_eq!(scoped.count, 3);
+    assert_eq!(scoped.nodes.len(), 3);
     assert_eq!(
-        scoped.roots[0].window, None,
+        at(&scoped, &[]).window,
+        None,
         "only a window's root names it"
     );
 }
@@ -999,8 +1008,9 @@ fn a_read_tree_round_trips_through_json() {
         flui_protocol::version::PROTOCOL_VERSION.to_string()
     );
     assert_eq!(
-        json["roots"][0]["children"][0],
+        json["nodes"][1],
         serde_json::json!({
+            "depth": 1,
             "id": e(2).to_string(),
             "role": "button",
             "native_role": "Button",
@@ -1034,7 +1044,7 @@ fn a_surface_rect_applies_the_owners_published_ratio_once() {
 
     let tree = f.read(&ReadQuery::new());
     assert_eq!(
-        tree.roots[0].children[0].surface_rect,
+        at(&tree, &[0]).surface_rect,
         Some(Rect {
             x: 20,
             y: 40,

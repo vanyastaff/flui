@@ -113,7 +113,7 @@ impl Running {
     fn middle_of(&mut self, name: &str) -> (i64, i64) {
         self.mcp
             .read_until(&self.events, &format!("{name:?} with its place"), |tree| {
-                let node = nodes(tree).into_iter().find(|node| node["name"] == name)?;
+                let node = nodes(tree).iter().find(|node| node["name"] == name)?;
                 let side = |key: &str| node["surface_rect"][key].as_f64();
                 let (x, y) = (side("x")?, side("y")?);
                 let (width, height) = (side("width")?, side("height")?);
@@ -132,7 +132,7 @@ impl Running {
 
 /// The value of the application's line `name: value`.
 fn line<'a>(tree: &'a Value, name: &str) -> Option<&'a str> {
-    nodes(tree).into_iter().find_map(|node| {
+    nodes(tree).iter().find_map(|node| {
         let text = node["name"].as_str().or(node["value"].as_str())?;
         text.strip_prefix(name)?.strip_prefix(": ").or_else(|| {
             // A journal with no entry yet: the trailing space is not kept in a name.

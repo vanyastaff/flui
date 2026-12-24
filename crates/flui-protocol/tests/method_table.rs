@@ -312,8 +312,8 @@ fn a_window_methods_parameters_name_the_window_they_address() {
         wait::Condition, wait::WaitParams, wire::ActionName,
     };
 
-    let window = WindowId::from_u64(3).expect("non-zero");
-    let element = ElementRef::new(window, ElementId::from_u64(9).expect("non-zero"));
+    let window = WindowId::nth(3).expect("non-zero");
+    let element = ElementRef::new(window, ElementId::nth(9).expect("non-zero"));
     let act = |target| ActParams::new(target, ActionName::Invoke);
     let mut named = Locator::default();
     named.window = Some(window);
@@ -371,9 +371,9 @@ fn addressing_names_a_window_only_where_the_parameters_name_none() {
         method::Addressed, tree::ElementId, tree::ElementRef, tree::WindowId, wire::ActionName,
     };
 
-    let connection = WindowId::from_u64(3).expect("non-zero");
-    let other = WindowId::from_u64(4).expect("non-zero");
-    let element = ElementRef::new(other, ElementId::from_u64(9).expect("non-zero"));
+    let connection = WindowId::nth(3).expect("non-zero");
+    let other = WindowId::nth(4).expect("non-zero");
+    let element = ElementRef::new(other, ElementId::nth(9).expect("non-zero"));
     let point = Target::Point {
         window: other,
         at: LogicalPoint::new(1.0, 2.0),
@@ -508,10 +508,10 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
         "what only the driver composes: the `os` path of a gesture is `input.perform_actions`'s"
     );
 
-    let window = WindowId::from_u64(3).expect("non-zero");
+    let window = WindowId::nth(3).expect("non-zero");
     let element = Target::Element(ElementRef::new(
         window,
-        ElementId::from_u64(9).expect("non-zero"),
+        ElementId::nth(9).expect("non-zero"),
     ));
     let mut tap = TapParams::new(element);
     assert_eq!(tap.window(), Some(window));

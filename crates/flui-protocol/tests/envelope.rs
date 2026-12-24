@@ -21,8 +21,8 @@ fn epoch() -> Epoch {
     "3k7f2m9".parse().expect("an epoch")
 }
 
-fn window(id: u64) -> WindowId {
-    WindowId::from_u64(id).expect("a window id is not zero")
+fn window(id: u32) -> WindowId {
+    WindowId::nth(id).expect("a window id is not zero")
 }
 
 #[test]

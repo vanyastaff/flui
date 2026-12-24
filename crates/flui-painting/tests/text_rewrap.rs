@@ -7,7 +7,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::{Color, Shadow};
-use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
+use flui_painting::testing::{bound_shape_cache, text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
     FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
 };
@@ -28,6 +28,14 @@ pub(crate) const PROSE: &str =
 
 pub(crate) fn fonts() -> FontCollection {
     FontCollection::new()
+}
+
+/// A context on `fonts` that keeps no paragraph, so that each text it lays out is shaped
+/// for it: what is laid out from a kept or an earlier shaping is compared with that.
+pub(crate) fn keeping_nothing(fonts: &FontCollection) -> TextContext {
+    let mut ctx = TextContext::new(fonts);
+    bound_shape_cache(&mut ctx, 0, 0, 0);
+    ctx
 }
 
 pub(crate) fn painter(text: impl Into<InlineSpan>) -> TextPainter {
@@ -202,7 +210,7 @@ pub(crate) fn a_layout_broken_again_lays_out_what_a_fresh_one_does() {
                 .into_iter()
                 .find(|(case, ..)| *case == name)
                 .expect("the case is listed");
-            let mut fresh_ctx = TextContext::new(&fonts);
+            let mut fresh_ctx = keeping_nothing(&fonts);
             fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
             let moved = everything(&moved, &mut ctx, text_len);
             let fresh = everything(&fresh, &mut fresh_ctx, text_len);
@@ -237,7 +245,7 @@ fn set_back() -> TextSpan {
 /// ligatures, words wider than the line, letters set closer together and closer
 /// than they are wide, a hanging run of spaces, lines that end at hard breaks, and a
 /// space a mark stands on; and text whose words a dictionary tells.
-fn edge_cases() -> Vec<(&'static str, TextSpan)> {
+pub(crate) fn edge_cases() -> Vec<(&'static str, TextSpan)> {
     let sized = |size| TextStyle::new().with_font_size(size);
     vec![
         ("prose", TextSpan::new(PROSE)),
@@ -392,7 +400,7 @@ pub(crate) fn a_dragged_layout_lays_out_what_a_fresh_one_does() {
             };
             let text_len = text.to_plain_text().len();
             let fonts = fonts();
-            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
             let mut moved = set();
             for (at, width) in dragged(5.5).enumerate() {
                 // A box as wide as the line, then one that shrinks to it.
@@ -431,7 +439,7 @@ pub(crate) fn words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does() {
         .register_font(PROBE_EDGE)
         .expect("the probe face loads");
     let set = || painter(TextSpan::styled(text, style.clone()));
-    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
     let mut inside = set();
     inside.layout(&mut ctx, 0.0, WIDE).expect("lays out");
     let mut first = painter(TextSpan::styled("Ao", style.clone()));
@@ -484,7 +492,7 @@ pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
             let set = || set().with_text_align(align);
             let text_len = set().text().expect("a text").to_plain_text().len();
             let fonts = fonts();
-            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
             let mut dragged = set();
             dragged.layout(&mut ctx, 0.0, WIDE).expect("lays out");
             let mut lines = Vec::new();
@@ -639,7 +647,7 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
                     .with_wrap(wrap)
             };
             let text_len = text.to_plain_text().len();
-            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
             let (mut moved, mut unread, mut width, mut own) = (set(), set(), start, start);
             if kept {
                 // The context keeps a paragraph it lays out twice, and lends it from then on.
@@ -776,6 +784,32 @@ pub(crate) fn a_paragraph_nobody_reads_is_laid_out_by_addition() {
     }
 }
 
+/// A paragraph nothing read in a narrow box, back in one its text fits, has the lines it has
+/// there: the layout it has is still the one of the wide box before it.
+pub(crate) fn a_paragraph_nobody_read_in_a_narrow_box_is_right_in_a_wide_one() {
+    let fonts = fonts();
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
+    for text in [PROSE, "Two lines\nthat a hard break ends"] {
+        let set = || painter(TextSpan::new(text));
+        let mut unread = set();
+        // The first move is laid out, and the second is counted from what that one holds.
+        for width in [60.0, 8_000.0, 60.0] {
+            unread.layout(&mut ctx, 0.0, width).expect("lays out");
+        }
+        let narrow = unread.height();
+        let mut fresh = set();
+        for painted in [(&mut unread, &mut ctx), (&mut fresh, &mut fresh_ctx)] {
+            painted.0.layout(painted.1, 0.0, 7_000.0).expect("lays out");
+        }
+        assert!(narrow > fresh.height(), "{text:?} wraps in the narrow box");
+        assert_eq!(
+            everything(&unread, &mut ctx, text.len()),
+            everything(&fresh, &mut fresh_ctx, text.len()),
+            "{text:?}"
+        );
+    }
+}
+
 /// A space that ends the text hangs past the width by as much of it as does
 /// not fit, so the paragraph grows with the width while its line ends in one
 /// place.
@@ -783,7 +817,7 @@ pub(crate) fn a_space_at_the_end_is_measured_at_every_width() {
     let set = || painter(TextSpan::new("a label that ends in a space "));
     let fonts = fonts();
     let mut ctx = TextContext::new(&fonts);
-    let mut fresh_ctx = TextContext::new(&fonts);
+    let mut fresh_ctx = keeping_nothing(&fonts);
     let mut moved = set();
     let mut sizes = Vec::new();
     for width in dragged(1.0) {
@@ -945,7 +979,7 @@ pub(crate) fn a_recoloured_layout_broken_again_paints_its_new_colours() {
     moved.layout(&mut ctx, 0.0, WIDE).expect("lays out");
     moved.set_text(Some(recoloured().into()));
     moved.layout(&mut ctx, 0.0, NARROW).expect("lays out");
-    let mut fresh_ctx = TextContext::new(&fonts);
+    let mut fresh_ctx = keeping_nothing(&fonts);
     let mut fresh = painter(recoloured());
     fresh.layout(&mut fresh_ctx, 0.0, NARROW).expect("lays out");
     let colors = |painter: &TextPainter| {

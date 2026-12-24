@@ -19,8 +19,8 @@ application does and survives the application restarting.
    what it accepts. A large tree is cut at its deepest elements, and a line says how many are
    inside which handle: read that part with `query` `{"root": "e12@7f2m"}`. `element_locate` finds
    elements by what a user sees (`role`, `name`, `value`, a state) without reading the whole tree.
-   With one window, only a point, a place in a window's log (`since`) and a node of an inspected tree
-   (`root`) need `window`, as `window_list` gives it.
+   With one window, only a point and a place in a window's log (`since`) need `window`, as
+   `window_list` gives it.
 3. `element_tap` and `element_type_text` act on a `target`, a handle or such a locator. They wait
    until it can be acted on and answer with what ran and what changed in the tree.
    `element_perform_action` does any other action the node lists.

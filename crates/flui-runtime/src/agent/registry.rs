@@ -11,6 +11,7 @@ use std::sync::Arc;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::trail::Trail;
 use flui_protocol::tree::WindowId;
+use flui_protocol::window::Windows;
 use flui_view::__runtime::WakeSlot;
 use flui_view::dev_agent::AgentWindow;
 
@@ -72,8 +73,8 @@ impl Registry {
         self.inner.lock().trail.clone()
     }
 
-    /// The open windows, in id order; the closed ones move out.
-    pub(super) fn list(&self) -> Vec<WindowId> {
+    /// The open windows, in id order, and whether none was handed over yet; the closed ones move out.
+    pub(super) fn list(&self) -> Windows {
         // Asked with the lock let go: the port a window reads its state from may drop its
         // last reference in the asking, and with it the wake closure the port holds.
         let mut closed: Vec<(WindowId, Arc<AgentWindow>)> = self
@@ -97,10 +98,15 @@ impl Registry {
                 inner.closed.insert(*id);
             }
         }
-        let open = inner.open.keys().copied().collect();
+        // The trail comes with the first window and stays when that closes.
+        let listed = if inner.trail.is_none() {
+            Windows::starting()
+        } else {
+            Windows::new(inner.open.keys().copied().collect())
+        };
         drop(inner);
         drop(gone);
-        open
+        listed
     }
 
     /// The wakes of the live conversations, for the caller to wake once this returns.
@@ -156,6 +162,7 @@ mod tests {
     use flui_protocol::error::ErrorObject;
     use flui_protocol::session::ClientRole;
     use flui_protocol::tree::WindowId;
+    use flui_protocol::window::Windows;
     use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
     use flui_view::dev_agent::WindowLease;
 
@@ -206,7 +213,7 @@ mod tests {
         });
         let as_port: Arc<dyn AgentPort> = Arc::<LastReferenceInTheAsking>::clone(&port);
         *port.itself.lock() = Some(Arc::clone(&as_port));
-        let id = WindowId::from_u64(7).expect("non-zero");
+        let id = WindowId::nth(7).expect("non-zero");
         let window = flui_view::__runtime::agent_window(
             id,
             Arc::downgrade(&as_port),
@@ -215,9 +222,14 @@ mod tests {
         );
         drop(as_port);
         drop(port);
+        assert_eq!(registry.list(), Windows::starting());
         drop(registry.insert(window));
 
-        assert!(registry.list().is_empty(), "the closed window moves out");
+        assert_eq!(
+            registry.list(),
+            Windows::new(Vec::new()),
+            "the closed window moves out, and the app is past its start"
+        );
         assert!(
             matches!(registry.lookup(id), Lookup::Closed),
             "a request naming it answers gone"
@@ -257,7 +269,7 @@ mod tests {
     #[test]
     fn a_window_handed_over_again_while_listed_stays_open() {
         let registry = Arc::new(Registry::default());
-        let id = WindowId::from_u64(9).expect("non-zero");
+        let id = WindowId::nth(9).expect("non-zero");
         let open_port: Arc<dyn AgentPort> = Arc::new(HandedOverAgain {
             registry: Arc::clone(&registry),
             replacement: CrossThreadMutex::new(None),
@@ -284,7 +296,7 @@ mod tests {
 
         assert_eq!(
             registry.list(),
-            [id],
+            Windows::new(vec![id]),
             "the window handed over again is listed"
         );
         assert!(
