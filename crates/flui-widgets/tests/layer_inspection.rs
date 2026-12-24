@@ -109,12 +109,12 @@ pub(crate) fn a_superellipse_clip_composites_and_updates_its_radius() {
 /// the same across a rebuild; an ungrouped filter, or a grouped one with no
 /// group above it, samples the live backdrop.
 pub(crate) fn backdrop_filters_in_one_group_share_a_stable_identity() {
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
     use flui_view::ViewExt;
     use flui_widgets::{BackdropFilter, BackdropGroup, Column, SizedBox};
 
     let pane = |grouped: bool| {
-        let filter = BackdropFilter::new(ImageFilter::blur(4.0));
+        let filter = BackdropFilter::new(ImageFilter::blur(FilterLength::new(4.0)));
         let filter = if grouped { filter.grouped() } else { filter };
         filter.child(SizedBox::new(60.0, 10.0))
     };
@@ -124,7 +124,7 @@ pub(crate) fn backdrop_filters_in_one_group_share_a_stable_identity() {
                 pane(true).boxed(),
                 pane(true).boxed(),
                 pane(false).boxed(),
-                BackdropFilter::new(ImageFilter::blur(blur))
+                BackdropFilter::new(ImageFilter::blur(FilterLength::new(blur)))
                     .grouped()
                     .child(SizedBox::new(60.0, 10.0))
                     .boxed(),

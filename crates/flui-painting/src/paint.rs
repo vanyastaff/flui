@@ -5,6 +5,8 @@ mod blend_mode;
 mod blur;
 mod canvas;
 mod clipping;
+mod device_kernel;
+mod effect_parameter;
 mod effects;
 pub(crate) mod half_float;
 mod image;
@@ -41,6 +43,8 @@ pub use canvas::{
     VertexBlendMode, VertexMode,
 };
 pub use clipping::{Clip, ClipOp};
+pub use device_kernel::DeviceKernel;
+pub use effect_parameter::{FilterAmount, FilterLength, NonFiniteParameter, UnitAmount};
 pub use effects::{
     ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
     ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,

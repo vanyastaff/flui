@@ -10,7 +10,7 @@ use flui_layer::{
     Scene, SceneBuilder, TransformLayer,
 };
 use flui_painting::Canvas;
-use flui_painting::paint::{FilterQuality, ImageFilter, Paint, Path, TextureId};
+use flui_painting::paint::{FilterLength, FilterQuality, ImageFilter, Paint, Path, TextureId};
 use flui_painting::scene3d::{
     Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d,
 };
@@ -345,7 +345,9 @@ fn a_retained_frame_makes_one_submission_whatever_its_content() {
     let filter_root = filter_tree.root();
     let filter_node = filter_tree.push_child(
         filter_root,
-        Layer::from(ImageFilterLayer::new(ImageFilter::blur(2.0))),
+        Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            2.0,
+        )))),
     );
     let mut filter_canvas = Canvas::new();
     filter_canvas.draw_rect(

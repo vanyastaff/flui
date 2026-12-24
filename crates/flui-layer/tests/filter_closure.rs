@@ -5,7 +5,10 @@
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{BackdropFilterLayer, Closure, ImageFilterLayer, Layer, read_closure};
-use flui_painting::paint::{BlendMode, BlurAxis, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
+use flui_painting::paint::{
+    BlendMode, BlurAxis, FilterLength, ImageFilter, ImageSampling, ImageTransform,
+    MAX_MORPHOLOGY_RADIUS, TileMode,
+};
 
 const BOUNDS: Rect<f64> = Rect::from_ltrb(100.0, 100.0, 150.0, 150.0);
 
@@ -26,7 +29,7 @@ fn a_backdrop_blur_reads_its_kernels_reach_in_every_tile_mode() {
         TileMode::Mirror,
     ] {
         let closure = closure_of(Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur_with_tile_mode(4.0, 4.0, mode),
+            ImageFilter::blur_with_tile_mode(FilterLength::new(4.0), FilterLength::new(4.0), mode),
             BlendMode::SrcOver,
             BOUNDS,
         )));
@@ -49,14 +52,22 @@ fn a_layers_tiled_blur_fills_its_demand() {
     for mode in [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror] {
         assert_eq!(
             closure_of(Layer::from(ImageFilterLayer::new(
-                ImageFilter::blur_with_tile_mode(4.0, 4.0, mode)
+                ImageFilter::blur_with_tile_mode(
+                    FilterLength::new(4.0),
+                    FilterLength::new(4.0),
+                    mode
+                )
             ))),
             Closure::Unbounded,
             "{mode:?}"
         );
     }
     let Closure::Bounded { writes, .. } = closure_of(Layer::from(ImageFilterLayer::new(
-        ImageFilter::blur_with_tile_mode(4.0, 4.0, TileMode::Decal),
+        ImageFilter::blur_with_tile_mode(
+            FilterLength::new(4.0),
+            FilterLength::new(4.0),
+            TileMode::Decal,
+        ),
     ))) else {
         panic!("a Decal blur's closure is bounded");
     };
@@ -72,7 +83,10 @@ fn a_layers_tiled_blur_fills_its_demand() {
 #[test]
 fn a_morphology_past_its_limit_reaches_the_limit() {
     let limit = MAX_MORPHOLOGY_RADIUS;
-    for filter in [ImageFilter::dilate(600.0), ImageFilter::erode(600.0)] {
+    for filter in [
+        ImageFilter::dilate(FilterLength::new(600.0)),
+        ImageFilter::erode(FilterLength::new(600.0)),
+    ] {
         assert_eq!(
             closure_of(Layer::from(ImageFilterLayer::new(filter.clone()))),
             Closure::Bounded {
@@ -93,5 +107,66 @@ fn a_morphology_past_its_limit_reaches_the_limit() {
             },
             "{filter:?} on a backdrop"
         );
+    }
+}
+
+/// A kernel turned off the device axes is drawn by the one on them whose box
+/// bounds it (ADR-0447 §5), so its closure reaches that box and, within the
+/// pixel an edge rounds into, no farther: a square of half side 10 magnified
+/// three times and turned by an eighth reaches 30·√2, on a backdrop under that
+/// map and on a layer after a transform step that does the same. A blur of two
+/// sigmas reaches as its device sigma does, the same along both axes here.
+#[test]
+fn a_turned_kernel_reaches_the_box_around_it() {
+    let scale = 3.0;
+    let map =
+        Matrix4::rotation_z(std::f64::consts::FRAC_PI_4) * Matrix4::scaling(scale, scale, 1.0);
+    let half = scale * std::f64::consts::FRAC_1_SQRT_2;
+    let step = ImageFilter::Transform {
+        transform: ImageTransform::try_new(half, half, -half, half, 0.0, 0.0)
+            .expect("a turn has an inverse"),
+        sampling: ImageSampling::Linear,
+    };
+    let morphology = (20.0 * half).ceil();
+    let blurred = BlurAxis::of(8.0_f64.hypot(2.0) * half).reach();
+    for (filter, reach) in [
+        (ImageFilter::dilate(FilterLength::new(10.0)), morphology),
+        (ImageFilter::erode(FilterLength::new(10.0)), morphology),
+        (
+            ImageFilter::blur_directional(FilterLength::new(8.0), FilterLength::new(2.0)),
+            blurred,
+        ),
+    ] {
+        let backdrop = Layer::from(BackdropFilterLayer::new(
+            filter.clone(),
+            BlendMode::SrcOver,
+            BOUNDS,
+        ));
+        let Closure::Bounded { reads, writes } = read_closure(&backdrop, &map, BOUNDS) else {
+            panic!("{filter:?} on a turned backdrop is bounded");
+        };
+
+        let stepped = |then: Vec<ImageFilter>| {
+            let steps = std::iter::once(step.clone()).chain(then).collect();
+            closure_of(Layer::from(ImageFilterLayer::new(ImageFilter::Compose(
+                steps,
+            ))))
+        };
+        let (Closure::Bounded { writes: moved, .. }, Closure::Bounded { writes: spread, .. }) =
+            (stepped(Vec::new()), stepped(vec![filter.clone()]))
+        else {
+            panic!("{filter:?} after a turning step is bounded");
+        };
+
+        for (at, inner, outer) in [
+            ("on a turned backdrop", writes, reads),
+            ("after a turning step", moved, spread),
+        ] {
+            assert!(
+                outer.contains_rect(&inner.expand(reach))
+                    && inner.expand(reach + 1.5).contains_rect(&outer),
+                "{filter:?} {at} reaches {outer:?} around {inner:?}, not {reach}"
+            );
+        }
     }
 }

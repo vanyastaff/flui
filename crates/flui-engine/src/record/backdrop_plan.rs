@@ -461,8 +461,7 @@ fn moved_reach(step: &ImageFilterPass) -> Option<f64> {
     match step {
         ImageFilterPass::Resample { filter, .. } => Some(filter.reach()),
         ImageFilterPass::Projective(pass) => Some(pass.filter.reach()),
-        ImageFilterPass::Identity
-        | ImageFilterPass::Morph { .. }
+        ImageFilterPass::Morph { .. }
         | ImageFilterPass::Blur { .. }
         | ImageFilterPass::Lut(_)
         | ImageFilterPass::ColorMatrix(_)
@@ -474,13 +473,12 @@ fn moved_reach(step: &ImageFilterPass) -> Option<f64> {
 /// holds any.
 fn fills_its_demand(step: &ImageFilterPass) -> bool {
     match step {
-        ImageFilterPass::ColorMatrix(matrix) => matrix[19] > 0.0,
+        ImageFilterPass::ColorMatrix(matrix) => matrix.modifies_transparent_black(),
         ImageFilterPass::Lut(lut) => lut.modifies_transparent_black(),
         ImageFilterPass::Blur { tile_mode, .. } => {
             *tile_mode != flui_painting::paint::TileMode::Decal
         }
-        ImageFilterPass::Identity
-        | ImageFilterPass::Morph { .. }
+        ImageFilterPass::Morph { .. }
         | ImageFilterPass::Resample { .. }
         | ImageFilterPass::Projective(_)
         | ImageFilterPass::Program(_) => false,
@@ -546,7 +544,7 @@ fn frame_of(rect: Rect<f64>, max_extent: u32, resource: &'static str) -> Result<
 mod tests {
     use flui_foundation::geometry::Rect;
 
-    use flui_painting::paint::TileMode;
+    use flui_painting::paint::{ColorMatrix, TileMode};
 
     use super::{BlurTerminal, Draw, Geometry, Plan, Result};
     use crate::{
@@ -664,7 +662,11 @@ mod tests {
     fn a_filled_frame_is_cut_before_a_blur_and_refused_before_a_transform() {
         const LIMIT: u32 = 4096;
         let size = (1000, 200);
-        let flood = || ImageFilterPass::ColorMatrix(std::array::from_fn(|at| f32::from(at == 19)));
+        let flood = || {
+            ImageFilterPass::ColorMatrix(ColorMatrix::new(std::array::from_fn(|at| {
+                f32::from(at == 19)
+            })))
+        };
         let map = |scale: f64, along: f64| ImageFilterPass::Resample {
             map: glam::DAffine2::from_scale_angle_translation(
                 glam::DVec2::splat(scale),

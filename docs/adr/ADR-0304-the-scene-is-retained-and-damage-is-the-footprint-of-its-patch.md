@@ -26,6 +26,8 @@
   [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md) for §9's clause
   that a font-source switch advances `ResourceEpoch` only: each source has an epoch, which a reset of
   its fonts advances.
+  [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §5 and §6 for the
+  kernel a filter adds (§4) and the closures of a filter (§6) only.
 - **Amends:** [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) §1 and §6 (a chunk's IR outlives the
   frame under a recording key; replay determinism becomes load-bearing and gains its test);
   [ADR-0276](ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)

@@ -8,6 +8,7 @@
 //! the protocol's schema test holds every open field to one side, so a new one that carries text
 //! fails it until it joins a list. The numbers in an inspected node's fields are replaced too: a
 //! caret's offset says how long the text beside it is, and a view's number is what the app shows.
+//! So is all that an operation takes or is given, under [`ARGUMENT_FIELDS`].
 //! What the protocol does not describe (a field another version's app sent, a caller's mistake) is
 //! replaced with the name it stood under, since nothing says what it is. A command's [`TextMatch`]
 //! (where the schema has one) and the label of the command it asks for are the caller's own, as
@@ -62,6 +63,12 @@ pub const TEXT_FIELDS: &[&str] = &[
 /// Windows and macOS type with, or AltGr). A single key held by an earlier action is not known to
 /// be part of a shortcut, and is redacted.
 pub const KEY_FIELDS: &[&str] = &["key", "keys"];
+
+/// The fields that hold what an operation takes or is given: the arguments of a call, the forms of an
+/// element's commands, and the ones a refusal echoes. Every text, number and flag there is replaced,
+/// since nothing on this side tells a count from a code someone typed. The names a call gives its
+/// arguments by are kept, as the label of the command is.
+pub const ARGUMENT_FIELDS: &[&str] = &["arguments", "forms"];
 
 /// The keys a trace names whatever it redacts: those that type no text, by their W3C names. A name
 /// that is not here (one the app would refuse, `Hunter2`) may be text put where a key goes.
@@ -237,6 +244,8 @@ enum Field {
     Keys,
     /// They are text, however deep.
     Text,
+    /// They are what an operation takes or is given: text, numbers and flags.
+    Arguments,
     /// They are the caller's selector.
     Selector,
 }
@@ -267,15 +276,20 @@ impl Walk {
         };
         match value {
             Value::Object(fields) => {
-                // The wire's one `cursor` is a composition's, which counts the characters of its text.
-                fields.remove("cursor");
+                // A composition's `cursor` counts the characters of its text. An argument may be called so,
+                // and its name is kept.
+                if field != Field::Arguments {
+                    fields.remove("cursor");
+                }
                 if let Some(inspected) = inspected_value(fields) {
                     // A caret's offset or a length says how long the text beside it is, and a
                     // view's number is what the app shows.
                     redact_numbers(inspected);
                 }
                 each_known_field(fields, place, |name, child, place| {
-                    let field = if field == Field::Selector {
+                    let field = if field == Field::Arguments || ARGUMENT_FIELDS.contains(&name) {
+                        Field::Arguments
+                    } else if field == Field::Selector {
                         Field::Selector
                     } else if field == Field::Text || TEXT_FIELDS.contains(&name) {
                         Field::Text
@@ -302,13 +316,14 @@ impl Walk {
                     Some(Some(WireString::Free)) | None => match field {
                         Field::Plain | Field::Selector => false,
                         Field::Keys => may_type(text),
-                        Field::Text => true,
+                        Field::Text | Field::Arguments => true,
                     },
                 };
                 if private {
                     REDACTED.clone_into(text);
                 }
             }
+            Value::Bool(_) | Value::Number(_) if field == Field::Arguments => *value = mark(),
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
     }

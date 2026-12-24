@@ -67,6 +67,8 @@ pub use find::Find;
 /// The storage a [`WindowSpec`] mounts its application over (ADR-0264 §4: the double lives with
 /// its contract, and this kit re-exports it because its API hands it out).
 pub use flui_platform::testing::MemoryStorage;
+/// A command by its label, with arguments where it takes some: what [`Tester::command`] is asked for.
+pub use flui_protocol::arguments::CommandCall;
 /// The connection a scenario for every target is written over (`fn name<C: Connection>`).
 pub use flui_protocol::client::Connection;
 /// What a verb of [`Tester`] takes beside an element: where a swipe goes, and what typing does with

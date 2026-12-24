@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_protocol::act::{ActOutcome, ActParams, Actionability, ActionabilityParams, EffectKind};
+use flui_protocol::arguments::CommandCall;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, InputParams, InputPath, InputPolicy,
@@ -598,16 +599,18 @@ macro_rules! gestures {
             self.act(method::ElementPinch::NAME, params, compose::pinch)
         }
 
-        /// Do the command it offers under `label`, one of its [`commands`](flui_protocol::tree::Node::commands),
-        /// as an assistive technology does: the row that a swipe archives offers `Archive Alice`.
+        /// Do one of the [`commands`](flui_protocol::tree::Node::commands) it offers, by its label,
+        /// as an assistive technology does: the row that a swipe archives offers `Archive Alice`. A
+        /// [`CommandCall`] sets arguments of the command otherwise than the application filled them in.
         ///
         /// # Errors
         ///
         /// As `element.perform_action`: not found, ambiguous, disabled, `action_unsupported` where it
-        /// offers no command of that label, a path the policy requires that is not `semantic`;
+        /// offers no command of that label, `invalid_argument` where the command does not take an argument,
+        /// a path the policy requires that is not `semantic`;
         /// [`Error::Declined`](crate::Error::Declined) where the app was asked and did not do it.
-        pub fn command(&mut self, label: &str) -> Result<ActOutcome> {
-            let mut params = ActParams::command(self.target(), label);
+        pub fn command(&mut self, call: impl Into<CommandCall>) -> Result<ActOutcome> {
+            let mut params = ActParams::command(self.target(), call);
             params.snapshot = self.options.snapshot;
             let options = self.options;
             self.act(method::ElementPerformAction::NAME, params, |driver, params| {

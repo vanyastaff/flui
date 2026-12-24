@@ -102,6 +102,13 @@ pub struct WindowOptions {
     /// [`WindowCapabilities::sets_icon`](crate::WindowCapabilities::sets_icon)
     /// is absent opens without it.
     pub icon: Option<WindowIcon>,
+    /// Whether the window is kept out of captures of the screen from its first
+    /// frame on, on Android from shortly after it
+    /// ([`WindowCommand::ExcludeFromCapture`](crate::WindowCommand::ExcludeFromCapture)).
+    /// A window whose
+    /// [`WindowCapabilities::excludes_from_capture`](crate::WindowCapabilities::excludes_from_capture)
+    /// is absent opens without it, or kept out of some captures alone.
+    pub excluded_from_capture: bool,
     /// Initial content size, in logical pixels. One that encloses no area
     /// refuses the open ([`geometry`](Self::geometry)).
     pub size: WindowExtent,
@@ -166,6 +173,13 @@ impl WindowOptions {
     #[must_use]
     pub fn icon(mut self, icon: Option<WindowIcon>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// Keep the window out of captures of the screen ([`Self::excluded_from_capture`]).
+    #[must_use]
+    pub const fn excluded_from_capture(mut self, excluded: bool) -> Self {
+        self.excluded_from_capture = excluded;
         self
     }
 
@@ -298,6 +312,7 @@ impl Default for WindowOptions {
         Self {
             title: "FLUI Window".to_string(),
             icon: None,
+            excluded_from_capture: false,
             size: DEFAULT_SIZE,
             resizable: true,
             visible: true,

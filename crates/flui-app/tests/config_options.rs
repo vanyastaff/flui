@@ -32,6 +32,14 @@ fn the_icon_is_kept() {
     assert_eq!(options(&AppConfig::new()).icon, None);
 }
 
+/// An application kept out of captures opens its windows so; no other asks for
+/// it.
+fn being_kept_out_of_captures_is_kept() {
+    let hidden = AppConfig::new().excluded_from_capture(true);
+    assert!(options(&hidden).excluded_from_capture);
+    assert!(!options(&AppConfig::new()).excluded_from_capture);
+}
+
 /// A GIF of one red pixel at the top left of `width` by `height` transparent
 /// ones.
 #[cfg(feature = "images")]
@@ -286,6 +294,10 @@ fn config_to_options_keeps_every_field() {
         &[
             ("the_title_is_kept", the_title_is_kept as fn()),
             ("the_icon_is_kept", the_icon_is_kept as fn()),
+            (
+                "being_kept_out_of_captures_is_kept",
+                being_kept_out_of_captures_is_kept as fn(),
+            ),
             ("the_size_is_kept", the_size_is_kept as fn()),
             ("the_limits_are_kept", the_limits_are_kept as fn()),
             ("the_frame_flags_are_kept", the_frame_flags_are_kept as fn()),

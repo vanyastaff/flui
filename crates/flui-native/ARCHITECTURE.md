@@ -1496,20 +1496,25 @@ trait depends on `flui-platform` instead.
   Win32 window asks for the foreground in one place (`request_foreground`),
   which Windows grants only to the process the user works with or one it handed the right
   (`AllowSetForegroundWindow`); `Activate` refused it flashes the taskbar
-  button (`FLASHW_TIMERNOFG`) and never forces the foreground, and opening a
+  button until the window is in front, as `RequestAttention` does by itself
+  (`window::windows::attention`), and never forces the foreground, and opening a
   link, file or folder hands the right only to the handler process the shell
   started, by its id (`ShellExecuteExW`, `foreground_recipient`): a handler
   already running gets nothing and comes forward under the OS's own rules,
   as no process is ever handed the right to take the foreground from any
   other (`ASFW_ANY`). An AppKit window's `Activate` of an application
   behind another asks AppKit cooperatively (`window::apple::activation`),
-  and the application owes at most one request for attention at a time
-  (`PendingAttention`, shared by every window of the platform), presented by
-  the first refused `Activate`'s follow-up for every window that asked since.
-  It is owed until that follow-up makes it while the application is still
-  behind, a window takes the keyboard (`handle_focus_gained`), or the last
-  window that asked is put away (`Hide`, `windowWillMiniaturize:`,
-  `handle_close`, each taking back only its own claim). AppKit reports a
+  and for refused ones the application owes at most one request for attention
+  at a time (`PendingAttention`, shared by every window of the platform),
+  presented by the first refused `Activate`'s follow-up for every window that
+  asked since. It is owed until that follow-up makes it while the application
+  is still behind, a window takes the keyboard (`handle_focus_gained`), or the
+  last window that asked is put away (`Hide`, `windowWillMiniaturize:`,
+  `handle_close`, `RequestAttention(None)`, each taking back only its own
+  claim), which also cancels the request that was made. What a window asks
+  itself (`RequestAttention`) is a request of its own beside it
+  (`macos::attention::DockRequest`), cancelled as that window takes it back,
+  hides or closes. AppKit reports a
   window's activation as its key window, and the other hosts have no notion
   apart from focus (the canvas focus, the scene and the Activity), so their
   activation is their focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
@@ -1666,6 +1671,11 @@ trait depends on `flui-platform` instead.
   its buffers, since the other order is the protocol's `no_buffer` error. The compositor applies
   it with the surface's next commit: the first frame's at open, one without a frame for
   `SetIcon` (`a_window_shows_its_icon_at_the_sizes_the_compositor_prefers`).
+  A request for attention is an activation token that names no input: the compositor weighs an
+  activation by the input its token names, and one without it marks the window and leaves the
+  focus (`a_window_asks_for_attention_with_a_token_that_names_no_input`). The protocol takes no
+  activation back, so `RequestAttention(None)` there drops a token not handed back yet, and a mark
+  the compositor has made stays until the window is seen.
   The window tells its AT-SPI bridge each change of the
   compositor's activation, which `UnixAccessibility::focus_changed` passes to
   the adapter (the X11 window already called it), and where its content is
@@ -5097,6 +5107,11 @@ takes the nearest and scales it. `SetIcon(None)` removes the property, and the w
 shows the icon of the desktop entry the window's class names
 (`a_window_carries_its_icon_at_a_themes_sizes`).
 
+A request for attention is both the urgency bit of `WM_HINTS`, which every window manager reads,
+and `_NET_WM_STATE_DEMANDS_ATTENTION`, which the EWMH ones show and take off once the user came.
+No window manager takes off the bit of `WM_HINTS`, so the window does, on the focus
+(`a_window_asks_for_attention_until_it_has_the_focus`).
+
 A window answers what its window manager asks beyond its close, a policy the
 Wayland host holds too (`xdg_wm_base.ping`): it lists `_NET_WM_PING` and sends
 each ping back to the root as the loop hears it, on the owner thread and
@@ -5426,7 +5441,7 @@ The engine does not draw it, though that was the first shape asked for:
   needs surfaces of its own, as libdecor, SCTK's frames and winit's
   `sctk-adwaita` draw it; a toolkit that draws its frame inside its content
   (GTK4's header bar, Chromium's views frame) draws an application's own
-  title bar, which is the contract's custom title bar ([No custom title bar, popups or owned windows](../../docs/gaps.md#no-custom-title-bar-popups-or-owned-windows)), not
+  title bar, which is the contract's `WindowFrame::AppTitleBar`, not
   the frame `WindowFrame::System` promises;
 - the engine drawing it from `flui-app` would split one host obligation over
   the host, the composition root and the raster lane, a second swapchain a

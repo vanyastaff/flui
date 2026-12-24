@@ -37,12 +37,11 @@ use flui_painting::paint::ImageFilter;
 ///
 /// ```rust
 /// use flui_layer::ImageFilterLayer;
+/// use flui_painting::paint::{FilterLength, ImageFilter};
 ///
-/// // Create blur filter
-/// let layer = ImageFilterLayer::blur(5.0);
-///
-/// // Create blur with different x/y sigma
-/// let directional_blur = ImageFilterLayer::blur_xy(10.0, 2.0);
+/// const SOFT: FilterLength = FilterLength::new(5.0);
+/// let layer = ImageFilterLayer::new(ImageFilter::blur(SOFT));
+/// assert_eq!(layer.filter(), &ImageFilter::blur(SOFT));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageFilterLayer {
@@ -69,54 +68,6 @@ impl ImageFilterLayer {
     #[must_use]
     pub fn with_offset(filter: ImageFilter, offset: Offset<f64>) -> Self {
         Self { filter, offset }
-    }
-
-    /// A Gaussian blur with standard deviation `sigma` on both axes.
-    #[inline]
-    #[must_use]
-    pub fn blur(sigma: f64) -> Self {
-        Self::new(ImageFilter::blur(sigma))
-    }
-
-    /// A Gaussian blur with per-axis standard deviations.
-    #[inline]
-    #[must_use]
-    pub fn blur_xy(sigma_x: f64, sigma_y: f64) -> Self {
-        Self::new(ImageFilter::blur_directional(sigma_x, sigma_y))
-    }
-
-    /// A Gaussian blur with per-axis standard deviations and explicit edge tiling.
-    #[inline]
-    #[must_use]
-    pub fn blur_with_tile_mode(
-        sigma_x: f64,
-        sigma_y: f64,
-        tile_mode: flui_painting::paint::TileMode,
-    ) -> Self {
-        Self::new(ImageFilter::blur_with_tile_mode(
-            sigma_x, sigma_y, tile_mode,
-        ))
-    }
-
-    /// A morphological dilation by `radius` pixels: bright regions grow (glow).
-    #[inline]
-    #[must_use]
-    pub fn dilate(radius: f64) -> Self {
-        Self::new(ImageFilter::dilate(radius))
-    }
-
-    /// A morphological erosion by `radius` pixels: bright regions shrink.
-    #[inline]
-    #[must_use]
-    pub fn erode(radius: f64) -> Self {
-        Self::new(ImageFilter::erode(radius))
-    }
-
-    /// A colour-matrix filter.
-    #[inline]
-    #[must_use]
-    pub fn matrix(matrix: flui_painting::paint::ColorMatrix) -> Self {
-        Self::new(ImageFilter::matrix(matrix))
     }
 
     /// The filter applied to the subtree.

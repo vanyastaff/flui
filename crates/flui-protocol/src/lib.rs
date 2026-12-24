@@ -26,6 +26,8 @@
 //!   [`Target`](locator::Target) an action takes;
 //! - [`act`]: semantics actions, the [`Effect`](act::Effect) an action had and the [`Actionability`](act::Actionability)
 //!   facts checked before pointer input;
+//! - [`arguments`]: what an operation lets its caller set, [`ActionForm`](arguments::ActionForm), the
+//!   [`ArgumentValues`](arguments::ArgumentValues) a call gives and what is [wrong](arguments::WrongArguments) with them;
 //! - [`input`]: the [`InputPath`](input::InputPath), the per-device [`ActionSequence`](input::ActionSequence), the gestures and the
 //!   input [`Journal`](input::Journal);
 //! - [`snapshot`]: what an action reads back, down to a [`SnapshotDelta`](snapshot::SnapshotDelta);
@@ -93,6 +95,7 @@ mod skip;
 
 pub mod act;
 pub mod app;
+pub mod arguments;
 pub mod audit;
 pub mod client;
 pub mod clock;

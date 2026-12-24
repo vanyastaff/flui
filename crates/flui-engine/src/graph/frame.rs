@@ -699,7 +699,6 @@ impl FrameGraphBuilder<'_> {
         for (pass, step) in passes.iter().zip(steps) {
             let first = self.frame.steps.len() as u32;
             let label = match pass {
-                ImageFilterPass::Identity => "Identity",
                 ImageFilterPass::Blur { .. } => "Blur",
                 ImageFilterPass::Morph { .. } => "Morphology",
                 ImageFilterPass::Lut(_) => "Color LUT",
@@ -814,7 +813,6 @@ pub(crate) fn pass_target_sizes(
     max_extent: u32,
 ) -> SmallVec<[(u32, u32); MAX_PASSES]> {
     match pass {
-        ImageFilterPass::Identity => SmallVec::new(),
         ImageFilterPass::Blur {
             sigma_x,
             sigma_y,
@@ -892,7 +890,6 @@ pub(crate) fn chain_cost<'a>(
                     .ok_or_else(overflow)?,
                 1,
             ),
-            ImageFilterPass::Identity => (0, 0),
         };
         total = ChainCost {
             work: total.work.checked_add(work).ok_or_else(overflow)?,

@@ -42,7 +42,7 @@ use export::{Exports, PendingExport};
 use record::{Told, ToplevelRecord};
 use surface::{PresentedTo, SurfaceHandle, WaylandDisplay, WaylandRedraw, WaylandSurface};
 
-use super::activation::{TokenRequest, token_requests};
+use super::activation::{TokenPurpose, TokenRequest, token_requests};
 use super::client_frame::surfaces::{ClientFrame, FrameGlobals, FrameRecord, TitleFonts};
 use super::client_frame::{self, Action, Frame, FramelessChrome, Look, Offers};
 use super::configure::{
@@ -65,8 +65,8 @@ use crate::owner::linux::wayland::SUSPENSION_VERSION;
 use crate::owner::linux::wayland::activation::ActivationToken;
 use crate::owner::linux::wayland::{
     DragWindow, LastInput, LiveOutputs, LoopWaker, LoopWindow, OutputFacts, PointerOffer,
-    PresentationTime, SeatWindow, ToplevelIcons, WaylandDisplays, WaylandDrag, WaylandInput,
-    WaylandLoop, WaylandState, WindowSeed, WindowTable,
+    PresentationTime, SeatInput, SeatWindow, ToplevelIcons, WaylandDisplays, WaylandDrag,
+    WaylandInput, WaylandLoop, WaylandState, WindowSeed, WindowTable,
 };
 use crate::owner::window_delivery::{Publication, WindowDelivery};
 use crate::text::WindowTextInput;
@@ -1010,20 +1010,52 @@ impl WaylandWindow {
         }
         self.tell_bridge(activated);
         self.tell_bridge_bounds();
+        if activated {
+            self.record.tokens.lock().ask_attention(false);
+        }
         self.hand_back_tokens();
         close_requested
     }
 
     /// Ask the compositor for a token to activate the window with, naming
     /// the last user input the seats reported; the window hands it back
-    /// once it comes ([`Self::hand_back_tokens`]). With no input to name,
-    /// the token asks for the user's attention rather than the focus.
+    /// once it comes ([`Self::hand_back_tokens`]). With no input to name, or
+    /// one of a seat that is gone, no token brings the focus: the window asks
+    /// for the user's attention instead.
     fn ask_activation(&self) -> Result<(), ApplyError> {
-        let Some(activation) = &self.activation else {
-            return Err(not_carried_out(&WindowCommand::Activate));
+        let input = self.last_input.latest();
+        let asked = match input.filter(|input| input.seat.is_alive()) {
+            Some(input) => self.ask_for_token(TokenPurpose::Activation, Some(input)),
+            None => self.ask_attention(true),
         };
-        let token = activation.get_activation_token(&self.queue, Arc::clone(&self.record));
-        let requests = token_requests(self.last_input.latest(), Proxy::is_alive, Proxy::is_alive);
+        if asked {
+            Ok(())
+        } else {
+            Err(not_carried_out(&WindowCommand::Activate))
+        }
+    }
+
+    /// Ask for the user's attention with a token that names no input, or take
+    /// the request back while its token is not handed back: from then on the
+    /// compositor's mark stands until the window is seen, and the protocol has
+    /// no request that takes it off. `false` where the compositor takes no
+    /// activation.
+    fn ask_attention(&self, asks: bool) -> bool {
+        // The window the user is in asks for nothing.
+        let asks = asks && !self.applied.borrow().sizing.states().activated;
+        let needs_token = self.record.tokens.lock().ask_attention(asks);
+        !needs_token || self.ask_for_token(TokenPurpose::Attention, None)
+    }
+
+    /// Ask the compositor for a token of `purpose` that names `input`;
+    /// `false` where it takes no activation.
+    fn ask_for_token(&self, purpose: TokenPurpose, input: Option<SeatInput>) -> bool {
+        let Some(activation) = &self.activation else {
+            return false;
+        };
+        let asked = (Arc::clone(&self.record), purpose);
+        let token = activation.get_activation_token(&self.queue, asked);
+        let requests = token_requests(input, Proxy::is_alive);
         for request in requests {
             match request {
                 TokenRequest::SetSerial { serial, seat } => token.set_serial(serial, &seat),
@@ -1031,7 +1063,7 @@ impl WaylandWindow {
                 TokenRequest::Commit => token.commit(),
             }
         }
-        Ok(())
+        true
     }
 
     /// Hand the compositor back the tokens the window was given, each
@@ -1617,6 +1649,15 @@ impl PlatformWindow for WaylandWindow {
             }
             // Admitted only where the compositor takes activation requests.
             WindowCommand::Activate => self.ask_activation()?,
+            WindowCommand::RequestAttention(attention) => {
+                if !self.ask_attention(attention.is_some()) {
+                    return Err(not_carried_out(&WindowCommand::RequestAttention(attention)));
+                }
+                return Ok(());
+            }
+            // Admission passes `false` alone: a compositor lets no window keep
+            // itself out of what it shares.
+            WindowCommand::ExcludeFromCapture(false) => return Ok(()),
             // The seats' input constrains the pointer of the seat whose
             // keyboard is in the window; one in no seat's keyboard holds
             // nothing.

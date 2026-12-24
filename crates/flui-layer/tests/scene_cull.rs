@@ -11,7 +11,7 @@ use flui_layer::{
     Effect, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer, LayerLink, Region,
     SceneNodeId, SceneOp, SceneOwner, SceneVersion, SubtreeCull, TransformLayer,
 };
-use flui_painting::paint::{BlendMode, Clip, ImageFilter};
+use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 
 use crate::scene_damage::{Model, Rng, SURFACE, chunk, effect, initial, mutate, place, publish};
 
@@ -210,7 +210,9 @@ fn long_effect(rng: &mut Rng) -> Effect {
                 * Matrix4::rotation_z(rng.coord(100) / 100.0),
         )),
         1 => Effect::from(ClipRectLayer::new(rng.rect(), Clip::HardEdge)),
-        _ => Effect::from(ImageFilterLayer::new(ImageFilter::blur(1.0 + rng.coord(8)))),
+        _ => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            1.0 + rng.coord(8),
+        )))),
     }
 }
 
@@ -435,10 +437,14 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
             Clip::HardEdge,
         ))
     };
-    let blur = || Effect::from(ImageFilterLayer::new(ImageFilter::blur(4.0)));
+    let blur = || {
+        Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            4.0,
+        ))))
+    };
     let backdrop = || {
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(4.0),
+            ImageFilter::blur(FilterLength::new(4.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(0.0, 0.0, 50.0, 50.0),
         ))
@@ -654,7 +660,7 @@ pub(crate) fn nested_turns_land_what_they_hold_on_the_plane() {
             inner = Some(content.push_effect(turned(FRAC_PI_4), RenderId::new(1), 1));
             content.chunk(chunk(3, square, Rect::from_xywh(0.0, 0.0, 100.0, 10.0)));
             let backdrop = BackdropFilterLayer::new(
-                ImageFilter::blur(1.0),
+                ImageFilter::blur(FilterLength::new(1.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 50.0, 50.0),
             );

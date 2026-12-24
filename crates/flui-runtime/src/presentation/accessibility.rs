@@ -191,7 +191,8 @@ impl PresentationState {
     /// 4. A presentation a region's callback closed refuses the action: the resolved handler
     ///    is dropped and runs nothing.
     /// 5. The handler runs, with the pipeline free, and its answer, whether what was asked for is
-    ///    so, is the door's.
+    ///    so, is the door's. One that does not take the arguments of the call did nothing, and
+    ///    refuses it with [`SemanticsActionError::WrongArguments`].
     ///
     /// The first panic of the regions' callbacks and the handler resumes after the handler
     /// ran, so a region that panics changes neither who is told nor whether the handler runs.
@@ -241,7 +242,7 @@ impl PresentationState {
         let did = first.contain(|| invocation.invoke());
         first.resume();
         // A panic of the handler is on its way up by now.
-        Ok(did.unwrap_or(ActionOutcome::NotPerformed))
+        Ok(did.unwrap_or(Ok(ActionOutcome::NotPerformed))?)
     }
 
     /// Whether this presentation has begun closing, so that an action reaches no handler.

@@ -284,7 +284,7 @@ pub(crate) fn disclosure_proposes_controlled_changes_and_retains_real_header_foc
     app.dispatch_pointer_down(rect.x0.midpoint(rect.x1), rect.y0.midpoint(rect.y1));
     app.dispatch_pointer_up(rect.x0.midpoint(rect.x1), rect.y0.midpoint(rect.y1));
     assert_eq!(taps.get(), 1, "expanded body receives actual input");
-    app.enter_owner_scope(|| retained_expand.invoke());
+    let _ = app.enter_owner_scope(|| retained_expand.invoke());
     assert_eq!(
         proposals.borrow().len(),
         4,
@@ -302,7 +302,7 @@ pub(crate) fn disclosure_proposes_controlled_changes_and_retains_real_header_foc
         })
         .expect("expanded header advertises Collapse");
     app.pump_widget(section(ExpansionState::Collapsed, Some(&proposals), &taps));
-    app.enter_owner_scope(|| retained_collapse.invoke());
+    let _ = app.enter_owner_scope(|| retained_collapse.invoke());
     assert_eq!(
         proposals.borrow().len(),
         5,
@@ -472,7 +472,7 @@ pub(crate) fn disclosure_retained_expand_after_unmount_cannot_reach_a_new_contro
         })
         .expect("mounted header advertises Expand");
     app.pump_widget(SizedBox::new(20.0, 20.0));
-    app.enter_owner_scope(|| cached.invoke());
+    let _ = app.enter_owner_scope(|| cached.invoke());
     assert!(
         old.borrow().is_empty(),
         "retained action cannot invoke unmounted owner"

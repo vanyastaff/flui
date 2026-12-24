@@ -55,8 +55,9 @@ mod cases {
         WindowRequest, X11Platform,
     };
     use flui_platform::{
-        CloseDecision, CursorGrab, IconImage, NormalGeometry, PlatformWindow, WindowCommand,
-        WindowHandler, WindowIcon, WindowMode, WindowOptions, WindowPlacement, WindowReveal,
+        Attention, CloseDecision, CursorGrab, IconImage, NormalGeometry, PlatformWindow,
+        WindowCommand, WindowHandler, WindowIcon, WindowMode, WindowOptions, WindowPlacement,
+        WindowReveal,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
@@ -87,6 +88,10 @@ mod cases {
         (
             "a_window_carries_its_icon_at_a_themes_sizes",
             a_window_carries_its_icon_at_a_themes_sizes,
+        ),
+        (
+            "a_window_asks_for_attention_until_it_has_the_focus",
+            a_window_asks_for_attention_until_it_has_the_focus,
         ),
         (
             "a_decorated_window_is_placed_and_measured_by_its_frame",
@@ -514,6 +519,35 @@ mod cases {
             .reply()
             .expect("the atom")
             .atom
+    }
+
+    /// A connection that hears what clients ask of the window manager.
+    fn watch_root() -> RustConnection {
+        let (watcher, screen) = RustConnection::connect(None).expect("the X server answers");
+        watcher
+            .change_window_attributes(
+                watcher.setup().roots[screen].root,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+            )
+            .expect("request")
+            .check()
+            .expect("the root's substructure notifies");
+        watcher
+    }
+
+    /// The messages of `kind` the window manager was sent since the last look.
+    fn asked_of_the_manager(
+        watcher: &RustConnection,
+        kind: u32,
+    ) -> impl Iterator<Item = ClientMessageEvent> {
+        std::iter::from_fn(|| watcher.poll_for_event().expect("the X server answers")).filter_map(
+            move |event| match event {
+                x11rb::protocol::Event::ClientMessage(message) if message.type_ == kind => {
+                    Some(message)
+                }
+                _ => None,
+            },
+        )
     }
 
     /// The X id behind a window's surface target, as an embedder reads it.
@@ -1765,19 +1799,7 @@ mod cases {
             eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
             return;
         }
-        let watcher = RustConnection::connect(None)
-            .expect("the X server answers")
-            .0;
-        let root = watcher.setup().roots[0].root;
-        watcher
-            .change_window_attributes(
-                root,
-                &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
-                    .event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
-            )
-            .expect("request")
-            .check()
-            .expect("the root's substructure notifies");
+        let watcher = watch_root();
         let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
 
         let HostStart::Started(platform) = CurrentHost::X11
@@ -1824,15 +1846,9 @@ mod cases {
             "the later launch forwards to the first and ends"
         );
         assert_eq!(log.count(AppCall::Reopen), 1, "{:?}", log.calls());
-        let mut activations = 0;
-        while let Some(event) = watcher.poll_for_event().expect("the X server answers") {
-            if let x11rb::protocol::Event::ClientMessage(message) = event
-                && message.type_ == active_window
-                && message.data.as_data32()[0] == SOURCE_APPLICATION
-            {
-                activations += 1;
-            }
-        }
+        let activations = asked_of_the_manager(&watcher, active_window)
+            .filter(|message| message.data.as_data32()[0] == SOURCE_APPLICATION)
+            .count();
         assert_eq!(
             activations, 1,
             "the reopened window is brought forward once, as it is mapped"
@@ -2122,6 +2138,109 @@ mod cases {
             left.is_empty() || left.iter().map(|(side, _)| *side).eq([48]),
             "the window's own icon is gone: {left:?}"
         );
+    }
+
+    /// A window without the focus is marked by its own hint (`WM_HINTS`,
+    /// `UrgencyHint`) and in the window manager's state, until it takes the
+    /// request back, has the focus or is hidden; one with the focus asks for
+    /// nothing. The window manager is asked for its mark by name, since openbox
+    /// makes it of the hint too, and a hidden window leaves it where the window
+    /// manager reads it as the window is shown.
+    ///
+    /// Red-check: write one of the two marks, leave the hint once the window
+    /// has the focus or is hidden, or ask for the end of no mark but the
+    /// window's own.
+    fn a_window_asks_for_attention_until_it_has_the_focus() {
+        const URGENCY: u32 = 1 << 8;
+        /// `_NET_WM_STATE`'s actions.
+        const REMOVE: u32 = 0;
+        const ADD: u32 = 1;
+        let mut fixture = X11Fixture::open("attention");
+        let watcher = watch_root();
+        let state = atom(&watcher, "_NET_WM_STATE");
+        let mark = atom(&watcher, "_NET_WM_STATE_DEMANDS_ATTENTION");
+        let marks = |fixture: &X11Fixture| {
+            let hints = fixture
+                .server
+                .get_property(
+                    false,
+                    fixture.xid,
+                    AtomEnum::WM_HINTS,
+                    AtomEnum::WM_HINTS,
+                    0,
+                    9,
+                )
+                .expect("request")
+                .reply()
+                .expect("the hints");
+            let flags = hints.value32().and_then(|mut words| words.next());
+            let state = atom_names(&fixture.server, fixture.xid, "_NET_WM_STATE");
+            (
+                flags.is_some_and(|flags| flags & URGENCY != 0),
+                state.contains(&"_NET_WM_STATE_DEMANDS_ATTENTION".to_owned()),
+            )
+        };
+        let ask = |fixture: &X11Fixture, command| {
+            fixture
+                .window
+                .admit_and_apply(command)
+                .expect("a window manager marks windows");
+        };
+        // What the window asked the window manager to do with its mark, since the last call.
+        let asked_for = || -> Vec<u32> {
+            asked_of_the_manager(&watcher, state)
+                .map(|message| message.data.as_data32())
+                .filter(|data| data[1] == mark)
+                .map(|data| data[0])
+                .collect()
+        };
+        turn_until(&fixture, "the window's focus", || {
+            fixture.window.state().focus.is_focused()
+        });
+        let until_seen = WindowCommand::RequestAttention(Some(Attention::UntilSeen));
+        ask(&fixture, until_seen.clone());
+        fixture.settle();
+        assert_eq!(marks(&fixture), (false, false), "the user is in it");
+        assert!(!asked_for().contains(&ADD), "the user is in it");
+
+        fixture.take_focus_away();
+        turn_until(&fixture, "the other window's focus", || {
+            !fixture.window.state().focus.is_focused()
+        });
+        for (command, marked, asked) in [
+            // The window manager may have marked it for a refused activation.
+            (
+                WindowCommand::RequestAttention(None),
+                (false, false),
+                REMOVE,
+            ),
+            (until_seen.clone(), (true, true), ADD),
+            (
+                WindowCommand::RequestAttention(None),
+                (false, false),
+                REMOVE,
+            ),
+            (until_seen.clone(), (true, true), ADD),
+            (WindowCommand::Activate, (false, false), REMOVE),
+        ] {
+            let what = format!("the marks after {command:?}");
+            ask(&fixture, command);
+            turn_until(&fixture, &what, || marks(&fixture) == marked);
+            assert_eq!(asked_for(), [asked], "{what}");
+        }
+
+        ask(&fixture, WindowCommand::Hide);
+        fixture.settle();
+        for (command, marked) in [
+            (until_seen.clone(), (true, true)),
+            (WindowCommand::RequestAttention(None), (false, false)),
+            (until_seen, (true, true)),
+            (WindowCommand::Hide, (false, false)),
+        ] {
+            let what = format!("the hidden window's marks after {command:?}");
+            ask(&fixture, command);
+            turn_until(&fixture, &what, || marks(&fixture) == marked);
+        }
     }
 
     /// A window of a host started with an application id carries it as both

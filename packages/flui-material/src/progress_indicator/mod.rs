@@ -101,23 +101,19 @@ fn moves(ctx: &dyn BuildContext) -> bool {
 /// The track left around `spans` (fractions of the length, in order): `[0, 1]` without each
 /// span and a gap of `gap` either side of it, the gap never wider than the span itself, so a
 /// sliver of progress does not open a hole wider than itself.
-fn track_around(spans: &[(f64, f64)], gap: f64) -> Vec<(f64, f64)> {
-    let mut pieces = Vec::with_capacity(spans.len() + 1);
+fn track_around(spans: &[(f64, f64)], gap: f64) -> impl Iterator<Item = (f64, f64)> {
     let mut from = 0.0;
-    for &(start, end) in spans {
-        if end <= start {
-            continue;
-        }
-        let gap = gap.min(end - start);
-        if start - gap > from {
-            pieces.push((from, start - gap));
-        }
-        from = f64::max(from, end + gap);
-    }
-    if from < 1.0 {
-        pieces.push((from, 1.0));
-    }
-    pieces
+    spans
+        .iter()
+        .filter(|(start, end)| end > start)
+        .map(move |&(start, end)| (start, end, gap.min(end - start)))
+        // The track's own end closes the last piece.
+        .chain([(1.0, 1.0, 0.0)])
+        .filter_map(move |(start, end, gap)| {
+            let piece = (from, start - gap);
+            from = f64::max(from, end + gap);
+            (piece.1 > piece.0).then_some(piece)
+        })
 }
 
 /// A linear indicator's flat parts: the track pieces around `spans` in `track`, each `height`
@@ -134,10 +130,11 @@ fn paint_linear_track(
     rtl: bool,
 ) {
     let gap = GAP / width;
-    let pieces = track_around(spans, gap);
+    let mut last = None;
     let top = (height - STROKE.min(height)) / 2.0;
     let thickness = STROKE.min(height);
-    for &(start, end) in &pieces {
+    for (start, end) in track_around(spans, gap) {
+        last = Some((start, end));
         let left = if rtl { 1.0 - end } else { start };
         canvas.draw_rect(
             Rect::from_ltwh(left * width, top, (end - start) * width, thickness),
@@ -147,9 +144,7 @@ fn paint_linear_track(
     // The stop marks the end of the work, on the track; once the active indicator reaches
     // it there is no track left to mark.
     if let Some(color) = stop
-        && pieces
-            .last()
-            .is_some_and(|&(start, end)| end >= 1.0 && start * width <= width - STOP)
+        && last.is_some_and(|(start, end)| end >= 1.0 && start * width <= width - STOP)
     {
         let x = if rtl { STOP / 2.0 } else { width - STOP / 2.0 };
         canvas.draw_circle(
@@ -157,5 +152,23 @@ fn paint_linear_track(
             STOP / 2.0,
             &Paint::fill(color),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_testing::heap::{CountingAllocator, HeapCounts};
+
+    /// An indeterminate bar paints on every frame, so its track is not collected first.
+    #[test]
+    fn the_track_around_two_spans_asks_the_heap_for_nothing() {
+        assert!(CountingAllocator::is_installed());
+        let spans = [(0.25, 0.5), (0.75, 1.0)];
+        let (heap, length) = HeapCounts::during(|| {
+            super::track_around(&spans, 0.0)
+                .map(|(start, end)| end - start)
+                .sum::<f64>()
+        });
+        assert_eq!((heap.allocations, length), (0, 0.5));
     }
 }

@@ -208,6 +208,7 @@ pub use transfer::clipboard::{
     Concealment, ExpiryClearing,
 };
 pub use unsupported::{Availability, CapabilityAbsence, Unsupported, UnsupportedReason};
+pub use window::attention::Attention;
 pub use window::brightness::Brightness;
 pub use window::capabilities::{
     CapabilityParts, OccludedSurface, PublicationMint, WindowCapabilities, WindowCapability,

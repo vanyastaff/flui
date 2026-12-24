@@ -896,6 +896,28 @@ fn a_dropped_hit_path_lends_its_storage_to_the_next_two() {
 }
 
 #[test]
+fn a_burst_of_hit_paths_keeps_the_storage_of_three() {
+    let binding = GestureBinding::new();
+    let burst = || {
+        std::array::from_fn::<_, 5, _>(|_| {
+            let mut result = binding.hit_paths().path();
+            descend(&mut result, 48);
+            result
+        })
+    };
+    let before = HeapCounts::now().live_bytes;
+    let one = burst().map(|result| {
+        let held = HeapCounts::now().live_bytes;
+        drop(result);
+        held - HeapCounts::now().live_bytes
+    });
+    assert_eq!(
+        one.map(|freed| freed > 0),
+        [false, false, false, true, true]
+    );
+    assert!(HeapCounts::now().live_bytes > before, "three are kept");
+}
+#[test]
 fn a_hit_path_of_unusual_depth_does_not_keep_its_memory() {
     let binding = GestureBinding::new();
     let mut deep = binding.hit_paths().path();

@@ -249,11 +249,13 @@ impl RenderBox for RenderBackdropFilter {
 
 #[cfg(test)]
 mod enabled_compositing_tests {
+    use flui_painting::paint::FilterLength;
+
     use super::*;
 
     #[test]
     fn set_enabled_reports_compositing_bits_and_gates_always_needs_compositing() {
-        let mut filter = RenderBackdropFilter::new(ImageFilter::blur(4.0));
+        let mut filter = RenderBackdropFilter::new(ImageFilter::blur(FilterLength::new(4.0)));
         filter.has_child = true;
         assert!(filter.always_needs_compositing());
 

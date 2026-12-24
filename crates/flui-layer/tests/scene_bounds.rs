@@ -15,7 +15,7 @@ use flui_layer::{
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{
-    BlurStyle, ImageFilter, ImageSampling, ImageTransform, MaskFilter, Paint,
+    BlurStyle, FilterLength, ImageFilter, ImageSampling, ImageTransform, MaskFilter, Paint,
 };
 use flui_painting::styling::Color;
 
@@ -54,7 +54,9 @@ fn any_effect(rng: &mut Rng) -> Effect {
         4 | 5 => turned(Matrix4::rotation_z(std::f64::consts::FRAC_PI_2)),
         6..=9 => turned(quarter_turn()),
         10..=13 => mirror(),
-        14..=17 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(3.0))),
+        14..=17 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            3.0,
+        )))),
         18..=23 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
         24 => sliding(),
         25 => Effect::from(ImageFilterLayer::new(turning_filter())),
@@ -317,7 +319,10 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
         ),
         ("a quarter turn", vec![at_rest(quarter_turn())]),
         ("a mirror", vec![mirror()]),
-        ("a blur", vec![filter(ImageFilter::blur(3.0))]),
+        (
+            "a blur",
+            vec![filter(ImageFilter::blur(FilterLength::new(3.0)))],
+        ),
         ("a turning filter", vec![filter(turning_filter())]),
         (
             "a clip across the rows",
@@ -434,7 +439,9 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
         let shadow = row_content(ROW, 3.0, version);
         let mut panel = BoundaryContent::builder();
         for (at, over) in (3..).zip([
-            Effect::from(ImageFilterLayer::new(ImageFilter::blur(3.0))),
+            Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                3.0,
+            )))),
             Effect::from(ClipRectLayer::hard_edge(Rect::ZERO)),
         ]) {
             panel.push_effect(over, RenderId::new(at), 0);

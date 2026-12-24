@@ -21,6 +21,7 @@ use crate::{
         ActionCall, ActionOutcome, HandlerIdentity, Reveal, SemanticsAction,
         SemanticsActionHandler, SemanticsActionRequest,
     },
+    arguments::{ArgumentForms, WrongArguments},
     identity::AccessibilityNodeId,
     node::SemanticsNode,
     relation::SemanticsAnchor,
@@ -58,7 +59,7 @@ pub type SemanticsUpdateCallback = Rc<dyn Fn(&crate::TreeUpdate)>;
 /// forgiving behavior observable without turning stale platform input into a
 /// panic.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SemanticsActionError {
     /// No rooted semantics result is currently available.
     #[error("no rooted semantics tree is available")]
@@ -107,6 +108,10 @@ pub enum SemanticsActionError {
     /// refused regardless of whether the node itself still resolves.
     #[error("presentation is closing or closed; accessibility action refused")]
     PresentationClosed,
+
+    /// The operation does not take the values the call gives it. Nothing was done.
+    #[error(transparent)]
+    WrongArguments(#[from] WrongArguments),
 }
 
 /// A resolved action whose handler has been cloned out of the semantics tree.
@@ -205,7 +210,11 @@ impl SemanticsActionInvocation {
     /// the way shows the element, by a move or as it stood: one that does not hides it from whoever looks.
     ///
     /// No semantics-tree borrow is held while user code runs.
-    pub fn invoke(mut self) -> ActionOutcome {
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where the call gives values the operation does not take: nothing was done.
+    pub fn invoke(mut self) -> Result<ActionOutcome, WrongArguments> {
         match self
             .delivery
             .take()
@@ -220,11 +229,11 @@ impl SemanticsActionInvocation {
                     let live = !unwinding && path.iter().all(|member| member.strong_count() != 0);
                     let call = ActionCall::ScrollIntoView(Some(reveal));
                     let did = live.then(|| first.contain(|| handler.run(call))).flatten();
-                    shown &= did == Some(ActionOutcome::Performed);
+                    shown &= did == Some(Ok(ActionOutcome::Performed));
                     first.contain(|| drop(handler));
                 }
                 finish_reveal(first, unwinding);
-                ActionOutcome::performed_if(shown)
+                Ok(ActionOutcome::performed_if(shown))
             }
         }
     }
@@ -491,6 +500,8 @@ struct PublishedCustomAction {
     handler: HandlerIdentity,
     own_id: crate::CustomActionId,
     label: smol_str::SmolStr,
+    /// What an agent read that it takes, which its AccessKit node does not say.
+    arguments: ArgumentForms,
 }
 
 impl PublishedCustomAction {
@@ -525,6 +536,7 @@ impl OfferRecord {
                     handler: HandlerIdentity::of(declared.handler),
                     own_id: declared.own_id,
                     label: declared.label.into(),
+                    arguments: declared.handler.arguments().clone(),
                 })
                 .collect(),
             text_as_number: reads_text_as_number(config),
@@ -533,6 +545,15 @@ impl OfferRecord {
 
     fn is_empty(&self) -> bool {
         self.custom.is_empty() && !self.text_as_number
+    }
+
+    /// Whether the commands of `other` take what an agent read that these do.
+    fn takes_as(&self, other: &Self) -> bool {
+        let theirs = other.custom.iter().map(|action| &action.arguments);
+        self.custom
+            .iter()
+            .map(|action| &action.arguments)
+            .eq(theirs)
     }
 }
 
@@ -1478,19 +1499,19 @@ impl SemanticsOwner {
             call = ActionCall::SetNumericValue(value);
         }
         let routed = call.action();
-        let handler = if let ActionCall::CustomAction(id) = call {
+        let handler = if let ActionCall::CustomAction { id, .. } = &mut call {
             // An id is a place in the node's list, so a request from an older
             // publication runs only while that place still holds the action
             // the platform was shown.
-            let Some(declared) = config.custom_action(id) else {
+            let Some(declared) = config.custom_action(*id) else {
                 return Err(unsupported);
             };
-            if !delivered.custom_action_is(id, &declared) {
+            if !delivered.custom_action_is(*id, &declared) {
                 return Err(unsupported);
             }
             // The handler hears the id its own configuration gave the action,
             // not the one a merge published it under.
-            call = ActionCall::CustomAction(declared.own_id);
+            *id = declared.own_id;
             declared.handler.clone()
         } else {
             let Some(handler) = (actions & routed.value() != 0)
@@ -2477,16 +2498,23 @@ impl SemanticsOwner {
         }
 
         if changed.is_empty() && focus == state.focus {
-            // Everything the dirty bits pointed at translated identically —
-            // a rebuild that reproduced the same tree. The adapter hears
-            // nothing; the dirt is simply consumed. A rebuilt handler behind
-            // an unchanged action is still that action.
+            // Everything the dirty bits pointed at translated to what the
+            // adapter holds, so it hears nothing and the dirt is consumed. A
+            // rebuilt handler behind an unchanged action is still that action.
+            // The arguments a command takes are no part of its AccessKit node:
+            // where they are others, an agent alone reads another tree, and the
+            // revision tells it so (ADR-0526).
             let _ = self.tree.take_removed_accessibility_ids();
             for id in &dropped {
                 state.forget(*id);
                 self.reach.forget(*id);
             }
+            let mut takes_other_arguments = false;
             for (id, record) in offer_updates.drain(..) {
+                takes_other_arguments |= state
+                    .offers
+                    .get(&id)
+                    .is_some_and(|before| !before.takes_as(&record));
                 state.update_offers(id, record);
             }
             state.scratch = PublishScratch {
@@ -2496,6 +2524,9 @@ impl SemanticsOwner {
             self.agent_tree.settle();
             self.tree.mark_all_clean();
             self.queue_diagnostics(findings);
+            if takes_other_arguments {
+                self.revision = self.next_revision();
+            }
             return Some(0);
         }
 
@@ -2672,8 +2703,10 @@ impl SemanticsOwner {
         self.device_pixel_ratio
     }
 
-    /// The revision of the tree the platform was last told: it grows by one at
-    /// every publication that delivered something, so two readings compare by
+    /// The revision of the tree an agent reads: it grows by one at
+    /// every publication that told the platform something, and at one that did
+    /// not where a command takes other arguments than before, which only an
+    /// agent is told (ADR-0526). So two readings compare by
     /// revision (`Match::revision`, `Actionability::revision`).
     ///
     /// A flush that finds nothing changed, or no root yet, leaves it as it was.
@@ -3053,7 +3086,8 @@ mod tests {
         owner
             .resolve_action(expand.clone())
             .expect("a collapsed button expands through its click")
-            .invoke();
+            .invoke()
+            .expect("the call gives no arguments");
 
         owner
             .tree_mut()
@@ -3129,7 +3163,7 @@ mod tests {
         owner.set_root(Some(root));
         owner.flush();
         let target = AccessibilityNodeId::from(render);
-        let request = |id| SemanticsActionRequest::new(target, ActionCall::CustomAction(id));
+        let request = |id| SemanticsActionRequest::new(target, ActionCall::custom_action(id));
         let refused = Some(SemanticsActionError::UnsupportedAction {
             node_id: target,
             action: SemanticsAction::CustomAction,
@@ -3139,7 +3173,8 @@ mod tests {
             owner
                 .resolve_action(request(id))
                 .expect("a published custom action resolves")
-                .invoke();
+                .invoke()
+                .expect("the call gives no arguments");
         }
         assert_eq!(
             *ran.borrow(),
@@ -3174,7 +3209,8 @@ mod tests {
         owner
             .resolve_action(request(archive))
             .expect("after publication the id names what the platform shows")
-            .invoke();
+            .invoke()
+            .expect("the call gives no arguments");
         assert_eq!(ran.borrow().last(), Some(&"pin"));
 
         // Two actions with one label are told apart by identity, not text:

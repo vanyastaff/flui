@@ -65,9 +65,9 @@ impl std::fmt::Debug for DeclaredCustomAction<'_> {
 /// # Example
 ///
 /// ```
-/// use std::rc::Rc;
-///
-/// use flui_semantics::{SemanticsAction, SemanticsConfiguration, SemanticsRole};
+/// use flui_semantics::{
+///     SemanticsAction, SemanticsActionHandler, SemanticsConfiguration, SemanticsRole,
+/// };
 ///
 /// let mut config = SemanticsConfiguration::new();
 /// config.set_label("Submit button");
@@ -2433,7 +2433,8 @@ mod tests {
                 let declared = merged.custom_action(id).expect("a declared id");
                 declared
                     .handler
-                    .run(crate::ActionCall::CustomAction(declared.own_id));
+                    .run(crate::ActionCall::custom_action(declared.own_id))
+                    .expect("the call gives no arguments");
                 declared.own_id
             })
             .collect();
@@ -2656,7 +2657,7 @@ mod tests {
                     if node.effective_actions_as_bits() & action.value() == 0 {
                         return None;
                     }
-                    handler.run(crate::ActionCall::Click);
+                    let _ = handler.run(crate::ActionCall::Click);
                     *ran.borrow()
                 })
                 .collect()

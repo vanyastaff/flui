@@ -38,6 +38,8 @@ pub(crate) mod activity_callbacks;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod activity_results;
 pub(crate) mod bridge_slot;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod captures;
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 pub(crate) mod documents;
 pub(crate) mod frame_clock;

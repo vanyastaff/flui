@@ -192,6 +192,117 @@ fn a_warm_subtree_removal_allocates_nothing() {
     );
 }
 
+/// Puts each child under the one before it, with no storage of its own.
+#[derive(Debug)]
+struct Stacked;
+
+impl flui_foundation::inspect::Inspect for Stacked {
+    fn kind(&self) -> &'static str {
+        "Stacked"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for Stacked {
+    type Arity = flui_foundation::Variable;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Variable,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        let mut size = Size::ZERO;
+        for index in 0..ctx.child_count() {
+            let child = ctx.layout_child(index, ctx.constraints().loosen())?;
+            ctx.position_child(
+                index,
+                flui_foundation::geometry::Offset::new(0.0, size.height),
+            );
+            size = Size::new(size.width.max(child.width), size.height + child.height);
+        }
+        Ok(ctx.constraints().constrain(size))
+    }
+}
+
+/// A column of `rows` boxes and a box beside it, laid out once.
+struct WideColumn {
+    owner: PipelineOwner,
+    column: flui_foundation::RenderId,
+    beside: flui_foundation::RenderId,
+}
+
+impl WideColumn {
+    fn new(rows: usize) -> Self {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(Stacked));
+        let mut attach = |parent, object: Box<dyn flui_rendering::traits::RenderObject<_>>| {
+            owner
+                .insert_child_render_object(parent, object)
+                .expect("the parent is in the tree")
+        };
+        let column = attach(root, Box::new(Stacked));
+        for _ in 0..rows {
+            attach(column, Box::new(RenderColoredBox::red(4.0, 4.0)));
+        }
+        let beside = attach(root, Box::new(RenderPadding::all(1.0)));
+        attach(beside, Box::new(RenderColoredBox::red(4.0, 4.0)));
+        owner.set_root_constraints(Some(BoxConstraints::loose(Size::new(400.0, 40_000.0))));
+        owner.layout_pass().run_layout().expect("the tree lays out");
+        Self {
+            owner,
+            column,
+            beside,
+        }
+    }
+
+    /// What a layout of `node` asks of the heap.
+    fn relayout(&mut self, node: flui_foundation::RenderId) -> HeapCounts {
+        self.owner.mark_needs_layout(node);
+        let (heap, laid_out) = HeapCounts::during(|| self.owner.layout_pass().run_layout().is_ok());
+        assert!(laid_out, "the tree lays out");
+        heap
+    }
+}
+
+/// A parent of thousands of children that is laid out frame after frame (a window being resized)
+/// takes its child states from the pass before: it asks the heap for what a narrow one does.
+#[test]
+fn a_warm_layout_of_a_wide_parent_allocates_no_more_than_a_narrow_one() {
+    let [narrow, wide] = [2, 5_000].map(|rows| {
+        let mut tree = WideColumn::new(rows);
+        let column = tree.column;
+        for _ in 0..4 {
+            tree.relayout(column);
+        }
+        let heap = tree.relayout(column);
+        (heap.allocations, heap.reallocations)
+    });
+    assert_eq!(wide, narrow);
+}
+
+/// The room a wide parent's layout took is given back once layouts go on without it.
+#[test]
+fn the_room_of_a_wide_layout_goes_once_passes_stop_asking_for_it() {
+    let freed = |rows: usize| {
+        let mut tree = WideColumn::new(rows);
+        let beside = tree.beside;
+        (0..16)
+            .map(|_| tree.relayout(beside).live_bytes.cast_signed())
+            .sum::<i64>()
+    };
+    let (narrow, wide) = (freed(2), freed(5_000));
+    // An id and an offset alone take 24 bytes a child.
+    assert!(
+        wide <= narrow - 5_000 * 24,
+        "sixteen layouts beside a column of 5 000 left {wide} bytes, beside one of 2 {narrow}"
+    );
+}
+
 /// Checking live leader watches on an applied scene reuses its scratch buffer and adds no heap
 /// allocation to those of an identical scene with no watches: neither where the frame changes
 /// nothing over their leaders, nor where it changes an effect over them and each is read again

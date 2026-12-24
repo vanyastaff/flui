@@ -55,7 +55,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSColor, NSEvent, NSScreen, NSUserInterfaceLayoutDirection,
     NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowSharingType, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -65,6 +65,7 @@ use flui_platform::{
     WindowGeometry, WindowMode, WindowPosition, WindowState,
 };
 
+use crate::version::gate::apple::{AppleVersion, MacOSVersion};
 use crate::window::apple::activation::{PendingAttention, cooperative};
 use crate::window::apple::geometry::{
     frame::{
@@ -79,7 +80,8 @@ use crate::window::apple::geometry::{
     title_bar::{ControlsLayout, FrameStyle},
 };
 use crate::window::capabilities::{
-    appkit_presentation, appkit_window_capabilities, frame_rate_absence,
+    AppKitFacts, appkit_presentation, appkit_window_capabilities, capture_absence,
+    frame_rate_absence,
 };
 use raw_window_handle::{
     AppKitDisplayHandle, AppKitWindowHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -181,13 +183,16 @@ pub struct MacOSWindow {
     /// delegate method on the stack outlives the drop it caused.
     delegate: OnceCell<Retained<delegate::WindowDelegate>>,
 
-    /// Why the machine's display tells this window nothing of its frames
-    /// reaching the screen; the platform's, copied at open.
-    presentation: Option<flui_platform::CapabilityAbsence>,
+    /// What the system said that the window's capabilities rest on; the
+    /// platform's, copied at open.
+    facts: AppKitFacts,
 
     /// The request for attention the application owes after an `Activate`
     /// from behind, one for all its windows (`window::apple::activation`).
     attention: Rc<RefCell<PendingAttention>>,
+
+    /// The bounce of the Dock icon the window asked for itself.
+    dock: attention::DockRequest,
 
     /// What the table's positions made for this window once its content view
     /// was installed: the accessibility bridge, subclassed onto that view;
@@ -573,7 +578,7 @@ impl MacOSWindow {
         let owner_is_main = true;
         options.frame = options
             .frame
-            .at_open(&appkit_window_capabilities(windows.presentation));
+            .at_open(&appkit_window_capabilities(windows.facts));
         let style = FrameStyle::of(options.frame);
         // Convert logical size to NSRect
         let frame = NSRect::new(
@@ -777,8 +782,9 @@ impl MacOSWindow {
             closed,
             loop_control: OnceCell::new(),
             delegate: OnceCell::new(),
-            presentation: windows.presentation,
+            facts: windows.facts,
             attention: Rc::clone(&windows.attention),
+            dock: attention::DockRequest::default(),
             facets,
             redraw: OnceCell::new(),
             timed_frame: RefCell::new(TimedFrame::default()),
@@ -807,6 +813,12 @@ impl MacOSWindow {
         window
             .delivery
             .publish_through_owner(&window, Self::read_state);
+
+        // Before the window is first seen, so no capture has a frame of it;
+        // also where the capability is absent, as some captures still heed it.
+        if options.excluded_from_capture {
+            window.exclude_from_capture(true);
+        }
 
         // The traffic lights over a title bar of the application's, hidden
         // or moved as it asked.
@@ -1355,9 +1367,8 @@ pub struct MacOSWindows {
     /// that built the platform, never one twice: AppKit reuses the address
     /// of a released `NSWindow`, so an address is never an id.
     ids: WindowIdMint,
-    /// Why the machine's display tells no window when its frames reached the
-    /// screen, read once with the platform; `None` where it tells.
-    presentation: Option<flui_platform::CapabilityAbsence>,
+    /// What the system said that the windows' capabilities rest on.
+    facts: AppKitFacts,
     /// The request for attention the application owes, which every window
     /// it opens shares.
     attention: Rc<RefCell<PendingAttention>>,
@@ -1370,7 +1381,10 @@ impl MacOSWindows {
         Self {
             positions,
             ids: WindowIdMint::new(),
-            presentation: appkit_presentation(hypervisor_guest()),
+            facts: AppKitFacts {
+                presentation: appkit_presentation(hypervisor_guest()),
+                capture: capture_absence(MacOSVersion::from_reported(AppleVersion::read())),
+            },
             attention: Rc::default(),
         }
     }
@@ -1452,7 +1466,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
     fn capabilities(_: &MacOSLoop, windows: &MacOSWindows) -> WindowCapabilities {
         // Every window the platform opens routes through the AppKit main lane
         // (`MacOSWindow::try_new`).
-        appkit_window_capabilities(windows.presentation)
+        appkit_window_capabilities(windows.facts)
     }
 
     fn frame_inset(
@@ -1672,7 +1686,8 @@ impl PlatformWindow for MacOSWindow {
             // A hidden window holds no pointer, and owes no attention.
             WindowCommand::Hide => {
                 self.hide()?;
-                self.attention.borrow_mut().put_away(self.id);
+                attention::put_away(&self.attention, self.main, self.id);
+                self.dock.ask(self.main, None);
                 self.let_pointer_go();
             }
             WindowCommand::Activate => self.activate_window(),
@@ -1705,6 +1720,18 @@ impl PlatformWindow for MacOSWindow {
             WindowCommand::SetAspectRatio(ratio) => {
                 self.state.borrow_mut().aspect_ratio = ratio;
                 self.apply_resize_rules();
+                return Ok(());
+            }
+            // Neither is a fact of the snapshot.
+            WindowCommand::RequestAttention(attention) => {
+                if attention.is_none() {
+                    attention::put_away(&self.attention, self.main, self.id);
+                }
+                self.dock.ask(self.main, attention);
+                return Ok(());
+            }
+            WindowCommand::ExcludeFromCapture(excluded) => {
+                self.exclude_from_capture(excluded);
                 return Ok(());
             }
             // A command added to the contract that this backend has not met
@@ -1833,6 +1860,16 @@ impl MacOSWindow {
         } else {
             Ok(())
         }
+    }
+
+    /// Keep the window out of what other programs read of the screen, or let
+    /// them have it again ([`capture_absence`]).
+    fn exclude_from_capture(&self, excluded: bool) {
+        self.ns_window.setSharingType(if excluded {
+            NSWindowSharingType::None
+        } else {
+            NSWindowSharingType::ReadOnly
+        });
     }
 
     /// Bring the window to the front with the keyboard: an application not in
@@ -2276,11 +2313,8 @@ impl MacOSWindow {
                     });
             // The window's appearance, not NSApp's: a window may override it.
             let appearance = content_view::effective_appearance(&**self.ns_window);
-            let capabilities = capabilities_of(
-                flags,
-                heading,
-                appkit_window_capabilities(self.presentation),
-            );
+            let capabilities =
+                capabilities_of(flags, heading, appkit_window_capabilities(self.facts));
             let insets = self.insets_of_content(content);
             Sample::read(geometry, |state| {
                 let state = state

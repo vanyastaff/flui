@@ -11,9 +11,11 @@
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (an image filter lowers onto the frame graph: a program filter is one more pass kind),
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) (§5, a filter's
-  lengths are the node's and map to the device through one function: a reach is such a length),
+  lengths are the node's: a reach is such a length, with a map of its own to the device),
   [ADR-0468](ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md)
   (§1, a backdrop runs a layer's filter chain: a program filters the backdrop through it)
+- **Revised:** 2026-12-24: §2 names the function that maps a reach to the device, which is not the one that
+  maps a kernel, and states the closure of a program filter as the footprint its reach grows, taken whole
 
 ## Context and problem statement
 
@@ -104,7 +106,8 @@ image shader and for a program slot: `RasterCounters::shader_images_missing`, wi
 ### §2. A program as a filter
 
 `ImageFilter::Program { shader: FragmentShader, reach: Reach }`. `Reach` holds two lengths, x and
-y, in the node's space, each in `0..=256`, and ADR-0447 §5's function maps them to the device.
+y, in the node's space, each in `0..=256`. `Reach::mapped_device_reach` takes them to the device: the half
+sides of the box around the rectangle of the two under the map.
 `ImageFilter::try_program` builds it; a reach out of range or non-finite is `FragmentShaderError`.
 
 The filter's input is not an image slot. A program reads it through `flui_input(offset:
@@ -116,10 +119,10 @@ input does not draw outside them. `uv` is normalised over the input's content bo
 `frag_coord` is in the node's space, so neither depends on the frame's attachment or its damage.
 
 The engine lowers the filter as one image-filter pass on the frame graph (ADR-0429). Its input
-region is the output grown by the mapped reach. The damage closure grows a program filter's damage
-by the same reach and no farther, because the output is restricted to the content. Every
-`ImageFilter` match in `closure.rs` loses its wildcard arm, so a new variant states its reach in
-each.
+region is the output grown by the mapped reach. Its damage closure is every kernel's (ADR-0304 §6,
+`filter_closure`): the box of its content grown by the mapped reach, taken whole, read and written, by
+damage that meets it. Every `ImageFilter` match in `closure.rs` loses its wildcard arm, so a new
+variant states its reach in each.
 
 A backdrop runs the filter through ADR-0468 §1's chain and needs that record. A shader mask
 accepts a program as its mask. The mask draws over the mask's bounds, not the working viewport,

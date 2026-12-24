@@ -463,6 +463,11 @@ pub struct HeadlessWindowSystem {
     /// The proportion the simulated system holds the user's resize to: the
     /// last [`WindowCommand::SetAspectRatio`] it applied.
     pub aspect_ratio: Option<flui_platform::AspectRatio>,
+    /// How the simulated system points the user at the window: until it has
+    /// the focus or takes the request back.
+    pub attention: Option<flui_platform::Attention>,
+    /// Whether the simulated system keeps the window out of captures.
+    pub excluded_from_capture: bool,
     /// Where the window last told its accessibility bridge it lies, as every
     /// native window tells its own ([`WindowAccessibility::bounds_changed`](crate::host::WindowAccessibility::bounds_changed)).
     pub accessibility_bounds: Option<ScreenBounds>,
@@ -783,6 +788,9 @@ struct HeadlessHostWindowState {
     resize_increments: Option<flui_platform::WindowExtent>,
     aspect_ratio: Option<flui_platform::AspectRatio>,
     icon: Option<flui_platform::WindowIcon>,
+    /// What the window asks of its user while it has no focus.
+    attention: Option<flui_platform::Attention>,
+    excluded_from_capture: bool,
     /// The display this window is on; `None` when the platform has no displays.
     display: Option<DisplayId>,
     /// What the simulated window system lets this window do now.
@@ -1117,6 +1125,9 @@ impl HeadlessHostWindow {
                 .icon
                 .clone()
                 .filter(|_| capabilities.sets_icon().is_available()),
+            attention: None,
+            excluded_from_capture: options.excluded_from_capture
+                && capabilities.excludes_from_capture().is_available(),
             display: display.as_ref().map(|display| display.id),
             capabilities,
             reported: None,
@@ -1408,6 +1419,8 @@ impl HeadlessHostWindow {
             level: state.level,
             resize_increments: state.resize_increments,
             aspect_ratio: state.aspect_ratio,
+            attention: state.attention,
+            excluded_from_capture: state.excluded_from_capture,
             accessibility_bounds: state.bridge_bounds,
         }
     }
@@ -1526,9 +1539,12 @@ impl HeadlessHostWindow {
         {
             let mut state = self.state.borrow_mut();
             state.focused = focused;
-            // The simulated window system lets a grab go with the focus, as
-            // every native one does.
-            if !focused {
+            // The simulated window system lets a grab go with the focus, and
+            // a request for attention with its answer, as every native one
+            // does.
+            if focused {
+                state.attention = None;
+            } else {
                 state.cursor_grab = CursorGrab::None;
             }
         }
@@ -1790,14 +1806,21 @@ impl PlatformWindow for HeadlessHostWindow {
                         state.enter_mode(WindowMode::Normal, &self.limits, None);
                     }
                     state.visible = true;
+                    if state.focused {
+                        state.attention = None;
+                    }
                 }
                 // A hidden window stands nowhere (`WindowState::successor`),
-                // so its grab ends with it.
+                // so its grab ends with it, and points the user at nothing.
                 WindowCommand::Hide => {
                     state.visible = false;
                     state.cursor_grab = CursorGrab::None;
+                    state.attention = None;
                 }
-                WindowCommand::Activate => state.focused = true,
+                WindowCommand::Activate => {
+                    state.focused = true;
+                    state.attention = None;
+                }
                 WindowCommand::SetMaterial(material) => {
                     state.material = material;
                     state.materials.push(material);
@@ -1815,6 +1838,14 @@ impl PlatformWindow for HeadlessHostWindow {
                 WindowCommand::SetResizeIncrements(step) => state.resize_increments = step,
                 WindowCommand::SetAspectRatio(ratio) => state.aspect_ratio = ratio,
                 WindowCommand::SetIcon(icon) => state.icon = icon,
+                WindowCommand::RequestAttention(attention) => {
+                    // A hidden window keeps the focus it had, and nobody is in it.
+                    let seen = state.focused && state.visible;
+                    state.attention = attention.filter(|_| !seen);
+                }
+                WindowCommand::ExcludeFromCapture(excluded) => {
+                    state.excluded_from_capture = excluded;
+                }
                 // `Close` returned above; a command the contract gained
                 // before this host learnt it is not carried out, and says so.
                 other => return Err(crate::window::state::not_carried_out(&other)),

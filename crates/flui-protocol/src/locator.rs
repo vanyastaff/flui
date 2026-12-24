@@ -738,7 +738,7 @@ pub struct Ambiguity {
     /// How many elements it matched, those not reported included.
     pub matched: usize,
     /// The outline line of each of the first [`STRICT_CANDIDATES`] matches
-    /// ([`element_line`](crate::tree::element_line)), a long text cut, to tell them apart.
+    /// ([`element_line`](fn@crate::tree::element_line)), a long text cut, to tell them apart.
     pub candidates: Vec<String>,
 }
 

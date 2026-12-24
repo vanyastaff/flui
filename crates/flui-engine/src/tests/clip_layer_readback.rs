@@ -528,7 +528,9 @@ fn a_clip_beside_a_sibling(with_filter: bool) -> Scene {
     let mut builder = SceneBuilder::new();
     builder.push_offset(flui_foundation::geometry::Offset::ZERO);
     if with_filter {
-        builder.push_image_filter(flui_painting::paint::ImageFilter::blur(1.0));
+        builder.push_image_filter(flui_painting::paint::ImageFilter::blur(
+            flui_painting::paint::FilterLength::new(1.0),
+        ));
     }
 
     // The sibling is flushed into ordered filter input before the clip group.

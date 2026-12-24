@@ -616,12 +616,10 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
         (
             "image_filtered",
             Box::new(move |c| {
-                let mut values = [0.0_f32; 20];
-                values[0] = f32::NAN;
                 c.draw_image_filtered(
                     image(),
-                    rect,
-                    ColorFilter::Matrix(ColorMatrix::new(values)),
+                    bad,
+                    ColorFilter::Matrix(ColorMatrix::identity()),
                     None,
                 );
             }),

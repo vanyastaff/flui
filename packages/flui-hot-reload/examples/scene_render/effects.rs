@@ -12,7 +12,7 @@ use flui_painting::{
     paint::BlendMode,
     paint::Paint,
     paint::Shader,
-    paint::{ImageFilter, TileMode},
+    paint::{FilterLength, ImageFilter, TileMode},
     styling::Color,
 };
 
@@ -126,7 +126,10 @@ fn backdrop(tree: &mut LayerTree, parent: LayerId) {
         tree.push_child(
             parent,
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur_directional(sigma_x, sigma_y),
+                ImageFilter::blur_directional(
+                    FilterLength::new(sigma_x),
+                    FilterLength::new(sigma_y),
+                ),
                 BlendMode::Src,
                 bounds,
             )),

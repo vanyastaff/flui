@@ -1,13 +1,18 @@
 # ADR-0468: A backdrop filter runs any image filter chain, planned against the live attachment
 
 - **Status:** Implemented (2026-12-18)
+- **Superseded-by:** [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md)
+  §5 and §8 for the kernels, the stated lengths and the device lengths §1 refused only: each of them is
+  drawn
 - **Date:** 2026-12-16
 - **Related:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (a backdrop's stages come from `backdrop::Geometry::plan`, which the lowering and replay both
   call: this record widens that plan's filter, not its owner),
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) (§5, a filter's
-  lengths map to the device through one function, with a bounding kernel under a turn; until
-  it is built, the kernel a turn moves off the device axes is refused here)
+  lengths map to the device through one function, with a bounding kernel under a turn)
+- **Revised:** 2026-12-24: §1 has a backdrop and a chain draw every kernel, since ADR-0447 §5's bounding
+  kernel is built and a filter's lengths are finite by their type; it refused a kernel the device axes do
+  not hold, a stated length out of range and a device length an `f32` cannot hold
 
 ## Context and problem statement
 
@@ -70,24 +75,19 @@ pub(crate) fn lower<A: smallvec::Array<Item = ImageFilterPass>>(
   base is the identity. Each `Transform` leaf composes its content map onto the lengths of the
   leaves after it, in the order the leaves run, on both paths: a blur of 4 after a 2x magnifier
   is 8 device pixels, and so is a dilation of 4.
-- **A stated length.** Every leaf's sigma or radius is held to `filter_chain::stated_length`,
-  the rule a lone layer filter is held to: finite, not negative, and an `f32` that keeps a
-  nonzero value nonzero. No upper bound is refused: the device pass caps what it draws (a
-  morphology at its largest radius, a blur at its largest sigma). A device length the
-  lengths map takes past an `f32` or rounds to zero is `GeometryError::Unrepresentable`.
-- **A kernel the device axes hold.** A blur draws with the device sigmas of its covariance
-  `L · diag(σx², σy²) · Lᵀ` where its off-diagonal term is zero within roundoff: a map that
-  keeps or quarter-turns the axes, and an even blur under any turn of an even scale. A
-  morphology draws where the map keeps or quarter-turns the axes, with the radii
-  `r·(|L00| + |L01|)` and `r·(|L10| + |L11|)`. Any other kernel is refused with
-  `TURNED_KERNEL`, never drawn along snapped axes, until ADR-0447 §5's bounding kernel is built.
+- **A stated length** is a `FilterLength`, finite and not negative by construction (ADR-0447 §8). No
+  length is refused: a device length past the greatest a pass draws is that greatest
+  (`BlurAxis::MAX_SIGMA`, `MAX_MORPHOLOGY_RADIUS`), and one too small for an `f32` is zero.
+- **Every kernel is drawn on the device axes.** `ImageFilter::device_sigma` and
+  `ImageFilter::device_radius` (ADR-0447 §5) give each leaf its two device lengths: the stated kernel's
+  own where the device axes hold it under the lengths map (a map that keeps or quarter-turns the axes,
+  and an even blur under any turn of an even scale), and elsewhere those of the box that bounds it.
 - **Typed refusals.** A chain of more than `filter_chain::MAX_STEPS` (16) leaves and one nested
-  deeper than `filter_chain::MAX_DEPTH` (8) compositions are refused on both paths, as is a
-  turned kernel and a sampling with no lowering. A layer filter records each as a
-  `RecordError`. A backdrop refuses a stated length, a turned kernel, a sampling, the limits
-  and a surface format outside RGBA8, BGRA8 and Rgba16Float with
-  `UnsupportedBackdropFilter`, and an unrepresentable device length with
-  `GeometryError::Unrepresentable`. Each is decided at recording, before any rect is planned,
+  deeper than `filter_chain::MAX_DEPTH` (8) compositions are refused on both paths, as are a
+  sampling with no lowering and a `Transform` step that takes the lengths map past the finite range
+  (`GeometryError::NonFinite`). A layer filter records each as a `RecordError`. A backdrop refuses the
+  first three and a surface format outside RGBA8, BGRA8 and Rgba16Float with
+  `UnsupportedBackdropFilter`. Each is decided at recording, before any rect is planned,
   and leaves its layer out of a frame that otherwise draws (ADR-0463 §2).
 
 ### §2. Where the chain is planned
@@ -126,10 +126,10 @@ same composition gives it.
 - Good, because a blur or morphology after a transform step takes the lengths that step maps
   it to, on both paths.
 - Bad, because a chain may read farther than a blur alone, and so copies more.
-- Bad, because a layer `Compose` that was drawn before is now refused: past 16 steps or 8
-  nested compositions, an anisotropic blur or a sheared one after a turning or shearing
-  transform step, and a morphology after a transform step that turns by other than a quarter
-  turn or shears, until ADR-0447 §5.
+- Bad, because a layer `Compose` past 16 steps or 8 nested compositions, which was drawn before, is now
+  refused.
+- Bad, because a kernel the device axes do not hold is drawn by the box that bounds it, and not along
+  its own axes (ADR-0447 §5).
 
 ### Confirmation
 
@@ -151,19 +151,20 @@ same composition gives it.
   `a_kernel_after_a_magnifier_spreads_by_the_magnified_lengths` the damage closure's.
 - `backdrop_resize_attachment_coordinates` runs a two-step chain beside the lone blur and
   copies no texel past the backing.
-- `a_blur_after_a_rotating_transform_step_is_refused_not_axis_snapped`,
-  `a_morphology_under_a_turn_is_refused_like_a_blur`, `a_kernel_under_a_shear_is_refused`,
-  `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur` and
+- `a_blur_after_a_rotating_transform_step_is_drawn_by_the_kernel_that_bounds_it`,
+  `a_morphology_under_a_turn_draws_the_box_around_it`,
+  `a_kernel_under_a_shear_is_drawn_by_the_kernel_that_bounds_it`,
+  `a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it` and
   `quarter_turn_backdrops_match_baked_axes` hold §1's kernel rule;
-  `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`,
-  `a_chain_past_its_bounds_or_with_a_nonfinite_length_is_refused`,
-  `a_composed_length_is_held_to_the_lone_filters_rule` and
-  `a_device_length_packing_loses_is_refused` its limits.
+  `a_backdrop_compose_past_the_step_limit_is_refused_before_planning` and
+  `a_chain_past_its_bounds_is_refused` its limits;
+  `a_length_past_what_a_pass_draws_is_the_greatest_it_draws` and
+  `a_backdrop_blur_past_the_greatest_sigma_is_drawn_at_it` its greatest lengths.
 - `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`,
   `a_flooding_step_draws_all_that_is_asked_of_it`,
   `only_the_last_step_of_a_chain_ends_reduced` and
   `a_backdrop_chain_reduces_only_its_last_blur` hold §2's plan.
-- `competing_effect_errors_and_limits_recover` refuses a backdrop through a non-finite sigma,
+- `competing_effect_errors_and_limits_recover` refuses a backdrop through a chain past `MAX_STEPS`,
   and `rg "Gaussian blur or a transform" crates` finds nothing.
 
 ## Pros and cons of the options
