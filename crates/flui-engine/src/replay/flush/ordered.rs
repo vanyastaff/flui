@@ -13,7 +13,7 @@ use super::clip_stretch::{ClipStretch, clip_stretches};
 use super::run_clip::{reads_a_mask, run_clip};
 use super::{
     DrawRun, DrawSegment, GpuResources, GradientKind, MeshBuffers, OpenPass, ScissorRect,
-    coverage::{image_needs_portable, run_needs_portable},
+    coverage::run_needs_portable,
     path_meshes::{PreparedResidentMeshes, PreparedTess},
     scissor_texels,
     shader_fills::{PreparedFill, keeps_coverage_apart},
@@ -896,7 +896,7 @@ fn check_coverage_blends(
         match &run.kind {
             DrawRun::CachedImage(range) if antialiased => {
                 for draw in &segment.cached_images[range.clone()] {
-                    check(draw.mode, image_needs_portable(draw.mode))?;
+                    check(draw.mode, needs_portable(device, draw.mode))?;
                 }
             }
             DrawRun::Tess(range) if antialiased => {

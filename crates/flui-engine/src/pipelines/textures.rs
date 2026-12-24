@@ -2,11 +2,9 @@
 //! external textures, and an image kept apart from its clip coverage.
 //!
 //! Every texture shader writes a premultiplied colour, so a pipeline is told apart
-//! by its blend mode, its pass and the [`TexelRoute`] its texels are read by.
+//! by its blend, its pass and the [`TexelRoute`] its texels are read by.
 
 use rustc_hash::FxHashMap;
-
-use flui_painting::paint::BlendMode;
 
 use crate::{resources::image_range::ImageRangeBinding, resources::texture_cache::TexelRoute};
 
@@ -16,15 +14,15 @@ use crate::device::{
     samples::{PassDepth, Samples, StrokeDepth},
 };
 use crate::pipelines::{
-    unit_quad::{QuadPipelineSpec, blended_target, create_unit_quad_pipeline},
-    variants::{blend_state_for, folded_entry_point},
+    unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline},
+    variants::{BlendAssembly, BlendKey},
 };
-use crate::shaders::ShaderText;
+use crate::shaders::keys::CoverageShaderSources;
 
 /// What tells apart the pipelines that composite a texture with no colour filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextureCompositeKey {
-    pub(crate) mode: BlendMode,
+    pub(crate) blend: BlendKey,
     pub(crate) route: TexelRoute,
     pub(crate) samples: Samples,
     pub(crate) stroke_depth: StrokeDepth,
@@ -41,7 +39,7 @@ pub(crate) struct TextureCompositePipelines {
     composite_cache: FxHashMap<TextureCompositeKey, wgpu::RenderPipeline>,
     /// `None` on a device that binds no fourth group.
     filtered_layout: Option<PipelineLayout>,
-    filtered_composite_cache: FxHashMap<(BlendMode, TexelRoute), wgpu::RenderPipeline>,
+    filtered_composite_cache: FxHashMap<(BlendKey, TexelRoute), wgpu::RenderPipeline>,
     /// Keyed by the route and whether a colour filter follows.
     isolation_cache: FxHashMap<(TexelRoute, bool), (GroupLayout, wgpu::RenderPipeline)>,
 }
@@ -102,12 +100,12 @@ impl TextureCompositePipelines {
                 gpu,
                 self.surface_format,
                 &self.composite_layout,
-                match key.route {
-                    TexelRoute::Sampled => crate::shaders::TEXTURE_SAMPLED,
-                    TexelRoute::Walked => crate::shaders::TEXTURE_WALKED,
-                },
+                &BlendAssembly::of(
+                    key.blend,
+                    shader_sources(key.route, false),
+                    self.surface_format,
+                ),
                 "Texture Composite Pipeline",
-                key.mode,
                 key.samples,
                 PassDepth::passthrough(key.stroke_depth),
             )
@@ -118,7 +116,7 @@ impl TextureCompositePipelines {
     pub(crate) fn filtered_composite(
         &mut self,
         gpu: PipelineDevice<'_>,
-        mode: BlendMode,
+        blend: BlendKey,
         route: TexelRoute,
     ) -> &wgpu::RenderPipeline {
         let layout = self
@@ -126,18 +124,14 @@ impl TextureCompositePipelines {
             .as_ref()
             .expect("BUG: an image filter reaches its pipeline only where the device can build it");
         self.filtered_composite_cache
-            .entry((mode, route))
+            .entry((blend, route))
             .or_insert_with(|| {
                 create_instanced_texture_pipeline(
                     gpu,
                     self.surface_format,
                     layout,
-                    match route {
-                        TexelRoute::Sampled => crate::shaders::TEXTURE_SAMPLED_FILTERED,
-                        TexelRoute::Walked => crate::shaders::TEXTURE_WALKED_FILTERED,
-                    },
+                    &BlendAssembly::of(blend, shader_sources(route, true), self.surface_format),
                     "Filtered decoded image",
-                    mode,
                     Samples::One,
                     PassDepth::None,
                 )
@@ -231,12 +225,9 @@ fn create_image_isolation_pair(
     route: TexelRoute,
     filtered: bool,
 ) -> (GroupLayout, wgpu::RenderPipeline) {
-    let shader = match (route, filtered) {
-        (TexelRoute::Sampled, false) => crate::shaders::TEXTURE_SAMPLED_ISOLATION,
-        (TexelRoute::Sampled, true) => crate::shaders::TEXTURE_SAMPLED_FILTERED_ISOLATION,
-        (TexelRoute::Walked, false) => crate::shaders::TEXTURE_WALKED_ISOLATION,
-        (TexelRoute::Walked, true) => crate::shaders::TEXTURE_WALKED_FILTERED_ISOLATION,
-    };
+    let shader = shader_sources(route, filtered)
+        .isolation
+        .expect("BUG: every texture shader has its isolation assembly");
     let mapping = crate::pipelines::variants::isolation_bind_group_layout(gpu);
     let groups = [
         &layouts.viewport,
@@ -268,36 +259,32 @@ fn create_image_isolation_pair(
     (mapping, pipeline)
 }
 
-/// A pipeline of `layout` drawing [`TextureInstance`]s with `shader`, whose output is
-/// premultiplied, blended by `mode`.
+/// A pipeline of `layout` drawing [`TextureInstance`]s by `assembly`.
 ///
 /// [`TextureInstance`]: crate::record::instancing::TextureInstance
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal texture pipeline builder taking format, layout, source text, blend mode, sample count and pass depth"
-)]
 pub(crate) fn create_instanced_texture_pipeline(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &PipelineLayout,
-    shader_source: ShaderText,
+    assembly: &BlendAssembly,
     pipeline_label: &str,
-    mode: BlendMode,
     samples: Samples,
     depth: PassDepth,
 ) -> wgpu::RenderPipeline {
-    let blend = blend_state_for(mode)
-        .expect("BUG: a texture with an advanced mode composites through an isolated layer");
     create_unit_quad_pipeline(
         gpu,
         layout,
-        &blended_target(surface_format, blend),
+        &[Some(wgpu::ColorTargetState {
+            format: surface_format,
+            blend: assembly.blend_state,
+            write_mask: wgpu::ColorWrites::ALL,
+        })],
         QuadPipelineSpec {
             shader_label: pipeline_label,
             pipeline_label,
-            shader_source,
+            shader_source: assembly.shader,
             vertex_entry: "vs_main",
-            fragment_entry: folded_entry_point(mode, surface_format),
+            fragment_entry: assembly.entry_point,
             instance_layout: crate::record::instancing::TextureInstance::layout(),
             constants: &[],
         },
@@ -306,18 +293,29 @@ pub(crate) fn create_instanced_texture_pipeline(
     )
 }
 
+/// The shader that reads its texels by `route`, with a colour filter where `filtered`.
+const fn shader_sources(route: TexelRoute, filtered: bool) -> &'static CoverageShaderSources {
+    match (route, filtered) {
+        (TexelRoute::Sampled, false) => &crate::shaders::TEXTURE_SAMPLED,
+        (TexelRoute::Sampled, true) => &crate::shaders::TEXTURE_SAMPLED_FILTERED,
+        (TexelRoute::Walked, false) => &crate::shaders::TEXTURE_WALKED,
+        (TexelRoute::Walked, true) => &crate::shaders::TEXTURE_WALKED_FILTERED,
+    }
+}
+
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use flui_painting::paint::BlendMode;
 
     use super::TextureCompositeKey;
     use crate::device::samples::{Samples, StrokeDepth};
+    use crate::pipelines::variants::BlendKey;
     use crate::resources::texture_cache::TexelRoute;
 
-    /// A one-sample composite of `mode` over texels read by `route`.
-    const fn composite(mode: BlendMode, route: TexelRoute) -> TextureCompositeKey {
+    /// A one-sample composite by `blend` over texels read by `route`.
+    const fn composite(blend: BlendKey, route: TexelRoute) -> TextureCompositeKey {
         TextureCompositeKey {
-            mode,
+            blend,
             route,
             samples: Samples::One,
             stroke_depth: StrokeDepth::Absent,
@@ -328,21 +326,24 @@ mod tests {
 
     /// Red-check: leave the route out of the key of a cache, and a count or a comparison fails.
     #[test]
-    fn a_texture_pipeline_is_built_once_for_each_mode_and_route() {
+    fn a_texture_pipeline_is_built_once_for_each_blend_and_route() {
         let device = crate::tests::support::noop_device();
         let mut set = crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8Unorm);
         let mut built = Vec::new();
-        for mode in [BlendMode::SrcOver, BlendMode::Plus] {
+        for blend in [BlendMode::SrcOver, BlendMode::Plus].map(BlendKey::Fixed) {
             for route in ROUTES {
-                let key = composite(mode, route);
+                let key = composite(blend, route);
                 for builds in [1, 0] {
                     let _ = set.texture_composite(&device, key);
                     assert_eq!(set.take_pipeline_builds(), builds, "{key:?}");
-                    let _ = set.filtered_texture_composite(&device, mode, route);
+                    let _ = set.filtered_texture_composite(&device, blend, route);
                     assert_eq!(set.take_pipeline_builds(), builds, "filtered {key:?}");
                 }
                 built.push(set.texture_composite(&device, key).clone());
-                built.push(set.filtered_texture_composite(&device, mode, route).clone());
+                built.push(
+                    set.filtered_texture_composite(&device, blend, route)
+                        .clone(),
+                );
             }
         }
         for route in ROUTES {

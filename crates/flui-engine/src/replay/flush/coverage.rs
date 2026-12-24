@@ -18,13 +18,6 @@ use crate::{
     replay::{ReplayContext, portable_coverage::PreparedCoverage, quad},
     resources::GpuResources,
 };
-use flui_painting::paint::BlendMode;
-
-// Decoded image pipelines have one color output. Even on dual-source devices,
-// destination-sensitive image coverage uses the shared portable compositor.
-pub(super) fn image_needs_portable(mode: BlendMode) -> bool {
-    crate::pipelines::variants::coverage_must_not_fold(mode)
-}
 
 /// Whether `run` is drawn in passes of its own ([`GpuReplay::flush_coverage_run`]): a draw of it
 /// keeps its coverage apart from its colour, or a fill of it asks for them.
@@ -38,7 +31,7 @@ pub(super) fn run_needs_portable(
             run.is_cut_smoothly()
                 && segment.cached_images[range.clone()]
                     .iter()
-                    .any(|draw| image_needs_portable(draw.mode))
+                    .any(|draw| needs_portable(device, draw.mode))
         }
         DrawRun::Tess(range) => {
             run.is_cut_smoothly()

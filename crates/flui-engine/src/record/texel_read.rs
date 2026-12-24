@@ -6,7 +6,7 @@
 //! draw's instance; `texture_image.wgsl` follows it at every pixel and decides nothing
 //! (ADR-0501 §2).
 
-use flui_painting::paint::FilterQuality;
+use flui_painting::paint::{BlendMode, FilterQuality};
 
 /// How a draw filters its image: its [`FilterQuality`] over the levels its texture has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +188,7 @@ const READ_ALONG_Y: u32 = 64;
 const READ_KERNEL_SHIFT: u32 = 7;
 const READ_OPAQUE: u32 = 512;
 const READ_RANGED: u32 = 1024;
+const READ_MODE_SHIFT: u32 = 11;
 const READ_SHARE_SHIFT: u32 = 16;
 const KERNEL_NEAREST: u32 = 1;
 const KERNEL_CUBIC: u32 = 2;
@@ -236,6 +237,16 @@ impl TexelRead {
     pub(crate) const fn through_range(self, ranged: bool) -> Self {
         Self {
             bits: self.bits | if ranged { READ_RANGED } else { 0 },
+            ..self
+        }
+    }
+
+    /// This read in a draw under `mode`, which a pipeline of two blend sources asks the draw for
+    /// (ADR-0527 §2).
+    #[must_use]
+    pub(crate) fn blended(self, mode: BlendMode) -> Self {
+        Self {
+            bits: self.bits | (crate::shaders::keys::weighted_mode_number(mode) << READ_MODE_SHIFT),
             ..self
         }
     }
@@ -315,7 +326,7 @@ mod tests {
     /// The constants the host packs a read with are the ones the shader unpacks it with.
     #[test]
     fn a_read_is_packed_as_the_shader_unpacks_it() {
-        let shader = crate::shaders::TEXTURE_SAMPLED;
+        let shader = crate::shaders::TEXTURE_SAMPLED.weighted;
         for (name, value) in [
             ("READ_LEVEL_MASK", READ_LEVEL_MASK),
             ("READ_POINTS_SHIFT", READ_POINTS_SHIFT),
@@ -323,6 +334,7 @@ mod tests {
             ("READ_KERNEL_SHIFT", READ_KERNEL_SHIFT),
             ("READ_OPAQUE", READ_OPAQUE),
             ("READ_RANGED", READ_RANGED),
+            ("READ_MODE_SHIFT", READ_MODE_SHIFT),
             ("READ_SHARE_SHIFT", READ_SHARE_SHIFT),
             ("KERNEL_BILINEAR", 0),
             ("KERNEL_NEAREST", KERNEL_NEAREST),

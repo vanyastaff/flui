@@ -18,8 +18,9 @@ use crate::{
     pipelines::effects::GradientKind,
     pipelines::samplers::Tiling,
     pipelines::textures::{TextureCompositeKey, texture_bind_group},
+    pipelines::variants::BlendKey,
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::{DrawRun, DrawSegment, ScissorRect},
+    record::command_ir::{CachedImageDraw, DrawRun, DrawSegment, ScissorRect},
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
     resources::{
@@ -28,7 +29,9 @@ use crate::{
         image_range::ImageRangeBinding,
         uniform_pool::DynamicUniformBinding,
     },
+    shaders::keys::BlendSources,
 };
+use flui_painting::paint::BlendMode;
 
 /// An open pass, and what the runs drawn in it read beside it.
 struct OpenPass<'e, 'g> {
@@ -44,7 +47,7 @@ struct OpenPass<'e, 'g> {
 /// Target, sampling, blend mode, and scissor for a texture-batch flush.
 #[derive(Clone, Copy)]
 pub(crate) struct TextureBatchDraw<'a> {
-    pub mode: flui_painting::paint::BlendMode,
+    pub mode: BlendMode,
     /// How the texels of `texture_view` are read.
     pub route: TexelRoute,
     pub target: crate::device::RenderTarget<'a>,
@@ -421,6 +424,8 @@ impl GpuReplay {
         }
 
         let (vp_w, vp_h) = *size;
+        let sources = BlendSources::of(device);
+        let blend_of = |draw: &CachedImageDraw| BlendKey::of_mode(draw.mode, sources);
         let mut active_composite: Option<TextureCompositeKey> = None;
         let mut bound_texture = BoundTexture::None;
         let mut active_scissor: Option<TexelRect> = None;
@@ -448,7 +453,7 @@ impl GpuReplay {
                 };
                 if same_source
                     && next.scissor == first.scissor
-                    && next.mode == first.mode
+                    && blend_of(next) == blend_of(first)
                     && next.route == first.route
                     && next.filter.is_none()
                 {
@@ -461,7 +466,7 @@ impl GpuReplay {
             let clamped = scissor_texels(first.scissor, (vp_w, vp_h), self.attachment_origin);
             if let Some(rect) = clamped {
                 let composite = TextureCompositeKey {
-                    mode: first.mode,
+                    blend: blend_of(first),
                     route: first.route,
                     samples: render_pass.samples(),
                     stroke_depth: render_pass.stroke_depth(),
@@ -516,11 +521,11 @@ impl GpuReplay {
         let mut active_texture: Option<(wgpu::TextureView, Option<ImageRangeBinding>)> = None;
         let mut active_route = TexelRoute::Sampled;
         let mut active_scissor: ScissorRect = None;
-        let mut active_mode = flui_painting::paint::BlendMode::SrcOver;
+        let mut active_mode = BlendMode::SrcOver;
         let mut active_filter = None;
 
         for draw in pending_images {
-            let crate::record::command_ir::CachedImageDraw {
+            let CachedImageDraw {
                 key: texture_id,
                 generation,
                 route,
@@ -803,7 +808,7 @@ impl GpuReplay {
                         Some(route) => pipelines.texture_composite(
                             device,
                             TextureCompositeKey {
-                                mode: flui_painting::paint::BlendMode::SrcOver,
+                                blend: BlendKey::Fixed(BlendMode::SrcOver),
                                 route,
                                 samples,
                                 stroke_depth,
@@ -915,8 +920,9 @@ impl GpuReplay {
             self.texture_batch.len()
         );
 
+        let blend = BlendKey::of_mode(mode, BlendSources::of(device));
         let composite = TextureCompositeKey {
-            mode,
+            blend,
             route,
             samples: crate::device::samples::Samples::One,
             stroke_depth: crate::device::samples::StrokeDepth::Absent,
@@ -945,7 +951,7 @@ impl GpuReplay {
             )
             .clone();
         let pipeline = if filter_binding.is_some() {
-            pipelines.filtered_texture_composite(device, mode, route)
+            pipelines.filtered_texture_composite(device, blend, route)
         } else {
             pipelines.texture_composite(device, composite)
         };

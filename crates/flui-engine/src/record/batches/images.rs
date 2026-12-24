@@ -213,7 +213,7 @@ impl ImageQuad {
         let tint = [red * alpha, green * alpha, blue * alpha, alpha];
         TextureInstance::new(self.bounds, uv, tint)
             .with_quad(self.origin, self.x, self.y)
-            .with_read(read)
+            .with_read(read.blended(ink.mode))
             .with_clip_id(ink.clip_id)
     }
 }
@@ -496,11 +496,7 @@ fn append_image(
             route,
             instance,
             scissor: ink.state.current_scissor(),
-            mode: if ink.mode.is_advanced() {
-                BlendMode::SrcOver
-            } else {
-                ink.mode
-            },
+            mode: ink.mode,
             filter: ink.filter,
         },
     );
@@ -512,8 +508,8 @@ fn append_image(
     );
     segment.recording_result().is_ok()
 }
-/// Places `content`, a sibling [`DrawSegment::try_record_sibling`] kept, after
-/// everything the open segment of `target` recorded so far.
+/// Places `content`, a sibling [`DrawSegment::try_record_sibling`] kept, after everything the
+/// open segment of `target` recorded so far, to be mixed under `mode` with a copy of that.
 fn publish(
     target: &mut RecordTarget<'_>,
     content: DrawSegment,
@@ -521,16 +517,12 @@ fn publish(
     mode: BlendMode,
 ) {
     target.seal();
-    if mode.is_advanced() {
-        target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
-            segment: content.seal(),
-            mode,
-            device_bounds,
-            stage: None,
-        }));
-    } else {
-        target.order.push(DrawItem::Segment(content.seal()));
-    }
+    target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
+        segment: content.seal(),
+        mode,
+        device_bounds,
+        stage: None,
+    }));
 }
 
 impl DrawBatcher {
@@ -571,7 +563,7 @@ impl DrawBatcher {
             return;
         };
         let atlas = loaded.atlas;
-        if !mode.is_advanced() {
+        if target.blends.draws_in_place(mode) {
             if repeat == ImageRepeat::NoRepeat {
                 let Some(quad) = ImageQuad::try_new(matrix, dst, state.fit_edges(dst)) else {
                     return;
@@ -732,7 +724,7 @@ impl DrawBatcher {
                 tint,
                 clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
                 state,
-                mode,
+                mode: BlendMode::SrcOver,
                 filter,
             };
             let mut bounds = None;
@@ -985,7 +977,7 @@ impl DrawBatcher {
         if count == 0 {
             return;
         }
-        if !mode.is_advanced() {
+        if target.blends.draws_in_place(mode) {
             let ink = ImageInk {
                 tint,
                 clip_id: Self::intern_state_clip(target, state),
@@ -1006,7 +998,7 @@ impl DrawBatcher {
                 tint,
                 clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
                 state,
-                mode,
+                mode: BlendMode::SrcOver,
                 filter: None,
             };
             let mut bounds = None;
@@ -1116,7 +1108,7 @@ impl DrawBatcher {
                 }
             }
         };
-        if !mode.is_advanced() {
+        if target.blends.draws_in_place(mode) {
             let clip_id = Self::intern_state_clip(target, state);
             for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
                 let matrix = state.current_transform_matrix() * *transform;
@@ -1149,7 +1141,10 @@ impl DrawBatcher {
                     Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
                     SPRITE,
                 )?;
-                let ink = sprite_ink(index, content_clip_id);
+                let ink = ImageInk {
+                    mode: BlendMode::SrcOver,
+                    ..sprite_ink(index, content_clip_id)
+                };
                 if !loaded.append(content, image, &quad, *src, ink) {
                     return None;
                 }

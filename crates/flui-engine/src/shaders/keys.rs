@@ -137,7 +137,7 @@ impl BlendSources {
         }
     }
 
-    /// Whether a shape, a path or a gradient under `mode` is drawn in the pass of its
+    /// Whether a shape, a path, a gradient or an image under `mode` is drawn in the pass of its
     /// neighbours. One under another mode is drawn apart and mixed with a copy of what is under
     /// it (`DrawItem::AdvancedShape`).
     pub(crate) const fn draws_in_place(self, mode: BlendMode) -> bool {
