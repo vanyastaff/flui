@@ -858,7 +858,7 @@ fn press_and_focus(driver: &mut Driver, steps: &[(&str, &str)]) -> Result<()> {
 }
 
 /// `web_input`: [`input`]'s pointers, wheel and keys, then an input method's composition into the
-/// comment field, every action through the session's path: on the Chrome lane, trusted BiDi input
+/// comment field, every action through the session's path: on the Chrome lane, trusted DevTools input
 /// and the DevTools input method; on the headless target, synthetic input.
 ///
 /// # Errors

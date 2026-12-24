@@ -746,7 +746,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   the browser made for the app's origin in the top frame, checked as the event
   arrives: another site can neither answer a client nor fill the queue. What any
   page writes does not end the link: half a surrogate pair in a string is read as
-  U+FFFD (`browser::message`), and a pipe's message longer than one may be is
+  U+FFFD (`flui_driver::browser::parse`), and a pipe's message longer than one may be is
   skipped; over a WebSocket such a message ends the link, since `tungstenite` reads
   nothing after it. A document the
   browser brings back from its cache would come with connections the relay ended,

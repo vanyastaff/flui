@@ -1,59 +1,503 @@
-//! The `web-input` scenario in a real headless Chrome, through the Chrome lane: the scenario app's
-//! web build (`FLUI_WEB_INPUT_BUNDLE`, the directory `flui build` writes for the web target of
-//! `examples/scenario_app.rs`'s `Controls`) launched by `Driver::launch`, which serves it, starts
-//! the ChromeDriver `CHROMEDRIVER` names (the test never lets the lane fetch one) and opens Chrome
-//! headless, so no window reaches the desktop.
+//! The Chrome lane in a real headless Chrome, which no window of reaches the desktop.
 //!
-//! A host without the build, Chrome or ChromeDriver reports the scenario `cannot_verify`, never a
+//! - The `web-input` scenario: the scenario app's web build (`FLUI_WEB_INPUT_BUNDLE`, the directory
+//!   `flui build` writes for the web target of `examples/scenario_app.rs`'s `Controls`) launched by
+//!   `Driver::launch`.
+//! - Each rule of Chrome the lane rests on, on a page of a few lines that tells what it heard: a table of
+//!   commands (`chrome_lane`) shows what the lane sends, and this what a page makes of it.
+//!
+//! A host without Chrome, or without the build, reports `cannot_verify`, never a
 //! pass and never a silent skip (R33); `FLUI_REQUIRE_CHROME` turns that into a failure, for a job
 //! that provides them.
 
+use flui_driver::coordinates::DevicePoint;
+use flui_driver::lane::{Lane, send_guarded};
+use flui_driver::protocol::geometry::LogicalSize;
+use flui_driver::protocol::input::{ImeAction, PointerButton, PointerDevice};
 use flui_driver::protocol::report::Report;
+use flui_driver::protocol::session::Placement;
 use flui_driver::protocol::verdict::Verdict;
+use flui_driver::steps::OsEvent;
+use flui_driver::testing::chrome::ChromePage;
 use flui_driver::{Artifact, Driver, InputPath, InputPolicy, Launch};
+use serde_json::{Value, json};
 
 use crate::scenarios;
 
+/// Whether this job promises a Chrome and a web build.
+fn is_required() -> bool {
+    std::env::var_os("FLUI_REQUIRE_CHROME").is_some()
+}
+
+/// Reports that `name` did not run here, a failure where the job promised it would.
+fn not_run(name: &str, why: String) {
+    assert!(!is_required(), "FLUI_REQUIRE_CHROME is set: {why}");
+    eprintln!("{name} did not run: {why}");
+    let mut report = Report::new();
+    report.not_run(name, why);
+    assert_eq!(report.verdict(), Verdict::CannotVerify);
+}
+
 #[test]
 fn the_web_input_scenario_runs_in_headless_chrome() {
-    let mut report = Report::new();
-    let required = std::env::var_os("FLUI_REQUIRE_CHROME").is_some();
     let Some(bundle) = std::env::var_os("FLUI_WEB_INPUT_BUNDLE") else {
-        report.not_run(
+        return not_run(
             "web-input",
-            "no web build of the scenario app: set FLUI_WEB_INPUT_BUNDLE",
+            "no web build of the scenario app: set FLUI_WEB_INPUT_BUNDLE".to_owned(),
         );
-        assert!(
-            !required,
-            "FLUI_REQUIRE_CHROME is set and there is no build"
-        );
-        assert_eq!(report.verdict(), Verdict::CannotVerify);
-        return;
     };
-    // Never fetched here: a test reaches no network, so only `CHROMEDRIVER` supplies it.
-    if std::env::var_os("CHROMEDRIVER").is_none() {
-        report.not_run("web-input", "no ChromeDriver named: set CHROMEDRIVER");
-        assert!(
-            !required,
-            "FLUI_REQUIRE_CHROME is set and there is no ChromeDriver"
-        );
-        assert_eq!(report.verdict(), Verdict::CannotVerify);
-        return;
-    }
     let launched = Driver::launch(
         Launch::artifact(Artifact::WasmBundle(bundle.into()))
             .viewport(scenarios::WINDOW.0, scenarios::WINDOW.1),
     );
     let mut driver = match launched {
         Ok(driver) => driver.with_input_policy(InputPolicy::require(InputPath::Os)),
-        Err(error) if error.is_cannot_verify() && !required => {
-            report.not_run("web-input", error.to_string());
-            assert_eq!(report.verdict(), Verdict::CannotVerify);
-            return;
-        }
+        Err(error) if error.is_cannot_verify() => return not_run("web-input", error.to_string()),
         Err(error) => panic!("the web build did not start in headless Chrome: {error}"),
     };
+    let mut report = Report::new();
     driver.run_scenario(&mut report, "web-input", scenarios::web_input);
     assert_eq!(report.lane(), Some("chrome"));
     assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", report.checks());
+}
+
+/// A field over a canvas, 100 CSS pixels down a document that scrolls, whose pixels each differ from their
+/// neighbours', and what the page heard.
+const PAGE: &str = r#"<!doctype html><meta charset="utf-8">
+<style>body { margin: 0; height: 3000px } canvas, textarea { position: absolute; left: 0; top: 100px }
+canvas { width: 400px; height: 300px; touch-action: none } textarea { width: 100px; height: 50px }</style>
+<canvas id="flui-canvas" width="400" height="300"></canvas><textarea></textarea>
+<script>
+const canvas = document.querySelector('canvas');
+const drawn = canvas.getContext('2d');
+drawn.fillStyle = 'rgb(1, 2, 3)'; drawn.fillRect(0, 0, 400, 300);
+drawn.fillStyle = 'rgb(200, 100, 50)'; drawn.fillRect(300, 200, 1, 1);
+globalThis.heard = [];
+const say = (...what) => heard.push(what.join(' '));
+for (const kind of ['pointerdown', 'pointerup', 'pointercancel']) {
+    addEventListener(kind, (e) => say(kind, e.pointerType, e.clientX, e.clientY - 100, e.buttons, e.isTrusted));
+}
+for (const kind of ['dblclick', 'wheel']) { addEventListener(kind, (e) => say(kind, e.deltaY ?? e.detail)); }
+for (const kind of ['keydown', 'keyup']) {
+    addEventListener(kind, (e) => say(kind, e.key, e.code, e.repeat, e.isTrusted));
+}
+for (const kind of ['compositionstart', 'compositionend']) { addEventListener(kind, (e) => say(kind, e.data)); }
+</script>"#;
+
+/// The page in Chrome with the lane on it, its canvas located, and the directory it is served from; `None`, reported, where there is no Chrome.
+fn opened(name: &str) -> Option<(ChromePage, impl Lane + use<>, Placement, tempfile::TempDir)> {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(directory.path().join("index.html"), PAGE).expect("the page");
+    let page = match ChromePage::open(directory.path(), (800, 600)) {
+        Ok(page) => page,
+        Err(error) if error.is_cannot_verify() => {
+            not_run(name, error.to_string());
+            return None;
+        }
+        Err(error) => panic!("the page did not open: {error}"),
+    };
+    let mut lane = page.lane();
+    let placement: Placement = serde_json::from_value(json!({
+        "window": "w1",
+        "size": { "width": 400.0, "height": 300.0 },
+        "scale": 1.0,
+        "visible": true,
+        "focused": true,
+    }))
+    .expect("a placement");
+    assert_eq!(placement.size, LogicalSize::new(400.0, 300.0));
+    lane.locate_window(&placement).expect("the canvas");
+    Some((page, lane, placement, directory))
+}
+
+/// What the page heard since this was asked last.
+fn heard(page: &ChromePage) -> Vec<String> {
+    // Chrome answers a wheel's command before the page hears it, a frame later.
+    const HEARD: &str = "async () => {
+        for (let frame = 0; frame < 2; frame += 1) { await new Promise(requestAnimationFrame); }
+        return heard.splice(0);
+    }";
+    let heard = page.call(HEARD).expect("the page tells what it heard");
+    serde_json::from_value(heard).expect("a list of lines")
+}
+
+fn at(x: i32, y: i32) -> DevicePoint {
+    // The canvas is 100 pixels down.
+    DevicePoint::new(x, y + 100)
+}
+
+fn down(pointer: &str, device: PointerDevice, at: DevicePoint) -> OsEvent {
+    OsEvent::PointerDown {
+        pointer: pointer.into(),
+        device,
+        button: PointerButton::Primary,
+        at,
+    }
+}
+
+fn up(pointer: &str, device: PointerDevice, at: DevicePoint) -> OsEvent {
+    OsEvent::PointerUp {
+        pointer: pointer.into(),
+        device,
+        button: PointerButton::Primary,
+        at,
+    }
+}
+
+fn key(name: &str) -> OsEvent {
+    OsEvent::KeyDown(name.into())
+}
+
+/// The page hears what a person's devices would have made, and what is left down goes up at the end.
+#[test]
+fn a_page_hears_the_events_of_a_persons_devices() {
+    use PointerDevice::{Mouse, Pen, Touch};
+
+    let Some((page, mut lane, _, _served)) = opened("devices") else {
+        return;
+    };
+    let click = || [down("m", Mouse, at(200, 200)), up("m", Mouse, at(200, 200))];
+    let rows: [(&str, Vec<OsEvent>, &[&str]); 7] = [
+        (
+            "a double click",
+            [click(), click()].concat(),
+            &[
+                "pointerdown mouse 200 200 1 true",
+                "pointerup mouse 200 200 0 true",
+                "pointerdown mouse 200 200 1 true",
+                "pointerup mouse 200 200 0 true",
+                "dblclick 2",
+            ],
+        ),
+        (
+            "two clicks far apart in the sequence",
+            [
+                &click()[..],
+                &[OsEvent::Pause(std::time::Duration::from_millis(501))],
+                &click()[..],
+            ]
+            .concat(),
+            &[
+                "pointerdown mouse 200 200 1 true",
+                "pointerup mouse 200 200 0 true",
+                "pointerdown mouse 200 200 1 true",
+                "pointerup mouse 200 200 0 true",
+            ],
+        ),
+        (
+            "a pen left down",
+            vec![down("p", Pen, at(210, 200))],
+            &[
+                "pointerdown pen 210 200 1 true",
+                "pointerup pen 210 200 0 true",
+            ],
+        ),
+        (
+            "two contacts, one lifted and one left down",
+            vec![
+                down("t", Touch, at(220, 200)),
+                down("u", Touch, at(300, 200)),
+                up("t", Touch, at(220, 200)),
+            ],
+            &[
+                "pointerdown touch 220 200 1 true",
+                "pointerdown touch 300 200 1 true",
+                "pointerup touch 220 200 0 true",
+                "pointercancel touch 300 200 0 true",
+            ],
+        ),
+        (
+            "a key held until it repeats, under Control",
+            vec![key("Control"), key("c"), key("c")],
+            &[
+                "keydown Control ControlLeft false true",
+                "keydown c KeyC false true",
+                "keydown c KeyC true true",
+                "keyup c KeyC false true",
+                "keyup Control ControlLeft false true",
+            ],
+        ),
+        (
+            "a digit under Shift",
+            vec![key("Shift"), key("1")],
+            &[
+                "keydown Shift ShiftLeft false true",
+                "keydown ! Digit1 false true",
+                "keyup ! Digit1 false true",
+                "keyup Shift ShiftLeft false true",
+            ],
+        ),
+        (
+            "a wheel",
+            vec![OsEvent::Scroll {
+                at: at(200, 200),
+                delta_x: 0,
+                delta_y: 40,
+            }],
+            &["wheel 40"],
+        ),
+    ];
+    for (what, events, expected) in rows {
+        send_guarded(&mut lane, &events).expect(what);
+        assert_eq!(heard(&page), expected, "{what}");
+    }
+}
+
+/// A cluster of each length lands in the field as it is, and a composition left open leaves the text the
+/// field has selected alone.
+#[test]
+fn a_field_takes_each_cluster_and_a_composition() {
+    let Some((page, mut lane, _, _served)) = opened("text") else {
+        return;
+    };
+    let value = |page: &ChromePage| {
+        page.call("() => document.querySelector('textarea').value")
+            .expect("the field's text")
+    };
+    page.call("() => { document.querySelector('textarea').focus(); }")
+        .expect("the field is focused");
+    let text = "aA!é\u{301}日👍🏽👨\u{200d}👩\u{200d}👧\nb";
+    send_guarded(&mut lane, &[OsEvent::Text(text.into())]).expect("the text is typed");
+    assert_eq!(value(&page), Value::from(text));
+    heard(&page);
+
+    let compose = |action| OsEvent::Composition(action);
+    let set = |text: &str| {
+        compose(ImeAction::SetComposition {
+            text: text.into(),
+            cursor: None,
+            caret_hidden: false,
+        })
+    };
+    let commit = compose(ImeAction::Commit {
+        text: "日本".into(),
+    });
+    send_guarded(&mut lane, &[set("にほ"), set("にほん"), commit]).expect("it composes");
+    assert_eq!(value(&page), Value::from(format!("{text}日本")));
+    assert_eq!(heard(&page), ["compositionstart ", "compositionend 日本"]);
+    // Left open, it is cancelled at the end, and nothing of it stays.
+    send_guarded(&mut lane, &[set("に")]).expect("it composes");
+    assert_eq!(value(&page), Value::from(format!("{text}日本")));
+    // With all of the text selected, a cancel of nothing deletes nothing.
+    page.call("() => { document.querySelector('textarea').select(); }")
+        .expect("the text is selected");
+    send_guarded(&mut lane, &[compose(ImeAction::Cancel)]).expect("nothing to cancel");
+    assert_eq!(value(&page), Value::from(format!("{text}日本")));
+}
+
+/// The canvas's own pixels, however far the document is scrolled.
+#[test]
+fn a_canvas_is_captured_pixel_for_pixel_scrolled_or_not() {
+    let Some((page, mut lane, placement, _served)) = opened("capture") else {
+        return;
+    };
+    for scrolled in [0, 60] {
+        page.call(&format!("() => {{ scrollTo(0, {scrolled}); }}"))
+            .expect("the page scrolls");
+        let image = lane.capture_window(&placement).expect("the canvas");
+        assert_eq!((image.width(), image.height()), (400, 300));
+        for (x, y, color) in [
+            (300, 200, [200, 100, 50, 255]),
+            (299, 200, [1, 2, 3, 255]),
+            (300, 201, [1, 2, 3, 255]),
+            (399, 299, [1, 2, 3, 255]),
+        ] {
+            assert_eq!(
+                image.pixel(x, y),
+                Some(color),
+                "scrolled {scrolled}: {x}, {y}"
+            );
+        }
+    }
+}
+
+/// A page loaded again, or crashed, holds nothing, and takes nothing of what was meant for the one before; a
+/// page of another origin is not the app. A crash waits for no answer.
+#[test]
+fn a_page_that_goes_takes_what_was_held() {
+    let Some((page, mut lane, _, _served)) = opened("reload") else {
+        return;
+    };
+    let shift = OsEvent::KeyDown("Shift".into());
+    let touch = down("finger", PointerDevice::Touch, at(10, 10));
+    let letter = OsEvent::KeyDown("a".into());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let wait_for = |what: &str, is_there: &dyn Fn() -> bool| {
+        while !is_there() {
+            assert!(std::time::Instant::now() < until, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    let events = [shift.clone(), touch.clone(), letter.clone()];
+    lane.check(&events).expect("the lane takes them");
+    lane.send(&shift).expect("Shift is down");
+    lane.send(&touch).expect("a finger is down");
+    page.call("() => { globalThis.isBefore = true; setTimeout(() => location.reload()); }")
+        .expect("the page loads itself again");
+    wait_for("the page never came back", &|| {
+        let is_new = "() => document.readyState === 'complete' && !globalThis.isBefore";
+        page.call(is_new).is_ok_and(|is_new| is_new == true)
+    });
+    lane.send(&OsEvent::KeyUp("Shift".into()))
+        .expect("Shift went with the page before");
+    let refused = lane.send(&letter).expect_err("it was for the page before");
+    assert!(refused.to_string().contains("loaded again"), "{refused}");
+    lane.release_all().expect("nothing is held in the new page");
+    assert_eq!(heard(&page), Vec::<String>::new());
+    let tap = [
+        touch.clone(),
+        up("finger", PointerDevice::Touch, at(10, 10)),
+    ];
+    send_guarded(&mut lane, &tap).expect("the new page takes a finger");
+    send_guarded(&mut lane, &[key("a")]).expect("the new page takes a key");
+    assert_eq!(
+        heard(&page),
+        [
+            "pointerdown touch 10 10 1 true",
+            "pointerup touch 10 10 0 true",
+            "keydown a KeyA false true",
+            "keyup a KeyA false true"
+        ]
+    );
+
+    // Another origin's page is not the app, nor hears of what is let go of; the app's next one is free of it.
+    let href = page.call("() => location.href").expect("where the page is");
+    lane.send(&touch).expect("a finger is down");
+    page.call("() => { setTimeout(() => { location.hostname = 'localhost'; }); }")
+        .expect("the page leaves for another origin");
+    wait_for("a page of another origin is taken for the app", &|| {
+        page.call("() => 1").is_err()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    page.call("() => 1").expect_err("it is not the app");
+    lane.release_all().expect("nothing of the app is there");
+    lane.check(&tap).expect("the lane takes them");
+    let refused = lane.send(&touch).expect_err("nobody is there to take it");
+    assert!(
+        refused.to_string().contains("no document of the app"),
+        "{refused}"
+    );
+    page.navigate(href.as_str().expect("a URL"))
+        .expect("back to the app");
+    wait_for("the app never came back", &|| {
+        page.call("() => document.readyState === 'complete'")
+            .is_ok_and(|is_new| is_new == true)
+    });
+    send_guarded(&mut lane, &tap).expect("the app takes a finger");
+    assert_eq!(
+        heard(&page),
+        [
+            "pointerdown touch 10 10 1 true",
+            "pointerup touch 10 10 0 true"
+        ]
+    );
+}
+
+/// A crashed page's input fails at once with that reason, and nothing is left to release.
+#[test]
+fn a_page_that_crashes_is_told_of_at_once() {
+    let Some((page, mut lane, _, _served)) = opened("crash") else {
+        return;
+    };
+    let shift = OsEvent::KeyDown("Shift".into());
+    lane.check(std::slice::from_ref(&shift))
+        .expect("the lane takes it");
+    lane.send(&shift).expect("Shift is down");
+    page.crash();
+    let started = std::time::Instant::now();
+    let until = started + std::time::Duration::from_secs(5);
+    let refused = loop {
+        match page.call("() => 1") {
+            Err(why) => break why,
+            Ok(_) => assert!(std::time::Instant::now() < until, "it never crashed"),
+        }
+    };
+    assert!(refused.to_string().contains("crashed"), "{refused}");
+    let refused = lane.send(&shift).expect_err("nobody is there to take it");
+    assert!(refused.to_string().contains("crashed"), "{refused}");
+    lane.release_all().expect("nothing is held");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// No process of the browser listens on a port, and none is left, nor its profile, once the session ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_started_chrome_listens_on_nothing_and_leaves_nothing() {
+    use std::path::PathBuf;
+
+    let Some((page, lane, _, _served)) = opened("listeners") else {
+        return;
+    };
+    // Every process, by its directory in `/proc`, its parent, its group and its command line.
+    let processes = || -> Vec<(PathBuf, u32, u32, String)> {
+        std::fs::read_dir("/proc")
+            .expect("the processes")
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let status = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+                // The name, in parentheses, may hold anything.
+                let (_, fields) = status.rsplit_once(") ")?;
+                let mut fields = fields.split(' ').skip(1).map(str::parse::<u32>);
+                let (parent, group) = (fields.next()?.ok()?, fields.next()?.ok()?);
+                let line = std::fs::read(entry.path().join("cmdline")).ok()?;
+                let line = String::from_utf8_lossy(&line).replace('\0', " ");
+                Some((entry.path(), parent, group, line))
+            })
+            .collect()
+    };
+    let listening: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|table| std::fs::read_to_string(table).ok())
+        .flat_map(|table| {
+            table
+                .lines()
+                .map(|line| line.split_whitespace().collect::<Vec<_>>())
+                .filter(|row| row.get(3) == Some(&"0A"))
+                .filter_map(|row| Some(format!("socket:[{}]", row.get(9)?)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(!listening.is_empty(), "the page's server listens, at least");
+    let (group, profile) = processes()
+        .into_iter()
+        .filter(|(_, parent, ..)| *parent == std::process::id())
+        .find_map(|(_, _, group, line)| {
+            let (_, rest) = line.split_once("--user-data-dir=")?;
+            Some((group, rest.split(' ').next()?.to_owned()))
+        })
+        .expect("a browser runs");
+    let is_the_browsers = |of: u32, line: &str| of == group || line.contains(profile.as_str());
+    let mut count = 0;
+    for (process, _, of, line) in processes() {
+        if !is_the_browsers(of, &line) {
+            continue;
+        }
+        count += 1;
+        let sockets = std::fs::read_dir(process.join("fd"))
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok());
+        for socket in sockets {
+            let socket = socket.to_string_lossy().into_owned();
+            assert!(!listening.contains(&socket), "{line} listens");
+        }
+    }
+    assert!(count > 2, "a browser is several processes: {count}");
+    drop((page, lane));
+    assert!(!PathBuf::from(&profile).exists(), "its profile is gone");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let left: Vec<String> = processes()
+            .into_iter()
+            .filter(|(_, _, of, line)| is_the_browsers(*of, line))
+            .map(|(.., line)| line)
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        // Its crash handler, in a group of its own, sees it go and follows.
+        assert!(std::time::Instant::now() < until, "{left:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }

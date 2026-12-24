@@ -2109,7 +2109,6 @@ dependencies = [
  "reis",
  "roxmltree 0.21.2",
  "rustix 1.1.6",
- "rustls",
  "schemars",
  "serde",
  "serde_json",
@@ -2117,12 +2116,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "tungstenite",
- "ureq",
  "web-time",
  "windows 0.62.2",
  "x11rb 0.14.0",
- "zip",
 ]
 
 [[package]]

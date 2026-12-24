@@ -1,62 +1,56 @@
-//! The Chrome lane: a web build of the app in headless Chrome, driven through ChromeDriver's
-//! WebDriver BiDi session (ADR-0238 §5).
+//! The Chrome lane: a web build of the app in headless Chrome, driven through the DevTools protocol over two
+//! pipes that the driver alone holds (ADR-0238 §5, ADR-0530).
 //!
-//! - **Input.** BiDi `input.performActions`, which Chrome delivers as trusted input through its
-//!   own input pipeline (the page sees the events a person's devices make, with user activation):
-//!   the mouse, touch and pen pointers, the wheel and keys, one command per event ([`actions`]), so
-//!   every move is a single step. Text is typed a grapheme cluster at a time ([`keys`]). An input
-//!   method's composition goes through Chrome's DevTools input domain over ChromeDriver's
-//!   `goog:cdp.sendCommand` ([`ime`]), the path an OS input method's text takes; it is the one lane
-//!   that sends compositions.
-//! - **Held input.** A key, a button or a contact is recorded as held once the browser answered
-//!   the command that pressed it, and an open composition once the browser showed it; a command
-//!   the browser did not answer in time (a text's included) leaves what it pressed recorded as
-//!   possibly held. The release of everything cancels an open composition and sends
-//!   `input.releaseActions` whatever the lane recorded, since the browser's own input state is the
-//!   truth; it runs on every exit, and a release the browser refuses fails with
-//!   [`Error::ReleaseFailed`] naming what stays held.
+//! - **Input.** The DevTools input domain, which Chrome delivers as trusted input through its own input
+//!   pipeline (the page sees the events a person's devices make, with user activation): the mouse, touch
+//!   and pen pointers, the wheel, keys, and an input method's composition ([`ime`]), which this lane alone
+//!   sends. Text is typed a grapheme cluster at a time ([`keys`]).
+//! - **Held input.** The protocol takes each event with the state around it, and the lane holds that state
+//!   ([`devices`]): an event is recorded once the browser answered its command, and one it did not answer in
+//!   time as possibly held. Nothing but the lane drives that browser, so a release, which runs on every exit,
+//!   lets go of what is recorded, and fails with [`Error::ReleaseFailed`] naming what stays held. What was
+//!   held in a document that ended is held no more, but a contact, which is cancelled before the next input.
 //! - **Where.** The lane's screen is the page's viewport in device pixels; the window is the
 //!   canvas `#flui-canvas` the web host draws the first window into, located again before every
 //!   sequence, and refused when its size or the page's device pixel ratio is not the window's.
-//! - **Capture.** `browsingContext.captureScreenshot` clipped to the canvas, its base64 bounded and
+//! - **Capture.** `Page.captureScreenshot` clipped to the canvas, its base64 bounded and
 //!   its PNG decoded by the driver's one decoder ([`screenshot`]), a [`crate::pixels::Image`].
-//! - **Isolation.** The browser is always headless (`chromedriver::chrome_args`), so the lane is
+//! - **Isolation.** The browser is always headless ([`crate::browser`]), so the lane is
 //!   isolated and needs no user-activity guard.
 //! - **Reading.** None: the canvas exposes no DOM accessibility tree for FLUI's nodes to a client
 //!   of the browser, so `os_accessibility_tree` and `os_invoke` stay not supported.
 //! - **Replay fidelity.** Positions are exact: one step a move, never interpolated.
-//! - **Process.** The lane's session (`bidi`) owns the browser it runs in: the page's server
-//!   (`page`) and the ChromeDriver (`chromedriver`) end once its last handle went.
+//! - **Process.** The lane's session (`devtools`) owns the browser and the page's server
+//!   (`page`), which end once its last handle went.
 //!
-//! A launch of a web build (`Artifact::WasmBundle`) serves the build, starts the ChromeDriver its
-//! [`ChromeDriverSource`] gives (by default none it would have to download), opens a headless
-//! session at the launch's viewport, installs the page's launch object (the agent's endpoint and
-//! token) with a preload script before the app's module runs, and connects to the page's export
-//! (`connection::bidi`): no URL carries the token.
+//! A launch of a web build (`Artifact::WasmBundle`) serves the build, starts the Chrome of the host at the
+//! launch's viewport, installs the page's launch object (the agent's endpoint and token) with a script that
+//! runs before the app's module, and connects to the page's export (`connection::page`): no URL carries
+//! the token.
 
-pub mod actions;
-pub(crate) mod bidi;
-pub(crate) mod chromedriver;
+pub mod devices;
+pub(crate) mod devtools;
 pub mod ime;
 pub mod keys;
 pub(crate) mod page;
 pub mod screenshot;
 
-pub use self::bidi::{MAX_MESSAGE, MAX_PENDING, PAGE_BYTES, PAGE_ROOM};
+pub use self::devtools::{MAX_MESSAGE, MAX_PENDING, PAGE_BYTES, PAGE_ROOM};
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{ImeAction, PointerButton, PointerDevice};
+use flui_protocol::input::PointerDevice;
 use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
 use flui_protocol::session::{Isolation, Placement};
 use serde_json::{Value, json};
 
-use self::bidi::{COMMAND_TIMEOUT, Failure, PageLines, Session};
-use self::chromedriver::{ChromeDriver, Fetcher};
+use self::devices::{Command, Devices, Release};
+use self::devtools::{COMMAND_TIMEOUT, Failure, PageLines, Posted, Session, returned};
 use self::page::PageServer;
+use crate::browser::{self, Started};
 use crate::coordinates::WindowGeometry;
 
 use crate::error::{Error, Result};
@@ -77,18 +71,29 @@ const SIZE_TOLERANCE: f64 = 1.0;
 /// How far the page's device pixel ratio may be from the window's scale.
 const SCALE_TOLERANCE: f64 = 1e-3;
 
-/// How long a navigation may take to load the page.
+/// How long a browser may take to start and open its tab: a cold start in a fresh profile on a busy machine
+/// takes tens of seconds.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the page may take to load.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Reads the canvas's rect in the viewport and the device pixel ratio; `null` without the canvas.
+/// How many commands of one event are on their way at once: a text's keys are not awaited one by one, and
+/// leave room for the page's connection within [`MAX_PENDING`].
+const BATCH: usize = 32;
+const _: () = assert!(BATCH < MAX_PENDING);
+
+/// Reads the canvas's rect in the viewport, the device pixel ratio and how far the document is scrolled;
+/// `null` without the canvas.
 const LOCATE: &str = "(id) => {
     const canvas = document.getElementById(id);
     if (canvas === null) { return null; }
     const rect = canvas.getBoundingClientRect();
-    return [rect.left, rect.top, rect.width, rect.height, globalThis.devicePixelRatio];
+    return [rect.left, rect.top, rect.width, rect.height, devicePixelRatio, scrollX, scrollY];
 }";
 
-/// Where the canvas is: its top-left and size in CSS pixels, and the device pixel ratio.
+/// Where the canvas is: its top-left in the viewport and its size, in CSS pixels, the device pixel ratio, and
+/// how far the document is scrolled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Canvas {
     left: f64,
@@ -96,112 +101,25 @@ struct Canvas {
     width: f64,
     height: f64,
     ratio: f64,
+    scroll_x: f64,
+    scroll_y: f64,
 }
 
-/// What the lane holds in the page, by name, each recorded once the browser answered.
-#[derive(Debug, Default)]
-struct Held {
-    /// Keys down, in the protocol's spelling.
-    keys: Vec<String>,
-    /// Buttons and contacts down: the pointer's source id and the button.
-    buttons: Vec<(String, PointerButton)>,
-    /// A composition shown and not ended.
-    composing: bool,
-    /// What a command the browser did not answer in time may have pressed.
-    unconfirmed: Vec<String>,
-}
-
-/// How a release that failed names an open composition.
-const COMPOSITION: &str = "an input-method composition";
-
-impl Held {
-    /// The keys, buttons and contacts held, by name, those an unanswered command may have pressed
-    /// included: what `input.releaseActions` lets go of.
-    fn pressed(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.keys.clone();
-        names.extend(
-            self.buttons
-                .iter()
-                .map(|(pointer, button)| format!("{pointer} {}", button.name())),
-        );
-        names.extend(
-            self.unconfirmed
-                .iter()
-                .map(|what| format!("possibly {what}")),
-        );
-        names
-    }
-
-    fn clear_pressed(&mut self) {
-        self.keys.clear();
-        self.buttons.clear();
-        self.unconfirmed.clear();
-    }
-
-    /// Record what `event`, answered by the browser, pressed or released.
-    fn record(&mut self, event: &OsEvent) {
-        match event {
-            OsEvent::KeyDown(key) => self.keys.push(key.clone()),
-            OsEvent::KeyUp(key) => {
-                if let Some(at) = self.keys.iter().position(|held| held == key) {
-                    self.keys.remove(at);
-                }
-            }
-            OsEvent::PointerDown {
-                pointer, button, ..
-            } => {
-                self.buttons.push((pointer.clone(), *button));
-            }
-            OsEvent::PointerUp {
-                pointer, button, ..
-            } => {
-                if let Some(at) = self
-                    .buttons
-                    .iter()
-                    .position(|(held, pressed)| held == pointer && pressed == button)
-                {
-                    self.buttons.remove(at);
-                }
-            }
-            OsEvent::Composition(action) => self.composing = ime::composing_after(action),
-            _ => {}
-        }
-    }
-
-    /// Record what `event`, which the browser did not answer in time, may have pressed or opened:
-    /// a key, a button or the keys typing a text as possibly held (a text's command presses and
-    /// releases each key, and may have stopped between the two), a composition as open, which a
-    /// release cancels either way.
-    fn record_unanswered(&mut self, event: &OsEvent) {
-        match event {
-            OsEvent::KeyDown(key) => self.unconfirmed.push(key.clone()),
-            OsEvent::Text(text) => self.unconfirmed.push(format!("a key typing {text:?}")),
-            OsEvent::PointerDown {
-                pointer, button, ..
-            } => self
-                .unconfirmed
-                .push(format!("{pointer} {}", button.name())),
-            OsEvent::Composition(ImeAction::SetComposition { .. }) => self.composing = true,
-            _ => {}
-        }
-    }
-}
-
-/// The Chrome lane on one tab of a BiDi session: see the [module docs](self).
+/// The Chrome lane on one tab: see the [module docs](self).
 pub struct ChromeLane {
     session: Session,
     canvas: Option<Canvas>,
-    held: Held,
-    /// The DevTools session of the tab, once asked for.
-    devtools: Option<String>,
+    devices: Devices,
+    /// How many documents of the app had ended when `devices` was last used: one more, and what they held
+    /// went with it.
+    documents_ended: u64,
 }
 
 impl std::fmt::Debug for ChromeLane {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChromeLane")
-            .field("context", &self.session.context())
             .field("canvas", &self.canvas)
-            .field("held", &self.held)
+            .field("devices", &self.devices)
             .finish_non_exhaustive()
     }
 }
@@ -209,57 +127,49 @@ impl std::fmt::Debug for ChromeLane {
 impl ChromeLane {
     pub(crate) fn new(session: Session) -> Self {
         Self {
+            documents_ended: session.documents_ended(),
             session,
             canvas: None,
-            held: Held::default(),
-            devtools: None,
+            devices: Devices::new(),
         }
     }
 
     fn locate(&mut self) -> Result<Canvas> {
-        let located = self.session.call_function(
-            LOCATE,
-            None,
-            vec![json!({ "type": "string", "value": CANVAS_ID })],
-            "none",
+        let located = returned(
+            self.session.evaluate(
+                LOCATE,
+                &[Value::from(CANVAS_ID).to_string()],
+                COMMAND_TIMEOUT,
+            ),
+            "Runtime.evaluate",
         )?;
-        let numbers: Option<Vec<f64>> =
-            located
-                .get("value")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(|value| value.get("value").and_then(Value::as_f64))
-                        .collect()
-                });
-        let canvas = match numbers.as_deref() {
-            Some(&[left, top, width, height, ratio])
-                if [left, top, width, height, ratio]
-                    .iter()
-                    .all(|n| n.is_finite())
-                    && ratio > 0.0 =>
-            {
-                Canvas {
-                    left,
-                    top,
-                    width,
-                    height,
-                    ratio,
-                }
-            }
-            _ if located.get("type").and_then(Value::as_str) == Some("null") => {
-                return Err(Error::not_supported(
-                    "window_position",
-                    format!("the page shows no canvas #{CANVAS_ID} to place the window on"),
-                ));
-            }
+        let located = located.get("value").unwrap_or(&Value::Null);
+        if located.is_null() {
+            return Err(Error::not_supported(
+                "window_position",
+                format!("the page shows no canvas #{CANVAS_ID} to place the window on"),
+            ));
+        }
+        let numbers: Vec<f64> = located
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect();
+        let canvas = match *numbers {
+            [left, top, width, height, ratio, scroll_x, scroll_y] if ratio > 0.0 => Canvas {
+                left,
+                top,
+                width,
+                height,
+                ratio,
+                scroll_x,
+                scroll_y,
+            },
             _ => {
-                return Err(Error::Lane {
-                    lane: NAME.to_owned(),
-                    unavailable: false,
-                    message: format!("the page placed its canvas as {located}"),
-                });
+                return Err(lane_error(format!(
+                    "the page placed its canvas as {located}"
+                )));
             }
         };
         self.canvas = Some(canvas);
@@ -268,50 +178,98 @@ impl ChromeLane {
 
     /// The canvas located last; the lane locates it before every sequence.
     fn canvas(&self) -> Result<Canvas> {
-        self.canvas.ok_or_else(|| Error::Lane {
-            lane: NAME.to_owned(),
-            unavailable: false,
-            message: "the window was not located before its input".to_owned(),
-        })
+        self.canvas
+            .ok_or_else(|| lane_error("the window was not located before its input".to_owned()))
     }
 
-    fn compose(&mut self, action: &ImeAction) -> Result<()> {
-        let (method, params) = ime::devtools_command(action)?;
-        let session = self.devtools_session()?;
-        self.session
-            .command(
-                "goog:cdp.sendCommand",
-                json!({ "method": method, "params": params, "session": session }),
-                COMMAND_TIMEOUT,
-            )
-            .map(drop)
-            .map_err(|failure| acting(failure, method))
-    }
-
-    /// The tab's DevTools session, asked of ChromeDriver once.
-    fn devtools_session(&mut self) -> Result<String> {
-        if let Some(session) = &self.devtools {
-            return Ok(session.clone());
+    /// Forgets what a document that ended held.
+    fn follow_document(&mut self) {
+        let ended = self.session.documents_ended();
+        if ended != self.documents_ended {
+            self.documents_ended = ended;
+            self.devices.end_document();
         }
-        let answer = self
-            .session
-            .command(
-                "goog:cdp.getSession",
-                json!({ "context": self.session.context() }),
-                COMMAND_TIMEOUT,
-            )
-            .map_err(|failure| failure.into_error("goog:cdp.getSession"))?;
-        let session = answer
-            .get("session")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Lane {
+    }
+
+    /// Plays the commands of one event, in order and into one document, and answers the first failure with
+    /// its method: nothing is sent past a command that was not handed over.
+    fn play(&self, commands: Vec<Command>) -> std::result::Result<(), (Failure, &'static str)> {
+        let mut commands = commands.into_iter().peekable();
+        while commands.peek().is_some() {
+            let mut posted = Vec::with_capacity(BATCH);
+            for (method, params) in commands.by_ref().take(BATCH) {
+                let command =
+                    self.session
+                        .post_input(method, params, COMMAND_TIMEOUT, self.documents_ended);
+                let is_posted = command.is_ok();
+                posted.push((method, command));
+                if !is_posted {
+                    break;
+                }
+            }
+            for (method, posted) in posted {
+                posted
+                    .and_then(Posted::answer)
+                    .map_err(|failure| (failure, method))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends every release at once, each awaited against one deadline, and records what Chrome took.
+    fn let_go(&mut self, releases: &[Release]) -> Result<()> {
+        let deadline = Instant::now() + COMMAND_TIMEOUT;
+        let mut held = Vec::new();
+        let mut why = None;
+        for batch in releases.chunks(BATCH) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let posted: Vec<_> = batch
+                .iter()
+                .map(|release| {
+                    let (method, params) = release.command.clone();
+                    self.session
+                        .post_input(method, params, left, self.documents_ended)
+                })
+                .collect();
+            for (release, posted) in batch.iter().zip(posted) {
+                match posted.and_then(Posted::answer) {
+                    Ok(_) => self.devices.let_go(release),
+                    Err(Failure::Refused(_)) if release.is_refused_when_idle() => {
+                        self.devices.let_go(release);
+                    }
+                    // A contact is Chrome's own: the next document needs it cancelled.
+                    Err(Failure::NoDocument(_)) if release.is_refused_when_idle() => {}
+                    // What the document held went with it.
+                    Err(Failure::NoDocument(_) | Failure::Gone(_)) => {
+                        self.devices.let_go(release);
+                    }
+                    Err(failure) => {
+                        held.extend(release.what.iter().cloned());
+                        if release.is_left_once_refused() {
+                            self.devices.let_go(release);
+                        }
+                        why.get_or_insert_with(|| failure.into_error(release.command.0));
+                    }
+                }
+            }
+        }
+        match why {
+            None => Ok(()),
+            Some(why) => Err(Error::ReleaseFailed {
                 lane: NAME.to_owned(),
-                unavailable: false,
-                message: "ChromeDriver named no DevTools session for the tab".to_owned(),
-            })?
-            .to_owned();
-        self.devtools = Some(session.clone());
-        Ok(session)
+                held,
+                message: why.to_string(),
+                first: None,
+            }),
+        }
+    }
+}
+
+fn lane_error(message: String) -> Error {
+    Error::Lane {
+        lane: NAME.to_owned(),
+        unavailable: false,
+        message,
     }
 }
 
@@ -381,213 +339,161 @@ impl Lane for ChromeLane {
     }
 
     fn check(&mut self, events: &[OsEvent]) -> Result<()> {
+        self.follow_document();
+        self.devices.begin_sequence();
+        let ratio = self.canvas.map_or(1.0, |canvas| canvas.ratio);
+        // Each event as it would be sent after the ones before it.
+        let mut devices = self.devices.clone();
         for event in events {
-            match event {
-                OsEvent::Composition(action) => drop(ime::devtools_command(action)?),
-                // Every other event is checked by building its command, which sends nothing.
-                other => drop(actions::perform_actions(other, 1.0)?),
-            }
+            devices.commands(event, ratio)?;
+            devices.record(event, ratio);
         }
         Ok(())
     }
 
+    fn waited(&mut self, pause: Duration) {
+        self.devices.record(&OsEvent::Pause(pause), 1.0);
+    }
+
     fn send(&mut self, event: &OsEvent) -> Result<()> {
-        let sent = match event {
-            OsEvent::Composition(action) => self.compose(action),
-            // The run waits it out.
-            OsEvent::Pause(_) => return Ok(()),
-            other => {
-                let Some(actions) = actions::perform_actions(other, self.canvas()?.ratio)? else {
-                    return Ok(());
-                };
-                self.session
-                    .command(
-                        "input.performActions",
-                        json!({ "context": self.session.context(), "actions": actions }),
-                        COMMAND_TIMEOUT,
-                    )
-                    .map(drop)
-                    .map_err(|failure| acting(failure, "input.performActions"))
+        if self.devices.is_touched() {
+            self.let_go(&self.devices.releases())?;
+            if self.devices.is_touched() {
+                return Err(lane_error(
+                    "the page shows no document of the app to take input".to_owned(),
+                ));
             }
-        };
-        match &sent {
-            Ok(()) => self.held.record(event),
-            Err(Error::Timeout { .. }) => self.held.record_unanswered(event),
-            Err(_) => {}
         }
-        sent
+        let ratio = self.canvas()?.ratio;
+        let commands = self.devices.commands(event, ratio)?;
+        let is_one = commands.len() == 1;
+        let sent = self.play(commands);
+        match &sent {
+            Ok(()) => self.devices.record(event, ratio),
+            // The document it was held in took it along.
+            Err((Failure::NoDocument(_), _)) if matches!(event, OsEvent::KeyUp(_)) => return Ok(()),
+            // Refused whole, or never handed over, it changed nothing.
+            Err((Failure::Refused(_) | Failure::Busy, _)) if is_one => {}
+            Err(_) => self.devices.record_unanswered(event, ratio),
+        }
+        sent.map_err(|(failure, method)| acting(failure, method))
     }
 
     fn capture_window(&mut self, placement: &Placement) -> Result<crate::pixels::Image> {
         self.locate_window(placement)?;
         let canvas = self.canvas()?;
-        let shot = self
-            .session
-            .command(
-                "browsingContext.captureScreenshot",
-                json!({
-                    "context": self.session.context(),
-                    "origin": "viewport",
-                    "format": { "type": "image/png" },
-                    "clip": {
-                        "type": "box",
-                        "x": canvas.left,
-                        "y": canvas.top,
-                        "width": canvas.width,
-                        "height": canvas.height,
-                    },
-                }),
-                COMMAND_TIMEOUT,
-            )
-            .map_err(|failure| failure.into_error("browsingContext.captureScreenshot"))?;
+        let shot = self.session.asked(
+            "Page.captureScreenshot",
+            json!({
+                "format": "png",
+                "optimizeForSpeed": true,
+                "captureBeyondViewport": false,
+                "clip": {
+                    // In the document, not the viewport.
+                    "x": canvas.left + canvas.scroll_x,
+                    "y": canvas.top + canvas.scroll_y,
+                    "width": canvas.width,
+                    "height": canvas.height,
+                    "scale": 1,
+                },
+            }),
+            COMMAND_TIMEOUT,
+        )?;
         let data = shot
             .get("data")
             .and_then(Value::as_str)
-            .ok_or_else(|| Error::Lane {
-                lane: NAME.to_owned(),
-                unavailable: false,
-                message: "the browser's screenshot carries no data".to_owned(),
-            })?;
+            .ok_or_else(|| lane_error("the browser's screenshot carries no data".to_owned()))?;
         screenshot::decode(data)
     }
 
     fn release_all(&mut self) -> Result<()> {
-        // Two parts, each run whatever the other came to: the composition, then the keys,
-        // buttons and contacts.
-        let composition = if self.held.composing {
-            match self.compose(&ImeAction::Cancel) {
-                Ok(()) => {
-                    self.held.composing = false;
-                    Ok(())
-                }
-                Err(error) => Err(Error::ReleaseFailed {
-                    lane: NAME.to_owned(),
-                    held: vec![COMPOSITION.to_owned()],
-                    message: error.to_string(),
-                    first: None,
-                }),
-            }
-        } else {
-            Ok(())
-        };
-        // Sent whatever the lane recorded: the browser's own input state is the truth, and a
-        // command that stopped part-way (a text's keys) may have left in it what no answer
-        // reported. The release is idempotent.
-        let pressed = self.held.pressed();
-        let actions = match self.session.command(
-            "input.releaseActions",
-            json!({ "context": self.session.context() }),
-            COMMAND_TIMEOUT,
-        ) {
-            Ok(_) => {
-                self.held.clear_pressed();
-                Ok(())
-            }
-            // A session that ended holds nothing of the lane's any more.
-            Err(Failure::Gone(_)) if pressed.is_empty() => Ok(()),
-            Err(failure) if pressed.is_empty() => Err(failure.into_error("input.releaseActions")),
-            Err(failure) => Err(Error::ReleaseFailed {
+        self.follow_document();
+        let released = self.let_go(&self.devices.releases());
+        let left_open = self.devices.leave_open().map_or(Ok(()), |composition| {
+            Err(Error::ReleaseFailed {
                 lane: NAME.to_owned(),
-                held: pressed,
-                message: failure.into_error("input.releaseActions").to_string(),
+                held: vec![composition],
+                message:
+                    "the browser did not say whether it took the last step of the composition; \
+                              the next change of focus commits it"
+                        .to_owned(),
                 first: None,
-            }),
-        };
-        release_outcome([composition, actions])
+            })
+        });
+        release_outcome([released, left_open])
     }
 }
 
-/// Where a launch's ChromeDriver comes from. The default reaches no network.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum ChromeDriverSource {
-    /// The one the environment names (the `CHROMEDRIVER` file, or the directory
-    /// `CHROMEWEBDRIVER` names), else the one a fetch kept for the installed Chrome's version,
-    /// its SHA-256 checked against its record before it runs. Without either, the lane is one the
-    /// host cannot run, with the install hint.
-    #[default]
-    Installed,
-    /// This file, whatever the environment names.
-    Path(PathBuf),
-    /// As [`Self::Installed`], and on a miss the ChromeDriver fetched over HTTPS from Chrome for
-    /// Testing into the cache: the installed Chrome's version when it is published, else the newest
-    /// release of the same build (`major.minor.build`), kept under the installed version, with the
-    /// binary's SHA-256 and the version fetched recorded beside it.
-    FetchAllowed,
-}
-
-/// A web build at `bundle` launched in headless Chrome: served on the loopback, opened in a
-/// session at `viewport` with the ChromeDriver `source` gives, its launch object holding `token`
-/// installed before its module runs. The session owns the server and the ChromeDriver.
+/// A web build at `bundle` launched in headless Chrome: served on the loopback and opened at `viewport`, its
+/// launch object holding `token` installed before its module runs. The session owns the server and the
+/// browser.
 ///
 /// # Errors
 ///
-/// [`Error::Lane`] marked as a host that cannot run the lane when it has no Chrome or no
-/// ChromeDriver for it; the failure of a step.
+/// [`Error::Lane`], marked as a host that cannot run the lane only when it has no Chrome: one that does not
+/// start is a failure, and so is each step.
 pub(crate) fn launch(
     bundle: &Path,
     viewport: (u32, u32),
     token: &str,
-    source: &ChromeDriverSource,
 ) -> Result<(Session, PageLines)> {
     let page = PageServer::serve(bundle)?;
-    let chrome = chromedriver::installed()?.ok_or_else(|| Error::Lane {
+    let unavailable = |message: String| Error::Lane {
         lane: NAME.to_owned(),
         unavailable: true,
-        message: "no Chrome on this host; set FLUI_CHROME to its executable".to_owned(),
-    })?;
-    let cache = chromedriver::cache_dir().ok_or_else(|| Error::Lane {
-        lane: NAME.to_owned(),
-        unavailable: true,
-        message: "no cache directory to keep ChromeDriver in; set CHROMEDRIVER".to_owned(),
-    })?;
-    let fetcher = Fetcher::chrome_for_testing();
-    let (named, fetch) = match source {
-        ChromeDriverSource::Path(path) => (Some(path.clone()), None),
-        ChromeDriverSource::FetchAllowed => (chromedriver::named_by_environment(), Some(&fetcher)),
-        ChromeDriverSource::Installed => (chromedriver::named_by_environment(), None),
+        message,
     };
-    let path = chromedriver::resolve(&chrome, &cache, named, fetch)?;
-    let mut driver = ChromeDriver::start(&path)?;
-    let url = driver.open_session(Some(&chrome), viewport)?;
-    let url_of_page = page.url();
-    let origin = PageOrigin::of(&url_of_page)
-        .ok_or_else(|| Error::invalid_argument(format!("{url_of_page} is no page's address")))?;
+    let chrome = browser::installed().ok_or_else(|| {
+        unavailable("no Chrome on this host; set FLUI_CHROME to its executable".to_owned())
+    })?;
+    let Started {
+        browser,
+        commands,
+        messages,
+        mut stderr,
+    } = browser::start(&chrome, viewport)?;
+    let url = page.url();
+    let (session, lines) = Session::attach(
+        commands,
+        messages,
+        Some(Box::new((browser, page))),
+        Instant::now() + START_TIMEOUT,
+    )
+    .map_err(|error| {
+        lane_error(format!(
+            "{} did not start: {error}\n{}",
+            chrome.display(),
+            stderr.tail()
+        ))
+    })?;
+    open(&session, &url, viewport, token)?;
+    Ok((session, lines))
+}
+
+/// Opens the app at `url` in the tab of `session`, `token` in its launch object.
+///
+/// # Errors
+///
+/// The browser's; [`Error::InvalidArgument`] for a URL that is no page's.
+pub(crate) fn open(
+    session: &Session,
+    url: &str,
+    (width, height): (u32, u32),
+    token: &str,
+) -> Result<()> {
+    let origin = PageOrigin::of(url)
+        .ok_or_else(|| Error::invalid_argument(format!("{url} is no page's address")))?;
     let preload = page_launch::preload(
         &origin,
         &[
-            (ENDPOINT_EXTRA, crate::connection::bidi::PAGE_EXPORT),
+            (ENDPOINT_EXTRA, crate::connection::page::PAGE_EXPORT),
             (TOKEN_EXTRA, token),
         ],
     );
-    let owned: Box<dyn std::any::Any + Send + Sync> = Box::new((driver, page));
-    let (session, lines) = Session::connect(&url, Some(owned))?;
-
-    let (width, height) = viewport;
-    session
-        .command(
-            "browsingContext.setViewport",
-            json!({
-                "context": session.context(),
-                "viewport": { "width": width, "height": height },
-                "devicePixelRatio": 1,
-            }),
-            COMMAND_TIMEOUT,
-        )
-        .map_err(|failure| failure.into_error("browsingContext.setViewport"))?;
-    session
-        .command(
-            "script.addPreloadScript",
-            json!({ "functionDeclaration": preload, "contexts": [session.context()] }),
-            COMMAND_TIMEOUT,
-        )
-        .map_err(|failure| failure.into_error("script.addPreloadScript"))?;
-    session
-        .command(
-            "browsingContext.navigate",
-            json!({ "context": session.context(), "url": url_of_page, "wait": "complete" }),
-            LOAD_TIMEOUT,
-        )
-        .map_err(|failure| failure.into_error("browsingContext.navigate"))?;
-    Ok((session, lines))
+    session.asked(
+        "Emulation.setDeviceMetricsOverride",
+        json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false }),
+        COMMAND_TIMEOUT,
+    )?;
+    session.open(url, origin, &preload, LOAD_TIMEOUT)
 }

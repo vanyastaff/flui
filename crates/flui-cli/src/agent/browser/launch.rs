@@ -452,23 +452,13 @@ enum NotReached {
     Broken(LinkError),
 }
 
-/// What the shell runs to start a browser on its pipes: a browser reads its commands from
-/// descriptor 3 and writes its messages to descriptor 4, which `std::process` hands no child, so
-/// the shell moves the stdin and stdout it was given there and becomes the browser.
-#[cfg(unix)]
-const ONTO_PIPES: &str = r#"exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null"#;
-
 /// The command that starts `executable` with `arguments`, its stdio as `reach` has it.
 fn command(executable: &Path, reach: Reach, arguments: &[String]) -> Command {
     let mut command = match reach {
         #[cfg(unix)]
         Reach::Pipes => {
-            let mut command = Command::new("/bin/sh");
-            command
-                .args(["-c", ONTO_PIPES])
-                .arg(executable)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped());
+            let mut command = flui_driver::browser::on_pipes(executable);
+            command.stdin(Stdio::piped()).stdout(Stdio::piped());
             command
         }
         Reach::Port => {

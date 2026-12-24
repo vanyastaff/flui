@@ -33,7 +33,7 @@
    │ pixels (capture, baselines, predicates) · trace writer/replayer  │
    │ ┌──────────────┐ ┌──────────────────────────────────────────────┐│
    │ │ transport    │ │ Lane: windows · macos · x11 · wayland ·      ││
-   │ │ socket|bidi  │ │       android · ios_simulator · chrome       ││
+   │ │ socket|page  │ │       android · ios_simulator · chrome       ││
    │ │              │ │ (real input, OS a11y read, OS capture,       ││
    │ └──────┬───────┘ │  launch and process ownership)               ││
    └────────┼─────────┴──────────────────────────────────────────────┘┘
@@ -97,7 +97,7 @@ NDJSON lines of at most 1 MiB on every byte transport. A binary payload (the pix
 one length-prefixed frame right behind the line of the result that announces it (`"blob": {"id", "bytes",
 "media"}`), so an image is never base64-inflated inside a JSON line. Its first byte is zero, which no line
 begins with, so a reader tells the two apart (`flui_protocol::framing::FrameReader`) and one that wants no
-payload passes over it. A page's script takes strings, so there the frame is its base64, since BiDi has
+payload passes over it. A page's script takes strings, so there the frame is its base64, since a page has
 no binary frame either.
 
 ```text
@@ -109,8 +109,8 @@ no binary frame either.
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)
 ```
 
-The shape is BiDi's (`id`/`method`/`params`; result or error; events by name), which the web lane
-speaks anyway. It is not JSON-RPC 2.0: MCP's JSON-RPC lives only in the `flui mcp` adapter. Errors
+The shape is WebDriver BiDi's (`id`/`method`/`params`; result or error; events by name).
+It is not JSON-RPC 2.0: MCP's JSON-RPC lives only in the `flui mcp` adapter. Errors
 keep ADR-0080's object, and ADR-0238 adds four codes:
 
 - `ambiguous`: carries `candidates`, the first 10 outlines.
@@ -436,7 +436,7 @@ follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `kee
 | macOS, Linux | Unix socket in a `0700` directory (existing) | env |
 | iOS Simulator | Unix socket on the host filesystem (the simulator shares it) | `SIMCTL_CHILD_FLUI_AGENT_*` env on `simctl launch` |
 | Android | abstract Unix socket `@flui-agent-<random>` (`interprocess` namespaced name); host side `adb forward tcp:0 localabstract:…` bound to 127.0.0.1 | intent extras `flui.agent.endpoint`, `flui.agent.token` on `am start`, read by the Android runner through the Java view (ADR-0237) |
-| Chrome | BiDi: the driver adds a preload script that installs the launch object (the export's name as the endpoint, and the token) before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a BiDi channel as `onLine`, so each line comes back as a `script.message`, and sends each line with `send` on the connection `connect` answered (`script.callFunction`) | the preload script; no URL parameter carries the token |
+| Chrome | the driver adds a script that installs the launch object (the export's name as the endpoint, and the token) in each new document of the app's origin before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a function that reports each line through a DevTools binding, and sends each line with `send` on the connection `connect` answered (`Runtime.callFunctionOn`), over two pipes nobody else holds (ADR-0530) | the preload script; no URL parameter carries the token |
 | Headless | none: `flui_testing::Headless` calls the runtime's agent in-process; `flui-driver` has no headless lane (ADR-0400 §1) | — |
 
 `FLUI_AGENT_EXIT_ON_DISCONNECT=1` (env or extra) makes a launched app exit when its driver's
@@ -523,8 +523,8 @@ pub trait Connection {
 ```
 
 Below it `Device` has two transports: `SocketConnection` (NDJSON plus blob frames over
-`interprocess`, or over the `adb`-forwarded TCP loopback) and `BidiConnection`
-(`script.callFunction` and `script.message`, with the Chrome lane). A `Device` has a real clock, so
+`interprocess`, or over the `adb`-forwarded TCP loopback) and `PageConnection`
+(the page's export through the DevTools protocol, with the Chrome lane). A `Device` has a real clock, so
 it is not a `VirtualClock`. There is no `headless` feature and no in-process lane in
 `flui-driver`: `flui_testing::Headless` and `flui_app::testing::AppRun` implement the same trait
 over the agent's own conversation (`flui_runtime::agent::Session`, which `flui-runtime` admits to
@@ -631,7 +631,7 @@ event is sent.
 | wayland | libei (`reis`) from a compositor's EIS socket or the RemoteDesktop portal (asked over zbus); keys and text through EI's text interface; portal refusal is cannot-verify | AT-SPI | none: the ScreenCast portal's PipeWire stream needs a C library no Linux build links (`docs/gaps.md`) | same as macos |
 | android | `adb shell input`: a contact held between events through `motionevent` on the touch screen or the mouse (primary button only), keys sent at their release as `keyevent` or `keycombination`, printable ASCII as `input text`, a scroll as `input mouse scroll` in detents; one pointer and no hover, so a second contact is refused. A pen goes through a `uinput` device the lane registers and syncs with (`uinput -` reading JSON lines). `uinput` without root works only on some devices, so it is a probed capability (`uinput_device`): the probe registers, syncs and removes a test device once per session, and the pen answers `not_supported` where it fails; a touchpad's gesture goes through no OS lane (`steps::os_events` refuses it). Which `input` commands exist is read from the device's usage. The app's window (the focused window's frame, by its hash, on the default display) and the display's rotation come from `dumpsys window`, which pauses no accessibility service | `uiautomator dump`, matched to the app's own tree by structure, role (the class table `lane::android::roles`), content description, toggled state where the app's read reports it, enabled state and bounds, since `accesskit_android` sets no `viewIdResourceName`; the tree is read only while no accessibility service runs, on a device or an emulator, since the dump suspends every service; no activation, since UI Automator performs no action (recorded in `docs/gaps.md`) | `exec-out screencap` raw, cut to the window; a pixel format other than RGBA or RGBX is captured again with `-p` and decoded | `adb install`, `am start -W` with extras, `adb forward tcp:0 localabstract:…`, `am force-stop` and the forward removed when the lane ends |
 | ios_simulator | none (D23): every input event is refused as `not_supported` naming `ios_simulator_hid`, with the Xcode and runtime, before anything is sent, until a supported channel exists | AX via `objc2-application-services` on the Simulator's window (Simulator.app, DeviceHub from Xcode 27), which bridges the iOS app's elements under a group that is the device's screen; the window found by its title among the windows on screen and taken by an allow-list every host goes through (the one naming the device's UDID, whatever the others name; else the one naming no UUID, only while no other listed simulator shares the title; any other UUID never; two naming the UDID, or two naming none, refused), the screen among every group within ten levels (an `iOSContentGroup` first, else the shallowest of the app's window's shape), each element's frame placed on the window by the screen's scale, and the elements matched to the app's own tree by role (the trait table `lane::ios_simulator::roles`), label, state and bounds, an ambiguity refused; activation through `AXPress`; the client shared with the macOS lane (`lane::ax`) | `simctl io <udid> screenshot`, its file length and declared size checked against the window before decoding | `simctl install`, `simctl launch --terminate-running-process` with the endpoint and token as `SIMCTL_CHILD_` launch values, `simctl terminate` when the lane ends |
-| chrome | BiDi `input.performActions` (trusted input: mouse, pen, touch, wheel, keys), one command of one instant action an event; IME through `goog:cdp.sendCommand` `Input.imeSetComposition`/`insertText`, the one lane that composes | none yet: the canvas mirrors its tree as an ARIA DOM, which the lane does not read; Chrome's accessibility tree over it (`Accessibility.getFullAXTree` through `goog:cdp`) is where it would | `browsingContext.captureScreenshot` clipped to the canvas | ChromeDriver from `CHROMEDRIVER` (or `CHROMEWEBDRIVER`'s directory) or a cached copy whose SHA-256 matches its record, fetched from Chrome for Testing only when the launch allows it; Chrome always headless; the page served by a loopback server of the lane's own |
+| chrome | the DevTools input domain (trusted input: mouse, pen, touch, wheel, keys), an event at a time from the lane's own record of what is held; IME through `Input.imeSetComposition`/`insertText`, the one lane that composes | none yet: the canvas mirrors its tree as an ARIA DOM, which the lane does not read; Chrome's accessibility tree over it (`Accessibility.getFullAXTree`) is where it would | `Page.captureScreenshot` clipped to the canvas | the Chrome of the host (`FLUI_CHROME` names another), always headless, in a profile of its own, over `--remote-debugging-pipe`; the page served by a loopback server of the lane's own |
 
 ### Determinism of OS lanes
 
@@ -643,7 +643,7 @@ Three rules come from what the interaction work measured.
 - **Single-step moves.** A lane sends every `pointerMove` as one step to its destination,
   separated from the next action by an explicit `pause`. A gesture's path is a sequence of such
   steps generated by the driver, never a single multi-step move left to the OS or browser to
-  interpolate. Chrome interpolates multi-step BiDi moves, which made recordings vary between runs.
+  interpolate. ChromeDriver interpolated multi-step moves, which made recordings vary between runs.
 - **Replay fidelity per lane.** `LaneCapabilities::fidelity` says what a lane reproduces exactly.
   It is recorded in the trace header (ADR-0241) and decides what replay and golden holds compare:
 
@@ -1021,19 +1021,8 @@ or `profiling` build.
 Everything a user needs ships in `flui-driver`, `flui-cli` and the inspector. The rule is
 enforced, not just intended.
 
-- **No network beyond the target.** The driver's dependencies carry no HTTP client except
-  `ureq`, which the `chrome` lane uses for the one ChromeDriver archive fetch and for the WebDriver
-  session a ChromeDriver on the loopback opens. A launch reaches no network unless it allows the
-  fetch (`ChromeDriverSource::FetchAllowed`): by default a host without `CHROMEDRIVER` (or the
-  directory `CHROMEWEBDRIVER` names) and without a cached copy cannot run the lane, with the
-  install hint, which is what `--offline` means. A fetch is HTTPS alone, for the installed
-  Chrome's version, or the newest release of its build when that patch is not published, and
-  records the binary's SHA-256 and the version fetched beside the binary; a cached copy runs only
-  while its hash matches that record, which guards against a torn or replaced file, not against
-  someone who can write the cache. A test in `flui-driver` lists the crate's resolved
-  dependencies and fails on any other network client (`reqwest`, `hyper` clients, telemetry SDKs).
-  Sockets are opened only to loopback, to the `adb`-forwarded port and to the BiDi WebSocket of a
-  local ChromeDriver.
+- **No network beyond the target.** The driver's dependencies carry no HTTP client, which `deny.toml` holds
+  (ADR-0530 §7), and it fetches nothing. Sockets are opened only to loopback and to the `adb`-forwarded port.
 - **No model in a check.** No method in `METHODS` calls out to a model. The `vision` group serves
   images to an agent; it never sends them anywhere. R44's advisory rule keeps an agent's opinion
   out of verdicts.
@@ -1075,7 +1064,7 @@ enforced, not just intended.
 | `windows-gallery` (built on the integration branch, against `examples/interaction_gallery`, both gone) | the **first scenario ported**, on the driver's scenario gallery until `interaction_gallery` returns: its checks by identifier, synthetic by default and OS input as the certification variant |
 | `windows-input` (contract child test + SendInput probe) | scenario: OS mouse, wheel, touch, pen and keys against the scenario gallery, verified through the journal, and a press beside the controls leaving them alone; native recording captured and held against the goldens (`recording.start{native}`) once the driver records native input |
 | `windows-notes` | scenario on a note field (`two_screens` is gone): chords, `VK_PACKET` text, IME through `input.inject`; DPI after resize once the driver resizes a window |
-| `web-input` (BiDi, wasm probe, JS API) | scenario on the chrome target: the same checks through the agent, and the probe's JS API is deleted |
+| `web-input` (wasm probe, JS API) | scenario on the chrome target: the same checks through the agent, and the probe's JS API is deleted |
 | `android-input` (adb, uinput, F-key probe, `status.txt`) | scenario on the android target: lane input, journal verification, `recording.row` events replace F12 flush, and `dumpsys` reads stay as lane helpers (`AndroidLane::shell`) |
 | `macos-*` (Python, Swift, `screencapture`) | scenarios on the macos target; `tools/device-checks/` is deleted |
 | `ios-*` (Swift XCUITest, Python) | scenarios on the ios_simulator target: `ios-input` (the tap and the no-target tap) and `ios-safe-area`; Home and return need a button the lane cannot press, and the `ios-execution` delegate probe's cases drove a probe binary's own protocol, which is no driver scenario |
@@ -1139,7 +1128,7 @@ fixture, with an identifier on every interactive widget.
 - **Agent over a real socket** on Linux CI: a debug example launched by `flui-driver`, driven over
   the socket, killed mid-call (F1). Then the driver is killed, and the test checks that the app
   exits and released its contacts (F2).
-- **Lanes.** Each lane's pure mapping code (coordinates, key vocabulary to the OS keycode, BiDi and
+- **Lanes.** Each lane's pure mapping code (coordinates, key vocabulary to the OS keycode, DevTools and
   uinput serialization) is table-tested on every host. Each lane's live scenario runs on its
   platform. CI runs Linux x11 under Xvfb and Chrome headless; the rest run on the owner's machine
   or devices, and the PR says which ran (AGENTS.md platform rule).
