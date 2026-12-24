@@ -624,7 +624,7 @@ fn shader_fill_descriptor<'a>(
 /// The shader of `program`, between the host's prefix and suffix. It goes with whoever holds it,
 /// never into the table of the engine's own.
 pub(super) fn program_shader(program: &FragmentProgram) -> Shader {
-    Shader::new(program.label(), host_module_source(program).into())
+    Shader::of_program(program.label(), host_module_source(program))
 }
 
 /// Creates the pipeline of `key` over `format` from the program's `shader`.

@@ -12,7 +12,8 @@
   (which rung holds a rule about one crate's sources), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (§5, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (whose `FrameGraph` moves from `GpuResources` to `replay::ReplayResources` under §3 M12)
-- **Revised:** 2026-12-24: the warm-up is `gpu_context`'s, above `blit` (§1, §3 M8).
+- **Revised:** 2026-12-24: the warm-up is `gpu_context`'s, above `blit` (§1, §3 M8); `shaders` is
+  on row 0, below `device`, whose `Shaders` finds a shader by its `ShaderText` (§1)
 - **Sources:** `google/skia@7888148c779c`, `flutter/flutter@3.50.3`, `linebender/vello@237b71a3e096`,
   `bevyengine/bevy@v0.17.0`, cited inline
 
@@ -80,8 +81,8 @@ each other. The crate root (`lib.rs`) sits above every row.
 
 | Row | Modules | What lives there |
 |---|---|---|
-| 0 | `error`, `pixel_space`, `pulse` | the error type and `BackendFailure`, pixel spaces, the signs of life a thread gives an owner that waits for it (ADR-0305 §9) |
-| 1 | `shaders`, `device` | WGSL sources and the shader variant keys (`PipelineKey`, `CoverageShaderSources`); the device, queue, domain, adapter and backend choice, instance policy, GPU timers, phase clock (`Phase`, `PhaseClock`, `ContentPhases`), `ClearColor`, `Samples` (and `StrokeDepth` when added), device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
+| 0 | `error`, `pixel_space`, `pulse`, `shaders` | the error type and `BackendFailure`, pixel spaces, the signs of life a thread gives an owner that waits for it (ADR-0305 §9), WGSL sources (`ShaderText`) and the shader variant keys (`PipelineKey`, `CoverageShaderSources`) |
+| 1 | `device` | the device, queue, domain, adapter and backend choice, instance policy, GPU timers, phase clock (`Phase`, `PhaseClock`, `ContentPhases`), `ClearColor`, `Samples` (and `StrokeDepth` when added), device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
 | 2 | `resources` | pools, the image texture cache and atlas, mipmaps, KTX2, external textures, the glyph atlas, memory admission |
 | 3 | `record` | the Command IR and every datum it names (stage ids, spatial ops, clip-chain masks, filter descriptors, the layer compositor), the state stack, batches, tessellation, the recording and path caches, and the stage geometry the lowering and replay share |
 | 4 | `pipelines` | what is kept between runs (`PipelineStore`, `PIPELINE_CACHE`), program registration (`ProgramDraws`, `ProgramTable`), and the variant, run, effect, texture and fragment-program builders over `record`'s vertex formats |

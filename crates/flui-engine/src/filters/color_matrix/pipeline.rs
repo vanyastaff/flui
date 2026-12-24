@@ -149,7 +149,7 @@ impl ColorMatrixPipeline {
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Color Matrix Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout)],
-                wgsl: crate::shaders::COLOR_MATRIX,
+                shader: crate::shaders::COLOR_MATRIX,
                 surface_format,
                 constants: &[],
             },

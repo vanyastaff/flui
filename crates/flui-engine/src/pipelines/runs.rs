@@ -4,8 +4,6 @@
 //! A pass draws at four samples when its runs hold tessellated geometry, and
 //! every run kind in such a pass binds a pipeline of that count (ADR-0454 §1).
 
-use std::borrow::Cow;
-
 use crate::device::{
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::PipelineDevice,
@@ -130,7 +128,7 @@ impl RunPipeline {
         samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> wgpu::RenderPipeline {
-        let (layout, label, source, instance_layout) = match self {
+        let (layout, label, shader_source, instance_layout) = match self {
             Self::Rect => (
                 &layouts.shape_clipped,
                 "Instanced Rect Pipeline",
@@ -199,7 +197,7 @@ impl RunPipeline {
             QuadPipelineSpec {
                 shader_label: label,
                 pipeline_label: label,
-                shader_source: Cow::Borrowed(source),
+                shader_source,
                 vertex_entry: "vs_main",
                 instance_layout,
                 constants: &[],
@@ -237,7 +235,7 @@ impl EarlyZPipeline {
     ) -> wgpu::RenderPipeline {
         use wgpu::BlendState;
 
-        let (layout, label, source, instance_layout, blend) = match self {
+        let (layout, label, shader_source, instance_layout, blend) = match self {
             Self::OpaqueRect => (
                 &layouts.shape,
                 "Instanced Rect Opaque Early-Z Pipeline",
@@ -307,7 +305,7 @@ impl EarlyZPipeline {
             QuadPipelineSpec {
                 shader_label: label,
                 pipeline_label: label,
-                shader_source: Cow::Borrowed(source),
+                shader_source,
                 vertex_entry: "vs_main",
                 instance_layout,
                 constants: &[],

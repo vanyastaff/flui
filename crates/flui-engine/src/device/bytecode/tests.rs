@@ -306,7 +306,7 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
             entry(5, BindingType::Sampler(SamplerBindingType::Comparison)),
         ])),
     ];
-    let shader = Shader::new(
+    let shader = Shader::of_program(
         "registers",
         "
         @group(0) @binding(0) var<uniform> moved: vec4<f32>;
@@ -328,7 +328,7 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         }"
         .into(),
     );
-    let parsed = Parsed::read(shader.wgsl()).expect("naga reads it");
+    let parsed = Parsed::read(&shader.wgsl()).expect("naga reads it");
     let fragment = ParsedStage {
         parsed: &parsed,
         stage: Stage::new(&shader, "fs"),

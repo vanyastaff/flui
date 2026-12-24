@@ -11,6 +11,7 @@ use crate::{
     },
     graph::PassTarget,
     resources::uniform_pool::UniformPool,
+    shaders::ShaderText,
 };
 
 /// Shared `ClampToEdge` nearest and bilinear samplers reused across all
@@ -51,7 +52,7 @@ impl FilterSamplers {
 pub(crate) struct FullscreenPipelineSpec<'a> {
     pub(crate) label: &'static str,
     pub(crate) bind_group_layouts: &'a [Option<&'a GroupLayout>],
-    pub(crate) wgsl: &'static str,
+    pub(crate) shader: ShaderText,
     pub(crate) surface_format: wgpu::TextureFormat,
     pub(crate) constants: &'a [(&'a str, f64)],
 }
@@ -107,7 +108,7 @@ pub(crate) fn create_fullscreen_replace_pipeline(
     spec: FullscreenPipelineSpec<'_>,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = gpu.pipeline_layout(spec.label, spec.bind_group_layouts);
-    let shader = gpu.shader(spec.label, spec.wgsl);
+    let shader = gpu.shader(spec.label, spec.shader);
     create_fullscreen_replace_pipeline_from_module(
         gpu,
         &pipeline_layout,
@@ -224,7 +225,8 @@ mod tests {
             ("MORPHOLOGY", shaders::MORPHOLOGY),
             ("RESAMPLE", shaders::RESAMPLE),
         ];
-        for (name, wgsl) in fullscreen {
+        for (name, shader) in fullscreen {
+            let wgsl = shader.wgsl();
             assert!(
                 wgsl.contains("@builtin(vertex_index)"),
                 "{name} must synthesize fullscreen vertices from @builtin(vertex_index)"
@@ -234,13 +236,13 @@ mod tests {
                 "{name} must not retain a 6-vertex quad lookup array"
             );
         }
-        for (name, wgsl) in [
+        for (name, shader) in [
             ("LUT_1D", shaders::LUT_1D),
             ("LUT_3D", shaders::LUT_3D),
             ("RESAMPLE", shaders::RESAMPLE),
         ] {
             assert_eq!(
-                wgsl.matches("@location(").count(),
+                shader.wgsl().matches("@location(").count(),
                 1,
                 "{name} reads pixel position directly and must emit only the fragment @location(0) target"
             );

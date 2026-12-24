@@ -481,6 +481,7 @@ mod tests {
         },
         replay::pipeline_set::PipelineSet,
         resources::texture_cache::TexelRoute,
+        shaders::ShaderText,
         shaders::keys::{PORTER_DUFF_MODES, PipelineKey},
         tests::support,
     };
@@ -712,7 +713,7 @@ mod tests {
             find_all(&mut set, &device, DeferredPipeline::LIKELY);
             let compiled = watch.take_compiled();
             assert_eq!(compiled.len(), LIKELY_SHADERS, "{features:?}");
-            let holds = |wgsl: &str| compiled.iter().any(|text| text == wgsl);
+            let holds = |shader: ShaderText| compiled.iter().any(|text| *text == shader.wgsl());
             for sources in [
                 crate::shaders::SHAPE,
                 crate::shaders::SHAPE_INSTANCED,

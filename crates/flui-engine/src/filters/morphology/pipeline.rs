@@ -104,7 +104,7 @@ impl MorphologyPipeline {
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Morphology Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout)],
-                wgsl: crate::shaders::MORPHOLOGY,
+                shader: crate::shaders::MORPHOLOGY,
                 surface_format,
                 constants: &[],
             },

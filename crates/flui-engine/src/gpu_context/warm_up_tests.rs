@@ -922,7 +922,8 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     assert_eq!(context.builds().pipelines, table.pipelines());
     let mut compiled = table.watch.take_compiled();
     // A program nobody registered is compiled by each set that draws it.
-    compiled.retain(|text| !text.starts_with(crate::shaders::FRAGMENT_PROGRAM_PREFIX));
+    let program = crate::shaders::FRAGMENT_PROGRAM_PREFIX.wgsl();
+    compiled.retain(|text| !text.starts_with(&*program));
     let texts: rustc_hash::FxHashSet<_> = compiled.iter().collect();
     assert_eq!(compiled.len(), texts.len(), "a shader compiled twice");
 }

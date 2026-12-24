@@ -1,20 +1,23 @@
 //! The one seam through which layouts, shaders and render pipelines are created
 //! (ADR-0513 §1, ADR-0456 §5, ADR-0458 §3 M7).
 
+use std::cell::Cell;
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use std::sync::Arc;
-use std::{borrow::Cow, cell::Cell};
 
-use crate::device::{
-    built_once::Found,
-    pipeline_descriptor::{PipelineDescriptor, Stage},
-    pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
-    shader::Shader,
-};
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::{
     bytecode::{Bytecode, LeftToWgpu, Stages},
     frame_errors,
+};
+use crate::{
+    device::{
+        built_once::Found,
+        pipeline_descriptor::{PipelineDescriptor, Stage},
+        pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
+        shader::Shader,
+    },
+    shaders::ShaderText,
 };
 
 /// The compiled code of a device's pipelines that is kept from one run to the next. A clone
@@ -146,11 +149,11 @@ impl<'a> PipelineDevice<'a> {
         self.source.clone()
     }
 
-    /// The shader of `wgsl`, one of the engine's own: the same one whichever pipeline of the
+    /// The shader of `text`, one of the engine's own: the same one whichever pipeline of the
     /// device asks, called `label` by the first. It is compiled with the first pipeline created
     /// from it.
-    pub(crate) fn shader(self, label: &str, wgsl: impl Into<Cow<'static, str>>) -> Shader {
-        self.source.table.shaders().shader(label, wgsl.into())
+    pub(crate) fn shader(self, label: &str, text: ShaderText) -> Shader {
+        self.source.table.shaders().shader(label, text)
     }
 
     /// The layout of a bind group of `entries`: created under `label` the
@@ -221,7 +224,7 @@ impl<'a> PipelineDevice<'a> {
             let made = stage.shader.module(self.device);
             #[cfg(all(test, feature = "testing"))]
             if made.1 == Found::Built {
-                self.source.table.watch.compiled(stage.shader.wgsl());
+                self.source.table.watch.compiled(&stage.shader.wgsl());
             }
             made.0
         };
@@ -407,7 +410,9 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
 
-    use super::{Bytecode, KeptCode, PipelineDescriptor, PipelineSource, PipelineTable, Stage};
+    use super::{
+        Bytecode, KeptCode, PipelineDescriptor, PipelineSource, PipelineTable, ShaderText, Stage,
+    };
     use crate::{
         device::{bytecode::Compiler, domain::DeviceDomain},
         tests::support,
@@ -420,9 +425,11 @@ mod tests {
         let gpu = source.ahead(&device);
         let shader = gpu.shader(
             "two targets",
-            "struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }
+            ShaderText::Piece(
+                "struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }
                 @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
                 @fragment fn fs() -> Out { return Out(vec4<f32>(1.0), vec4<f32>(1.0)); }",
+            ),
         );
         let targets = blends.map(|blend| {
             Some(wgpu::ColorTargetState {
@@ -508,7 +515,9 @@ mod tests {
     fn build_of_samples(gpu: super::PipelineDevice<'_>, samples: u32) {
         let shader = gpu.shader(
             "samples",
-            "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
+            ShaderText::Piece(
+                "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
+            ),
         );
         let _pipeline = gpu.render_pipeline(
             &gpu.pipeline_layout("samples", &[]),

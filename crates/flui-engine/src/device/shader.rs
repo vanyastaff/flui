@@ -7,9 +7,12 @@ use std::{
     sync::Arc,
 };
 
-use crate::device::built_once::{BuiltOnce, Found, Interned};
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::bytecode::hlsl::{NotWritten, Parsed};
+use crate::{
+    device::built_once::{BuiltOnce, Found, Interned},
+    shaders::ShaderText,
+};
 
 /// A shader of one device: its WGSL, and the module wgpu compiled it to, once a pipeline needed
 /// one.
@@ -19,10 +22,19 @@ use crate::device::bytecode::hlsl::{NotWritten, Parsed};
 #[derive(Clone, Debug)]
 pub(crate) struct Shader(Arc<Compiled>);
 
+/// Where the WGSL of a shader is.
+#[derive(Debug)]
+enum Text {
+    /// Linked into every application, its pieces apart.
+    Engine(ShaderText),
+    /// An application's program between the host's prefix and suffix.
+    Program(Box<str>),
+}
+
 #[derive(Debug)]
 struct Compiled {
     label: Box<str>,
-    wgsl: Cow<'static, str>,
+    text: Text,
     module: BuiltOnce<wgpu::ShaderModule>,
     /// What naga read of the text, where a stage of it was asked for as bytecode.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
@@ -44,12 +56,17 @@ impl Hash for Shader {
 }
 
 impl Shader {
-    /// `wgsl`, which is not compiled yet. The engine's own shaders come from
-    /// [`Shaders::shader`]; an application's program goes with whoever holds it.
-    pub(crate) fn new(label: &str, wgsl: Cow<'static, str>) -> Self {
+    /// An application's program of `wgsl`, which goes with whoever holds it. The engine's own
+    /// shaders come from [`Shaders::shader`].
+    pub(crate) fn of_program(label: &str, wgsl: String) -> Self {
+        Self::new(label, Text::Program(wgsl.into()))
+    }
+
+    /// The shader of `text`, which is not compiled yet.
+    fn new(label: &str, text: Text) -> Self {
         Self(Arc::new(Compiled {
             label: label.into(),
-            wgsl,
+            text,
             module: BuiltOnce::default(),
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
             parsed: BuiltOnce::default(),
@@ -62,9 +79,13 @@ impl Shader {
         &self.0.label
     }
 
-    /// The text, which a device that is handed bytecode never compiles.
-    pub(crate) fn wgsl(&self) -> &str {
-        &self.0.wgsl
+    /// The text. One of the engine's own is joined anew each time, so it is asked for where it is
+    /// read: by wgpu, or by naga for bytecode.
+    pub(crate) fn wgsl(&self) -> Cow<'_, str> {
+        match &self.0.text {
+            Text::Engine(text) => text.wgsl(),
+            Text::Program(wgsl) => Cow::Borrowed(wgsl),
+        }
     }
 
     /// What naga reads of the text, once for every stage and pipeline.
@@ -73,7 +94,7 @@ impl Shader {
         let (parsed, _) = self
             .0
             .parsed
-            .get_or_build(|| Parsed::read(self.wgsl()).map(Arc::new));
+            .get_or_build(|| Parsed::read(&self.wgsl()).map(Arc::new));
         parsed
     }
 
@@ -88,7 +109,7 @@ impl Shader {
             )]
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(&self.0.label),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(self.wgsl())),
+                source: wgpu::ShaderSource::Wgsl(self.wgsl()),
             })
         })
     }
@@ -98,15 +119,15 @@ impl Shader {
 /// format and thread compiles it once. A clone names the same table.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Shaders {
-    by_text: Interned<Cow<'static, str>, Shader>,
+    by_text: Interned<ShaderText, Shader>,
 }
 
 impl Shaders {
-    /// The shader of `wgsl`, called `label` by whoever asks for it first.
-    pub(crate) fn shader(&self, label: &str, wgsl: Cow<'static, str>) -> Shader {
+    /// The shader of `text`, called `label` by whoever asks for it first.
+    pub(crate) fn shader(&self, label: &str, text: ShaderText) -> Shader {
         let (shader, _) = self
             .by_text
-            .get_or_build(wgsl.clone(), || Shader::new(label, wgsl));
+            .get_or_build(text, || Shader::new(label, Text::Engine(text)));
         shader
     }
 

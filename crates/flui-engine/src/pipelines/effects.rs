@@ -8,8 +8,6 @@
 //! All of them are specs over [`crate::pipelines::unit_quad::create_unit_quad_pipeline`],
 //! the shared unit-quad instanced constructor.
 
-use std::borrow::Cow;
-
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
@@ -174,7 +172,7 @@ impl GradientPipelines {
                     QuadPipelineSpec {
                         shader_label: kind.pipeline_label(),
                         pipeline_label: kind.pipeline_label(),
-                        shader_source: assembly.wgsl,
+                        shader_source: assembly.shader,
                         vertex_entry: "vs_main",
                         instance_layout: kind.instance_layout(),
                         constants: assembly.constants,
@@ -207,7 +205,7 @@ impl GradientPipelines {
                     QuadPipelineSpec {
                         shader_label: "Gradient isolation shader",
                         pipeline_label: "Gradient isolation pipeline",
-                        shader_source: Cow::Borrowed(kind.shader_sources().isolation),
+                        shader_source: kind.shader_sources().isolation,
                         vertex_entry: "vs_isolation",
                         instance_layout: kind.instance_layout(),
                         constants: &[],
