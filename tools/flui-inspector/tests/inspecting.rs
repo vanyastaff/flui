@@ -688,8 +688,6 @@ fn the_frames_of_another_window_are_shown_while_the_app_is_not_followed() {
     t.finish();
 }
 
-/// The app has shown so many frames since that the chosen one is out of the strip: it is told
-/// still, and the keys go on from before the first one that is kept.
 /// What led to a frame is asked of the app once; an app that was too busy to answer is asked
 /// again, though it told nothing new.
 #[test]
@@ -705,6 +703,8 @@ fn an_app_that_was_too_busy_to_name_the_code_is_asked_again() {
     t.finish();
 }
 
+/// The app has shown so many frames since that the chosen one is out of the strip: it is told
+/// still, and the keys go on to the first one that is kept.
 #[test]
 fn a_chosen_frame_stays_told_after_the_strip_let_it_go() {
     let (mut app, mut t) = inspecting();
