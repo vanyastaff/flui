@@ -123,6 +123,9 @@ pub(crate) enum GlyphSlotKind {
     Color,
     /// 4-byte 3-channel MSDF distance field on the colour page (`Rgba8Unorm`).
     Msdf,
+    /// 4-byte coverage of a pixel's three stripes on the colour page (`Rgba8Unorm`), the
+    /// mask's in green (ADR-0528 §1).
+    Stripes,
 }
 
 impl GlyphSlotKind {
@@ -132,6 +135,7 @@ impl GlyphSlotKind {
             GlyphContent::Mask => Self::Mask,
             GlyphContent::Color => Self::Color,
             GlyphContent::Msdf => Self::Msdf,
+            GlyphContent::Subpixel => Self::Stripes,
         }
     }
 
@@ -139,7 +143,7 @@ impl GlyphSlotKind {
     const fn page(self) -> PageKind {
         match self {
             Self::Mask => PageKind::Mask,
-            Self::Color | Self::Msdf => PageKind::Color,
+            Self::Color | Self::Msdf | Self::Stripes => PageKind::Color,
         }
     }
 }

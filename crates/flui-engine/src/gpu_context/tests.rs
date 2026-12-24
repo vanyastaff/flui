@@ -1713,6 +1713,44 @@ fn a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipeli
     assert!(warmup.has_ordered(Order::Overlays(formats.presented)));
 }
 
+/// A window is ordered the glyph pipelines of stripes once it is given an order of them, not
+/// before, and draws none where its frames are brought to the display's primaries by a blit,
+/// which makes each channel from all three (ADR-0528 §3, §4). Its next frame after a change is
+/// drawn whole; an order given twice changes nothing.
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[test]
+fn a_window_is_ordered_the_pipelines_of_its_displays_stripes() {
+    use crate::executor::RasterBackend;
+    use crate::gpu_context::pipeline_warmup::Order;
+    use flui_platform::SubpixelOrder::Rgb;
+
+    let is_ordered = |context: &mut GpuContext, slot| {
+        let (window, gpu) = context.window_slot(slot).expect("a window");
+        let formats = window.expected_formats(&gpu).expect("it holds a surface");
+        let warmup = context.warmup.as_ref();
+        warmup.is_some_and(|warmup| warmup.has_ordered(Order::Stripes(formats.working)))
+    };
+    let (mut context, slot, _) = noop_context_with_a_wide_gamut_window((32, 16));
+    let (window, _) = context.window_slot(slot).expect("a window");
+    window.settle_presented();
+    for (order, repaints) in [(None, false), (Some(Rgb), true), (Some(Rgb), false)] {
+        RasterBackend::set_subpixels(&mut context, slot, order);
+        assert_eq!(is_ordered(&mut context, slot), order.is_some());
+        let (window, _) = context.window_slot(slot).expect("a window");
+        assert_eq!(window.stripes(), order);
+        assert_eq!(window.needs_frame(), repaints, "{order:?}");
+        window.settle_presented();
+    }
+
+    let (mut context, slot, wide) = noop_context_with_a_wide_gamut_window((32, 16));
+    RasterBackend::set_display_color(&mut context, slot, wide)
+        .expect("the surface offers Display P3");
+    RasterBackend::set_subpixels(&mut context, slot, Some(Rgb));
+    let (window, _) = context.window_slot(slot).expect("a window");
+    assert_eq!(window.stripes(), None);
+    assert!(!is_ordered(&mut context, slot), "nothing for a wide gamut");
+}
+
 /// A panic while a slot's pipelines are ordered is no failure of the
 /// operation that ordered them: the colour change answers what its configure
 /// answered, and the next order is given as if nothing happened.

@@ -245,6 +245,7 @@ fn a_caret_frame_copies_its_rect_on_the_swapchain_host_and_on_the_capture_host()
             painter,
             offscreen: blitter,
             output: OutputEncoding::Identity,
+            stripes: None,
             scene,
             clear: ClearColor::offscreen(scene.version().background()),
         };

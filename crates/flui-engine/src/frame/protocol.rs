@@ -365,7 +365,6 @@ impl FrameProtocol {
     }
 
     /// Owes a full repaint.
-    #[cfg(test)]
     pub(crate) fn mark_full_repaint(&mut self) {
         self.damage.mark_full(RASTER_RESET);
     }

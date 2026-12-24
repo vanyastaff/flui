@@ -12,7 +12,7 @@ use flui_foundation::{
     memory::MemoryPressureLevel,
 };
 use flui_layer::SceneSnapshot;
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
 
 use super::{SlotId, snapshot::SnapshotTicket};
 use crate::{FrameLatency, PendingSurface, SurfaceColor};
@@ -297,6 +297,11 @@ pub enum SlotChange {
     /// the window moved to another display (ADR-0256 §6). An offscreen slot
     /// ignores it.
     DisplayColor(DisplayColor),
+    /// How the stripes of the window's pixels stand from now on, for its text to take where the
+    /// place under it is opaque; `None` for a window whose text is grayscale: its display has
+    /// none, the user wants none, or its pixels are not the display's one to one (ADR-0528 §4).
+    /// An offscreen slot ignores it.
+    Subpixels(Option<SubpixelOrder>),
     /// How many frames the window's swapchain holds ahead of the display. An
     /// offscreen slot ignores it.
     FrameLatency(FrameLatency),

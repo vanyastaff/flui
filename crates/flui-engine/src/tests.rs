@@ -122,6 +122,8 @@ mod stroke_tiles_readback;
 #[cfg(feature = "testing")]
 mod svg_glyph_readback;
 #[cfg(feature = "testing")]
+mod text_stripes_readback;
+#[cfg(feature = "testing")]
 mod text_zoom_readback;
 #[cfg(feature = "testing")]
 mod texture_generations;

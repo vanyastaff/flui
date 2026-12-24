@@ -157,7 +157,8 @@ paint or `SVG ` glyph reads it (ADR-0476 §1), and none for a shadow.
   changes only alpha, rasterises nothing again.
 - Neutral: whether Apple hosts need another table is the parity row "Text weight against the
   platform's own text" (`docs/platform-parity.md`).
-- Neutral: LCD masks are decided by ADR-0475 (text stays grayscale) and SVG glyphs by ADR-0476.
+- Neutral: the coverage of a display's stripes, corrected a channel at a time, is decided by ADR-0528 and
+  SVG glyphs by ADR-0476.
 
 ### Confirmation
 
