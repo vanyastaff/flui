@@ -366,10 +366,10 @@ Iced asks for, begins at 8 MiB and stops at 64.
 **Direct3D 12 takes the room of every descriptor** as the device is created: `max_non_sampler_bindings`, a million by
 default, 32 or 64 bytes each. The engine asks for four for each of the 65 536 objects its domain prepares at most
 (`MAX_BOUND_RESOURCES`). wgpu loses the device that runs out of them, so what a draw binds for itself is admitted first:
-a fill with a shader, a layer's filters and its composite, a card of a 3D scene, a clip mask. A frame that would need
-more is refused by the domain. The widest group, of an application's program with its images, holds seven descriptors
-and is admitted as two objects. The groups kept with a texture (an image, a page of glyphs, a mip level) are as many as
-the textures, whose bytes the ledger bounds.
+a fill with a shader, a layer's filters and its composite, the shadow of a path, a card of a 3D scene, a clip mask. A
+frame that would need more is refused by the domain. The widest group, of an application's program with its images,
+holds seven descriptors and is admitted as two objects. The groups made for a texture (an image, a page of glyphs, the
+levels of a mip chain) are a few for each, and the ledger bounds the textures' bytes.
 
 ### Consequences
 

@@ -10,5 +10,5 @@
 
 ### Fixed
 
-- **`flui-engine`**: a frame with more shader fills, layers or 3D cards than Direct3D 12 has room to bind is refused,
-  where the device was lost.
+- **`flui-engine`**: a frame with more shader fills, layers, shadows of paths or 3D cards than Direct3D 12 has room to bind
+  is refused, where the device was lost.

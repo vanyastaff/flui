@@ -5,12 +5,12 @@
 use std::sync::Arc;
 
 use flui_foundation::MemoryHolderKind;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{FragmentProgram, Image, ImagePixels, ImageShader, Paint, Shader, TileMode},
+    paint::{FragmentProgram, Image, ImagePixels, ImageShader, Paint, Path, Shader, TileMode},
     scene3d::{Card3d, CardScene3d},
     styling::Color,
 };
@@ -368,14 +368,14 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 ///
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::replay_shader_fill`, of
 /// `GpuReplay::flush_texture_batch_with_filter_binding`, of the filters of `flush_opacity_layer`
-/// at depth 0 or of `GpuReplay::render_card_scene3d_to_transient`, and the larger frame of its row
-/// is drawn.
+/// or the shadow of `render_path_shadow` at depth 0, or of
+/// `GpuReplay::render_card_scene3d_to_transient`, and the larger frame of its row is drawn.
 #[test]
 fn a_frame_admits_what_its_draws_bind() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
 
     // The kind, a count that fits 64 objects, and one that does not.
-    let kinds: [(&str, usize, usize, Draws); 5] = [
+    let kinds: [(&str, usize, usize, Draws); 6] = [
         ("fragment programs", 8, 40, |painter, fills| {
             let program = FragmentProgram::try_new(
                 "admitted",
@@ -412,6 +412,16 @@ fn a_frame_admits_what_its_draws_bind() {
                 );
                 two_shapes(painter);
                 painter.restore_layer();
+            }
+        }),
+        ("shadows of paths", 4, 40, |painter, shadows| {
+            let mut triangle = Path::new();
+            triangle.move_to(Point::new(8.0, 8.0));
+            triangle.line_to(Point::new(56.0, 16.0));
+            triangle.line_to(Point::new(24.0, 56.0));
+            triangle.close();
+            for _ in 0..shadows {
+                painter.draw_shadow(&triangle, Color::BLACK, 4.0);
             }
         }),
         ("cards of a 3D scene", 8, 40, |painter, cards| {
@@ -457,7 +467,18 @@ fn a_frame_admits_what_its_draws_bind() {
             draw(&mut painter, count);
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             let drawn = painter.render_to_texture(&target, &mut encoder);
-            assert_eq!(drawn.is_ok(), admitted, "{count} {kind}: {drawn:?}");
+            let answered = if admitted {
+                drawn.is_ok()
+            } else {
+                matches!(
+                    drawn,
+                    Err(crate::error::Error::PreparedResourceLimit {
+                        resource: "prepared objects",
+                        ..
+                    })
+                )
+            };
+            assert!(answered, "{count} {kind}: {drawn:?}");
         }
     }
 }
