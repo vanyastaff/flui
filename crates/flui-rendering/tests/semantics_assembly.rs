@@ -156,7 +156,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
             let capture = PanicsOnDrop(Arc::clone(&self.0));
             config.add_action(
                 SemanticsAction::Click,
-                std::rc::Rc::new(move |_| {
+                flui_semantics::SemanticsActionHandler::new(move |_| {
                     let _ = &capture;
                 }),
             );
@@ -771,7 +771,10 @@ impl RenderBox for SemanticsLeaf {
             config.set_role(SemanticsRole::Button);
         }
         if self.tap_action {
-            config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+            config.add_action(
+                SemanticsAction::Click,
+                flui_semantics::SemanticsActionHandler::new(|_| {}),
+            );
         }
         if self.block_user_actions {
             config.set_blocks_user_actions(true);
@@ -1654,7 +1657,7 @@ pub(crate) fn a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole
         let capture = PanicsOnDrop(Rc::clone(armed));
         config.add_action(
             SemanticsAction::Click,
-            Rc::new(move |_| {
+            flui_semantics::SemanticsActionHandler::new(move |_| {
                 let _ = &capture;
             }),
         );

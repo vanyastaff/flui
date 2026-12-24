@@ -8,14 +8,14 @@
 use std::rc::Rc;
 
 use flui_interaction::pointer::{LocalPayloadTarget, resolve_local_payload};
-use flui_semantics::{ActionCall, SemanticsAction};
+use flui_semantics::{ActionCall, ActionOutcome, SemanticsAction};
 use flui_view::{EventContext, WriterSource};
 
 use flui_view::handler::ValueCallback;
 
 /// One owner-local action handler: the dispatch's `EventContext` and the call,
-/// payload included.
-pub(super) type EventActionHandler = Rc<dyn Fn(&mut EventContext<'_>, ActionCall)>;
+/// payload included, answered with what it did.
+pub(super) type EventActionHandler = Rc<dyn Fn(&mut EventContext<'_>, ActionCall) -> ActionOutcome>;
 
 /// The owner-local action handlers one [`Semantics`](super::Semantics) registered, in
 /// registration order: one per action (a later registration replaces an
@@ -124,8 +124,8 @@ pub(super) fn deliver_assistive_focus(target: LocalPayloadTarget, within: bool) 
 /// Reached through the `Send + Sync` handler the configuration advertises,
 /// which the semantics owner invokes on the owner thread while the UI runtime is
 /// entered. Every failure is a dropped action, never a panic: the platform
-/// asked for something the tree can no longer do.
-pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) {
+/// asked for something the tree can no longer do. Whoever asked is told that nothing was done.
+pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) -> ActionOutcome {
     let action = call.action();
     let payload = match resolve_local_payload(target) {
         Ok(payload) => payload,
@@ -136,7 +136,7 @@ pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) {
                 "a semantics action was dropped: its handler is owner-local and runs only \
                  inside its ui_runtime"
             );
-            return;
+            return ActionOutcome::NotPerformed;
         }
     };
     let Ok(cell) = payload.downcast::<SemanticsActionCell>() else {
@@ -144,7 +144,7 @@ pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) {
             ?action,
             "BUG: a semantics action ticket resolved to a payload of another type"
         );
-        return;
+        return ActionOutcome::NotPerformed;
     };
     let handler = if let ActionCall::CustomAction(id) = &call {
         // The id is the one the node's configuration gave the action; the
@@ -164,7 +164,7 @@ pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) {
             ?action,
             "a semantics action arrived after its handler was removed; dropped"
         );
-        return;
+        return ActionOutcome::NotPerformed;
     };
-    cell.writer.write(|ctx| handler(ctx, call));
+    cell.writer.write(|ctx| handler(ctx, call))
 }

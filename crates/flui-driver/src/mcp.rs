@@ -529,7 +529,8 @@ impl Tools {
                  and answer with what changed and, under `ran`, with the lines of the app that \
                  ran for it: its handlers, the signals written, the views built again. An act \
                  whose `effect` is `ran` reached the window; only these lines say that the app \
-                 did something with it. To follow a value inside a function, add \
+                 did something with it. `declined` says that the app was asked for an action and \
+                 did not do it. To follow a value inside a function, add \
                  `flui::mark!(value);` there and reload: its line comes in the same answer.",
             ),
             (

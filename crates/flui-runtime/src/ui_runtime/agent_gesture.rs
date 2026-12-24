@@ -35,11 +35,11 @@ use flui_protocol::input::gestures::{self, Aim, Defaults, GestureError};
 use flui_protocol::method::{self, Method};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
-    geometry::LogicalPoint, input::Direction, input::DragParams, input::GestureOptions,
-    input::InputPath, input::LongPressParams, input::PinchParams, input::PointerButton,
-    input::PointerDevice, input::ScrollIntoViewParams, input::SwipeParams, input::TapParams,
-    locator::Locator, locator::Target, snapshot::Snapshot, tree::ElementRef, tree::WindowId,
-    wire::ActionName,
+    act::EffectKind, geometry::LogicalPoint, input::Direction, input::DragParams,
+    input::GestureOptions, input::InputPath, input::LongPressParams, input::PinchParams,
+    input::PointerButton, input::PointerDevice, input::ScrollIntoViewParams, input::SwipeParams,
+    input::TapParams, locator::Locator, locator::Target, snapshot::Snapshot, tree::ElementRef,
+    tree::WindowId, wire::ActionName,
 };
 
 use super::agent::{
@@ -494,24 +494,28 @@ pub(super) fn focusing_tap(ctx: &AttemptContext<'_>, aim: Aim) -> Result<Script,
         .and_then(|tap| agent_input::lower(&tap))
 }
 
-/// Give `element` focus through its semantics action, reading nothing back.
+/// Give `element` focus through its semantics action, reading nothing back. Answers whether the
+/// element took it.
 pub(super) fn focus_by_action(
     ctx: &AttemptContext<'_>,
     element: ElementRef,
-) -> Result<(), AgentError> {
+) -> Result<bool, AgentError> {
     ctx.if_panics.set(AgentError::ResolvePanicked {
         element: element.element,
     });
     let request = ActionRequest::new(element.element, ActionName::Focus);
-    agent::act(
+    let served = agent::act(
         ctx.state,
         ctx.window,
         &request,
         Snapshot::None,
         true,
         ctx.if_panics,
-    )
-    .map(|_| ())
+    )?;
+    Ok(!matches!(
+        served,
+        Served::Answered(outcome) if outcome.effect.kind == EffectKind::Declined
+    ))
 }
 
 /// The paths in the application a gesture has a form on.

@@ -14,10 +14,10 @@ use flui_platform::HapticFeedback;
 use flui_view::environment::VsyncScope;
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
-    Alternative, AnchorIntent, AnchoredDrag, AnchoredDragController, AnchorsError, ColoredBox,
-    ControlPlacement, ControlSpec, Directionality, DraggableAnchors, GestureAlternatives,
-    GestureCommand, NestedScroll, ScrollCause, ScrollController, ScrollDevice, ScrollView,
-    SingleChildScrollView, SizedBox,
+    ActionOutcome, Alternative, AnchorIntent, AnchoredDrag, AnchoredDragController, AnchorsError,
+    ColoredBox, ControlPlacement, ControlSpec, Directionality, DraggableAnchors,
+    GestureAlternatives, GestureCommand, NestedScroll, ScrollCause, ScrollController, ScrollDevice,
+    ScrollView, SingleChildScrollView, SizedBox,
 };
 
 use crate::common::{LaidOut, lay_out_animated, tight};
@@ -526,7 +526,23 @@ pub(crate) fn anchored_drag_assistive_and_key_steps_move_between_anchors() {
         Stop::Open,
         "increment takes the next anchor"
     );
-    assert!(act(&mut laid, Action::Increment));
+    // Two steps asked for before a frame shows the first: the second starts from where it left the drag.
+    let increment = {
+        let tree = laid.a11y_tree().expect("published semantics");
+        let mut nodes = tree.nodes();
+        let offering = nodes.find(|node| node.supports_action(Action::Increment));
+        offering.expect("Far is above Open").id()
+    };
+    for expected in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
+        let did = laid.invoke_semantics_action(ActionRequest {
+            action: Action::Increment,
+            target_tree: TreeId::ROOT,
+            target_node: increment,
+            data: None,
+        });
+        assert_eq!(did.expect("it was published"), expected);
+    }
+    settle(&mut laid);
     assert_eq!(anchors.offset(), 240.0);
     assert!(!act(&mut laid, Action::Increment), "nothing above Far");
     assert!(act(&mut laid, Action::Decrement));

@@ -21,7 +21,7 @@ use accesskit::{Node, TreeUpdate};
 use flui_foundation::PresentationId;
 use flui_rendering::PipelineCell;
 use flui_runtime::ui_runtime::UiRuntime;
-use flui_semantics::{ActionDecodeError, SemanticsActionError};
+use flui_semantics::{ActionDecodeError, ActionOutcome, SemanticsActionError};
 
 // AccessKit's vocabulary is this module's vocabulary, so a consumer writes
 // `use flui_testing::a11y::Role` and never has to add accesskit itself at a
@@ -649,16 +649,16 @@ pub enum InvokeActionError {
 /// does not fit. [`InvokeActionError::Resolution`] when the presentation is
 /// closing or has no semantics owner, when the node id is unknown, or when the
 /// node does not effectively support the action, the last of which is how
-/// `block_user_actions` becomes observable.
+/// `block_user_actions` becomes observable. An action that was reached and not done is no error: it
+/// answers [`ActionOutcome::NotPerformed`].
 pub(crate) fn invoke_semantics_action(
     ui_runtime: &UiRuntime,
     presentation: PresentationId,
     cell: &PipelineCell,
     request: accesskit::ActionRequest,
-) -> Result<(), InvokeActionError> {
+) -> Result<ActionOutcome, InvokeActionError> {
     let translated = cell.with(|owner| owner.decode_semantics_action(&request))?;
-    ui_runtime.dispatch_semantics_action_for_test(presentation, translated)?;
-    Ok(())
+    Ok(ui_runtime.dispatch_semantics_action_for_test(presentation, translated)?)
 }
 
 /// Whether `node` is one of a presentation's announcer nodes.

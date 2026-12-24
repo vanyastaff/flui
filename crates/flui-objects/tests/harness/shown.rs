@@ -77,7 +77,7 @@ use flui_rendering::testing::{
 use flui_rendering::traits::{RenderBox, RenderSliver, TextBaseline};
 use flui_rendering::view::ScrollPosition;
 use flui_rendering::{RenderError, RenderResult};
-use flui_semantics::{SemanticsAction, SemanticsConfiguration};
+use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration};
 
 use super::{
     LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
@@ -2237,7 +2237,10 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         // A scrollable answers `ScrollIntoView` above its viewport, which
         // keeps a laid-out row past the cache addressable.
         let mut revealing = SemanticsConfiguration::new();
-        revealing.add_action(SemanticsAction::ScrollIntoView, Rc::new(|_| {}));
+        revealing.add_action(
+            SemanticsAction::ScrollIntoView,
+            SemanticsActionHandler::new(|_| {}),
+        );
         let scrollable = box_node(RenderSemanticsAnnotations::from_configuration(revealing))
             .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
         let mut run = RenderTester::mount(scrollable)

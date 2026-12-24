@@ -369,7 +369,7 @@ fn a_composed_act_types_where_the_app_says_the_focus_is() {
     } in rows
     {
         let log = Arc::new(CrossThreadMutex::new(Vec::new()));
-        let agent = focus_agent(readings, |_| ran(), Arc::clone(&log));
+        let agent = focus_agent(readings, &[offers_no_focus], |_| ran(), Arc::clone(&log));
         let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
             .expect("the driver attaches");
         let element: ElementRef = "w1/e1".parse().expect("an element handle");
@@ -377,27 +377,88 @@ fn a_composed_act_types_where_the_app_says_the_focus_is() {
         let mut handle = window.element(element).timeout(Duration::from_millis(200));
         let answer = call(&mut handle);
         assert_eq!(*log.lock(), asked, "{what}: {answer:?}");
-        let failed = match &answer {
-            Ok(_) => None,
-            Err(Error::NotActionable { failed, effect, .. }) => Some((
-                failed.expect("the refusal names its check"),
-                effect.as_ref().map(|effect| effect.kind),
-            )),
-            Err(error) => panic!("{what}: {error:?}"),
-        };
-        assert_eq!(failed, refused, "{what}");
+        assert_eq!(why_not_actionable(&answer), refused, "{what}");
     }
 }
 
-/// An agent of one window whose `w1/e1` is actionable, offers no focus action and has the focus as
-/// `readings` say; what it is asked to do goes to `log`, and each kind of input is answered as
-/// `inject` says.
+/// The focus of an element that offers it and refuses it is asked for again after each frame, up to the act's
+/// deadline. Keys that reach the element as the focus stands do not wait for it.
+#[test]
+fn a_refused_focus_is_asked_for_until_it_is_taken() {
+    // The first reading is the one that finds the element actionable.
+    const ELSEWHERE: Option<(&str, bool)> = Some(("elsewhere", false));
+    type Row = (
+        &'static str,
+        &'static [Option<(&'static str, bool)>],
+        &'static [fn() -> Reply],
+        fn(&[&str]) -> bool,
+        Option<(ActionabilityCheck, Option<EffectKind>)>,
+    );
+
+    let rows: [Row; 3] = [
+        (
+            "taken at the third time of asking",
+            &[ELSEWHERE, ELSEWHERE, Some(("within", false))],
+            &[refuses_the_focus, refuses_the_focus, ran],
+            |asked| asked == ["focus", "focus", "focus", "key"],
+            None,
+        ),
+        (
+            "refused up to the deadline",
+            &[ELSEWHERE],
+            &[refuses_the_focus],
+            |asked| asked.len() > 2 && asked.iter().all(|&what| what == "focus"),
+            Some((ActionabilityCheck::Focused, None)),
+        ),
+        (
+            "a text in the field that has it",
+            &[Some(("around", true))],
+            &[refuses_the_focus],
+            |asked| asked == ["focus", "key"],
+            None,
+        ),
+    ];
+    for (what, readings, focus, asked, refused) in rows {
+        let log = Arc::default();
+        let agent = focus_agent(readings, focus, |_| ran(), Arc::clone(&log));
+        let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+            .expect("the driver attaches");
+        let element: ElementRef = "w1/e1".parse().expect("an element handle");
+        let answer = driver
+            .window(element.window)
+            .element(element)
+            .timeout(Duration::from_millis(200))
+            .press_keys(&["Enter"]);
+        let sent = log.lock().clone();
+        assert!(asked(&sent), "{what}: {sent:?}");
+        assert_eq!(why_not_actionable(&answer), refused, "{what}");
+    }
+}
+
+/// The check that refused `answer` and the effect it names, `None` where the act was done.
+fn why_not_actionable(
+    answer: &Result<ActOutcome, Error>,
+) -> Option<(ActionabilityCheck, Option<EffectKind>)> {
+    match answer {
+        Ok(_) => None,
+        Err(Error::NotActionable { failed, effect, .. }) => Some((
+            failed.expect("the refusal names its check"),
+            effect.as_ref().map(|effect| effect.kind),
+        )),
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+/// An agent of one window whose `w1/e1` is actionable, answers its focus action as `focus` does, one answer after
+/// another and the last one from then on, and has the focus as `readings` say; what it is asked to do goes to
+/// `log`, and each kind of input is answered as `inject` says.
 fn focus_agent(
     readings: &'static [Option<(&'static str, bool)>],
+    focus: &'static [fn() -> Reply],
     inject: fn(&str) -> Reply,
     log: Arc<CrossThreadMutex<Vec<&'static str>>>,
 ) -> ScriptedAgent {
-    let mut read = 0;
+    let (mut read, mut asked) = (0, 0);
     ScriptedAgent::start(
         &[
             method::WindowEnvironment::NAME,
@@ -428,8 +489,9 @@ fn focus_agent(
             }
             "element.perform_action" => {
                 log.lock().push("focus");
-                let refusal = "element e1 does not offer focus";
-                Reply::Error(ErrorObject::new(ErrorCode::ActionUnsupported, refusal))
+                let answer = focus[asked.min(focus.len() - 1)];
+                asked += 1;
+                answer()
             }
             "wait.until" => {
                 std::thread::sleep(Duration::from_millis(5));
@@ -461,6 +523,17 @@ fn environment(platform: Platform) -> Reply {
     Reply::Result(json!(environment))
 }
 
+/// The answer to the focus action of an element that offers none.
+fn offers_no_focus() -> Reply {
+    let refusal = "element e1 does not offer focus";
+    Reply::Error(ErrorObject::new(ErrorCode::ActionUnsupported, refusal))
+}
+
+/// The answer to the focus action of an element that did not do it.
+fn refuses_the_focus() -> Reply {
+    Reply::Result(json!({ "via": "semantic", "effect": { "kind": "declined" } }))
+}
+
 /// The answer to injected input that ran.
 fn ran() -> Reply {
     Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
@@ -472,7 +545,12 @@ fn ran() -> Reply {
 fn what_an_act_did_before_its_text_is_in_its_answer() {
     let typed = |inject: fn(&str) -> Reply| {
         let log = Arc::default();
-        let agent = focus_agent(&[Some(("within", true))], inject, Arc::clone(&log));
+        let agent = focus_agent(
+            &[Some(("within", true))],
+            &[offers_no_focus],
+            inject,
+            Arc::clone(&log),
+        );
         let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
             .expect("the driver attaches");
         let element: ElementRef = "w1/e1".parse().expect("an element handle");

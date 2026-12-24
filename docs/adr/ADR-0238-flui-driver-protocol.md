@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-17
-- **Revised:** 2026-12-23 (§4: how the app's generational id is written, `e12.3`), 2026-12-24 (§10:
+- **Revised:** 2026-12-23 (§4: how the app's generational id is written, `e12.3`), 2026-12-24 (§4:
+  a bare string is a text criterion; §10:
   exploration is a type of the driver over its methods, what it finds is kept as steps, and a run
   serves it as `app.explore`)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
@@ -84,7 +85,8 @@ API, a CLI and MCP.
 
    A reader that predates them reads `platform`. `not_supported` names the missing `capability`.
 4. **Locators, not handles, are what callers write.** A `Locator` is role, name, value and
-   description (`exact`, `contains`, `prefix`, optionally case-insensitive), `identifier`
+   description (`exact`, `contains`, `prefix`, optionally case-insensitive; a bare string is the
+   whole text, as a caller writes it first), `identifier`
    (ADR-0240), state filter, `within`, `has`, window and `pick`. `pick` defaults to strict: an
    action through a locator with several matches fails `ambiguous`. A locator is re-resolved at
    every use. A resolved element is an `ElementRef` (`w3/e12`), whose element part is the app's

@@ -735,7 +735,7 @@ pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves()
             config.set_label("split");
             config.add_action(
                 SemanticsAction::Click,
-                Rc::new(move |_| taps.set(taps.get() + 1)),
+                flui_semantics::SemanticsActionHandler::new(move |_| taps.set(taps.get() + 1)),
             );
             let mut region = SemanticsRegion::new(
                 SemanticsRegionKey(1),
@@ -1792,8 +1792,9 @@ pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning
             })
         })
         .expect("the node advertises a tap");
-    let ((), log) = flui_testing::log_capture::capture(|| invocation.invoke());
+    let (did, log) = flui_testing::log_capture::capture(|| invocation.invoke());
 
+    assert_eq!(did, flui_widgets::ActionOutcome::NotPerformed);
     assert_eq!(activations.get(), 0, "the handler did not run");
     assert!(
         log.contains("a semantics action was dropped"),
@@ -4193,4 +4194,34 @@ pub(crate) fn a_descendant_painted_past_its_holder_keeps_the_holder_unclipped() 
         "the moved content is painted past the holder"
     );
     assert!(!clips("inner"), "and past the inner container");
+}
+
+/// Whoever asks a node for an action is told whether it was done, whichever kind of handler it reaches: a
+/// closure that says nothing did it, and one that says it did not is believed.
+#[test]
+fn an_action_answers_whether_its_handler_did_it() {
+    use flui_widgets::ActionOutcome;
+
+    for did in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
+        let (laid, _tree, node) = pump_labelled(
+            host()
+                .on_click(move |_| did)
+                .on_set_value(move |_, _: &str| did)
+                .on_replace_selected_text(move |_, _: &str| did)
+                .custom_action("Mute", move |_| did)
+                .on_scroll_into_view(|_, _| {})
+                .child(SizedBox::new(40.0, 20.0)),
+        );
+        let text = || Some(ActionData::Value("half".into()));
+        for (action, data, expected) in [
+            (Action::Click, None, did),
+            (Action::SetValue, text(), did),
+            (Action::ReplaceSelectedText, text(), did),
+            (Action::CustomAction, Some(ActionData::CustomAction(1)), did),
+            (Action::ScrollIntoView, None, ActionOutcome::Performed),
+        ] {
+            let answer = laid.invoke_semantics_action(request(action, node, data));
+            assert_eq!(answer.expect("it is offered"), expected, "{action:?}");
+        }
+    }
 }

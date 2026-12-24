@@ -224,6 +224,16 @@ fn codegen_writes_no_statement_the_trace_does_not_bear_out() {
             statement,
         ),
         (
+            "element.tap",
+            &tap,
+            Some(ok(
+                2,
+                json!({ "via": "semantic", "effect": { "kind": "declined" } }),
+            )),
+            "the app was asked in the trace and did not do it",
+            statement,
+        ),
+        (
             "wait.until",
             &named,
             Some(ok(2, json!({ "end": "unsatisfied" }))),
@@ -662,7 +672,11 @@ fn a_traces_text_never_becomes_code_of_the_test() {
             "outside a comment only as a literal: {line}"
         );
     }
-    assert_eq!(code(&test).len(), 6, "two statements: {test}");
+    assert_eq!(
+        code(&test).len(),
+        7,
+        "a statement, and a call with what is asserted of it: {test}"
+    );
 }
 
 /// A trace that redacted its text does not hold what was typed, so the test does not type the
@@ -1058,7 +1072,7 @@ fn codegen_writes_a_locator_as_its_builder() {
     for locator in &sent {
         let test = tap(locator);
         assert!(
-            code(&test)[2].starts_with("driver.call_value(\"element.tap\", "),
+            code(&test)[2].starts_with("let answer = driver.call_value(\"element.tap\", "),
             "{locator}: {test}"
         );
         assert!(
@@ -1178,7 +1192,7 @@ fn codegen_marks_a_call_nested_deeper_than_the_macro_takes() {
     };
     let test = tap(4);
     assert!(
-        code(&test)[2].starts_with("driver.call_value(\"element.tap\", "),
+        code(&test)[2].starts_with("let answer = driver.call_value(\"element.tap\", "),
         "{test}"
     );
     let test = tap(16);
@@ -1237,7 +1251,8 @@ fn codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols
 }
 
 /// The label of a command is written where a command was done: a call that carried one beside another
-/// action did something else, and is sent as it was recorded.
+/// action did something else, and is sent as it was recorded. The test holds of each act on an element sent so
+/// that it was done, whichever act it is.
 #[test]
 fn codegen_writes_a_label_for_the_action_that_reads_one() {
     let done = |action: &str| {
@@ -1250,11 +1265,22 @@ fn codegen_writes_a_label_for_the_action_that_reads_one() {
         )
     };
     let [command, other] = ["command", "invoke"].map(done);
+    let done_or_fails = "assert_ne!(answer[\"effect\"][\"kind\"], \"declined\", \"{answer}\");";
     assert!(command.contains(".command(\"Archive\")"), "{command}");
     assert!(!other.contains(".command("), "{other}");
     assert!(
-        other.contains("driver.call_value(\"element.perform_action\""),
+        other.contains("let answer = driver.call_value(\"element.perform_action\"")
+            && other.contains(done_or_fails),
         "{other}"
+    );
+    let target = json!({ "locator": { "identifier": "row" } });
+    let by_its_action =
+        json!({ "target": target, "via": { "prefer": "semantic", "require": true } });
+    let tapped = once("element.tap", by_its_action, json!({ "via": "semantic" }));
+    assert!(
+        tapped.contains("let answer = driver.call_value(\"element.tap\"")
+            && tapped.contains(done_or_fails),
+        "{tapped}"
     );
 }
 

@@ -406,3 +406,32 @@ fn what_an_announcement_or_a_refusal_says_is_redacted() {
         "what was announced is left out, that something was is not: {redacted}"
     );
 }
+
+/// A locator says what the caller looks for, whichever way its text is written, so it is kept and the
+/// replay finds the element again; what is typed there is not.
+#[test]
+fn a_text_the_caller_locates_by_is_kept_in_full_and_as_a_bare_string() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "located");
+    let locators = [
+        json!({ "name": "Increment" }),
+        json!({ "name": { "match": "prefix", "text": "Incr" } }),
+    ];
+    let trace = record(&mut counter(), &dir, TraceOptions::new(&dir), |driver| {
+        for locator in &locators {
+            let call = json!({ "target": { "locator": locator }, "text": "hunter2" });
+            // A button takes no text: refused, it is a command of the trace as any other.
+            let _ = driver.call_value("element.type_text", call);
+        }
+        Ok(())
+    });
+    let kept: Vec<_> = trace
+        .steps()
+        .iter()
+        .filter(|step| step.command.method == "element.type_text")
+        .map(|step| step.command.params["target"]["locator"].clone())
+        .collect();
+    assert_eq!(kept, locators);
+    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    assert!(!rows.contains("hunter2"), "{rows}");
+}

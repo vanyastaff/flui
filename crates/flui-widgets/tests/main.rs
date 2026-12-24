@@ -45,6 +45,8 @@ mod transform_motion;
 
 #[path = "absorb_pointer.rs"]
 mod absorb_pointer;
+#[path = "action_outcome.rs"]
+mod action_outcome;
 #[path = "actions.rs"]
 mod actions;
 #[path = "activity_indicator.rs"]

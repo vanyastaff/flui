@@ -63,7 +63,7 @@ struct PartlyReached {
 /// node.config_mut().set_label("Submit");
 /// node.config_mut().set_role(SemanticsRole::Button);
 /// node.config_mut()
-///     .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+///     .add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
 ///
 /// assert!(node.has_been_annotated());
 /// assert!(node.config().has_action(SemanticsAction::Click));

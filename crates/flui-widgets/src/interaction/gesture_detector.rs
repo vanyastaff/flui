@@ -32,6 +32,7 @@ use flui_interaction::{
 use flui_platform::EventTime;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerSource};
+use flui_semantics::ActionOutcome;
 use flui_view::prelude::*;
 
 use super::raw_gesture_detector::{
@@ -1029,6 +1030,15 @@ fn deliver<T>(
     }
 }
 
+/// Run `callback` inside `ctx`; with none, what was asked for is gone.
+fn run(callback: Option<EventCallback>, ctx: &mut EventContext<'_>) -> ActionOutcome {
+    let Some(callback) = callback else {
+        return ActionOutcome::NotPerformed;
+    };
+    callback(ctx);
+    ActionOutcome::Performed
+}
+
 /// Run the press callback `read` takes from the live slots inside `ctx`, an
 /// assistive-technology request's dispatch, while the detector is mounted.
 /// The slot borrow ends before the callback runs.
@@ -1037,14 +1047,12 @@ fn activate(
     mounted: &Cell<bool>,
     ctx: &mut EventContext<'_>,
     read: impl FnOnce(&PressCallbacks) -> Option<EventCallback>,
-) {
+) -> ActionOutcome {
     if !mounted.get() {
-        return;
+        return ActionOutcome::NotPerformed;
     }
     let callback = read(&live.press.borrow());
-    if let Some(callback) = callback {
-        callback(ctx);
-    }
+    run(callback, ctx)
 }
 
 /// [`deliver`] for a callback without a value.
@@ -1471,7 +1479,9 @@ impl TapSlot {
     /// holds when the request arrives, run inside that request's dispatch.
     /// The slot borrow ends before the callback runs.
     #[track_caller]
-    pub(super) fn click(&self) -> impl Fn(&mut EventContext<'_>) + 'static + use<> {
+    pub(super) fn click(
+        &self,
+    ) -> impl Fn(&mut EventContext<'_>) -> ActionOutcome + 'static + use<> {
         let live = Rc::clone(&self.live);
         move |ctx| {
             let callback = live
@@ -1480,9 +1490,7 @@ impl TapSlot {
                 .tap
                 .as_deref()
                 .and_then(|source| source.callbacks().tap);
-            if let Some(callback) = callback {
-                callback(ctx);
-            }
+            run(callback, ctx)
         }
     }
 
@@ -1504,7 +1512,9 @@ impl TapSlot {
     /// The long press assistive technology invokes as *show context menu*,
     /// read and run as [`click`](Self::click) is.
     #[track_caller]
-    pub(super) fn show_context_menu(&self) -> impl Fn(&mut EventContext<'_>) + 'static + use<> {
+    pub(super) fn show_context_menu(
+        &self,
+    ) -> impl Fn(&mut EventContext<'_>) -> ActionOutcome + 'static + use<> {
         let live = Rc::clone(&self.live);
         move |ctx| {
             let callback = live
@@ -1513,9 +1523,7 @@ impl TapSlot {
                 .tap
                 .as_deref()
                 .and_then(|source| source.callbacks().long_press);
-            if let Some(callback) = callback {
-                callback(ctx);
-            }
+            run(callback, ctx)
         }
     }
 
@@ -2061,14 +2069,13 @@ impl GestureDetectorState {
         let mut semantics = Semantics::new();
         if view.press.tap.is_some() {
             let (live, mounted) = (Rc::clone(&self.live), Rc::clone(&self.mounted));
-            semantics = semantics.on_click(move |ctx| {
-                activate(&live, &mounted, ctx, |press| press.tap.clone());
-            });
+            semantics = semantics
+                .on_click(move |ctx| activate(&live, &mounted, ctx, |press| press.tap.clone()));
         }
         if view.press.long_press.is_some() {
             let (live, mounted) = (Rc::clone(&self.live), Rc::clone(&self.mounted));
             semantics = semantics.on_show_context_menu(move |ctx| {
-                activate(&live, &mounted, ctx, |press| press.long_press.clone());
+                activate(&live, &mounted, ctx, |press| press.long_press.clone())
             });
         }
         semantics

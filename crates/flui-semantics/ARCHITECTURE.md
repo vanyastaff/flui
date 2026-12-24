@@ -215,7 +215,10 @@ A node offers any number of custom actions, each added with its label and
 its own handler, and two sets of them share a node. Their `CustomActionId` is the action's place
 in the node's list: a merge appends the contributor's after the receiver's and so renumbers them,
 but a handler always receives the id its own configuration gave the action, so a widget that
-registered several actions behind one route still knows which ran. A request runs only while its
+registered several actions behind one route still knows which ran. A handler answers whether what it was
+asked for is so (`ActionOutcome`), and that answer is what whoever asked is told. A focus already held and an
+element already in view are `Performed`; an action that is off, a step on from the end, a focus that was refused
+and a field that has gone are `NotPerformed`, which an agent reads as `declined`. A request runs only while its
 id still names the action the last delivered update offered there, compared by identity — the
 same handler allocation, held weakly, the same own id and the same label — never by label alone,
 so two same-labelled actions that trade places are told apart; an id whose place now holds

@@ -33,7 +33,7 @@ use flui_rendering::testing::seam;
 use flui_rendering::testing::{ParentDataSeed, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::TextBaseline;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
-use flui_semantics::SemanticsConfiguration;
+use flui_semantics::{SemanticsActionHandler, SemanticsConfiguration};
 
 use super::RENDER_OBJECT_TYPES;
 use crate::live_paint::{ELEVATION, FILL, SHADOW, SurfacePaint};
@@ -1133,7 +1133,11 @@ fn an_annotation_describes_what_it_annotates() {
                     RenderSemanticsAnnotations::from_configuration(SemanticsConfiguration::new());
                 let _ = annotations.set_custom_actions(
                     0,
-                    vec![GatedCustomAction::new("Archive", Rc::new(|_| {}), None)],
+                    vec![GatedCustomAction::new(
+                        "Archive",
+                        SemanticsActionHandler::new(|_| {}),
+                        None,
+                    )],
                 );
                 box_node(annotations).child(leaf())
             },

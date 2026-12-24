@@ -679,7 +679,7 @@ impl LaidOut {
     pub fn invoke_semantics_action(
         &self,
         request: crate::a11y::ActionRequest,
-    ) -> Result<(), crate::a11y::InvokeActionError> {
+    ) -> Result<flui_semantics::ActionOutcome, crate::a11y::InvokeActionError> {
         let pipeline = self.pipeline_owner();
         let host = self.host.ui_runtime();
         let presentation = host.primary_window().presentation_id();

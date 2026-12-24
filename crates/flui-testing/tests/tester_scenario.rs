@@ -1544,6 +1544,47 @@ fn a_command_reaches_the_handler_of_its_label() {
     t.finish();
 }
 
+/// An element that offers what is asked of it and does nothing fails the step: a test that goes on would look
+/// for a change nothing made.
+#[test]
+fn an_element_that_did_nothing_fails_the_step() {
+    use flui_protocol::wire::{ActionName, Role};
+    use flui_widgets::{ActionOutcome, Semantics, prelude::SemanticsRole};
+
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        Semantics::new()
+            .label("Alice")
+            .on_click(|_| ActionOutcome::NotPerformed)
+            .on_scroll_into_view(|_, _| ActionOutcome::NotPerformed)
+            .custom_action("Archive Alice", |_| ActionOutcome::NotPerformed)
+            .child(SizedBox::new(80.0, 48.0)),
+        Semantics::new()
+            .role(SemanticsRole::TextInput)
+            .label("Name")
+            .on_set_value(|_, _: &str| ActionOutcome::NotPerformed)
+            .child(SizedBox::new(80.0, 48.0)),
+    )));
+    let alice = find::text("Alice");
+    let steps: [(&str, Result<(), TestError>); 4] = [
+        ("command", t.try_command(&alice, "Archive Alice")),
+        (
+            "set_value",
+            t.try_set_value(&find::role(Role::TextInput), "Bob"),
+        ),
+        (
+            "semantics_action",
+            t.try_semantics_action(&alice, ActionName::Invoke),
+        ),
+        ("scroll_into_view", t.try_scroll_into_view(&alice)),
+    ];
+    for (verb, step) in steps {
+        let declined = step.expect_err("nothing was done");
+        assert!(matches!(declined, TestError::Declined { .. }), "{declined}");
+        assert_eq!(declined.diagnosis().verb, verb);
+    }
+    t.finish();
+}
+
 /// An audit in the middle of a test judges the frame shown by the rules it names: a named
 /// button of the minimum size passes and the report lists the rules that ran; a target under
 /// the minimum size is a finding of its rule, carried by the error with the whole report; a

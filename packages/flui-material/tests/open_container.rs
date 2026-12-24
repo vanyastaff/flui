@@ -25,8 +25,8 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::navigation::{RouteParseError, RoutePath};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    ColoredBox, Column, Padding, PageHandle, Routable, RouteResultError, Router, ScrollController,
-    ScrollView, Semantics, SingleChildScrollView, SizedBox, Transform,
+    ActionOutcome, ColoredBox, Column, Padding, PageHandle, Routable, RouteResultError, Router,
+    ScrollController, ScrollView, Semantics, SingleChildScrollView, SizedBox, Transform,
 };
 use flui_testing::a11y::{Action, ActionRequest, TreeId};
 
@@ -606,14 +606,16 @@ fn the_closed_container_is_a_button_and_one_surface_is_announced() {
     assert_eq!(buttons[0].role(), flui_testing::a11y::Role::Button);
     assert!(buttons[0].supports_action(Action::Click));
     let id = buttons[0].id();
-    rig.app
-        .invoke_semantics_action(ActionRequest {
+    // The second is asked for before a frame shows what the first did.
+    for expected in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
+        let did = rig.app.invoke_semantics_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: id,
             data: None,
-        })
-        .expect("the button accepts a click");
+        });
+        assert_eq!(did.expect("the button accepts a click"), expected);
+    }
     rig.app.pump_for(Duration::ZERO);
     rig.app.pump_for(ms(150));
     assert_eq!(rig.routes(), 2, "the click opened the page");

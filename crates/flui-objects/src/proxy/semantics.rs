@@ -181,7 +181,7 @@ impl RenderSemanticsAnnotations {
             && self.custom_actions.len() == actions.len()
             && self.custom_actions.iter().zip(&actions).all(|(old, new)| {
                 old.label == new.label
-                    && std::rc::Rc::ptr_eq(&old.handler, &new.handler)
+                    && old.handler.is(&new.handler)
                     && old.is_offered() == new.is_offered()
             });
         self.custom_base = custom_base;
@@ -440,7 +440,7 @@ impl RenderBox for RenderSemanticsAnnotations {
                 config.add_custom_action_as(
                     CustomActionId::at(self.custom_base + index),
                     action.label.as_str(),
-                    std::rc::Rc::clone(&action.handler),
+                    action.handler.clone(),
                 );
             }
         }

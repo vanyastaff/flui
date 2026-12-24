@@ -29,7 +29,7 @@ fn e(index: u32) -> ElementId {
 }
 
 fn noop() -> crate::SemanticsActionHandler {
-    std::rc::Rc::new(|_| {})
+    crate::SemanticsActionHandler::new(|_| {})
 }
 
 fn placement() -> Placement {
@@ -601,7 +601,9 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
         c.set_expanded(expanded);
         let handler = || -> crate::SemanticsActionHandler {
             let log = Rc::clone(&log);
-            std::rc::Rc::new(move |call: ActionCall| log.borrow_mut().push(call.action()))
+            crate::SemanticsActionHandler::new(move |call: ActionCall| {
+                log.borrow_mut().push(call.action());
+            })
         };
         c.add_action(SemanticsAction::Click, handler());
         if matches!(shape, Disclosure::Explicit) {
@@ -724,7 +726,7 @@ fn set_value_reaches_the_handler_with_its_payload() {
         c.set_role(SemanticsRole::TextInput);
         c.add_action(
             SemanticsAction::SetValue,
-            std::rc::Rc::new(move |call| {
+            crate::SemanticsActionHandler::new(move |call| {
                 sink.borrow_mut().push(call);
             }),
         );
@@ -787,7 +789,7 @@ fn a_command_is_read_and_done_by_its_label() {
     let root = f.add(None, 1, |_| {});
     let says = |what: &'static str| -> crate::SemanticsActionHandler {
         let done = Rc::clone(&done);
-        Rc::new(move |_| done.borrow_mut().push(what))
+        crate::SemanticsActionHandler::new(move |_| done.borrow_mut().push(what))
     };
     f.add(Some(root), 2, |c| {
         c.set_label("Alice");
@@ -942,7 +944,7 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
     let log = Rc::clone(&received);
     let handler = move || -> crate::SemanticsActionHandler {
         let log = Rc::clone(&log);
-        std::rc::Rc::new(move |call| log.borrow_mut().push(call))
+        crate::SemanticsActionHandler::new(move |call| log.borrow_mut().push(call))
     };
     let mut f = Fixture::new();
     let root = f.add(None, 1, |_| {});
@@ -1264,7 +1266,7 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
         c.set_label("Tap");
         c.add_action(
             SemanticsAction::ShowContextMenu,
-            std::rc::Rc::new(move |call| {
+            crate::SemanticsActionHandler::new(move |call| {
                 sink.borrow_mut().push(call);
             }),
         );
