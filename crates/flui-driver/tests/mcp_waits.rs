@@ -292,6 +292,7 @@ fn a_wait_that_finds_another_run_leaves_no_connection_to_the_one_before() {
         process_by(1, run(1), |_, _| tapped()),
         waits,
         log(run(2)),
+        process_by(1, run(2), |_, _| tapped()),
     ];
     let mut client = Client::start(Grant::default(), agents);
     client.call("window_log", json!({}));
@@ -304,6 +305,31 @@ fn a_wait_that_finds_another_run_leaves_no_connection_to_the_one_before() {
         (&json!(false), &Value::Null),
         "it is read from the new run, which was said: {result}"
     );
+    client.call("element_tap", tap_by_name());
+    assert_eq!(client.role_of(4), Some(ClientRole::Driver), "it acts there");
+}
+
+/// A wait that lost its app was asked for before the calls whose turn has not come, and stays before
+/// them: they may be what makes it false.
+#[test]
+fn a_wait_made_anew_is_made_before_the_calls_after_it() {
+    let ((waits, wait_ends), (acts, act), (again, anew)) = (Held::app(), Held::app(), Held::app());
+    let mut client = Client::start(Grant::default(), vec![waits, acts, again]);
+    let wait = client.send("tools/call", &wait());
+    wait_ends.is_asked("wait.until");
+    let first = client.send("tools/call", &tap());
+    act.is_asked("element.tap");
+    let second = client.send("tools/call", &tap());
+    wait_ends.answer(Reply::Close);
+    act.is_asked_nothing(&mut client);
+    act.answer(tapped());
+    answered(&client, first);
+    anew.is_asked("wait.until");
+    act.is_asked("element.tap");
+    act.answer(tapped());
+    answered(&client, second);
+    anew.answer(satisfied());
+    answered(&client, wait);
 }
 
 /// A server whose client leaves withdraws the waits, and answers one that ends soon.
