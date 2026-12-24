@@ -172,10 +172,11 @@ impl ShapedRun<'_> {
 construction. `Canvas::draw_paragraph` takes an `impl Into<GlyphFill>`, so a colour is given as it was.
 
 No fill is in a shaping or a layout (ADR-0065). What the painter keeps beside a layout is what each shaped span is
-painted with, where that is not the paragraph's fill: a colour, or one of the text's gradients, which are kept in the
-order of the text with the bytes each was set for. That tells two trees apart: a parent's gradient over two words is
-one, and the same gradient set on each of them is two, so over one shaping neither takes the painting the shape cache
-kept for the other. A run ends where the fill changes.
+painted with, where that is not the paragraph's fill: the place of its fill in a list of those the text shows, a colour
+once for the spans near one another that have it, a gradient with the bytes it was set for. That tells two trees apart: a
+parent's gradient over two words is one, and the same gradient set on each of them is two, so over one shaping neither
+takes the painting the shape cache kept for the other. A painting holds the same list, its gradients laid over the
+lines, and a run names its fill by the same place, so a run's record is 36 bytes. A run ends where the fill changes.
 
 - A gradient of the root that moves (a highlight that runs over a loading text) changes the command alone: each
   frame places the gradient and draws the glyphs it had, which are the same `Arc`.
@@ -229,18 +230,24 @@ kept for the other. A run ends where the fill changes.
   a radial gradient is (ADR-0427 §3).
 - Neutral, because a text with an outline is not decided here: the distance field of ADR-0430 holds four texels
   of a 48-pixel em, which bounds a stroke it could draw to about a twelfth of the font's size.
+- Neutral, because a fill is a word longer than a colour: `TextStyle::shadows` gives the word back as an
+  `Option<Arc<[Shadow]>>`, so a style stays at 224 bytes, which the compiler holds. The dashboard of 3 000 orders
+  keeps 32 000 of them. A painted paragraph stays at the 384 bytes it had.
 
 ### Confirmation
 
-- The compiler: `TextSpan::layout_affecting_eq` and the style's merge destructure `TextStyle`, `GlyphFill` takes the
+- The compiler: `TextStyle::layout_affecting_eq` and the style's merge name every field, `GlyphFill` takes the
   place of the colour each reader asked for, a run kind is matched without a wildcard, and
-  `size_of::<GlyphInstance>()` is asserted.
+  the sizes of `GlyphInstance`, `TextStyle` and `ShapedParagraph` are asserted.
 - `flui-painting`, the rows of `text_fill_contract`: `a_gradient_is_laid_over_the_text_it_was_set_for` (table: one
   line, wrapped, centred, at the far edge, right to left, justified, wider than its box, white space at an end, white
   space alone, dropped lines, an ellipsis, a coloured child in the middle, a span over two lines, one whose line breaks
-  at its first space, two words with equal gradients beside a parent with the same one),
+  at its first space, two words with equal gradients beside a parent with the same one, a word in a gradient of its own
+  at the start of a span with another),
   `a_new_gradient_shapes_and_lays_out_nothing` (a gradient of the root draws the very glyphs),
-  `two_trees_over_one_shaping_keep_their_gradients`, `a_decoration_takes_the_gradient_of_its_glyphs`,
+  `two_trees_over_one_shaping_keep_their_gradients`, `each_word_has_the_fill_of_its_own` (colours that come back near
+  and far down the text, one a span has of its parent, equal gradients side by side),
+  `a_fill_no_text_shows_changes_nothing`, `a_decoration_takes_the_gradient_of_its_glyphs`,
   `fills_are_interpolated`, `a_gradient_that_cannot_be_drawn_paints_its_flat_colour` (table: no finite geometry, no
   colour, stops out of order, a stop that is no number, 4097 stops, sweeps without a span, a radius that is no number,
   a clear first stop), `a_long_text_is_one_box` (an edit that adds a line, a new width and a new alignment included),

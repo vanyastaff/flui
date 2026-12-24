@@ -1,9 +1,11 @@
 //! What a paragraph's glyphs are painted with where the display list draws them
 //! (ADR-0509 §4).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Rect};
+use smallvec::SmallVec;
 
 use crate::paint::Shader;
 use crate::styling::{Color, Gradient, resolve_gradient, valid_bounds};
@@ -70,6 +72,43 @@ impl GlyphFill {
 impl From<Color> for GlyphFill {
     fn from(color: Color) -> Self {
         Self::Color(color)
+    }
+}
+
+/// The place of a fill among those a paragraph's spans have of their own ([`PlacedFills`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OwnFill(NonZeroU32);
+
+// Each run and each span of a paragraph holds one: four bytes, where a `GlyphFill` is 24.
+const _: () = assert!(size_of::<Option<OwnFill>>() == 4);
+
+impl OwnFill {
+    /// The place `at`. No text holds 2^32 fills, which alone are 96 GiB.
+    pub(crate) fn new(at: usize) -> Self {
+        Self(NonZeroU32::MIN.saturating_add(u32::try_from(at).unwrap_or(u32::MAX)))
+    }
+
+    /// Its place, from 0.
+    pub(crate) fn at(self) -> usize {
+        self.0.get() as usize - 1
+    }
+}
+
+/// What the spans of a paragraph are painted with that have a fill of their own, each fill
+/// once: a run names its by the place.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlacedFills(SmallVec<[GlyphFill; 1]>);
+
+impl PlacedFills {
+    /// The fill `own` names.
+    pub(crate) fn get(&self, own: OwnFill) -> Option<&GlyphFill> {
+        self.0.get(own.at())
+    }
+}
+
+impl FromIterator<GlyphFill> for PlacedFills {
+    fn from_iter<I: IntoIterator<Item = GlyphFill>>(fills: I) -> Self {
+        Self(fills.into_iter().collect())
     }
 }
 

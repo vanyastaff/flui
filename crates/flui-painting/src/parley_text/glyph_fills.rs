@@ -2,19 +2,20 @@
 //! which has none: a fill moves no glyph, so texts that differ in it alone
 //! share one shaping.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
 
 use super::ParagraphLayout;
-use crate::display_list::{GlyphFill, UNFILLED};
+use crate::display_list::{GlyphFill, OwnFill, PlacedFills, UNFILLED};
 use crate::styling::{Color, Gradient};
 use crate::text_layout::span_fill;
 use crate::typography::{InlineSpan, TextFill, TextSpan};
 
 /// What each span's glyphs are painted with, in shaping order, where it is not
-/// what the paragraph is drawn with. Two texts that paint alike have equal ones,
+/// what the paragraph is drawn with. Two texts of one shaping paint alike when theirs are equal,
 /// whatever either is drawn with.
 ///
 /// Nothing where every span takes the paragraph's fill, as in most texts: each
@@ -25,28 +26,28 @@ pub(crate) struct GlyphFills(Option<Box<OwnFills>>);
 /// The fills of a text whose spans have some of their own.
 #[derive(Clone, Debug, PartialEq)]
 struct OwnFills {
-    spans: SmallVec<[Option<SpanFill>; 4]>,
-    /// The gradients spans set, in the order of the text. Two that are equal stay
-    /// two: each is laid over the text it was set for (ADR-0509 §2).
-    gradients: Box<[SetGradient]>,
+    spans: SmallVec<[Option<OwnFill>; 8]>,
+    /// The fills the spans name, in the order the text first shows them.
+    set: SmallVec<[SpanFill; 3]>,
 }
 
-/// A fill of a span's own, as the paragraph's [`GlyphFills`] name it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum SpanFill {
-    /// One colour.
-    Color(Color),
-    /// The gradient the fills hold in this place.
-    Gradient(usize),
-}
-
-/// A gradient a span of the text sets, for itself and the spans under it.
+/// A fill some spans of a text have, which is not the paragraph's.
 #[derive(Clone, Debug, PartialEq)]
-struct SetGradient {
-    gradient: Arc<Gradient>,
-    /// The bytes of the text it was set for, spans with a fill of their own among them.
-    text: Range<usize>,
+pub(super) enum SpanFill {
+    /// One colour, once for the spans near one another that have it.
+    Color(Color),
+    /// A gradient a span sets, for itself and the spans under it. Two that are equal stay two:
+    /// each is laid over the text it was set for (ADR-0509 §2).
+    Gradient {
+        gradient: Arc<Gradient>,
+        /// The bytes of the text it was set for, spans with a fill of their own among them.
+        text: Range<usize>,
+    },
 }
+
+/// How many fills back a colour is looked for among those a text has: a text in a few colours
+/// holds each once, and one in many costs no more than its length.
+const RECENT: usize = 8;
 
 impl GlyphFills {
     /// The fills of the spans `text` is shaped as.
@@ -70,19 +71,18 @@ impl GlyphFills {
         }
         let mut fills = Collected {
             drawn,
-            spans: SmallVec::with_capacity(spans.count),
-            gradients: Vec::new(),
+            own: OwnFills {
+                spans: SmallVec::with_capacity(spans.count),
+                set: SmallVec::new(),
+            },
             bytes: 0,
         };
         // The root's own fill is the paragraph's.
         fills.add(root, None, None);
-        if fills.spans.iter().all(Option::is_none) {
+        if fills.own.spans.iter().all(Option::is_none) {
             return Self::default();
         }
-        Self(Some(Box::new(OwnFills {
-            spans: fills.spans,
-            gradients: fills.gradients.into_boxed_slice(),
-        })))
+        Self(Some(Box::new(fills.own)))
     }
 
     /// Whether every span takes the paragraph's fill.
@@ -97,33 +97,32 @@ impl GlyphFills {
         })
     }
 
-    /// The fill of span `span`, `None` where it takes the paragraph's.
-    pub(crate) fn at(&self, span: usize) -> Option<SpanFill> {
+    /// Which of [`Self::placed`] span `span` is painted with, `None` where it takes the
+    /// paragraph's fill.
+    pub(crate) fn own(&self, span: usize) -> Option<OwnFill> {
         self.0.as_ref()?.spans.get(span).copied().flatten()
+    }
+
+    /// The colour span `span` is painted with, where it is one of its own.
+    pub(crate) fn color(&self, span: usize) -> Option<Color> {
+        let own = self.own(span)?;
+        match self.0.as_ref()?.set.get(own.at())? {
+            SpanFill::Color(color) => Some(*color),
+            SpanFill::Gradient { .. } => None,
+        }
     }
 
     /// The fills over the lines of `layout`, a layout of the same text.
     pub(crate) fn placed(&self, layout: &ParagraphLayout) -> PlacedFills {
-        let gradients = self.0.iter().flat_map(|own| &own.gradients);
-        let placed = gradients.map(|set| {
-            let fill = TextFill::Gradient(Arc::clone(&set.gradient));
-            GlyphFill::placed(&fill, || layout.box_of_part(&set.text))
-        });
-        PlacedFills(placed.collect::<SmallVec<[GlyphFill; 1]>>())
-    }
-}
-
-/// The gradients of a paragraph's [`GlyphFills`], over its lines.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct PlacedFills(SmallVec<[GlyphFill; 1]>);
-
-impl PlacedFills {
-    /// What a span with `fill` is painted with.
-    pub(crate) fn of(&self, fill: SpanFill) -> GlyphFill {
-        match fill {
-            SpanFill::Color(color) => GlyphFill::Color(color),
-            SpanFill::Gradient(at) => self.0[at].clone(),
-        }
+        let set = self.0.iter().flat_map(|own| &own.set);
+        set.map(|fill| match fill {
+            SpanFill::Color(color) => GlyphFill::Color(*color),
+            SpanFill::Gradient { gradient, text } => {
+                let fill = TextFill::Gradient(Arc::clone(gradient));
+                GlyphFill::placed(&fill, || layout.box_of_part(text))
+            }
+        })
+        .collect::<PlacedFills>()
     }
 }
 
@@ -163,42 +162,73 @@ fn shaped_text(span: &TextSpan) -> Option<&str> {
 struct Collected {
     /// The colour the paragraph is drawn in, where it is one.
     drawn: Option<Color>,
-    spans: SmallVec<[Option<SpanFill>; 4]>,
-    gradients: Vec<SetGradient>,
+    own: OwnFills,
     /// How much of the text the spans walked hold.
     bytes: usize,
 }
 
+/// A fill a span sets, as it and the spans under it have it.
+struct Set<'t> {
+    fill: &'t TextFill,
+    /// Where the text it was set for starts.
+    start: usize,
+    /// The place of a gradient, once a span shows it.
+    place: Cell<Option<OwnFill>>,
+}
+
 impl Collected {
-    /// Adds `span` and the spans under it, `own` being the fill `span` sets and `inherited` the
-    /// one it has without.
-    fn add(&mut self, span: &TextSpan, own: Option<&TextFill>, inherited: Option<SpanFill>) {
-        let start = self.bytes;
-        let mut set = None;
-        let fill = match own {
-            None => inherited,
-            Some(&TextFill::Color(color)) => {
-                (Some(color) != self.drawn).then_some(SpanFill::Color(color))
-            }
-            Some(TextFill::Gradient(gradient)) => {
-                let at = self.gradients.len();
-                self.gradients.push(SetGradient {
-                    gradient: Arc::clone(gradient),
-                    text: start..start,
-                });
-                set = Some(at);
-                Some(SpanFill::Gradient(at))
-            }
-        };
+    /// Adds `span` and the spans under it, `sets` being the fill `span` sets and `inherited` the
+    /// one it has without. Only a fill some text shows is kept.
+    fn add(&mut self, span: &TextSpan, sets: Option<&TextFill>, inherited: Option<&Set<'_>>) {
+        let own = sets.map(|fill| Set {
+            fill,
+            start: self.bytes,
+            place: Cell::new(None),
+        });
+        let has = own.as_ref().or(inherited);
         if let Some(text) = shaped_text(span) {
-            self.spans.push(fill);
+            let fill = has.and_then(|set| self.place(set));
+            self.own.spans.push(fill);
             self.bytes += text.len();
         }
         for child in &span.children {
-            self.add(child, child.style.as_ref().and_then(span_fill), fill);
+            self.add(child, child.style.as_ref().and_then(span_fill), has);
         }
-        if let Some(at) = set {
-            self.gradients[at].text.end = self.bytes;
+        let place = own.and_then(|own| own.place.get());
+        if let Some(SpanFill::Gradient { text, .. }) = place.map(|at| &mut self.own.set[at.at()]) {
+            text.end = self.bytes;
         }
+    }
+
+    /// The fill of the next span, which has `set`: the paragraph's where that is drawn in the
+    /// same colour.
+    fn place(&mut self, set: &Set<'_>) -> Option<OwnFill> {
+        let color = match set.fill {
+            TextFill::Color(color) => *color,
+            TextFill::Gradient(gradient) => {
+                let place = set.place.get().unwrap_or_else(|| {
+                    self.keep(SpanFill::Gradient {
+                        gradient: Arc::clone(gradient),
+                        text: set.start..set.start,
+                    })
+                });
+                set.place.set(Some(place));
+                return Some(place);
+            }
+        };
+        if Some(color) == self.drawn {
+            return None;
+        }
+        let color = SpanFill::Color(color);
+        let kept = &self.own.set;
+        // The colour of the span before is always among them: it was kept last, or found there.
+        let old = kept.len().saturating_sub(RECENT);
+        let near = kept[old..].iter().position(|fill| *fill == color);
+        Some(near.map_or_else(|| self.keep(color), |at| OwnFill::new(old + at)))
+    }
+
+    fn keep(&mut self, fill: SpanFill) -> OwnFill {
+        self.own.set.push(fill);
+        OwnFill::new(self.own.set.len() - 1)
     }
 }

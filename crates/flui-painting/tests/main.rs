@@ -448,6 +448,14 @@ fn text_fill_contract() {
                 tf::two_trees_over_one_shaping_keep_their_gradients,
             ),
             (
+                "each_word_has_the_fill_of_its_own",
+                tf::each_word_has_the_fill_of_its_own,
+            ),
+            (
+                "a_fill_no_text_shows_changes_nothing",
+                tf::a_fill_no_text_shows_changes_nothing,
+            ),
+            (
                 "a_decoration_takes_the_gradient_of_its_glyphs",
                 tf::a_decoration_takes_the_gradient_of_its_glyphs,
             ),

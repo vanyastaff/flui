@@ -249,13 +249,18 @@ pub struct TextStyle {
     /// glyphs: each is the glyphs' silhouette in the shadow's colour, moved
     /// by its offset and blurred by its blur radius (ADR-0309). `None`
     /// inherits the enclosing style's; an empty list casts none.
-    pub shadows: Option<SharedSlice<Shadow>>,
+    /// A bare `Arc` and not a [`SharedSlice`], which an `Option` makes a word longer.
+    pub shadows: Option<Arc<[Shadow]>>,
     /// The lines drawn along the span's text, where its font puts them
     /// (ADR-0310). `None` inherits the enclosing style's;
     /// [`TextDecoration::NONE`] draws none.
     #[cfg_attr(feature = "serde", serde(default))]
     pub decoration: Option<TextDecoration>,
 }
+
+// A style is copied wherever it is inherited, merged or resolved, and a page holds tens of
+// thousands of them: a field that grows it costs memory in every text that has no use for it.
+const _: () = assert!(size_of::<TextStyle>() <= 224);
 
 impl TextStyle {
     /// Creates a new text style.
@@ -404,7 +409,8 @@ impl TextStyle {
     #[inline]
     #[must_use]
     pub fn with_shadow(mut self, shadow: Shadow) -> Self {
-        self.shadows = Some(self.shadows.take().unwrap_or_default().with(shadow));
+        let cast = self.shadows.take().unwrap_or_default();
+        self.shadows = Some(cast.iter().copied().chain([shadow]).collect());
         self
     }
 

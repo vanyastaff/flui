@@ -38,8 +38,8 @@ pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
 pub(crate) use finite::{PaintVerdict, TransformRefusal};
 use finite::{RefusalReason, Replacement, payload_finite};
-pub(crate) use glyph_fill::UNFILLED;
 pub use glyph_fill::{GlyphFill, PlacedGradient};
+pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
 #[cfg(debug_assertions)]
 pub(crate) use inked::Inked;
 pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};

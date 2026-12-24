@@ -48,6 +48,7 @@ use smallvec::SmallVec;
 
 use super::glyph_fills::{GlyphFills, SpanFill};
 use super::line_ends::LineEnds;
+use super::once_bool::OnceBool;
 use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
 use crate::display_list::ShapedParagraph;
 use crate::styling::Gradient;
@@ -115,10 +116,10 @@ pub(super) struct Shaping {
     /// Whether some of the text is set closer than its font sets it.
     pub(super) set_closer: bool,
     /// Whether a cluster moves the pen back, once something has asked.
-    pub(super) steps_back: OnceLock<bool>,
+    pub(super) steps_back: OnceBool,
     /// Whether white space stands before a hard break or ends the text, once something has
     /// asked.
-    pub(super) hard_white_space: OnceLock<bool>,
+    pub(super) hard_white_space: OnceBool,
     /// Whether no span gives the line it is on a box of its own but by the font of its
     /// glyphs, which the layout tells ([`LineEnds::read`]).
     pub(super) one_line_box: bool,
@@ -613,11 +614,14 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
 
 /// What the [`ShapedParagraph`] a kept paragraph is painted as holds: a
 /// glyph per glyph and a run record per line run of its kept lines, the
-/// text, a description per span and a face. A line run is painted in pieces
-/// where its spans differ in fill, which the paragraph does not know: at
+/// text, a description per span and a face, and the fills its spans have of their own, which
+/// are also held beside it to tell whose painting it is: at most one for each. A line run is
+/// painted in pieces where its spans differ in fill, which the paragraph does not know: at
 /// most one more for each span after the first.
 fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -> usize {
-    use crate::display_list::{FontFace, RunData, ShapedGlyph, SpanDescription};
+    use crate::display_list::{
+        FontFace, GlyphFill, OwnFill, RunData, ShapedGlyph, SpanDescription,
+    };
     let spans = paragraph.shaping.spans.len();
     size_of::<SharedPainting>()
         + size_of::<ShapedParagraph>()
@@ -625,7 +629,8 @@ fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -
         + glyphs * size_of::<ShapedGlyph>()
         + (line_runs + spans.saturating_sub(1)) * size_of::<RunData>()
         + paragraph.shaping.text.len()
-        + spans * (size_of::<SpanDescription>() + size_of::<Option<SpanFill>>())
+        + spans * (size_of::<SpanDescription>() + size_of::<GlyphFill>())
+        + spans * (size_of::<Option<OwnFill>>() + size_of::<SpanFill>())
         + size_of::<FontFace>()
 }
 

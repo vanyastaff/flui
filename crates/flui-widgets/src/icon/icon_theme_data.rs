@@ -1,9 +1,9 @@
 //! [`IconThemeData`] and [`IconTheme`] — ambient defaults for [`Icon`](crate::Icon).
 
 use std::fmt;
+use std::sync::Arc;
 
 use flui_painting::styling::{Color, Shadow};
-use flui_painting::typography::SharedSlice;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
 
@@ -61,7 +61,7 @@ pub struct IconThemeData {
     pub optical_size: Option<f64>,
 
     /// Shadows painted underneath the icon.
-    pub shadows: Option<SharedSlice<Shadow>>,
+    pub shadows: Option<Arc<[Shadow]>>,
 
     /// Whether to scale `size` by the ambient `MediaQuery` text-scale
     /// factor.
@@ -147,7 +147,7 @@ impl IconThemeData {
 
     /// Sets the `shadows` field.
     #[must_use]
-    pub fn shadows(mut self, shadows: impl Into<SharedSlice<Shadow>>) -> Self {
+    pub fn shadows(mut self, shadows: impl Into<Arc<[Shadow]>>) -> Self {
         self.shadows = Some(shadows.into());
         self
     }

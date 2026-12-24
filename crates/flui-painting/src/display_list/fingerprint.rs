@@ -627,8 +627,9 @@ impl<S: Sink> Fingerprint<S> {
             self.0.write_u32(run.coords.start);
             self.0.write_u32(run.coords.end);
             run.synthesis.hash(&mut self.0);
-            self.tag(&run.fill);
-            if let Some(fill) = &run.fill {
+            let fill = run.fill.and_then(|own| paragraph.fills.get(own));
+            self.tag(&fill);
+            if let Some(fill) = fill {
                 self.glyph_fill(fill);
             }
             self.f32(run.baseline);

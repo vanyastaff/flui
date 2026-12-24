@@ -20,7 +20,7 @@ use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelB
 
 use crate::typography::FontFamilyName;
 
-use super::GlyphFill;
+use super::{GlyphFill, OwnFill, PlacedFills};
 
 /// A font file's bytes and the id that names them in a [`FaceKey`].
 ///
@@ -113,7 +113,7 @@ pub(crate) struct RunData {
     pub(crate) font_size: f32,
     pub(crate) coords: Range<u32>,
     pub(crate) synthesis: Synthesis,
-    pub(crate) fill: Option<GlyphFill>,
+    pub(crate) fill: Option<OwnFill>,
     pub(crate) baseline: f32,
     pub(crate) glyphs: Range<u32>,
 }
@@ -129,22 +129,24 @@ pub(crate) struct SpanDescription {
     pub(crate) weight: f32,
     pub(crate) italic: bool,
     pub(crate) size: Option<f32>,
-    /// The span's fill where it is not the paragraph command's.
-    pub(crate) fill: Option<GlyphFill>,
+    /// The span's fill where it is not the paragraph command's, among [`ShapedParagraph::fills`].
+    pub(crate) fill: Option<OwnFill>,
 }
 
 /// The first of the families a span was shaped with (`resolve_families`). A paragraph
 /// records one per span every time it is shaped, so it holds the style's own shared name or
 /// a one-byte generic, and its text is made only when a snapshot prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ShapedFamily {
-    /// The family's name when it is one the collection holds; `None` for a generic.
-    pub(crate) name: Option<FontFamilyName>,
-    /// Which generic, when `name` is `None`.
-    pub(crate) generic: GenericFamily,
+pub(crate) enum ShapedFamily {
+    /// One the collection holds.
+    Named(FontFamilyName),
+    Generic(GenericFamily),
 }
 
-/// A CSS generic family, one byte beside [`ShapedFamily::name`].
+// Each span of a paragraph holds one: a generic stands where a name has its length.
+const _: () = assert!(size_of::<ShapedFamily>() == size_of::<FontFamilyName>());
+
+/// A CSS generic family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GenericFamily {
     Serif,
@@ -157,27 +159,35 @@ pub(crate) enum GenericFamily {
 impl fmt::Display for ShapedFamily {
     /// `Name("Roboto")` for a held family, the generic's name (`SansSerif`) otherwise.
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.name {
-            Some(name) => write!(out, "Name({:?})", name.as_str()),
-            None => fmt::Debug::fmt(&self.generic, out),
+        match self {
+            Self::Named(name) => write!(out, "Name({:?})", name.as_str()),
+            Self::Generic(generic) => fmt::Debug::fmt(generic, out),
         }
     }
 }
 
-impl fmt::Display for SpanDescription {
+/// A span as [`ShapedParagraph::describe_spans`] prints it.
+struct PrintedSpan<'a> {
+    span: &'a SpanDescription,
+    /// What it is painted with where that is not the paragraph command's fill.
+    fill: Option<&'a GlyphFill>,
+}
+
+impl fmt::Display for PrintedSpan<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { span, fill } = self;
         write!(
             out,
             "len={} family={} weight={} style={}",
-            self.len,
-            self.family,
-            self.weight,
-            if self.italic { "Italic" } else { "Normal" }
+            span.len,
+            span.family,
+            span.weight,
+            if span.italic { "Italic" } else { "Normal" }
         )?;
-        if let Some(size) = self.size {
+        if let Some(size) = span.size {
             write!(out, " size={size:.2}")?;
         }
-        match &self.fill {
+        match fill {
             None => {}
             Some(GlyphFill::Color(color)) => {
                 let [r, g, b, a] = color.to_rgba8();
@@ -216,6 +226,8 @@ pub struct ShapedParagraph {
     pub(crate) glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
     pub(crate) coords: SmallVec<[i16; INLINE_COORDS]>,
     pub(crate) spans: SmallVec<[SpanDescription; INLINE_SPANS]>,
+    /// What the spans are painted with that have a fill of their own.
+    pub(crate) fills: PlacedFills,
 }
 
 // Each capacity is sized so the inline table costs no more bytes than the
@@ -233,6 +245,9 @@ pub(crate) const INLINE_GLYPHS: usize = 8;
 pub(crate) const INLINE_COORDS: usize = 8;
 /// Spans a paragraph keeps inline: a plain label is one.
 pub(crate) const INLINE_SPANS: usize = 1;
+
+// Every text on a page is painted as one of these, kept while it is shown.
+const _: () = assert!(size_of::<ShapedParagraph>() <= 384);
 
 impl ShapedParagraph {
     /// The whole text the paragraph was shaped from: what an ellipsis stands for and what a line
@@ -277,7 +292,10 @@ impl ShapedParagraph {
     pub fn describe_spans(&self) -> Vec<String> {
         self.spans
             .iter()
-            .map(SpanDescription::to_string)
+            .map(|span| {
+                let fill = span.fill.and_then(|own| self.fills.get(own));
+                PrintedSpan { span, fill }.to_string()
+            })
             .collect::<Vec<String>>()
     }
 
@@ -367,7 +385,7 @@ impl<'a> ShapedRun<'a> {
     /// fill: a span with one of its own. `None` paints with the command's.
     #[must_use]
     pub fn fill(&self) -> Option<&'a GlyphFill> {
-        self.data.fill.as_ref()
+        self.data.fill.and_then(|own| self.paragraph.fills.get(own))
     }
 
     /// The run's glyphs, in visual order.

@@ -175,7 +175,7 @@ impl SpanDecor {
         let stretches = || {
             layout.decorated_stretches(&|site| {
                 let decoration = self.decorations.get(site.span).copied().flatten()?;
-                Drawn::of(decoration, fills.at(site.span), root)
+                Drawn::of(decoration, site.span, fills, root)
             })
         };
         // A stretch names the paragraph's gradient and holds none of it.

@@ -9,8 +9,8 @@ use smallvec::SmallVec;
 use super::blocks::LaidBlock;
 use super::{Block, Laid, LongTextPainter};
 use crate::canvas::Canvas;
-use crate::display_list::ShapedParagraph;
-use crate::parley_text::{DecoratedStretch, GlyphFills, PlacedFills};
+use crate::display_list::{PlacedFills, ShapedParagraph};
+use crate::parley_text::{DecoratedStretch, GlyphFills};
 use crate::text_layout::{SpanPaint, drawn_fill};
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
 use crate::text_painter::decoration::{self, Drawn, Fills, Pass};
@@ -151,7 +151,8 @@ impl LongTextPainter {
                     stretches
                         .to_mut()
                         .extend(layout.decorated_stretches(&|site| {
-                            let drawn = Drawn::of(*decoration, None, &fill);
+                            let drawn =
+                                Drawn::of(*decoration, site.span, &GlyphFills::default(), &fill);
                             drawn.filter(|_| site.is_in(&range))
                         }));
                 }

@@ -338,6 +338,21 @@ pub(crate) fn a_gradient_is_laid_over_the_text_it_was_set_for() {
                 ]
             },
         ),
+        (
+            "a span that begins with a word in a gradient of its own",
+            painter(
+                TextSpan::styled("", style()).with_child(
+                    TextSpan::styled("", TextStyle::new().with_gradient(red_to_blue()))
+                        .with_child(TextSpan::styled(
+                            "one",
+                            TextStyle::new().with_gradient(green_to_white()),
+                        ))
+                        .with_child(TextSpan::new(" two")),
+                ),
+            ),
+            2000.0,
+            |painter| vec![around(painter, 0..3), around(painter, 0..7)],
+        ),
     ];
     let mut context = TextContext::new(&FontCollection::new());
     for (name, painter, width, boxes) in rows {
@@ -423,6 +438,98 @@ pub(crate) fn two_trees_over_one_shaping_keep_their_gradients() {
         }
     }
     assert_eq!(text_context_shapings(&context), 2, "one text is shaped");
+}
+
+/// Each word is painted with its own fill, and the line under it too: colours that come back
+/// near and far down the text, gradients among them, one that a span has of its parent from far
+/// up it, and words of one colour beside one another, which are one run and one line.
+pub(crate) fn each_word_has_the_fill_of_its_own() {
+    type Words = Vec<(String, Option<TextFill>)>;
+    let shade = |step: u8| Color::rgb(step * 20, 0, 255 - step * 20);
+    let shades = |steps: Range<u8>| steps.map(move |step| (format!("s{step} "), shade(step)));
+    let gradient = |of: LinearGradient| Some(TextFill::from(Gradient::from(of)));
+    let mut words: Words = vec![
+        ("red ".into(), Some(Color::RED.into())),
+        ("sunset ".into(), gradient(red_to_blue())),
+        ("ruby ".into(), Some(Color::RED.into())),
+        ("rose ".into(), Some(Color::RED.into())),
+        ("plain ".into(), None),
+        ("meadow ".into(), gradient(green_to_white())),
+        ("meadow ".into(), gradient(green_to_white())),
+    ];
+    words.extend(shades(0..12).map(|(word, color)| (word, Some(color.into()))));
+    words.push(("deep ".into(), Some(shade(11).into())));
+    let mut under_white: Words = vec![("white ".into(), None)];
+    under_white.extend(shades(0..9).map(|(word, color)| (word, Some(color.into()))));
+    under_white.push(("again ".into(), None));
+    under_white.push(("snow".into(), Some(Color::WHITE.into())));
+
+    // What is painted one after another: a gradient, or a colour, by the colour it is flat.
+    let mut expected: Vec<(bool, Color)> = Vec::new();
+    let mut set = |mut parent: TextSpan, words: Words, inherited: Color| {
+        for (word, fill) in words {
+            let is_gradient = matches!(fill, Some(TextFill::Gradient(_)));
+            let flat = fill.as_ref().and_then(TextFill::flat);
+            let painted = (is_gradient, flat.unwrap_or(inherited));
+            if is_gradient || expected.last() != Some(&painted) {
+                expected.push(painted);
+            }
+            let style = TextStyle {
+                fill,
+                ..TextStyle::new()
+            };
+            parent = parent.with_child(TextSpan::styled(word, style));
+        }
+        parent
+    };
+    let underlined = style().with_decoration(TextDecoration::UNDERLINE);
+    let text = set(TextSpan::styled("", underlined), words, Color::BLACK);
+    let white = TextSpan::styled("", TextStyle::new().with_color(Color::WHITE));
+    let text = text.with_child(set(white, under_white, Color::WHITE));
+
+    let mut context = TextContext::new(&FontCollection::new());
+    let painter = laid_out(painter(text), &mut context, 4000.0);
+    let (paragraph, whole) = painted(&painter);
+    let runs = paragraph
+        .runs()
+        .map(|run| match run.fill().unwrap_or(&whole) {
+            GlyphFill::Color(color) => (false, *color),
+            GlyphFill::Gradient(placed) => (true, placed.flat()),
+        });
+    assert_eq!(runs.collect::<Vec<(bool, Color)>>(), expected, "the runs");
+
+    let list = record(|canvas| painter.paint(canvas, Offset::ZERO));
+    let lines = list.iter().filter_map(|command| match &command.op {
+        DrawOp::Rect { paint, .. } => Some(match &paint.shader {
+            None => (false, paint.color),
+            Some(Shader::LinearGradient { colors, .. }) => (true, colors[0]),
+            Some(other) => panic!("{other:?}"),
+        }),
+        _ => None,
+    });
+    assert_eq!(lines.collect::<Vec<(bool, Color)>>(), expected, "the lines");
+}
+
+/// A fill that no text shows, since each span under it has its own, is none: a change of it
+/// alone draws the glyphs there were.
+pub(crate) fn a_fill_no_text_shows_changes_nothing() {
+    let mut context = TextContext::new(&FontCollection::new());
+    let under = |unseen: TextStyle| {
+        let seen = TextStyle::new().with_color(Color::BLUE);
+        let parent = TextSpan::styled("", unseen).with_child(TextSpan::styled("borealis", seen));
+        TextSpan::styled("Aurora ", style()).with_child(parent)
+    };
+    let mut painter = laid_out(painter(under(TextStyle::new())), &mut context, 400.0);
+    let (glyphs, _) = painted(&painter);
+    for (name, unseen) in [
+        ("a colour", TextStyle::new().with_color(Color::RED)),
+        ("another", TextStyle::new().with_color(Color::GREEN)),
+        ("a gradient", TextStyle::new().with_gradient(red_to_blue())),
+    ] {
+        painter.set_text(Some(under(unseen).into()));
+        let (after, _) = painted(&painter);
+        assert!(Arc::ptr_eq(&glyphs, &after), "{name}");
+    }
 }
 
 /// A decoration without a colour of its own is drawn in the gradient of its glyphs, over the

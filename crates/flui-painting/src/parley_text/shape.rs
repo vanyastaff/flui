@@ -13,10 +13,11 @@ use std::sync::{Arc, OnceLock};
 use super::caret::PlacedLine;
 use super::glyph_fills::GlyphFills;
 use super::line_ends::{Lines, lines_reach};
+use super::once_bool::OnceBool;
 use super::shape_cache::{Held, HeldShaping, Shaping, SharedPainting};
 use super::stable_widths::{StableWidths, break_lines, steps_back};
 use crate::display_list::{GenericFamily as Generic, ShapedFamily, SpanDescription};
-use crate::display_list::{GlyphFill, ShapedParagraph};
+use crate::display_list::{OwnFill, ShapedParagraph};
 
 use crate::styling::Color;
 use crate::text_boundaries::is_line_break;
@@ -181,10 +182,7 @@ const _: () = {
 #[derive(Clone, Debug)]
 pub(super) struct ShapedSpan {
     len: usize,
-    /// The family it was shaped in, held as [`ShapedFamily`]'s two parts so that the
-    /// generic sits in the padding beside `italic`.
-    family_name: Option<crate::typography::FontFamilyName>,
-    generic_family: Generic,
+    family: ShapedFamily,
     weight: f32,
     italic: bool,
     size: Option<f32>,
@@ -194,13 +192,10 @@ impl ShapedSpan {
     /// What [`ShapedParagraph::describe_spans`] prints for this span, with
     /// `fill` where it is painted with another than the paragraph
     /// command's.
-    fn description(&self, fill: Option<GlyphFill>) -> SpanDescription {
+    fn description(&self, fill: Option<OwnFill>) -> SpanDescription {
         SpanDescription {
             len: self.len,
-            family: ShapedFamily {
-                name: self.family_name.clone(),
-                generic: self.generic_family,
-            },
+            family: self.family.clone(),
             weight: self.weight,
             italic: self.italic,
             size: self.size,
@@ -1008,7 +1003,7 @@ impl Shaping {
         if self.set_closer {
             return steps_back(&self.layout);
         }
-        *self.steps_back.get_or_init(|| steps_back(&self.layout))
+        self.steps_back.get_or_init(|| steps_back(&self.layout))
     }
 }
 
@@ -1631,8 +1626,8 @@ impl TextContext {
             layout,
             content_widths: (widths.min, widths.max),
             set_closer: sets_closer(paragraph),
-            steps_back: OnceLock::new(),
-            hard_white_space: OnceLock::new(),
+            steps_back: OnceBool::new(),
+            hard_white_space: OnceBool::new(),
             one_line_box: set_one_line_box(paragraph),
             moved: OnceLock::new(),
             ends: OnceLock::new(),
@@ -1776,8 +1771,7 @@ fn shaped_span(
     )]
     ShapedSpan {
         len,
-        family_name: family.name,
-        generic_family: family.generic,
+        family,
         weight: adjusted_weight(style, default, adjustment).unwrap_or_else(|| {
             style
                 .and_then(|style| style.font_weight)
@@ -1860,23 +1854,14 @@ impl ShapedFamily {
     /// The first family text styled `style` is shaped with ([`families_of`]).
     fn of(collection: &mut Collection, style: Option<&TextStyle>) -> Self {
         let first = families_of(collection, style).next();
-        let generic = match first.unwrap_or(Family::SansSerif) {
-            Family::Name(name) => {
-                return Self {
-                    name: Some(name.clone()),
-                    generic: Generic::SansSerif,
-                };
-            }
+        Self::Generic(match first.unwrap_or(Family::SansSerif) {
+            Family::Name(name) => return Self::Named(name.clone()),
             Family::Serif => Generic::Serif,
             Family::SansSerif => Generic::SansSerif,
             Family::Cursive => Generic::Cursive,
             Family::Fantasy => Generic::Fantasy,
             Family::Monospace => Generic::Monospace,
-        };
-        Self {
-            name: None,
-            generic,
-        }
+        })
     }
 }
 

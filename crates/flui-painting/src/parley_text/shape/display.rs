@@ -10,12 +10,12 @@ use smallvec::SmallVec;
 
 use super::cutting::PAST_THE_BOX;
 use super::{ParagraphLayout, SpanEnds, Unpainted};
-use crate::display_list::{FontBlob, FontFace, RunData, ShapedGlyph, ShapedParagraph};
+use crate::display_list::{FontBlob, FontFace, OwnFill, RunData, ShapedGlyph, ShapedParagraph};
 use crate::display_list::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, SpanDescription,
 };
 use crate::glyphs::{FaceKey, Synthesis};
-use crate::parley_text::glyph_fills::{GlyphFills, PlacedFills, SpanFill};
+use crate::parley_text::glyph_fills::GlyphFills;
 use crate::parley_text::line_ends::ROUNDED;
 use crate::parley_text::shape_cache::Shaping;
 use flui_foundation::geometry::{Rect, Size};
@@ -143,13 +143,10 @@ impl ParagraphLayout {
                 .is_none_or(|casts| span.is_some_and(casts))
                 .then(|| Placed {
                     across,
-                    fill: span.and_then(|span| fills.at(span)),
+                    fill: span.and_then(|span| fills.own(span)),
                 })
         };
-        let mut painting = Painting {
-            placed: fills.placed(self),
-            ..Painting::default()
-        };
+        let mut painting = Painting::default();
         let hiding = self.cutting.as_deref().filter(|cutting| cutting.hides());
         if hiding.is_none() {
             // A paragraph that casts every glyph fills each list once and boxes it without
@@ -197,9 +194,7 @@ impl ParagraphLayout {
             .spans
             .iter()
             .enumerate()
-            .map(|(index, span)| {
-                span.description(fills.at(index).map(|fill| painting.placed.of(fill)))
-            })
+            .map(|(index, span)| span.description(fills.own(index)))
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
         let ink = painting.ink.finish();
         if casts.is_none() && self.counted.is_none() && self.cutting.is_none() {
@@ -216,6 +211,7 @@ impl ParagraphLayout {
             runs: painting.runs,
             glyphs: painting.glyphs,
             coords: painting.coords,
+            fills: fills.placed(self),
             spans,
         }
     }
@@ -227,7 +223,7 @@ pub(super) struct Placed {
     /// How far it is moved from where its line has it.
     pub(super) across: f32,
     /// Its span's fill; `None` for the paragraph's.
-    pub(super) fill: Option<SpanFill>,
+    pub(super) fill: Option<OwnFill>,
 }
 
 /// How many glyphs of a line are worked out off the heap: a label's.
@@ -260,8 +256,6 @@ struct Painting {
     glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
     coords: SmallVec<[i16; INLINE_COORDS]>,
     ink: InkBounds,
-    /// The gradients of the spans.
-    placed: PlacedFills,
 }
 
 impl Painting {
@@ -317,7 +311,7 @@ impl Painting {
         &mut self,
         glyph_run: &GlyphRun<'_, Unpainted>,
         down: f32,
-        fill: Option<SpanFill>,
+        fill: Option<OwnFill>,
         glyphs: impl Iterator<Item = (Glyph, f32)>,
     ) {
         let run = glyph_run.run();
@@ -349,7 +343,7 @@ impl Painting {
             font_size,
             coords: range32(coords_start, self.coords.len()),
             synthesis,
-            fill: fill.map(|fill| self.placed.of(fill)),
+            fill,
             baseline: glyph_run.baseline() + down,
             glyphs: range32(glyph_start, self.glyphs.len()),
         });

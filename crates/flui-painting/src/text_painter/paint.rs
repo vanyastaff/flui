@@ -13,7 +13,7 @@ use super::decoration::{self, Drawn, Fills, Pass};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::Canvas;
-use crate::parley_text::PlacedFills;
+use crate::display_list::PlacedFills;
 use crate::text_layout::drawn_fill;
 
 impl TextPainter {
@@ -256,7 +256,7 @@ impl TextPainter {
             stretches
                 .to_mut()
                 .extend(cache.layout.decorated_stretches(&|site| {
-                    let drawn = Drawn::of(*decoration, cache.fills.at(site.span), &fill);
+                    let drawn = Drawn::of(*decoration, site.span, &cache.fills, &fill);
                     drawn.filter(|_| site.is_in(range))
                 }));
         }

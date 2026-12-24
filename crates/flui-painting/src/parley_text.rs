@@ -20,6 +20,7 @@
 //! - `cut`: which text of a line an ellipsis stands for (ADR-0503).
 //! - `line_ends`: the lines of shaped text at a width, found by addition
 //!   (ADR-0491).
+//! - `once_bool`: a yes or no of a shaped text, found when it is first asked.
 //! - `stable_widths`: breaking shaped text into lines again, with the range of
 //!   widths that breaks the same ones.
 
@@ -27,11 +28,12 @@ mod caret;
 mod cut;
 mod glyph_fills;
 mod line_ends;
+mod once_bool;
 mod shape;
 mod shape_cache;
 mod stable_widths;
 
-pub(crate) use glyph_fills::{GlyphFills, PlacedFills, SpanFill};
+pub(crate) use glyph_fills::GlyphFills;
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
 pub(crate) use shape::{DecoratedStretch, LinePlacement, Moved, Unpainted};

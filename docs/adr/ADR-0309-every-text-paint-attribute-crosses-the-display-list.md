@@ -20,7 +20,7 @@
   command representation the new op follows)
 - **Revised:** 2026-12-23: §4 is the rule of a box decoration's shadow too, whose blur radius was
   an elevation until `DrawOp::BoxShadow` took a `BlurSigma`; the clamps it gives the engine are for
-  text.
+  text. 2026-12-24: §1 names the shadow list as the style holds it, an `Arc`.
 
 ## Context and problem statement
 
@@ -71,7 +71,7 @@ Chosen option: 3, because it paints what applications already write, and every s
 a paragraph op has to classify a shadow before it compiles.
 
 §1. **One paint vocabulary.** A `TextStyle` paints with `color` (the glyphs), `background_color`
-(the span's line boxes) and `shadows: Option<SharedSlice<Shadow>>` (`None` inherits, an empty list
+(the span's line boxes) and `shadows: Option<Arc<[Shadow]>>` (`None` inherits, an empty list
 clears). `foreground`, `background` and `TextShadow` are removed. The paint fields are read in one
 exhaustive destructure, `SpanPaint::of`, the twin of `TextStyle::layout_affecting_eq`: a new field
 does not compile until both classify it.

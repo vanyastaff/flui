@@ -4,9 +4,9 @@
 use flui_foundation::geometry::{Offset, Point, Rect};
 
 use crate::canvas::Canvas;
-use crate::display_list::GlyphFill;
+use crate::display_list::{GlyphFill, OwnFill, PlacedFills};
 use crate::paint::{Paint, PaintStyle, Path};
-use crate::parley_text::{DecoratedStretch, LinePlacement, PlacedFills, SpanFill};
+use crate::parley_text::{DecoratedStretch, GlyphFills, LinePlacement};
 use crate::styling::Color;
 use crate::typography::{TextDecoration, TextDecorationLines, TextDecorationStyle};
 
@@ -25,11 +25,11 @@ pub(super) struct Drawn {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LineFill {
     /// The gradient of the paragraph, or of the spans a line runs along where they have one.
-    Gradient(Option<SpanFill>),
+    Gradient(Option<OwnFill>),
     Color(Color),
 }
 
-/// The gradients the glyphs of a text are painted with, for the lines drawn along them.
+/// What the glyphs of a text are painted with, for the lines drawn along them.
 pub(super) struct Fills<'a> {
     pub(super) root: &'a GlyphFill,
     pub(super) spans: PlacedFills,
@@ -38,20 +38,21 @@ pub(super) struct Fills<'a> {
 }
 
 impl Drawn {
-    /// `decoration` drawn along glyphs that are painted with `glyph`, or with `root`
-    /// when they take the paragraph's fill; `None` when it draws nothing
-    /// (no line, or a transparent colour).
+    /// `decoration` drawn along the glyphs of span `span`, painted as `fills` says in a
+    /// paragraph drawn with `root`; `None` when it draws nothing (no line, or a transparent
+    /// colour).
     pub(super) fn of(
         decoration: TextDecoration,
-        glyph: Option<SpanFill>,
+        span: usize,
+        fills: &GlyphFills,
         root: &GlyphFill,
     ) -> Option<Self> {
-        let fill = match (decoration.color, glyph, root) {
-            (Some(color), _, _)
-            | (None, Some(SpanFill::Color(color)), _)
-            | (None, None, &GlyphFill::Color(color)) => LineFill::Color(color),
-            (None, glyph, _) => LineFill::Gradient(glyph),
-        };
+        let own = fills.own(span);
+        let color = decoration.color.or_else(|| match own {
+            Some(_) => fills.color(span),
+            None => root.color(),
+        });
+        let fill = color.map_or(LineFill::Gradient(own), LineFill::Color);
         let clear = matches!(fill, LineFill::Color(color) if color.is_transparent());
         (!decoration.is_none() && !clear).then_some(Self {
             lines: decoration.lines,
@@ -73,7 +74,7 @@ impl Fills<'_> {
         let fill = match fill {
             LineFill::Color(color) => GlyphFill::Color(color),
             LineFill::Gradient(None) => self.root.clone(),
-            LineFill::Gradient(Some(span)) => self.spans.of(span),
+            LineFill::Gradient(Some(own)) => self.spans.get(own).unwrap_or(self.root).clone(),
         };
         match fill {
             GlyphFill::Color(color) => Paint::fill(color),

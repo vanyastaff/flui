@@ -78,7 +78,7 @@ impl ParagraphLayout {
         let ends_in_white_space =
             |line: &str| line.trim_end_matches(is_line_break).ends_with(hangs);
         let some_line_does = || text.split_inclusive(is_line_break).any(ends_in_white_space);
-        *self.shaping.hard_white_space.get_or_init(some_line_does)
+        self.shaping.hard_white_space.get_or_init(some_line_does)
             && self.shown_lines().any(|line| {
                 line.line.break_reason() != BreakReason::Regular
                     && ends_in_white_space(&text[line.line.text_range()])
