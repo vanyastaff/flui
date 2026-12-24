@@ -124,7 +124,7 @@ impl AppleTextKeys {
             // edit in reply, and an edit in between ends the run.
             let revision = controller.revision();
             let mut killed = self.killed.borrow_mut();
-            if killed.revision != Some(revision) {
+            if self.obscure.get() || killed.revision != Some(revision) {
                 killed.text.clear();
             }
             if !self.obscure.get() {

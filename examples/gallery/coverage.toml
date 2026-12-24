@@ -350,6 +350,7 @@ support = [
     "TableRow",
     "TapRegionState",
     "TextEditingController",
+    "TextHistoryIntent",
     "TickerModeState",
     "ToolbarItemsController",
     "ToolbarItemsState",
