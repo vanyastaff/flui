@@ -471,16 +471,16 @@ margin, over its area, only when that fraction moves across a threshold
 so a pinned header over the child does not lower the fraction
 (`a_visibility_observer_under_a_pinned_header_counts_what_the_header_paints_over`).
 
-**Why:** the pipeline owner already compares every live watch with each applied scene
-and queues one post-frame delivery for a leader that changed, so the observer asks for
-no frame and runs no comparison per frame of its own. A loop of post-frame callbacks
-that each observer re-registers and that reads the presented placement would cost about
-as much (once per observer on each frame, where the pass runs once per watch on each
-applied scene), and it would add a registration to each frame that each observer must keep
-and drop with its state. The pass holds when a delivery is queued, the re-queue after a
-listener's panic and the pruning of dead watches; each observer holds its latest callback
-and what it last reported (next section). What the pass and the
-leaders cost is in `docs/gaps.md` ("Every applied scene reads every observer's leader again").
+**Why:** the pipeline owner already reads the watches whose leader an applied scene may have moved
+and queues one post-frame delivery for a leader that did, so the observer asks for
+no frame and runs no comparison of its own. A loop of post-frame callbacks
+that each observer re-registers and that reads the presented placement would cost each observer
+a registration and a read on every frame, where the pass reads the leaders under what the frame
+changed, and for the others compares at most the effects of the content that holds them
+(`flui-rendering`'s `leader_watch::a_frame_reads_the_leaders_it_moved_and_no_other`), and the
+registration would have to be kept and dropped with the state. The pass holds when a delivery is
+queued, the re-queue after a listener's panic and the pruning of dead watches; each observer
+holds its latest callback and what it last reported (next section).
 **Test:** `a_geometry_observer_reports_a_size_change_once`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
 

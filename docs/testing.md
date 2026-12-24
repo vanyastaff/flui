@@ -891,9 +891,9 @@ counters"). A `FrameReport` is the difference of every running total of the
 window, read on both sides of what it reports: the pipeline's counters,
 `BuildOwner::build_totals()` (elements built in each build pass, builds run per
 cause, elements mounted and unmounted), the test-only probes of the pipeline
-and the text context (`PipelineOwner::probes()`: render objects created and
-render nodes hit-tested; the text context's paragraphs shaped) and the retained
-scene's totals (the damage is the last patch's). `Frame::report` is that
+and the text context (`PipelineOwner::probes()`: render objects created, render
+nodes hit-tested and watched leaders read; the text context's paragraphs shaped) and the
+retained scene's totals (the damage is the last patch's). `Frame::report` is that
 difference across the frames of the tester's last move of its clock
 (`Tester::pump`, `pump_for`, `freeze_at`) or its last `replace_root`.
 `Tester::measure` returns a `Measured`: its `cost()` (what the steps asked of the

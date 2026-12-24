@@ -630,8 +630,8 @@ placed, a header's child rebuilds when its frame changes, a wrap relabels its in
 has an owner that knows when the value changes, so none looks for the change. `main` has both
 forms.
 
-- **Placement the paint decided: `LeaderWatch`.** The pipeline owner compares each live
-  watch against every applied `SceneVersion` and queues one post-frame delivery when the
+- **Placement the paint decided: `LeaderWatch`.** The pipeline owner reads the watches whose
+  leader an applied `SceneVersion` may have moved and queues one post-frame delivery when the
   leader's `LeaderGeometry` (its size, origin, transform into the window and paint clip) changed
   by more than rounding
   (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`); it is a `Listenable`, and the
@@ -652,9 +652,9 @@ forms.
   builds during layout instead (ADR-0017, with ADR-0308's bound) and says so.
 - **Rejected: a loop that re-registers a post-frame callback and compares.**
   `PostFrameHandle::schedule` asks for no frame (ADR-0367), so such a loop is free while the
-  presentation is idle, and otherwise costs about what the owner's pass costs each watch on
-  each applied scene; it also adds a registration per observer on every frame, which the
-  owner's pass avoids by queuing a delivery only for a leader that changed. A tap region does not need the
+  presentation is idle, and otherwise costs a registration and a read per observer on every
+  frame, where the owner's pass reads only the leaders under what the frame changed and queues a
+  delivery only for one that moved. A tap region does not need the
   value over time at all: it is asked once, at the down (W12).
 
 ## Covered by a different design
@@ -960,9 +960,8 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   so a row the header paints over is not clipped away, as W19 counts no sibling painted over
   the child. The cost of the leaders was measured by
   `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
-  leave a frame's scene work as it is over plain rows, and each live watch is read after
-  every applied scene, so the frame's instructions grow with the observers
-  ([gaps.md](../../../gaps.md), "Every applied scene reads every observer's leader again").
+  leave a frame's scene work as it is over plain rows, and only the watches under what an
+  applied scene changed are read after it.
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in
   `update`, in the build that follows an edit. That no layout of the sliver can run between
   the edit and that build with rows built from the newer roster was argued from the frame

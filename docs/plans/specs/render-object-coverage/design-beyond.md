@@ -63,7 +63,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **What exists.** `LeaderWatch`
   (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`): `PipelineCell::watch_leader`
   returns a watch on the leader that publishes under a `LayerLink`. The pipeline owner
-  compares every live watch against each applied `SceneVersion` and, when the leader's
+  reads the watches whose leader an applied `SceneVersion` may have moved and, when the leader's
   `LeaderGeometry` (its size, origin, transform into the window and paint clip) changed by more
   than rounding, queues one post-frame delivery to the watch's
   listeners. A leader is a `RenderLeaderLayer` (`flui-objects`, `proxy/leader.rs`). The
@@ -99,9 +99,8 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   reported, and each runs nothing when a delivery the panic put off finds the same report again
   (`crates/flui-widgets/ARCHITECTURE.md`, "An observer keeps what it last reported"). Dropping
   the watch with the state ends delivery. An observer whose
-  child does not move runs no callback in a frame; each applied scene, whatever it changed,
-  still reads every live watch, a cost that grows with the observers ([gaps.md](../../../gaps.md),
-  "Every applied scene reads every observer's leader again").
+  child does not move runs no callback in a frame, and its leader is read only where the
+  frame changed something over it.
 - **The fraction.** The child's box is mapped through the chain's transform; the fraction is
   the area of that shape's bounding rectangle inside the clip, grown by the margin, over the
   bounding rectangle's area. Under a rotation it is therefore a bounding fraction, which the
@@ -141,10 +140,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   pins. Recollection, for the visibility observer: the `visibility_detector` package's 500 ms
   timer, which leaks into tests; a fraction that ignores occlusion read as "seen".
 - **Alternative: read `presented_placement` after every frame and compare.** Ungated, and a
-  read per observer on each frame of an animation, about what the owner's pass costs each
-  watch on each applied scene; what differs is a registration per observer on every frame,
-  where the owner's pass queues a delivery only for a leader that changed
-  ([design.md](design.md), "A value a frame decided reaches a widget on a change").
+  registration and a read per observer on each frame of an animation, where the owner's pass
+  reads only the leaders under what the frame changed and queues a delivery only for one that
+  moved ([design.md](design.md), "A value a frame decided reaches a widget on a change").
   Rejected.
 - **Alternative: a render proxy that records its size into a cell in layout,** like
   `LayoutConstraintsCell`. Cheap for size; it cannot see a position that changes without its

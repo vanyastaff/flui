@@ -104,7 +104,7 @@ pub use predictions::{
     BoxMisprediction, Coverage, Misprediction, Mispredictions, Question, check_predictions,
 };
 pub use probes::PipelineProbes;
-pub(crate) use probes::ProbeTotals;
+pub(crate) use probes::{LeaderWatchTotals, ProbeTotals};
 pub use queries::BoxQueryRun;
 pub use report::FrameReport;
 pub use scene::{SceneHost, compose_root};

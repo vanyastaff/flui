@@ -2131,13 +2131,10 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 /// moves, so no observer reports. The observers reported once each, after the
 /// first frame, and never in the measured frames.
 ///
-/// Each observer watches its leader, and the watch pass reads every live watch
-/// after each applied scene, whether or not a layer above the leader changed: a
-/// steady frame asks the heap for nothing, as over plain rows, but its
-/// instructions grow with the observers. Each count is held in its file, and the
-/// entry "Every applied scene reads every observer's leader again" of
-/// `docs/gaps.md` records it. Once that scene costs nothing per leader, both
-/// windows are held by `hold_scaling`.
+/// Each observer watches its leader, and an applied scene reads the watches under what it
+/// changed, so the spinner reads none. A steady frame asks the heap for nothing, as over plain
+/// rows; its instructions still grow with the rows, whose leaders are effects of the boundary the
+/// spinner turns in (`docs/gaps.md`, "An update of one effect reads the effects beside it").
 #[test]
 fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
@@ -2154,6 +2151,11 @@ fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
         (small_heard.get(), large_heard.get()),
         (small_rows, large_rows),
         "each observer reported its first frame alone"
+    );
+    assert_eq!(
+        (small.probes.leaders_read, large.probes.leaders_read),
+        (0, 0),
+        "no leader stands under the spinner's transform"
     );
     for name in [
         "elements_rebuilt",
