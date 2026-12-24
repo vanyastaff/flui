@@ -120,7 +120,11 @@ fn short_name(path: &str) -> String {
         let method = method.rsplit("::").next().unwrap_or_default();
         return format!("{}::{method}", short_name(of));
     }
-    let mut from_the_end = path.split('<').next().unwrap_or_default().rsplit("::");
+    let path = match (path.split_once('<'), path.rsplit_once('>')) {
+        (Some((of, _)), Some((_, method))) => format!("{of}{method}"),
+        _ => path.to_owned(),
+    };
+    let mut from_the_end = path.rsplit("::");
     let last = from_the_end.next().unwrap_or_default();
     match from_the_end.next() {
         // A method keeps the type it is of.
@@ -139,6 +143,11 @@ pub(crate) fn code(code: &Code) -> Vec<Property> {
     told.extend(code.entries.iter().map(ran));
     if code.omitted > 0 {
         told.push(Property::new("later", format!("{} more", code.omitted)));
+    }
+    if code.framework > 0 {
+        // As an animation that a widget of FLUI's runs.
+        let left_out = format!("{} entries, left out", code.framework);
+        told.push(Property::new("FLUI's own", left_out));
     }
     told
 }
@@ -180,4 +189,38 @@ pub(crate) fn ms(us: u64) -> String {
     )]
     let ms = us as f64 / 1_000.0;
     format!("{ms:.1} ms")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_told_without_the_way_to_it() {
+        let names = [
+            ("app::Counter", "Counter"),
+            ("app::page::count_up", "count_up"),
+            (
+                "app::Counter::add::{{closure}}::{{closure}}",
+                "Counter::add",
+            ),
+            ("app::List<alloc::string::String>", "List"),
+            ("app::List<app::Row>::add::{{closure}}", "List::add"),
+            (
+                "<app::List<app::Row> as flui_view::StatelessView>::build::{{closure}}",
+                "List::build",
+            ),
+        ];
+        for (path, name) in names {
+            assert_eq!(short_name(path), name, "{path}");
+        }
+        for (recognizer, name) in [
+            ("flui_interaction::LongPressGestureRecognizer", "LongPress"),
+            ("flui_interaction::arena::TapArenaMember", "Tap"),
+            ("app::Pinch", "Pinch"),
+            ("app::Contact", "Contact"),
+        ] {
+            assert_eq!(gesture_name(recognizer), name);
+        }
+    }
 }

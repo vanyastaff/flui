@@ -181,6 +181,8 @@ pub(crate) struct Code {
     pub(crate) dropped: u64,
     /// How many came after these and were too many for one answer.
     pub(crate) omitted: u64,
+    /// How many of any window were FLUI's own code, which `entries` leaves out.
+    pub(crate) framework: u64,
 }
 
 /// Why a reading failed.
@@ -367,6 +369,7 @@ impl Subject {
                 entries: trail.entries,
                 dropped: trail.dropped,
                 omitted: trail.omitted,
+                framework: trail.framework,
             }
         }))
     }
