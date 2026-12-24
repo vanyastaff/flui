@@ -142,7 +142,7 @@ mod tests {
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[
                     Some(wgpu::VertexBufferLayout {
                         array_stride: 8,
@@ -155,7 +155,7 @@ mod tests {
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs_counted"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: FORMAT,
                     blend: Some(wgpu::BlendState {
@@ -165,9 +165,9 @@ mod tests {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: Default::default(),
+            primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: Default::default(),
+            multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
@@ -223,7 +223,9 @@ mod tests {
         }
         queue.submit(encoder.finish());
         readback_bytes(&device, &queue, &target, SIZE.0, SIZE.1)
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|pixel| [pixel[0], pixel[1]])
             .collect()
     }

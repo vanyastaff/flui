@@ -211,7 +211,12 @@ fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
                     rendered.pixels
                 };
                 let (whole, divided) = (pixels(true), pixels(false));
-                let painted = whole.chunks_exact(4).filter(|pixel| pixel[2] > 0).count();
+                let painted = whole
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|pixel| pixel[2] > 0)
+                    .count();
                 assert!(
                     painted > 80,
                     "{form:?} {place:?} {pass:?}: {painted} pixels"
