@@ -24,7 +24,7 @@
 //! **Reservations.** Every time a parent declares a child carrying a
 //! `GlobalKey` — a fresh mount, a graft, or an in-place update of a child it
 //! already had — that declaration is recorded: `parent -> (child -> key)`.
-//! A key reserved twice is a duplicate.
+//! A key reserved by two parents, or by one for two children, is a duplicate.
 //!
 //! **Displacements.** A graft can also take a keyed child out of a parent
 //! that never runs at all this frame, and a parent that never runs never
@@ -55,8 +55,9 @@
 //!    eager same-parent check already has.
 //! 3. **Verification order is deterministic.** Both ledgers are held in
 //!    declaration order rather than hash order, so the report is
-//!    reproducible. The order is of parents: `first_parent` is the one whose
-//!    newest build in the frame was the first to declare anything.
+//!    reproducible. The order is of parents, by when each began to declare; a
+//!    parent that rebuilds begins again. A parent robbed of a child it did not
+//!    declare stands before the one that took it.
 //! 4. **One parent declaring a key for two children is reported here.** There
 //!    is no separate mechanism to leave it to: the eager check in
 //!    `element_tree::retake_active_global_key` catches the shape in debug
@@ -108,8 +109,10 @@ pub struct DuplicateGlobalKey {
     /// The key's hash, for correlating with tracing output; zero for a key
     /// that panicked.
     pub key_hash: u64,
-    /// The parent whose claim on the key comes **first**: of the claimants, the
-    /// one whose newest build was the first to declare anything in the frame.
+    /// The parent whose claim on the key comes **first**: of two that declared
+    /// it, the one that began to declare earlier in the frame, where a rebuild
+    /// begins again; or the parent that held the child from an earlier frame and
+    /// lost it to [`Self::second_parent`].
     pub first_parent: ElementId,
     /// The element the first declaration named.
     pub first_child: ElementId,
@@ -133,8 +136,7 @@ struct Reservation {
     key: OwnedGlobalKey,
 }
 
-/// A keyed child taken out of a live parent by another parent's graft,
-/// while that parent had made no declaration of its own this frame.
+/// A keyed child taken out of a live parent by another parent's graft.
 ///
 /// A graft is only legitimate if the parent losing the child agrees — which
 /// it expresses by rebuilding without that child. A parent that never
@@ -251,10 +253,6 @@ impl GlobalKeyReservations {
     }
 
     /// Record that `taken_by` grafted `child`, which carries `key`, out of `losing_parent`.
-    ///
-    /// A no-op when `losing_parent` has already declared that child itself this frame: the
-    /// reservation walk reports that conflict, and recording it twice would report one defect
-    /// twice.
     pub(crate) fn displace(
         &mut self,
         losing_parent: ElementId,
@@ -262,10 +260,6 @@ impl GlobalKeyReservations {
         key: &dyn ViewKey,
         taken_by: ElementId,
     ) {
-        let mut declared = self.declared.of(losing_parent).iter();
-        if declared.any(|declared| declared.child == child) {
-            return;
-        }
         let key = OwnedGlobalKey::new(key.clone_key());
         let robbery = Displacement {
             child,
@@ -362,9 +356,10 @@ impl<'a> SeenKeys<'a> {
 /// Verify the frame's reservations, repairing any duplicate and adding its
 /// report to `reports`.
 ///
-/// One [`DuplicateGlobalKey`] per conflicting *declaration*: a key
-/// claimed by three parents yields two reports, each naming the first
-/// claimant and the newcomer, so no conflict is collapsed away.
+/// One [`DuplicateGlobalKey`] per conflicting *claim*: a key claimed by three
+/// parents yields two reports, each naming the first claimant and the
+/// newcomer, so no conflict is collapsed away. A claim made again, in another
+/// pass of the frame's layout, is not another conflict.
 ///
 /// The ledger is only read: the caller clears it once every report is made.
 /// `failure` holds the first panic of a key or of a subscriber, each of which
@@ -428,7 +423,11 @@ pub(crate) fn verify(
 }
 
 /// Report every parent that was robbed of a keyed child and never rebuilt to
-/// consent to it — see [`Displacement`].
+/// consent to it (see [`Displacement`]).
+///
+/// A parent that declared the child in this frame too, before it lost it or
+/// after, is a claimant [`verify`] has compared already, and reporting it here
+/// would report one mistake twice.
 fn verify_displacements(
     reservations: &GlobalKeyReservations,
     tree: &mut ElementTree,
@@ -439,7 +438,11 @@ fn verify_displacements(
         if !tree.contains(losing_parent) {
             continue;
         }
+        let declared = reservations.declared.of(losing_parent);
         for entry in reservations.displaced.of(losing_parent) {
+            if declared.iter().any(|made| made.child == entry.child) {
+                continue;
+            }
             let Some(child_node) = tree.get(entry.child) else {
                 continue;
             };

@@ -586,7 +586,7 @@ fn a_parent_that_builds_again_declares_its_key_after_the_others() {
 
 /// Two lazy lists that hold one key take the element from each other in every pass of the frame's
 /// layout. That is one mistake of the application's, reported once a frame, however many passes
-/// there were.
+/// there were, and in a frame that begins with one of them holding the element as in the first.
 #[test]
 fn two_lazy_lists_that_hold_one_key_are_reported_once_a_frame() {
     use crate::interrupted_lazy_service::list_of;
@@ -607,10 +607,17 @@ fn two_lazy_lists_that_hold_one_key_are_reported_once_a_frame() {
         slivers: vec![list(1), list(2)],
     };
     let mut lists = LazyList::over(&page);
-    lists.owner.finalize_tree(&mut lists.tree);
-    let reports = lists.owner.take_global_key_diagnostics();
-    let [report] = &reports[..] else {
-        panic!("one key, two lists: {reports:?}");
-    };
-    assert_ne!(report.first_parent, report.second_parent);
+    for frame in 0..3 {
+        // The end of a frame: the requests its last layout left, then the verdict.
+        lists
+            .owner
+            .service_child_requests(&mut lists.tree, &lists.pipeline);
+        lists.owner.finalize_tree(&mut lists.tree);
+        let reports = lists.owner.take_global_key_diagnostics();
+        let [report] = &reports[..] else {
+            panic!("one key, two lists, frame {frame}: {reports:?}");
+        };
+        assert_ne!(report.first_parent, report.second_parent);
+        lists.run_frame();
+    }
 }

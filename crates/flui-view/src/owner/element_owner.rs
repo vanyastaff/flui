@@ -393,8 +393,8 @@ impl ElementOwner<'_> {
         self.global_key_reservations.reserve(parent, child, key);
     }
 
-    /// Record that `taken_by` grafted `child` — carrying `key` — out of
-    /// `losing_parent`, which has not itself declared anything this frame.
+    /// Record that `taken_by` grafted `child`, which carries `key`, out of
+    /// `losing_parent`.
     ///
     /// A graft out of a *live* parent is only legitimate if that parent
     /// agrees, which it does by rebuilding without the child. One that never
