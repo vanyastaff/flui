@@ -740,8 +740,9 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   the slot into it (`a_chain_is_cut_by_what_its_draws_carry`,
   `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`,
   `a_rounded_clip_cuts_a_shadow_as_its_mask_does`, `a_fill_is_cut_by_a_slot_as_by_a_mask`).
-- **A clip costs its edge.** A draw or a group that its slot holds whole (`ClipSlot::holds`) is cut by its
-  scissor alone, so it takes the passes of one under no clip, and a pixel in the middle of the shape
+- **A clip costs its edge.** A run of draws or a group that its slot holds whole (`ClipSlot::holds`) is cut by
+  its scissor alone, so it takes the passes of one under no clip. In a run the clip cuts, each draw that has a
+  box of its own is asked by itself (`has_a_box_a_draw`), and a pixel in the middle of the shape
   (`ClipSlot::middle`) reads nothing of it (`a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip`,
   `a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip`,
   `the_middle_of_a_shape_holds_whole_pixels_and_most_of_it`).

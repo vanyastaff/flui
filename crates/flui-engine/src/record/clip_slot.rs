@@ -703,16 +703,16 @@ mod tests {
     /// A shape that goes on for any number of pixels past the screen has a middle that ends within
     /// the sides in view, by the shader's own `f32`, and holds what lies far from them.
     ///
-    /// Red-check: without `FARTHEST` the offset of a shape of 10^8 pixels is rounded by several of
-    /// them, and pixels past a side are told to be in the middle.
+    /// Red-check: without `FARTHEST` the offset of a shape of 10^9 pixels is rounded by tens of them:
+    /// the middle passes a side of one here, and leaves out pixels far from the sides of the others.
     #[test]
     fn the_middle_of_a_shape_of_any_size_ends_within_the_sides_in_view() {
         use flui_foundation::geometry::Point;
 
-        for far in [1.0e4, 4.7e6, 3.3e8, 2.9e9] {
+        for far in [2.9e9, 3.3e8, 4.7e6, 1.0e4] {
             for bounds in [
+                Rect::from_ltrb(20.25, 30.5, 0.35 * far, far),
                 Rect::from_ltrb(-far, -0.7 * far, 60.25, 50.5),
-                Rect::from_ltrb(20.25, 30.5, 0.7 * far, far),
             ] {
                 let shape = RRect::from_rect_circular(bounds, 9.0);
                 let slot = ClipSlot::rrect(shape, &DMat4::IDENTITY, false).expect("it has a slot");

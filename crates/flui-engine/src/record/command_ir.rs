@@ -656,7 +656,7 @@ pub(crate) struct RecordedRun {
     pub(crate) single_coverage_steps: u16,
     /// The pixels the run may change, where the recordings it was spliced
     /// from hold them; `None` for a run whose draws were recorded here,
-    /// measured when the segment is sealed.
+    /// measured once the frame is recorded.
     pub(crate) ink: Option<PixelBox>,
     /// Whether the clip holds each of its draws whole, so that none names a slot
     /// though the chain is of the form [`ClipForm::Slot`](crate::record::clip_chain::ClipForm::Slot)

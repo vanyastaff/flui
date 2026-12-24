@@ -92,8 +92,9 @@ form `Mask` resolve one, over the pixels those runs write.
 rows of a card and the text of a dialog, and a slot would have each of their pixels ask for a shape
 that cuts none. A rounded box is convex, so it holds a box of pixels whose four corners it holds
 (`ClipSlot::holds`). Once a frame is recorded, each run under a slot is asked this of the pixels it
-reaches, which the order of runs measures in any case (ADR-0510), and then each draw of a run the
-edge meets (`DrawSegment::uncut_held_draws`), but for the letters of a text, which are many and small.
+reaches, which the order of runs measures in any case (ADR-0510). In a run the edge meets, each
+rectangle, circle, arc, shadow and image is asked by itself (`DrawSegment::uncut_held_draws`); a run of
+gradients, paths, fills or letters keeps its slot whole.
 A draw that is held names no slot. A run of them is of the form `Scissor`, so one that isolates its
 coverage takes no mask, an opaque fill hides what lies under it in the early-Z pass, and a shadow or
 a gradient may be drawn in that pass. A group that the shape holds is composited the same way, and an

@@ -271,7 +271,7 @@ fn a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip() {
 /// clip's sides between its corners among them: its scissor cuts it there.
 ///
 /// Red-check: leave the draws of a run the clip cuts as they were recorded, or measure them
-/// without their scissor, and the card or the row still names the clip.
+/// without their scissor, and the box within or the row still names the clip.
 #[test]
 fn a_draw_held_beside_one_its_clip_cuts_names_no_slot() {
     let (device, queue) = crate::tests::support::noop_device_and_queue();

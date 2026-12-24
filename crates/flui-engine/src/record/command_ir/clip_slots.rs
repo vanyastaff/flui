@@ -1,11 +1,7 @@
 //! Which draws carry the slot their chain is cut by.
 
 use super::{DrawRun, DrawSegment};
-use crate::record::{
-    clip_chain::ClipForm,
-    clip_slot::ClipSlot,
-    ink::PixelBox,
-};
+use crate::record::{clip_chain::ClipForm, clip_slot::ClipSlot, ink::PixelBox};
 
 impl DrawSegment {
     /// Whether every draw of `run` names a slot of the clip table, or holds
@@ -69,8 +65,8 @@ impl DrawSegment {
     /// [`RecordedRun::uncut`](super::RecordedRun::uncut).
     ///
     /// For runs as they were recorded, each under one chain. The box of a whole run is
-    /// known or is measured once for the order of runs as well; the draws of one the clip cuts
-    /// are asked one by one, but for the letters of a text, which are many and small.
+    /// known or is measured once for the order of runs as well. The draws of a run the clip
+    /// cuts are asked one by one where each has a box ([`has_a_box_a_draw`]).
     pub(crate) fn uncut_held_draws(&mut self, drawn: &mut Vec<PixelBox>) {
         for at in 0..self.runs.len() {
             let run = &self.runs[at];
