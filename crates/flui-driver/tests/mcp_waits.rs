@@ -167,27 +167,51 @@ fn a_wait_is_asked_for_in_its_turn() {
 /// them ends, answered or cancelled, and holds up nothing meanwhile either.
 #[test]
 fn a_wait_too_many_lets_the_others_by() {
-    let (mut agents, asked): (Vec<_>, Vec<_>) = (0..6).map(|_| never()).unzip();
+    let (mut agents, asked): (Vec<_>, Vec<_>) = (0..5).map(|_| never()).unzip();
     let (first_waits, held) = Held::app();
     agents[0] = first_waits;
-    agents.insert(4, app(|_, _| tapped()));
+    agents.insert(3, app(|_, _| tapped()));
     let mut client = Client::start(Grant::default(), agents);
-    let waits: Vec<u64> = (0..6).map(|_| client.send("tools/call", &wait())).collect();
+    let waits: Vec<u64> = (0..5).map(|_| client.send("tools/call", &wait())).collect();
     held.is_asked("wait.until");
-    for asked in &asked[1..4] {
-        asked.recv_timeout(LIMIT).expect("four are made at once");
+    for asked in &asked[1..3] {
+        asked.recv_timeout(LIMIT).expect("three are made at once");
     }
     let first = client.send("tools/call", &tap());
     answered(&client, first);
-    assert_eq!(asked[4].try_recv(), Err(TryRecvError::Empty), "too many");
+    assert_eq!(asked[3].try_recv(), Err(TryRecvError::Empty), "too many");
 
     held.answer(satisfied());
     answered(&client, waits[0]);
-    asked[4].recv_timeout(LIMIT).expect("there is room again");
+    asked[3].recv_timeout(LIMIT).expect("there is room again");
     client.write(cancelled(waits[2]));
-    asked[5].recv_timeout(LIMIT).expect("and again");
+    asked[4].recv_timeout(LIMIT).expect("and again");
     let second = client.send("tools/call", &tap());
     answered(&client, second);
+}
+
+/// An app that takes no connection more, as one with many clients, is asked to wait over the one that
+/// reads: the wait is made all the same, and at once, and holds up what comes after it as every call.
+#[test]
+fn a_wait_an_app_has_no_room_for_is_a_call_like_the_others() {
+    let full = ErrorObject::new(ErrorCode::Busy, "it serves as many as it takes");
+    let full = ScriptedAgent::start_refusing(full).expect("it binds its endpoint");
+    let (reads, held) = Held::app();
+    let mut client = Client::start(Grant::default(), vec![reads, full, app(|_, _| tapped())]);
+    let log = json!({ "name": "window_log", "arguments": {} });
+    let read = client.send("tools/call", &log);
+    held.is_asked("window.log");
+    held.answer(Reply::Result(json!({ "entries": [] })));
+    answered(&client, read);
+    let wait = client.send("tools/call", &wait());
+    let since = Instant::now();
+    held.is_asked("wait.until");
+    let took = since.elapsed();
+    assert!(took < LIMIT / 4, "made after {took:?}");
+    let tap = client.send("tools/call", &tap());
+    held.answer(satisfied());
+    answered(&client, wait);
+    answered(&client, tap);
 }
 
 /// An app in `run` whose next wait ends by `reply`; and what it was asked for.
@@ -322,7 +346,7 @@ fn a_client_is_told_that_a_call_goes_on() {
     act.is_asked("element.tap");
     // The first line is written, or waits in the pipe, for as long as nobody reads it.
     thread::sleep(Duration::from_secs(5));
-    let mut said = || {
+    let said = || {
         let mut line = client.answer();
         assert_eq!(line["method"], "notifications/progress", "{line}");
         line["params"].take()

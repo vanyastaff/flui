@@ -1,5 +1,5 @@
-//! The thread that makes the calls, one after another: while one waits for the app, the server
-//! goes on answering its client.
+//! The thread that makes the calls in their turn, and hands those that only wait on to the
+//! [`Waits`]: while it waits for the app, the server goes on answering its client.
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -142,7 +142,7 @@ impl Drop for Ending {
 fn make<H: Host>(asked: &Receiver<Turn>, events: &SyncSender<Event>, session: &mut Session<H>) {
     let mut waits = Waits::new(events.clone());
     loop {
-        let until = session.to_be_tended_at(waits.lasted_until());
+        let until = session.next_tending(waits.lasted_until());
         let turn = match receive(asked, until) {
             Ok(turn) => turn,
             Err(RecvTimeoutError::Disconnected) => return,
@@ -152,19 +152,26 @@ fn make<H: Host>(asked: &Receiver<Turn>, events: &SyncSender<Event>, session: &m
             }
         };
         let (ticket, row, budget) = (turn.ticket, turn.call.row, turn.call.budget);
-        let answer = if turn.call.only_waits {
+        let connection = if turn.call.only_waits {
             let (connection, news) = session.connect_a_wait(&turn.call);
             // Told before the wait is made, whose own result may be the first to say it.
             let _ = events.send(Event::News(news));
-            match connection.and_then(|connection| waits.make(turn, connection)) {
+            connection
+        } else {
+            Ok(None)
+        };
+        let answer = match connection {
+            Ok(Some(connection)) => match waits.make(turn, connection) {
                 Ok(()) => continue,
                 Err(why) => Err(why),
+            },
+            Ok(None) => {
+                let call = turn.call;
+                let (answer, news) = session.call(row, &call.arguments, call.interrupt);
+                let _ = events.send(Event::News(news));
+                answer
             }
-        } else {
-            let call = turn.call;
-            let (answer, news) = session.call(row, &call.arguments, call.interrupt);
-            let _ = events.send(Event::News(news));
-            answer
+            Err(why) => Err(why),
         };
         let came_to = CameTo::Result(result::of(row, answer, budget));
         let made = Event::Made(Made { ticket, came_to });

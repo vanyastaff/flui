@@ -1,8 +1,9 @@
 //! The adapter's connections to the app: one that reads, opened by the first call an observer may
 //! make, and one that acts, opened by the first call an observer may not, so a model that only
-//! reads leaves the driver's seat to a person (ADR-0421 §7). Both are to one run of the app: a
-//! connection that finds another closes the one beside it. A server that keeps traces makes every
-//! call over one of them, so that a trace holds them all in the order they were made.
+//! reads leaves the driver's seat to a person (ADR-0421 §7). Each [wait](super::waits) gets one more,
+//! which closes with it. All are to one run of the app: a connection that finds another closes the
+//! ones kept from before. A server that keeps traces makes every call over one of the two, so that
+//! a trace holds them all in the order they were made.
 
 use std::path::PathBuf;
 use std::thread;
@@ -217,16 +218,34 @@ impl<H: Host> Session<H> {
     }
 
     /// A connection for a wait alone, beside the two: it holds nothing, so nothing is lost where it is
-    /// closed. It is given up once the call's interrupt is raised. Answers also with what went before
-    /// it, for the first result after to say.
-    pub(super) fn connect_a_wait(&mut self, wait: &Call) -> (Result<Driver, ErrorObject>, News) {
+    /// closed. `None` where the app takes no more of them: the wait is then a call like the others.
+    /// It is given up once the call's interrupt is raised. Answers also with what went before it, for
+    /// the first result after to say.
+    pub(super) fn connect_a_wait(
+        &mut self,
+        wait: &Call,
+    ) -> (Result<Option<Driver>, ErrorObject>, News) {
         let between_calls = std::mem::replace(&mut self.interrupt, wait.interrupt.clone());
-        let reached = self.reach(ClientRole::Observer, wait.row.name);
+        // An app that is there is not waited for: one that takes no other has no room.
+        let is_there = self.is_open(ClientRole::Observer);
+        let within = if is_there {
+            Duration::ZERO
+        } else {
+            CONNECT_WAIT
+        };
+        let reached = self.reach(ClientRole::Observer, wait.row.name, within);
         self.interrupt = between_calls;
-        // It has no trace: a server that keeps traces makes every call over one connection.
-        let connection = reached.map(|(connection, _)| connection);
+        let connection = match reached {
+            // It has no trace: a server that keeps traces makes every call over one connection.
+            Ok((connection, _)) => Ok(Some(connection)),
+            Err(_) if is_there => Ok(None),
+            Err(why) => Err(why),
+        };
         let news = News {
-            lost: self.news.lost.take_if(|_| connection.is_ok()),
+            lost: self
+                .news
+                .lost
+                .take_if(|_| matches!(connection, Ok(Some(_)))),
             trace: None,
         };
         (connection, news)
@@ -322,7 +341,7 @@ impl<H: Host> Session<H> {
 
     /// When the connections are to be tended, with no call to make: never while none is open. The last
     /// wait beside them lasted `until` then.
-    pub(super) fn to_be_tended_at(&mut self, until: Option<Instant>) -> Option<Instant> {
+    pub(super) fn next_tending(&mut self, until: Option<Instant>) -> Option<Instant> {
         self.seats.were_waited_beside(until);
         let mut open = [&self.seats.observer, &self.seats.driver]
             .into_iter()
@@ -508,22 +527,23 @@ impl<H: Host> Session<H> {
 
     /// Opens the connection of `role` for a call of `method`.
     fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), ErrorObject> {
-        let (connection, trace) = self.reach(role, method)?;
+        let (connection, trace) = self.reach(role, method, CONNECT_WAIT)?;
         self.seats.of(role).connection = Some(connection);
         self.news.trace = trace.map(Traced::In);
         Ok(())
     }
 
-    /// A new connection to the app the host names, and the directory of its trace. It is asked for
-    /// again until [`CONNECT_WAIT`] ends while the app
-    /// does not answer or another client, this adapter's own last conversation perhaps, has the
-    /// driver's seat. It gives up once nobody waits for the call of `method` it is for.
+    /// A new connection to the app the host names, and the directory of its trace. It is tried once,
+    /// and again `within` that time while the app does not answer or another client, this adapter's own
+    /// last conversation perhaps, has the driver's seat. It gives up once nobody waits for the call of
+    /// `method` it is for.
     fn reach(
         &mut self,
         role: ClientRole,
         method: &str,
+        within: Duration,
     ) -> Result<(Driver, Option<PathBuf>), ErrorObject> {
-        let deadline = Instant::now() + CONNECT_WAIT;
+        let deadline = Instant::now() + within;
         loop {
             if self.interrupt.is_raised() {
                 return Err(crate::connection::not_sent(method).to_wire());

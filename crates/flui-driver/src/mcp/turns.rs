@@ -17,10 +17,10 @@ use crate::rows::Row;
 /// How many calls wait for their turn. One more is refused, so the server goes on reading.
 pub(super) const CALLS_WAITING: usize = 64;
 
-/// How many waits are under way at once, each a conversation of the app's. A window has room for
-/// seven that observe it: beside these for the server's own that reads, the one of `flui run`, and one
-/// more. A wait past them is made when one of them ends, and is overtaken by what comes after it.
-pub(super) const WAITS: usize = 4;
+/// How many waits are under way at once, each over a connection of its own. The app of a page has the
+/// fewest, eight: two are `flui run`'s, two the server's others, and one is left to a person who
+/// drives it. A wait past these is made when one of them ends, and what comes after it is not held up.
+pub(super) const WAITS: usize = 3;
 
 /// How often a client that asked to hear how a call goes is told that it still does.
 const SAID_EVERY: Duration = Duration::from_secs(2);

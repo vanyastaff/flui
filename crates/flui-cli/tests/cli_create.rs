@@ -595,6 +595,35 @@ fn dry_run_writes_nothing_and_lists_key_files() {
     );
 }
 
+/// A name of a directory need not be Unicode, and JSON holds nothing else.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_event_names_a_path_of_any_name() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let told = flui()
+        .args([
+            "create",
+            "app",
+            "--template",
+            "empty",
+            "--dry-run",
+            "--json",
+        ])
+        .arg("--path")
+        .arg(std::ffi::OsStr::from_bytes(b"caf\xe9"))
+        .assert()
+        .success();
+    let told = String::from_utf8(told.get_output().stdout.clone()).expect("events are text");
+    let paths: Vec<String> = told
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an event"))
+        .filter(|event| event["event"] != "create.file")
+        .filter_map(|event| event["path"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(paths, ["caf\u{fffd}/app"; 2], "{told}");
+}
+
 #[test]
 fn json_create_stdout_is_pure_ndjson_ending_in_create_done() {
     let tmp = TempDir::new().expect("temp dir");

@@ -12,13 +12,19 @@
 //!   it. A call that only reads goes over an observer's connection. One that broke is replaced at
 //!   the next call, and the next result says so.
 //! - **Traces.** Where the [`Grant`] asks for them, every call is made over one connection, and a
-//!   trace of each connection is kept: `flui_driver::trace::codegen` writes a test from it.
+//!   trace of each connection is kept: `flui_driver::trace::codegen` writes a test from it. A trace is
+//!   one line of steps, so a wait then holds up the calls after it as every other call does.
 //! - **Revisions.** A request that names 2026-07-28 in its `_meta` is served by it, and an
 //!   `initialize` selects one of the revisions before it. The tools and their results are the
 //!   same in both.
-//! - **One call at a time**, in the order they came, on a thread of its own: every other request is
-//!   answered while a call is made. A call the client cancels is not answered. Before its turn it is
-//!   never made, and after it is [withdrawn](Interrupt), so the next one is made within a moment.
+//! - **Calls in their order**, each once the one before it was answered, on a thread of their own: every
+//!   other request is answered while a call is made. A call the client cancels is not answered. Before
+//!   its turn it is never made, and after it is [withdrawn](Interrupt), so the next one is made within a
+//!   moment.
+//! - **A wait holds up no other call.** `wait_until` and its like are made in their turn too, over a
+//!   connection of their own, and the calls after one are made while it waits.
+//! - **A long call says that it goes on**, every two seconds, to a client that gave it a
+//!   `progressToken`.
 //! - **The end.** Once the client closes the input, the calls it asked for are answered while each
 //!   answer comes, and is read, within `ENDING`, and then what is left of them is withdrawn, the
 //!   traces end, and the server with them. A process that is told to end, or whose client reads no

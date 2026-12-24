@@ -43,6 +43,8 @@ impl Waits {
     ///
     /// `busy`, when there is no thread for it.
     pub(super) fn make(&mut self, turn: Turn, connection: Driver) -> Result<(), ErrorObject> {
+        // Counted first: one that gets no thread says that it ended as well.
+        self.under_way += 1;
         let end = End(self.ends.clone());
         let spawned = streams::spawn("flui-mcp-wait", self.events.clone(), move |events| {
             let _end = end;
@@ -53,9 +55,7 @@ impl Waits {
             let mut error = ErrorObject::new(ErrorCode::Busy, why);
             error.retry = Retry::Soon;
             error
-        })?;
-        self.under_way += 1;
-        Ok(())
+        })
     }
 
     /// Until when one was under way: now, while one is.

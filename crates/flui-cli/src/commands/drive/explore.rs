@@ -337,7 +337,10 @@ fn written(file: &Path, name: &str, found: &Found, launch: &str) -> CliResult<()
         .to_test(&CodegenOptions::new(name, launch))
         .map_err(|error| CliError::Usage(printable(&error)))?;
     write_new(file, &source)?;
-    ui::emit("drive.test", &json!({ "name": name, "file": file }));
+    ui::emit(
+        "drive.test",
+        &json!({ "name": name, "file": ui::path(file) }),
+    );
     ui::success(format!(
         "Wrote `{name}` to {}. It needs `flui-driver` as a dev-dependency",
         file.display()
