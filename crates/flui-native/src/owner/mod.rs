@@ -162,7 +162,7 @@ pub(crate) trait OpenWindows {
 /// Owner-thread platform capability. See the module docs for the full
 /// contract.
 ///
-/// `tests/ui/owner_platform_is_not_send.rs` pins the `Send` refusal diagnostic, and
+/// It is neither `Send` nor `Sync`, which an assertion in this file holds, and
 /// `tests/ui_pass/` compiles the valid owner-local and thread-safe residual callers
 /// (`tests/compiler_guards.rs`).
 pub struct OwnerPlatform {

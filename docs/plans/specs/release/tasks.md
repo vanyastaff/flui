@@ -62,7 +62,7 @@
 | Issue | О чём | Тест на main |
 |---|---|---|
 | #1043 (critical) | время жизни нативного окна в `Renderer` | `renderer_new_rejects_borrowed_window` и `surface_factory_rejects_borrowed_window` (`crates/flui-engine/tests/compile_fail/`): заимствованное окно не проходит `Renderer::new`, цель держит `Arc<dyn WindowTarget>` |
-| #551 (critical) | `OwnerPlatform` и власть цикла событий | `owner_platform_is_not_send` (`crates/flui-native/tests/ui/`), `proxy_open_window_contract` (`crates/flui-native/tests/proxy_open_window.rs`): владелец не покидает поток, очередь окон ограничена и возвращает запрос |
+| #551 (critical) | `OwnerPlatform` и власть цикла событий | `assert_not_impl_any!(OwnerPlatform: Send, Sync)` (`crates/flui-native/src/owner/mod.rs`), `proxy_open_window_contract` (`crates/flui-native/tests/proxy_open_window.rs`): владелец не покидает поток, очередь окон ограничена и возвращает запрос |
 | #1040 | устаревшие уведомления фокуса при повторном входе | `node_listener_reentry_publishes_each_transition_in_order` (репродьюсер issue, A → B → C и A → B → C → B) и `bounded_focus_reentry_publishes_in_order_and_recovers` (`crates/flui-interaction/tests/focus_retention.rs`) |
 | #1092 | раскладка физических клавиш winit | winit удалён; клавиши нативных хостов: `an_evdev_code_names_its_physical_key` (`crates/flui-native/src/input/physical_keys.rs`), `physical_keys_agree_across_backends` (`crates/flui-native/tests/backend_conformance.rs`); доставку до виджета ведёт #1123 |
 | #566 (critical) | трекер Runtime.1 | зонтик над #551, #558–#565; закрыт со ссылкой на эту спецификацию, остаток — в таблице ниже |
