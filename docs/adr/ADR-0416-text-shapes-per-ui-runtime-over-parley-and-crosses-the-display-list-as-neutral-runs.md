@@ -84,9 +84,9 @@ Where ADR-0092's text and the code disagree and no record's `Supersedes` line na
 | Parley 0.11.1 and fontique 0.11.1 | Parley 0.14.0, over `parley_engine` 0.14 and fontique 0.14 | `Cargo.lock` |
 | `deny.toml` lets `winit` and `convert_case` depend on `unicode-segmentation` | `convert_case` alone; no `winit` in the graph depends on it | `deny.toml:153-155`, `Cargo.lock` |
 | Each painter owns its atlas, one per window; a shared `GpuContext` atlas is ADR-0091's proposal | The painter of a `GpuContext` owns the atlas, and one context's painter serves every surface of it (ADR-0305) | `crates/flui-engine/src/gpu_context/warmup.rs` (`take_painter`), `painter.rs:304-316` |
-| `clippy.toml` holds no `#[expect]`ed lock site in `flui-painting` since step 6a | One: `HostFaceCache`, off the text path (ADR-0408) | `crates/flui-painting/src/text_layout/context.rs:526-530` |
-| The collection is fed once per app | Once per app; a development restart builds a fresh collection from the faces the feed delivered, without a second scan (ADR-0393 §4) | `HostFaceCache::collection`, `context.rs:513-631` |
-| Without `bundled-fonts`, an unbound generic takes the host scan's pick | That, and with no host face either, the first registered family that sets Latin text binds every generic | `FontCollection::new` docs, `context.rs:77-88` |
+| `clippy.toml` holds no `#[expect]`ed lock site in `flui-painting` since step 6a | One: `HostFaceCache`, off the text path, a `CrossThreadMutex` (ADR-0418) | `crates/flui-painting/src/text_layout/collection/host_face_cache.rs` |
+| The collection is fed once per app | Once per app; a development restart builds a fresh collection from the faces the feed delivered, without a second scan (ADR-0393 §4) | `HostFaceCache::collection`, `crates/flui-painting/src/text_layout/collection/host_face_cache.rs` |
+| Without `bundled-fonts`, an unbound generic takes the host scan's pick | That, and with no host face either, the first registered family that sets Latin text binds every generic | `FontCollection::new` docs, `crates/flui-painting/src/text_layout/collection.rs` |
 | A `GlyphKey` holds face, glyph, size, variation, x bin, hinting and synthesis | Those and an MSDF flag (ADR-0413 §3) | `crates/flui-painting/src/glyphs/key.rs:149-165` |
 | Each `RenderParagraph` shapes its own `Layout` | Still one layout per paragraph; the context's cache keeps a text the second time it is shaped, and later layouts of it share or break that shaping (§1) | `crates/flui-painting/src/parley_text/shape_cache.rs`, flui-painting `ARCHITECTURE.md` ("Text") |
 
@@ -212,8 +212,8 @@ compile (ADR-0183). An independently held alias that overlaps a loan gets
 leaves the same owner, and so the same context, in its slot.
 
 The text path takes no FLUI lock: `flui-painting`'s `clippy.toml` disallows `Mutex` and `RwLock`.
-Its one `#[expect]`ed site is `HostFaceCache`, a `parking_lot::Mutex` taken by the host feed as it
-lands and by a development restart, never while measuring, shaping or painting (ADR-0408).
+Its one `#[expect]`ed site is `HostFaceCache`, a `CrossThreadMutex` taken by the host feed as it
+lands and by a development restart, never while measuring, shaping or painting (ADR-0418).
 fontique's own lock is outside that check: in shared mode a registration writes under fontique's
 mutex and bumps a version, and each clone deep-copies the data at its next query only when the
 version moved, one atomic load otherwise (`sync_shared`). A path source takes the shared source
@@ -357,7 +357,7 @@ separating from recording.
   (`tests/parley_metrics_oracle.rs`); `truncated_paragraph_paints_what_it_measured`;
   `shape_cache_contract`; `word_boundaries_agree_with_the_layouts_clusters`.
 - §2: `a_face_registered_after_the_fork_shapes_in_every_ui_runtime` (`tests/text_context.rs`);
-  `registration_contract` (`src/text_layout/context.rs`);
+  `registration_contract` (`src/text_layout/collection/tests.rs`);
   `a_face_registered_on_the_collection_reaches_measurement_paint_and_carets`
   (`tests/font_registration.rs`); flui-runtime's `font_registration_matrix`
   (`a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_next_frame`,
@@ -398,7 +398,7 @@ separating from recording.
   `a_host_face_joins_a_bundled_family_with_a_weight_it_lacks`,
   `a_missing_path_is_skipped_and_the_feed_completes`,
   `a_source_that_panics_is_skipped_and_the_collection_stays_usable` and
-  `a_host_never_supplies_an_icon_family_flui_embeds` (`src/text_layout/context.rs`);
+  `a_host_never_supplies_an_icon_family_flui_embeds` (`src/text_layout/collection/tests.rs`);
   `fallback_chain`'s `platform_tables_match_the_recorded_lists`, `a_platform_chain_picks_han_by_locale`,
   `the_host_answer_precedes_the_tables`, `the_emoji_generic_starts_with_the_colour_faces`,
   `a_colour_face_in_a_text_list_moves_to_the_emoji_generic` (a face with colour glyph tables in

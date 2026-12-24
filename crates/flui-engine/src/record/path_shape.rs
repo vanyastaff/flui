@@ -1,7 +1,7 @@
 //! The shape a path was made as, for the routes that draw and clip it as
 //! that shape.
 
-use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
+use flui_foundation::geometry::{RRect, RSuperellipse, Rect};
 use flui_painting::paint::Path;
 
 /// The one shape a path was made as and still is, by the route the engine
@@ -62,11 +62,6 @@ impl PathShape {
                 && rect.left() <= rect.right()
                 && rect.top() <= rect.bottom()
         };
-        let finite = |corners: [Radius<f64>; 4]| {
-            corners
-                .into_iter()
-                .all(|corner| corner.x.is_finite() && corner.y.is_finite())
-        };
         if let Some(rect) = path.rect_hint() {
             return runs_forward(rect).then_some(Self::Rect(rect));
         }
@@ -75,13 +70,7 @@ impl PathShape {
                 .then_some(Self::Oval(rect));
         }
         if let Some(rrect) = path.rrect_hint() {
-            let corners = [
-                rrect.top_left,
-                rrect.top_right,
-                rrect.bottom_right,
-                rrect.bottom_left,
-            ];
-            return (runs_forward(rrect.rect) && finite(corners)).then_some(Self::RRect(rrect));
+            return (runs_forward(rrect.rect) && rrect.is_finite()).then_some(Self::RRect(rrect));
         }
         let rse = path.rsuperellipse_hint()?;
         let corners = [
@@ -104,6 +93,8 @@ impl PathShape {
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::{Offset, Point};
+
+    use flui_foundation::geometry::Radius;
 
     use super::*;
 

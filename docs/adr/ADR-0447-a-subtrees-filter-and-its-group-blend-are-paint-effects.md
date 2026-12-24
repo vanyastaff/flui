@@ -53,7 +53,7 @@ Four effects have no producer, and the pipeline answers for them in several plac
 | A colour filter layer with the identity matrix opens no group. An image filter layer always opens one, whatever its value | `enter_layer`: the `ColorFilter` arm tests `is_identity`, the `ImageFilter` arm does not |
 | A group whose layer states no bounds is drawn into a target the size of the clip in force: the viewport, cut by the ancestor scissors and a partial frame's damage | `composite_region` and `restore_layer` (`painter/layer.rs`), `filter_desired_output` (`crates/flui-engine/src/painter/image_filter.rs`) |
 | A foreground blur's sigma is device pixels whatever the transform. A backdrop blur's sigma is scaled by the transform on each axis, and a transform under which the device axes do not hold the kernel is a typed error | `push_image_filter` (`state_stack.rs`), `record::filter_chain::lower` (`crates/flui-engine/src/record/filter_chain.rs`), `quarter_turn_backdrops_match_baked_axes` |
-| The scene keeps a filter's spread as device pixels beside each stored bound, since a bound in a boundary's space cannot hold them | `Scope::kernel` (`crates/flui-layer/src/scene/geometry.rs`), `device_spread` (`crates/flui-layer/src/damage/closure.rs`) |
+| The scene keeps a filter's spread as device pixels beside each stored bound, since a bound in a boundary's space cannot hold them | `Scope::kernel` (`crates/flui-layer/src/scene/geometry/scope.rs`), `device_spread` (`crates/flui-layer/src/damage/closure.rs`) |
 | A colour or image filter that colours transparent pixels has an unbounded read closure, and one such entry makes every partial frame a full one | `read_closure` and `close_over` (`closure.rs`), `direct_closures` (`crates/flui-layer/src/scene/footprint.rs`) |
 | The paint walk opens its cull and widens a node's reach for the node's own transform alone | `FragmentReach::new` and `finish`, `ScopeReach::of` (`crates/flui-rendering/src/pipeline/owner/paint/reach.rs`) |
 
@@ -1191,7 +1191,7 @@ The changes that build each section rewrite these, by path:
   the offscreen unscissored" and "since the engine composites its whole output", which the
   engine does not do (§6). Beside it, the sentence that a subtree carries "the device-pixel
   kernel its filters spread by (the renderer takes a kernel in physical pixels…)".
-- `crates/flui-layer/src/scene/geometry.rs`: the documentation of `Scope` and of
+- `crates/flui-layer/src/scene/geometry/scope.rs`: the documentation of `Scope` and of
   `Scope::through` ("A filter moves what it takes and adds its spread to the kernel
   (`device_spread`)…").
 - `crates/flui-layer/src/damage/closure.rs`: the documentation of `read_closure`,
@@ -1248,7 +1248,7 @@ The spec that builds this record changes with it, in
   and the constructors that take them, `device_sigma` and `device_radius`, `local_reach`, the
   closing of `ColorFilter`, and the trybuild cases `a_filter_from_a_raw_float` and
   `a_const_filter_parameter_that_is_not_finite`), `flui-layer` (`EffectReach`, `closure.rs`,
-  `scene/geometry.rs`, `scene/footprint.rs`, the filter arms of `damage/differ.rs`) and
+  `scene/geometry/`, `scene/footprint.rs`, the filter arms of `damage/differ.rs`) and
   `flui-engine` (`layer_scope.rs`, `state_stack.rs`, `painter/backdrop.rs`, `painter/layer.rs`,
   the scene walk and its set of reported layers), where it lists `flui-engine` for tests
   alone. Its size grows with them.
