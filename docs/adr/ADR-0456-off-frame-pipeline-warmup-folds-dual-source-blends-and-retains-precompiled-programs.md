@@ -507,6 +507,7 @@ Failure paths:
 - Good, because what is kept between runs covers the whole key space for the next launch: the driver's
   cache on Vulkan, where no second launch has been timed and a create served from it still validates its
   descriptor and writes its SPIR-V again (option 8), and bytecode on Direct3D 12 (ADR-0519).
+- Good, because a frame is served whatever path gave its slot a surface: the frame orders for
   itself, and a library or a set the context lost comes back from the worker.
 - Good, because a Web context stops building its key space on the frames that first draw it.
 - Bad, because a window's context holds every keyed pipeline of its format where it held the
@@ -542,7 +543,7 @@ Failure paths:
 ## Confirmation
 
 - clippy: `wgpu::Device::create_render_pipeline` under `disallowed-methods` in `clippy.toml`, with
-  one `#[expect]` at `PipelineDevice::create`, and `create_mesh_pipeline` (a render pipeline too) and
+  one `#[expect]` at `PipelineDevice::create_from`, and `create_mesh_pipeline` (a render pipeline too) and
   `create_compute_pipeline` beside it: the engine creates neither, and the first of each comes with a
   method of the seam. `create_shader_module` is refused the same way, with an `#[expect]` at
   `Shader::module`, an application's program included. The engine's tests are exempt from the

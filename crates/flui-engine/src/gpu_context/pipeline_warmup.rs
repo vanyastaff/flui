@@ -170,8 +170,8 @@ struct Queue {
     stopped: bool,
     /// Pipelines built since the last save of what is kept.
     unsaved: usize,
-    /// Whether anything was ordered or built since then: a pipeline a frame built is in the
-    /// kept too, and reaches the storage with the next save.
+    /// Whether anything was ordered or built since then: what a frame built is kept too, and
+    /// reaches the storage with the next save.
     owes_a_save: bool,
     /// The likely entries have run out with some unsaved: a run that ends after its first
     /// frames still spares the next one those.
@@ -200,9 +200,9 @@ const SAVE_EVERY: usize = 64;
 impl Queue {
     /// Takes the next thing to do for one of the threads `limits` allows.
     ///
-    /// Direct3D 12 compiles a shader for the first pipeline that asks and hands the result to
-    /// the rest (`wgpu-hal`), so two that ask at once each compile it, up to a second each: an
-    /// entry waits while another compiles its shaders.
+    /// An entry waits while another compiles its shaders, up to a second each. On Direct3D 12
+    /// wgpu compiles a shader twice for two pipelines that ask at once; where the engine keeps
+    /// the bytecode, one thread would stand and wait for the other.
     fn next(&mut self, limits: ThreadLimits) -> Next {
         if self.stopped {
             return Next::End;

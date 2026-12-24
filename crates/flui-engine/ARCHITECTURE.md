@@ -106,7 +106,7 @@ One text of each shader serves every backend, so each is written for the narrowe
 and WebGL2: no query of a texture's level count (the instance or the uniform carries it) and uniform
 blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
 several targets gives them all one blend state and write mask for the same reason, which
-`PipelineDevice::create` asserts in a debug build on every backend. The
+`PipelineRequest::create` asserts in a debug build on every backend. The
 second-source texts are apart: only a device with dual-source blending builds them.
 
 ## The frame path
@@ -138,7 +138,7 @@ present                           the pre-present hook runs only for a frame tha
 
 - **A frame is synchronous.** A slot's frame runs on the executor's one mutator; `async` appears
   only at acquisition (`GpuContext::bootstrap`, `DeviceProbe::probe`, a device rebuild,
-  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are, and where a
+  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are, and where
   what an earlier run kept is read (`GpuContext::load_pipeline_cache`).
 - **The walk is iterative.** Window slots and `HeadlessRenderer` share the explicit-stack
   traversal of `layers/walk.rs` over a `SceneVisitor` (`enter` answers `Descend` or
@@ -218,7 +218,7 @@ end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 | `GpuContext::requested` | `Option<DeviceWorker<…>>` over an `mpsc::Receiver` | The worker hands its device, or its panic, over once and is not joined, so a hung driver holds no owner; dropping the request leaves the worker to drop a device nobody takes |
 | `GpuContext::warmup` | `Option<PipelineWarmup>` over an `Arc` of its queue (`CrossThreadMutex`, `CrossThreadCondvar`) | The context orders what a slot's frames can ask for, at its attach and with each frame, and the threads take one entry at a time and ask a `PipelineSet` of their own for it, which leaves the pipeline in the device's table: nothing is handed over. The queue's lock is held for a look at the lists, never while a pipeline is built. A dropped warm-up empties the queue and joins its threads, so no build outlives the device and none starts for a context that has gone. A panic in a build costs that entry. Where the system refused every thread, and on wasm32, `GpuContext::step_warmup` takes entries of the same queue on the caller's thread, in budgeted calls (ADR-0456 §4) |
 | `GpuContext::programs` | `ProgramTable`: an `Arc` over a `CrossThreadMutex` of the list, at most `MAX_REGISTERED_PROGRAMS`, and what the device built of it, with an atomic version | One table for the context, the painter's sets and the warm-up's threads. A pipeline is found by the target's format and the program's key; a set keeps the handles it found and drops them when the version moved. A key the list no longer asks for goes at once, the rest stay through a trim; a rebuilt device starts with the same list and nothing built (ADR-0513 §5) |
-| `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves the cache after the likely pipelines, after each 64 and when nothing is left; a rebuild reseeds the new device's cache from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
+| `GpuContext::pipeline_store` | `Option<PipelineStore>` | What is kept between runs: the driver's cache on Vulkan, the bytecode of the shaders on Direct3D 12 (ADR-0519), nothing elsewhere. Every pipeline is created with it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves it after the likely pipelines, after each 64 and when nothing is left. A rebuilt device keeps the bytecode as it is, and has its driver's cache reseeded from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation. `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
 | `DeviceDomain::pipeline_table` | `PipelineTable`: shaders by source text, bind group layouts by entries, pipeline layouts by groups and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 

@@ -152,9 +152,11 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
         Err(format!("{} was not kept", hlsl.entry_point))
     });
     let storage = MemoryStorage::new();
-    let Some(mut first) = keeping_context(&storage) else {
+    let Some(first) = keeping_context(&storage) else {
         return;
     };
+    // What a frame builds is saved with the warm-up's next order.
+    let (mut first, _) = pixels_of_every_scene(first);
     warm(&mut first);
     let compiled_by_wgpu =
         |context: &GpuContext| context.domain.pipeline_table().watch.take_compiled();

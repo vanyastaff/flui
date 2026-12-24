@@ -201,8 +201,9 @@ impl PipelineWarmup {
   every core but one, up to eight, for the first two lists, and a quarter of the cores, up to four, for the
   rest; one on OpenGL, whose context is current on one thread at a time. A thread that builds an entry of
   the rest, or saves, is not one of those the first two lists get. A thread that finds nothing to do
-  ends, and the last to end says so in the log. An entry waits while another compiles its shaders, because
-  Direct3D 12 compiles a shader once for each of two pipelines that ask at the same time.
+  ends, and the last to end says so in the log. An entry waits while another compiles its shaders: on
+  Direct3D 12 two that ask at the same time compile a shader twice where nothing is kept, and with
+  bytecode kept one thread would stand and wait for the other (ADR-0519).
 - **A window's formats are ordered at its attach**, on a restored surface, on a change of its colour and
   for each slot of a rebuilt device, and every window frame orders the formats it draws in, which costs a
   few comparisons where they were ordered. An offscreen slot orders the registered programs and what draws

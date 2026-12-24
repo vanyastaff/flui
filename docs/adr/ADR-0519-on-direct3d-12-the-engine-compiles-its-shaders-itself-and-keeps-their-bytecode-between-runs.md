@@ -48,7 +48,7 @@ Targets:
 | Pixels of a pipeline made from kept bytecode against one wgpu made from the text | equal but for one step of 255 | the same test |
 | Stages the engine writes otherwise than wgpu does | 0 of every pipeline of a window and of an application's program | `every_stage_is_the_text_wgpu_compiles` (Direct3D 12) |
 | Stages with no HLSL of the engine's | 0 | `every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu` (every platform) |
-| A stored value that is torn, foreign or refused by the driver | the launch draws as if nothing was stored | `a_payload_cut_short_is_refused`, `what_is_refused_is_not_used_again_nor_saved`, `bytecode_is_at_fault_only_where_the_device_takes_the_text` |
+| A stored value that is torn, foreign or refused by the driver | the launch draws as if nothing was stored | `a_payload_cut_short_is_refused`, `bytecode_is_saved_and_found_by_the_next_context_and_by_a_rebuilt_device`, `what_is_refused_is_not_used_again_nor_saved`, `bytecode_is_at_fault_only_where_the_device_takes_the_text` |
 
 And one no test can hold: the second row's first frame takes under 30 ms on both adapters from the second launch
 on. A timed run answers for it: 18 and 16 ms (More information).
@@ -76,11 +76,11 @@ Chosen: option 3.
 ### §1. A stage is found by the text the compiler is given
 
 The engine writes a stage's HLSL as wgpu would (§2), and the SHA-256 of that text, the entry point's name and the
-profile is the stage's key. What bytecode is made from is that text and the compiler; the compiler and its flags
-name the stored value as a whole (`COMPILED_BY`). So no version has to be raised by hand: a changed shader, a
-new release of naga or of wgpu, another binding layout or another constant writes another text, and one that writes
-the same text needs the same bytecode. No adapter and no driver has a part in it, and one value serves every
-adapter of the machine.
+profile is the stage's key. What bytecode is made from is that text and the compiler, and the stored value as a whole
+is named by the compiler: its flags, and the size and the time of its file, which an update of Windows changes. So no
+version has to be raised by hand: a changed shader, a new release of naga or of wgpu, another binding layout or
+another constant writes another text, and one that writes the same text needs the same bytecode. No adapter and no
+driver has a part in it, and one value serves every adapter of the machine.
 
 The text is written at every launch: 0.55 s of processor time for the 408 pipelines of a window, on the warm-up's
 threads, where FXC takes ten. A key that names less than the text (the WGSL and the versions) would spare that too; it
@@ -107,9 +107,9 @@ text differs fails there.
 
 ### §3. A pipeline is created from bytecode, and from its text where that fails
 
-`PipelineDevice::create`, the one place a pipeline is created (ADR-0513 §1), asks for the bytecode of both stages
-first and hands it to wgpu as passthrough modules. It leaves the pipeline to wgpu, which compiles the WGSL as on every
-other backend, where:
+Whoever needs a pipeline makes a `PipelineRequest`, whose `create` is the one place a pipeline is created (ADR-0513
+§1). It asks for the bytecode of both stages first and hands it to wgpu as passthrough modules. It leaves the pipeline
+to wgpu, which compiles the WGSL as on every other backend, where:
 
 - the device has no `Features::PASSTHROUGH_SHADERS`, or the application gave the context no storage;
 - naga writes no HLSL for a stage, or the compiler refuses it: wgpu then reports what is wrong with the text;
@@ -138,9 +138,12 @@ enum Kept {
 - The payload is entries one after another: the key, how many saves passed it by unused, the length and the
   bytecode. A payload that does not divide into entries is emptied and the launch starts cold.
 - The warm-up saves as ADR-0513 §4 says. A run that compiled nothing and had nothing refused writes nothing.
+- A stage has one place, among what earlier runs left or among what this one compiled, and does not move from one to
+  the other, so a save on one thread misses nothing another is taking.
 - A save writes what this run used, then what earlier runs left, the latest used first, up to 32 MiB. An entry
-  that sixteen saves in a row passed by goes: a save happens only where something was compiled, so an
-  application whose shaders do not change keeps everything, and one that is updated sheds the old ones.
+  that sixteen such runs in a row passed by goes: a save happens only where something was compiled, so an
+  application whose shaders do not change keeps everything, and one that is updated sheds the old ones. A stage first
+  used after a save that had it down as passed by has the next save write it as used.
 - Bytecode belongs to no device, so a rebuilt device starts with all of it.
 
 ### Failure paths
@@ -150,24 +153,41 @@ enum Kept {
 - *The stored value is forged.* Whoever can write the application's own storage can replace the application's data
   too. `load_pipeline_cache` stays an `unsafe fn` whose caller promises that nothing else writes the name, and Direct3D
   checks the container's own checksum before a driver sees it.
-- *The system has no `d3dcompiler_47.dll`.* Each stage is refused once, with a warning, and wgpu compiles; it needs the
-  same file or a DXC of its own.
+- *The system has no `d3dcompiler_47.dll`.* The context keeps nothing, and wgpu compiles; it needs the same file or a
+  DXC of its own.
+- *An application ships a `d3dcompiler_47.dll` of its own.* wgpu may load that one. The engine loads the system's by its
+  whole path, and keeps what that one compiled.
 - *Two threads need one stage.* One compiles, and the other waits for that stage alone (`Interned`, ADR-0513 §1). No lock
   is held while the compiler runs.
 - *A save runs while a stage is compiled.* The stage is in that save or in the next: it is marked unsaved after it can
   be found.
+- *The storage panics in a save.* The panic is contained (ADR-0513 §4), and the next save writes everything again. A
+  write that fails later is not heard of: the next launch compiles what it lacks.
 - *Two processes of one application save.* The last one's value stays, whole; what the other compiled is compiled again.
-- *The device is out of memory in a create, or is lost.* Direct3D refuses the bytecode and then the text. The pipeline's
-  error goes where it went before (ADR-0513's failure paths), and the bytecode, which was not at fault, stays.
+- *The device is out of memory in a create, or asked for what it cannot do.* Direct3D refuses the bytecode and then the
+  text. The pipeline's error goes where it went before (ADR-0513's failure paths), and the bytecode, which was not at
+  fault, stays.
+- *The device is lost between the two creates.* wgpu says nothing of a create on a lost device, so the bytecode is taken
+  to be at fault, and those two stages are compiled once more.
+- *A subscriber panics, or waits for the raster thread.* Why a pipeline was left to wgpu is logged once the pipeline is
+  there and its place is let go, as ADR-0513 has it for the seam's own event.
 
 ### Consequences
 
-- Good, because from the second launch on no shader is compiled on Direct3D 12, the application's programs included.
-- Good, because the first launch is no slower: the same compiler runs once a stage.
+- Good, because from the second launch on nothing the warm-up builds is compiled on Direct3D 12, the application's
+  registered programs included. A pipeline a frame builds by itself is saved with the warm-up's next order (ADR-0513 §4),
+  so a program that is never registered, first drawn when nothing is ordered any more, is compiled at every launch.
+- Good, because the first launch runs the compiler wgpu runs, and once a stage.
 - Good, because an update of the engine compiles only the stages whose text changed.
 - Bad, because the engine repeats the register rules of `wgpu-hal`. A test on Direct3D 12 compares them; it runs where
   the Windows suites run, nightly, and not on a pull request.
-- Bad, because the engine calls the compiler through declarations of its own: 5 functions and one table of methods.
+- Bad, because the engine calls the compiler through declarations of its own: three functions of the loader, the
+  compiler's one and the table of a blob's methods.
+- Bad, because wgpu knows nothing of the shaders in a passthrough module: a uniform buffer bound shorter than the shader
+  reads is refused at the draw on every other backend, and read past its end here. The same pipelines draw in the
+  Vulkan suites, which would refuse it.
+- Bad, because what naga read of a shader stays with the shader until its device goes, about 21 MiB for a window's 69, as
+  the modules wgpu made of them did before ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
 - Bad, because the bytecode is held in memory while the context lives, for the pipelines still to come: 1.2 MiB for
   the key space of a window, which is also what is stored.
 - Neutral, because a first launch after installation compiles as before.
@@ -178,7 +198,8 @@ enum Kept {
   passed on an RTX 3070 Ti.
 - `device/bytecode/tests.rs`, on every platform, with a compiler that answers the text itself:
   `a_run_finds_the_bytecode_of_the_one_before`, `a_stage_that_differs_in_anything_has_bytecode_of_its_own`,
-  `threads_that_ask_for_one_stage_compile_it_once`, `bytecode_no_run_uses_goes_after_a_while`,
+  `threads_that_ask_for_one_stage_compile_it_once`, `a_payload_written_beside_other_threads_lacks_nothing`,
+  `bytecode_no_run_uses_goes_after_a_while`, `bytecode_used_after_a_save_does_not_age`,
   `each_binding_is_read_from_the_register_wgpu_gives_it`.
 - `bytecode_is_saved_and_found_by_the_next_context_and_by_a_rebuilt_device` in `pipelines/store.rs`.
 
@@ -187,7 +208,8 @@ enum Kept {
 ### 1. Threads and the driver's cache
 
 - Good, because it is there, and shortens the first launch too.
-- Bad, because one shader is one thread's: a first frame with a gradient waits 200 ms at every launch.
+- Bad, because one shader is one thread's: a first frame with a gradient waits 200 ms at every launch. A shader cut in
+  two, or written for the compiler, would shorten that wait and the first launch's, beside any of these options.
 - Bad, because ten seconds of processor time at each start is an application's own time on a machine with two cores.
 
 ### 2. Compile as the application is built

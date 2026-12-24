@@ -58,8 +58,8 @@ Targets, each held by a test in Confirmation unless it says otherwise:
 - **One picture for one request**, whichever route draws it (`AGENTS.md`, recurring defect 7).
 - **What is the same for a whole draw is worked out once,** on the host, in `f64`, where a unit test
   reads it.
-- **A shader's size is a start's time** on Direct3D 12, where no cache keeps a compiled shader between
-  two processes.
+- **A shader's size is a start's time** on Direct3D 12, whose compiler takes it on one thread: at an
+  application's first launch, and at every launch before ADR-0519 kept the result.
 
 ## Considered options
 
