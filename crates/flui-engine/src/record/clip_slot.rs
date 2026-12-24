@@ -324,8 +324,8 @@ impl ClipSlot {
     /// first, since it takes a sixth of what the four corners do.
     fn has_in_its_middle(&self, drawn: PixelBox) -> bool {
         let centre = [
-            (drawn.left + drawn.right) * 0.5,
-            (drawn.top + drawn.bottom) * 0.5,
+            f32::midpoint(drawn.left, drawn.right),
+            f32::midpoint(drawn.top, drawn.bottom),
         ];
         let half = [
             (drawn.right - drawn.left) * 0.5,
