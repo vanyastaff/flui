@@ -20,7 +20,7 @@ const ROWS: &[(&str, usize)] = &[
     ("error", 0),
     ("pixel_space", 0),
     ("pulse", 0),
-    ("shaders", 1),
+    ("shaders", 0),
     ("device", 1),
     ("resources", 2),
     ("record", 3),
