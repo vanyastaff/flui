@@ -96,6 +96,25 @@ impl CubicBezier {
         TrackSample { value, velocity }
     }
 
+    /// The least and the greatest progress over the whole curve.
+    fn extent(self) -> (f64, f64) {
+        // The slope of the progress over the parameter is `3a s² + 2b s + c`.
+        let c = 3.0 * self.y1;
+        let b = 3.0 * (self.y2 - self.y1) - c;
+        let a = 1.0 - c - b;
+        let (square, half, constant) = (3.0 * a, b, c);
+        let root = (half * half - square * constant).max(0.0).sqrt();
+        // Both roots without a difference of near equals, a slope of the first degree included.
+        let far = -(half + root.copysign(half));
+        [far / square, constant / far]
+            .into_iter()
+            .filter(|turn| (0.0..=1.0).contains(turn))
+            .fold((0.0, 1.0), |(least, greatest): (f64, f64), turn| {
+                let (value, _, _) = cubic(self.y1, self.y2, turn);
+                (least.min(value), greatest.max(value))
+            })
+    }
+
     /// The curve parameter whose `x` is `time`: Newton's method from `time`, which converges
     /// in a few steps where `x` has slope, and bisection where a step would leave `0.0..=1.0`
     /// or the slope is flat. `x` never falls, so bisection always closes in.
@@ -265,6 +284,22 @@ impl CubicBezierTrack {
             value: self.from + span * eased.value + self.carry * seconds * fraction * left * left,
             velocity: span * eased.velocity / seconds + self.carry * left * (1.0 - 3.0 * fraction),
         }
+    }
+
+    /// A least and a greatest value of the whole motion: the curve's own, each moved by the most
+    /// the velocity taken over adds on that side.
+    #[must_use]
+    pub fn extent(&self) -> (f64, f64) {
+        /// The greatest of `u (1 - u)²` over `0.0..=1.0`, at a third.
+        const CARRIED: f64 = 4.0 / 27.0;
+        let (least, greatest) = self.curve.extent();
+        let span = self.to - self.from;
+        let (one, other) = (self.from + span * least, self.from + span * greatest);
+        let carried = self.carry * self.duration.as_secs_f64() * CARRIED;
+        (
+            one.min(other).min(self.to) + carried.min(0.0),
+            one.max(other).max(self.to) + carried.max(0.0),
+        )
     }
 
     /// When the track arrives: its start plus its duration.

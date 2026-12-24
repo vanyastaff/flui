@@ -587,7 +587,7 @@ fn a_full_frame_reads_no_texture_users() {
     let scratch = &host.placed.as_ref().expect("placed").texture_damage;
     assert_eq!(
         format!("{scratch:?}"),
-        format!("{:?}", flui_layer::TextureDamageScratch::default()),
+        format!("{:?}", flui_layer::RedrawScratch::default()),
         "no texture user was read"
     );
 }

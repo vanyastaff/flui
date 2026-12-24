@@ -6,6 +6,7 @@ use flui_painting::paint::ImageFilter;
 
 use super::to_surface::scales_alike;
 use crate::damage::closure::footprint;
+use crate::damage::sweep::Sweep;
 use crate::scene::content::Bounds;
 
 /// Where something lands, in one space.
@@ -84,6 +85,14 @@ impl Reach {
             Self::Rect(_) if kernel == 0.0 => self,
             Self::Rect(_) if !kernel.is_finite() => Self::Unbounded,
             Self::Rect(rect) => Self::rect(rect.expand(kernel)),
+            other => other,
+        }
+    }
+
+    /// Everywhere it lands during the motion `sweep`, in the same space.
+    pub(super) fn swept(self, sweep: Sweep) -> Self {
+        match self {
+            Self::Rect(rect) => Self::rect(sweep.rect(rect)),
             other => other,
         }
     }

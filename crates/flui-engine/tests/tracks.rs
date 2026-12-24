@@ -25,8 +25,8 @@ use flui_foundation::{
     geometry::{DeviceSize, Matrix4},
 };
 use flui_layer::{
-    DamageRegion, FullReason, Layer, LayerTree, MotionTrack, Scene, SceneSnapshot, Spring,
-    SpringTrack, TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
+    DamageRegion, Layer, LayerTree, MotionTrack, Scene, SceneSnapshot, Spring, SpringTrack,
+    TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
 };
 
 /// One refresh of a 120 Hz display.
@@ -195,7 +195,7 @@ impl Rig {
 }
 
 /// The owner sends one frame of a spring and nothing after it. Each turn of the executor draws
-/// the scene at the cadence's newest tick, once per tick and in full, and reports the next
+/// the scene at the cadence's newest tick, once per tick, and reports the next
 /// tick; the tick at or past the settle time is the last, and the slot's record says the screen
 /// shows the scene at rest.
 ///
@@ -219,7 +219,7 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
     );
     assert_eq!(rig.backend.renders().len(), 1);
 
-    // One refresh later the scene is drawn again, in full, with nothing sent.
+    // One refresh later the scene is drawn again with nothing sent.
     rig.clock.advance(INTERVAL + Duration::from_micros(100));
     let first = rig.executor.step();
     assert_eq!((first.ticks, first.settled), (1, 0));
@@ -227,7 +227,8 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
     assert_eq!(rig.sampled(), [start, tick(1)]);
     assert_eq!(
         rig.backend.renders()[1],
-        (rig.slot, DamageRegion::Full(FullReason::TrackSampled))
+        (rig.slot, DamageRegion::Unchanged),
+        "what the track moved is the backend's to add"
     );
 
     // A turn that comes three refreshes late draws the newest tick once, not each one missed.
@@ -402,10 +403,11 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
 }
 
 /// A frame is drawn at rest and asks for no tick unless it carries both a track and a cadence,
-/// and a frame that replaces a moving scene is drawn in full whatever damage it carries.
+/// and a frame that replaces a moving scene is drawn with the damage its owner sent: a layer that
+/// left is in it wherever its track had it.
 ///
-/// Red-check: with `sampled` dropped from `render` the replacing frame is drawn with its own
-/// `Unchanged` damage, over a target the ticks moved.
+/// Red-check: sample every frame by the clock in `Sampling::of`, and one with no track or no
+/// cadence is drawn at a time of its own.
 #[test]
 fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
     let mut rig = rig();
@@ -433,8 +435,8 @@ fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
     let renders = rig.backend.renders();
     assert_eq!(
         renders.last(),
-        Some(&(rig.slot, DamageRegion::Full(FullReason::TrackSampled))),
-        "the frame repaints what the ticks moved"
+        Some(&(rig.slot, DamageRegion::Unchanged)),
+        "the frame owes what its owner says, and no more"
     );
     rig.clock.advance(INTERVAL * 2);
     let ended = rig.executor.step();

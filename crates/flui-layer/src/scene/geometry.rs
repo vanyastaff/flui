@@ -28,11 +28,13 @@ pub(crate) use self::to_surface::ToSurface;
 
 use self::chain::{landed, map_out_spread};
 use self::followers::{Unattached, Unresolved, product};
-use self::links::{Map, layer_links};
+use self::links::{Map, Moment, layer_links};
 use super::content::{Entry, EntryIndex, LinkRole};
 use super::id::NodeKey;
 use super::version::{Address, NodeRecord, VersionInner};
+use crate::damage::sweep::Sweep;
 use crate::layer::Layer;
+use crate::track::TrackTime;
 
 /// An effect a fold ([`Geometry::fold`]) is inside of.
 struct OpenEffect<'v> {
@@ -46,6 +48,17 @@ struct OpenEffect<'v> {
     resolution: Option<Result<Matrix4, Unresolved>>,
 }
 
+/// The space under an effect, as the surface sees it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EffectSpace {
+    /// The map to the surface, with the tracks above the effect at the reader's time, or at
+    /// rest for one that reads them at any.
+    pub(crate) ctm: Matrix4,
+    /// How those tracks move it from there, in surface pixels: [`Sweep::STILL`] for a reader
+    /// at a time, and `None` where a perspective leaves the motion no bound.
+    pub(crate) sweep: Option<Sweep>,
+}
+
 /// Reads one version's geometry.
 #[derive(Clone, Copy)]
 pub(crate) struct Geometry<'v> {
@@ -56,6 +69,8 @@ pub(crate) struct Geometry<'v> {
     /// clip on the leader's chain leaves out resolves to nothing, as the
     /// renderer draws it. A footprint reader leaves it shown and over-reports.
     clip_hides: bool,
+    /// When its tracks are read. Bounds a version stores hold at any time whatever this says.
+    moment: Moment,
 }
 
 impl<'v> Geometry<'v> {
@@ -64,6 +79,7 @@ impl<'v> Geometry<'v> {
             version,
             watch: None,
             clip_hides: false,
+            moment: Moment::Any,
         }
     }
 
@@ -74,6 +90,7 @@ impl<'v> Geometry<'v> {
             version,
             watch: None,
             clip_hides: true,
+            moment: Moment::Any,
         }
     }
 
@@ -83,6 +100,15 @@ impl<'v> Geometry<'v> {
             version,
             clip_hides: false,
             watch: Some(watch),
+            moment: Moment::Any,
+        }
+    }
+
+    /// The same reader of the scene as it is drawn at `at`, each track where it is then.
+    pub(crate) fn at(self, at: TrackTime) -> Self {
+        Self {
+            moment: Moment::At(at),
+            ..self
         }
     }
 
@@ -215,7 +241,7 @@ impl<'v> Geometry<'v> {
     ) {
         let follows = matches!(layer, Layer::Follower(_))
             .then(|| resolution.unwrap_or_else(|| self.resolve(at, nesting)));
-        layer_links(layer, Some(at), follows, out);
+        layer_links(layer, Some(at), follows, self.moment, out);
     }
 
     /// What the scope of `start` (an entry and, for an effect, every entry
@@ -488,26 +514,41 @@ impl<'v> Geometry<'v> {
     }
 
     /// The map from the space under the effect at `at` (its own map applied)
-    /// to the surface; `None` when nothing there is drawn.
-    pub(crate) fn effect_ctm(self, at: Address) -> Option<Matrix4> {
+    /// to the surface, and how the tracks above it move it there; `None` when nothing there is
+    /// drawn.
+    pub(crate) fn effect_space(self, at: Address) -> Option<EffectSpace> {
         let mut links = Links::new();
         self.node_links(at.node, &mut links, 0).ok()?;
         self.content_links(at.node, at.entry, &mut links, 0);
         if let Some(layer) = self.record(at.node).content().effect_layer(at.entry) {
             self.effect_links(layer, at, &mut links, 0);
         }
-        product(&links).ok()
+        let mut outside = Matrix4::IDENTITY;
+        let mut sweep = Some(Sweep::STILL);
+        for link in links.steps() {
+            if let Link::Swept(motion) = link {
+                sweep = sweep
+                    .zip(motion.under(&outside))
+                    .map(|(outer, motion)| motion.within(outer));
+            } else if let Some(map) = links.map(link) {
+                map.after(&mut outside);
+            }
+        }
+        Some(EffectSpace {
+            ctm: product(&links).ok()?,
+            sweep,
+        })
     }
 
     /// What each foreground image filter of `key` takes in, on the surface
-    /// and unclipped, with the map under it, from one fold of the content;
+    /// and unclipped, with the space under it, from one fold of the content;
     /// `reads` counts the entries the fold covers. A filter whose space
     /// nothing draws in is left out.
     pub(crate) fn filter_inputs(
         self,
         key: NodeKey,
         reads: &mut u64,
-    ) -> SmallVec<[(Address, Matrix4, Reach); 4]> {
+    ) -> SmallVec<[(Address, EffectSpace, Reach); 4]> {
         let entries = self.record(key).content().entries().len();
         let mut filters = Vec::new();
         self.scope(key, None, Some(&mut filters), ToSurface::STORED);
@@ -516,8 +557,8 @@ impl<'v> Geometry<'v> {
             .into_iter()
             .filter_map(|(entry, inside)| {
                 let at = Address { node: key, entry };
-                let ctm = self.effect_ctm(at)?;
-                Some((at, ctm, landed(&ctm, inside, 0.0)))
+                let space = self.effect_space(at)?;
+                Some((at, space, landed(&space.ctm, inside, 0.0)))
             })
             .collect()
     }

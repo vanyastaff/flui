@@ -392,8 +392,11 @@ zero velocity exactly, so every reader agrees on when a track rests without a me
 `TransformLayer::tracked` and `OpacityLayer::tracked` carry a track. A tracked transform's stored
 matrix is its matrix at rest, so a reader that names no time (`transform()`, bounds, a follower's
 link) sees the resting place; `sample(at)` and `alpha_at(at)` are the value at a time, and the one
-function the painter and the hit test both call. In the scene's geometry a tracked transform is
-followed by `Link::Everywhere`, so nothing under it is culled by the resting matrix, and
+function the painter and the hit test both call. In the scene's geometry, asked at no one time, a
+tracked transform is its resting matrix and a `Sweep`, the offsets its track takes over its whole
+motion (`TransformTrack::extent`), so a bound, a cull or a patch's damage under it holds at every
+tick; `Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
+([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the
 index of tracked nodes a patch maintains. Tests: `motion_tracks` and
 `sampling_a_track_allocates_nothing` (`tests/track.rs`).

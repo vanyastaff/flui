@@ -170,7 +170,7 @@ struct Placed {
     retries_unadopted: u64,
     /// The working vectors of a texture frame's damage, kept between
     /// frames.
-    texture_damage: flui_layer::TextureDamageScratch,
+    texture_damage: flui_layer::RedrawScratch,
     /// Whether an inline executor owed its idle release after the last turn.
     idle_owed: bool,
     /// When a full threaded lifecycle queue should next retry syncing desired
@@ -519,7 +519,7 @@ impl Placed {
             redraws,
             retries_sent: 0,
             retries_unadopted: 0,
-            texture_damage: flui_layer::TextureDamageScratch::default(),
+            texture_damage: flui_layer::RedrawScratch::default(),
             idle_owed: false,
             program_retry_at: None,
             programs_attempted_in_turn: false,

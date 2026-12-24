@@ -8,9 +8,9 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::{
-    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, DamageRegion, Effect, Motion,
-    MotionTrack, OpacityLayer, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError,
-    TrackSample, TrackTime, TransformLayer, TransformTrack,
+    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, Effect, Motion, MotionTrack,
+    OpacityLayer, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError, TrackSample,
+    TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
@@ -481,11 +481,6 @@ pub(crate) fn a_scene_reports_when_its_last_track_settles() {
     });
     owner.apply(SURFACE).expect("the transform is tracked");
     assert_eq!(owner.current().tracks_settle_at(), Some(moved.settles_at()));
-    assert!(
-        matches!(owner.patch_damage(), DamageRegion::Full(_)),
-        "a track can land its subtree anywhere: {:?}",
-        owner.patch_damage()
-    );
 
     // A second track that settles later is the scene's last.
     let mut writer = owner.writer();

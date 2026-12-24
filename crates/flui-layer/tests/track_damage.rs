@@ -1,0 +1,505 @@
+//! What a scene's tracks change between two times (ADR-0530): the damage of a tick, held to
+//! the patch between two scenes whose layers stand where the tracks have them, and the bounds
+//! a version stores, which hold at every tick.
+
+use std::time::Duration;
+
+use flui_foundation::RenderId;
+use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::testing::heap::HeapCounts;
+use flui_layer::{
+    BackdropFilterLayer, BoundaryContent, Bounds, ClipRectLayer, CubicBezier, CubicBezierTrack,
+    DamageRect, DamageRegion, Effect, FollowerLayer, FullReason, ImageFilterLayer, Layer,
+    LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch, Region, SceneNodeId,
+    SceneOwner, SceneVersion, Spring, SpringTrack, TrackSample, TrackTime, TransformLayer,
+    TransformTrack,
+};
+use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, ImageSampling, ImageTransform};
+
+use crate::scene_damage::{
+    Item, Model, Rng, SURFACE, chunk, covered, covering, effect, initial, place, publish,
+};
+
+const START: TrackTime = TrackTime::from_nanos(5_000_000);
+
+fn after(millis: u64) -> TrackTime {
+    START.saturating_add(Duration::from_millis(millis))
+}
+
+/// A value on its way for a fifth of a second or so, on a curve or on a spring at one of the
+/// dampings its closed form splits on, thrown at the start in half of the cases.
+fn motion(rng: &mut Rng, from: f64, to: f64) -> MotionTrack {
+    let thrown = TrackSample {
+        value: from,
+        velocity: [0.0, 0.0, 900.0, -900.0][rng.below(4)] * (to - from).abs() / 200.0,
+    };
+    if rng.below(2) == 0 {
+        let curve = [
+            CubicBezier::LINEAR,
+            CubicBezier::EASE_IN_OUT,
+            CubicBezier::try_new(0.3, -0.8, 0.7, 1.9).expect("a curve that leaves its ends"),
+        ][rng.below(3)];
+        let duration = Duration::from_millis(200);
+        CubicBezierTrack::try_continuing_from(curve, START, duration, thrown, to)
+            .expect("a curve track")
+            .into()
+    } else {
+        let spring = Spring::try_with_damping_ratio(1.0, 900.0, [0.3, 1.0, 2.0][rng.below(3)])
+            .expect("a spring");
+        SpringTrack::try_released(spring, START, thrown, to, 0.5)
+            .expect("a spring track")
+            .into()
+    }
+}
+
+fn slide(rng: &mut Rng, base: Matrix4) -> TransformLayer {
+    let (across, down) = (rng.coord(300) - 150.0, rng.coord(300) - 150.0);
+    let track = TransformTrack::translation(motion(rng, across, 0.0), motion(rng, 0.0, down));
+    TransformLayer::tracked(base, track)
+}
+
+/// Every kind of step a chain has, a third of them on a track.
+fn moving_effect(rng: &mut Rng) -> Effect {
+    let turn = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::rotation_z(0.3);
+    match rng.below(12) {
+        0 | 1 => Effect::from(slide(rng, Matrix4::IDENTITY)),
+        2 => Effect::from(slide(rng, turn)),
+        3 => Effect::from(OpacityLayer::tracked(motion(rng, 0.0, 1.0), Offset::ZERO)),
+        4 => Effect::from(TransformLayer::at_rest(turn)),
+        5 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            3.0,
+        )))),
+        6 => {
+            // Shown at half its size about a point of its own, which moves with it.
+            let shrink = ImageTransform::try_new(2.0, 0.0, 0.0, 2.0, 40.0, 0.0)
+                .expect("a scale has an inverse");
+            Effect::from(ImageFilterLayer::new(ImageFilter::Transform {
+                transform: shrink,
+                sampling: ImageSampling::Linear,
+            }))
+        }
+        _ => effect(rng),
+    }
+}
+
+/// `items` with every track taken out where it stands at `at`, and no leader or follower: the
+/// renderer resolves a follower against the scene at rest, which such a scene is not.
+fn standing(items: &[Item], at: TrackTime) -> Vec<Item> {
+    let mut out = Vec::new();
+    for item in items {
+        let Item::Effect {
+            owner,
+            layer,
+            clip,
+            items,
+        } = item
+        else {
+            out.push(item.clone());
+            continue;
+        };
+        let layer = match layer.as_layer() {
+            Layer::Leader(_) | Layer::Follower(_) => continue,
+            Layer::Transform(moving) if moving.track().is_some() => {
+                Effect::from(TransformLayer::moving(moving.sample(at).0))
+            }
+            Layer::Opacity(fading) if fading.track().is_some() => {
+                Effect::from(OpacityLayer::new(fading.alpha_at(at)))
+            }
+            _ => layer.clone(),
+        };
+        out.push(Item::Effect {
+            owner: *owner,
+            layer,
+            clip: *clip,
+            items: standing(items, at),
+        });
+    }
+    out
+}
+
+/// Publishes `model`'s nodes with what `shown` makes of their items, in one patch.
+fn show(owner: &mut SceneOwner, model: &mut Model, shown: impl Fn(&[Item]) -> Vec<Item>) {
+    let items: Vec<Vec<Item>> = model.items.iter().map(|items| shown(items)).collect();
+    let kept = std::mem::replace(&mut model.items, items);
+    let mut writer = owner.writer();
+    for node in 0..model.ids.len() {
+        writer.push(publish(model.ids[node], model.content(node)));
+    }
+    model.items = kept;
+    owner.apply(SURFACE).expect("the same tree applies");
+}
+
+fn bounds(version: &SceneVersion, node: SceneNodeId) -> Bounds {
+    version
+        .node(node)
+        .expect("a live node")
+        .subtree_bounds()
+        .bounds
+}
+
+/// Whether what `whole` bounds holds what `part` does, to a rounding.
+fn holds(whole: Bounds, part: Bounds) -> bool {
+    match (whole, part) {
+        (Bounds::Unbounded, _) => true,
+        (Bounds::Finite(_), Bounds::Unbounded) => false,
+        (Bounds::Finite(whole), Bounds::Finite(part)) => {
+            part.width() <= 0.0 || whole.expand(1e-6).contains_rect(&part)
+        }
+    }
+}
+
+/// Random trees with tracks under and over every kind of step: between two times a tick
+/// damages at least what the patch does between two scenes that stand as the tracks have them
+/// then, and mostly nothing more; and what each boundary draws in either scene lies in the
+/// bound the tracked one stores for it.
+///
+/// Red-check: read `before` in `track_damage` at the second time too, and where a layer left is
+/// not damaged; leave out `Sweep::under` or the closures of `before`, and a turned slide or a
+/// filter that moved off its content is cut; store `Moment::At(REST)`, and the bounds hold the
+/// last place alone.
+pub(crate) fn a_tick_damages_what_its_tracks_changed() {
+    let (mut exact, mut partial, mut bounded) = (0_u32, 0_u32, 0_u32);
+    let mut scratch = RedrawScratch::default();
+    for case in 0..3_000_u64 {
+        let seed = 0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut rng = Rng(seed);
+        let mut owner = SceneOwner::new();
+        let mut model = Model::of(moving_effect, 6);
+        initial(&mut rng, &mut owner, &mut model);
+        // The tree with its tracks, less its leader and follower.
+        for items in &mut model.items {
+            items.retain(|item| {
+                !matches!(item, Item::Effect { layer, .. }
+                    if matches!(layer.as_layer(), Layer::Leader(_) | Layer::Follower(_)))
+            });
+        }
+        show(&mut owner, &mut model, <[Item]>::to_vec);
+        let tracked = owner.current().clone();
+        let from = after(rng.next() % 260);
+        let to = from.saturating_add(Duration::from_millis([8, 16, 120][rng.below(3)]));
+
+        show(&mut owner, &mut model, |items| standing(items, from));
+        let stood = owner.current().clone();
+        show(&mut owner, &mut model, |items| standing(items, to));
+        let case = format!("case {case} (seed {seed:#x})");
+        for &node in &model.ids {
+            let stored = bounds(&tracked, node);
+            bounded += u32::from(matches!(stored, Bounds::Finite(_)));
+            for (scene, at) in [(&stood, from), (owner.current(), to)] {
+                let drawn = bounds(scene, node);
+                assert!(
+                    holds(stored, drawn),
+                    "{case}: {node:?} at {at:?} draws {drawn:?}, past {stored:?}"
+                );
+            }
+        }
+
+        let tick = tracked.track_damage(from, to, SURFACE.size, &mut scratch);
+        match (owner.patch_damage(), tick) {
+            (patch, tick) if patch == tick => exact += 1,
+            (_, DamageRegion::Full(_)) | (DamageRegion::Unchanged, _) => {}
+            // Past the most rects a region has, the closest two are joined, which two regions
+            // need not do alike.
+            (DamageRegion::Region(patch), _) if patch.rects().len() == Region::MAX => {}
+            (DamageRegion::Region(patch), DamageRegion::Region(tick)) => {
+                for &rect in patch.rects() {
+                    assert!(covered(tick.rects(), rect), "{case}: {rect:?} of {tick:?}");
+                }
+            }
+            (patch, tick) => panic!("{case}: {tick:?} in place of {patch:?}"),
+        }
+        partial += u32::from(matches!(tick, DamageRegion::Region(_)));
+    }
+    assert!(partial > 500, "{partial} ticks repaint a part");
+    assert!(exact > 1_500, "{exact} damage what the patch does");
+    assert!(bounded > 3_000, "{bounded} boundaries have a bound");
+}
+
+fn linear(from: f64, to: f64) -> MotionTrack {
+    CubicBezierTrack::try_new(
+        CubicBezier::LINEAR,
+        START,
+        Duration::from_millis(100),
+        from,
+        to,
+    )
+    .expect("a curve track")
+    .into()
+}
+
+/// A card whose sides lie a quarter of a pixel inside whole ones, so a rounding of the time a
+/// tick is read at moves no edge over a pixel.
+const CARD: Rect<f64> = Rect::from_ltrb(400.25, 300.25, 439.75, 339.75);
+
+/// A slide from 200 pixels left of its place, in a tenth of a second.
+fn from_the_left() -> Effect {
+    let track = TransformTrack::translation(linear(-200.0, 0.0), linear(0.0, 0.0));
+    Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, track))
+}
+
+/// A scene of the root alone, `write` its content.
+fn scene(
+    write: impl FnOnce(&mut flui_layer::ContentBuilder, flui_layer::ContentVersion),
+) -> SceneOwner {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let root = writer.current().root();
+    let mut content = BoundaryContent::builder();
+    write(&mut content, version);
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("the scene applies");
+    owner
+}
+
+fn tick(owner: &SceneOwner, from: TrackTime, to: TrackTime) -> DamageRegion {
+    (owner.current()).track_damage(from, to, SURFACE.size, &mut RedrawScratch::default())
+}
+
+fn region(rects: &[DamageRect]) -> DamageRegion {
+    let mut region = Region::new(rects[0]);
+    for &rect in &rects[1..] {
+        region.insert(rect);
+    }
+    DamageRegion::Region(region)
+}
+
+/// A layer that jumped between two ticks damages the place it left and the place it took, not
+/// the way between them, which no picture showed. One that rested before both, or whose track
+/// has not begun, damages nothing.
+pub(crate) fn a_tick_leaves_out_the_way_between() {
+    let owner = scene(|content, version| {
+        content.push_effect(from_the_left(), RenderId::new(1), 0);
+        content.chunk(chunk(2, version, CARD));
+        content.pop_effect();
+        content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 800.0, 600.0)));
+    });
+    // The pixel a moving translation carries is on each side.
+    let at = |left: f64| covering(left - 1.0, 299.0, left + 41.0, 341.0);
+    assert_eq!(
+        tick(&owner, START, after(50)),
+        region(&[at(200.0), at(300.0)])
+    );
+    assert_eq!(
+        tick(&owner, after(95), after(500)),
+        region(&[covering(389.0, 299.0, 441.0, 341.0)]),
+        "the last ten pixels"
+    );
+    for (from, to) in [
+        (after(50), after(50)),
+        (after(100), after(500)),
+        (after(500), TrackTime::REST),
+        (TrackTime::ZERO, START),
+    ] {
+        assert_eq!(tick(&owner, from, to), DamageRegion::Unchanged, "{from:?}");
+    }
+}
+
+/// A fade damages what it fades, and a clip above a slide cuts what the slide damages.
+pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
+    let fading = scene(|content, version| {
+        content.push_effect(
+            Effect::from(OpacityLayer::tracked(linear(0.0, 1.0), Offset::ZERO)),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(2, version, Rect::from_xywh(40.0, 30.0, 20.0, 10.0)));
+    });
+    assert_eq!(
+        tick(&fading, START, after(50)),
+        region(&[covering(40.0, 30.0, 60.0, 40.0)])
+    );
+    assert_eq!(
+        tick(&fading, after(100), after(200)),
+        DamageRegion::Unchanged
+    );
+
+    let clipped = scene(|content, version| {
+        let clip = ClipRectLayer::hard_edge(Rect::from_xywh(300.0, 0.0, 120.0, 600.0));
+        content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+        content.push_effect(from_the_left(), RenderId::new(2), 0);
+        content.chunk(chunk(3, version, CARD));
+    });
+    assert_eq!(
+        tick(&clipped, START, after(80)),
+        region(&[covering(359.0, 299.0, 401.0, 341.0)]),
+        "the place it left is outside the clip"
+    );
+}
+
+/// A tick takes the whole of a backdrop filter that reads where its tracks moved something,
+/// and one of a filter that itself moves takes it where it was and where it is, not all along
+/// its way.
+pub(crate) fn a_tick_closes_over_the_backdrops_it_meets() {
+    let glass = |left: f64| {
+        Effect::from(BackdropFilterLayer::new(
+            ImageFilter::blur(FilterLength::new(1.0)),
+            BlendMode::SrcOver,
+            Rect::from_xywh(left, 280.0, 100.0, 80.0),
+        ))
+    };
+    let owner = scene(|content, version| {
+        content.push_effect(from_the_left(), RenderId::new(1), 0);
+        content.chunk(chunk(2, version, CARD));
+        content.pop_effect();
+        content.push_effect(glass(330.0), RenderId::new(3), 0);
+        content.pop_effect();
+    });
+    let DamageRegion::Region(under) = tick(&owner, START, after(50)) else {
+        panic!("a part of the window");
+    };
+    assert_eq!(under.rects().len(), 2, "{under:?}");
+    assert!(covered(under.rects(), covering(330.0, 280.0, 430.0, 360.0)));
+
+    let owner = scene(|content, version| {
+        content.push_effect(from_the_left(), RenderId::new(1), 0);
+        content.push_effect(glass(600.0), RenderId::new(2), 0);
+        content.chunk(chunk(3, version, Rect::from_xywh(640.0, 300.0, 10.0, 10.0)));
+    });
+    let DamageRegion::Region(moved) = tick(&owner, START, after(100)) else {
+        panic!("a part of the window");
+    };
+    for left in [400.0, 600.0] {
+        let place = covering(left, 280.0, left + 100.0, 360.0);
+        assert!(covered(moved.rects(), place), "{left}: {moved:?}");
+    }
+    assert!(
+        moved
+            .rects()
+            .iter()
+            .all(|rect| rect.right() - rect.left() < 150),
+        "{moved:?} leaves out the way"
+    );
+}
+
+/// A follower stands where its leader stops for the whole of the leader's slide, as the
+/// renderer draws it, so a tick damages the leader's branch and not the follower. A follower
+/// that itself slides moves by its own track from that place.
+pub(crate) fn a_follower_stands_where_its_leader_stops() {
+    let link = LayerLink::new();
+    let owner = scene(|content, version| {
+        content.push_effect(from_the_left(), RenderId::new(1), 0);
+        content.push_effect(
+            Effect::from(LeaderLayer::with_offset(
+                link,
+                Size::new(10.0, 10.0),
+                Offset::new(500.0, 100.0),
+            )),
+            RenderId::new(2),
+            0,
+        );
+        content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+        content.pop_effect();
+        content.pop_effect();
+        content.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(4), 0);
+        content.chunk(chunk(5, version, Rect::from_xywh(0.0, 200.0, 10.0, 10.0)));
+        content.pop_effect();
+        content.push_effect(from_the_left(), RenderId::new(6), 0);
+        content.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(7), 0);
+        content.chunk(chunk(8, version, Rect::from_xywh(0.0, 400.0, 10.0, 10.0)));
+    });
+    let around = |left: f64, top: f64| covering(left - 1.0, top - 1.0, left + 11.0, top + 11.0);
+    assert_eq!(
+        tick(&owner, START, after(50)),
+        region(&[
+            around(300.0, 100.0),
+            around(400.0, 100.0),
+            around(300.0, 500.0),
+            around(400.0, 500.0),
+        ])
+    );
+}
+
+/// A slide under a perspective has no bound: an offset is no one distance there.
+pub(crate) fn a_slide_under_a_perspective_damages_the_window() {
+    let mut perspective = Matrix4::IDENTITY;
+    perspective.m[3] = 0.001;
+    let owner = scene(|content, version| {
+        let tilted = TransformLayer::at_rest(perspective);
+        content.push_effect(Effect::from(tilted), RenderId::new(1), 0);
+        content.push_effect(from_the_left(), RenderId::new(2), 0);
+        content.chunk(chunk(3, version, CARD));
+    });
+    assert_eq!(
+        tick(&owner, START, after(50)),
+        DamageRegion::Full(FullReason::Unbounded)
+    );
+}
+
+/// The extent of a track holds every value it takes, and a spring's is no wider than those:
+/// thrown away from its rest and toward it, past it or short of it.
+pub(crate) fn a_tracks_extent_holds_its_motion() {
+    let mut rng = Rng(0x5DEE_CE66_D1CE_4E5B);
+    for case in 0..600 {
+        let (from, to) = (rng.coord(400) - 200.0, rng.coord(400) - 200.0);
+        let track = motion(&mut rng, from, to);
+        let (least, greatest) = track.extent();
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let span = track.settles_at().saturating_duration_since(START);
+        for step in 0..=4_000_u32 {
+            let value = track
+                .evaluate(START.saturating_add(span * step / 4_000))
+                .value;
+            (low, high) = (low.min(value), high.max(value));
+        }
+        assert!(
+            least <= low + 1e-9 && high <= greatest + 1e-9,
+            "case {case}: {low}..{high} past {least}..{greatest} of {track:?}"
+        );
+        if let MotionTrack::Spring(_) = track {
+            // A turn after the settle time is within the rest distance of the rest.
+            assert!(
+                low - least <= 0.51 && greatest - high <= 0.51,
+                "case {case}: {least}..{greatest} for {low}..{high} of {track:?}"
+            );
+        }
+    }
+}
+
+/// A tick's damage asks nothing of the heap once its vectors have the room, over a boundary
+/// placed by another, a clip and a backdrop filter.
+pub(crate) fn a_warm_ticks_damage_allocates_nothing() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let (root, card) = (writer.current().root(), writer.mint_node());
+    let mut content = BoundaryContent::builder();
+    content.slot(card);
+    writer.push(publish(root, content.finish()));
+    let mut content = BoundaryContent::builder();
+    content.push_effect(from_the_left(), RenderId::new(1), 0);
+    content.chunk(chunk(2, version, CARD));
+    content.pop_effect();
+    content.push_effect(
+        Effect::from(BackdropFilterLayer::new(
+            ImageFilter::blur(FilterLength::new(2.0)),
+            BlendMode::SrcOver,
+            Rect::from_xywh(250.0, 280.0, 60.0, 60.0),
+        )),
+        RenderId::new(3),
+        0,
+    );
+    writer.push(publish(card, content.finish()));
+    writer.push(place(card, 10.0, 10.0));
+    owner.apply(SURFACE).expect("a card on a slide");
+
+    let scene = owner.current().clone();
+    let mut scratch = RedrawScratch::default();
+    let ticks = |scratch: &mut RedrawScratch| {
+        (0..12)
+            .filter(|n| {
+                let from = after(n * 8);
+                let damage = scene.track_damage(from, after(n * 8 + 8), SURFACE.size, scratch);
+                matches!(damage, DamageRegion::Region(_))
+            })
+            .count()
+    };
+    assert_eq!(ticks(&mut scratch), 12);
+    let (heap, partial) = HeapCounts::during(|| ticks(&mut scratch));
+    assert_eq!(partial, 12);
+    assert_eq!(
+        (heap.allocations, heap.reallocations),
+        (0, 0),
+        "12 ticks: {heap:?}"
+    );
+}

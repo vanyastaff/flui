@@ -234,8 +234,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
     }
 
     /// Draw slot `index`'s tracked scene at the tick `ticks` asks for, when the slot has not
-    /// shown that tick yet. The draw repaints the whole target: what a track moved since the
-    /// last tick is not in any damage the owner sent.
+    /// shown that tick yet. The scene is the one the slot shows, so the draw owes nothing of
+    /// the owner's: what the tracks moved is the backend's to know, which holds the image they
+    /// moved on (ADR-0530 §3).
     pub(super) fn tick(&mut self, index: usize, ticks: Ticks, first: &mut FirstPanic) -> Ticked {
         let Self {
             backend,
@@ -291,7 +292,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 return Ticked::default();
             }
         }
-        let damage = DamageRegion::Full(slot.full_redraw.unwrap_or(FullReason::TrackSampled));
+        let damage = match (slot.full_redraw, tracked.frame.damage) {
+            (Some(reason), _) => DamageRegion::Full(reason),
+            // The host draws every frame in full, and its tracks' ticks with them.
+            (None, off @ DamageRegion::Full(FullReason::DamageOff)) => off,
+            (None, _) => DamageRegion::Unchanged,
+        };
         let state = DrawState {
             shared,
             rebuilds: fault_rebuilds,
