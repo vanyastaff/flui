@@ -8,9 +8,10 @@
 - **Superseded-by:** [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md), decision 0 only: the swapchain's frame
   latency is a setting whose default is 2.
 - **Superseded-by:** [ADR-0249](ADR-0249-the-android-loop-blocks-until-woken.md), decision 5 for Android
-  only: its backgrounded pump is paced by a deadline, not a sleep.
+  only: its backgrounded pump is paced by a deadline, not a sleep, which
+  [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md) now does for every host.
 - **Superseded-by:** [ADR-0268](ADR-0268-the-ios-display-link-paces-the-backgrounded-pump.md), decision 5 for
-  iOS: the display link paces its backgrounded pump, and nothing sleeps.
+  iOS: nothing sleeps there either; ADR-0507 took the display link's place.
 - **Superseded-by:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md),
   decision 1's delivery only (`RasterBackend::set_pre_present_hook` and
   `install_pre_present_hook`): the raster executor's slot holds the window's `SurfaceTarget` and

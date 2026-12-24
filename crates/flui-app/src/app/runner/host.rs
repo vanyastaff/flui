@@ -379,15 +379,9 @@ pub(super) fn build_lending_ui_runtime(
     // The wake fires on any thread (an async task's waker, a signal written
     // on a worker): it asks the window through its requester (ADR-0254 §5).
     let target = window.window().redraw_requester();
-    #[cfg(target_os = "ios")]
-    let proxy = with_owner_platform(flui_native::OwnerPlatform::proxy);
     let wake = Arc::new(move || {
         pending.store(true, std::sync::atomic::Ordering::Release);
         target.request_redraw();
-        #[cfg(target_os = "ios")]
-        if let Some(proxy) = &proxy {
-            let _ = proxy.wake();
-        }
     });
     let preferences =
         APP_RUNTIME.with(|slot| slot.borrow().installed_host.logical().preferences())?;
@@ -395,6 +389,13 @@ pub(super) fn build_lending_ui_runtime(
     let mut host =
         crate::app::ui_runtime::RuntimeHostServices::new(wake, redraw, &fonts, super::run_clock())
             .with_capabilities(runtime_capabilities());
+    // While no window of the runtime is seen, the owner's turn serves it
+    // (`serve_unseen_runtimes`, ADR-0507).
+    if let Some(proxy) = with_owner_platform(flui_native::OwnerPlatform::proxy) {
+        host = host.with_owner_turn(Arc::new(move || {
+            let _ = proxy.wake();
+        }));
+    }
     if let Some(registry) = APP_RUNTIME.with(|slot| slot.borrow().flush_registry()) {
         host = host.with_flush_registry(registry);
     }
@@ -893,15 +894,9 @@ thread_local! {
 /// installation resolve these services; merely installing the platform
 /// owner does not.
 pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
-    #[cfg(not(target_os = "android"))]
     let owner_turn_wake: Rc<dyn Fn() -> bool> = {
         let proxy = owner.proxy();
         Rc::new(move || proxy.wake().is_ok())
-    };
-    #[cfg(target_os = "android")]
-    let owner_turn_wake: Rc<dyn Fn() -> bool> = {
-        let poke = APP_RUNTIME.with(|slot| slot.borrow().owner_turn_window_poke());
-        Rc::new(move || poke())
     };
     #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     let identity = {
@@ -927,6 +922,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 commands.contain(serve_clipboard_expiries);
                 commands.contain(serve_raster_programs);
                 commands.contain(serve_raster_idle_release);
+                commands.contain(super::owner_dispatch::serve_unseen_runtimes);
                 let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
                 super::owner_dispatch::with_owner_callback(|_| {
                     let current = || {
@@ -2017,6 +2013,8 @@ impl Drop for OwnerHostClearGuard {
         let (removed, owner_turn_wake, storage, windows) = APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();
             if runtime.owner_install_generation == self.expected_generation {
+                // The thread's next loop may run on another clock.
+                runtime.background_pace = super::BackgroundPace::default();
                 (
                     runtime.owner_platform.take(),
                     runtime.owner_turn_wake.take(),

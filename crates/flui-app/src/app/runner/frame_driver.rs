@@ -280,6 +280,10 @@ impl FrameDriver {
                 if let Some(prelude) = driver.prelude.as_mut() {
                     prelude();
                 }
+                if !runtime.runs_frames() {
+                    runtime.pump_background();
+                    return;
+                }
                 let now = crate::app::runner::run_now();
                 let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(now), &mut driver.sink);
             }
@@ -432,6 +436,20 @@ impl FrameDrivers {
     pub(super) fn publish_prepared(&mut self, frame: PreparedFrame) {
         frame.0.admission.set(FrameAdmission::Open);
         self.records.push(frame.0);
+    }
+
+    /// The first presentation of runtime `id` whose driver is here to lease.
+    pub(super) fn address_of_runtime(
+        &self,
+        id: flui_foundation::UiRuntimeId,
+    ) -> Option<PresentationAddress> {
+        self.records
+            .iter()
+            .find(|record| {
+                record.binding.0.ui_runtime_id == id
+                    && matches!(*record.state.borrow(), DriverState::Ready(_))
+            })
+            .map(|record| record.binding.0)
     }
 
     pub(super) fn checkout_presentation(

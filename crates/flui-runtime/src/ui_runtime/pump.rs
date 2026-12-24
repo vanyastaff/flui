@@ -294,9 +294,9 @@ impl UiRuntime {
     /// commands and service geometry, then poll ready async tasks once.
     /// Due input deadlines run after that transaction even while visual frame
     /// gates are closed. No begin frame, animation, build, layout, paint or
-    /// present. Hosts call it for a wake whose gate found frames disabled
-    /// (the app is hidden, paused or detached), and iOS for every owner turn,
-    /// which commits commands and polls, frames enabled or not.
+    /// present. Hosts call it in a turn of the owner that carries no frame
+    /// while the runtime runs none (the app is hidden, paused or detached,
+    /// ADR-0507).
     ///
     /// The order is load-bearing. No begin frame consumes the old demand
     /// here, so the background operation must do it before preparation and

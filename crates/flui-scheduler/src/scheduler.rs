@@ -805,6 +805,20 @@ impl FrameWaker {
         };
         ensure_visual_update_impl(&inner)
     }
+
+    /// Whether the scheduler's UI runtime has its frames on now
+    /// ([`UpdateScheduler::frames_enabled`]), read from any thread; `false`
+    /// once the UI runtime is gone.
+    ///
+    /// Sequentially consistent with the owner's own change of it: a thread
+    /// that queued work and then reads `true` queued it before the frames went
+    /// off, so the turn the owner takes at that change finds it.
+    #[must_use]
+    pub fn frames_enabled(&self) -> bool {
+        self.inner
+            .upgrade()
+            .is_some_and(|inner| inner.frames_enabled.load(Ordering::SeqCst))
+    }
 }
 
 impl std::fmt::Debug for FrameWaker {
@@ -1193,6 +1207,23 @@ impl UpdateScheduler {
         request_frame_impl(&self.inner.wake);
     }
 
+    /// Asks for a frame though one may be asked for already, as the frames
+    /// come back: the host may have spent that demand on a frame that ran
+    /// nothing. Win32 gives a window nobody sees the frame it asked for.
+    fn request_frame_anew(&self) {
+        let wake = &self.inner.wake;
+        if wake.closed.load(Ordering::Acquire) {
+            return;
+        }
+        wake.wake_delivery.request(
+            || {
+                wake.frame_scheduled.swap(true, Ordering::SeqCst);
+                true
+            },
+            || wake.on_frame_scheduled.lock().clone(),
+        );
+    }
+
     // =========================================================================
     // Background wakes
     // =========================================================================
@@ -1255,12 +1286,9 @@ impl UpdateScheduler {
     /// `frames_enabled` true: this `pub fn` called directly, out of
     /// `wake_action`'s order (an embedder or a test bypassing it), or a
     /// cross-thread enable landing in the store-buffering window the next
-    /// section names. Even on that reachable path, a plain disable→enable
-    /// edge in between would not help on its own: `frame_scheduled` was
-    /// already latched `true` from the waiter's own registration and never
-    /// cleared by disabling frames, so `request_frame_impl`'s own
-    /// false→true edge does not fire on re-enable and the hook stays
-    /// silent — this method's own re-check is what recovers it.
+    /// section names. On that path the frame that the disable→enable edge
+    /// asked for is dropped with the rest, so this method's own re-check is
+    /// what recovers the demand.
     ///
     /// So this method re-checks for a live waiter itself, at the exact point
     /// it would otherwise drop the demand, rather than trusting an earlier
@@ -1274,7 +1302,7 @@ impl UpdateScheduler {
     ///
     /// This method's `frame_scheduled` swap and `frames_enabled` read race a
     /// frames-enabled edge's own `frames_enabled` swap and (via
-    /// `request_frame_impl`) `frame_scheduled` swap, on another thread, with
+    /// `request_frame_anew`) `frame_scheduled` swap, on another thread, with
     /// no reads-from edge between the two calls to synchronize on. Under
     /// `Acquire`/`Release` alone, "this thread's load of `frames_enabled`
     /// still sees the OLD value AND the edge thread's swap of
@@ -1285,7 +1313,7 @@ impl UpdateScheduler {
     /// merely a hypothetical one. Any single race instance touches four
     /// accesses: this method's swap and load, plus the lifecycle edge's
     /// (`handle_app_lifecycle_state_change`) `frames_enabled` swap and
-    /// `request_frame_impl`'s `frame_scheduled` swap. `SeqCst` marks all four,
+    /// `request_frame_anew`'s `frame_scheduled` swap. `SeqCst` marks all four,
     /// which puts every access on one global total order and rules that
     /// outcome out. No single-threaded test can redden a reversion of this;
     /// only a `loom` model could prove it, and none exists yet.
@@ -1411,8 +1439,8 @@ impl UpdateScheduler {
     /// lifecycle state changes. It will:
     /// 1. Update the internal state
     /// 2. Notify all registered listeners
-    /// 3. Adjust frame scheduling behavior accordingly, re-scheduling a
-    ///    frame on the disabled→enabled edge
+    /// 3. Adjust frame scheduling behavior accordingly, asking for a frame
+    ///    on the disabled→enabled edge, though one was asked for before it
     ///
     /// # Thread affinity
     ///
@@ -1464,7 +1492,9 @@ impl UpdateScheduler {
         // an app that was Hidden/Paused/Detached and comes back to
         // Resumed/Inactive never wakes: nothing else re-requests a frame
         // that was never scheduled while frames were off, so the pipeline
-        // sits idle until some unrelated event happens to nudge it.
+        // sits idle until some unrelated event happens to nudge it. A frame
+        // asked for before the edge is asked for again: the host may have
+        // spent it while frames were off.
         if old_state != new_state {
             self.inner.binding.lifecycle_delivery.deliver(
                 self,
@@ -1802,23 +1832,16 @@ mod tests {
     // Async Driver Integration
     // =========================================================================
 
-    /// A live `end_of_frame` waiter whose demand survives a
-    /// disable->enable edge with `frame_scheduled` already latched `true`
-    /// must not be silently dropped by a LATER `PumpBackground` cycle that clears
-    /// that same latch. The disable->enable edge itself fires no NEW wake
-    /// here: `frame_scheduled` was already `true` from the waiter's own
-    /// registration and disabling frames never clears it, so
-    /// `request_frame_impl`'s own false->true edge does not occur on
-    /// re-enable -- which is exactly the trap this pins:
-    /// `finish_async_pump` must re-check for a live waiter itself rather
-    /// than trust that earlier, silent edge to have covered it.
+    /// The frames coming back ask for a frame though one is asked for: the
+    /// host may have spent that one while they were off. And a `PumpBackground`
+    /// cycle after them, which clears the latch of both, asks once more for a
+    /// live `end_of_frame` waiter.
     ///
-    /// Not asserted before the `finish_async_pump()` call: this test pins
-    /// that THAT call is what re-issues the demand, not the disable/enable
-    /// sequence on its own.
+    /// Red-check (edge asks with `request_frame`): one wake, not two, once
+    /// frames are back.
     ///
     /// Red-check (reverted `finish_async_pump`): `(is_frame_scheduled(),
-    /// hook_fires) == (false, 1)`, not `(true, 2)`.
+    /// hook_fires) == (false, 2)`, not `(true, 3)`.
     fn finish_async_pump_reissues_a_stranded_live_waiters_demand() {
         let scheduler = UpdateScheduler::new();
         let hook_fires = Arc::new(AtomicU64::new(0));
@@ -1837,10 +1860,8 @@ mod tests {
         scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
         assert_eq!(
             hook_fires.load(Ordering::Relaxed),
-            1,
-            "the re-enable edge must fire no NEW wake here -- frame_scheduled was already \
-             true from the waiter's own registration, so request_frame_impl's own \
-             false->true edge does not occur on this re-enable"
+            2,
+            "the frame asked for before the frames went off is asked for again"
         );
 
         let owner = crate::OwnerFrame::try_new(&scheduler).expect("one frame owner");
@@ -1851,9 +1872,8 @@ mod tests {
                 scheduler.is_frame_scheduled(),
                 hook_fires.load(Ordering::Relaxed)
             ),
-            (true, 2),
-            "finish_async_pump must re-issue the stranded waiter's demand itself, rather \
-             than trust the disable->enable edge to have covered it"
+            (true, 3),
+            "finish_async_pump re-issues the demand of the waiter it left behind"
         );
     }
 

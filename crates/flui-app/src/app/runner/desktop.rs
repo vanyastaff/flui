@@ -687,14 +687,17 @@ impl DesktopFrameDriver {
 
             let scheduler = ui_runtime.scheduler();
 
-            // Every fire of this callback is a platform-delivered frame
-            // request (`docs/adr/ADR-0044-driver-loop-hybrid.md`). Recorded
-            // before the gate below decides whether anything runs: pacing
-            // feedback observes the platform's delivery timing. `now` is read
-            // once and is also the pump's frame timestamp, so the sample and
-            // the frame agree.
+            // A wake of a runtime that runs frames is a platform-delivered
+            // frame request (`docs/adr/ADR-0044-driver-loop-hybrid.md`), and
+            // any other the owner's own turn (`serve_unseen_runtimes`), which
+            // says nothing of a display. Recorded before the gate below decides
+            // whether anything runs: pacing feedback observes the platform's
+            // delivery timing. `now` is read once and is also the pump's frame
+            // timestamp, so the sample and the frame agree.
             let now = crate::app::runner::run_now();
-            ui_runtime.record_compositor_tick(now);
+            if ui_runtime.runs_frames() {
+                ui_runtime.record_compositor_tick(now);
+            }
 
             // Owner-inbox drain at the frame boundary, before the dirty gate,
             // so a command-driven redraw is observed by the frame its wake
