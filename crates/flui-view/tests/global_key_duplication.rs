@@ -547,7 +547,7 @@ fn a_parent_that_builds_again_declares_its_key_after_the_others() {
             key: key.clone(),
             tag: 1,
         };
-        let other = KeyedLeaf { key: key.clone() };
+        let other = KeyedLeaf { key };
         let row = |child: BoxedView| {
             Row {
                 children: vec![child],
