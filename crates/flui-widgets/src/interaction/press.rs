@@ -300,7 +300,7 @@ struct PressHostState {
     rebuild: RebuildHandle,
     /// The listener on the action's signal.
     changes: Option<Subscription>,
-    /// Whether the missing action was reported.
+    /// Whether the missing action of this kind of intent was reported.
     told_unbound: Cell<bool>,
 }
 
@@ -362,16 +362,17 @@ impl ViewState<PressHost> for PressHostState {
         let outgoing = self.watched.operation.replace(new.operation.clone());
         // Another intent may be bound to another action.
         if outgoing.as_any().type_id() != new.operation.as_any().type_id() {
+            self.told_unbound.set(false);
             self.watch();
         }
     }
 
     fn build(&self, view: &PressHost, ctx: &dyn BuildContext) -> impl IntoView {
         let (operation, chain) = self.watched.bound();
-        // A build whose question fails leaves no answer to compare the next one with.
+        // Kept once the control stands: a build that fails, in the action or in the control, leaves no answer to
+        // compare the next one with.
         self.watched.built_as.set(None);
         let availability = self.watched.ask();
-        self.watched.built_as.set(availability);
         if cfg!(debug_assertions)
             && availability == Some(Availability::Unbound)
             && !self.told_unbound.replace(true)
@@ -380,7 +381,9 @@ impl ViewState<PressHost> for PressHostState {
         }
         let is_on = availability == Some(Availability::On);
         let press = is_on.then(|| BoundPress::performing(operation, chain));
-        (view.build)(press, ctx)
+        let built = (view.build)(press, ctx);
+        self.watched.built_as.set(availability);
+        built
     }
 
     fn dispose(&mut self) {

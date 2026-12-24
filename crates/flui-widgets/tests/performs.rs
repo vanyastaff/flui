@@ -14,7 +14,7 @@ use flui_testing::scenario::{ArgumentValues, TestError, Tester, find, matcher};
 use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Action, ActionOutcome, Actions, Column, Intent, RawButton, Semantics, SizedBox, Text,
+    Action, ActionOutcome, Actions, Column, Intent, Press, RawButton, Semantics, SizedBox, Text,
 };
 
 /// Takes tickets off a roll.
@@ -27,6 +27,10 @@ struct Take {
 /// Bound to nothing in these tests.
 #[derive(Clone, Intent)]
 struct Burn;
+
+/// As [`Burn`].
+#[derive(Clone, Intent)]
+struct Fold;
 
 /// A roll of tickets kept outside of every view: nothing is built again because it changed.
 #[derive(Clone, Default)]
@@ -173,7 +177,8 @@ impl ViewState<Counted> for CountedState {
     fn build(&self, view: &Counted, ctx: &dyn BuildContext) -> impl IntoView {
         let button = RawButton::new(Text::new("Take"));
         let button = match self.count.get(ctx) {
-            0 | 100.. => button.performs(Burn),
+            0 | 100 => button.performs(Burn),
+            200 => button.performs(Fold),
             count => button.performs(Take { count }),
         };
         Actions::new(button).action(view.roll.clone())
@@ -181,7 +186,7 @@ impl ViewState<Counted> for CountedState {
 }
 
 /// A button built again with another intent is as that one can be performed. One that no action above performs
-/// leaves it off, and the application is told so once, not at each build.
+/// leaves it off, and the application is told so once an intent, not at each build.
 #[test]
 fn a_button_follows_its_intent() {
     let roll = Roll::of(5);
@@ -196,6 +201,10 @@ fn a_button_follows_its_intent() {
         let take = find::button("Take");
         t.expect(&take, matcher::disabled());
         set(100);
+        t.pump();
+        t.expect(&take, matcher::disabled());
+
+        set(200);
         t.pump();
         t.expect(&take, matcher::disabled());
 
@@ -229,7 +238,7 @@ fn a_button_follows_its_intent() {
         t.finish();
     });
     let told = log.count_containing("an intent has no action above the control");
-    assert_eq!(told, 1, "{log}");
+    assert_eq!(told, 2, "{log}");
 }
 
 /// Two rolls, of which a flag says whose action the button stands under.
@@ -404,6 +413,41 @@ fn a_button_whose_action_failed_in_a_build_comes_back() {
     t.pump();
     t.expect(&find::button("Take one"), matcher::enabled());
     t.finish_unchecked("its action failed to answer once");
+}
+
+/// A control of an application's own around a press, whose build fails while it is told to.
+#[derive(Clone, StatelessView)]
+struct Fragile {
+    press: Press,
+    is_broken: Rc<Cell<bool>>,
+}
+
+impl StatelessView for Fragile {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Press::host(Some(&self.press), self, ctx, |control, press, _| {
+            assert!(!control.is_broken.get(), "the control fails");
+            Text::new(if press.is_some() { "Open" } else { "Shut" }).boxed()
+        })
+    }
+}
+
+/// A control whose own build failed comes back at the next word of its action too: the answer that build was given
+/// stands for nothing on the screen.
+#[test]
+fn a_control_that_failed_to_build_comes_back() {
+    let roll = Roll::of(1);
+    let is_broken = Rc::new(Cell::new(true));
+    let control = Fragile {
+        press: Press::performs(Take { count: 1 }),
+        is_broken: Rc::clone(&is_broken),
+    };
+    let mut t = Tester::mount(Actions::new(control).action(roll.clone()));
+    t.expect(&find::text("Open"), matcher::count(0));
+    is_broken.set(false);
+    roll.fill(1);
+    t.pump();
+    t.expect(&find::text("Open"), matcher::count(1));
+    t.finish_unchecked("the control failed to build once");
 }
 
 /// A button under one action, whose words change.
