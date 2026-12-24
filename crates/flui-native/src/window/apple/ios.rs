@@ -40,7 +40,7 @@ use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSPoint, NSRunLoop,
     NSRunLoopCommonModes, NSSet, NSString, NSValue,
 };
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CALayer, CAMetalLayer};
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIColor, UIEvent, UIGestureRecognizer,
     UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer,
@@ -475,7 +475,7 @@ define_class!(
                     self.sample_metrics();
                     let size = self.ivars().metrics.borrow().size;
                     if self.ivars().laid_out.replace(size) != size {
-                        self.run_asked_frame();
+                        self.run_resized_frame();
                     }
                 });
             });
@@ -1086,6 +1086,32 @@ impl FluiView {
             self.run_asked_frame();
         }
         dispatched
+    }
+
+    /// Runs the frame a new size asks for so that the layout pass that brought the size shows it: with
+    /// `presentsWithTransaction` set, wgpu waits until Metal scheduled the frame and puts its drawable in
+    /// the current transaction, the one a rotation animates. Presented apart from it, the frame came up
+    /// to 0.4 s after the rotation began, the old one stretched until then (iOS 27.1 Simulator). The
+    /// frame renders on this thread, and the wait holds it, so the flag is cleared after the frame.
+    fn run_resized_frame(&self) {
+        // SAFETY: `layer` is a `UIView` property that is never nil; it is sent to this view on the main
+        // thread, and the annotation states its type.
+        let layer: Retained<CALayer> = unsafe { msg_send![self, layer] };
+        // SAFETY: the array is read here, on the main thread, and no layer is added or removed meanwhile.
+        let metal = unsafe { layer.sublayers() }.and_then(|layers| {
+            layers
+                .iter()
+                .find_map(|layer| layer.downcast::<CAMetalLayer>().ok())
+        });
+        if let Some(metal) = &metal {
+            metal.setPresentsWithTransaction(true);
+        }
+        let _apart_again = std::mem::DropGuard::new(metal, |metal| {
+            if let Some(metal) = metal {
+                metal.setPresentsWithTransaction(false);
+            }
+        });
+        self.run_asked_frame();
     }
 
     /// Runs the frame the window was asked for now, if one is wanted and the lifecycle lets the window
