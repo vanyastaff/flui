@@ -572,7 +572,7 @@ fn region_frames_match_a_full_frame() {
 /// reaches below them, which neither box's damage meets.
 fn gap_reader(writer: &mut SceneWriter<'_>, boxes: [SceneNodeId; 2], color: Color, root_too: bool) {
     use flui_layer::{BackdropFilterLayer, Effect};
-    use flui_painting::paint::{BlendMode, ImageFilter};
+    use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
     for (index, (&node, x)) in boxes.iter().zip([0.0, 70.0]).enumerate() {
         let version = writer.next_content_version().expect("a content version");
@@ -624,7 +624,7 @@ fn gap_reader(writer: &mut SceneWriter<'_>, boxes: [SceneNodeId; 2], color: Colo
     }
     content.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(3.0),
+            ImageFilter::blur(FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Rect::from_ltrb(45.0, 60.0, 55.0, 120.0),
         )),
@@ -756,7 +756,7 @@ fn grouped_readers(
     root_too: bool,
 ) {
     use flui_layer::{BackdropFilterLayer, Effect};
-    use flui_painting::paint::{BlendMode, ImageFilter};
+    use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
     let picture = |writer: &mut SceneWriter<'_>, id: usize, paint: &dyn Fn(&mut Canvas)| {
         let mut canvas = Canvas::new();
@@ -785,8 +785,12 @@ fn grouped_readers(
     });
     let member = |bounds: Rect<f64>| {
         Effect::from(
-            BackdropFilterLayer::new(ImageFilter::blur(3.0), BlendMode::SrcOver, bounds)
-                .with_group(Some(group.clone())),
+            BackdropFilterLayer::new(
+                ImageFilter::blur(FilterLength::new(3.0)),
+                BlendMode::SrcOver,
+                bounds,
+            )
+            .with_group(Some(group.clone())),
         )
     };
     let first = member(Rect::from_ltrb(8.0, 8.0, 24.0, 24.0));
@@ -1007,7 +1011,7 @@ fn clipped_reader(
     root_too: bool,
 ) {
     use flui_layer::{BackdropFilterLayer, ClipRectLayer, Effect, ImageFilterLayer, OpacityLayer};
-    use flui_painting::paint::{BlendMode, Clip, ImageFilter};
+    use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 
     let picture = |writer: &mut SceneWriter<'_>, id: usize, paint: &dyn Fn(&mut Canvas)| {
         let mut canvas = Canvas::new();
@@ -1078,7 +1082,9 @@ fn clipped_reader(
         )))],
         LayerClip::SaveLayerOverImageFilter => vec![
             Effect::from(ClipRectLayer::new(window, Clip::AntiAliasWithSaveLayer)),
-            Effect::from(ImageFilterLayer::new(ImageFilter::blur(1.0))),
+            Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                1.0,
+            )))),
         ],
     };
     let depth = layers.len();
@@ -1089,7 +1095,7 @@ fn clipped_reader(
     content.slot(nodes[1]);
     content.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(3.0),
+            ImageFilter::blur(FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Rect::from_ltrb(90.0, 8.0, 110.0, 24.0),
         )),
@@ -1321,7 +1327,7 @@ fn clipped_stripes(
     backdrop: Option<Rect<f64>>,
 ) -> Vec<u8> {
     use flui_layer::{BackdropFilterLayer, ClipRectLayer, Effect, ImageFilterLayer};
-    use flui_painting::paint::{BlendMode, Clip, ImageFilter};
+    use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 
     let mut owner = SceneOwner::new();
     {
@@ -1365,7 +1371,9 @@ fn clipped_stripes(
         }
         if let Some(sigma) = spread {
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(sigma))),
+                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    sigma,
+                )))),
                 RenderId::new(4),
                 0,
             );
@@ -1374,7 +1382,7 @@ fn clipped_stripes(
         if let Some(bounds) = backdrop {
             content.push_effect(
                 Effect::from(BackdropFilterLayer::new(
-                    ImageFilter::blur(3.0),
+                    ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     bounds,
                 )),
@@ -1664,13 +1672,13 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
 /// without an index buffer.
 #[test]
 fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let plain = backdrop_frame_work(&renderer, None);
-    let filtered = backdrop_frame_work(&renderer, Some(ImageFilter::blur(3.0)));
+    let filtered = backdrop_frame_work(&renderer, Some(ImageFilter::blur(FilterLength::new(3.0))));
     let passes = filtered.render_passes - plain.render_passes;
     assert!(
         passes > 0,
@@ -1691,12 +1699,12 @@ fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
 /// of their passes draws (ADR-0468 §2).
 #[test]
 fn a_backdrop_chain_records_one_copy() {
-    use flui_painting::paint::{ColorMatrix, ImageFilter};
+    use flui_painting::paint::{ColorMatrix, FilterLength, ImageFilter};
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let blur = backdrop_frame_work(&renderer, Some(ImageFilter::blur(3.0)));
+    let blur = backdrop_frame_work(&renderer, Some(ImageFilter::blur(FilterLength::new(3.0))));
     let chain = backdrop_frame_work(
         &renderer,
         Some(ImageFilter::Compose(vec![
@@ -1706,8 +1714,10 @@ fn a_backdrop_chain_records_one_copy() {
                 0.0, 0.0, 1.0, 0.0, 0.0, //
                 0.0, 0.0, 0.0, 1.0, 0.0,
             ])),
-            ImageFilter::blur(3.0),
-            ImageFilter::Dilate { radius: 1.0 },
+            ImageFilter::blur(FilterLength::new(3.0)),
+            ImageFilter::Dilate {
+                radius: FilterLength::new(1.0),
+            },
         ])),
     );
     assert_eq!(

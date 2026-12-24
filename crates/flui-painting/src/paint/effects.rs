@@ -7,6 +7,8 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use flui_foundation::AtomicIdMint;
 
+use super::{FilterAmount, FilterLength, NonFiniteParameter, UnitAmount};
+
 static COLOR_LUT_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
 /// Error returned when constructing an invalid [`ColorLut`].
@@ -206,34 +208,34 @@ impl ColorLut {
 #[non_exhaustive]
 pub enum ColorAdjustment {
     /// Adjust brightness (-1.0 to 1.0, 0.0 = no change)
-    Brightness(f32),
+    Brightness(FilterAmount),
 
     /// Adjust contrast (0.0 to 2.0, 1.0 = no change)
-    Contrast(f32),
+    Contrast(FilterAmount),
 
     /// Adjust saturation (0.0 to 2.0, 1.0 = no change, 0.0 = grayscale)
-    Saturation(f32),
+    Saturation(FilterAmount),
 
     /// Rotate hue (0.0 to 360.0 degrees)
-    HueRotate(f32),
+    HueRotate(FilterAmount),
 
     /// Convert to grayscale (0.0 = no effect, 1.0 = full grayscale)
-    Grayscale(f32),
+    Grayscale(UnitAmount),
 
     /// Apply sepia tone (0.0 = no effect, 1.0 = full sepia)
-    Sepia(f32),
+    Sepia(UnitAmount),
 
     /// Invert colors (0.0 = no effect, 1.0 = full inversion)
-    Invert(f32),
+    Invert(UnitAmount),
 
     /// Adjust opacity (0.0 = transparent, 1.0 = opaque)
-    Opacity(f32),
+    Opacity(UnitAmount),
 
     /// Custom 5×4 color matrix transformation
     Matrix(ColorMatrix),
 }
 
-/// A 5×4 color transformation matrix.
+/// A 5×4 color transformation matrix of finite cells.
 ///
 /// Similar to SVG feColorMatrix. The matrix is applied as:
 /// ```text
@@ -246,36 +248,86 @@ pub enum ColorAdjustment {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use flui_painting::paint::ColorMatrix;
+/// ```
+/// use flui_painting::paint::{ColorMatrix, FilterAmount};
 ///
-/// // Identity matrix (no change)
-/// let identity = ColorMatrix::identity();
-///
-/// // Grayscale
-/// let grayscale = ColorMatrix::grayscale();
-///
-/// // Custom matrix
-/// let custom = ColorMatrix::new([
-///     1.0, 0.0, 0.0, 0.0, 0.0,  // R
-///     0.0, 1.0, 0.0, 0.0, 0.0,  // G
-///     0.0, 0.0, 1.0, 0.0, 0.0,  // B
-///     0.0, 0.0, 0.0, 1.0, 0.0,  // A
+/// // The red and the blue of every pixel change places.
+/// const SWAPPED: ColorMatrix = ColorMatrix::new([
+///     0.0, 0.0, 1.0, 0.0, 0.0, // R
+///     0.0, 1.0, 0.0, 0.0, 0.0, // G
+///     1.0, 0.0, 0.0, 0.0, 0.0, // B
+///     0.0, 0.0, 0.0, 1.0, 0.0, // A
 /// ]);
+/// assert_eq!(SWAPPED.apply([1.0, 0.5, 0.0, 1.0]), [0.0, 0.5, 1.0, 1.0]);
+///
+/// let lighter = ColorMatrix::brightness(FilterAmount::new(0.25));
+/// assert_eq!(lighter.apply([0.5, 0.5, 0.5, 1.0]), [0.75, 0.75, 0.75, 1.0]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ColorMatrix {
-    /// Matrix values in row-major order: [r0-r4, g0-g4, b0-b4, a0-a4]
-    pub values: [f32; 20],
+    values: [f32; 20],
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ColorMatrix {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "ColorMatrix")]
+        struct ColorMatrixRepr {
+            values: [f32; 20],
+        }
+
+        let repr = <ColorMatrixRepr as serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_new(repr.values).map_err(serde::de::Error::custom)
+    }
 }
 
 impl ColorMatrix {
-    /// Create a new color matrix from values.
+    /// The matrix of `values`, row by row: `[r0-r4, g0-g4, b0-b4, a0-a4]`. For literals; use
+    /// [`Self::try_new`] for computed values.
+    ///
+    /// # Panics
+    ///
+    /// If a cell is NaN or infinite. In a const context the panic is a compile error.
     #[inline]
     #[must_use]
+    #[track_caller]
+    #[expect(
+        clippy::panic,
+        reason = "documented precondition: `try_new` takes a computed value"
+    )]
     pub const fn new(values: [f32; 20]) -> Self {
-        Self { values }
+        match Self::try_new(values) {
+            Ok(matrix) => matrix,
+            Err(_) => panic!(
+                "ColorMatrix::new takes finite literals: build a computed matrix with \
+                 ColorMatrix::try_new"
+            ),
+        }
+    }
+
+    /// The matrix of `values`, row by row.
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteParameter`] for a cell that is NaN or infinite.
+    pub const fn try_new(values: [f32; 20]) -> Result<Self, NonFiniteParameter> {
+        let mut at = 0;
+        while at < values.len() {
+            if !values[at].is_finite() {
+                return Err(NonFiniteParameter);
+            }
+            at += 1;
+        }
+        Ok(Self { values })
+    }
+
+    /// Its cells, row by row: `[r0-r4, g0-g4, b0-b4, a0-a4]`, each finite.
+    #[inline]
+    #[must_use]
+    pub const fn values(&self) -> &[f32; 20] {
+        &self.values
     }
 
     /// Whether the matrix turns a transparent black pixel into a visible one:
@@ -342,7 +394,8 @@ impl ColorMatrix {
     /// * `amount` - Brightness adjustment (-1.0 to 1.0, 0.0 = no change)
     #[inline]
     #[must_use]
-    pub fn brightness(amount: f32) -> Self {
+    pub fn brightness(amount: FilterAmount) -> Self {
+        let amount = amount.get();
         Self::new([
             1.0, 0.0, 0.0, 0.0, amount, // R
             0.0, 1.0, 0.0, 0.0, amount, // G
@@ -358,7 +411,8 @@ impl ColorMatrix {
     /// * `amount` - Contrast multiplier (0.0 to 2.0, 1.0 = no change)
     #[inline]
     #[must_use]
-    pub fn contrast(amount: f32) -> Self {
+    pub fn contrast(amount: FilterAmount) -> Self {
+        let amount = amount.get();
         let offset = 0.5 * (1.0 - amount);
 
         Self::new([
@@ -377,7 +431,8 @@ impl ColorMatrix {
     ///   grayscale)
     #[inline]
     #[must_use]
-    pub fn saturation(amount: f32) -> Self {
+    pub fn saturation(amount: FilterAmount) -> Self {
+        let amount = amount.get();
         let r = 0.2126 * (1.0 - amount);
         let g = 0.7152 * (1.0 - amount);
         let b = 0.0722 * (1.0 - amount);
@@ -413,8 +468,9 @@ impl ColorMatrix {
     /// * `degrees` - Hue rotation in degrees (0.0 to 360.0)
     #[inline]
     #[must_use]
-    pub fn hue_rotate(degrees: f32) -> Self {
-        let radians = degrees * std::f32::consts::PI / 180.0;
+    pub fn hue_rotate(degrees: FilterAmount) -> Self {
+        // A turn is the same after any number of whole ones, whose product would overflow.
+        let radians = (degrees.get() % 360.0) * std::f32::consts::PI / 180.0;
         let cos = radians.cos();
         let sin = radians.sin();
 
@@ -466,7 +522,8 @@ impl ColorMatrix {
     /// without touching hue or saturation.
     #[inline]
     #[must_use]
-    pub fn opacity(opacity: f32) -> Self {
+    pub fn opacity(opacity: UnitAmount) -> Self {
+        let opacity = opacity.get();
         Self::new([
             1.0, 0.0, 0.0, 0.0, 0.0, // R
             0.0, 1.0, 0.0, 0.0, 0.0, // G
@@ -475,16 +532,15 @@ impl ColorMatrix {
         ])
     }
 
-    /// Linearly interpolate between the identity matrix and `other` by `t ∈ [0, 1]`.
-    ///
-    /// `t = 0` → identity; `t = 1` → `other`.  Values are not clamped;
-    /// callers supplying a `t` outside `[0, 1]` get extrapolation.
+    /// Linearly interpolate between the identity matrix and `other`: the identity at a `t` of zero
+    /// and `other` at one.
     ///
     /// Used by `ColorAdjustment::to_color_matrix` for the strength-parameterised
     /// Grayscale/Sepia/Invert variants.
     #[inline]
     #[must_use]
-    pub fn lerp_from_identity(other: &ColorMatrix, t: f32) -> Self {
+    pub fn lerp_from_identity(other: &ColorMatrix, t: UnitAmount) -> Self {
+        let t = t.get();
         let identity = ColorMatrix::identity();
         let mut values = [0.0_f32; 20];
         for (i, v) in values.iter_mut().enumerate() {
@@ -519,12 +575,12 @@ impl ColorMatrix {
         })
     }
 
-    /// Multiply this matrix with another matrix.
+    /// The matrix that applies `other` and then this one.
     ///
-    /// This allows composing multiple color transformations.
-    #[inline]
-    #[must_use]
-    pub fn multiply(&self, other: &ColorMatrix) -> Self {
+    /// # Errors
+    ///
+    /// [`NonFiniteParameter`] for a product whose cell overflows.
+    pub fn try_multiply(&self, other: &ColorMatrix) -> Result<Self, NonFiniteParameter> {
         let mut result = [0.0; 20];
 
         for row in 0..4 {
@@ -540,7 +596,7 @@ impl ColorMatrix {
             }
         }
 
-        Self::new(result)
+        Self::try_new(result)
     }
 }
 
@@ -606,30 +662,27 @@ pub const MAX_MORPHOLOGY_RADIUS: f64 = 512.0;
 /// Combines blur and color filters into a single enum for use with
 /// backdrop-filter and filter effects. Similar to CSS filter functions.
 ///
+/// A backdrop filter's lengths, and those of a kernel after a `Transform` step, are mapped to the
+/// surface by [`ImageFilter::device_sigma`] and [`ImageFilter::device_radius`], so what scales the
+/// backdrop scales its blur. A layer filter's lengths are device pixels, whatever scales the layer.
+/// No length, amount, matrix or map in it is NaN or infinite; a program's uniforms are its author's.
+///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use flui_painting::paint::{ColorAdjustment, ImageFilter, TileMode};
-///
-/// // Blur filter
-/// let blur = ImageFilter::Blur {
-///     sigma_x: 5.0,
-///     sigma_y: 5.0,
-///     tile_mode: TileMode::Decal,
+/// ```
+/// use flui_painting::paint::{
+///     ColorAdjustment, FilterAmount, FilterLength, ImageFilter, UnitAmount,
 /// };
 ///
-/// // Color adjustment
-/// let grayscale = ImageFilter::ColorAdjust(ColorAdjustment::Grayscale(1.0));
+/// let blur = ImageFilter::blur(FilterLength::new(5.0));
+/// let grayscale = ImageFilter::ColorAdjust(ColorAdjustment::Grayscale(UnitAmount::ONE));
 ///
-/// // Combined filters
-/// let filters = vec![
-///     ImageFilter::Blur {
-///         sigma_x: 3.0,
-///         sigma_y: 3.0,
-///         tile_mode: TileMode::Decal,
-///     },
-///     ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.1)),
-/// ];
+/// // Blurred, then made lighter.
+/// let frosted = ImageFilter::Compose(vec![
+///     blur,
+///     ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.1))),
+/// ]);
+/// # assert_ne!(frosted, grayscale);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -642,11 +695,11 @@ pub enum ImageFilter {
     ///
     /// Similar to CSS `blur()` function.
     Blur {
-        /// The standard deviation along x; the renderer draws at most
-        /// [`BlurAxis::MAX_SIGMA`](super::BlurAxis::MAX_SIGMA) device pixels.
-        sigma_x: f64,
+        /// The standard deviation along x. The renderer draws at most
+        /// [`BlurAxis::MAX_SIGMA`](super::BlurAxis::MAX_SIGMA) device pixels of it.
+        sigma_x: FilterLength,
         /// The standard deviation along y, as `sigma_x`.
-        sigma_y: f64,
+        sigma_y: FilterLength,
         /// How samples past the source bounds are addressed.
         #[cfg_attr(feature = "serde", serde(default = "default_blur_tile_mode"))]
         tile_mode: super::TileMode,
@@ -656,16 +709,16 @@ pub enum ImageFilter {
     ///
     /// Morphological dilation operation - grows bright regions.
     Dilate {
-        /// Dilation radius in pixels
-        radius: f64,
+        /// How far the bright grows, as a blur's `sigma_x` is a length.
+        radius: FilterLength,
     },
 
     /// Erode (expand dark areas) with specified radius.
     ///
     /// Morphological erosion operation - shrinks bright regions.
     Erode {
-        /// Erosion radius in pixels
-        radius: f64,
+        /// How far the dark grows, as a blur's `sigma_x` is a length.
+        radius: FilterLength,
     },
 
     /// 5x4 color matrix transformation.
@@ -708,27 +761,6 @@ pub enum ImageFilter {
         shader: super::FragmentShader,
         /// Per-axis sampling reach in node space (`0.0..=256.0`).
         reach: Reach,
-    },
-
-    /// Overflow indicator with diagonal stripes (debug mode only).
-    ///
-    /// Displays a warning tape pattern (red/yellow diagonal stripes) on the
-    /// overflow region. This filter is only active in debug builds and has
-    /// zero cost in release builds.
-    ///
-    /// # Parameters
-    ///
-    /// * `overflow_h` - Horizontal overflow in pixels (0.0 if none)
-    /// * `overflow_v` - Vertical overflow in pixels (0.0 if none)
-    /// * `container_size` - Size of the container for positioning
-    #[cfg(debug_assertions)]
-    OverflowIndicator {
-        /// Horizontal overflow in pixels
-        overflow_h: f64,
-        /// Vertical overflow in pixels
-        overflow_v: f64,
-        /// Container size
-        container_size: flui_foundation::geometry::Size<f64>,
     },
 }
 
@@ -799,7 +831,7 @@ impl ImageFilter {
     /// Create a blur filter with the same sigma for both axes and decal edges.
     #[inline]
     #[must_use]
-    pub fn blur(sigma: f64) -> Self {
+    pub fn blur(sigma: FilterLength) -> Self {
         Self::Blur {
             sigma_x: sigma,
             sigma_y: sigma,
@@ -810,7 +842,7 @@ impl ImageFilter {
     /// Create a blur filter with different horizontal and vertical sigma and decal edges.
     #[inline]
     #[must_use]
-    pub fn blur_directional(sigma_x: f64, sigma_y: f64) -> Self {
+    pub fn blur_directional(sigma_x: FilterLength, sigma_y: FilterLength) -> Self {
         Self::Blur {
             sigma_x,
             sigma_y,
@@ -821,7 +853,11 @@ impl ImageFilter {
     /// Create a blur filter with per-axis sigma and an explicit boundary [`super::TileMode`].
     #[inline]
     #[must_use]
-    pub fn blur_with_tile_mode(sigma_x: f64, sigma_y: f64, tile_mode: super::TileMode) -> Self {
+    pub fn blur_with_tile_mode(
+        sigma_x: FilterLength,
+        sigma_y: FilterLength,
+        tile_mode: super::TileMode,
+    ) -> Self {
         Self::Blur {
             sigma_x,
             sigma_y,
@@ -832,14 +868,14 @@ impl ImageFilter {
     /// Create a dilate filter with specified radius.
     #[inline]
     #[must_use]
-    pub fn dilate(radius: f64) -> Self {
+    pub fn dilate(radius: FilterLength) -> Self {
         Self::Dilate { radius }
     }
 
     /// Create an erode filter with specified radius.
     #[inline]
     #[must_use]
-    pub fn erode(radius: f64) -> Self {
+    pub fn erode(radius: FilterLength) -> Self {
         Self::Erode { radius }
     }
 
@@ -864,8 +900,6 @@ impl ImageFilter {
             | Self::Erode { .. }
             | Self::Transform { .. }
             | Self::Program { .. } => false,
-            #[cfg(debug_assertions)]
-            Self::OverflowIndicator { .. } => false,
         }
     }
 

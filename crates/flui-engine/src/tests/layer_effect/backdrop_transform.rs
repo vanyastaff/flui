@@ -48,7 +48,10 @@ const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &HeadlessRenderer) {
     let magnify = ImageFilter::try_magnify(Point::new(32.0, 32.0), 2.0).expect("a valid scale");
-    let plain = capture(renderer, &scene(Matrix4::IDENTITY, ImageFilter::blur(0.0)));
+    let plain = capture(
+        renderer,
+        &scene(Matrix4::IDENTITY, ImageFilter::blur(FilterLength::new(0.0))),
+    );
     let magnified = capture(renderer, &scene(Matrix4::IDENTITY, magnify.clone()));
     dump_named("backdrop-transform-magnified", &magnified);
     // Inside the loupe pixel x shows the backdrop at (x + 32) / 2, so the
@@ -145,7 +148,7 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
         grouped.root(),
         Layer::from(
             BackdropFilterLayer::new(
-                ImageFilter::blur(0.0),
+                ImageFilter::blur(FilterLength::new(0.0)),
                 BlendMode::Src,
                 Rect::from_xywh(24.0, 8.0, 32.0, 48.0),
             )
@@ -311,7 +314,10 @@ pub(super) fn turned_backdrop_turns_the_stripes_it_covers(renderer: &HeadlessRen
         &scene(Matrix4::IDENTITY, turn(angle, ImageSampling::Linear)),
     );
     dump_named("backdrop-transform-turned", &turned);
-    let plain = capture(renderer, &scene(Matrix4::IDENTITY, ImageFilter::blur(0.0)));
+    let plain = capture(
+        renderer,
+        &scene(Matrix4::IDENTITY, ImageFilter::blur(FilterLength::new(0.0))),
+    );
     let (mut checked, mut moved) = (0, 0);
     for y in 17..47 {
         for x in 17..47 {

@@ -1388,7 +1388,9 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
 fn a_group_cut_by_a_clip_keeps_its_content_in_place() {
     use crate::record::command_ir::ImageFilterSpec;
     use flui_foundation::geometry::Point;
-    use flui_painting::paint::{BlendMode, BlurStyle, ImageFilter, MaskFilter, TileMode};
+    use flui_painting::paint::{
+        BlendMode, BlurStyle, FilterLength, ImageFilter, MaskFilter, TileMode,
+    };
 
     const SIZE: (u32, u32) = (120, 90);
     const PANEL: Rect<f64> = Rect::from_ltrb(10.0, 10.0, 110.0, 80.0);
@@ -1413,7 +1415,7 @@ fn a_group_cut_by_a_clip_keeps_its_content_in_place() {
             );
         }
     };
-    let blur = ImageFilter::blur(2.0);
+    let blur = ImageFilter::blur(FilterLength::new(2.0));
     type Draw<'a> = &'a dyn Fn(&mut FramePainter);
     let nothing: Draw<'_> = &|_| {};
     // What lies under the clip, and the group drawn in it.

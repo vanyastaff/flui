@@ -450,7 +450,7 @@ fn gaussian_fetches(axis: BlurAxis) -> usize {
 mod tests {
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_layer::{BackdropFilterLayer, Closure, ImageFilterLayer, Layer, read_closure};
-    use flui_painting::paint::{BlendMode, BlurAxis, ImageFilter, TileMode};
+    use flui_painting::paint::{BlendMode, BlurAxis, FilterLength, ImageFilter, TileMode};
 
     use super::{BlurPlan, BlurStep, Span, Texels};
     use crate::{
@@ -800,7 +800,11 @@ mod tests {
                 let plain = [0.5, 1.0, 2.0, 3.3, 8.0, 13.0, 25.0, 100.0];
                 for sigma in thresholds.iter().map(|sigma| sigma / scale).chain(plain) {
                     let layer = Layer::from(BackdropFilterLayer::new(
-                        ImageFilter::blur_with_tile_mode(sigma, sigma, tile_mode),
+                        ImageFilter::blur_with_tile_mode(
+                            FilterLength::new(sigma),
+                            FilterLength::new(sigma),
+                            tile_mode,
+                        ),
                         BlendMode::SrcOver,
                         bounds,
                     ));
@@ -825,7 +829,7 @@ mod tests {
         let ctm =
             Matrix4::scaling(3.0, 1.0, 1.0) * Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);
         let layer = Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur(8.0),
+            ImageFilter::blur(FilterLength::new(8.0)),
             BlendMode::SrcOver,
             bounds,
         ));
@@ -840,7 +844,9 @@ mod tests {
 
         for tile_mode in [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror] {
             let layer = Layer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
-                6.0, 6.0, tile_mode,
+                FilterLength::new(6.0),
+                FilterLength::new(6.0),
+                tile_mode,
             )));
             assert_eq!(
                 read_closure(&layer, &Matrix4::IDENTITY, bounds),

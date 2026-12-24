@@ -179,34 +179,6 @@ fn a_fault_after_a_seal_takes_the_marked_segment_back() {
     assert_eq!(pixel_at(&rgba, SIZE, 48, 48), GREEN);
 }
 
-/// A `ColorFilter` variant this engine has no lowering for refuses its
-/// layer as an `ImageFilter` fault inside the effect's entry scope, which
-/// opens nothing (ADR-0463 §2). The dispatcher's wildcard arm is
-/// `refuse_color_filter` alone, called here with a variant it lowers, since
-/// no variant outside the arms exists to send through `push_color_filter`.
-///
-/// Red-check: open a layer in `refuse_color_filter` and leave the refusal
-/// out, and the scope answers no fault.
-#[test]
-fn an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind() {
-    let (device, queue) = test_device_and_queue();
-    let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
-        let entry = depths(painter);
-        let scope = painter.begin_effect_entry();
-        painter.save();
-        LayerDispatcher::new(painter)
-            .refuse_color_filter(&flui_painting::paint::ColorFilter::LinearToSrgbGamma);
-        assert_eq!(
-            scope.finish(painter, None).map(|fault| fault.kind),
-            Some(LayerFault::ImageFilter)
-        );
-        assert_eq!(depths(painter), entry, "the entry's save is taken back");
-        assert!(painter.current_segment.budget.error().is_none());
-        sibling(painter);
-    });
-    assert_eq!(pixel_at(&rgba, SIZE, 48, 48), GREEN);
-}
-
 /// An effect's entry that records without a fault keeps what it opened for
 /// its subtree, and the fault slot it opened on the segment its layer set
 /// aside is closed, so a list in the subtree and one after the effect each

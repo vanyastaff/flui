@@ -1126,7 +1126,7 @@ mod tests {
         let square = RRect::from_rect_and_corners(
             Rect::from_ltrb(0.0, 0.0, 100.0, 40.0),
             Radius::new(200.0, 0.0),
-            Radius::ZERO,
+            Radius::new(0.0, 200.0),
             Radius::ZERO,
             Radius::ZERO,
         );

@@ -880,7 +880,7 @@ fn content_sized_offscreens_and_clipped_opacity_elision_match_reference_readback
     };
     use flui_painting::{
         Canvas,
-        paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTransform, Paint},
+        paint::{BlendMode, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform, Paint},
         styling::Color,
     };
 
@@ -1159,7 +1159,7 @@ fn content_sized_offscreens_and_clipped_opacity_elision_match_reference_readback
     let translate =
         ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 6.0, -4.0).expect("finite translation");
     for (label, filter) in [
-        ("partial blur", ImageFilter::blur(3.0)),
+        ("partial blur", ImageFilter::blur(FilterLength::new(3.0))),
         (
             "partial composed transform+blur",
             ImageFilter::Compose(vec![
@@ -1167,7 +1167,7 @@ fn content_sized_offscreens_and_clipped_opacity_elision_match_reference_readback
                     transform: translate,
                     sampling: ImageSampling::Linear,
                 },
-                ImageFilter::blur(3.0),
+                ImageFilter::blur(FilterLength::new(3.0)),
             ]),
         ),
     ] {
@@ -1244,7 +1244,7 @@ fn scaled_tiled_blurs_keep_unpadded_geometric_domain_without_transparent_gutter(
     use flui_layer::{ImageFilterLayer, Layer, LayerTree, OffsetLayer, PictureLayer, Scene};
     use flui_painting::{
         Canvas,
-        paint::{ImageFilter, Paint, Shader, TileMode},
+        paint::{FilterLength, ImageFilter, Paint, Shader, TileMode},
         styling::Color,
     };
 
@@ -1285,8 +1285,8 @@ fn scaled_tiled_blurs_keep_unpadded_geometric_domain_without_transparent_gutter(
         let blur = tree.push_child(
             tree.root(),
             Layer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
-                4.0,
-                4.0,
+                FilterLength::new(4.0),
+                FilterLength::new(4.0),
                 TileMode::Clamp,
             ))),
         );
@@ -1330,7 +1330,11 @@ fn scaled_tiled_blurs_keep_unpadded_geometric_domain_without_transparent_gutter(
         &Paint::fill(Color::rgba(220, 30, 50, 255)),
     );
     let mut solid_tree = LayerTree::new(Layer::from(ImageFilterLayer::new(
-        ImageFilter::blur_with_tile_mode(4.0, 4.0, TileMode::Repeat),
+        ImageFilter::blur_with_tile_mode(
+            FilterLength::new(4.0),
+            FilterLength::new(4.0),
+            TileMode::Repeat,
+        ),
     )));
     solid_tree.push_child(
         solid_tree.root(),
@@ -1362,7 +1366,11 @@ fn scaled_tiled_blurs_keep_unpadded_geometric_domain_without_transparent_gutter(
         &Paint::fill(Color::rgba(0, 0, 255, 255)),
     );
     let mut striped_tree = LayerTree::new(Layer::from(ImageFilterLayer::new(
-        ImageFilter::blur_with_tile_mode(2.0, 2.0, TileMode::Repeat),
+        ImageFilter::blur_with_tile_mode(
+            FilterLength::new(2.0),
+            FilterLength::new(2.0),
+            TileMode::Repeat,
+        ),
     )));
     striped_tree.push_child(
         striped_tree.root(),
@@ -1400,7 +1408,7 @@ fn tiled_blurs_inside_clipped_opacity_retain_disjoint_source_domain() {
     };
     use flui_painting::{
         Canvas,
-        paint::{Clip, ImageFilter, Paint, TileMode},
+        paint::{Clip, FilterLength, ImageFilter, Paint, TileMode},
         styling::Color,
     };
 
@@ -1411,12 +1419,28 @@ fn tiled_blurs_inside_clipped_opacity_retain_disjoint_source_domain() {
     let clip_rect = Rect::from_xywh(60.0, 60.0, 40.0, 40.0);
 
     for filter in [
-        ImageFilter::blur_with_tile_mode(4.0, 4.0, TileMode::Clamp),
-        ImageFilter::blur_with_tile_mode(4.0, 4.0, TileMode::Repeat),
-        ImageFilter::blur_with_tile_mode(4.0, 4.0, TileMode::Mirror),
+        ImageFilter::blur_with_tile_mode(
+            FilterLength::new(4.0),
+            FilterLength::new(4.0),
+            TileMode::Clamp,
+        ),
+        ImageFilter::blur_with_tile_mode(
+            FilterLength::new(4.0),
+            FilterLength::new(4.0),
+            TileMode::Repeat,
+        ),
+        ImageFilter::blur_with_tile_mode(
+            FilterLength::new(4.0),
+            FilterLength::new(4.0),
+            TileMode::Mirror,
+        ),
         ImageFilter::Compose(vec![
-            ImageFilter::dilate(2.0),
-            ImageFilter::blur_with_tile_mode(4.0, 4.0, TileMode::Clamp),
+            ImageFilter::dilate(FilterLength::new(2.0)),
+            ImageFilter::blur_with_tile_mode(
+                FilterLength::new(4.0),
+                FilterLength::new(4.0),
+                TileMode::Clamp,
+            ),
         ]),
     ] {
         let mut bg = Canvas::new();
@@ -1495,7 +1519,9 @@ fn tiled_blurs_inside_clipped_opacity_retain_disjoint_source_domain() {
             let img = tree.push_child(
                 opacity,
                 Layer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
-                    1.5, 1.5, mode,
+                    FilterLength::new(1.5),
+                    FilterLength::new(1.5),
+                    mode,
                 ))),
             );
             tree.push_child(img, Layer::from(PictureLayer::new(src.finish())));

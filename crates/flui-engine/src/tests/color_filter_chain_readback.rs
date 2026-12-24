@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::Rect;
 use flui_painting::{
-    paint::{BlendMode, ColorMatrix, Paint},
+    paint::{BlendMode, ColorMatrix, FilterAmount, Paint},
     styling::Color,
 };
 
@@ -162,21 +162,18 @@ fn assert_rgba8_equivalent(label: &str, fused: &[[u8; 4]], unfused: &[[u8; 4]], 
 }
 
 fn channel_rotate_matrix() -> LayerFilter {
-    LayerFilter::ColorMatrix(
-        ColorMatrix::new([
-            0.0, 0.9, 0.1, 0.0, 0.02, //
-            0.1, 0.0, 0.9, 0.0, 0.01, //
-            0.85, 0.15, 0.0, 0.0, 0.0, //
-            0.0, 0.0, 0.0, 1.0, 0.0,
-        ])
-        .values,
-    )
+    LayerFilter::ColorMatrix(ColorMatrix::new([
+        0.0, 0.9, 0.1, 0.0, 0.02, //
+        0.1, 0.0, 0.9, 0.0, 0.01, //
+        0.85, 0.15, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ]))
 }
 
 fn ten_stage_mixed_chain() -> Vec<LayerFilter> {
     vec![
         // Stage 0: Matrix
-        LayerFilter::ColorMatrix(ColorMatrix::brightness(0.08).values),
+        LayerFilter::ColorMatrix(ColorMatrix::brightness(FilterAmount::new(0.08))),
         // Stage 1: Gamma sRGB -> linear
         LayerFilter::Gamma(GammaDirection::SrgbToLinear),
         // Stage 2: Porter-Duff Mode (SrcOver)
@@ -205,7 +202,7 @@ fn ten_stage_mixed_chain() -> Vec<LayerFilter> {
         },
         // Chunk boundary (8 -> 2):
         // Stage 8: Matrix contrast/saturation
-        LayerFilter::ColorMatrix(ColorMatrix::saturation(0.75).values),
+        LayerFilter::ColorMatrix(ColorMatrix::saturation(FilterAmount::new(0.75))),
         // Stage 9: Mode (Screen)
         LayerFilter::Mode {
             color: [0.15, 0.3, 0.45, 0.4],
@@ -289,14 +286,14 @@ fn fused_chain_handles_transparent_and_non_transparent_preserving_filters() {
     // Non-transparent-preserving ColorMatrix (adds alpha 0.4 to transparent pixels)
     // followed by Mode::Plus, Gamma, and ColorMatrix: bottom-right transparent
     // quadrant must turn non-transparent identically to unfused execution.
-    let mut alpha_lift = ColorMatrix::identity().values;
+    let mut alpha_lift = *ColorMatrix::identity().values();
     alpha_lift[4] = 0.2;
     alpha_lift[9] = 0.35;
     alpha_lift[14] = 0.5;
     alpha_lift[19] = 0.4;
 
     let chain = [
-        LayerFilter::ColorMatrix(alpha_lift),
+        LayerFilter::ColorMatrix(ColorMatrix::new(alpha_lift)),
         LayerFilter::Mode {
             color: [0.3, 0.1, 0.2, 0.25],
             blend_mode: BlendMode::Plus,
@@ -350,7 +347,7 @@ fn fused_chain_matches_unfused_for_all_29_blend_modes() {
         FORMAT,
         (SIDE, SIDE),
     );
-    let matrix = LayerFilter::ColorMatrix(ColorMatrix::brightness(0.05).values);
+    let matrix = LayerFilter::ColorMatrix(ColorMatrix::brightness(FilterAmount::new(0.05)));
 
     for mode in ALL_BLEND_MODES {
         let chain = [
@@ -575,7 +572,7 @@ fn production_nested_color_filter_layers_collapse_and_fuse_into_one_pass() {
     );
 
     let picture = quadrant_picture();
-    let brightness = ColorMatrix::brightness(0.08);
+    let brightness = ColorMatrix::brightness(FilterAmount::new(0.08));
     let tint = Color::rgba(204, 64, 38, 90);
 
     // Baseline: 1 ColorFilterLayer.
@@ -605,7 +602,7 @@ fn production_nested_color_filter_layers_collapse_and_fuse_into_one_pass() {
 
     // Unfused reference in inner-to-outer execution order.
     let reference_filters = [
-        LayerFilter::ColorMatrix(brightness.values),
+        LayerFilter::ColorMatrix(brightness),
         LayerFilter::Gamma(GammaDirection::SrgbToLinear),
         LayerFilter::Mode {
             color: tint.to_rgba_f32_array(),
@@ -649,8 +646,8 @@ fn production_composed_color_matrix_image_filter_fuses_into_one_pass() {
     );
 
     let picture = quadrant_picture();
-    let m0 = ColorMatrix::brightness(0.1);
-    let adj = ColorAdjustment::Saturation(0.6);
+    let m0 = ColorMatrix::brightness(FilterAmount::new(0.1));
+    let adj = ColorAdjustment::Saturation(FilterAmount::new(0.6));
     let adj_matrix = adj.to_color_matrix();
     let m2 = ColorMatrix::new([
         0.0, 0.9, 0.1, 0.0, 0.02, //
@@ -679,9 +676,9 @@ fn production_composed_color_matrix_image_filter_fuses_into_one_pass() {
         render_scene_rgba8(&mut painter, &device, &queue, &compose_builder.build());
 
     let reference_filters = [
-        LayerFilter::ColorMatrix(m0.values),
-        LayerFilter::ColorMatrix(adj_matrix.values),
-        LayerFilter::ColorMatrix(m2.values),
+        LayerFilter::ColorMatrix(m0),
+        LayerFilter::ColorMatrix(adj_matrix),
+        LayerFilter::ColorMatrix(m2),
     ];
     let (unfused_px, _) = render_chain_rgba8(
         &mut painter,

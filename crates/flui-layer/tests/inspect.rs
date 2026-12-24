@@ -14,7 +14,7 @@ use flui_layer::{
     FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer,
     PictureLayer, SceneOp, SceneOwner, SurfaceKey,
 };
-use flui_painting::paint::{BlendMode, Clip, ColorFilter, ImageFilter, Path};
+use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
@@ -143,8 +143,8 @@ fn layers_that_differ_only_in_their_effect_diff_apart() {
         ),
         (
             "ImageFilter",
-            ImageFilterLayer::new(ImageFilter::blur(2.0)).into(),
-            ImageFilterLayer::new(ImageFilter::blur(8.0)).into(),
+            ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(2.0))).into(),
+            ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(8.0))).into(),
         ),
         (
             "Follower",
@@ -210,8 +210,12 @@ fn backdrop_filters_that_stop_sharing_a_group_diff_apart() {
     let pane = |key| {
         let bounds = Rect::from_xywh(0.0, 0.0, 40.0, 20.0);
         Layer::from(
-            BackdropFilterLayer::new(ImageFilter::blur(4.0), BlendMode::SrcOver, bounds)
-                .with_group(Some(key)),
+            BackdropFilterLayer::new(
+                ImageFilter::blur(FilterLength::new(4.0)),
+                BlendMode::SrcOver,
+                bounds,
+            )
+            .with_group(Some(key)),
         )
     };
     let panes = |first: BackdropGroupKey, second: BackdropGroupKey| {
@@ -235,8 +239,12 @@ fn shared_groups_and_payloads_read_by_their_order_in_the_scene() {
     let scene = |groups: [&BackdropGroupKey; 3], payload: &Arc<&'static str>| {
         let panes = groups.into_iter().map(|group| {
             Layer::from(
-                BackdropFilterLayer::new(ImageFilter::blur(4.0), BlendMode::SrcOver, bounds)
-                    .with_group(Some(group.clone())),
+                BackdropFilterLayer::new(
+                    ImageFilter::blur(FilterLength::new(4.0)),
+                    BlendMode::SrcOver,
+                    bounds,
+                )
+                .with_group(Some(group.clone())),
             )
         });
         let regions =

@@ -84,11 +84,13 @@ pub fn measure_warm_render_graph<R>(
             radius: [2.0; 2],
             op: MorphOp::Dilate,
         },
-        ImageFilterPass::ColorMatrix([0.0; 20]),
+        ImageFilterPass::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
     ];
     let steps = [ChainStep::in_place((128, 128)); 3];
     let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        crate::record::command_ir::LayerFilter::ColorMatrix([0.0; 20]),
+        crate::record::command_ir::LayerFilter::ColorMatrix(
+            flui_painting::paint::ColorMatrix::new([0.0; 20])
+        ),
         crate::record::command_ir::LayerFilter::Gamma(
             crate::record::command_ir::GammaDirection::SrgbToLinear,
         ),
@@ -163,13 +165,13 @@ pub fn measure_warm_frame_graph_200_transients<R>(
             radius: [2.0; 2],
             op: MorphOp::Dilate,
         },
-        ImageFilterPass::ColorMatrix([0.0; 20]),
+        ImageFilterPass::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
     ];
     let steps = [ChainStep::in_place((128, 128)); 3];
     let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        LayerFilter::ColorMatrix([0.0; 20]),
+        LayerFilter::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
         LayerFilter::Gamma(GammaDirection::SrgbToLinear),
-        LayerFilter::ColorMatrix([0.0; 20]),
+        LayerFilter::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
         LayerFilter::Gamma(GammaDirection::LinearToSrgb),
     ];
     let attachment = (AttachmentOrigin::ROOT, (256, 256));

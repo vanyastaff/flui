@@ -15,8 +15,8 @@ use flui_layer::{
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, FontCollection, TextContext, TextPainter, VertexMesh,
     paint::{
-        BlendMode, Clip, ClipOp, ColorFilter, ColorLut, ColorMatrix, FilterQuality,
-        FragmentProgram, Image, ImageFilter, ImageRange, ImageSampling, ImageShader,
+        BlendMode, Clip, ClipOp, ColorFilter, ColorLut, ColorMatrix, FilterAmount, FilterLength,
+        FilterQuality, FragmentProgram, Image, ImageFilter, ImageRange, ImageSampling, ImageShader,
         ImageTransform, Paint, Path, Shader, TextureId, TileMode, VertexBlendMode, VertexMode,
     },
     scene3d::{Card3d, CardScene3d},
@@ -547,7 +547,7 @@ pub(super) fn everyday_scenes() -> [Scene; 4] {
 /// a look-up table of one dimension and of three, a blur of each width of its kernel, a
 /// dilation and a scaling.
 pub(super) fn filtered_scene() -> Scene {
-    let matrix = || ColorFilter::Matrix(ColorMatrix::saturation(0.5));
+    let matrix = || ColorFilter::Matrix(ColorMatrix::saturation(FilterAmount::new(0.5)));
     let mode = ColorFilter::Mode {
         color: Color::BLUE,
         blend_mode: BlendMode::Modulate,
@@ -563,9 +563,9 @@ pub(super) fn filtered_scene() -> Scene {
     let filters = [
         ImageFilter::color_lut(line),
         ImageFilter::color_lut(cube),
-        ImageFilter::blur(1.0),
-        ImageFilter::blur(24.0),
-        ImageFilter::dilate(1.0),
+        ImageFilter::blur(FilterLength::new(1.0)),
+        ImageFilter::blur(FilterLength::new(24.0)),
+        ImageFilter::dilate(FilterLength::new(1.0)),
         ImageFilter::Transform {
             transform: ImageTransform::try_scale_about(Point::ORIGIN, 1.5, 1.5)
                 .expect("a finite scale"),

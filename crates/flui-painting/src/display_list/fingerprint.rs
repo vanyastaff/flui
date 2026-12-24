@@ -578,7 +578,7 @@ impl<S: Sink> Fingerprint<S> {
                 self.tag(blend_mode);
             }
             ColorFilter::Matrix(matrix) => {
-                for &value in &matrix.values {
+                for &value in matrix.values() {
                     self.f32(value);
                 }
             }

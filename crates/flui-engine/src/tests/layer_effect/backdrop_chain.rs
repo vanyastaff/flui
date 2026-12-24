@@ -3,7 +3,7 @@
 use super::*;
 use flui_foundation::{LayerFault, geometry::Point};
 use flui_layer::ImageFilterLayer;
-use flui_painting::paint::{ColorMatrix, ImageSampling, ImageTransform};
+use flui_painting::paint::{BlurAxis, ColorMatrix, ImageSampling, ImageTransform};
 
 /// Opaque bands of unequal colours and widths, different along each axis.
 fn bands() -> Layer {
@@ -82,11 +82,14 @@ pub(super) fn a_backdrop_chain_equals_the_layer_chain(renderer: &HeadlessRendere
             0.9, 0.0, 0.1, 0.0, 0.0, //
             0.0, 0.0, 0.0, 1.0, 0.0,
         ])),
-        ImageFilter::blur_directional(3.0, 1.5),
+        ImageFilter::blur_directional(FilterLength::new(3.0), FilterLength::new(1.5)),
     ]);
     let backdrop = capture(renderer, &as_backdrop(chain.clone()));
     let layer = capture(renderer, &as_layer(chain));
-    let plain = capture(renderer, &as_backdrop(ImageFilter::blur(0.0)));
+    let plain = capture(
+        renderer,
+        &as_backdrop(ImageFilter::blur(FilterLength::new(0.0))),
+    );
     dump_named("backdrop-chain-backdrop", &backdrop);
     dump_named("backdrop-chain-layer", &layer);
     // Past the blur's reach of an edge both are opaque, so the backdrop's
@@ -109,9 +112,9 @@ pub(super) fn a_backdrop_chain_equals_the_layer_chain(renderer: &HeadlessRendere
 pub(super) fn a_blur_after_a_magnifier_blurs_by_the_magnified_sigma(renderer: &HeadlessRenderer) {
     let magnify =
         || ImageFilter::try_magnify(Point::new(32.0, 32.0), 2.0).expect("a valid magnifier scale");
-    let after = ImageFilter::Compose(vec![magnify(), ImageFilter::blur(4.0)]);
-    let scaled = ImageFilter::Compose(vec![ImageFilter::blur(4.0), magnify()]);
-    let unscaled = ImageFilter::Compose(vec![ImageFilter::blur(2.0), magnify()]);
+    let after = ImageFilter::Compose(vec![magnify(), ImageFilter::blur(FilterLength::new(4.0))]);
+    let scaled = ImageFilter::Compose(vec![ImageFilter::blur(FilterLength::new(4.0)), magnify()]);
+    let unscaled = ImageFilter::Compose(vec![ImageFilter::blur(FilterLength::new(2.0)), magnify()]);
     for (path, scene) in [
         ("backdrop", as_backdrop as fn(ImageFilter) -> LayerTree),
         ("layer", as_layer),
@@ -129,64 +132,98 @@ pub(super) fn a_blur_after_a_magnifier_blurs_by_the_magnified_sigma(renderer: &H
     }
 }
 
-/// A morphology under a turn has no axis to run along: refused as a blur
-/// under one is, which leaves the backdrop out of a frame that otherwise
-/// draws (ADR-0463 §2), pixel for pixel the frame without it.
-pub(super) fn a_backdrop_morphology_under_a_turn_is_refused_like_a_blur(
+/// A kernel a turn or a shear moves off the device axes is drawn by the one
+/// on them whose box bounds it (ADR-0447 §5), and a quarter turn's by the
+/// swapped lengths: each backdrop draws what a backdrop upright over the same
+/// pixels draws by the lengths worked out here by hand.
+pub(super) fn a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it(
     renderer: &HeadlessRenderer,
 ) {
-    let turned = Matrix4::translation(32.0, 32.0, 0.0)
-        * Matrix4::rotation_z(0.3)
-        * Matrix4::translation(-32.0, -32.0, 0.0);
-    let mut without = LayerTree::new(Layer::from(TransformLayer::at_rest(turned)));
-    without.push_child(without.root(), bands());
-    let without = capture(renderer, &without);
-    for filter in [
-        ImageFilter::Dilate { radius: 2.0 },
-        ImageFilter::Erode { radius: 2.0 },
-        ImageFilter::blur_directional(4.0, 1.0),
+    let about_the_middle = |map: Matrix4| {
+        Matrix4::translation(32.0, 32.0, 0.0) * map * Matrix4::translation(-32.0, -32.0, 0.0)
+    };
+    // The bands under `map`, and over them a backdrop filter that `above`
+    // places: the same map, or none.
+    let over_mapped_bands = |map: Matrix4, above: Matrix4, filter: Option<ImageFilter>| {
+        let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
+        let mapped = tree.push_child(tree.root(), Layer::from(TransformLayer::at_rest(map)));
+        tree.push_child(mapped, bands());
+        if let Some(filter) = filter {
+            let above = tree.push_child(tree.root(), Layer::from(TransformLayer::at_rest(above)));
+            tree.push_child(
+                above,
+                Layer::from(BackdropFilterLayer::new(
+                    filter,
+                    BlendMode::Src,
+                    Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+                )),
+            );
+        }
+        capture(renderer, &tree)
+    };
+    let length = FilterLength::new;
+    let (sin, cos) = 0.3_f64.sin_cos();
+    let turn = about_the_middle(Matrix4::rotation_z(0.3));
+    let quarter = about_the_middle(Matrix4::rotation_z(std::f64::consts::FRAC_PI_2));
+    // A step down is half a step across too.
+    let shear = about_the_middle(Matrix4::skew_2d(0.5_f64.atan(), 0.0));
+    let blur = |x: f64, y: f64| ImageFilter::blur_directional(length(x), length(y));
+    for (case, map, stated, on_the_axes) in [
+        (
+            "a dilation under a turn",
+            turn,
+            ImageFilter::dilate(length(2.0)),
+            ImageFilter::dilate(length(2.0 * (cos + sin))),
+        ),
+        (
+            "an erosion under a turn",
+            turn,
+            ImageFilter::erode(length(2.0)),
+            ImageFilter::erode(length(2.0 * (cos + sin))),
+        ),
+        (
+            "a blur of two sigmas under a turn",
+            turn,
+            blur(4.0, 1.0),
+            blur((4.0 * cos).hypot(sin), (4.0 * sin).hypot(cos)),
+        ),
+        (
+            "a blur under a shear",
+            shear,
+            blur(2.0, 2.0),
+            blur(2.0_f64.hypot(1.0), 2.0),
+        ),
+        (
+            "a blur of two sigmas under a quarter turn",
+            quarter,
+            blur(4.0, 1.0),
+            blur(1.0, 4.0),
+        ),
+        (
+            "a dilation under a quarter turn",
+            quarter,
+            ImageFilter::dilate(length(2.0)),
+            ImageFilter::dilate(length(2.0)),
+        ),
     ] {
-        let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(turned)));
-        tree.push_child(tree.root(), bands());
-        tree.push_child(
-            tree.root(),
-            Layer::from(BackdropFilterLayer::new(
-                filter.clone(),
-                BlendMode::Src,
-                Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
-            )),
-        );
-        let left_out = renderer
-            .render_layer_tree(&tree, (SIDE, SIDE))
-            .unwrap_or_else(|error| panic!("{filter:?} under a turn: the frame draws: {error}"));
+        let drawn = over_mapped_bands(map, map, Some(stated));
+        let expected = over_mapped_bands(map, Matrix4::IDENTITY, Some(on_the_axes));
+        let unfiltered = over_mapped_bands(map, map, None);
+        dump_named(&format!("backdrop-off-axis-{case}"), &drawn);
+        dump_named(&format!("backdrop-off-axis-{case}-expected"), &expected);
+        // Inside the middle 24 pixels both backdrops cover the frame and
+        // read the bands alone.
+        let miss = interior_difference(&drawn, &expected, 20);
+        let effect = interior_difference(&drawn, &unfiltered, 20);
         assert!(
-            left_out == without,
-            "{filter:?} under a turn is left out, not drawn axis-snapped"
+            miss <= 1 && effect > 40,
+            "{case}: {miss} from the kernel that bounds it, {effect} from no filter"
         );
-        expect_left_out_once(renderer, LayerFault::Backdrop, &format!("{filter:?}"));
     }
-    // A quarter turn keeps the axes, so its morphology runs, along the
-    // swapped ones.
-    let quarter = Matrix4::translation(32.0, 32.0, 0.0)
-        * Matrix4::rotation_z(std::f64::consts::FRAC_PI_2)
-        * Matrix4::translation(-32.0, -32.0, 0.0);
-    let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(quarter)));
-    tree.push_child(tree.root(), bands());
-    tree.push_child(
-        tree.root(),
-        Layer::from(BackdropFilterLayer::new(
-            ImageFilter::Dilate { radius: 2.0 },
-            BlendMode::Src,
-            Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
-        )),
-    );
-    renderer
-        .render_layer_tree(&tree, (SIDE, SIDE))
-        .expect("a morphology under a quarter turn runs");
 }
 
-/// A chain past its step or nesting limit, and one whose magnified sigma
-/// leaves the finite range, are refused as they lower, before any rect is
+/// A chain past its step or nesting limit, and one whose transform steps take
+/// its lengths past the finite range, are refused as they lower, before any rect is
 /// planned, which leaves the backdrop out of a frame that otherwise draws
 /// (ADR-0463 §2), pixel for pixel the frame without it. The planner's own
 /// bound, which fails the frame, is
@@ -205,14 +242,14 @@ pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
             transform: ImageTransform::try_new(1e150, 0.0, 0.0, 1e150, 0.0, 0.0)
                 .expect("a finite transform"),
             sampling: ImageSampling::Linear,
-        },
-        ImageFilter::blur(1e10),
+        };
+        3
     ]);
     let mut without = LayerTree::new(Layer::from(OffsetLayer::zero()));
     without.push_child(without.root(), bands());
     let without = capture(renderer, &without);
-    // A bound the chain passes is the backdrop's own refusal; a sigma the
-    // magnifier carries past the finite range is a geometry fault of it.
+    // A bound the chain passes is the backdrop's own refusal; lengths the
+    // magnifiers carry past the finite range are a geometry fault of it.
     for (case, filter, kind) in [
         ("long", long, LayerFault::Backdrop),
         ("deep", deep, LayerFault::Backdrop),
@@ -229,10 +266,33 @@ pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
     for _ in 0..6 {
         nested = ImageFilter::Compose(vec![nested]);
     }
-    let within = ImageFilter::Compose(vec![nested, ImageFilter::blur(1.0)]);
+    let within = ImageFilter::Compose(vec![nested, ImageFilter::blur(FilterLength::new(1.0))]);
     renderer
         .render_layer_tree(&as_backdrop(within), (SIDE, SIDE))
         .expect("a chain within its limits runs");
+}
+
+/// A sigma past the greatest a blur draws is drawn as that one, on a backdrop
+/// as on a layer.
+pub(super) fn a_backdrop_blur_past_the_greatest_sigma_is_drawn_at_it(renderer: &HeadlessRenderer) {
+    let blurred = |sigma| {
+        capture(
+            renderer,
+            &as_backdrop(ImageFilter::blur(FilterLength::new(sigma))),
+        )
+    };
+    let plain = blurred(0.0);
+    let greatest = blurred(BlurAxis::MAX_SIGMA);
+    for sigma in [BlurAxis::MAX_SIGMA * 2.0, 1e10, f64::MAX] {
+        assert!(
+            blurred(sigma) == greatest,
+            "a sigma of {sigma} draws as the greatest"
+        );
+    }
+    assert!(
+        interior_difference(&greatest, &plain, 16) > 40,
+        "the greatest sigma blurs the bands"
+    );
 }
 
 /// A chain of in-range steps whose composed reads leave the frame range is
@@ -290,13 +350,22 @@ pub(super) fn a_backdrop_chain_reduces_only_its_last_blur(renderer: &HeadlessRen
     let sigma = 30.0;
     let last = capture(
         renderer,
-        &as_backdrop(ImageFilter::Compose(vec![swap(), ImageFilter::blur(sigma)])),
+        &as_backdrop(ImageFilter::Compose(vec![
+            swap(),
+            ImageFilter::blur(FilterLength::new(sigma)),
+        ])),
     );
     let first = capture(
         renderer,
-        &as_backdrop(ImageFilter::Compose(vec![ImageFilter::blur(sigma), swap()])),
+        &as_backdrop(ImageFilter::Compose(vec![
+            ImageFilter::blur(FilterLength::new(sigma)),
+            swap(),
+        ])),
     );
-    let plain = capture(renderer, &as_backdrop(ImageFilter::blur(0.0)));
+    let plain = capture(
+        renderer,
+        &as_backdrop(ImageFilter::blur(FilterLength::new(0.0))),
+    );
     dump_named("backdrop-chain-reduced-last", &last);
     dump_named("backdrop-chain-reduced-first", &first);
     // The last blur ends reduced and the composite samples it bilinearly,
@@ -322,22 +391,39 @@ pub(super) fn moving_steps_draw_on_the_backdrop_as_on_the_layer(renderer: &Headl
     let cases = [
         (
             "two magnifiers",
-            ImageFilter::Compose(vec![magnify(2.0), magnify(1.5), ImageFilter::blur(2.0)]),
+            ImageFilter::Compose(vec![
+                magnify(2.0),
+                magnify(1.5),
+                ImageFilter::blur(FilterLength::new(2.0)),
+            ]),
         ),
         (
             "a blur between magnifiers",
-            ImageFilter::Compose(vec![magnify(2.0), ImageFilter::blur(2.0), magnify(1.25)]),
+            ImageFilter::Compose(vec![
+                magnify(2.0),
+                ImageFilter::blur(FilterLength::new(2.0)),
+                magnify(1.25),
+            ]),
         ),
         (
             "an unequal kernel after a magnifier",
-            ImageFilter::Compose(vec![magnify(2.0), ImageFilter::blur_directional(3.0, 0.5)]),
+            ImageFilter::Compose(vec![
+                magnify(2.0),
+                ImageFilter::blur_directional(FilterLength::new(3.0), FilterLength::new(0.5)),
+            ]),
         ),
         (
             "an unequal dilation after a magnifier",
-            ImageFilter::Compose(vec![magnify(1.5), ImageFilter::dilate(2.0)]),
+            ImageFilter::Compose(vec![
+                magnify(1.5),
+                ImageFilter::dilate(FilterLength::new(2.0)),
+            ]),
         ),
     ];
-    let plain = capture(renderer, &as_backdrop(ImageFilter::blur(0.0)));
+    let plain = capture(
+        renderer,
+        &as_backdrop(ImageFilter::blur(FilterLength::new(0.0))),
+    );
     for (case, chain) in cases {
         let backdrop = capture(renderer, &as_backdrop(chain.clone()));
         let layer = capture(renderer, &as_layer(chain));
@@ -392,9 +478,13 @@ pub(super) fn a_flooding_step_draws_all_that_is_asked_of_it(renderer: &HeadlessR
                 vec![],
                 vec![away()],
                 vec![away(), away()],
-                vec![ImageFilter::blur(1.0)],
+                vec![ImageFilter::blur(FilterLength::new(1.0))],
             ] {
-                for after in [vec![], vec![ImageFilter::blur(6.0)], vec![shift()]] {
+                for after in [
+                    vec![],
+                    vec![ImageFilter::blur(FilterLength::new(6.0))],
+                    vec![shift()],
+                ] {
                     let chain = [before.clone(), vec![step.clone()], after].concat();
                     let name = format!("{chain:?}");
                     let drawn = capture(renderer, &scene(ImageFilter::Compose(chain)));
@@ -420,7 +510,7 @@ pub(super) mod oracle {
     use std::sync::Arc;
 
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_painting::paint::{BlendMode, ColorMatrix, ImageFilter, TileMode};
+    use flui_painting::paint::{BlendMode, ColorMatrix, FilterLength, ImageFilter, TileMode};
 
     use crate::tests::gaussian;
 
@@ -558,7 +648,7 @@ pub(super) mod oracle {
 
     /// The seed under `steps`, the matrix step taking [`negative_lobes`].
     fn expected(steps: &[Device]) -> Vec<[u8; 4]> {
-        let values = negative_lobes().values;
+        let values = *negative_lobes().values();
         steps.iter().fold(seed(), |texels, step| match *step {
             Device::Matrix => matrix_step(&texels, &values),
             Device::Blur(x, y) => blur_pass(&blur_pass(&texels, x, 0), y, 1),
@@ -645,17 +735,20 @@ pub(super) mod oracle {
 
     #[test]
     fn a_backdrop_chain_matches_its_f64_oracle() {
-        let values = negative_lobes().values;
+        let values = *negative_lobes().values();
         let chain = |sigma_x, sigma_y| {
             ImageFilter::Compose(vec![
                 ImageFilter::Matrix(negative_lobes()),
-                ImageFilter::blur_directional(sigma_x, sigma_y),
+                ImageFilter::blur_directional(
+                    FilterLength::new(sigma_x),
+                    FilterLength::new(sigma_y),
+                ),
             ])
         };
         let dilated = |radius| {
             ImageFilter::Compose(vec![
                 ImageFilter::Matrix(negative_lobes()),
-                ImageFilter::dilate(radius),
+                ImageFilter::dilate(FilterLength::new(radius)),
             ])
         };
         let center = f64::from(EXTENT) / 2.0;

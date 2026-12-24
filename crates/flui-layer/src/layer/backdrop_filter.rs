@@ -87,11 +87,11 @@ impl hash::Hash for BackdropGroupKey {
 /// ```rust
 /// use flui_layer::BackdropFilterLayer;
 /// use flui_foundation::geometry::Rect;
-/// use flui_painting::paint::{BlendMode, ImageFilter};
+/// use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 ///
 /// // Create frosted glass effect
 /// let frosted_glass = BackdropFilterLayer::new(
-///     ImageFilter::blur(10.0), // 10px gaussian blur
+///     ImageFilter::blur(FilterLength::new(10.0)),
 ///     BlendMode::SrcOver,
 ///     Rect::from_xywh(0.0, 0.0, 400.0, 300.0),
 /// );

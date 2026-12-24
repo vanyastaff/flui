@@ -211,17 +211,12 @@ mod tests {
         let refusals = || {
             [
                 (
-                    Refusal::Length(GeometryError::NonFinite { context: "sigma" }),
-                    LayerFault::Geometry,
-                    LayerFault::Backdrop,
-                ),
-                (
                     Refusal::Geometry(GeometryError::Unrepresentable { context: "sigma" }),
                     LayerFault::Geometry,
                     LayerFault::Geometry,
                 ),
                 (
-                    Refusal::Unsupported(crate::record::filter_chain::TURNED_KERNEL),
+                    Refusal::Unsupported("a filter chain has more than 16 steps"),
                     LayerFault::ImageFilter,
                     LayerFault::Backdrop,
                 ),

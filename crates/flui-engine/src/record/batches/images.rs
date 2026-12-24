@@ -564,17 +564,7 @@ impl DrawBatcher {
         {
             return;
         }
-        let filter = match filter {
-            Some(filter) => {
-                let Some(filter) =
-                    crate::record::image_source::ImageSourceFilter::from_filter(filter)
-                else {
-                    return;
-                };
-                Some(filter)
-            }
-            None => None,
-        };
+        let filter = filter.map(crate::record::image_source::ImageSourceFilter::from_filter);
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let tint = paint.map_or(Color::WHITE, |paint| paint.color);
         let Some(loaded) = load_image(target.segment, cache, image, paint, "image texture") else {

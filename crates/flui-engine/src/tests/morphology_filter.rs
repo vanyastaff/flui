@@ -198,7 +198,7 @@ mod gpu_tests {
     /// damage all sit 512 pixels past the content.
     #[test]
     fn a_morphology_of_radius_600_draws_what_the_plan_says() {
-        use flui_painting::paint::{ImageFilter, MAX_MORPHOLOGY_RADIUS};
+        use flui_painting::paint::{FilterLength, ImageFilter, MAX_MORPHOLOGY_RADIUS};
 
         const WIDTH: u32 = 1400;
         const HEIGHT: u32 = 8;
@@ -268,7 +268,7 @@ mod gpu_tests {
         );
 
         let layer = flui_layer::Layer::from(flui_layer::ImageFilterLayer::new(
-            ImageFilter::dilate(600.0),
+            ImageFilter::dilate(FilterLength::new(600.0)),
         ));
         let flui_layer::Closure::Bounded { writes, .. } = flui_layer::read_closure(
             &layer,
