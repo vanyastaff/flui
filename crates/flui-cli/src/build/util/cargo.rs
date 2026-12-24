@@ -1,5 +1,5 @@
 //! Cargo owns package discovery and artifact locations; this module consumes its protocol.
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -11,6 +11,15 @@ use crate::build::error::{BuildError, BuildResult};
 use crate::build::framework::FrameworkDependency;
 use crate::build::platform::{BuildUnit, BuiltPackage};
 use crate::build::util::not_started;
+
+/// The arguments of the file `argument` names (`@file`), one per line, for a compiler cargo starts
+/// in `directory`; `None` where it names none. Cargo hands a compiler its arguments so where the
+/// system takes no command line that long, as Windows does not for an app with many dependencies.
+pub(crate) fn argument_file(argument: &str, directory: &Path) -> Option<io::Result<Vec<String>>> {
+    let file = directory.join(argument.strip_prefix('@')?);
+    let text = std::fs::read_to_string(file);
+    Some(text.map(|text| text.lines().map(str::to_owned).collect()))
+}
 
 pub(crate) struct CargoTarget {
     package: PackageId,

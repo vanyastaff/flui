@@ -382,6 +382,9 @@ pub(crate) trait OwnerPreferences: SystemPreferenceSource + std::any::Any {
     /// owner no longer accepts work.
     fn retry_deadline(&self) -> Option<web_time::Instant>;
 
+    /// Whether the machine saves energy, as last read.
+    fn saves_energy(&self) -> bool;
+
     /// The source's subscriber to the system's broadcasts.
     fn broadcasts(&self) -> Rc<dyn super::broadcast::Subscriber>;
 

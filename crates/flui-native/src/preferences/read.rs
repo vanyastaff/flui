@@ -77,6 +77,14 @@ impl Sample {
         previous.cloned().unwrap_or_default().into()
     }
 
+    /// The same read with whether the machine saves energy, which Windows tells and no getter
+    /// answers.
+    #[cfg(windows)]
+    pub(crate) fn with_energy_saver(mut self, saves: Option<bool>) -> Self {
+        self.values = self.values.with_energy_saver(saves);
+        self
+    }
+
     /// Record one getter's answer through `apply`; a getter that failed, or
     /// an answer the snapshot refuses, keeps the value already held and makes
     /// the read incomplete.
@@ -242,7 +250,7 @@ impl<S: SystemReads> NoticedPreferences<S> {
     }
 
     /// The system the source reads.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(windows, target_os = "android", test))]
     pub(crate) fn system(&self) -> &S {
         &self.system
     }

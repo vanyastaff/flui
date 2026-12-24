@@ -25,7 +25,7 @@ struct Run {
 
 /// The last whole run of each part of a project's tests.
 #[derive(Debug, Default)]
-pub(super) struct Covered {
+pub(super) struct UpToDate {
     /// By the program's file.
     programs: BTreeMap<PathBuf, Run>,
     /// By the library's package; it is as old as the program of the library's own tests.
@@ -34,7 +34,7 @@ pub(super) struct Covered {
     saved: BTreeMap<PathBuf, String>,
 }
 
-impl Covered {
+impl UpToDate {
     /// Whether `program` is as it was when it last ran whole.
     pub(super) fn holds(&self, program: &Program) -> bool {
         let ran = self.programs.get(program.executable());

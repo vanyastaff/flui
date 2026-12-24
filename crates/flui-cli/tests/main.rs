@@ -60,6 +60,8 @@ mod cli_run;
 mod cli_skills;
 #[path = "cli_test.rs"]
 mod cli_test;
+#[path = "cli_test_coverage.rs"]
+mod cli_test_coverage;
 #[path = "cli_test_processes.rs"]
 mod cli_test_processes;
 #[path = "cli_test_watch.rs"]

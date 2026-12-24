@@ -187,6 +187,12 @@ pub struct Preferences {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub haptics: Option<bool>,
+    /// Whether the machine saves energy.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub energy_saver: Option<bool>,
     /// The text-weight request.
     #[cfg_attr(
         feature = "serde",

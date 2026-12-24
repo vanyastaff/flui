@@ -76,6 +76,20 @@ impl<P: Protocol> RenderState<P> {
         self.offset.load()
     }
 
+    /// The offset `parent`'s layout starts this child from: the committed offset when `parent`
+    /// (or nobody yet) placed the node, the origin when another parent did.
+    ///
+    /// A parent that lays a child out without positioning it keeps the offset the pass started
+    /// from. After a `GlobalKey` relocation that offset was decided by the old parent, in the
+    /// old parent's coordinates, so it does not carry over.
+    #[inline]
+    pub(crate) fn offset_placed_by(&self, parent: flui_foundation::RenderId) -> Offset {
+        match self.placed_by.get() {
+            Some(stamped_by) if stamped_by != parent => Offset::ZERO,
+            _ => self.offset.load(),
+        }
+    }
+
     /// Sets the offset relative to parent.
     ///
     /// This is called by the parent during layout to position this

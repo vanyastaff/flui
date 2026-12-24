@@ -250,7 +250,7 @@ impl UiRuntime {
                     || {
                         frame_time = Some(FrameTimeGuard::publish(self, now));
                         // Before the frame begins, so its span carries this frame's period.
-                        ui_runtime.publish_display_period();
+                        ui_runtime.publish_frame_interval();
                         geometry_turn = Some(ui_runtime.begin_geometry_turn());
                         let report = ui_runtime.drain_commands();
                         if report != DrainReport::default() {

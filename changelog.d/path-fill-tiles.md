@@ -14,6 +14,9 @@
   uploads 40 bytes, and copies of one shape at different places are one draw. Two such fills that
   share an edge now show a line of the background along it unless their paint sets
   `Paint::shares_edges`. Drawn as before: strokes, gradients and images over a path, masked fills,
-  fills in the modes outside `SrcOver`, `DstOver`, `SrcAtop`, `DstOut` and `Xor`, fills with many
-  edges for their size such as a letter drawn as a path, and fills under a shear past 0.58
-  ([ADR-0512](/docs/adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
+  fills in the modes outside `SrcOver`, `DstOver`, `SrcAtop`, `DstOut` and `Xor`, fills under a
+  shear past 0.58, and all the fills of a frame that draws so many edges that a four-sample pass is
+  cheaper, such as text drawn as paths in hundreds of letters. Copies of a few shapes drawn in turn,
+  the icons of a list, are a draw a shape
+  ([ADR-0512](/docs/adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md),
+  [ADR-0515](/docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)).

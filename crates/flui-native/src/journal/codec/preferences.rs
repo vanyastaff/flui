@@ -23,6 +23,7 @@ pub(super) fn preferences_to_wire(values: SystemPreferences) -> DtoResult<wire::
         motion,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight,
         locales,
         regional,
@@ -77,6 +78,7 @@ pub(super) fn preferences_to_wire(values: SystemPreferences) -> DtoResult<wire::
             .transpose()?,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight: text_weight
             .map(|weight| {
                 Ok(match weight {
@@ -198,6 +200,7 @@ pub(super) fn preferences_from_wire(wire: wire::Preferences) -> DtoResult<System
         motion,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight,
         locales,
         regional,
@@ -258,6 +261,7 @@ pub(super) fn preferences_from_wire(wire: wire::Preferences) -> DtoResult<System
             .transpose()?,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight: text_weight
             .map(|weight| {
                 Ok(match weight {

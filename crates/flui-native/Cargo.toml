@@ -151,6 +151,8 @@ windows = { workspace = true, features = [
     # Session end: `ShutdownBlockReasonCreate`/`Destroy` while the
     # registry is flushed on log-off.
     "Win32_System_Shutdown",
+    # The energy saver: `RegisterPowerSettingNotification` on the same receiver.
+    "Win32_System_Power",
     # Session lock and unlock: `WTSRegisterSessionNotification` on the hidden
     # top-level receiver.
     "Win32_System_RemoteDesktop",

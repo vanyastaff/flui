@@ -395,7 +395,7 @@ impl OwnerFrame {
                     span.record("id", tracing::field::debug(id));
                     span.record(
                         "period_us",
-                        u64::try_from(scheduler.display_period().as_micros()).unwrap_or(u64::MAX),
+                        u64::try_from(scheduler.frame_interval().as_micros()).unwrap_or(u64::MAX),
                     );
                     output = Some(pipeline());
                 });
