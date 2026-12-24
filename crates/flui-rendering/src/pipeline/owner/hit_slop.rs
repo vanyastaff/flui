@@ -239,7 +239,7 @@ impl PipelineOwner {
         candidates.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         // One scratch path for every re-walk; a rejected one is discarded
         // through the walk, never dropped outright.
-        let mut expanded = HitTestResult::new();
+        let mut expanded = result.sibling();
         for candidate in candidates {
             walk.discard(expanded.path_mut().drain(..));
             expanded.clear();

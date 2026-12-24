@@ -87,22 +87,21 @@ pub use decoration_position::DecorationPosition;
 
 // --- flat re-exports (proxy) ---
 pub use proxy::{
-    ClipGeometry, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, Oval, PathClipConfiguration,
-    RenderAnimatedDecoratedBox, RenderAnimatedOpacity, RenderAnimatedTransform,
-    RenderAnnotatedRegion, RenderBackdropFilter, RenderClip, RenderClipOval, RenderClipPath,
-    RenderClipRRect, RenderClipRSuperellipse, RenderClipRect, RenderColoredBox, RenderCustomPaint,
-    RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline,
-    RenderLeaderLayer, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape,
-    RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask,
-    RenderSkeleton, RenderSliverSubtreeAnchor, RenderSubtreeAnchor, RenderVisibility,
-    RoundedClipGeometry, SubtreeAnchor, TransformMotion,
+    ClipGeometry, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, Oval, RenderAnimatedDecoratedBox,
+    RenderAnimatedOpacity, RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter,
+    RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
+    RenderClipRect, RenderColoredBox, RenderCustomPaint, RenderDecoratedBox, RenderErrorBox,
+    RenderFollowerLayer, RenderIgnoreBaseline, RenderLeaderLayer, RenderOpacity, RenderPaintAnchor,
+    RenderPhysicalModel, RenderPhysicalShape, RenderRepaintBoundary, RenderSemanticsAnnotations,
+    RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSliverSubtreeAnchor,
+    RenderSubtreeAnchor, RenderVisibility, RoundedClipGeometry, SubtreeAnchor, TransformMotion,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
     SemanticsActionRoute,
 };
 pub use proxy::{
-    PathClip, PhysicalClipShape, PhysicalClipSource, RectangleClip, RenderPhysicalClip,
+    PathClip, PhysicalClipShape, PhysicalClipSource, RenderPhysicalClip, SurfaceOutline,
 };
 pub use shimmer::{ShimmerBand, ShimmerSweep};
 

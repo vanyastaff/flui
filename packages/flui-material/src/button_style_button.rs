@@ -125,7 +125,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_sdk::rendering::BoxConstraints;
-use flui_sdk::rendering::objects::RenderPhysicalShape;
+use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -417,7 +417,7 @@ struct PaintedFields {
     /// The surface's fill.
     background: Color,
     /// The surface's elevation, as
-    /// [`RenderPhysicalShape::shadow_elevation`] paints it, so the record
+    /// [`RenderPhysicalModel::shadow_elevation`] paints it, so the record
     /// notifies only for a change the surface paints.
     elevation: f64,
 }
@@ -434,7 +434,7 @@ impl PaintedFields {
     fn new(background: Color, elevation: f64) -> Self {
         Self {
             background,
-            elevation: RenderPhysicalShape::shadow_elevation(elevation),
+            elevation: RenderPhysicalModel::shadow_elevation(elevation),
         }
     }
 
@@ -1627,7 +1627,7 @@ mod tests {
     /// surface's relay: the listener `create_state` subscribes resolves the
     /// whole style, commits the painted record in the source's own
     /// allocation and notifies the relay of a mounted
-    /// `RenderPhysicalShape`, which marks the shape for paint; no rebuild is
+    /// `RenderPhysicalModel`, which marks the shape for paint; no rebuild is
     /// asked.
     ///
     /// The count covers the four state changes of a cycle and the marks
@@ -1656,7 +1656,7 @@ mod tests {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
         build_now(&source, &controller);
         let mut surface = RenderTester::mount(box_node(
-            RenderPhysicalShape::new(PaintValue::live(Rc::clone(&source), SURFACE_FILL))
+            RenderPhysicalModel::new(PaintValue::live(Rc::clone(&source), SURFACE_FILL))
                 .with_elevation(PaintValue::live(Rc::clone(&source), SURFACE_ELEVATION)),
         ))
         .run_frame();

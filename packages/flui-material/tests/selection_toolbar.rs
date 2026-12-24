@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_material::{MaterialApp, ThemeData};
-use flui_objects::{RenderParagraph, RenderPhysicalShape};
+use flui_objects::{RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::TextDirection;
@@ -16,7 +16,7 @@ use flui_sdk::geometry::{Radius, Rect};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::platform::TargetPlatform;
-use flui_sdk::rendering::objects::PathClipConfiguration;
+use flui_sdk::rendering::objects::SurfaceOutline;
 use flui_sdk::view::ViewExt;
 use flui_sdk::widgets::{
     Actions, CallbackAction, Center, Directionality, GestureCommand, Intent, SelectionArea, Text,
@@ -27,7 +27,7 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 /// What the toolbar drew: its card and the colours of its labels.
 #[derive(Debug)]
 struct Drawn {
-    card: Vec<(Rect, String, f64, Color)>,
+    card: Vec<(Rect, SurfaceOutline, f64, Color)>,
     labels: Vec<Color>,
     /// Each button's padding beside its label, start and end, left first.
     paddings: Vec<(f64, f64)>,
@@ -86,19 +86,19 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
         .expect("a long press shows the toolbar");
     let card = t
         .frame()
-        .read_all::<RenderPhysicalShape, (Color, f64, String)>(|shape| {
-            (shape.color(), shape.elevation(), format!("{shape:?}"))
+        .read_all::<RenderPhysicalModel, (Color, f64, SurfaceOutline)>(|surface| {
+            (surface.color(), surface.elevation(), surface.outline())
         })
         .into_iter()
-        .map(|(geometry, (color, elevation, radius))| {
+        .map(|(geometry, (color, elevation, outline))| {
             (
                 geometry.rect().expect("the card is laid out"),
-                radius,
+                outline,
                 elevation,
                 color,
             )
         })
-        .collect::<Vec<(Rect, String, f64, Color)>>();
+        .collect::<Vec<(Rect, SurfaceOutline, f64, Color)>>();
     let labels = commands
         .iter()
         .filter_map(|command| match &command.op {
@@ -141,13 +141,7 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
 }
 
 pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
-    // The shape's configuration as the render object reports it.
-    let round_ends = format!(
-        "{:?}",
-        Some(PathClipConfiguration::RoundedRect(BorderRadius::all(
-            Radius::circular(22.0)
-        )))
-    );
+    let round_ends = SurfaceOutline::Rounded(BorderRadius::all(Radius::circular(22.0)));
     fn own_surface() -> ThemeData {
         let mut theme = ThemeData::light();
         theme.color_scheme.surface = Color::rgb(250, 240, 230);
@@ -196,18 +190,18 @@ pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
         ),
     ] {
         let drawn = toolbar_under(theme(), direction, TargetPlatform::Android);
-        let cards: Vec<&(Rect, String, f64, Color)> = drawn
+        let cards: Vec<&(Rect, SurfaceOutline, f64, Color)> = drawn
             .card
             .iter()
             .filter(|(_, _, _, color)| *color == card)
             .collect();
-        let [(rect, radius, elevation, _)] = cards.as_slice() else {
+        let [(rect, outline, elevation, _)] = cards.as_slice() else {
             panic!("{name}: the toolbar draws one card in {card:?}, saw {drawn:?}");
         };
         assert!(
-            (rect.height() - 44.0).abs() < 0.1 && radius.contains(&round_ends) && *elevation == 1.0,
+            (rect.height() - 44.0).abs() < 0.1 && *outline == round_ends && *elevation == 1.0,
             "{name}: the card is 44 px tall with round ends, raised one level: {rect:?} \
-             radius {radius} elevation {elevation}"
+             outline {outline:?} elevation {elevation}"
         );
         assert!(
             !drawn.labels.is_empty() && drawn.labels.iter().all(|color| *color == label),
@@ -233,7 +227,7 @@ pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
             !drawn
                 .card
                 .iter()
-                .any(|(_, radius, elevation, _)| radius.contains(&round_ends) && *elevation == 1.0),
+                .any(|(_, outline, elevation, _)| *outline == round_ends && *elevation == 1.0),
             "{platform:?}: no Material card shows: {drawn:?}"
         );
     }

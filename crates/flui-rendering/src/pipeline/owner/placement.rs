@@ -76,7 +76,7 @@ impl PipelineOwner {
             let parent_id = self.render_tree.parent(id)?;
             let parent = self.render_tree.get(parent_id)?;
             let placement = self.placement_under(root, parent_id, parent)?;
-            let slot = parent.children().iter().position(|&child| child == id)?;
+            let slot = self.render_tree.child_index(parent_id, id)?;
             if !self.last_paint_drew_slot(parent_id, slot) {
                 return None;
             }
@@ -177,11 +177,7 @@ impl PipelineOwner {
             // One of the two is the other's ancestor.
             return false;
         };
-        let Some(ancestor) = self.render_tree.get(a_at) else {
-            return false;
-        };
-        let children = ancestor.children();
-        let slot_of = |child: RenderId| children.iter().position(|&id| id == child);
+        let slot_of = |child: RenderId| self.render_tree.child_index(a_at, child);
         let (Some(a_slot), Some(b_slot)) = (slot_of(a_branch), slot_of(b_branch)) else {
             return false;
         };

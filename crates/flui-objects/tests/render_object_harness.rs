@@ -239,8 +239,8 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
-use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult, MouseRegionCallbacks};
+use flui_interaction::pointer::{InteractionLane, PathClipTarget};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
 use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::TrackSize;
@@ -8739,9 +8739,16 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
 // RenderPhysicalModel / RenderPhysicalShape
 // ============================================================================
 
+/// A white surface with rounded corners, whose fill no child's rectangle is taken for.
+fn rounded_surface() -> RenderPhysicalModel {
+    use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
+    RenderPhysicalModel::new(Color::WHITE)
+        .with_outline(SurfaceOutline::Rounded(BorderRadius::circular(4.0)))
+}
+
 fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     let run = RenderTester::mount(
-        box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0))
+        box_node(rounded_surface().with_elevation(4.0))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -8791,7 +8798,7 @@ fn harness_physical_model_without_child_paints_its_surface() {
                 box_node(
                     RenderPhysicalModel::new(Color::WHITE)
                         .with_elevation(6.0)
-                        .with_shape(BoxShape::Circle)
+                        .with_outline(SurfaceOutline::Oval)
                         .with_clip_behavior(clip),
                 ),
             ),
@@ -8805,7 +8812,12 @@ fn harness_physical_model_without_child_paints_its_surface() {
             ),
         ]
     };
-    let fills = |op: &DrawOp| matches!(op, DrawOp::RRect { .. } | DrawOp::Path { .. });
+    let fills = |op: &DrawOp| {
+        matches!(
+            op,
+            DrawOp::Rect { .. } | DrawOp::RRect { .. } | DrawOp::Path { .. }
+        )
+    };
 
     for clip in [
         Clip::None,
@@ -8884,7 +8896,7 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         assert_eq!(built.elevation(), 0.0, "built with {requested}");
 
         let mut run = RenderTester::mount(
-            box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0))
+            box_node(rounded_surface().with_elevation(4.0))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_constraints(loose(200.0))
@@ -9303,6 +9315,76 @@ fn harness_physical_shape_hit_test_triangular_clipper() {
         Some(run.id("child")),
         "near the base midpoint must be inside the triangle"
     );
+}
+
+/// A surface and a clip with an outline of the application's own.
+type Outlined = (&'static str, fn(PathClipTarget) -> TreeNode);
+
+/// The function that makes an outline runs once at most for all the hits of one size, and anew for a
+/// paint, which may follow a change of what the function reads.
+///
+/// Fails if a hit runs the function again, or if a paint draws the outline a hit kept.
+fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
+    let outlined: [Outlined; 2] = [
+        ("RenderClipPath", |target| {
+            let mut clip = RenderClipPath::new(Clip::AntiAlias);
+            let _ = clip.set_path_clip_target(Some(target));
+            box_node(clip)
+        }),
+        ("RenderPhysicalShape", |target| {
+            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip_target(target))
+        }),
+    ];
+    for (name, build) in outlined {
+        let lane = InteractionLane::try_new().expect("interaction lane");
+        let calls = Rc::new(Cell::new(0));
+        let width = Rc::new(Cell::new(1.0));
+        let outline = {
+            let (calls, width) = (Rc::clone(&calls), Rc::clone(&width));
+            move |size: Size| {
+                calls.set(calls.get() + 1);
+                Path::rectangle(Rect::from_xywh(
+                    0.0,
+                    0.0,
+                    size.width * width.get(),
+                    size.height,
+                ))
+            }
+        };
+        let handle = lane.dispatch_handle();
+        lane.enter(|| {
+            let target = handle
+                .register_path_clipper(outline)
+                .expect("register an outline");
+            let mut run = RenderTester::mount(
+                build(target).child(box_node(RenderColoredBox::red(100.0, 100.0)).label("child")),
+            )
+            .with_size(Size::new(100.0, 100.0))
+            .run_frame();
+            let child = run.id("child");
+            calls.set(0);
+            for x in [10.0, 40.0, 90.0] {
+                assert_eq!(run.hit_first(x, 50.0), Some(child), "{name}: at x {x}");
+            }
+            assert!(
+                calls.get() <= 1,
+                "{name}: three hits ask for one outline at most, not {}",
+                calls.get()
+            );
+
+            calls.set(0);
+            width.set(0.5);
+            let root = run.root();
+            run.mark_needs_paint(root);
+            run.pump();
+            assert_eq!(calls.get(), 1, "{name}: a paint asks anew");
+            assert_eq!(
+                run.hit_first(90.0, 50.0),
+                None,
+                "{name}: a hit after the paint sees the outline that was painted"
+            );
+        });
+    }
 }
 
 fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
@@ -17966,6 +18048,10 @@ fn family_clips_and_effects() {
             (
                 "physical_shape_hit_test_triangular_clipper",
                 harness_physical_shape_hit_test_triangular_clipper,
+            ),
+            (
+                "clip_path_function_runs_once_for_the_hits_of_a_size",
+                harness_clip_path_function_runs_once_for_the_hits_of_a_size,
             ),
         ],
     );

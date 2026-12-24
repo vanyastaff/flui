@@ -146,7 +146,7 @@ mod measured {
     use flui_sdk::painting::{SemanticsRegion as _, SemanticsRegionKey as _};
     use flui_sdk::pipeline::ScrollDirection as _;
     use flui_sdk::rendering::objects::{
-        PathClipConfiguration as _, RenderPhysicalShape as _, TranslationFraction as _,
+        RenderPhysicalModel as _, SurfaceOutline as _, TranslationFraction as _,
     };
     // The capability seam a package declares, provides and acquires with
     // (ADR-0152), the clipboard, its first capability, and the primary
@@ -462,11 +462,11 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::rendering::HitTestBehavior) -> flui_sdk::rendering::HitTestBehavior = |x| x;
     let _: fn(flui::rendering::BoxProtocol) -> flui_sdk::rendering::BoxProtocol = |x| x;
     let _: fn(
-        flui::rendering::objects::PathClipConfiguration,
-    ) -> flui_sdk::rendering::objects::PathClipConfiguration = |x| x;
+        flui::rendering::objects::SurfaceOutline,
+    ) -> flui_sdk::rendering::objects::SurfaceOutline = |x| x;
     let _: fn(
-        flui::rendering::objects::RenderPhysicalShape,
-    ) -> flui_sdk::rendering::objects::RenderPhysicalShape = |x| x;
+        flui::rendering::objects::RenderPhysicalModel,
+    ) -> flui_sdk::rendering::objects::RenderPhysicalModel = |x| x;
     let _: fn(
         flui::rendering::objects::TranslationFraction,
     ) -> flui_sdk::rendering::objects::TranslationFraction = |x| x;
@@ -675,7 +675,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_objects::MainAxisSize;",
         "pub use flui_objects::StackFit;",
         "pub use flui_objects::TrackSize;",
-        "pub use flui_objects::{PathClipConfiguration, RenderPhysicalShape, TranslationFraction};",
+        "pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};",
         "pub use flui_painting::Alignment;",
         "pub use flui_painting::AlignmentDirectional;",
         "pub use flui_painting::BlurSigma;",

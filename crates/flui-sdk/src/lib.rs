@@ -398,7 +398,7 @@ pub mod rendering {
         pub use flui_objects::MainAxisSize;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
-        pub use flui_objects::{PathClipConfiguration, RenderPhysicalShape, TranslationFraction};
+        pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};
     }
 }
 

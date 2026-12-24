@@ -717,6 +717,10 @@ impl RenderBox for RenderAnimatedSize {
     type Arity = Single;
     type ParentData = BoxParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("state", &self.state);
     }

@@ -31,7 +31,7 @@
 //! owner-lane [`PathClipTarget`] for path factories; executable clipper
 //! callbacks never live in render storage.
 
-use std::{fmt, marker::PhantomData, rc::Rc};
+use std::{cell::RefCell, fmt, marker::PhantomData, rc::Rc};
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect, Size};
@@ -40,12 +40,14 @@ use flui_painting::{
     styling::BorderRadius,
 };
 
-use flui_interaction::pointer::PathClipTarget;
+use flui_interaction::pointer::{
+    InteractionDispatchError, PathClipTarget, resolve_path_clip_target,
+};
 use flui_rendering::{
     RenderUpdateImpact,
     context::BoxHitTestContext,
     parent_data::BoxParentData,
-    traits::{PaintClip, PaintEffects, RenderBox, resolve_path_clip},
+    traits::{PaintClip, PaintEffects, RenderBox},
 };
 
 #[derive(Debug)]
@@ -128,6 +130,70 @@ impl ClipSourceToken {
     #[must_use]
     pub fn fresh() -> Self {
         Self(Rc::new(ClipSourceMarker))
+    }
+}
+
+/// A clip path that a function of the application gives for a size: the function's owner-lane
+/// target, its identity, and the path it last gave.
+///
+/// A path is asked for at every paint. Between two paints the hit tests and the semantics read the
+/// path kept from the first question about a size, so a pointer that moves over the clip runs the
+/// function once and not at each event.
+#[derive(Clone, Default)]
+pub(super) struct PathSource {
+    target: Option<PathClipTarget>,
+    token: Option<ClipSourceToken>,
+    given: RefCell<Option<(Size, Path)>>,
+}
+
+impl PathSource {
+    pub(super) const fn target(&self) -> Option<&PathClipTarget> {
+        self.target.as_ref()
+    }
+
+    pub(super) const fn token(&self) -> Option<&ClipSourceToken> {
+        self.token.as_ref()
+    }
+
+    /// Whether `target` is another one.
+    pub(super) fn set_target(&mut self, target: Option<PathClipTarget>) -> bool {
+        if self.target == target {
+            return false;
+        }
+        self.target = target;
+        self.forget();
+        true
+    }
+
+    /// Whether `token` is another identity.
+    pub(super) fn set_token(&mut self, token: &ClipSourceToken) -> bool {
+        if self.token.as_ref() == Some(token) {
+            return false;
+        }
+        self.token = Some(token.clone());
+        self.forget();
+        true
+    }
+
+    /// Asks the function anew at the next question.
+    pub(super) fn forget(&self) {
+        let _given = self.given.take();
+    }
+
+    /// The path for `size`; `None` without a target. A target that cannot answer is asked again.
+    pub(super) fn path(&self, size: Size) -> Option<Result<Path, InteractionDispatchError>> {
+        let target = self.target.as_ref()?;
+        if let Some((asked, path)) = &*self.given.borrow()
+            && *asked == size
+        {
+            return Some(Ok(path.clone()));
+        }
+        // The function runs with nothing borrowed.
+        let answer = resolve_path_clip_target(target.clone(), size);
+        if let Ok(path) = &answer {
+            let _replaced = self.given.replace(Some((size, path.clone())));
+        }
+        Some(answer)
     }
 }
 
@@ -225,14 +291,11 @@ pub trait ClipGeometry: sealed::Sealed + Clone + fmt::Debug + PartialEq + 'stati
     /// SMALLER than the true clip would drop content from the accessibility
     /// tree that is really on screen, which is the one direction that is a
     /// defect rather than a missed optimisation.
-    fn approximate_bounds(&self, size: Size) -> Rect<f64>;
+    fn approximate_bounds(shape: impl FnOnce() -> Self, size: Size) -> Rect<f64>;
 
-    /// Resolves an owner-local path clip target for this geometry, when the
-    /// shape supports it.
-    ///
-    /// Only [`Path`] implements this; other clip geometries remain pure data
-    /// and ignore owner-lane path targets.
-    fn resolve_path_clip_target(_target: PathClipTarget, _size: Size) -> Option<Self> {
+    /// This geometry as the path a function of the application gave; `None` for
+    /// every shape but [`Path`], which take no such function.
+    fn from_given_path(_path: Path) -> Option<Self> {
         None
     }
 
@@ -241,14 +304,14 @@ pub trait ClipGeometry: sealed::Sealed + Clone + fmt::Debug + PartialEq + 'stati
     ///
     /// Only [`Path`] overrides this, and it returns the TOKEN as a
     /// [`PaintClip::PathTarget`] rather than a resolved path: the paint walk
-    /// resolves it through [`resolve_path_clip`] inside the paint frame, so
-    /// building this descriptor from [`RenderClip::paint_effects`] on a
-    /// coordinate query (the default `apply_paint_transform`, outside any
-    /// paint walk) runs no registered clipper. [`Self::resolve_path_clip_target`]
-    /// — used by `RenderClip::resolve_clip` for hit-test and semantics —
-    /// resolves the SAME target eagerly through the same helper, so all
-    /// three agree on the shape. Other clip geometries ignore owner-lane
-    /// path targets and keep the default `None`.
+    /// resolves it through
+    /// [`resolve_path_clip`](flui_rendering::traits::resolve_path_clip) inside
+    /// the paint frame, so building this descriptor from
+    /// [`RenderClip::paint_effects`] on a coordinate query (the default
+    /// `apply_paint_transform`, outside any paint walk) runs no registered
+    /// clipper. [`PathSource::path`], which hit-test and semantics read, asks
+    /// the SAME target, so all three agree on the shape. Other clip geometries
+    /// ignore owner-lane path targets and keep the default `None`.
     fn path_target_descriptor(
         _target: PathClipTarget,
         _size: Size,
@@ -283,8 +346,8 @@ pub trait ClipGeometry: sealed::Sealed + Clone + fmt::Debug + PartialEq + 'stati
 impl ClipGeometry for Rect<f64> {
     const DIAGNOSTIC_NAME: &'static str = "RenderClipRect";
 
-    fn approximate_bounds(&self, _size: Size) -> Rect<f64> {
-        *self
+    fn approximate_bounds(shape: impl FnOnce() -> Self, _size: Size) -> Rect<f64> {
+        shape()
     }
 
     fn default_for_size(size: Size) -> Self {
@@ -308,10 +371,10 @@ impl ClipGeometry for Rect<f64> {
 impl ClipGeometry for RRect {
     const DIAGNOSTIC_NAME: &'static str = "RenderClipRRect";
 
-    fn approximate_bounds(&self, _size: Size) -> Rect<f64> {
+    fn approximate_bounds(shape: impl FnOnce() -> Self, _size: Size) -> Rect<f64> {
         // The corners round INWARD, so the bounding rect is a superset — the
         // allowed direction.
-        self.bounding_rect()
+        shape().bounding_rect()
     }
 
     fn default_for_size(size: Size) -> Self {
@@ -346,9 +409,9 @@ impl ClipGeometry for RRect {
 impl ClipGeometry for RSuperellipse {
     const DIAGNOSTIC_NAME: &'static str = "RenderClipRSuperellipse";
 
-    fn approximate_bounds(&self, _size: Size) -> Rect<f64> {
+    fn approximate_bounds(shape: impl FnOnce() -> Self, _size: Size) -> Rect<f64> {
         // The corners curve inward, so the outer rect is a superset.
-        self.outer_rect()
+        shape().outer_rect()
     }
 
     fn default_for_size(size: Size) -> Self {
@@ -383,9 +446,9 @@ impl ClipGeometry for RSuperellipse {
 impl ClipGeometry for Oval {
     const DIAGNOSTIC_NAME: &'static str = "RenderClipOval";
 
-    fn approximate_bounds(&self, _size: Size) -> Rect<f64> {
+    fn approximate_bounds(shape: impl FnOnce() -> Self, _size: Size) -> Rect<f64> {
         // The inscribed ellipse is contained by its own bounding rect.
-        self.bounds
+        shape().bounds
     }
 
     fn default_for_size(size: Size) -> Self {
@@ -415,7 +478,7 @@ impl ClipGeometry for Oval {
 impl ClipGeometry for Path {
     const DIAGNOSTIC_NAME: &'static str = "RenderClipPath";
 
-    fn approximate_bounds(&self, size: Size) -> Rect<f64> {
+    fn approximate_bounds(_shape: impl FnOnce() -> Self, size: Size) -> Rect<f64> {
         // The whole box, not the path's own bounds. A superset is what the
         // contract asks for, and it is safe in the direction that matters: a
         // `ClipPath` narrows no accessibility rect it should have narrowed,
@@ -438,11 +501,8 @@ impl ClipGeometry for Path {
         self.contains(position)
     }
 
-    fn resolve_path_clip_target(target: PathClipTarget, size: Size) -> Option<Self> {
-        // The shared resolver owns the degrade (no lane, unregistered target
-        // → the whole box), so paint, hit-test and semantics answer the same
-        // path the paint walk builds for a `PaintClip::PathTarget`.
-        Some(resolve_path_clip(target, size))
+    fn from_given_path(path: Path) -> Option<Self> {
+        Some(path)
     }
 
     fn path_target_descriptor(
@@ -493,11 +553,8 @@ pub struct RenderClip<S: ClipGeometry> {
     /// Optional rounded-rect border radius. Only meaningful for
     /// `RenderClipRRect`; other `RenderClip<S>` instantiations ignore it.
     border_radius_source: Option<BorderRadius>,
-    /// Optional owner-local path clip target. Only meaningful for
-    /// `RenderClipPath`; other `RenderClip<S>` instantiations ignore it.
-    path_clip_target: Option<PathClipTarget>,
-    /// Stable identity of the widget-owned path source currently registered.
-    path_clip_source_token: Option<ClipSourceToken>,
+    /// The application's path function; only `RenderClipPath` has one.
+    path_source: Option<Box<PathSource>>,
     /// A caller-supplied clip shape that replaces `S::default_for_size`.
     ///
     /// Data, not a callback — see `set_clip_shape` for why that is the right
@@ -517,8 +574,7 @@ impl<S: ClipGeometry> RenderClip<S> {
         Self {
             clip_behavior,
             border_radius_source: None,
-            path_clip_target: None,
-            path_clip_source_token: None,
+            path_source: None,
             clip_shape: None,
             has_child: false,
             shape: PhantomData,
@@ -574,7 +630,7 @@ impl<S: ClipGeometry> RenderClip<S> {
     /// Returns whether a custom clipper has been installed.
     #[inline]
     pub fn has_custom_clipper(&self) -> bool {
-        self.border_radius_source.is_some() || self.path_clip_target.is_some()
+        self.border_radius_source.is_some() || self.path_target().is_some()
     }
 
     /// Returns the caller-supplied clip shape, if one replaces the default
@@ -630,6 +686,10 @@ impl<S: ClipGeometry> RenderClip<S> {
         self
     }
 
+    fn path_target(&self) -> Option<&PathClipTarget> {
+        self.path_source.as_ref()?.target()
+    }
+
     /// Computes the clip shape for the given laid-out `size`, eagerly
     /// resolving an owner-lane path target (running the registered clipper)
     /// when one is installed.
@@ -646,9 +706,10 @@ impl<S: ClipGeometry> RenderClip<S> {
         self.border_radius_source
             .and_then(|border_radius| S::resolve_border_radius(border_radius, size))
             .or_else(|| {
-                self.path_clip_target
-                    .clone()
-                    .and_then(|target| S::resolve_path_clip_target(target, size))
+                // A target that cannot answer leaves the whole box, as the paint walk does
+                // with it (`resolve_path_clip`).
+                let path = self.path_source.as_ref()?.path(size)?.ok()?;
+                S::from_given_path(path)
             })
             .unwrap_or_else(|| S::default_for_size(size))
     }
@@ -656,12 +717,13 @@ impl<S: ClipGeometry> RenderClip<S> {
     /// Produces the node-local [`PaintClip`] descriptor for the laid-out
     /// `size`, following exactly [`Self::resolve_clip`]'s source precedence:
     /// a fixed `clip_shape`, then a data-only `border_radius_source`, then an
-    /// owner-lane `path_clip_target`, then the shape's whole-box default.
+    /// owner-lane path target, then the shape's whole-box default.
     ///
     /// Unlike `resolve_clip`, an owner-lane path target here does NOT run
     /// the registered clipper: `S::path_target_descriptor` hands back the
     /// token as data, and the paint walk resolves it through
-    /// [`resolve_path_clip`] inside the paint frame. That purity is what
+    /// [`resolve_path_clip`](flui_rendering::traits::resolve_path_clip) inside
+    /// the paint frame. That purity is what
     /// makes it safe to call from [`RenderBox::paint_effects`] below on a
     /// coordinate query (`transform_to`'s default `apply_paint_transform`)
     /// outside any paint walk — building this value never runs a caller's
@@ -678,8 +740,8 @@ impl<S: ClipGeometry> RenderClip<S> {
             return S::to_paint_clip(shape, self.clip_behavior);
         }
         if let Some(descriptor) = self
-            .path_clip_target
-            .clone()
+            .path_target()
+            .cloned()
             .and_then(|target| S::path_target_descriptor(target, size, self.clip_behavior))
         {
             return descriptor;
@@ -733,10 +795,14 @@ impl<S: RoundedClipGeometry> RenderClip<S> {
 }
 
 impl RenderClip<Path> {
+    fn path_source_mut(&mut self) -> &mut PathSource {
+        self.path_source.get_or_insert_default()
+    }
+
     /// Builder form of [`Self::set_path_clip_source_token`].
     #[must_use]
     pub fn with_path_clip_source_token(mut self, source_token: ClipSourceToken) -> Self {
-        self.path_clip_source_token = Some(source_token);
+        let _new = self.path_source_mut().set_token(&source_token);
         self
     }
 
@@ -751,17 +817,16 @@ impl RenderClip<Path> {
         &mut self,
         source_token: &ClipSourceToken,
     ) -> RenderUpdateImpact {
-        if self.path_clip_source_token.as_ref() == Some(source_token) {
+        if !self.path_source_mut().set_token(source_token) {
             return RenderUpdateImpact::NONE;
         }
-        self.path_clip_source_token = Some(source_token.clone());
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
     }
 
     /// Returns the owner-local path clip target, if one is installed.
     #[must_use]
     pub fn path_clip_target(&self) -> Option<PathClipTarget> {
-        self.path_clip_target.clone()
+        self.path_target().cloned()
     }
 
     /// Replaces the owner-local path clip target.
@@ -771,10 +836,9 @@ impl RenderClip<Path> {
     /// [`Self::paint_effects`], patched in place under a retained boundary
     /// rather than repainting the subtree.
     pub fn set_path_clip_target(&mut self, target: Option<PathClipTarget>) -> RenderUpdateImpact {
-        if self.path_clip_target == target {
+        if self.path_target() == target.as_ref() || !self.path_source_mut().set_target(target) {
             return RenderUpdateImpact::NONE;
         }
-        self.path_clip_target = target;
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
     }
 }
@@ -785,8 +849,7 @@ impl<S: ClipGeometry> Clone for RenderClip<S> {
         Self {
             clip_behavior: self.clip_behavior,
             border_radius_source: self.border_radius_source,
-            path_clip_target: self.path_clip_target.clone(),
-            path_clip_source_token: self.path_clip_source_token.clone(),
+            path_source: self.path_source.clone(),
             clip_shape: self.clip_shape.clone(),
             has_child: self.has_child,
             shape: PhantomData,
@@ -800,11 +863,14 @@ impl<S: ClipGeometry> fmt::Debug for RenderClip<S> {
             .field("clip_behavior", &self.clip_behavior)
             .field(
                 "has_custom_clipper",
-                &(self.border_radius_source.is_some() || self.path_clip_target.is_some()),
+                &(self.border_radius_source.is_some() || self.path_target().is_some()),
             )
             .field("has_border_radius", &self.border_radius_source.is_some())
-            .field("has_path_clip_target", &self.path_clip_target.is_some())
-            .field("path_clip_source_token", &self.path_clip_source_token)
+            .field("has_path_clip_target", &self.path_target().is_some())
+            .field(
+                "path_clip_source_token",
+                &self.path_source.as_ref().and_then(|source| source.token()),
+            )
             .field("has_clip_shape", &self.clip_shape.is_some())
             .field("has_child", &self.has_child)
             .finish()
@@ -827,7 +893,7 @@ impl<S: ClipGeometry> flui_foundation::inspect::Inspect for RenderClip<S> {
         out.field(
             "custom_clipper",
             &(self.border_radius_source.is_some()
-                || self.path_clip_target.is_some()
+                || self.path_target().is_some()
                 || self.clip_shape.is_some()),
         )
         .default(&false);
@@ -837,6 +903,10 @@ impl<S: ClipGeometry> flui_foundation::inspect::Inspect for RenderClip<S> {
 impl<S: ClipGeometry> RenderBox for RenderClip<S> {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     flui_rendering::forward_single_child_box_layout!();
 
@@ -862,6 +932,9 @@ impl<S: ClipGeometry> RenderBox for RenderClip<S> {
     /// `set_clip_behavior` crossing `Clip::None` is a property update on an
     /// existing layer, never a structural add/remove of one.
     fn paint_effects(&self, size: Size) -> PaintEffects {
+        if let Some(source) = &self.path_source {
+            source.forget();
+        }
         PaintEffects::NONE.with_clip(self.clip_descriptor(size))
     }
 
@@ -879,8 +952,7 @@ impl<S: ClipGeometry> RenderBox for RenderClip<S> {
         if self.clip_behavior == Clip::None {
             return None;
         }
-        let shape = self.resolve_clip(size);
-        Some(S::approximate_bounds(&shape, size))
+        Some(S::approximate_bounds(|| self.resolve_clip(size), size))
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {

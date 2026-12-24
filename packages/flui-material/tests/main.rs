@@ -982,10 +982,6 @@ fn surface_contracts() {
             material::stadium_shape_excludes_a_corner_a_sharp_rectangle_would_include,
         ),
         (
-            "material::a material shape path is still the one shape it was made as",
-            material::a_material_shape_path_is_still_the_one_shape_it_was_made_as,
-        ),
-        (
             "material::a material without a color paints the theme surface",
             material::a_material_without_a_color_paints_the_theme_surface,
         ),
