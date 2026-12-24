@@ -100,8 +100,8 @@ pub trait Desktop {
     ///
     /// # Errors
     ///
-    /// [`Error::InterruptedByUser`](crate::Error::InterruptedByUser) where a person has used the desktop, whose the
-    /// front is then; [`Error::AskedToEnd`](crate::Error::AskedToEnd) where the driver's process was asked to end.
+    /// [`Error::InterruptedByUser`] where a person has used the desktop, whose the
+    /// front is then; [`Error::AskedToEnd`] where the driver's process was asked to end.
     fn undisturbed(&mut self) -> Result<()>;
 
     /// Ask the system to bring the app to the front.
@@ -149,7 +149,7 @@ pub const STILL_FOR: Duration = Duration::from_millis(100);
 ///
 /// # Errors
 ///
-/// The first of `place` and `rest`; [`Error::Busy`](crate::Error::Busy) for a window still moving after [`WITHIN`].
+/// The first of `place` and `rest`; [`Error::Busy`] for a window still moving after [`WITHIN`].
 pub fn standing<P: PartialEq>(
     mut place: impl FnMut() -> Result<P>,
     mut rest: impl FnMut() -> Result<Duration>,
