@@ -16,10 +16,7 @@ use crate::tests::support::Numbers;
 
 fn atlas<R: GlyphRasterizer>(limit: u32, rasterizer: R) -> GlyphAtlas<R> {
     let (device, queue) = crate::tests::support::noop_device_and_queue_of_limit(limit);
-    let pipelines = crate::replay::pipeline_set::PipelineSet::new(
-        crate::device::pipeline_device::PipelineSource::default().ahead(&device),
-        wgpu::TextureFormat::Rgba8Unorm,
-    );
+    let pipelines = crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8Unorm);
     GlyphAtlas::new(
         device,
         queue,
@@ -711,10 +708,8 @@ fn the_texture_holds_each_glyph_where_its_slot_is() {
         })
     };
     for content in [GlyphContent::Mask, GlyphContent::Color] {
-        let pipelines = crate::replay::pipeline_set::PipelineSet::new(
-            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
+        let pipelines =
+            crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8Unorm);
         let mut atlas = GlyphAtlas::new(
             Arc::clone(&device),
             Arc::clone(&queue),

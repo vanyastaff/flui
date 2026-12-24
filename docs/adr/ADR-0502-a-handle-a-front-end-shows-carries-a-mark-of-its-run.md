@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-24 (`Arguments::for_run`: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`)
 - **Supersedes:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §5 only for the count of an app's runs and what is made of it: `RunTag` in the hello, in the launch
   values and in `ServiceConfig`, the form of a qualified handle (`2/w1/e12`), the qualifier of a
@@ -103,7 +104,7 @@ impl Row {
 }
 impl Arguments {
     /// The parameters as the app reads them; `stale` where another run answers.
-    pub fn for_run(&self, run: Option<RunMark>) -> Result<Value, Box<ErrorObject>>;
+    pub fn for_run(&self, run: Option<RunMark>) -> Result<Value, ErrorObject>;
 }
 pub fn qualify_refusal(refusal: &mut ErrorObject, run: RunMark);
 ```

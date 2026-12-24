@@ -2,14 +2,6 @@
 //! delivery, ended in the order of the inbox with a place kept outside its bound, and every
 //! hold released in the owner turn that serves the end.
 
-#![cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the window's own error object is the answer these helpers return"
-    )
-)]
-
 use std::num::NonZeroU32;
 
 use flui_foundation::PresentationId;

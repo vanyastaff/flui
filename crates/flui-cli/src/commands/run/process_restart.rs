@@ -19,12 +19,13 @@ use flui_protocol::reload::{ReloadTier, Reloaded};
 use super::launch::{self, BuiltExecutable};
 use super::staged::{StagedExecutable, Staging};
 use super::{
-    AppAsks, AppChild, DesktopBuild, Reload, ReloadStrategy, announce_started, env, reap_exited,
-    spawn_child, stop_and_report, timed_build, with_asset_root, with_build,
+    AppAsks, AppChild, BuildOf, DesktopBuild, Reload, ReloadStrategy, announce_started, env,
+    reap_exited, spawn_child, stop_and_report, timed_build_of, with_asset_root, with_build,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
 use crate::error::{CliError, CliResult, ResultExt as _};
+use crate::interrupt::Stop;
 use crate::ui;
 
 /// Rebuild the binary and restart the process on every change that rebuilt it.
@@ -169,6 +170,7 @@ impl ProcessRestart {
             self.profile.as_deref(),
             self.verbose,
             staging,
+            &BuildOf::Run,
         )
     }
 
@@ -224,23 +226,24 @@ fn project_floors(root: &Path) -> Result<Vec<(&'static str, String)>, Diagnostic
         .map_err(|error| reported(&error))
 }
 
-/// Builds `build` in `root`, whose cargo configuration and `flui.toml` it follows, and stages what was
-/// built, saying how long that took.
+/// Builds `build` in `root`, whose cargo configuration and `flui.toml` it follows, and stages what was built,
+/// saying how long that took and whose build it is `of`, whose word ends it.
 ///
 /// # Errors
 ///
-/// As [`ProcessRestart::build`].
+/// As [`ProcessRestart::build`]; a build that was stopped answers the errors it had met by then.
 pub(super) fn build_staged(
     build: &DesktopBuild,
     root: &Path,
     profile: Option<&str>,
     verbose: bool,
     staging: &mut Option<Staging>,
+    of: &BuildOf,
 ) -> Result<Built, Diagnostics> {
     let mut outcome = Err(Diagnostics::new());
-    timed_build(|| {
+    timed_build_of(of, || {
         outcome = project_floors(root).and_then(|floors| {
-            run_cargo_build(build, root, &floors, profile, verbose)
+            run_cargo_build(build, root, &floors, profile, verbose, &of.stop())
                 .and_then(|built| stage(staging, built, floors))
         });
         outcome.is_ok()
@@ -248,13 +251,14 @@ pub(super) fn build_staged(
     outcome
 }
 
-/// Runs `cargo build` of the application in `root` against the project's host `floors`.
+/// Runs `cargo build` of the application in `root` against the project's host `floors`, until the word `stop`.
 fn run_cargo_build(
     build: &DesktopBuild,
     root: &Path,
     floors: &[(&'static str, String)],
     profile: Option<&str>,
     verbose: bool,
+    stop: &Stop,
 ) -> Result<BuiltExecutable, Diagnostics> {
     let mut cmd = Command::new("cargo");
     cmd.arg("build").current_dir(root);
@@ -283,7 +287,7 @@ fn run_cargo_build(
 
     cmd.envs(floors.iter().map(|(name, value)| (*name, value)));
     with_build(&mut cmd, build);
-    launch::build(cmd, &build.binary)?.ok_or_else(|| {
+    launch::build(cmd, &build.binary, stop)?.ok_or_else(|| {
         let _ = ui::error("cargo build reported no executable to start");
         Diagnostics::new()
     })

@@ -311,7 +311,7 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `wait_until` |
-| `control` | `app_reload`, `app_process`, `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `app_build`, `app_config` and the overlays |
+| `control` | `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
@@ -504,6 +504,16 @@ follows `--` is handed to the app.
 
 It opens the app's windows on this desktop and does what the app's buttons do, so start it where that does
 no harm, or name what to leave alone with `--avoid`.
+
+An agent asks a `flui run --agent` of the same project for it: `app_explore` of `flui mcp`, or
+`flui drive app explore`. The run builds the sources as they are and explores processes of its own, one
+exploration at a time, for `seconds` (30) and up to a minute more to shorten what it found. The answer has
+the failure, the steps to it and the source of a Rust test. An exploration nobody waits for any more is
+ended. A run that serves no run endpoint (`--no-hot-reload`, `--release`) has no `app_explore`, and one that
+starts the app on a device, in a simulator or in a page answers `not_supported`. The app the agent is
+connected to goes on as it was, but for one that keeps a single instance: there each start is handed on to
+it, and the exploration answers that it cannot start the app. `flui drive explore` finds what is wrong with
+such an app while no other runs.
 
 ### Looking into a running app
 
@@ -1104,7 +1114,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `device`, `devices.summary` | `devices` |
 | `emulator`, `emulators.summary`, `emulator.launch` | `emulators` |
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
-| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
+| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.explore.build.start`, `run.explore.build.done` (the build an agent's `app_explore` explores), `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |

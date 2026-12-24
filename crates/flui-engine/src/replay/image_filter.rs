@@ -37,7 +37,6 @@ impl GpuReplay {
         let frame_graph = ctx.replay_resources.frame_graph();
         let input = frame_graph.target(frame_graph.filter(op.stage).0);
         self.render_filter_input(op, &input, ctx, segment_pool)?;
-        ctx.pipelines.ensure_filters(ctx.device);
         let Some(output) = self.apply_image_filter_passes(op, &steps, input, ctx) else {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers

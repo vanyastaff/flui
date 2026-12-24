@@ -19,7 +19,7 @@ use crate::rows::Row;
 const CONNECTION: &str = "dev.flui/connection";
 
 /// The result of a call of `row` that came to `answer`, within `budget`.
-pub(super) fn of(row: &Row, answer: Result<Answer, Box<ErrorObject>>, budget: Budget) -> Value {
+pub(super) fn of(row: &Row, answer: Result<Answer, ErrorObject>, budget: Budget) -> Value {
     let mut content = Vec::new();
     let answered = answer.and_then(|answer| within(answer, budget));
     let is_error = answered.is_err();
@@ -92,7 +92,7 @@ pub(super) fn say(result: &mut Value, news: News, lists_holds: bool) {
 }
 
 /// `answer` with its image, if it has one, as the model reads it.
-fn within(mut answer: Answer, budget: Budget) -> Result<Answer, Box<ErrorObject>> {
+fn within(mut answer: Answer, budget: Budget) -> Result<Answer, ErrorObject> {
     if let Some(pixels) = answer.image.take() {
         answer.image = Some(image::fit(&mut answer.value, pixels, budget)?);
     }

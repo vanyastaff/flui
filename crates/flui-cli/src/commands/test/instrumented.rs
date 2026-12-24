@@ -106,12 +106,9 @@ fn identity(this: &Path, through: Option<&OsStr>) -> io::Result<String> {
         hasher.update([u8::from(name.is_some())]);
         hasher.update(name.unwrap_or_default().as_encoded_bytes());
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    let digest: [u8; 32] = hasher.finalize().into();
+    let (short, _) = digest.split_first_chunk().unwrap_or((&[0; 8], &[]));
+    Ok(format!("{:016x}", u64::from_be_bytes(*short)))
 }
 
 /// Makes `link` a link to `this` program where there is none. Another run may do so at the same time,

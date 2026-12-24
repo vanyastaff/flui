@@ -12,6 +12,7 @@
   (which rung holds a rule about one crate's sources), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (§5, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (whose `FrameGraph` moves from `GpuResources` to `replay::ReplayResources` under §3 M12)
+- **Revised:** 2026-12-24: the warm-up is `gpu_context`'s, above `blit` (§1, §3 M8).
 - **Sources:** `google/skia@7888148c779c`, `flutter/flutter@3.50.3`, `linebender/vello@237b71a3e096`,
   `bevyengine/bevy@v0.17.0`, cited inline
 
@@ -83,16 +84,16 @@ each other. The crate root (`lib.rs`) sits above every row.
 | 1 | `shaders`, `device` | WGSL sources and the shader variant keys (`PipelineKey`, `CoverageShaderSources`); the device, queue, domain, adapter and backend choice, instance policy, GPU timers, phase clock (`Phase`, `PhaseClock`, `ContentPhases`), `ClearColor`, `Samples` (and `StrokeDepth` when added), device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
 | 2 | `resources` | pools, the image texture cache and atlas, mipmaps, KTX2, external textures, the glyph atlas, memory admission |
 | 3 | `record` | the Command IR and every datum it names (stage ids, spatial ops, clip-chain masks, filter descriptors, the layer compositor), the state stack, batches, tessellation, the recording and path caches, and the stage geometry the lowering and replay share |
-| 4 | `pipelines` | the creation seam of ADR-0456 §5 (`PipelineStore`, `PIPELINE_CACHE`, `WarmupScope`, counters), program registration (`ProgramDraws`, `Programs`), and the variant, run, effect, texture and fragment-program builders over `record`'s vertex formats |
+| 4 | `pipelines` | the kept driver cache (`PipelineStore`, `PIPELINE_CACHE`), program registration (`ProgramDraws`, `ProgramTable`), and the variant, run, effect, texture and fragment-program builders over `record`'s vertex formats |
 | 5 | `graph` | the frame graph and the lowering of a recording onto it |
 | 6 | `filters` | the filter passes and their pipeline types (`PassSet` included) |
-| 7 | `replay` | `GpuReplay` with every method it has, `ReplayContext`, `PipelineSet`, `PipelineLibrary`, `PipelineWarmup`, the deferred warmup list, the replay passes, 3D replay with its resources and pipelines, and `ReplayResources`, the replay state kept across frames |
+| 7 | `replay` | `GpuReplay` with every method it has, `ReplayContext`, `PipelineSet`, `PipelineLibrary`, the warm-up list, the replay passes, 3D replay with its resources and pipelines, and `ReplayResources`, the replay state kept across frames |
 | 8 | `painter` | `FramePainter` and its recording API, 3D recording included |
 | 9 | `layers` | the scene walk, the dispatcher, the entry that runs a display list through a painter |
 | 10 | `frame`, `blit` | the damage protocol, the retained target, the frame plan, `PresentOutcome`; the presentation blit and the output colour transform |
 | 11 | `surface` | window slots, acquire and present, `FontReset` |
 | 12 | `executor` | the raster protocol over a `RasterBackend` |
-| 13 | `gpu_context` | the context every slot shares, its bootstrap and the device probe |
+| 13 | `gpu_context` | the context every slot shares, its bootstrap, the warm-up's queue and threads (ADR-0513 §4) and the device probe |
 | 14 | `headless` | a context with offscreen slots |
 | 15 | `testing` | the test kit |
 
@@ -134,7 +135,7 @@ module of that row the table of §1 names for it.
 | M5 | the domain holds submitted external textures through a keep-alive type of its own that `resources`' lease converts into | device → resources |
 | M6 | `BackendFailure` to `error`; `impl From<DomainError> for Error` to `device` | error → device |
 | M7 | `PipelineKey` and `CoverageShaderSources` to `shaders`; `Samples` (and `StrokeDepth` when added) and `PipelineDevice` to `device`; `YuvConversionKey` to `resources` | shaders → pipelines, record → pipelines, resources → pipelines |
-| M8 | `PipelineSet`, `PipelineLibrary`, `PipelineWarmup`, the warmup list (`pipelines/deferred.rs`) and the pass calls of `pipelines/effects.rs` to `replay`; `pipelines/filters.rs` (`PassSet`) to `filters`; `Scene3dPipelines` to `replay`; the device-limit checks of `PortableCoveragePipeline` and `clip_mask` to `pipelines`; filter pipeline types stay in `filters` | pipelines → filters, replay, scene3d |
+| M8 | `PipelineSet`, `PipelineLibrary`, the warm-up list (`pipelines/deferred.rs`) and the pass calls of `pipelines/effects.rs` to `replay`; `PipelineWarmup` to `gpu_context`, since what presents a frame (`blit`) is in its queue; `pipelines/filters.rs` (`PassSet`) to `filters`; `Scene3dPipelines` to `replay`; the device-limit checks of `PortableCoveragePipeline` and `clip_mask` to `pipelines`; filter pipeline types stay in `filters` | pipelines → filters, replay, scene3d |
 | M9 | `StageId`, `SpatialOp` with `SpatialPayload` and `IsolatedSurface`, `MaskNode`, `MaskEdge`, `filters::image_source`, the descriptor half of `filters::resample` (`ResampleFilter`, `Homography`, `mapped_bounds`), `MAX_RECYCLED_SEGMENTS`, and `layers::compositor` to `record` | record → graph, scene3d, replay, filters, painter, layers; graph → scene3d |
 | M10 | the stage geometry the lowering and replay share to `record`, one copy: `backdrop::Plan`, `backdrop::Geometry`, `ShadowTile`, `tight_attachment_bounds` as a function over the op, `pass_target_sizes` with `blur_target_sizes_with_terminal`, `chain_cost` with `blur_sampling_work_with_terminal` | graph → painter, replay, filters |
 | M11 | every `impl GpuReplay` block and the `impl RenderTarget` block of `frame::sample_pass` to `replay`, with `backdrop_backing`; the rest of `scene3d` (`Scene3dResources`, `kept` with `SceneImageHolder<Id>` generic over its slot key as `record::cache::DrawnLineages<Id>` is, cards, PBR, the scenes ahead) to `replay`, and `scene3d/record.rs` to `painter` | replay → layers, painter, scene3d; scene3d → executor, replay, painter |

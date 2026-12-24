@@ -12,8 +12,7 @@ use smallvec::SmallVec;
 use super::clip_stretch::{ClipStretch, clip_stretches};
 use super::run_clip::run_clip;
 use super::{
-    DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, OpenPass, PipelineSet,
-    ScissorRect,
+    DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, OpenPass, ScissorRect,
     coverage::{image_needs_portable, run_needs_portable},
     path_meshes::{PreparedResidentMeshes, PreparedTess},
     scissor_texels,
@@ -22,10 +21,10 @@ use crate::{
     device::{
         RenderTarget,
         encoder::CountedPass,
-        samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
+        samples::{PassDepth, SingleCoverage, StrokeDepth},
     },
     error::Result,
-    pipelines::{textures::TextureCompositeKey, variants::needs_portable},
+    pipelines::{runs::RunPipeline, variants::needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
@@ -57,7 +56,7 @@ pub(super) struct QuadReplayState {
     /// glyph atlas, `2` a gradient's stops, `3` the glyph atlas beside the
     /// stops; `None` when unknown.
     secondary: Option<u8>,
-    instanced_pipeline: Option<u8>,
+    instanced_pipeline: Option<RunPipeline>,
     gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode, PassDepth)>,
     /// What slot 1 holds: `0..=8` the typed arena of that index, `9` the
     /// external images' instances, `10` the cached images'.
@@ -794,87 +793,6 @@ pub(super) fn gradient_run(kind: GradientKind, range: Range<usize>) -> DrawRun {
     }
 }
 
-/// Builds the pipelines a gradient `run` binds in a pass at `(samples,
-/// stroke_depth)`.
-pub(super) fn ensure_gradients(
-    device: &wgpu::Device,
-    segment: &DrawSegment,
-    run: &DrawRun,
-    pipelines: &mut PipelineSet,
-    samples: Samples,
-    stroke_depth: StrokeDepth,
-) {
-    let Some((kind, _)) = gradient_arena(run) else {
-        return;
-    };
-    for (_, span) in segment.gradient_spans(run) {
-        let depth = PassDepth::for_draw(stroke_depth, span.single_coverage);
-        pipelines.ensure_gradient(device, kind, span.blend, samples, depth);
-    }
-}
-
-/// Builds what the runs in `runs` bind in a pass at `(samples, stroke_depth)`:
-/// its run pipelines, gradient, texture composite and Y'CbCr pipelines.
-fn ensure_pass_runs(
-    device: &wgpu::Device,
-    segment: &DrawSegment,
-    runs: std::ops::Range<usize>,
-    pipelines: &mut PipelineSet,
-    samples: Samples,
-    stroke_depth: StrokeDepth,
-) {
-    pipelines.ensure_runs_for(device, samples, stroke_depth);
-    let ensure_composite = |pipelines: &mut PipelineSet, mode, route| {
-        pipelines.ensure_texture_composite(
-            device,
-            TextureCompositeKey {
-                mode,
-                route,
-                samples,
-                stroke_depth,
-            },
-        );
-    };
-    for run in &segment.runs[runs] {
-        match &run.kind {
-            DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
-                ensure_gradients(device, segment, &run.kind, pipelines, samples, stroke_depth);
-            }
-            DrawRun::CachedImage(range) => {
-                for draw in &segment.cached_images[range.clone()] {
-                    ensure_composite(pipelines, draw.mode, draw.route);
-                }
-            }
-            DrawRun::ExternalImage(range) => {
-                for (lease, ..) in &segment.external_images[range.clone()] {
-                    if lease.chroma().is_some() {
-                        let _ = pipelines.external_yuv(device, samples, stroke_depth);
-                    } else {
-                        let route = lease.descriptor().alpha.route();
-                        ensure_composite(
-                            pipelines,
-                            flui_painting::paint::BlendMode::SrcOver,
-                            route,
-                        );
-                    }
-                }
-            }
-            DrawRun::Rect(_)
-            | DrawRun::EllipticalRect(_)
-            | DrawRun::Circle(_)
-            | DrawRun::Arc(_)
-            | DrawRun::Shadow(_)
-            | DrawRun::Tess(_)
-            | DrawRun::ResidentMesh(_)
-            | DrawRun::PathTiles(_)
-            | DrawRun::Glyph(_) => {}
-            DrawRun::GradientGlyph(_) => {
-                let _ = pipelines.glyph_gradient(device, samples, stroke_depth);
-            }
-        }
-    }
-}
-
 /// Refuses `segment` before any of it draws when a run isolates its coverage
 /// and `target` or the device cannot hold the isolation.
 fn check_coverage_blends(
@@ -973,23 +891,6 @@ impl GpuReplay {
         let (stop_binding, base_stop) = self.prepare_gradient_stops(segment, ctx)?;
         let glyph_gradient_binding = self.prepare_glyph_gradients(segment, ctx)?;
         let buffers = self.upload_arenas(segment, base_stop, ctx);
-        for (kind, runs) in [
-            (GradientKind::Linear, &segment.linear_gradient_runs),
-            (GradientKind::Radial, &segment.radial_gradient_runs),
-            (GradientKind::Sweep, &segment.sweep_gradient_runs),
-        ] {
-            for run in runs {
-                if !needs_portable(ctx.device, run.blend) {
-                    ctx.pipelines.ensure_gradient(
-                        ctx.device,
-                        kind,
-                        run.blend,
-                        Samples::One,
-                        PassDepth::None,
-                    );
-                }
-            }
-        }
         let tess = self.prepare_tessellated_geometry(segment, ctx)?;
         let resident_meshes = self.prepare_resident_meshes(segment, ctx)?;
         let gradient_mesh = GradientMesh::prepare(segment, ctx);
@@ -1071,10 +972,9 @@ impl GpuReplay {
         Ok((Some(binding), base_stop))
     }
 
-    /// What the glyphs `segment` draws in gradients need besides its stops,
-    /// which [`Self::prepare_gradient_stops`] has written: their pipeline in a
-    /// one-sample pass, and the group they read the atlas and the stops
-    /// through, `None` for a segment with none.
+    /// The group the glyphs `segment` draws in gradients read the atlas and
+    /// the stops through, which [`Self::prepare_gradient_stops`] has written;
+    /// `None` for a segment with none.
     fn prepare_glyph_gradients(
         &mut self,
         segment: &DrawSegment,
@@ -1087,9 +987,6 @@ impl GpuReplay {
         else {
             return Ok(None);
         };
-        let _ = ctx
-            .pipelines
-            .glyph_gradient(ctx.device, Samples::One, StrokeDepth::Absent);
         let binding = self.gradient_stops.group_with_glyphs(
             ctx.device,
             &ctx.pipelines.glyph_gradient_bind_group_layout,
@@ -1642,18 +1539,6 @@ impl GpuReplay {
             effective_clip_table,
             ..
         } = *inputs;
-        let (samples, stroke_depth) = (open.pass.samples(), open.pass.stroke_depth());
-        // The one-sample pipelines with no depth are built with their set.
-        if samples == Samples::Four || stroke_depth == StrokeDepth::Present {
-            ensure_pass_runs(
-                open.device,
-                segment,
-                runs.clone(),
-                open.pipelines,
-                samples,
-                stroke_depth,
-            );
-        }
         open.pass.set_viewport(open.size);
         open.pass.set_bind_group(0, &self.viewport_bind_group, &[]);
         let mut state = QuadReplayState::default();
@@ -1804,44 +1689,36 @@ impl GpuReplay {
         let OpenPass {
             pass,
             size,
+            device,
             pipelines,
             ..
         } = open;
         let segment = inputs.segment;
-        let runs = pipelines.runs(pass.samples(), pass.stroke_depth());
-        let (pipeline_id, pipeline, regions, range): (
-            u8,
-            &wgpu::RenderPipeline,
-            &[crate::record::command_ir::ScissorRegion],
-            &std::ops::Range<usize>,
-        ) = match (run, unclipped) {
-            (DrawRun::Rect(r), true) => (11, &runs.rect_unclipped, &segment.rect_scissors, r),
-            (DrawRun::Rect(r), false) => (1, &runs.rect, &segment.rect_scissors, r),
-            (DrawRun::Circle(r), true) => (12, &runs.circle_unclipped, &segment.circle_scissors, r),
-            (DrawRun::Circle(r), false) => (2, &runs.circle, &segment.circle_scissors, r),
+        let (kind, regions, range) = match (run, unclipped) {
+            (DrawRun::Rect(r), true) => (RunPipeline::RectUnclipped, &segment.rect_scissors, r),
+            (DrawRun::Rect(r), false) => (RunPipeline::Rect, &segment.rect_scissors, r),
+            (DrawRun::Circle(r), true) => {
+                (RunPipeline::CircleUnclipped, &segment.circle_scissors, r)
+            }
+            (DrawRun::Circle(r), false) => (RunPipeline::Circle, &segment.circle_scissors, r),
             (DrawRun::EllipticalRect(r), _) => (
-                6,
-                &runs.elliptical_rect,
+                RunPipeline::EllipticalRect,
                 &segment.elliptical_rect_scissors,
                 r,
             ),
-            (DrawRun::Arc(r), _) => (3, &runs.arc, &segment.arc_scissors, r),
-            (DrawRun::Shadow(r), _) => (4, &runs.shadow, &segment.shadow_scissors, r),
-            (DrawRun::Glyph(r), true) => (15, &runs.glyph_unclipped, &segment.glyph_scissors, r),
-            (DrawRun::Glyph(r), false) => (5, &runs.glyph, &segment.glyph_scissors, r),
+            (DrawRun::Arc(r), _) => (RunPipeline::Arc, &segment.arc_scissors, r),
+            (DrawRun::Shadow(r), _) => (RunPipeline::Shadow, &segment.shadow_scissors, r),
+            (DrawRun::Glyph(r), true) => (RunPipeline::GlyphUnclipped, &segment.glyph_scissors, r),
+            (DrawRun::Glyph(r), false) => (RunPipeline::Glyph, &segment.glyph_scissors, r),
             (DrawRun::GradientGlyph(r), _) => {
-                let Some(pipeline) =
-                    pipelines.glyph_gradient_built(pass.samples(), pass.stroke_depth())
-                else {
-                    return;
-                };
-                (16, pipeline, &segment.glyph_scissors, r)
+                (RunPipeline::GlyphGradient, &segment.glyph_scissors, r)
             }
             _ => return,
         };
-        if state.instanced_pipeline != Some(pipeline_id) {
-            pass.set_pipeline(pipeline);
-            state.instanced_pipeline = Some(pipeline_id);
+        if state.instanced_pipeline != Some(kind) {
+            let (samples, stroke_depth) = (pass.samples(), pass.stroke_depth());
+            pass.set_pipeline(pipelines.run_pipeline(device, kind, samples, stroke_depth));
+            state.instanced_pipeline = Some(kind);
             state.gradient_pipeline = None;
         }
         let target_family = match (run, unclipped) {
@@ -1899,11 +1776,12 @@ impl GpuReplay {
         let OpenPass {
             pass,
             size,
+            device,
             pipelines,
             ..
         } = open;
         let mesh = inputs.gradient_mesh;
-        let pass_depth = pass.stroke_depth();
+        let (samples, pass_depth) = (pass.samples(), pass.stroke_depth());
         for (piece, run) in inputs.segment.gradient_spans(draw) {
             // A bounded pass lends its one-sample pass no mesh: the rects
             // draw it (ADR-0482).
@@ -1912,11 +1790,7 @@ impl GpuReplay {
             }
             let depth = PassDepth::for_draw(pass_depth, run.single_coverage);
             if state.gradient_pipeline != Some((kind, run.blend, depth)) {
-                pass.set_pipeline(
-                    pipelines
-                        .gradients
-                        .get(kind, run.blend, pass.samples(), depth),
-                );
+                pass.set_pipeline(pipelines.gradient(device, kind, run.blend, samples, depth));
                 state.gradient_pipeline = Some((kind, run.blend, depth));
                 state.instanced_pipeline = None;
             }

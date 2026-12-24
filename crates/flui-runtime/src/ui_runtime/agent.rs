@@ -283,7 +283,7 @@ pub(crate) enum AgentError {
     ScrollEnded,
     /// Input a held act queued failed with this answer.
     #[error("{}", .0.message)]
-    InputFailed(Box<ErrorObject>),
+    InputFailed(ErrorObject),
     /// An act that types stopped for this reason after it had moved the focus, or sent part of the
     /// tap that moves it: no text and no key went out, and the window may show what the focus did.
     #[error("{0}")]
@@ -417,7 +417,7 @@ impl AgentError {
                     EffectUnit::Tick,
                 ));
             }
-            Self::InputFailed(answer) => return *answer,
+            Self::InputFailed(answer) => return answer,
             Self::AfterFocus(failure) => {
                 return failure
                     .into_error(window)
@@ -739,15 +739,6 @@ pub(crate) struct DevAgentPort {
     open: CrossThreadMutex<bool>,
 }
 
-// A refusal is the protocol's error object itself, which the window answers with.
-// The error object is under the lint's size only where a pointer is 32 bits.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 impl DevAgentPort {
     /// Enqueue `command` if the window is open, holding admission open for it.
     fn admit(&self, command: UiCommand) -> Result<(), ErrorObject> {

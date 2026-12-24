@@ -43,7 +43,7 @@
 | FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
 | FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `audit.alternatives` in the driver and the `a11y-audit` scenario are missing |
-| FD22 | Exploration | partly | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); the MCP tool is missing |
+| FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
 | FD23 | Layout facts, assertions and lint | partly | WCAG text contrast in `crates/flui-rendering/src/audit.rs` (testing-platform TP2); layout facts, `layout.expect`, `audit.layout`, `audit.text_scale`, `audit.screen` and the benchmark are missing |
 | FD24 | Layout snapshot and annotated capture | not started | no `layout.snapshot` |
 | FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
@@ -257,18 +257,6 @@ graph LR
     target, and a gesture-only control with and without its alternative;
   - the existing `flui-testing` alternatives tests pass unchanged on the new implementation;
   - the scenario runs over `interaction_gallery` headless and on W.
-
-### FD22. Exploration
-
-- **Status:** `flui_driver::Explore` and `flui drive explore` are built (design, "Exploration"). Left: the
-  MCP tool, over a fresh start of the app for every run, since shortening needs one.
-- **Done when:**
-  - on a fixture with a planted defect, every seed of a fixed few finds it
-    (`a_failure_is_shortened_to_the_steps_it_needs`);
-  - shortening leaves the steps it needs, and they fail again when they are read back and taken in a
-    fresh start (`steps_read_back_fail_again`);
-  - the same seed on an unchanged build gives the same steps (`a_seed_decides_every_choice`);
-  - the command and the tool answer the same steps, and write the test.
 
 ### FD23. Layout facts, assertions and lint
 

@@ -1,33 +1,33 @@
-//! Pipeline cache persistence, background worker warm-up ordering, and shared
-//! [`FramePainter`] checkout and panic recovery (`ADR-0456 §6`, `ADR-0305 §7`).
+//! What a context orders from its pipeline warm-up, and when; the driver's
+//! pipeline cache it keeps between runs; and the checkout of the shared
+//! [`FramePainter`] (ADR-0456 §6, ADR-0513 §4, ADR-0305 §7).
 
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
 use flui_painting::paint::FragmentProgram;
+use smallvec::SmallVec;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pipelines::store::PipelineStore;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::replay::{
-    pipeline_set::PipelineSet,
-    pipeline_warmup::{Warmed, WarmupStart},
-};
 use crate::{
-    blit::SurfaceBlitter,
-    device::{domain::DeviceDomain, pipeline_device::PipelineSource},
+    device::pipeline_device::PipelineSource,
     error::Result,
     executor::SlotId,
-    gpu_context::{GpuContext, slots::ContextSlot},
+    gpu_context::{
+        GpuContext,
+        pipeline_warmup::{Order, PipelineWarmup},
+        slots::ContextSlot,
+    },
     painter::FramePainter,
-    pipelines::{WarmupScope, registered::ProgramDraws},
-    replay::pipeline_library::PipelineLibrary,
+    pipelines::registered::ProgramDraws,
+    surface::slot::SlotFormats,
 };
 
 impl GpuContext {
     /// Create the driver's pipeline cache from the data `storage` kept for
-    /// this adapter, and save the cache's data there as the pipeline worker
-    /// builds (ADR-0456 §6), off the frame path. A driver without a disk
+    /// this adapter, and save the cache's data there as the warm-up
+    /// builds (ADR-0513 §4), off the frame path. A driver without a disk
     /// cache of its own (Android's Vulkan drivers) then compiles a pipeline
     /// once, not at every launch.
     ///
@@ -72,103 +72,99 @@ impl GpuContext {
         self.pipeline_store = PipelineStore::cold(self.domain.device(), &adapter, storage);
     }
 
-    /// What the context's pipelines are created from: its driver's pipeline
-    /// cache, where the device has one, and the device's shader modules.
+    /// Where the context's pipelines are found: its driver's pipeline cache,
+    /// where the device has one, and the device's table of what is built.
     pub(super) fn pipeline_source(&self) -> PipelineSource {
         #[cfg(not(target_arch = "wasm32"))]
         let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
         // WebGPU has no pipeline cache.
         #[cfg(target_arch = "wasm32")]
         let cache = None;
-        PipelineSource::new(cache, self.domain.shader_modules())
+        PipelineSource::new(cache, self.domain.pipeline_table())
     }
 
-    /// Orders from the context's worker what it lacks of `format`'s
-    /// pipelines, to `scope` (ADR-0456 §6). wasm32 builds between frames
-    /// instead ([`GpuContext::step_warmup`]).
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            clippy::unused_self,
-            clippy::needless_pass_by_ref_mut,
-            reason = "wasm32 has no thread to warm pipelines on; `step_warmup` builds them"
+    fn new_warmup(&self) -> PipelineWarmup {
+        PipelineWarmup::new(
+            Arc::clone(&self.domain),
+            self.pipeline_source(),
+            self.programs.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            self.pipeline_store.clone(),
+            self.can_mipmap_wide,
         )
-    )]
-    pub(crate) fn warm_pipelines(&mut self, format: wgpu::TextureFormat, scope: WarmupScope) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.rebuilding || self.domain.is_lost() {
-                return;
-            }
-            let has_library = self.painter.is_some() || self.pipelines.is_some();
-            let has_format = self.library_mut().is_some_and(|held| held.has(format));
-            let (coming, reached) = self.warmup.as_ref().map_or((false, false), |warmup| {
-                let coming = warmup.owes(format) && (has_library || warmup.owes_library());
-                (coming, warmup.covers(format, scope))
-            });
-            let lacks = !has_format && !coming;
-            let widens = !reached && (scope == WarmupScope::EveryKey || !has_format);
-            if !lacks && !widens {
-                return;
-            }
-            if self.warmup.is_none() {
-                #[cfg(test)]
-                let refused = self.faults.worker_thread_refused;
-                #[cfg(not(test))]
-                let refused = false;
-                let can_mipmap_wide = self.can_mipmap_wide;
-                self.warmup = (!refused)
-                    .then(|| {
-                        crate::replay::pipeline_warmup::PipelineWarmup::start(
-                            Arc::clone(&self.domain),
-                            self.pipeline_store.clone(),
-                            can_mipmap_wide,
-                        )
-                    })
-                    .flatten();
-            }
-            let mipmaps = self.library_mut().map(|held| held.mipmaps().clone());
-            let held = self
-                .library_mut()
-                .and_then(|held| held.set(format).map(PipelineSet::to_grow));
-            let Some(warmup) = self.warmup.as_mut() else {
-                return;
-            };
-            #[cfg(test)]
-            if self.faults.take_warmup_panic() {
-                warmup.panic_in_next_order();
-            }
-            let start = if let Some(held) = held {
-                WarmupStart::Held(Box::new(held), mipmaps)
-            } else if has_library || warmup.owes_library() {
-                WarmupStart::Set(mipmaps)
-            } else {
-                WarmupStart::Library
-            };
-            let scope = if reached {
-                WarmupScope::FirstFrame
-            } else {
-                scope
-            };
-            warmup.set_programs(&self.programs);
-            let ordered = warmup.order(format, scope, start);
-            #[cfg(test)]
-            if ordered && !has_format {
-                self.faults.builds.pipeline_sets += 1;
-            }
-            #[cfg(not(test))]
-            let _ = ordered;
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = (format, scope);
     }
 
-    /// Orders the pipelines the frames of `slot` draw with, containing and
-    /// logging any panic so a slot's attach, restore, or configure outcome is
-    /// never unwound by optional background warm-up.
+    /// Queues `orders` for the warm-up, which the device's first order makes
+    /// (ADR-0513 §4); nothing while the device is lost or being replaced.
+    pub(super) fn order(&mut self, orders: impl IntoIterator<Item = Order>) {
+        // A warm-up keeps the driver's cache it was made with, which may be
+        // loaded after a program is registered: with nothing to order there
+        // is none yet.
+        let mut orders = orders.into_iter().peekable();
+        if orders.peek().is_none() || self.rebuilding || self.domain.is_lost() {
+            return;
+        }
+        if self.warmup.is_none() {
+            #[cfg_attr(
+                not(all(test, not(target_arch = "wasm32"))),
+                expect(unused_mut, reason = "a test has its threads refused")
+            )]
+            let mut warmup = self.new_warmup();
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            if self.faults.warmup_threads_refused {
+                warmup.refuse_threads();
+            }
+            self.warmup = Some(warmup);
+        }
+        let Some(warmup) = self.warmup.as_mut() else {
+            return;
+        };
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if self.faults.take_warmup_panic() {
+            warmup.panic_in_next_entry();
+        }
+        warmup.order(orders);
+    }
+
+    /// Orders the pipelines the frames of `slot` draw with, read from what
+    /// its surface offers before the first frame. A panic is logged and
+    /// discarded: no attach, restore or configure fails for the warm-up.
     pub(super) fn warm_slot(&mut self, slot: SlotId) {
+        self.warm_contained(|context| {
+            #[cfg(test)]
+            assert!(
+                !context.faults.take_slot_warmup_panic(),
+                "injected panic warming a slot's pipelines"
+            );
+            let formats = match context.slots.get(slot).map(|record| &record.target) {
+                Some(ContextSlot::Offscreen(entry)) => Some(SlotFormats {
+                    working: entry.format,
+                    presented: entry.format,
+                }),
+                Some(ContextSlot::Window(_)) => context
+                    .window_slot(slot)
+                    .and_then(|(window, gpu)| window.expected_formats(&gpu)),
+                None => None,
+            };
+            if let Some(formats) = formats {
+                context.order_formats(slot, formats);
+            }
+        });
+    }
+
+    /// Orders what the frames of the window `slot` draw with in `formats`,
+    /// the ones it is about to draw in. It costs a few comparisons where they
+    /// were ordered before.
+    pub(super) fn warm_frame(&mut self, slot: SlotId, formats: SlotFormats) {
+        self.warm_contained(|context| context.order_formats(slot, formats));
+    }
+
+    fn warm_contained(&mut self, order: impl FnOnce(&mut Self)) {
+        if self.rebuilding || self.domain.is_lost() {
+            return;
+        }
         let mut caught = FirstPanic::new();
-        caught.contain(|| self.order_slot(slot));
+        caught.contain(|| order(self));
         if let Some(payload) = caught.into_payload() {
             crate::pipelines::discard_logged(
                 payload,
@@ -177,211 +173,118 @@ impl GpuContext {
         }
     }
 
-    fn order_slot(&mut self, slot: SlotId) {
-        if self.rebuilding || self.domain.is_lost() {
-            return;
-        }
-        #[cfg(test)]
-        assert!(
-            !self.faults.take_slot_warmup_panic(),
-            "injected panic warming a slot's pipelines"
-        );
-        if let Some(ContextSlot::Offscreen(entry)) =
-            self.slots.get(slot).map(|record| &record.target)
-        {
-            let format = entry.format;
-            let has_overlays = !entry.debug_overlays().is_empty();
-            self.warm_pipelines(format, WarmupScope::FirstFrame);
-            if has_overlays {
-                self.warm_overlay_pipeline(format);
-            }
-            return;
-        }
-        let Some((formats, has_overlays)) = self.window_slot(slot).and_then(|(window, gpu)| {
-            window
-                .expected_formats(&gpu)
-                .map(|formats| (formats, !window.debug_overlays().is_empty()))
-        }) else {
+    /// Orders what `slot` draws with in `formats`. An offscreen slot's frames
+    /// build what they use, apart from the registered programs and the
+    /// overlays: a test or a capture draws a few.
+    fn order_formats(&mut self, slot: SlotId, formats: SlotFormats) {
+        let Some(record) = self.slots.get_mut(slot) else {
             return;
         };
-        self.warm_pipelines(formats.working, WarmupScope::EveryKey);
-        if self.blit.is_none() {
-            let source = self.pipeline_source();
-            self.blit = Some(SurfaceBlitter::with_domain(
-                Arc::clone(&self.domain),
-                source,
-            ));
-        }
-        if let Some(blit) = self.blit.as_mut() {
-            blit.warm_format(formats.presented);
-            if has_overlays {
-                blit.warm_overlay_format(formats.presented);
-            }
-        }
-    }
-
-    pub(super) fn warm_overlay_pipeline(&mut self, format: wgpu::TextureFormat) {
-        if self.rebuilding || self.domain.is_lost() {
-            return;
-        }
-        if self.blit.is_none() {
-            let source = self.pipeline_source();
-            self.blit = Some(SurfaceBlitter::with_domain(
-                Arc::clone(&self.domain),
-                source,
-            ));
-        }
-        if let Some(blit) = self.blit.as_mut() {
-            blit.warm_overlay_format(format);
+        let changed = record.formats.replace(formats) != Some(formats);
+        let (is_window, overlays) = match &record.target {
+            ContextSlot::Window(window) => (true, window.debug_overlays()),
+            ContextSlot::Offscreen(entry) => (false, entry.debug_overlays()),
+        };
+        let has_overlays = !overlays.is_empty();
+        let programs = Order::Programs(formats.working, self.programs.version());
+        let of_window = [
+            Order::Presentation(formats.presented),
+            Order::Frames(formats.working),
+        ];
+        let overlays = Order::Overlays(formats.presented);
+        // In one call, so that the threads of a new warm-up do not run out between two of them.
+        self.order(
+            std::iter::once(programs)
+                .chain(of_window.into_iter().filter(|_| is_window))
+                .chain(has_overlays.then_some(overlays)),
+        );
+        if changed {
+            self.forget_undrawn_formats();
         }
     }
 
-    /// Takes what the worker has built since the last frame without waiting,
-    /// waiting only while the worker owes what this frame cannot draw without.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn adopt_warmed(&mut self, format: wgpu::TextureFormat) {
-        loop {
-            let has_library = self.painter.is_some() || self.pipelines.is_some();
-            let has_format = self.library_mut().is_some_and(|held| held.has(format));
-            let Some(warmup) = self.warmup.as_mut() else {
-                return;
-            };
-            let needed =
-                (!has_library && warmup.owes_library()) || (!has_format && warmup.owes(format));
-            let warmed = if needed { warmup.wait() } else { warmup.poll() };
-            let Some(warmed) = warmed else {
-                return;
-            };
-            self.take_warmed(warmed);
+    /// The formats the attached slots draw in, and the one a renderer without
+    /// a slot yet said it will.
+    fn drawn_formats(&self) -> SmallVec<[wgpu::TextureFormat; 4]> {
+        let of_slots = self
+            .slots
+            .iter()
+            .filter_map(|(_, record)| record.formats)
+            .flat_map(|formats| [formats.working, formats.presented]);
+        self.capture_format.into_iter().chain(of_slots).collect()
+    }
+
+    /// Says that captures will be taken in `format`, so that a program
+    /// registered before the first of them is built for it.
+    pub(crate) fn expect_captures(&mut self, format: wgpu::TextureFormat) {
+        self.capture_format = Some(format);
+    }
+
+    /// Lets the queue go of the formats no slot draws in any more.
+    pub(super) fn forget_undrawn_formats(&mut self) {
+        let formats = self.drawn_formats();
+        if let Some(warmup) = self.warmup.as_mut() {
+            warmup.keep_formats(&formats);
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    #[expect(
-        clippy::unused_self,
-        clippy::needless_pass_by_ref_mut,
-        reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
-    )]
-    fn adopt_warmed(&mut self, _format: wgpu::TextureFormat) {}
+    /// Orders the registered programs in every format a slot draws in.
+    fn order_programs(&mut self) {
+        let version = self.programs.version();
+        let formats: SmallVec<[wgpu::TextureFormat; 4]> = self
+            .slots
+            .iter()
+            .filter_map(|(_, record)| record.formats)
+            .map(|formats| formats.working)
+            .chain(self.capture_format)
+            .collect();
+        self.order(
+            formats
+                .into_iter()
+                .map(|format| Order::Programs(format, version)),
+        );
+    }
 
-    /// Waits for every library and set the worker owes and takes them, so
-    /// the sets a registration builds into are every set an earlier order
-    /// asked for: an answer to an order sent before the registration
-    /// carries the list of that order (ADR-0456 §1). A panic of the worker
-    /// is logged and discarded: the frames build what it had not reached.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn take_owed(&mut self) {
-        let mut caught = FirstPanic::new();
-        caught.contain(|| {
-            while let Some(warmup) = self.warmup.as_mut()
-                && warmup.owes_a_first_set()
-                && let Some(warmed) = warmup.wait()
-            {
-                self.take_warmed(warmed);
-            }
-        });
-        if let Some(payload) = caught.into_payload() {
-            crate::pipelines::discard_logged(
-                payload,
-                "the pipeline warm-up panicked; frames build the pipelines it had not reached",
-            );
+    /// Orders for every slot what its frames draw with on a device that has
+    /// just been installed.
+    pub(super) fn warm_every_slot(&mut self) {
+        let attached: Vec<SlotId> = self.slots.iter().map(|(id, _)| id).collect();
+        for slot in attached {
+            self.warm_slot(slot);
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn take_warmed(&mut self, warmed: Warmed) {
-        let programs = self.programs.clone();
-        match warmed {
-            Warmed::Library(mut library) => {
-                library.adopt_programs(&programs);
-                if let Some(painter) = self.painter.as_mut() {
-                    painter.adopt_library(library);
-                } else if let Some(held) = self.pipelines.as_mut() {
-                    held.adopt_library(library);
-                } else {
-                    self.pipelines = Some(library);
-                }
-            }
-            Warmed::Set(format, mut set) => {
-                set.adopt_programs(&programs);
-                match self.library_mut() {
-                    Some(held) => held.adopt(format, *set),
-                    None => drop(set),
-                }
-            }
-            #[cfg(test)]
-            Warmed::Settled(_) => {}
+    /// Orders once more what every slot draws in, on the device whose table
+    /// was emptied and whose warm-up was let go with it.
+    pub(super) fn order_again(&mut self) {
+        let drawn: SmallVec<[(SlotId, SlotFormats); 4]> = self
+            .slots
+            .iter()
+            .filter_map(|(id, record)| Some((id, record.formats?)))
+            .collect();
+        for (slot, formats) in drawn {
+            self.warm_frame(slot, formats);
         }
     }
 
-    fn library_mut(&mut self) -> Option<&mut PipelineLibrary> {
-        match self.painter.as_mut() {
-            Some(painter) => Some(painter.pipelines_mut()),
-            None => self.pipelines.as_mut(),
-        }
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn seed_unwarmed_library(&mut self, format: wgpu::TextureFormat) {
-        let library =
-            PipelineLibrary::on_frame(self.domain.device(), &self.pipeline_source(), format);
-        let _ = library.take_pipeline_builds();
-        self.pipelines = Some(library);
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn select_library_format(&mut self, format: wgpu::TextureFormat) {
-        let domain = Arc::clone(&self.domain);
-        if let Some(library) = self.library_mut() {
-            library.select(domain.device(), format);
-            let _ = library.take_pipeline_builds();
-        }
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn take_library_pipeline_builds(&mut self) -> u32 {
-        self.library_mut()
-            .as_deref()
-            .map_or(0, PipelineLibrary::take_pipeline_builds)
-    }
-
-    #[inline(never)]
-    fn build_painter(
-        domain: Arc<DeviceDomain>,
-        pipelines: &mut Option<PipelineLibrary>,
-        size: (u32, u32),
-    ) -> Box<FramePainter> {
-        Box::new(FramePainter::with_pipelines(domain, pipelines, size))
-    }
-
-    /// Check out the shared painter retargeted to `format` and `size`,
-    /// ordering and adopting warmed pipelines first (ADR-0456 §5, §6).
+    /// Check out the shared painter retargeted to `format` and `size`.
     pub(super) fn take_painter(
         &mut self,
         format: wgpu::TextureFormat,
         size: (u32, u32),
-        scope: WarmupScope,
     ) -> Box<FramePainter> {
-        self.warm_pipelines(format, scope);
-        self.adopt_warmed(format);
         if self.painter.is_none() {
             #[cfg(test)]
             {
                 self.faults.builds.glyph_atlases += 1;
             }
-            if self.pipelines.is_none() {
-                #[cfg(test)]
-                {
-                    self.faults.builds.pipeline_sets += 1;
-                }
-                self.pipelines = Some(PipelineLibrary::on_frame(
-                    self.domain.device(),
-                    &self.pipeline_source(),
-                    format,
-                ));
-            }
-            let mut painter =
-                Self::build_painter(Arc::clone(&self.domain), &mut self.pipelines, size);
+            let mut painter = Box::new(FramePainter::with_source(
+                Arc::clone(&self.domain),
+                self.pipeline_source(),
+                self.programs.clone(),
+                format,
+                size,
+            ));
             // A painter after a panicked one takes over the ledger that still
             // counts the windows' retained images.
             if let Some(kept) = self.kept_memory.take() {
@@ -391,7 +294,7 @@ impl GpuContext {
             self.painter = Some(painter);
             #[cfg(test)]
             if self.faults.take_setup_refusal() {
-                super::faults::refused_allocation(self.domain.device());
+                crate::tests::support::refused_allocation(self.domain.device());
             }
         }
         let painter = self
@@ -403,26 +306,18 @@ impl GpuContext {
             !self.faults.take_setup_panic(),
             "injected panic in a frame's painter setup"
         );
-        #[cfg(test)]
-        let sets_before = painter.pipeline_sets_built();
-        // A set the frame or the worker built before a registration takes
-        // the list here; what it lacks of it, the draw builds.
-        painter.pipelines_mut().adopt_programs(&self.programs);
         painter.retarget(format);
         // A window frame sets its window's headroom; any other frame has none.
         painter.sample_images_for(1.0);
-        #[cfg(test)]
-        {
-            self.faults.builds.pipeline_sets += painter.pipeline_sets_built() - sets_before;
-        }
         self.painter
             .take()
             .expect("BUG: the painter was put in place above")
     }
 
-    /// Drop `painter`, whose frame unwound, and keep its pipelines for the
-    /// next painter under `caught` (ADR-0305 §7).
-    pub(super) fn keep_pipelines(
+    /// Drops `painter`, whose frame unwound, under `caught`, and keeps the
+    /// ledger that counts the windows' retained images. Its pipelines are
+    /// the device's: the next painter finds them (ADR-0513 §2).
+    pub(super) fn drop_torn_painter(
         &mut self,
         mut painter: Box<FramePainter>,
         caught: &mut FirstPanic,
@@ -433,28 +328,24 @@ impl GpuContext {
         self.kept_memory = Some(painter.take_surviving_ledger());
         #[cfg(test)]
         let cleanup_panics = self.faults.take_cleanup_panic();
-        self.pipelines = caught.contain(|| {
-            let pipelines = painter.into_pipelines();
+        caught.contain(|| {
+            drop(painter);
             #[cfg(test)]
             assert!(!cleanup_panics, "injected panic dropping a torn painter");
-            pipelines
         });
     }
 
-    /// Registers `draws`' program, whose pipelines this context builds ahead
-    /// of the frames that draw it, in every format it draws to, and keeps
-    /// through a memory trim and a device rebuild until
-    /// [`Self::unregister_fragment_program`] (ADR-0456 §1). Draws of a
-    /// program registered before take its place, and the pipelines only
-    /// the earlier draws asked for go.
+    /// Registers `draws`' program, whose pipelines are built ahead of the
+    /// frames that draw it, in every format a slot of this context draws in,
+    /// and kept through a memory trim and a device rebuild until
+    /// [`Self::unregister_fragment_program`] (ADR-0513 §5). Draws of a
+    /// program registered before take its place, and the pipelines only the
+    /// earlier draws asked for go.
     ///
-    /// The sets this context holds build the pipelines now, after the sets
-    /// the pipeline worker still owes them arrive; a panic of the worker
-    /// found while waiting is logged and discarded, and the frames build
-    /// what it had not reached. Every set made later (a new format's, a
-    /// rebuilt device's) carries them when the worker hands it over, or
-    /// keeps each with the registration from the frame that first draws it
-    /// where no worker serves the context.
+    /// It builds nothing and waits for nothing: the pipelines go to the head
+    /// of the warm-up's queue, and a frame that draws the program before its
+    /// turn waits for the build under way or builds it. On the web
+    /// [`Self::step_warmup`] builds them.
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
@@ -472,139 +363,55 @@ impl GpuContext {
                 reason: "the device binds no fragment program".to_owned(),
             });
         }
-        self.programs = self.programs.with(draws)?;
-        if self.rebuilding || self.domain.is_lost() {
-            return Ok(());
-        }
-        // The sets an order sent before this registration answers with carry
-        // that order's list: they are taken first, so the build below
-        // reaches them (ADR-0456 §1).
-        #[cfg(not(target_arch = "wasm32"))]
-        self.take_owed();
-        self.hand_programs_on();
-        let domain = Arc::clone(&self.domain);
-        match self.library_mut() {
-            Some(library) => library.build_programs(domain.device()),
-            None => Ok(()),
-        }
+        self.programs.register(draws)?;
+        self.follow_registrations();
+        self.order_programs();
+        Ok(())
     }
 
     /// Lets go of `program`'s registration and the pipelines it kept;
     /// nothing when it is not registered. A frame that draws it again builds
-    /// what it draws with. It waits for nothing: a set the worker hands
-    /// over later takes the list as the context adopts it.
+    /// what it draws with.
     pub fn unregister_fragment_program(&mut self, program: &FragmentProgram) {
-        self.programs = self.programs.without(program.id());
-        if self.rebuilding || self.domain.is_lost() {
-            return;
-        }
-        self.hand_programs_on();
+        self.programs.unregister(program.id());
+        self.follow_registrations();
     }
 
-    /// Gives the registered list to the worker's next orders and to every
-    /// set this context holds, building nothing.
-    fn hand_programs_on(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(warmup) = self.warmup.as_mut() {
-            warmup.set_programs(&self.programs);
-        }
-        let programs = self.programs.clone();
-        if let Some(library) = self.library_mut() {
-            library.adopt_programs(&programs);
+    /// Has the painter let go of the pipelines the list asks for no more, and
+    /// hand it those it built before a program was registered.
+    fn follow_registrations(&mut self) {
+        if let Some(painter) = self.painter.as_mut() {
+            painter.pipelines_mut().follow_registrations();
         }
     }
 
-    /// Builds, for about `budget`, what the sets this context holds left to
-    /// first use, where no worker builds it: on wasm32, which has no thread,
-    /// and on a context whose worker the OS refused or that ended
-    /// (ADR-0456 §4). A call builds at least one pipeline when any is left,
-    /// and answers whether it stopped before the end of the lists; a context
-    /// a worker serves builds nothing here and answers `false`.
+    /// Builds, for about `budget`, what the context's slots ordered and no
+    /// thread builds: on wasm32, which has none, and where the system refused
+    /// every one (ADR-0513 §6). A call builds at least one pipeline that was
+    /// not ready, when any is left, and answers whether anything is left; a
+    /// context whose threads take the queue builds nothing here and answers
+    /// `false`.
     ///
     /// On wasm32 the executor's turn that drew calls it with a 2 ms budget.
     pub fn step_warmup(&mut self, budget: web_time::Duration) -> bool {
         if self.rebuilding || self.domain.is_lost() {
             return false;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self
-                .warmup
-                .as_ref()
-                .is_some_and(crate::replay::pipeline_warmup::PipelineWarmup::serves)
-            {
-                return false;
-            }
-            while let Some(warmed) = self
-                .warmup
-                .as_mut()
-                .and_then(crate::replay::pipeline_warmup::PipelineWarmup::poll)
-            {
-                self.take_warmed(warmed);
-            }
+        self.warmup
+            .as_mut()
+            .is_some_and(|warmup| warmup.step(budget))
+    }
+
+    /// Orders what a window drawing in `format` would, for a warm-up that
+    /// starts no thread, and the programs registered from now on.
+    #[cfg(feature = "testing")]
+    pub(crate) fn order_frames_on_no_thread(&mut self, format: wgpu::TextureFormat) {
+        if self.warmup.is_none() {
+            self.warmup = Some(self.new_warmup().without_threads());
         }
-        let can_mipmap_wide = self.can_mipmap_wide;
-        let already_complete = match self.library_mut() {
-            Some(library) => {
-                if library.is_deferred_complete(can_mipmap_wide) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let needs_save = library.take_unsaved_builds();
-                    #[cfg(target_arch = "wasm32")]
-                    let needs_save = false;
-                    Some(needs_save)
-                } else {
-                    None
-                }
-            }
-            None => return false,
-        };
-        if let Some(needs_save) = already_complete {
-            #[cfg(not(target_arch = "wasm32"))]
-            if needs_save {
-                PipelineStore::save_contained(&self.domain, self.pipeline_store.as_ref());
-            }
-            #[cfg(target_arch = "wasm32")]
-            let _ = needs_save;
-            return false;
-        }
-        let started = web_time::Instant::now();
-        let domain = Arc::clone(&self.domain);
-        let device = domain.device();
-        let mut built = false;
-        if let Some(library) = self.library_mut() {
-            while library.mipmaps().warm_next(device, can_mipmap_wide) {
-                built = true;
-                #[cfg(not(target_arch = "wasm32"))]
-                library.mark_unsaved_builds();
-                if started.elapsed() >= budget {
-                    return true;
-                }
-            }
-            for set in library.sets_mut() {
-                if set.is_deferred_complete() {
-                    continue;
-                }
-                for which in set.deferred(device) {
-                    if built && started.elapsed() >= budget {
-                        return true;
-                    }
-                    if set.build_deferred(device, which) > 0 {
-                        built = true;
-                    }
-                }
-                set.mark_deferred_complete();
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if built {
-                    library.mark_unsaved_builds();
-                }
-                if library.take_unsaved_builds() {
-                    PipelineStore::save_contained(&domain, self.pipeline_store.as_ref());
-                }
-            }
-        }
-        false
+        self.expect_captures(format);
+        self.order_programs();
+        self.order([Order::Frames(format)]);
     }
 }
 

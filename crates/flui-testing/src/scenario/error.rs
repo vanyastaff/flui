@@ -84,7 +84,7 @@ pub enum TestError {
     #[non_exhaustive]
     Agent {
         /// The protocol's error object.
-        error: Box<ErrorObject>,
+        error: ErrorObject,
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
@@ -106,7 +106,7 @@ pub enum TestError {
     #[non_exhaustive]
     NotSupported {
         /// The protocol's error object.
-        error: Box<ErrorObject>,
+        error: ErrorObject,
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
@@ -205,7 +205,7 @@ impl TestError {
             }
             CallError::Failed(error) => Self::Agent { error, diagnosis },
             other => Self::Agent {
-                error: Box::new(ErrorObject::new(ErrorCode::Platform, other.to_string())),
+                error: ErrorObject::new(ErrorCode::Platform, other.to_string()),
                 diagnosis,
             },
         }

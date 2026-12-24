@@ -137,7 +137,7 @@ impl<P> Request<P> {
     /// # Errors
     ///
     /// `stale`, retry `never`, naming the run the request is meant for as a `process` handle.
-    pub fn check_run(&self, run: Epoch) -> Result<(), Box<ErrorObject>> {
+    pub fn check_run(&self, run: Epoch) -> Result<(), ErrorObject> {
         match self.epoch {
             Some(meant) if meant != run => {
                 let message = format!(
@@ -145,9 +145,7 @@ impl<P> Request<P> {
                      handles are its own"
                 );
                 let refusal = ErrorObject::new(ErrorCode::Stale, message);
-                Err(Box::new(
-                    refusal.handle(HandleKind::Process, meant.to_string()),
-                ))
+                Err(refusal.handle(HandleKind::Process, meant.to_string()))
             }
             _ => Ok(()),
         }
@@ -223,7 +221,7 @@ pub enum ServerLine<R> {
         )]
         id: Option<RequestId>,
         /// What went wrong.
-        error: Box<ErrorObject>,
+        error: ErrorObject,
     },
     /// A request's result: `{"id": …, "result": …}`.
     Answered {
@@ -250,7 +248,7 @@ impl<R> ServerLine<R> {
             Ok(result) => Self::Answered { id, result },
             Err(error) => Self::Failed {
                 id: Some(id),
-                error: Box::new(error),
+                error,
             },
         }
     }
@@ -258,10 +256,7 @@ impl<R> ServerLine<R> {
     /// A refusal that answers no request.
     #[must_use]
     pub fn refusal(error: ErrorObject) -> Self {
-        Self::Failed {
-            id: None,
-            error: Box::new(error),
-        }
+        Self::Failed { id: None, error }
     }
 
     /// The refusal of a line that is not a request: the answer to `id` when the line carries one
@@ -397,7 +392,7 @@ mod read {
             if let Some(error) = error {
                 return Ok(ServerLine::Failed {
                     id: id.flatten(),
-                    error: Box::new(error),
+                    error,
                 });
             }
             if let Some(result) = result {

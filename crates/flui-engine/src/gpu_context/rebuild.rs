@@ -73,23 +73,15 @@ impl GpuContext {
 
     /// Start asking for a new device on the context's instance under
     /// `ticket` (ADR-0305 §8).
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            clippy::needless_pass_by_ref_mut,
-            reason = "wasm32 has no worker to store on self and shares the backend trait signature \
-                      with native"
-        )
-    )]
     pub(super) fn request(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.requested = None;
-            // Join any warm-up still building on the lost device before a new
-            // device is created on another thread (avoids Vulkan loader races
-            // under `InstanceFlags::DEBUG`).
-            self.warmup = None;
         }
+        // Join any warm-up still building on the lost device before a new
+        // device is created on another thread (avoids Vulkan loader races
+        // under `InstanceFlags::DEBUG`).
+        self.warmup = None;
         #[cfg(test)]
         if self.faults.consume_failing_rebuild() {
             return Err(Error::GpuUnavailable);
@@ -202,11 +194,7 @@ impl GpuContext {
     ) -> Vec<(SlotId, Error)> {
         self.rebuilding = true;
         self.painter = None;
-        self.pipelines = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.warmup = None;
-        }
+        self.warmup = None;
         self.blit = None;
         self.painter_reports = PainterReports::default();
         // The ledger counted the old device's objects; the windows forget
@@ -215,6 +203,7 @@ impl GpuContext {
         for (slot, record) in self.slots.iter_mut() {
             record.leave_device(slot);
         }
+        self.programs = self.programs.on_a_new_device();
         self.can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
@@ -258,10 +247,7 @@ impl GpuContext {
             }
         }
         self.rebuilding = false;
-        let attached: Vec<SlotId> = self.slots.iter().map(|(id, _)| id).collect();
-        for id in attached {
-            self.warm_slot(id);
-        }
+        self.warm_every_slot();
         let slots = &self.slots;
         let refused = self.refusals.take(|id| slots.get(id).is_some());
         // Logged once the install is committed: a subscriber is code the

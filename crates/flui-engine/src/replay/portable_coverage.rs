@@ -1,7 +1,7 @@
 //! One ordered draw isolated into independent paint and geometric coverage.
 use crate::{
-    device::RenderTarget,
     device::domain::PreparedCost,
+    device::{RenderTarget, pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
     error::{Error, Result},
     pixel_space::TexelRect,
     resources::GpuResources,
@@ -11,7 +11,7 @@ use flui_painting::paint::BlendMode;
 
 #[derive(Clone)]
 pub(crate) struct PortableCoveragePipeline {
-    layout: wgpu::BindGroupLayout,
+    layout: GroupLayout,
     pipeline: wgpu::RenderPipeline,
     format: wgpu::TextureFormat,
 }
@@ -24,11 +24,7 @@ impl PortableCoveragePipeline {
         crate::pipelines::variants::validate_portable_coverage_limits(device, format)
     }
 
-    pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
-        format: wgpu::TextureFormat,
-    ) -> Self {
-        let device = gpu.device();
+    pub(crate) fn new(gpu: PipelineDevice<'_>, format: wgpu::TextureFormat) -> Self {
         let mut entries = Vec::with_capacity(4);
         for binding in 0..3 {
             entries.push(wgpu::BindGroupLayoutEntry {
@@ -52,47 +48,43 @@ impl PortableCoveragePipeline {
             },
             count: None,
         });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Portable Coverage Composite"),
-            entries: &entries,
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Portable Coverage Composite"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
+        let layout = gpu.bind_group_layout("Portable Coverage Composite", &entries);
+        let pipeline_layout = gpu.pipeline_layout("Portable Coverage Composite", &[Some(&layout)]);
         let shader = gpu.shader_module(
             "Portable Coverage Composite",
             crate::shaders::PORTABLE_COVERAGE,
         );
-        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Portable Coverage Composite"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &crate::shaders::clamp_plus_constant(format),
-                    ..Default::default()
+        let pipeline = gpu.render_pipeline(
+            &pipeline_layout,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("Portable Coverage Composite"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &crate::shaders::clamp_plus_constant(format),
+                        ..Default::default()
+                    },
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        );
         Self {
             layout,
             pipeline,

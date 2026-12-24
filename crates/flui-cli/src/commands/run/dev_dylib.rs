@@ -39,6 +39,7 @@ use super::launch;
 use crate::build::source_paths;
 use crate::build::util::cargo_config;
 use crate::build::util::cargo_messages::BuiltLibrary;
+use crate::interrupt::Stop;
 
 pub(crate) mod image_compile;
 mod manifest;
@@ -574,10 +575,11 @@ impl Builds<'_> {
     /// When a build fails, the workspace cannot be written, or a crate's units differ.
     pub(crate) fn dev_dylib(&self, plan: &Plan) -> Result<DevDylib, DevDylibError> {
         let library = self.library("build")?;
-        let application = launch::messages(library).map_err(|errors| DevDylibError::Build {
-            what: "application's library",
-            errors,
-        })?;
+        let application =
+            launch::messages(library, &Stop::default()).map_err(|errors| DevDylibError::Build {
+                what: "application's library",
+                errors,
+            })?;
         let target_output = self.target_dir().join(self.host);
         let features = units::target_features(&application.libraries, &target_output);
         if plan
@@ -603,9 +605,11 @@ impl Builds<'_> {
             .arg("--manifest-path")
             .arg(dir.join("Cargo.toml"))
             .args(["-p", LAUNCHER_PACKAGE]);
-        let built = launch::messages(launcher).map_err(|errors| DevDylibError::Build {
-            what: DYLIB_BUILD,
-            errors,
+        let built = launch::messages(launcher, &Stop::default()).map_err(|errors| {
+            DevDylibError::Build {
+                what: DYLIB_BUILD,
+                errors,
+            }
         })?;
         units::check(
             &application.libraries,
@@ -691,9 +695,11 @@ impl Builds<'_> {
         search.push(units);
         rustc.extend(["-L".into(), search]);
         let built =
-            launch::messages_passing(image, &rustc).map_err(|errors| DevDylibError::Build {
-                what: "application's image",
-                errors,
+            launch::messages_passing(image, &rustc, &Stop::default()).map_err(|errors| {
+                DevDylibError::Build {
+                    what: "application's image",
+                    errors,
+                }
             })?;
         let suffix = std::env::consts::DLL_SUFFIX;
         built

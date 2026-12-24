@@ -1266,7 +1266,8 @@ fn what_shortening_came_upon_is_kept_when_the_app_starts_no_more() {
 }
 
 /// The runs a failure may take are spent on it and no more, and what is left says that it may not be the
-/// fewest steps; the time given ends the exploration as its steps do.
+/// fewest steps, and so is the time, whose end cuts off the run under way; the time given for the search ends
+/// it as its steps do.
 #[test]
 fn an_exploration_keeps_to_what_it_is_given() {
     let explored = shop(Defect::EmptyingThree)
@@ -1278,6 +1279,31 @@ fn an_exploration_keeps_to_what_it_is_given() {
         panic!("one failure: {explored}");
     };
     assert_eq!((found.runs, found.is_minimal), (4, false), "{explored}");
+    let hasty = shop(Defect::EmptyingThree)
+        .steps(1000)
+        .shortening_for(Duration::ZERO)
+        .run()
+        .expect("the shop is explored");
+    let [found] = hasty.found.as_slice() else {
+        panic!("one failure: {hasty}");
+    };
+    assert_eq!((found.runs, found.is_minimal), (0, false), "{hasty}");
+    assert_eq!(found.again.runs, 0, "{hasty}");
+    // Time for a look or two, where the failure takes four steps.
+    let cut_off = shop(Defect::EmptyingThree)
+        .steps(1000)
+        .shortening_for(Duration::from_millis(30))
+        .holds("it takes its time", |_| {
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(())
+        })
+        .run()
+        .expect("the shop is explored");
+    let [found] = cut_off.found.as_slice() else {
+        panic!("one failure: {cut_off}");
+    };
+    assert!(found.runs <= 1 && !found.is_minimal, "{cut_off}");
+    assert_eq!(found.again.runs, 0, "a run cut off says nothing: {cut_off}");
     let timed = shop(Defect::Nothing)
         .lasting(Duration::ZERO)
         .run()

@@ -9,7 +9,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::cli_test_processes::{Run, package, run, run_with, text};
+#[cfg(unix)]
+use super::cli_test_processes::run_with;
+use super::cli_test_processes::{Run, package, run, text};
 
 /// It declares and holds no line of its own.
 const LIBRARY: &str = r#"pub mod never;

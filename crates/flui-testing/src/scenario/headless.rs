@@ -385,7 +385,7 @@ impl<S> Headless<S> {
             .expect("BUG: an open headless window reports the metrics it was opened with")
             .scale();
         if let Err(refused) = WindowMetrics::from_logical(to.get(), scale) {
-            return Err(CallError::failed(ErrorObject::new(
+            return Err(CallError::Failed(ErrorObject::new(
                 ErrorCode::InvalidArgument,
                 format!("the window cannot be resized to {to:?}: {refused}"),
             )));
@@ -608,7 +608,7 @@ fn audit(
 
 /// What a call after the end of the test answers.
 fn ended() -> CallError {
-    CallError::failed(ErrorObject::new(
+    CallError::Failed(ErrorObject::new(
         ErrorCode::Gone,
         "the test has ended: its window is closed",
     ))
@@ -627,7 +627,7 @@ impl Connection for Headless<Observed> {
         let repeats = M::repeats(&params);
         let lease = self.attached.lease.as_ref().ok_or_else(ended)?;
         let mut answer: AgentAnswer<M::Output> =
-            lease.call::<M>(params).map_err(CallError::failed)?;
+            lease.call::<M>(params).map_err(CallError::Failed)?;
         let host = self.host_mut()?;
         host.owner_turn();
         // A read the turn answered runs no frame (ADR-0400 §4).
@@ -640,7 +640,7 @@ impl Connection for Headless<Observed> {
             answered
         });
         match answered {
-            Some(answered) => answered.map_err(CallError::failed),
+            Some(answered) => answered.map_err(CallError::Failed),
             None => Err(self.unanswered(!repeats)),
         }
     }
@@ -733,7 +733,7 @@ impl Ends for Headless<Unobserved> {
         let window = self.window;
         let host = self.host.as_mut().ok_or_else(ended)?;
         host.play(actions)
-            .map_err(|refused| CallError::failed(refused.into_error(window)))?;
+            .map_err(|refused| CallError::Failed(refused.into_error(window)))?;
         host.owner_turn();
         Ok(())
     }

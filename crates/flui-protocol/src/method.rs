@@ -621,6 +621,13 @@ macro_rules! __method_table {
             /// What the application that runs was configured with.
             AppConfig = "app.config", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::app::AppConfigReading;
+            /// Look for what goes wrong in the application where nobody tried: build it as its sources
+            /// are now, start it afresh as often as that takes and use it as somebody would who tries
+            /// everything, until a failure is found or the time is over. Answers with the failure, the
+            /// fewest steps to it and a Rust test that takes them. The app that runs is left alone, but
+            /// what the application writes to files or sends is written and sent.
+            AppExplore = "app.explore", Supervisor, Destructive, leaves nothing, Control,
+                $crate::explore::ExploreParams => $crate::explore::ExploreReport;
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;

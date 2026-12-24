@@ -235,13 +235,6 @@ impl HeadlessHost {
     /// With a dropped-frame report the UI runtime made since the last pump, as
     /// [`pump`](Self::pump) raises it, and with the first panic of code the owner turn that
     /// delivers the lease ran.
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the window's own error object is the answer, returned once per lease"
-        )
-    )]
     pub fn lease(
         &mut self,
         window: &AgentWindow,

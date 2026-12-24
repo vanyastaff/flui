@@ -33,7 +33,7 @@ struct OpenPass<'e, 'g> {
     pass: CountedPass<'e>,
     /// The size of its attachment in texels.
     size: (u32, u32),
-    /// Builds a pipeline of `pipelines` a run is the first to bind.
+    /// Finds a pipeline of `pipelines` a run is the first to bind.
     device: &'g wgpu::Device,
     /// The pipelines of its attachment's format.
     pipelines: &'g mut PipelineSet,
@@ -127,7 +127,7 @@ impl ImageBindGroupCache {
         source: (&wgpu::Sampler, &wgpu::TextureView),
         range: &ImageRangeBinding,
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
+        layout: &crate::device::pipeline_table::GroupLayout,
     ) -> bool {
         if self.binding(key, generation).is_some() {
             return false;
@@ -286,17 +286,6 @@ impl GpuReplay {
 
         let sdr = resources.texture_cache().sdr_range().clone();
         for draw in &segment.cached_images {
-            if draw.filter.is_none() {
-                pipelines.ensure_texture_composite(
-                    device,
-                    TextureCompositeKey {
-                        mode: draw.mode,
-                        route: draw.route,
-                        samples: crate::device::samples::Samples::One,
-                        stroke_depth: crate::device::samples::StrokeDepth::Absent,
-                    },
-                );
-            }
             // A draw recorded against another placement of its image binds
             // nothing: its UV rectangle names texels the entry no longer holds.
             if let Some(cached) = resources
@@ -345,6 +334,7 @@ impl GpuReplay {
         let OpenPass {
             pass: render_pass,
             size,
+            device,
             pipelines,
             ..
         } = open;
@@ -401,7 +391,7 @@ impl GpuReplay {
                     stroke_depth: render_pass.stroke_depth(),
                 };
                 if active_composite != Some(composite) {
-                    render_pass.set_pipeline(pipelines.texture_composite_for(composite));
+                    render_pass.set_pipeline(pipelines.texture_composite(device, composite));
                     active_composite = Some(composite);
                 }
                 match *first_binding {
@@ -568,25 +558,6 @@ impl GpuReplay {
         // before mutating `self.texture_batch`, so any early `?` error never
         // leaves stale instances in the shared batch.
         for (lease, _, _, sampling) in draws {
-            // Built before the pass that draws with it, for the set this
-            // segment replays under, whether or not its binding is cached.
-            let (samples, stroke_depth) = (
-                crate::device::samples::Samples::One,
-                crate::device::samples::StrokeDepth::Absent,
-            );
-            if lease.chroma().is_some() {
-                let _ = pipelines.external_yuv(device, samples, stroke_depth);
-            } else {
-                pipelines.ensure_texture_composite(
-                    device,
-                    TextureCompositeKey {
-                        mode: flui_painting::paint::BlendMode::SrcOver,
-                        route: lease.descriptor().alpha.route(),
-                        samples,
-                        stroke_depth,
-                    },
-                );
-            }
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
             let needs_insert = !self
@@ -629,13 +600,7 @@ impl GpuReplay {
                         });
                         device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("Captured External YUV Binding"),
-                            layout: pipelines
-                                .external_yuv(
-                                    device,
-                                    crate::device::samples::Samples::One,
-                                    crate::device::samples::StrokeDepth::Absent,
-                                )
-                                .planes_layout(),
+                            layout: &pipelines.yuv_planes_bind_group_layout,
                             entries: &[
                                 wgpu::BindGroupEntry {
                                     binding: 0,
@@ -722,6 +687,7 @@ impl GpuReplay {
         let OpenPass {
             pass: render_pass,
             size,
+            device,
             pipelines,
             ..
         } = open;
@@ -761,16 +727,16 @@ impl GpuReplay {
                     let (samples, stroke_depth) =
                         (render_pass.samples(), render_pass.stroke_depth());
                     render_pass.set_pipeline(match route {
-                        Some(route) => pipelines.texture_composite_for(TextureCompositeKey {
-                            mode: flui_painting::paint::BlendMode::SrcOver,
-                            route,
-                            samples,
-                            stroke_depth,
-                        }),
-                        None => pipelines
-                            .external_yuv_built(samples, stroke_depth)
-                            .expect("BUG: the YUV pipeline is built when its binding is enrolled")
-                            .pipeline(),
+                        Some(route) => pipelines.texture_composite(
+                            device,
+                            TextureCompositeKey {
+                                mode: flui_painting::paint::BlendMode::SrcOver,
+                                route,
+                                samples,
+                                stroke_depth,
+                            },
+                        ),
+                        None => pipelines.external_yuv(device, samples, stroke_depth),
                     });
                     active_route = Some(route);
                 }
@@ -879,17 +845,11 @@ impl GpuReplay {
             samples: crate::device::samples::Samples::One,
             stroke_depth: crate::device::samples::StrokeDepth::Absent,
         };
-        // Ensure the pipeline is in the cache. The `&mut` borrow of
-        // `pipelines` ends at the semicolon; subsequent accesses are `&`.
-        if filter_binding.is_none() {
-            pipelines.ensure_texture_composite(device, composite);
-        }
 
         let sampler = match sampling {
             wgpu::FilterMode::Nearest => &self.nearest_sampler,
             wgpu::FilterMode::Linear => &self.linear_sampler,
         };
-        // Both of these are now `&pipelines` (shared) borrows — no conflict.
         encoder.count_bind_group_creations(1);
         let texture_bind_group = texture_bind_group(
             device,
@@ -911,7 +871,7 @@ impl GpuReplay {
         let pipeline = if filter_binding.is_some() {
             pipelines.filtered_texture_composite(device, mode, route)
         } else {
-            pipelines.texture_composite_for(composite)
+            pipelines.texture_composite(device, composite)
         };
 
         let mut render_pass = target.begin_single_sample_pass(
@@ -973,9 +933,10 @@ mod image_cache_tests {
     #[test]
     fn image_bind_group_cache_shares_atlas_pages_and_keys_each_binding_by_generation() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Image Cache Test Layout"),
-            entries: &[
+        let source = crate::device::pipeline_device::PipelineSource::default();
+        let layout = source.ahead(&device).bind_group_layout(
+            "Image Cache Test Layout",
+            &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -995,7 +956,7 @@ mod image_cache_tests {
                 ImageRangeBinding::layout_entries()[0],
                 ImageRangeBinding::layout_entries()[1],
             ],
-        });
+        );
         let sdr = ImageRangeBinding::sdr(&device, &queue);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let tex = device.create_texture(&wgpu::TextureDescriptor {

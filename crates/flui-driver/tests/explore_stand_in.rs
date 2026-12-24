@@ -79,7 +79,7 @@ fn element(window: u32, at: usize) -> ElementId {
 
 impl App {
     /// The buttons of the window `named` by a call, or the refusal of one that is gone.
-    fn window(&self, named: &Value) -> Result<(u32, &[&'static str]), Box<ErrorObject>> {
+    fn window(&self, named: &Value) -> Result<(u32, &[&'static str]), ErrorObject> {
         let shown = self
             .windows
             .iter()
@@ -88,7 +88,7 @@ impl App {
             .map(|(id, buttons)| (*id, buttons.as_slice()))
             .ok_or_else(|| {
                 let gone = ErrorObject::new(ErrorCode::Gone, "the window closed");
-                Box::new(gone.handle(HandleKind::Window, named.as_str().unwrap_or_default()))
+                gone.handle(HandleKind::Window, named.as_str().unwrap_or_default())
             })
     }
 
@@ -114,7 +114,7 @@ impl App {
         Tree::new(Preorder::under(root, below), false)
     }
 
-    fn answer(&mut self, method: &str, params: &Value) -> Result<Reply, Box<ErrorObject>> {
+    fn answer(&mut self, method: &str, params: &Value) -> Result<Reply, ErrorObject> {
         let named = params.get("window").unwrap_or(&Value::Null);
         if matches!(self.gives_out, Some((0, GivesOut::Closes))) {
             self.gives_out = None;
@@ -125,16 +125,14 @@ impl App {
         {
             return match how {
                 GivesOut::Ends | GivesOut::Closes => Ok(Reply::Close),
-                GivesOut::Hangs => {
-                    Err(refusal(ErrorCode::Timeout, "the window took nothing").into())
-                }
+                GivesOut::Hangs => Err(refusal(ErrorCode::Timeout, "the window took nothing")),
                 GivesOut::IsStuck => {
                     std::thread::sleep(Duration::from_millis(400));
-                    Err(refusal(ErrorCode::Busy, "nobody waits for this").into())
+                    Err(refusal(ErrorCode::Busy, "nobody waits for this"))
                 }
                 GivesOut::IsBusy => {
                     self.gives_out = None;
-                    Err(refusal(ErrorCode::Busy, "the tree is being written").into())
+                    Err(refusal(ErrorCode::Busy, "the tree is being written"))
                 }
             };
         }
@@ -146,7 +144,7 @@ impl App {
             _ if method == method::WindowSnapshot::NAME => {
                 if self.busy > 0 {
                     self.busy -= 1;
-                    return Err(refusal(ErrorCode::Busy, "the tree is being written").into());
+                    return Err(refusal(ErrorCode::Busy, "the tree is being written"));
                 }
                 if let Some((reads, _)) = &mut self.gives_out {
                     *reads -= 1;
@@ -197,7 +195,7 @@ impl App {
                 let window = params.pointer("/target/locator/window");
                 let (_, buttons) = self.window(window.unwrap_or(&to(&window_id(1))))?;
                 if !buttons.contains(&name) {
-                    return Err(refusal(ErrorCode::NotFound, "no such button").into());
+                    return Err(refusal(ErrorCode::NotFound, "no such button"));
                 }
                 self.pressed += 1;
                 let press = self.press;
@@ -252,7 +250,7 @@ fn start(buttons: &[&'static str], press: Press) -> flui_driver::Result<(Scripte
         ],
         Box::new(move |method, params| {
             let answer = app.answer(method, params);
-            answer.unwrap_or_else(|refused| Reply::Error(*refused))
+            answer.unwrap_or_else(Reply::Error)
         }),
     )?;
     let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))?;

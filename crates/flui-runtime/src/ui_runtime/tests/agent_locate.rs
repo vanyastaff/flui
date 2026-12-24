@@ -32,13 +32,6 @@ fn locate(ui_runtime: &UiRuntime, window: &LeasedWindow, locator: Locator) -> Ma
     answer(ui_runtime, reply).expect("the committed tree resolves a locator")
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn actionability(
     ui_runtime: &UiRuntime,
     window: &LeasedWindow,

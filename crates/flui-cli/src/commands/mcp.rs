@@ -176,7 +176,7 @@ struct Project {
 }
 
 impl Host for Project {
-    fn app(&mut self) -> Result<App, Box<ErrorObject>> {
+    fn app(&mut self) -> Result<App, ErrorObject> {
         let credentials = Credentials::find(self.session.as_deref())
             .map_err(|error| run::no_app(error.to_string()))?;
         Ok(App {
@@ -190,7 +190,7 @@ impl Host for Project {
         method: &str,
         params: Value,
         interrupt: &Interrupt,
-    ) -> Result<Value, Box<ErrorObject>> {
+    ) -> Result<Value, ErrorObject> {
         let mut run = run::connect(self.session.as_deref(), interrupt)?;
         run::call(&mut run, method, params, interrupt)
     }

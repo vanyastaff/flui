@@ -512,7 +512,7 @@ pub(crate) struct TextureCache {
     /// Whether an entry or an atlas page went since
     /// [`Self::take_placements_gone`] last read it.
     placements_gone: bool,
-    mip_generator: Option<GpuMipmapGenerator>,
+    mip_generator: GpuMipmapGenerator,
     pending_mipmaps: Vec<PendingMipmaps>,
     /// Mip chains encoded since the cache was built: one per chained texture.
     mip_chains_encoded: usize,
@@ -538,7 +538,6 @@ impl TextureCache {
         queue: Arc<Queue>,
         mip_generator: GpuMipmapGenerator,
     ) -> Self {
-        let mip_generator = Some(mip_generator);
         let max_side = device.limits().max_texture_dimension_2d;
         let sdr_range = ImageRangeBinding::sdr(&device, &queue);
         Self {
@@ -593,16 +592,12 @@ impl TextureCache {
         if self.pending_mipmaps.is_empty() {
             return;
         }
-        if let Some(generator) = &self.mip_generator {
-            encoder.with_debug_group("FLUI Mipmaps", |encoder| {
-                for pending in self.pending_mipmaps.drain(..) {
-                    generator.encode(&self.device, encoder, &pending);
-                    self.mip_chains_encoded = self.mip_chains_encoded.saturating_add(1);
-                }
-            });
-        } else {
-            self.pending_mipmaps.clear();
-        }
+        encoder.with_debug_group("FLUI Mipmaps", |encoder| {
+            for pending in self.pending_mipmaps.drain(..) {
+                self.mip_generator.encode(&self.device, encoder, &pending);
+                self.mip_chains_encoded = self.mip_chains_encoded.saturating_add(1);
+            }
+        });
     }
 
     /// GPU textures created by image uploads and new atlas pages since the last read.
@@ -610,19 +605,10 @@ impl TextureCache {
         std::mem::take(&mut self.texture_creations)
     }
 
-    /// On-frame pipeline builds incurred by lazy mipmap generation since the
+    /// Pipelines of the mip chains that were not ready when a frame asked, since the
     /// last take.
     pub(crate) fn take_pipeline_builds(&self) -> u32 {
-        self.mip_generator
-            .as_ref()
-            .map_or(0, GpuMipmapGenerator::take_pipeline_builds)
-    }
-
-    /// Replaces the mipmap generator so this cache shares the `OnceLock` the
-    /// warm-up worker populates.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn replace_mipmaps(&mut self, mipmaps: GpuMipmapGenerator) {
-        self.mip_generator = Some(mipmaps);
+        self.mip_generator.take_pipeline_builds()
     }
 
     /// Whether an entry or an atlas page went since the last call, which
@@ -892,13 +878,12 @@ impl TextureCache {
         image: &Image,
         mip_chain: bool,
     ) -> CachedTexture {
-        let map_mips = mip_chain && self.mip_generator.is_some();
         if let Some(uploaded) = ImageRangeBinding::upload(
             &self.device,
             &self.queue,
             image.range(),
             &self.sdr_range,
-            map_mips,
+            mip_chain,
         ) {
             self.texture_creations = self
                 .texture_creations
@@ -1237,7 +1222,7 @@ impl TextureCache {
             },
         );
 
-        if self.mip_generator.is_some() && mip_count > 1 {
+        if mip_count > 1 {
             self.pending_mipmaps.push(PendingMipmaps {
                 texture: texture.clone(),
                 levels: mip_count,

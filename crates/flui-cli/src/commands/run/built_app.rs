@@ -9,7 +9,8 @@ use flui_driver::Launch;
 use super::process_restart::{Built, build_staged};
 use super::staged::Staging;
 use super::{
-    application_target, desktop_build, launch, require_one_instance, select_unit, with_asset_root,
+    BuildOf, application_target, desktop_build, launch, require_one_instance, select_unit,
+    with_asset_root,
 };
 use crate::build::DesktopBuilder;
 use crate::build::platform::BuildUnit;
@@ -40,8 +41,13 @@ impl BuiltApp {
     /// # Errors
     ///
     /// No project is there, or it has no such unit; its `[platforms]` cannot be honoured; it opens links or files
-    /// a later launch could not hand to it; the build fails, its compiler errors on stderr already; Ctrl-C ended it.
-    pub(in crate::commands) fn build(unit: &BuildUnit, verbose: bool) -> CliResult<Self> {
+    /// a later launch could not hand to it; the build fails, its compiler errors on stderr already; Ctrl-C ended
+    /// it, or the word whoever it is `of` gave.
+    pub(in crate::commands) fn build(
+        unit: &BuildUnit,
+        verbose: bool,
+        of: &BuildOf,
+    ) -> CliResult<Self> {
         let here = std::env::current_dir().context("failed to resolve application directory")?;
         let selected = match unit {
             BuildUnit::DefaultBinary => application_target()?,
@@ -58,9 +64,9 @@ impl BuiltApp {
         require_one_instance(root, &host, &selected.built_package(), &build.features)?;
         interrupt::listen();
         let mut staging = None;
-        let built = build_staged(&build, root, None, verbose, &mut staging);
+        let built = build_staged(&build, root, None, verbose, &mut staging, of);
         let (Ok(built), Some(staging)) = (built, staging) else {
-            return Err(if interrupt::is_set() {
+            return Err(if of.stop().is_set() {
                 CliError::Interrupted
             } else {
                 CliError::BuildFailed {

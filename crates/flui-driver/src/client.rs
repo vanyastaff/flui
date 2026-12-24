@@ -38,7 +38,7 @@ impl Connection for Driver {
             .map_err(|error| call_error(self, None, error))?;
         params.address(window);
         if let Some(named) = params.window().filter(|named| *named != window) {
-            return Err(CallError::failed(
+            return Err(CallError::Failed(
                 Error::invalid_argument(format!(
                     "the connection drives window {window}, and the call names window {named}"
                 ))
@@ -135,7 +135,7 @@ fn call_error(driver: &mut Driver, window: Option<WindowId>, error: Error) -> Ca
             released,
         };
     }
-    CallError::failed(error.to_wire())
+    CallError::Failed(error.to_wire())
 }
 
 /// Ask the agent to release the input `window`'s lease holds. A window that closed holds none:

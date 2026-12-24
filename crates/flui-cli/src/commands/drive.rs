@@ -5,7 +5,7 @@
 //! table is a command, `flui drive <group> <member>`, whose flags come from the schema of the
 //! method's parameters ([`flag`]), and `flui drive call <method> --params <json>` takes any
 //! method whole. A call of the app goes through `flui_driver`, which composes the gestures an
-//! app's agent does not answer; one the run serves (`app.reload`, `app.process`) goes to the
+//! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`) goes to the
 //! run's own endpoint.
 //!
 //! What a call leaves in a window (a clock's rate, a recording, a contact down) is held by the
@@ -98,7 +98,7 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         run::connect(session, interrupt)
             .and_then(|mut run| run::call(&mut run, row.name, params, interrupt))
             .map(|answer| (answer, None, None))
-            .map_err(|error| refused_by_the_run(row, *error))
+            .map_err(|error| refused_by_the_run(row, error))
     } else {
         let mut driver = match live {
             Some(live) => live
@@ -323,9 +323,9 @@ fn refused_by_the_run(row: &Row, error: ErrorObject) -> CliError {
     report(row, &error);
     // No run took it; one that may have is an app whose state has to be read.
     if error.code == ErrorCode::Gone && error.effect.is_none() {
-        CliError::Missing(error.message)
+        CliError::Missing(error.into_fields().message)
     } else {
-        CliError::Refused(error.message)
+        CliError::Refused(error.into_fields().message)
     }
 }
 

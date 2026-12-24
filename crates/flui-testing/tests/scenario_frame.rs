@@ -1291,7 +1291,7 @@ fn answer_of(error: &TestError) -> ErrorObject {
     let TestError::Agent { error: answer, .. } = error else {
         panic!("a refusal is the window's answer: {error}");
     };
-    (**answer).clone()
+    answer.clone()
 }
 
 /// [`tap_counter`] under a listener, both counting into `heard`: a tap, each scroll signal and

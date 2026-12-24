@@ -2,6 +2,7 @@
 //! succeed later, and the error object that carries them.
 
 use std::fmt;
+use std::ops::{Deref, DerefMut};
 
 use crate::act::{ActionabilityCheck, Effect};
 use crate::version::ProtocolVersion;
@@ -132,13 +133,65 @@ vocabulary! {
     }
 }
 
-/// ADR-0080's error object, `{code, message, retry, effect?, ...fields}`, with the fields
-/// ADR-0238's codes carry. A field a code does not use is left out.
+/// ADR-0080's error object, `{code, message, retry, effect?, ...fields}`: the [`ErrorFields`] it points to.
+///
+/// It is one pointer wide, so a [`Result`] that carries it is as small as its value on every target.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(transparent)
+)]
+pub struct ErrorObject(Box<ErrorFields>);
+
+/// The schema of [`ErrorFields`], which carries this type's name: one definition for both.
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for ErrorObject {
+    fn inline_schema() -> bool {
+        <ErrorFields as schemars::JsonSchema>::inline_schema()
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        <ErrorFields as schemars::JsonSchema>::schema_name()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        <ErrorFields as schemars::JsonSchema>::schema_id()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        <ErrorFields as schemars::JsonSchema>::json_schema(generator)
+    }
+}
+
+impl Deref for ErrorObject {
+    type Target = ErrorFields;
+
+    fn deref(&self) -> &ErrorFields {
+        &self.0
+    }
+}
+
+impl DerefMut for ErrorObject {
+    fn deref_mut(&mut self) -> &mut ErrorFields {
+        &mut self.0
+    }
+}
+
+impl fmt::Debug for ErrorObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// What an [`ErrorObject`] says, with the fields ADR-0238's codes carry. A field a code does not use is
+/// left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(rename = "ErrorObject"))]
 #[non_exhaustive]
-pub struct ErrorObject {
+pub struct ErrorFields {
     /// What went wrong, for the caller to branch on.
     pub code: ErrorCode,
     /// What went wrong, for people.
@@ -212,7 +265,7 @@ impl ErrorObject {
     /// `code` with `message`, and `retry` as the code implies.
     #[must_use]
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(ErrorFields {
             code,
             message: message.into(),
             retry: code.default_retry(),
@@ -226,16 +279,15 @@ impl ErrorObject {
             capability: None,
             app: None,
             client: None,
-        }
+        }))
     }
 
     /// `ambiguous`, listing `candidates`.
     #[must_use]
     pub fn ambiguous(message: impl Into<String>, candidates: Vec<String>) -> Self {
-        Self {
-            candidates,
-            ..Self::new(ErrorCode::Ambiguous, message)
-        }
+        let mut error = Self::new(ErrorCode::Ambiguous, message);
+        error.candidates = candidates;
+        error
     }
 
     /// `not_actionable`: `failed` never held, and the point reached `covered_by`.
@@ -245,24 +297,28 @@ impl ErrorObject {
         failed: ActionabilityCheck,
         covered_by: Option<String>,
     ) -> Self {
-        Self {
-            failed: Some(failed),
-            covered_by,
-            ..Self::new(ErrorCode::NotActionable, message)
-        }
+        let mut error = Self::new(ErrorCode::NotActionable, message);
+        error.failed = Some(failed);
+        error.covered_by = covered_by;
+        error
     }
 
     /// `version`: the app speaks `app`, the client asked for `client`.
     #[must_use]
     pub fn version(app: ProtocolVersion, client: ProtocolVersion) -> Self {
-        Self {
-            app: Some(app),
-            client: Some(client),
-            ..Self::new(
-                ErrorCode::Version,
-                format!("the app speaks protocol {app}, the client {client}"),
-            )
-        }
+        let mut error = Self::new(
+            ErrorCode::Version,
+            format!("the app speaks protocol {app}, the client {client}"),
+        );
+        error.app = Some(app);
+        error.client = Some(client);
+        error
+    }
+
+    /// What it says, to take apart.
+    #[must_use]
+    pub fn into_fields(self) -> ErrorFields {
+        *self.0
     }
 
     /// The same error, with `retry`.

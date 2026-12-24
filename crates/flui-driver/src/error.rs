@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flui_protocol::act::{ActionabilityCheck, Effect, EffectKind};
-use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
+use flui_protocol::error::{ErrorCode, ErrorFields, ErrorObject, HandleKind, Retry};
 use flui_protocol::version::ProtocolVersion;
 
 /// A driver call's result.
@@ -354,7 +354,7 @@ impl Error {
     /// The error the app answered with, read into its variant, its `retry` kept.
     #[must_use]
     pub fn from_wire(error: ErrorObject) -> Self {
-        let ErrorObject {
+        let ErrorFields {
             code,
             message,
             retry,
@@ -369,7 +369,7 @@ impl Error {
             app,
             client,
             ..
-        } = error;
+        } = error.into_fields();
         // A code whose variant holds no effect, answered with one: the effect is the part of the
         // call that went out before it failed.
         let carried = effect.clone();

@@ -14,6 +14,7 @@
 //! | 2       | FS    | Filtering sampler | Nearest or linear, clamped     |
 
 use super::generated::resample;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
 /// The generated `ResampleUniforms` is the 80 bytes `resample.wgsl` declares.
 const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
@@ -35,7 +36,7 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
 #[derive(Clone)]
 pub(crate) struct ResamplePipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     pub(crate) nearest_sampler: wgpu::Sampler,
     pub(crate) linear_sampler: wgpu::Sampler,
 }
@@ -43,11 +44,14 @@ pub(crate) struct ResamplePipeline {
 impl ResamplePipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout = resample::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let bind_group_layout = gpu.bind_group_layout(
+            "resample layout",
+            resample::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {
