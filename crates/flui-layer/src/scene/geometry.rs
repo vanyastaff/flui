@@ -36,6 +36,10 @@ use crate::damage::sweep::Sweep;
 use crate::layer::Layer;
 use crate::track::TrackTime;
 
+/// The foreground image filters of a content and what is inside each, as a fold finds them. A few
+/// are held in line: a frame that changes a filter reads them in the version before it and in its own.
+type FilterInputs = SmallVec<[(EntryIndex, Scope); 4]>;
+
 /// An effect a fold ([`Geometry::fold`]) is inside of.
 struct OpenEffect<'v> {
     entry: EntryIndex,
@@ -262,7 +266,7 @@ impl<'v> Geometry<'v> {
         self,
         key: NodeKey,
         start: Option<EntryIndex>,
-        filters: Option<&mut Vec<(EntryIndex, Scope)>>,
+        filters: Option<&mut FilterInputs>,
         outer: ToSurface,
     ) -> Scope {
         let content = self.record(key).content();
@@ -334,7 +338,7 @@ impl<'v> Geometry<'v> {
         first_effect: usize,
         mut whole: Scope,
         floor: usize,
-        mut filters: Option<&mut Vec<(EntryIndex, Scope)>>,
+        mut filters: Option<&mut FilterInputs>,
         outer: ToSurface,
     ) -> Scope {
         let content = self.record(key).content();
@@ -550,7 +554,7 @@ impl<'v> Geometry<'v> {
         reads: &mut u64,
     ) -> SmallVec<[(Address, EffectSpace, Reach); 4]> {
         let entries = self.record(key).content().entries().len();
-        let mut filters = Vec::new();
+        let mut filters = FilterInputs::new();
         self.scope(key, None, Some(&mut filters), ToSurface::STORED);
         *reads = reads.saturating_add(u64::try_from(entries).unwrap_or(u64::MAX));
         filters

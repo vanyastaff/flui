@@ -913,7 +913,7 @@ pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_vie
 }
 
 /// How many layers of `kind` the tree holds.
-fn layers_of(tree: &LayerTree, kind: &str) -> usize {
+pub(crate) fn layers_of(tree: &LayerTree, kind: &str) -> usize {
     inspect::layer_structure_with_depth(tree)
         .iter()
         .filter(|(_, layer)| *layer == kind)
@@ -1762,6 +1762,60 @@ pub(crate) fn a_hidden_child_a_layout_grew_is_painted_again() {
         [2, 2, 2, 1, 3],
         "strip 3 was laid out as before and is skipped, strip 4 is measured and then painted",
     );
+}
+
+/// A refused patch is a paint of its boundary, so a boundary below it is
+/// placed by the reach it has after the pass (ADR-0490 §2). `mover` opens the
+/// cull over `outer`, whose own patch, served alone, keeps the reach its record
+/// had while the ink of the boundary inside it grew into the clip.
+pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
+    let mount = |moved: Option<f64>, rise: f64, alpha: f64| {
+        let mut strips = Strips::default();
+        let shown = strips.next();
+        let inner = box_node(RenderRepaintBoundary::new()).child(strips.next());
+        let outer = box_node(RenderRepaintBoundary::new()).child(
+            box_node(RenderOpacity::new(alpha))
+                .label("fade")
+                .child(inner),
+        );
+        let mover = box_node(Tight {
+            moved,
+            ..Tight::default()
+        })
+        .label("mover")
+        .child(outer);
+        let window = box_node(Window {
+            pitch: 1000.0,
+            ..Window::new()
+        })
+        .label("window")
+        .child(shown)
+        .child(mover);
+        let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+        if rise > 0.0 {
+            stage.set_rise(1, rise);
+        }
+        stage
+    };
+    // The ink grows in the pass that patches and refuses, or a frame earlier.
+    for earlier in [true, false] {
+        let mut stage = mount(Some(0.0), 0.0, 0.5);
+        let _ = stage.frame();
+        stage.set_rise(1, 1000.0);
+        if earlier {
+            let _ = stage.frame();
+        }
+        let fade = stage.labels.get("fade").expect("the opacity is labelled");
+        update_render_object::<RenderOpacity>(&mut stage.owner, fade, |o| o.set_opacity(0.25));
+        let mover = stage.labels.get("mover").expect("the mover is labelled");
+        update_render_object::<Tight>(&mut stage.owner, mover, |tight| {
+            tight.moved = None;
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        });
+        let drawn = stage.frame();
+        let mut first = mount(None, 1000.0, 0.25);
+        assert_eq!(drawn, first.frame(), "earlier: {earlier}");
+    }
 }
 
 /// When a [`Faulty`] fails its layout.

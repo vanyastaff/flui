@@ -20,6 +20,7 @@ use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
 use smallvec::SmallVec;
 
+use super::own_reach::{OwnEffects, OwnReach};
 use crate::context::FragmentScope;
 use crate::traits::PaintClip;
 
@@ -45,6 +46,11 @@ impl Edge {
     /// The edge of content painted at `ratio` device pixels to a logical pixel.
     pub(super) fn at(ratio: DevicePixelRatio) -> Self {
         Self((1.0 / ratio.get()).max(1.0))
+    }
+
+    /// The side of a device pixel in the units of the content.
+    pub(super) const fn get(self) -> f64 {
+        self.0
     }
 
     /// The edge as [`ReachCache`] keeps it. Two edges less than an `f32` step apart are kept
@@ -96,14 +102,7 @@ impl Reach {
     pub(super) fn of_run(extent: Option<DamageExtent>) -> Self {
         match extent {
             None => Self::Nothing,
-            Some(DamageExtent::Bounded { rect, spread }) => {
-                let grown = rect.expand(spread);
-                if grown.is_finite() {
-                    Self::Within(grown)
-                } else {
-                    Self::Unbounded
-                }
-            }
+            Some(DamageExtent::Bounded { rect, spread }) => Self::Within(rect).grown(spread),
             Some(DamageExtent::Unbounded) => Self::Unbounded,
         }
     }
@@ -140,12 +139,28 @@ impl Reach {
         }
     }
 
-    /// The reach grown by `margin` on every side: where something that has to be in the
-    /// scene before it shows, as a repaint boundary's layer does, counts as reaching.
+    /// The reach grown by `margin` on every side: of what a filter spreads, or of something that
+    /// has to be in the scene before it shows, as a repaint boundary's layer does. A margin with
+    /// no measure leaves no bound.
     pub(super) fn grown(self, margin: f64) -> Self {
         match self {
-            Self::Within(rect) => Self::Within(rect.expand(margin)),
+            Self::Within(rect) => {
+                let grown = rect.expand(margin);
+                if grown.is_finite() {
+                    Self::Within(grown)
+                } else {
+                    Self::Unbounded
+                }
+            }
             Self::Nothing | Self::Unbounded | Self::Pinned => self,
+        }
+    }
+
+    /// The reach under an effect that changes all its clips show, whatever is inked inside it.
+    pub(super) fn filled(self) -> Self {
+        match self {
+            Self::Nothing | Self::Within(_) | Self::Unbounded => Self::Unbounded,
+            Self::Pinned => Self::Pinned,
         }
     }
 
@@ -296,7 +311,9 @@ pub(super) struct FragmentReach {
     edge: Edge,
     /// What was outside each open scope: what was drawn so far and the clips around it.
     open: SmallVec<[(Drawn, Cull, Edge, ScopeReach); 4]>,
-    own_transform: bool,
+    own: OwnEffects,
+    /// The clips around the node, and the edge there: what its own effects show is judged there.
+    outside: (Cull, Edge),
 }
 
 /// How far the parts of a fragment drawn so far reach, in the scope they were drawn in.
@@ -324,23 +341,18 @@ impl Drawn {
 
 impl FragmentReach {
     /// The state of a fragment replayed under the clips `cull` describes, where an edge is
-    /// `edge` wide, of a node that draws under a transform of its own or not.
-    pub(super) fn new(cull: Cull, edge: Edge, own_transform: bool) -> Self {
-        // A transform of the node's own is replaced by a composited-layer
-        // update without a paint, so no paint below it knows how wide a
-        // device pixel is there.
-        let (cull, edge) = if own_transform {
-            (cull.under_transform(), Edge::UNMEASURED)
-        } else {
-            (cull, edge)
-        };
+    /// `edge` wide, of a node whose own effects are `own`.
+    pub(super) fn new(cull: Cull, edge: Edge, own: OwnEffects) -> Self {
+        let outside = (cull, edge);
+        let (cull, edge) = own.inside(cull, edge);
         Self {
             drawn: Drawn::NOTHING,
             measurable: true,
             cull,
             edge,
             open: SmallVec::new(),
-            own_transform,
+            own,
+            outside,
         }
     }
 
@@ -411,16 +423,26 @@ impl FragmentReach {
             self.open.is_empty(),
             "BUG: a fragment's scopes are balanced"
         );
-        let own = if self.own_transform {
-            ScopeReach::Transformed
-        } else {
-            ScopeReach::Through
-        };
-        let (reach, shown) = if read_anchor {
-            (Reach::Pinned, Some(Reach::Pinned))
-        } else {
-            let shown = self.drawn.shown.map(|shown| own.close(shown));
-            (own.close(self.drawn.all), shown)
+        let (cull, edge) = self.outside;
+        let Drawn { all, shown } = self.drawn;
+        let (reach, shown) = match self.own.reach {
+            _ if read_anchor => (Reach::Pinned, Some(Reach::Pinned)),
+            OwnReach::Ink => (all, shown),
+            // The filter draws one group over one box, so what is inside it is one part. A
+            // measure answers for no other box: what only a paint answers for, a boundary slotted
+            // inside among it, is in the content already, and stays there.
+            OwnReach::Near(step) if self.measurable => {
+                let grown = all.grown(step.margin(edge.get()));
+                (grown, grown.shows_through(cull).then_some(grown))
+            }
+            OwnReach::Near(_) | OwnReach::Moved => {
+                (all.transformed(), shown.map(Reach::transformed))
+            }
+            OwnReach::Everywhere => {
+                let filled = all.filled();
+                let shows = filled.shows_through(cull).then_some(filled);
+                (filled, shows.or(shown.map(Reach::filled)))
+            }
         };
         Walked {
             reach,
@@ -636,6 +658,12 @@ mod tests {
 
     /// The edge at one device pixel to a logical pixel.
     const EDGE: Edge = Edge(1.0);
+
+    /// The effects of a node that draws under a transform of its own.
+    fn turned_by_itself() -> OwnEffects {
+        let turn = flui_layer::TransformLayer::at_rest(Matrix4::rotation_z(0.5));
+        OwnEffects::of(&[flui_layer::Effect::from(turn)])
+    }
 
     /// The clip `rect` where an edge is `edge` wide, with no other clip around it.
     fn clip_at(rect: Rect<f64>, edge: Edge) -> Cull {
@@ -992,7 +1020,7 @@ mod tests {
 
     /// What a walk of a fragment that draws `parts` learns under `cull`.
     fn walk_of(cull: Cull, parts: &[Reach]) -> Walked {
-        let mut fragment = FragmentReach::new(cull, EDGE, false);
+        let mut fragment = FragmentReach::new(cull, EDGE, OwnEffects::NONE);
         for &part in parts {
             fragment.add(part);
         }
@@ -1020,7 +1048,7 @@ mod tests {
             Some(Reach::Pinned)
         );
         // A child answers for itself: a boundary it slotted shows wherever its ink is.
-        let mut fragment = FragmentReach::new(between, EDGE, false);
+        let mut fragment = FragmentReach::new(between, EDGE, OwnEffects::NONE);
         let slotted = Walked {
             reach: above,
             shown: Some(above),
@@ -1039,7 +1067,7 @@ mod tests {
             rect: rect(0.0, 0.0, 20.0, 80.0),
             behavior: Clip::HardEdge,
         });
-        let mut fragment = FragmentReach::new(window, EDGE, false);
+        let mut fragment = FragmentReach::new(window, EDGE, OwnEffects::NONE);
         fragment.open_scope(&scope, Offset::ZERO);
         fragment.add(ink);
         fragment.add(hidden);
@@ -1052,11 +1080,11 @@ mod tests {
             "clipped as the whole is, and without the part the window hides"
         );
         // A node that draws under a transform of its own shows somewhere there.
-        let mut turned = FragmentReach::new(Cull::Open, EDGE, true);
+        let mut turned = FragmentReach::new(Cull::Open, EDGE, turned_by_itself());
         turned.add(ink);
         assert_eq!(turned.finish(false).shown, Some(Reach::Unbounded));
         // What draws nothing and stays, as a slotted boundary does, shows outside its scope too.
-        let mut fragment = FragmentReach::new(Cull::Open, EDGE, false);
+        let mut fragment = FragmentReach::new(Cull::Open, EDGE, OwnEffects::NONE);
         fragment.open_scope(&scope, Offset::ZERO);
         fragment.add_child(Walked {
             reach: Reach::Nothing,
@@ -1079,7 +1107,7 @@ mod tests {
         // Ink of the window's height under a clip that shows the space below the window.
         let ink = Reach::Within(rect(0.0, 0.0, 100.0, 100.0));
         for (origin, shows) in [(Offset::new(0.0, 60.0), false), (Offset::ZERO, true)] {
-            let mut fragment = FragmentReach::new(window, EDGE, false);
+            let mut fragment = FragmentReach::new(window, EDGE, OwnEffects::NONE);
             let does = fragment.open_scope(&scope(rect(0.0, 0.0, 100.0, 40.0)), origin);
             let seen = rect(0.0, 0.0, 100.0, 40.0)
                 .translate_offset(origin)
@@ -1092,7 +1120,7 @@ mod tests {
             assert_eq!(walked.reach.hidden_by(window), !shows);
         }
         // A scope the scene reads shows though nothing is drawn in it.
-        let mut fragment = FragmentReach::new(Cull::Shut, EDGE, false);
+        let mut fragment = FragmentReach::new(Cull::Shut, EDGE, OwnEffects::NONE);
         let annotated = FragmentScope::AnnotatedRegion {
             value: flui_layer::AnnotationValue::new(std::sync::Arc::new(1_u8)),
             bounds: rect(0.0, 0.0, 1.0, 1.0),
@@ -1109,6 +1137,115 @@ mod tests {
     }
 
     #[test]
+    fn a_fragment_reaches_as_far_as_the_class_of_its_own_effects_says() {
+        use flui_layer::{ColorFilterLayer, Effect, ImageFilterLayer};
+        use flui_painting::paint::{BlendMode, ColorFilter, FilterLength, ImageFilter, TileMode};
+        use flui_painting::styling::Color;
+
+        const SIGMA: FilterLength = FilterLength::new(4.0);
+        // Lengths of 20 and 20 are on the step of 64, and the kernel's pixel is two edges.
+        const MARGIN: f64 = 66.0;
+        let own = |effect: Effect| OwnEffects::of(&[effect]);
+        let blur = |filter| own(ImageFilterLayer::new(filter).into());
+        let near = blur(ImageFilter::blur(SIGMA));
+        let tiled = blur(ImageFilter::blur_with_tile_mode(
+            SIGMA,
+            SIGMA,
+            TileMode::Clamp,
+        ));
+        let tint = |mode| own(ColorFilterLayer::new(ColorFilter::mode(Color::RED, mode)).into());
+        let kept = tint(BlendMode::SrcAtop);
+        let filled = tint(BlendMode::SrcOver);
+
+        let window = clip(rect(0.0, 0.0, 100.0, 50.0));
+        // Ink below the window: one row the halo of its blur brings back in, one it does not.
+        let at = |y: f64| Reach::Within(rect(0.0, y, 10.0, y + 10.0));
+        let halo = |y: f64| {
+            let grown = rect(0.0, y, 10.0, y + 10.0).expand(MARGIN);
+            Reach::Within(grown)
+        };
+        let anywhere = Reach::Unbounded;
+        for (name, own, inked, reach, shown) in [
+            ("a tint of its ink", kept, at(60.0), at(60.0), None),
+            (
+                "a near halo",
+                near,
+                at(110.0),
+                halo(110.0),
+                Some(halo(110.0)),
+            ),
+            ("a far halo", near, at(120.0), halo(120.0), None),
+            (
+                "a blur of nothing",
+                near,
+                Reach::Nothing,
+                Reach::Nothing,
+                None,
+            ),
+            ("a smear", tiled, at(500.0), anywhere, Some(anywhere)),
+            (
+                "a smear of nothing",
+                tiled,
+                Reach::Nothing,
+                Reach::Nothing,
+                None,
+            ),
+            ("a fill", filled, at(500.0), anywhere, Some(anywhere)),
+            (
+                "a fill over nothing",
+                filled,
+                Reach::Nothing,
+                anywhere,
+                Some(anywhere),
+            ),
+        ] {
+            let mut fragment = FragmentReach::new(window, EDGE, own);
+            let open = if own.reach == OwnReach::Ink {
+                window
+            } else {
+                Cull::Open
+            };
+            assert_eq!(
+                fragment.clips(),
+                (open, EDGE),
+                "{name}: the clips inside it"
+            );
+            fragment.add(inked);
+            let walked = fragment.finish(false);
+            assert_eq!((walked.reach, walked.shown), (reach, shown), "{name}");
+            assert_eq!(
+                walked.reach.hidden_by(window),
+                shown.is_none(),
+                "{name}, measured"
+            );
+
+            // Where no clip leaves room for anything, no effect shows anything.
+            let mut fragment = FragmentReach::new(Cull::Shut, EDGE, own);
+            assert_eq!(fragment.clips().0, Cull::Shut, "{name}");
+            fragment.add(inked);
+            assert_eq!(fragment.finish(false).shown, None, "{name}, shut");
+        }
+
+        // Two runs on either side of the window are one picture under the blur, whose box it shows.
+        let mut fragment = FragmentReach::new(window, EDGE, near);
+        fragment.add(at(-200.0));
+        fragment.add(at(200.0));
+        let both = Reach::Within(rect(0.0, -200.0, 10.0, 210.0).expand(MARGIN));
+        assert_eq!(fragment.finish(false).shown, Some(both));
+
+        // What only a paint answers for is in the content, and stays there.
+        let mut fragment = FragmentReach::new(window, EDGE, near);
+        fragment.add_child(Walked::of(at(500.0), Cull::Open).painted_only());
+        let walked = fragment.finish(false);
+        assert_eq!((walked.reach, walked.shown), (anywhere, Some(anywhere)));
+
+        // Where a device pixel has no measure, neither has the halo.
+        let mut fragment = FragmentReach::new(window, Edge::UNMEASURED, near);
+        fragment.add(at(500.0));
+        assert_eq!(fragment.finish(false).reach, anywhere);
+    }
+
+    #[test]
     fn under_a_transform_ink_may_show_wherever_some_clip_shows_something() {
         let window = clip(rect(0.0, 0.0, 100.0, 50.0));
         let far = Reach::Within(rect(0.0, 500.0, 10.0, 510.0));
@@ -1118,11 +1255,11 @@ mod tests {
             // Nothing shows there, so what is drawn under a transform there does not.
             (Cull::Shut, None),
         ] {
-            let mut recorded = FragmentReach::new(outside, EDGE, false);
+            let mut recorded = FragmentReach::new(outside, EDGE, OwnEffects::NONE);
             recorded.open_transform(&Matrix4::translation(5.0, 0.0, 0.0));
             recorded.add(far);
             recorded.close();
-            let mut own = FragmentReach::new(outside, EDGE, true);
+            let mut own = FragmentReach::new(outside, EDGE, turned_by_itself());
             own.add(far);
             for fragment in [recorded, own] {
                 let walked = fragment.finish(false);

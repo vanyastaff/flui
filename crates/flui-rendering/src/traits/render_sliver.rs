@@ -210,7 +210,7 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         false
     }
 
-    /// This node's own paint effects — opacity, clip, and transform — as one
+    /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
     /// Default: [`PaintEffects::NONE`]. See [`RenderObject::paint_effects`]

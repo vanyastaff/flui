@@ -235,3 +235,234 @@ pub(super) fn layer_links<'v>(
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_foundation::geometry::{Point, RRect, RSuperellipse, Size};
+    use flui_painting::DisplayList;
+    use flui_painting::paint::{
+        BlendMode, Clip, ColorAdjustment, ColorFilter, ColorLut, ColorMatrix, FilterLength,
+        FragmentProgram, Path, Shader, TileMode, UnitAmount,
+    };
+    use flui_painting::scene3d::MeshSurfaceId;
+    use flui_painting::styling::Color;
+
+    use super::super::reach::outset;
+    use super::super::scope::Scope;
+    use super::*;
+    use crate::{
+        AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
+        ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, ImageFilterLayer,
+        LayerLink, LeaderLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer, PictureLayer,
+        ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime, TransformTrack,
+    };
+
+    const BOX: Rect<f64> = Rect {
+        min: Point::new(100.0, 100.0),
+        max: Point::new(140.0, 140.0),
+    };
+
+    /// A layer's kind, by its place among all of them.
+    fn kind(layer: &Layer) -> usize {
+        match layer {
+            Layer::Picture(_) => 0,
+            Layer::ClipRect(_) => 1,
+            Layer::ClipRRect(_) => 2,
+            Layer::ClipPath(_) => 3,
+            Layer::ClipSuperellipse(_) => 4,
+            Layer::Offset(_) => 5,
+            Layer::Transform(_) => 6,
+            Layer::Opacity(_) => 7,
+            Layer::ColorFilter(_) => 8,
+            Layer::ImageFilter(_) => 9,
+            Layer::ShaderMask(_) => 10,
+            Layer::BackdropFilter(_) => 11,
+            Layer::Leader(_) => 12,
+            Layer::Follower(_) => 13,
+            Layer::AnnotatedRegion(_) => 14,
+            Layer::MeshSurface(_) => 15,
+        }
+    }
+
+    /// How wide a class is among the four.
+    fn width(reach: EffectReach) -> u8 {
+        match reach {
+            EffectReach::Ink => 0,
+            EffectReach::Near(_) => 1,
+            EffectReach::Moved => 2,
+            EffectReach::Everywhere => 3,
+        }
+    }
+
+    /// The class of one link of `layer` (ADR-0447 §6).
+    fn class(link: &Link<'_>, layer: &Layer) -> EffectReach {
+        match *link {
+            Link::Clip(_) => EffectReach::Ink,
+            Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) | Link::Hidden => {
+                EffectReach::Moved
+            }
+            // Nothing bounds where a track carries the ink, and one of no ink shows nothing.
+            Link::Everywhere if matches!(layer, Layer::Transform(_)) => EffectReach::Moved,
+            Link::Everywhere | Link::Extent(_) => EffectReach::Everywhere,
+            Link::Filter(filter, _) => {
+                let drawn = Scope::drawn(Reach::rect(BOX)).filtered(filter);
+                match filter.local_reach() {
+                    // It fills the device box around its input, which a turn above it widens.
+                    _ if matches!(filter, ImageFilter::Program { .. }) => EffectReach::Moved,
+                    Some(_) if drawn == Scope::drawn(Reach::rect(BOX)) => EffectReach::Ink,
+                    Some(reach)
+                        if drawn.local == Reach::rect(outset(BOX, reach.lengths().into())) =>
+                    {
+                        assert_eq!(drawn.kernel, reach.pixels(), "{filter:?}");
+                        EffectReach::Near(reach)
+                    }
+                    _ => EffectReach::Moved,
+                }
+            }
+        }
+    }
+
+    fn sliding() -> TransformLayer {
+        let spring = Spring::try_with_damping_ratio(1.0, 400.0, 1.0).expect("a spring");
+        let start = TrackTime::from_nanos(5_000_000);
+        let track = SpringTrack::try_released(spring, start, TrackSample::resting(200.0), 0.0, 0.5)
+            .expect("a spring track");
+        TransformLayer::tracked(
+            Matrix4::IDENTITY,
+            TransformTrack::translation(track.into(), track.into()),
+        )
+    }
+
+    /// The filters: a stage of each kind and of each tile mode, and a chain whose second stage is
+    /// the wider.
+    fn filters() -> Vec<ImageFilter> {
+        let length = FilterLength::new(4.0);
+        let blur = |mode| ImageFilter::blur_with_tile_mode(length, length, mode);
+        let magnify = ImageFilter::try_magnify(Point::new(120.0, 120.0), 2.0).expect("a scale");
+        let program = FragmentProgram::try_new(
+            "still",
+            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }",
+            0,
+        )
+        .expect("a valid program");
+        let table =
+            |alpha: u8| {
+                ColorLut::try_from_1d_rgba8(std::array::from_fn(|at| {
+                    if at % 4 == 3 { alpha } else { 0 }
+                }))
+                .expect("a table")
+            };
+        let mut colouring = *ColorMatrix::identity().values();
+        colouring[19] = 0.5;
+        let colouring = ColorMatrix::new(colouring);
+        vec![
+            blur(TileMode::Decal),
+            blur(TileMode::Clamp),
+            blur(TileMode::Repeat),
+            blur(TileMode::Mirror),
+            ImageFilter::dilate(length),
+            ImageFilter::erode(length),
+            ImageFilter::Matrix(ColorMatrix::sepia()),
+            ImageFilter::Matrix(colouring),
+            ImageFilter::ColorAdjust(ColorAdjustment::Grayscale(UnitAmount::new(1.0))),
+            ImageFilter::ColorAdjust(ColorAdjustment::Matrix(colouring)),
+            ImageFilter::ColorLut(table(0)),
+            ImageFilter::ColorLut(table(255)),
+            magnify.clone(),
+            ImageFilter::try_program(program.shader(), 8.0, 8.0).expect("a finite reach"),
+            ImageFilter::Compose(vec![
+                ImageFilter::Matrix(ColorMatrix::sepia()),
+                blur(TileMode::Decal),
+            ]),
+            ImageFilter::Compose(vec![blur(TileMode::Decal), magnify]),
+        ]
+    }
+
+    /// Every kind of layer, and each that has more than one class in each.
+    fn layers() -> Vec<Layer> {
+        let rounded = RRect::from_rect_circular(BOX, 4.0);
+        let link = LayerLink::new();
+        let moved = Offset::new(3.0, 0.0);
+        let shaded = Shader::solid(Color::WHITE);
+        let blur = ImageFilter::blur(FilterLength::new(4.0));
+        let mut layers = vec![
+            Layer::from(PictureLayer::new(DisplayList::new())),
+            Layer::from(ClipRectLayer::new(BOX, Clip::HardEdge)),
+            Layer::from(ClipRRectLayer::new(rounded, Clip::AntiAlias)),
+            Layer::from(ClipPathLayer::new(Path::rectangle(BOX), Clip::AntiAlias)),
+            Layer::from(ClipSuperellipseLayer::new(
+                RSuperellipse::from_rect_circular(BOX, 4.0),
+                Clip::AntiAlias,
+            )),
+            Layer::from(OffsetLayer::zero()),
+            Layer::from(OffsetLayer::new(moved)),
+            Layer::from(TransformLayer::at_rest(Matrix4::rotation_z(0.3))),
+            Layer::from(sliding()),
+            Layer::from(OpacityLayer::new(0.5)),
+            Layer::from(OpacityLayer::with_offset(0.5, moved)),
+            Layer::from(OpacityLayer::with_blend(
+                1.0,
+                Offset::ZERO,
+                BlendMode::DstIn,
+            )),
+            Layer::from(ColorFilterLayer::new(ColorFilter::mode(
+                Color::BLUE,
+                BlendMode::SrcAtop,
+            ))),
+            Layer::from(ColorFilterLayer::new(ColorFilter::mode(
+                Color::BLUE,
+                BlendMode::Src,
+            ))),
+            Layer::from(ImageFilterLayer::with_offset(blur.clone(), moved)),
+            Layer::from(ShaderMaskLayer::new(shaded, BlendMode::Modulate, BOX)),
+            Layer::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, BOX)),
+            Layer::from(LeaderLayer::new(link, Size::new(40.0, 40.0))),
+            Layer::from(LeaderLayer::with_offset(link, Size::new(40.0, 40.0), moved)),
+            Layer::from(FollowerLayer::new(link)),
+            Layer::from(AnnotatedRegionLayer::new(BOX, Arc::new(1_u8))),
+            Layer::from(MeshSurfaceLayer::new(MeshSurfaceId::mint(), BOX, BOX)),
+        ];
+        layers.extend(
+            filters()
+                .into_iter()
+                .map(|filter| ImageFilterLayer::new(filter).into()),
+        );
+        layers
+    }
+
+    /// A walk that has placed no layer yet leaves a node out by `Layer::effect_reach`, and the
+    /// scene culls and damages by the links: the first is the widest class of the second, for every
+    /// kind of layer, stage of a filter and tile mode.
+    #[test]
+    fn effect_reach_is_the_coarse_form_of_each_layers_links() {
+        let mut kinds = [false; 16];
+        for layer in layers() {
+            kinds[kind(&layer)] = true;
+            let answers: &[_] = match layer {
+                Layer::Follower(_) => &[
+                    Some(Ok(Matrix4::translation(5.0, 0.0, 0.0))),
+                    Some(Err(Unresolved::Hidden)),
+                ],
+                _ => &[None],
+            };
+            for &follows in answers {
+                let mut links = Links::new();
+                layer_links(&layer, None, follows, &mut links);
+                let widest = links.steps().iter().map(|link| class(link, &layer)).fold(
+                    EffectReach::Ink,
+                    |widest, class| {
+                        if width(class) > width(widest) {
+                            class
+                        } else {
+                            widest
+                        }
+                    },
+                );
+                assert_eq!(layer.effect_reach(), widest, "{layer:?}");
+            }
+        }
+        assert_eq!(kinds, [true; 16], "a kind of layer has no row");
+    }
+}

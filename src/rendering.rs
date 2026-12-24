@@ -52,8 +52,8 @@ pub use flui_rendering::protocol::{
 };
 // The scroll state a `ScrollController` hands out and a `Viewport` takes.
 pub use flui_rendering::traits::{
-    HitTestOutcome, Motion, PaintClip, PaintEffects, PaintOpacity, PaintTransform, RenderBox,
-    RenderObject, RenderSliver, SemanticsClip, TextBaseline,
+    HitTestOutcome, Motion, PaintClip, PaintEffects, PaintFilter, PaintOpacity, PaintTransform,
+    RenderBox, RenderObject, RenderSliver, SemanticsClip, TextBaseline,
 };
 pub use flui_rendering::view::ScrollPosition;
 pub use flui_rendering::{

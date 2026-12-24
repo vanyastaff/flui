@@ -143,8 +143,17 @@ const GRADIENT_BOX: ShaderText = wgsl_source!("gradients/box.wgsl");
 /// The `ShadedFragment` contract of a coverage-correct shader.
 const COVERAGE: ShaderText = wgsl_source!("include/coverage.wgsl");
 
+/// The same contract of a shader whose colour is premultiplied.
+const COVERAGE_PREMULTIPLIED: ShaderText = wgsl_source!("include/coverage_premultiplied.wgsl");
+
 /// The entry point that folds a fragment's coverage into its colour.
 const FRAGMENT_FOLDED: ShaderText = wgsl_source!("include/fragment_folded.wgsl");
+
+/// The entry point that gives the blender the source and the weight of what is under it.
+const FRAGMENT_WEIGHTED: ShaderText = wgsl_source!("include/fragment_weighted.wgsl");
+
+/// The numbers of the modes it weighs.
+const WEIGHTED_MODES: ShaderText = wgsl_source!("include/weighted_modes.wgsl");
 
 /// The entry point that keeps the paint of a shader fill and its coverage apart.
 const FRAGMENT_ISOLATED: ShaderText = wgsl_source!("include/fragment_isolated.wgsl");
@@ -205,15 +214,41 @@ macro_rules! gradient_lookup {
     };
 }
 
-/// One assembly of `texture_image.wgsl`, which draws a texture over an affine quad: how a
-/// point of it is read, whether a colour filter follows, and what becomes of the clip.
+/// The assemblies of `texture_image.wgsl`, which draws a texture over an affine quad: how a
+/// point of it is read, and whether a colour filter follows.
 ///
 /// - `sampled`: the sampler interpolates the texels (`texture_sampled.wgsl`).
 /// - `walked`: the shader weighs them one by one (`texture_walked.wgsl`).
 macro_rules! texture_shader {
-    ($read:ident, $source:ident, $clip:ident) => {
+    ($read:ident, $source:ident) => {
+        CoverageShaderSources {
+            folded: assembly![
+                CLIP_CARRIED,
+                CLIP_TABLE,
+                texture_shader!(@image $read, $source),
+                ShaderText::Piece(
+                    "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n\
+                     @fragment fn fs_screen(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image_within_one(input); }\n",
+                ),
+            ],
+            weighted: assembly![
+                DUAL_SOURCE,
+                CLIP_CARRIED,
+                CLIP_TABLE,
+                texture_shader!(@image $read, $source),
+                COVERAGE_PREMULTIPLIED,
+                wgsl_source!("texture_weighted.wgsl"),
+                texture_shader!(@weigh $source),
+            ],
+            isolation: Some(assembly![
+                CLIP_MASKED,
+                texture_shader!(@image $read, $source),
+                wgsl_source!("texture_isolation.wgsl"),
+            ]),
+        }
+    };
+    (@image $read:ident, $source:ident) => {
         assembly![
-            texture_shader!(@clip $clip),
             CUBIC,
             CUBIC_FETCH,
             wgsl_source!("texture_instanced.wgsl"),
@@ -221,14 +256,14 @@ macro_rules! texture_shader {
             texture_shader!(@read $read),
             image_sample_in_group!(1),
             wgsl_source!("texture_image.wgsl"),
-            texture_shader!(@entry $clip),
         ]
     };
-    (@clip folded) => {
-        assembly![CLIP_CARRIED, CLIP_TABLE]
+    (@weigh unfiltered) => {
+        assembly![WEIGHTED_MODES, FRAGMENT_WEIGHTED]
     };
-    (@clip isolated) => {
-        CLIP_MASKED
+    // The filter blends by every mode, and declares their numbers.
+    (@weigh filtered) => {
+        FRAGMENT_WEIGHTED
     };
     (@source unfiltered) => {
         wgsl_source!("image_source_unfiltered.wgsl")
@@ -241,15 +276,6 @@ macro_rules! texture_shader {
     };
     (@read walked) => {
         wgsl_source!("texture_walked.wgsl")
-    };
-    (@entry folded) => {
-        ShaderText::Piece(
-            "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n\
-             @fragment fn fs_screen(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image_within_one(input); }\n",
-        )
-    };
-    (@entry isolated) => {
-        wgsl_source!("texture_isolation.wgsl")
     };
 }
 
@@ -276,7 +302,8 @@ const PATH_FILL_GRADIENT: ShaderText = assembly![
 // weighted one at all: naga rejects `@blend_src` without the matching
 // validator capability. The owning pipeline cache picks between them per
 // device and per blend mode: `PipelineVariants` for the tessellated shape,
-// `GradientPipelines` for the three gradients.
+// `GradientPipelines` for the three gradients, `TextureCompositePipelines` for images
+// (`texture_shader!`).
 //
 // The pieces are the same in every assembly and in the same order: the clip
 // block, the `ShadedFragment` contract, the module's own vertex stage and
@@ -336,7 +363,8 @@ macro_rules! coverage_correct_shader {
                 $clip,
                 $shaded,
                 ShaderText::Piece($mode_reader),
-                wgsl_source!("include/fragment_weighted.wgsl")
+                WEIGHTED_MODES,
+                FRAGMENT_WEIGHTED
             ],
         }
     };
@@ -394,6 +422,18 @@ coverage_shaders! {
         gradient "gradients/sweep.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
+
+    /// Images, layers and external textures whose texels the sampler interpolates.
+    TEXTURE_SAMPLED = texture_shader!(sampled, unfiltered);
+
+    /// [`TEXTURE_SAMPLED`] with a colour filter.
+    TEXTURE_SAMPLED_FILTERED = texture_shader!(sampled, filtered);
+
+    /// Images whose texels the shader weighs one by one.
+    TEXTURE_WALKED = texture_shader!(walked, unfiltered);
+
+    /// [`TEXTURE_WALKED`] with a colour filter.
+    TEXTURE_WALKED_FILTERED = texture_shader!(walked, filtered);
 }
 
 shader_texts! {
@@ -468,23 +508,6 @@ shader_texts! {
         CLIP_NONE,
         wgsl_source!("effects/shadow.wgsl")
     ];
-    /// Images, layers and external textures whose texels the sampler interpolates.
-    TEXTURE_SAMPLED = texture_shader!(sampled, unfiltered, folded);
-    /// [`TEXTURE_SAMPLED`] with a colour filter.
-    TEXTURE_SAMPLED_FILTERED = texture_shader!(sampled, filtered, folded);
-    /// [`TEXTURE_SAMPLED`] with its colour and its clip coverage kept apart, over a cropped
-    /// attachment.
-    TEXTURE_SAMPLED_ISOLATION = texture_shader!(sampled, unfiltered, isolated);
-    /// [`TEXTURE_SAMPLED_ISOLATION`] with a colour filter.
-    TEXTURE_SAMPLED_FILTERED_ISOLATION = texture_shader!(sampled, filtered, isolated);
-    /// Images whose texels the shader weighs one by one.
-    TEXTURE_WALKED = texture_shader!(walked, unfiltered, folded);
-    /// [`TEXTURE_WALKED`] with a colour filter.
-    TEXTURE_WALKED_FILTERED = texture_shader!(walked, filtered, folded);
-    /// [`TEXTURE_WALKED`] over a cropped attachment, as [`TEXTURE_SAMPLED_ISOLATION`].
-    TEXTURE_WALKED_ISOLATION = texture_shader!(walked, unfiltered, isolated);
-    /// [`TEXTURE_WALKED_ISOLATION`] with a colour filter.
-    TEXTURE_WALKED_FILTERED_ISOLATION = texture_shader!(walked, filtered, isolated);
     /// A two-plane Y'CbCr texture sampled in place and converted at the draw
     /// (`pipelines::external_yuv`, ADR-0444). Its group 1 holds the planes, not
     /// an image's range, and no `Image` reaches it.
@@ -632,6 +655,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         CUBIC,
         CUBIC_FETCH,
         image_sample_in_group!(1),
+        COVERAGE_PREMULTIPLIED,
         wgsl_source!("image_shader.wgsl"),
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,

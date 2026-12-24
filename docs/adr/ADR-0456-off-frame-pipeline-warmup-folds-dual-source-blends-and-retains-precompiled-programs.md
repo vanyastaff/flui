@@ -212,8 +212,8 @@ impl GpuContext {
 ### §2. A second blend source folds modes into fewer pipelines
 
 Which modes of a shape and of a gradient share a pipeline, and by what blend state, is [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)'s:
-one a source factor, and one each for `SrcOver`, `SrcAtop`, `Plus` and `Screen`. The texture composite, the filtered image composite and
-the image shader keep a pipeline per mode: their shaders have no second-source assembly. A device
+one a source factor, and one each for `SrcOver`, `SrcAtop`, `Plus` and `Screen`. The texture composite and the filtered image composite fold
+the same way; the image shader keeps a pipeline per mode, its shader having no second-source assembly. A device
 without `DUAL_SOURCE_BLENDING` keeps a pipeline per mode and its isolated path for the modes whose
 coverage does not fold.
 
@@ -379,10 +379,10 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   in a gradient (ADR-0522), the isolation pipelines and their
   composite, the image-shader cache, the shape, the tiles of a fill (ADR-0512) and the gradients under each
   blend state §2 leaves them, the texture composite
-  under each fixed-function mode (`COEFFICIENT_MODES`, `Plus` first), an image shader over a quad,
+  under each blend state §2 leaves it (`Plus` first), an image shader over a quad,
   a mesh and a textured mesh (ADR-0457) under the modes whose partial coverage folds into the
   source alpha, the Y'CbCr pipeline of an external surface (ADR-0444), the 3D pipelines, and last
-  the filtered image, isolated and under the thirteen modes other than `SrcOver` and `Plus`, which
+  the filtered image, isolated and under each blend state other than those of `SrcOver` and `Plus`, which
   costs more than half of the list's time and is the rarest drawn. A gradient under a mode that
   needs the portable compositor is drawn isolated, so the list holds no pipeline for it. A frame
   and the warm-up build an entry through the same method, so the two cannot disagree on a
@@ -689,9 +689,8 @@ under one state a mode the stage selects covers every mode whose result is `S + 
 - Bad, because the fragment stage branches on the draw's mode, and the mode travels with the draw
   (the shape's batch uniform, a gradient's instance flags).
 
-Chosen for the shape and the gradients, with a state of one source for `SrcOver`, `SrcAtop`, `Plus` and `Screen` (§2,
-ADR-0527). The texture composite and the filtered image composite, whose shaders have no second-source assembly, keep a
-pipeline per mode.
+Chosen for the shape, the gradients and the textures, with a state of one source for `SrcOver`, `SrcAtop`, `Plus` and `Screen` (§2,
+ADR-0527).
 
 ### 8. Compile into the driver's cache and let the pipeline objects go
 

@@ -17,6 +17,7 @@ use super::super::{PipelineOwner, counters::PaintCounts};
 use super::{
     effect_layers::{EffectSlots, scope_layer},
     kept_chunks::PreviousChunks,
+    own_reach::OwnReach,
     reach::Reach,
     records::{BoundaryRecord, FrameRecord, Placed, Refreshed, StagedScene},
     scratch::{ComposerScratch, EffectSlotPool},
@@ -698,13 +699,14 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         );
     }
 
-    /// Files the effect at `index` as one of `render_id`'s own, built at
-    /// `origin`, for a later composited-layer update.
+    /// Files the effect at `index` as one of `render_id`'s own, built at `origin` and read by the
+    /// walk as `reach`, for a later composited-layer update.
     pub(super) fn record_effect_layer(
         &mut self,
         render_id: RenderId,
         index: EntryIndex,
         origin: Offset,
+        reach: OwnReach,
     ) {
         let build = self
             .work
@@ -720,9 +722,14 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 .insert((build.serial, render_id), build.effect_slots.len());
             let mut indices = SmallVec::new();
             indices.push(index);
-            build
-                .effect_slots
-                .push((render_id, EffectSlots { indices, origin }));
+            build.effect_slots.push((
+                render_id,
+                EffectSlots {
+                    indices,
+                    origin,
+                    reach,
+                },
+            ));
         }
     }
 

@@ -422,8 +422,8 @@ impl FramePainter {
                         return Ok(None);
                     }
                 }
-                // The epoch's last demand holds what its first pass is asked
-                // for but for the kernels' reach.
+                // Every demand of the epoch has one core, since a map ends an epoch: around it the
+                // frame is cut where a texture could not hold it.
                 bounded = demands[start].held_to_a_texture(bounded, max_extent);
                 if bounded.is_empty() {
                     return Ok(None);

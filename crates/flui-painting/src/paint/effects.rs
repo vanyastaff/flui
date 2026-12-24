@@ -3,7 +3,7 @@
 //! This module provides types for blur effects and color filters,
 //! similar to CSS filter and backdrop-filter properties.
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{borrow::Cow, num::NonZeroU64, sync::Arc};
 
 use flui_foundation::AtomicIdMint;
 
@@ -643,6 +643,20 @@ impl ColorAdjustment {
             ColorAdjustment::Matrix(matrix) => *matrix,
         }
     }
+
+    /// Whether it is the amount of its kind that changes no colour.
+    fn is_neutral(&self) -> bool {
+        match self {
+            Self::Brightness(amount) => amount.get() == 0.0,
+            Self::Contrast(amount) | Self::Saturation(amount) => amount.get() == 1.0,
+            Self::HueRotate(degrees) => degrees.get() % 360.0 == 0.0,
+            Self::Grayscale(amount) | Self::Sepia(amount) | Self::Invert(amount) => {
+                amount.get() == 0.0
+            }
+            Self::Opacity(opacity) => opacity.get() == 1.0,
+            Self::Matrix(matrix) => *matrix == ColorMatrix::identity(),
+        }
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -795,10 +809,52 @@ impl ImageFilter {
         })
     }
 
+    /// Whether the filter leaves every pixel as it was, so that a renderer draws the content it
+    /// filters with no group.
+    ///
+    /// A blur of [`TileMode::Decal`](super::TileMode::Decal), a dilation and an erosion do at zero,
+    /// a matrix, an adjustment and a transform at their neutral values, and a composition when each
+    /// of its filters does. A [`ColorLut`] is not compared with a neutral ramp, and what a program
+    /// draws is not known without running it.
+    ///
+    /// ```
+    /// use flui_painting::paint::{FilterLength, ImageFilter};
+    ///
+    /// assert!(ImageFilter::blur(FilterLength::ZERO).is_identity());
+    /// assert!(!ImageFilter::blur(FilterLength::new(4.0)).is_identity());
+    /// ```
+    #[must_use]
+    pub fn is_identity(&self) -> bool {
+        match self {
+            // With any other mode a blur extends its input past the edges at a sigma of zero too.
+            Self::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
+                *sigma_x == FilterLength::ZERO
+                    && *sigma_y == FilterLength::ZERO
+                    && *tile_mode == super::TileMode::Decal
+            }
+            Self::Dilate { radius } | Self::Erode { radius } => *radius == FilterLength::ZERO,
+            Self::Matrix(matrix) => *matrix == ColorMatrix::identity(),
+            Self::ColorAdjust(adjustment) => adjustment.is_neutral(),
+            Self::ColorLut(_) | Self::Program { .. } => false,
+            Self::Transform {
+                transform,
+                sampling,
+            } => {
+                // A bicubic read weighs the pixels around one it lands on, whatever the map.
+                transform.is_identity() && !matches!(sampling, ImageSampling::Cubic(_))
+            }
+            Self::Compose(filters) => filters.iter().all(Self::is_identity),
+        }
+    }
+
     /// The filter as seen from a space in which its local origin sits at
     /// `offset`: what a layer drawn at `offset` needs to apply it where the
     /// filter's own space put it. Only [`ImageFilter::Transform`] depends on
-    /// where it is applied; the other filters come back unchanged.
+    /// where it is applied: a filter with no such stage comes back borrowed.
     ///
     /// # Errors
     ///
@@ -807,8 +863,11 @@ impl ImageFilter {
     pub fn try_translated(
         &self,
         offset: flui_foundation::geometry::Offset<f64>,
-    ) -> Result<Self, InvalidImageTransform> {
-        Ok(match self {
+    ) -> Result<Cow<'_, Self>, InvalidImageTransform> {
+        if offset.is_zero() || !self.holds_a_transform() {
+            return Ok(Cow::Borrowed(self));
+        }
+        Ok(Cow::Owned(match self {
             Self::Transform {
                 transform,
                 sampling,
@@ -816,14 +875,21 @@ impl ImageFilter {
                 transform: transform.try_translated(offset)?,
                 sampling: *sampling,
             },
-            Self::Compose(filters) => Self::Compose(
-                filters
-                    .iter()
-                    .map(|filter| filter.try_translated(offset))
-                    .collect::<Result<Vec<Self>, InvalidImageTransform>>()?,
-            ),
+            Self::Compose(filters) => {
+                let moved = |filter: &Self| filter.try_translated(offset).map(Cow::into_owned);
+                let stages = filters.iter().map(moved);
+                Self::Compose(stages.collect::<Result<Vec<Self>, InvalidImageTransform>>()?)
+            }
             other => other.clone(),
-        })
+        }))
+    }
+
+    fn holds_a_transform(&self) -> bool {
+        match self {
+            Self::Transform { .. } => true,
+            Self::Compose(filters) => filters.iter().any(Self::holds_a_transform),
+            _ => false,
+        }
     }
 
     /// Create a blur filter with the same sigma for both axes and decal edges.
@@ -1012,6 +1078,11 @@ impl ImageTransform {
             return Err(InvalidImageTransform::Singular);
         }
         Ok(transform)
+    }
+
+    /// Whether it maps every point to itself.
+    fn is_identity(&self) -> bool {
+        [self.xx, self.yx, self.xy, self.yy, self.x0, self.y0] == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     }
 
     /// Scales by `sx` and `sy` about `focal`, which stays where it is.
