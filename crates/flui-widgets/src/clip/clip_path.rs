@@ -121,6 +121,7 @@ impl ClipPath {
                 {
                     tracing::warn!(?error, "ClipPath clipper replacement failed");
                 }
+                render_object.path_clipper_replaced();
                 if identity_changed {
                     render_object.set_path_clip_target(Some(target))
                 } else {

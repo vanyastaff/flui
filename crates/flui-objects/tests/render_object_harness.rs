@@ -239,8 +239,8 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
-use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult, MouseRegionCallbacks};
+use flui_interaction::pointer::{InteractionLane, PathClipTarget};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
 use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::TrackSize;
@@ -8739,9 +8739,16 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
 // RenderPhysicalModel / RenderPhysicalShape
 // ============================================================================
 
+/// A white surface with rounded corners, whose fill no child's rectangle is taken for.
+fn rounded_surface() -> RenderPhysicalModel {
+    use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
+    RenderPhysicalModel::new(Color::WHITE)
+        .with_outline(SurfaceOutline::Rounded(BorderRadius::circular(4.0)))
+}
+
 fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     let run = RenderTester::mount(
-        box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0))
+        box_node(rounded_surface().with_elevation(4.0))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -8791,7 +8798,7 @@ fn harness_physical_model_without_child_paints_its_surface() {
                 box_node(
                     RenderPhysicalModel::new(Color::WHITE)
                         .with_elevation(6.0)
-                        .with_shape(BoxShape::Circle)
+                        .with_outline(SurfaceOutline::Oval)
                         .with_clip_behavior(clip),
                 ),
             ),
@@ -8805,7 +8812,12 @@ fn harness_physical_model_without_child_paints_its_surface() {
             ),
         ]
     };
-    let fills = |op: &DrawOp| matches!(op, DrawOp::RRect { .. } | DrawOp::Path { .. });
+    let fills = |op: &DrawOp| {
+        matches!(
+            op,
+            DrawOp::Rect { .. } | DrawOp::RRect { .. } | DrawOp::Path { .. }
+        )
+    };
 
     for clip in [
         Clip::None,
@@ -8875,6 +8887,59 @@ fn harness_physical_model_without_child_paints_its_surface() {
     }
 }
 
+/// A surface with sharp corners fills and clips by a rectangle, which the engine draws for less
+/// than a rounded one, and one with corners by a rounded rectangle: no surface that is data
+/// builds a path to fill or to clip.
+fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
+    use flui_layer::Layer;
+    use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
+
+    for (outline, sharp) in [
+        (SurfaceOutline::RECTANGLE, true),
+        (SurfaceOutline::Rounded(BorderRadius::circular(8.0)), false),
+        (SurfaceOutline::Stadium, false),
+        (SurfaceOutline::Oval, false),
+    ] {
+        let run = RenderTester::mount(
+            box_node(
+                RenderPhysicalModel::new(Color::WHITE)
+                    .with_outline(outline)
+                    .with_clip_behavior(Clip::AntiAlias),
+            )
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(40.0)))),
+        )
+        .with_size(Size::new(40.0, 40.0))
+        .run_frame();
+        let commands = run.draw_list();
+        let fills = [
+            commands.count(|op| matches!(op, DrawOp::Rect { .. })),
+            commands.count(|op| matches!(op, DrawOp::RRect { .. })),
+            commands.count(|op| matches!(op, DrawOp::Path { .. })),
+        ];
+        assert_eq!(
+            fills,
+            [usize::from(sharp), usize::from(!sharp), 0],
+            "{outline:?}"
+        );
+        let clips = run
+            .layer_tree()
+            .expect("a painted frame")
+            .iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::ClipRect(_) => Some("rect"),
+                Layer::ClipRRect(_) => Some("rounded"),
+                Layer::ClipPath(_) => Some("path"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            clips,
+            [if sharp { "rect" } else { "rounded" }],
+            "{outline:?}"
+        );
+    }
+}
+
 /// A negative, NaN or infinite elevation, whether built in or set on a live
 /// model, is stored as `0.0`: the model casts no shadow and still paints its
 /// fill and child.
@@ -8884,7 +8949,7 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         assert_eq!(built.elevation(), 0.0, "built with {requested}");
 
         let mut run = RenderTester::mount(
-            box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0))
+            box_node(rounded_surface().with_elevation(4.0))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_constraints(loose(200.0))
@@ -9303,6 +9368,77 @@ fn harness_physical_shape_hit_test_triangular_clipper() {
         Some(run.id("child")),
         "near the base midpoint must be inside the triangle"
     );
+}
+
+/// A surface and a clip with an outline of the application's own.
+type Outlined = (&'static str, fn(PathClipTarget) -> TreeNode);
+
+/// The function that makes an outline runs once at most for all the hits of one size, and anew for a
+/// paint, which may follow a change of what the function reads.
+///
+/// Fails if a hit runs the function again, or if a paint draws the outline a hit kept.
+fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
+    let outlined: [Outlined; 2] = [
+        ("RenderClipPath", |target| {
+            let mut clip = RenderClipPath::new(Clip::AntiAlias);
+            let _ = clip.set_path_clip_target(Some(target));
+            box_node(clip)
+        }),
+        ("RenderPhysicalShape", |target| {
+            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip_target(target))
+        }),
+    ];
+    for (name, build) in outlined {
+        let lane = InteractionLane::try_new().expect("interaction lane");
+        let calls = Rc::new(Cell::new(0));
+        let width = Rc::new(Cell::new(1.0));
+        let outline = {
+            let (calls, width) = (Rc::clone(&calls), Rc::clone(&width));
+            move |size: Size| {
+                calls.set(calls.get() + 1);
+                Path::rectangle(Rect::from_xywh(
+                    0.0,
+                    0.0,
+                    size.width * width.get(),
+                    size.height,
+                ))
+            }
+        };
+        let handle = lane.dispatch_handle();
+        lane.enter(|| {
+            let target = handle
+                .register_path_clipper(outline)
+                .expect("register an outline");
+            let mut run = RenderTester::mount(
+                build(target).child(box_node(RenderColoredBox::red(100.0, 100.0)).label("child")),
+            )
+            .with_size(Size::new(100.0, 100.0))
+            .run_frame();
+            let child = run.id("child");
+            calls.set(0);
+            let root = run.root();
+            for x in [10.0, 40.0, 90.0] {
+                assert_eq!(run.hit_first(x, 50.0), Some(child), "{name}: at x {x}");
+                assert!(run.owner().transform_to(child, root).is_some());
+            }
+            assert!(
+                calls.get() <= 1,
+                "{name}: three hits and coordinate queries between them ask for one outline at most, not {}",
+                calls.get()
+            );
+
+            calls.set(0);
+            width.set(0.5);
+            run.mark_needs_paint(root);
+            run.pump();
+            assert_eq!(calls.get(), 1, "{name}: a paint asks anew");
+            assert_eq!(
+                run.hit_first(90.0, 50.0),
+                None,
+                "{name}: a hit after the paint sees the outline that was painted"
+            );
+        });
+    }
 }
 
 fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
@@ -10301,6 +10437,24 @@ fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
     // On the circle's edge band, still inside it.
     assert_eq!(run.hit_first(50.0, 2.0), Some(run.id("inner")));
     assert_descendant_properties(&run.render_snapshot(), "RenderContentShape", &["shape"]);
+}
+
+/// The far edge of a content shape belongs to what lies beyond it, as with every box, whatever the
+/// shape itself counts as inside.
+fn harness_content_shape_leaves_its_far_edge_to_the_next_box() {
+    let run = RenderTester::mount(
+        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+            box_node(RenderContentShape::new(HitShape::Rect))
+                .child(box_node(RenderColoredBox::green(40.0, 40.0)))
+                .label("shape"),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+
+    assert!(run.hit(39.5, 20.0).contains(&run.id("shape")));
+    assert!(!run.hit(40.0, 20.0).contains(&run.id("shape")));
+    assert!(!run.hit(20.0, 40.0).contains(&run.id("shape")));
 }
 
 /// A rounded rectangle rejects only its rounded-off corners, and the shape,
@@ -17943,6 +18097,10 @@ fn family_clips_and_effects() {
                 harness_physical_model_without_child_paints_its_surface,
             ),
             (
+                "physical_model_draws_each_outline_as_the_simplest_shape",
+                harness_physical_model_draws_each_outline_as_the_simplest_shape,
+            ),
+            (
                 "physical_model_unusable_elevation_casts_no_shadow",
                 harness_physical_model_unusable_elevation_casts_no_shadow,
             ),
@@ -17965,6 +18123,10 @@ fn family_clips_and_effects() {
             (
                 "physical_shape_hit_test_triangular_clipper",
                 harness_physical_shape_hit_test_triangular_clipper,
+            ),
+            (
+                "clip_path_function_runs_once_for_the_hits_of_a_size",
+                harness_clip_path_function_runs_once_for_the_hits_of_a_size,
             ),
         ],
     );
@@ -18205,6 +18367,10 @@ fn family_pointer() {
             (
                 "content_shape_oval_rejects_the_corners_of_its_box",
                 harness_content_shape_oval_rejects_the_corners_of_its_box,
+            ),
+            (
+                "content_shape_leaves_its_far_edge_to_the_next_box",
+                harness_content_shape_leaves_its_far_edge_to_the_next_box,
             ),
             (
                 "content_shape_rounded_rect_is_the_hit_area",

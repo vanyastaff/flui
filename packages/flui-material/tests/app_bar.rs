@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_material::{AppBar, Theme, ThemeData};
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::view::prelude::*;
@@ -33,12 +33,12 @@ enum Screen {
 }
 
 /// How many leading `IconButton`s are laid out: an icon button's own `Material`
-/// (`RenderPhysicalShape`) is sized exactly 40×40 (its `_IconButtonDefaultsM3.minimumSize`, see
+/// (`RenderPhysicalModel`) is sized exactly 40×40 (its `_IconButtonDefaultsM3.minimumSize`, see
 /// `icon_button.rs`), distinct from an `AppBar`'s own full-size `Material`; an offstage covered
 /// page has no layout, so it contributes none.
 fn leading_icon_buttons(t: &mut Tester) -> usize {
     t.frame()
-        .render_all::<RenderPhysicalShape>()
+        .render_all::<RenderPhysicalModel>()
         .iter()
         .filter(|surface| surface.size == Some(Size::new(40.0, 40.0)))
         .count()

@@ -1,10 +1,10 @@
 //! `Card` mounted in a window: the composed [`Material`](flui_material::Material)
-//! (`RenderPhysicalShape`) it produces takes its color and elevation from the theme's card slot,
+//! (`RenderPhysicalModel`) it produces takes its color and elevation from the theme's card slot,
 //! proving `_CardDefaultsM3` reaches paint configuration rather than just being computed in
 //! isolation.
 
 use flui_material::{Card, CardThemeData, Theme, ThemeData};
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::widgets::ColoredBox;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -33,7 +33,7 @@ pub fn card_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
 
     let (color, elevation) = t
         .frame()
-        .read::<RenderPhysicalShape, (Color, f64)>(&find::root(), |material| {
+        .read::<RenderPhysicalModel, (Color, f64)>(&find::root(), |material| {
             (material.color(), material.elevation())
         })
         .expect("Card must compose one Material surface");

@@ -34,7 +34,7 @@ states controller, `packages/flutter/lib/src/material/button_style_button.dart`)
 material3 `Checkbox` reads its animated colours in `drawBehind`, so a toggle redraws without
 recomposing.
 
-What the code offers: `RenderPhysicalShape`'s colour, shadow colour and elevation setters are
+What the code offers: `RenderPhysicalModel`'s colour, shadow colour and elevation setters are
 paint-only and normalise the elevation (`crates/flui-objects/src/proxy/physical_model.rs`);
 `TextPainter::paint` reads the root style's fill at paint and hands it to
 `Canvas::draw_paragraph` (`crates/flui-painting/src/text_painter/paint.rs`), though the shaped
@@ -138,7 +138,7 @@ Option 3.
    nothing: the listener returns `Deferred` and schedules a rebuild, which runs only if the
    control still builds, so removing a control runs none of its resolvers. No application code
    runs in paint.
-3. **The surface reads a field of the source.** `RenderPhysicalShape` takes `PaintValue<Color>`
+3. **The surface reads a field of the source.** `RenderPhysicalModel` takes `PaintValue<Color>`
    for its colour and shadow colour and `PaintValue<f64>` for its elevation, in `flui-painting`:
    `enum PaintValue<T> { Fixed(T), Live(LiveValue<T>) }`, where a `LiveValue<T>` holds the source
    as an `Rc` and the function that reads one field of it, made by
@@ -242,7 +242,7 @@ Option 3.
 - `flui-foundation`: a `Hosted` value moved out of its `Rc` admits no listener, releases the
   ones it holds at its next notify and panics in a debug build; a nested round after a contained
   panic returns to its caller (`hosted_contract`).
-- `flui-objects`: a `RenderPhysicalShape` whose live colour notifies is marked for paint and not
+- `flui-objects`: a `RenderPhysicalModel` whose live colour notifies is marked for paint and not
   layout; values that read one source subscribe it once, and the subscription goes when no value
   reads it; a detached one holds no subscription, a setter called while it is detached subscribes
   nothing, and attaching it back subscribes each source it holds once and is marked through it; a

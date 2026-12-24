@@ -486,7 +486,7 @@ one allocation the button makes for its painted state: a `flui_painting::PaintSo
 `Cell` record beside a `ButtonStyleOwner` (the style tiers with the computed default style inline,
 the build fields of the last build as the listener compares them, and the mark of a running
 resolve), with the source's listener list in the same allocation. The source is the `Listenable`
-the `Material` surface's `RenderPhysicalShape` subscribes to, once for both values, so the
+the `Material` surface's `RenderPhysicalModel` subscribes to, once for both values, so the
 surface's relay is the subscription's one allocation; the fields `SURFACE_FILL` and
 `SURFACE_ELEVATION` (`RecordField<0>` and `RecordField<1>` of the record) are read at paint by
 `flui_painting`'s own code, so no application code runs at paint, and a commit that changes either

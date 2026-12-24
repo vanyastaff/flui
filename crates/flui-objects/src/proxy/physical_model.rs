@@ -4,16 +4,17 @@
 //! # Shape
 //!
 //! The two variants share their entire paint recipe, hit-test
-//! recipe, and four field-level setters — only how the clip shape is
-//! derived from `size` differs (`BoxShape` + `BorderRadius` vs. an owner-lane
-//! [`PathClipTarget`]). That is collapsed to one generic body,
+//! recipe, and four field-level setters; only how the clip shape is
+//! derived from `size` differs: a [`SurfaceOutline`], which is data, or an
+//! owner-lane [`PathClipTarget`], which runs a function of the application.
+//! That is collapsed to one generic body,
 //! [`RenderPhysicalClip<C>`], monomorphised via [`RenderPhysicalModel`]
 //! and [`RenderPhysicalShape`].
 //!
 //! Deliberately **not** built on [`super::clip::ClipGeometry`]: that trait's
 //! `default_for_size(size: Size) -> Self` is a pure function of size alone,
-//! with no room for `RenderPhysicalModel`'s extra `shape`/`border_radius`
-//! per-instance config, and it carries no shadow/fill vocabulary (plain
+//! with no room for the outline of a `RenderPhysicalModel`
+//! instance, and it carries no shadow/fill vocabulary (plain
 //! clips never draw a shape, only clip). [`PhysicalClipSource`] and
 //! [`PhysicalClipShape`] are a small, local trait pair scoped to exactly
 //! this family instead.
@@ -34,17 +35,17 @@
 use std::fmt;
 
 use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Point, RRect, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_painting::{BoxShape, PaintValue};
+use flui_painting::PaintValue;
 use flui_painting::{Canvas, paint::Paint};
 use flui_painting::{
     paint::{Clip, Path},
     styling::{BorderRadius, BorderRadiusExt, Color},
 };
 
-use flui_foundation::inspect::{Fields, Unit};
-use flui_interaction::pointer::{PathClipTarget, resolve_path_clip_target};
+use flui_foundation::inspect::{Fields, Unit, Value};
+use flui_interaction::pointer::PathClipTarget;
 use flui_rendering::{
     RenderUpdateImpact,
     context::{BoxHitTestContext, PaintContext},
@@ -53,7 +54,7 @@ use flui_rendering::{
     traits::RenderBox,
 };
 
-use super::clip::ClipSourceToken;
+use super::clip::{ClipSourceToken, PathSource};
 use crate::paint_subscriptions::{LiveSources, PaintSubscriptions};
 
 // =============================================================================
@@ -69,6 +70,9 @@ use crate::paint_subscriptions::{LiveSources, PaintSubscriptions};
 pub trait PhysicalClipShape: Clone + fmt::Debug + 'static {
     /// Returns `true` if the local-space `position` falls inside the shape.
     fn contains(&self, position: Point<f64>) -> bool;
+
+    /// A rectangle that holds the whole shape.
+    fn bounds(&self) -> Rect<f64>;
 
     /// The path [`Canvas::draw_shadow`] casts against.
     fn shadow_path(&self) -> Path;
@@ -92,12 +96,21 @@ impl PhysicalClipShape for RRect {
         RRect::contains(self, position)
     }
 
+    fn bounds(&self) -> Rect<f64> {
+        self.rect
+    }
+
     fn shadow_path(&self) -> Path {
         Path::from_rrect(*self)
     }
 
     fn fill(&self, canvas: &mut Canvas, paint: &Paint) {
-        canvas.draw_rrect(*self, paint);
+        // The engine draws and clips by a rectangle for less than by one with corners.
+        if self.is_rect() {
+            canvas.draw_rect(self.rect, paint);
+        } else {
+            canvas.draw_rrect(*self, paint);
+        }
     }
 
     fn with_clip_scope(
@@ -106,7 +119,11 @@ impl PhysicalClipShape for RRect {
         clip_behavior: Clip,
         f: impl FnOnce(&mut PaintContext<'_, Single>),
     ) {
-        ctx.with_clip_rrect(*self, clip_behavior, f);
+        if self.is_rect() {
+            ctx.with_clip_rect(self.rect, clip_behavior, f);
+        } else {
+            ctx.with_clip_rrect(*self, clip_behavior, f);
+        }
     }
 }
 
@@ -116,6 +133,10 @@ impl PhysicalClipShape for Path {
         // ray-casting/winding test), not infinite recursion — inherent
         // methods take priority over trait methods in method resolution.
         self.contains(position)
+    }
+
+    fn bounds(&self) -> Rect<f64> {
+        self.compute_bounds()
     }
 
     fn shadow_path(&self) -> Path {
@@ -154,62 +175,94 @@ pub trait PhysicalClipSource: Clone + fmt::Debug + 'static {
     /// origin at `(0, 0)` in local coordinates.
     fn compute_clip(&self, size: Size) -> Self::Shape;
 
-    /// Writes the variant-specific fields (`shape`/`border_radius`, or
+    /// [`compute_clip`](Self::compute_clip) for the paint, which asks a function of the application
+    /// anew. A hit test between two paints reads what the last one drew.
+    fn painted_clip(&self, size: Size) -> Self::Shape {
+        self.compute_clip(size)
+    }
+
+    /// Writes the variant-specific fields (`outline` and its radii, or
     /// `custom_clipper`) after the shared elevation/color/shadow/clip fields.
     fn inspect_extra(&self, out: &mut Fields<'_>);
 }
 
-/// [`RenderPhysicalModel`]'s clip source: a [`BoxShape`] plus an optional
-/// [`BorderRadius`] (ignored unless `shape` is `Rectangle`).
-#[derive(Debug, Clone)]
-pub struct RectangleClip {
-    /// The box shape (`Rectangle` or `Circle`).
-    pub shape: BoxShape,
-    /// The border radius, applied only when `shape == BoxShape::Rectangle`.
-    /// `None` behaves like `BorderRadius::ZERO`.
-    pub border_radius: Option<BorderRadius>,
+/// The outline of a surface as a function of its size, held as data: a
+/// [`RenderPhysicalModel`] compares two with `==`, and tests a point or fills
+/// the shape without building a path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum SurfaceOutline {
+    /// A rectangle with a radius for each corner, reduced together where they do not fit.
+    Rounded(BorderRadius),
+    /// A rectangle whose ends are half circles: the radius is half the shorter side.
+    Stadium,
+    /// The ellipse that touches the four sides.
+    Oval,
 }
 
-impl PhysicalClipSource for RectangleClip {
+impl SurfaceOutline {
+    /// Sharp corners.
+    pub const RECTANGLE: Self = Self::Rounded(BorderRadius::ZERO);
+
+    /// The outline of a box of `size` whose corner is the origin.
+    #[must_use]
+    pub fn resolve(self, size: Size) -> RRect {
+        let rect = Rect::from_origin_size(Point::ZERO, size);
+        match self {
+            Self::Rounded(radius) => RRect::from_rect_and_corners(
+                rect,
+                radius.top_left,
+                radius.top_right,
+                radius.bottom_right,
+                radius.bottom_left,
+            )
+            .normalized(),
+            Self::Stadium => RRect::from_rect_and_radius(
+                rect,
+                Radius::circular(size.width.min(size.height) / 2.0),
+            ),
+            Self::Oval => RRect::from_rect_xy(rect, rect.width() * 0.5, rect.height() * 0.5),
+        }
+    }
+}
+
+impl Default for SurfaceOutline {
+    fn default() -> Self {
+        Self::RECTANGLE
+    }
+}
+
+impl PhysicalClipSource for SurfaceOutline {
     type Shape = RRect;
     const DIAGNOSTIC_NAME: &'static str = "RenderPhysicalModel";
 
     fn compute_clip(&self, size: Size) -> RRect {
-        let rect = Rect::from_origin_size(Point::ZERO, size);
-        match self.shape {
-            BoxShape::Rectangle => {
-                let br = self.border_radius.unwrap_or(BorderRadius::ZERO);
-                // Mirrors `flui-painting/src/decoration.rs`'s `decoration_rrect`
-                // exactly — same field destructure, same lack of
-                // `clamp_radii()`.
-                RRect::from_rect_and_corners(
-                    rect,
-                    br.top_left,
-                    br.top_right,
-                    br.bottom_right,
-                    br.bottom_left,
-                )
-            }
-            // `width/2, height/2` as TWO INDEPENDENT radii (an ellipse
-            // inscribed in the bounding box), NOT a true circle for
-            // non-square boxes. This deliberately contradicts
-            // `BoxShape::Circle`'s own doc comment.
-            BoxShape::Circle => RRect::from_rect_xy(rect, rect.width() * 0.5, rect.height() * 0.5),
-        }
+        self.resolve(size)
     }
 
     fn inspect_extra(&self, out: &mut Fields<'_>) {
-        out.field("shape", &self.shape);
-        if let Some(radius) = &self.border_radius {
-            for (name, corner) in [
-                ("border_radius_top_left", radius.top_left),
-                ("border_radius_top_right", radius.top_right),
-                ("border_radius_bottom_right", radius.bottom_right),
-                ("border_radius_bottom_left", radius.bottom_left),
-            ] {
-                out.field(name, &Size::new(corner.x, corner.y))
-                    .unit(Unit::LogicalPx);
-            }
+        out.value(
+            "outline",
+            Value::Variant {
+                ty: "SurfaceOutline",
+                name: match self {
+                    Self::Rounded(_) => "Rounded",
+                    Self::Stadium => "Stadium",
+                    Self::Oval => "Oval",
+                },
+            },
+        );
+        let Self::Rounded(radius) = self else {
+            return;
+        };
+        for (name, corner) in [
+            ("border_radius_top_left", radius.top_left),
+            ("border_radius_top_right", radius.top_right),
+            ("border_radius_bottom_right", radius.bottom_right),
+            ("border_radius_bottom_left", radius.bottom_left),
+        ] {
+            out.field(name, &Size::new(corner.x, corner.y))
+                .unit(Unit::LogicalPx);
         }
     }
 }
@@ -220,36 +273,14 @@ impl PhysicalClipSource for RectangleClip {
 /// rectangle default.
 #[derive(Clone)]
 pub struct PathClip {
-    /// The active owner-lane path target, or `None` to fall back to the
-    /// whole-box rect.
-    pub target: Option<PathClipTarget>,
-    /// Stable identity of the widget-owned source registered at `target`.
-    source_token: Option<ClipSourceToken>,
-    /// Effective declarative configuration for clippers that can compare
-    /// their source by value rather than callback identity.
-    configuration: Option<PathClipConfiguration>,
-}
-
-/// Comparable configuration for the built-in size-dependent path clippers.
-///
-/// This lets higher-level shape widgets decide whether a clip changed
-/// without comparing callback addresses or replacing an unchanged
-/// owner-lane clipper.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum PathClipConfiguration {
-    /// A rounded rectangle with fixed physical corner radii.
-    RoundedRect(BorderRadius),
-    /// A stadium whose radius is half its laid-out shortest side.
-    Stadium,
+    source: PathSource,
 }
 
 impl fmt::Debug for PathClip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PathClip")
-            .field("has_custom_clipper", &self.target.is_some())
-            .field("has_source_token", &self.source_token.is_some())
-            .field("configuration", &self.configuration)
+            .field("has_custom_clipper", &self.source.target().is_some())
+            .field("has_source_token", &self.source.token().is_some())
             .finish()
     }
 }
@@ -259,16 +290,15 @@ impl PhysicalClipSource for PathClip {
     const DIAGNOSTIC_NAME: &'static str = "RenderPhysicalShape";
 
     fn compute_clip(&self, size: Size) -> Path {
-        if let Some(target) = self.target.clone() {
-            match resolve_path_clip_target(target, size) {
-                Ok(path) => return path,
-                Err(error) => {
-                    tracing::warn!(
-                        ?error,
-                        "RenderPhysicalShape path target resolution failed; using fallback clip"
-                    );
-                }
+        match self.source.path(size) {
+            Some(Ok(path)) => return path,
+            Some(Err(error)) => {
+                tracing::warn!(
+                    ?error,
+                    "RenderPhysicalShape path target resolution failed; using fallback clip"
+                );
             }
+            None => {}
         }
 
         // Default fallback — reachable once a path target is cleared or
@@ -278,8 +308,13 @@ impl PhysicalClipSource for PathClip {
         path
     }
 
+    fn painted_clip(&self, size: Size) -> Path {
+        self.source.forget();
+        self.compute_clip(size)
+    }
+
     fn inspect_extra(&self, out: &mut Fields<'_>) {
-        out.field("custom_clipper", &self.target.is_some())
+        out.field("custom_clipper", &self.source.target().is_some())
             .default(&false);
     }
 }
@@ -292,8 +327,8 @@ impl PhysicalClipSource for PathClip {
 /// shape derived from `C`.
 ///
 /// Pick the ergonomic alias:
-/// * [`RenderPhysicalModel`] — `BoxShape` + `BorderRadius` clip source.
-/// * [`RenderPhysicalShape`] — owner-lane [`PathClipTarget`] clip source.
+/// * [`RenderPhysicalModel`]: a [`SurfaceOutline`].
+/// * [`RenderPhysicalShape`]: an owner-lane [`PathClipTarget`].
 ///
 /// The elevation, the fill color and the shadow color are each a
 /// [`PaintValue`]: fixed, or read at paint from a source its owner writes.
@@ -337,8 +372,8 @@ impl LiveSlot {
     const COUNT: usize = 3;
 }
 
-/// `BoxShape` + `BorderRadius` variant.
-pub type RenderPhysicalModel = RenderPhysicalClip<RectangleClip>;
+/// The surface whose outline is a [`SurfaceOutline`].
+pub type RenderPhysicalModel = RenderPhysicalClip<SurfaceOutline>;
 
 /// Arbitrary-path-target variant.
 pub type RenderPhysicalShape = RenderPhysicalClip<PathClip>;
@@ -512,64 +547,35 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     }
 }
 
-impl RenderPhysicalClip<RectangleClip> {
-    /// Creates a `RenderPhysicalModel`: `shape = BoxShape::Rectangle`,
-    /// `border_radius = None`, `elevation = 0.0`, `shadow_color` = opaque
+impl RenderPhysicalClip<SurfaceOutline> {
+    /// Creates a `RenderPhysicalModel` with sharp corners,
+    /// `elevation = 0.0`, `shadow_color` = opaque
     /// black, `clip_behavior = Clip::None`.
     pub fn new(color: impl Into<PaintValue<Color>>) -> Self {
-        Self::with_clip_source(
-            RectangleClip {
-                shape: BoxShape::Rectangle,
-                border_radius: None,
-            },
-            color.into(),
-        )
+        Self::with_clip_source(SurfaceOutline::RECTANGLE, color.into())
     }
 
-    /// Builder: sets the box shape.
+    /// Builder: sets the outline.
     #[must_use]
-    pub fn with_shape(mut self, shape: BoxShape) -> Self {
-        self.clip_source.shape = shape;
+    pub fn with_outline(mut self, outline: SurfaceOutline) -> Self {
+        self.clip_source = outline;
         self
     }
 
-    /// Builder: sets the border radius (ignored unless `shape` is
-    /// `BoxShape::Rectangle`).
+    /// The current outline.
+    #[inline]
     #[must_use]
-    pub fn with_border_radius(mut self, border_radius: BorderRadius) -> Self {
-        self.clip_source.border_radius = Some(border_radius);
-        self
+    pub fn outline(&self) -> SurfaceOutline {
+        self.clip_source
     }
 
-    /// The current box shape.
-    #[inline]
-    pub fn shape(&self) -> BoxShape {
-        self.clip_source.shape
-    }
-
-    /// The current border radius, if any.
-    #[inline]
-    pub fn border_radius(&self) -> Option<BorderRadius> {
-        self.clip_source.border_radius
-    }
-
-    /// Replaces the box shape and returns the exact pipeline impact.
-    /// Paint/hit-test only, never a relayout (the clip shape never affects
-    /// `size`).
-    pub fn set_shape(&mut self, shape: BoxShape) -> RenderUpdateImpact {
-        if self.clip_source.shape == shape {
+    /// Replaces the outline and returns the exact pipeline impact: paint, and
+    /// the clipped semantics geometry. The outline never affects the size.
+    pub fn set_outline(&mut self, outline: SurfaceOutline) -> RenderUpdateImpact {
+        if self.clip_source == outline {
             return RenderUpdateImpact::NONE;
         }
-        self.clip_source.shape = shape;
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Replaces the border radius and returns the exact pipeline impact.
-    pub fn set_border_radius(&mut self, border_radius: Option<BorderRadius>) -> RenderUpdateImpact {
-        if self.clip_source.border_radius == border_radius {
-            return RenderUpdateImpact::NONE;
-        }
-        self.clip_source.border_radius = border_radius;
+        self.clip_source = outline;
         RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
     }
 }
@@ -583,9 +589,7 @@ impl RenderPhysicalClip<PathClip> {
     pub fn new(color: impl Into<PaintValue<Color>>) -> Self {
         Self::with_clip_source(
             PathClip {
-                target: None,
-                source_token: None,
-                configuration: None,
+                source: PathSource::default(),
             },
             color.into(),
         )
@@ -594,14 +598,14 @@ impl RenderPhysicalClip<PathClip> {
     /// Builder: sets the owner-lane path clip target.
     #[must_use]
     pub fn with_path_clip_target(mut self, target: PathClipTarget) -> Self {
-        self.clip_source.target = Some(target);
+        self.clip_source.source.set_target(Some(target));
         self
     }
 
     /// Builder: records the widget-owned path source identity.
     #[must_use]
     pub fn with_path_clip_source_token(mut self, source_token: ClipSourceToken) -> Self {
-        self.clip_source.source_token = Some(source_token);
+        self.clip_source.source.set_token(&source_token);
         self
     }
 
@@ -610,32 +614,9 @@ impl RenderPhysicalClip<PathClip> {
         &mut self,
         source_token: &ClipSourceToken,
     ) -> RenderUpdateImpact {
-        if self.clip_source.source_token.as_ref() == Some(source_token) {
+        if !self.clip_source.source.set_token(source_token) {
             return RenderUpdateImpact::NONE;
         }
-        self.clip_source.source_token = Some(source_token.clone());
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Builder: records a comparable declarative path-clip configuration.
-    #[must_use]
-    pub fn with_path_clip_configuration(mut self, configuration: PathClipConfiguration) -> Self {
-        self.clip_source.configuration = Some(configuration);
-        self
-    }
-
-    /// Replaces the comparable path-clip configuration.
-    ///
-    /// A changed shape affects paint and the clipped semantics geometry; an
-    /// identical configuration does not replace the registered callback.
-    pub fn set_path_clip_configuration(
-        &mut self,
-        configuration: PathClipConfiguration,
-    ) -> RenderUpdateImpact {
-        if self.clip_source.configuration.as_ref() == Some(&configuration) {
-            return RenderUpdateImpact::NONE;
-        }
-        self.clip_source.configuration = Some(configuration);
         RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
     }
 
@@ -643,13 +624,13 @@ impl RenderPhysicalClip<PathClip> {
     #[inline]
     #[must_use]
     pub fn path_clip_target(&self) -> Option<PathClipTarget> {
-        self.clip_source.target.clone()
+        self.clip_source.source.target().cloned()
     }
 
     /// Whether a clipper is currently installed.
     #[inline]
     pub fn has_custom_clipper(&self) -> bool {
-        self.clip_source.target.is_some()
+        self.clip_source.source.target().is_some()
     }
 
     /// Replaces the path clip target; returns paint plus semantics if changed
@@ -660,10 +641,9 @@ impl RenderPhysicalClip<PathClip> {
     /// load-bearing: a swap between two distinct non-null targets must signal
     /// a repaint, which a presence-only check would silently miss.
     pub fn set_path_clip_target(&mut self, target: Option<PathClipTarget>) -> RenderUpdateImpact {
-        if self.clip_source.target == target {
+        if !self.clip_source.source.set_target(target) {
             return RenderUpdateImpact::NONE;
         }
-        self.clip_source.target = target;
         RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
     }
 }
@@ -686,6 +666,10 @@ impl<C: PhysicalClipSource> flui_foundation::inspect::Inspect for RenderPhysical
 impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     flui_rendering::forward_single_child_box_layout!();
 
@@ -712,14 +696,8 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
         if self.clip_behavior == Clip::None {
             return None;
         }
-        // The shadow silhouette and child clip share the same local shape.
-        // Semantics uses its conservative bounds, not the shadow's spread.
-        Some(
-            self.clip_source
-                .compute_clip(size)
-                .shadow_path()
-                .compute_bounds(),
-        )
+        // Semantics uses the conservative bounds of the child's clip, not the shadow's spread.
+        Some(self.clip_source.compute_clip(size).bounds())
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -736,7 +714,7 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
             return;
         }
 
-        let shape = self.clip_source.compute_clip(size);
+        let shape = self.clip_source.painted_clip(size);
 
         let elevation = self.elevation();
         if elevation != 0.0 {

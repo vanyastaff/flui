@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_material::{ListTile, Radio, Theme, ThemeData};
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{Node, outline};
 use flui_protocol::wire::{ActionName, Role};
@@ -57,7 +57,7 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
 
     let surface = t
         .frame()
-        .only::<RenderPhysicalShape>()
+        .only::<RenderPhysicalModel>()
         .expect("ListTile must compose a Material surface")
         .rect()
         .expect("the surface is laid out");

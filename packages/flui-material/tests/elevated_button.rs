@@ -13,7 +13,7 @@ use flui_material::{
     ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, IconButton, OutlinedButton,
     TextButton, Theme, ThemeData,
 };
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::foundation::TextDirection;
@@ -59,7 +59,7 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
 
     let color = t
         .frame()
-        .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+        .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
         .expect("ElevatedButton must compose one Material surface");
     assert_eq!(
         color, widget_background,
@@ -80,7 +80,7 @@ pub fn a_button_rebuilt_under_another_theme_takes_its_defaults() {
     let button = || ElevatedButton::new(Text::new("Save")).on_pressed(|_ctx| {});
     let surface = |t: &mut Tester<_>| {
         t.frame()
-            .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+            .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
             .expect("ElevatedButton must compose one Material surface")
     };
     let (first, second) = (Color::rgba(1, 2, 3, 255), Color::rgba(4, 5, 6, 255));
@@ -108,7 +108,7 @@ pub fn a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults() {
     let theme = Rc::new(theme);
     let surface = |t: &mut Tester<_>| {
         t.frame()
-            .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+            .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
             .expect("FilledButton must compose one Material surface")
     };
 

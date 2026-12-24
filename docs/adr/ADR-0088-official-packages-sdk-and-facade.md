@@ -182,8 +182,8 @@ already reads; no parallel allowlist is added, and an entry that admits nothing 
   no SDK twin: a package does not start an application, and the SDK has no host edge.
 - **Surface ceiling.** When `flui-sdk` is created its Evolving surface is measured from rustdoc
   JSON. More than about 30 items beyond the hooks means the sdk is becoming a second facade, and
-  this decision is revisited. At creation `pipeline` holds three items (`PathClipConfiguration`,
-  `RenderPhysicalShape`, `TranslationFraction`), counted from source, because the rustdoc JSON
+  this decision is revisited. At creation `pipeline` holds three items (the Material surface, its
+  shape and `TranslationFraction`), counted from source, because the rustdoc JSON
   tooling is not in place yet; `crates/flui-sdk/ARCHITECTURE.md` states what counts today. Move 4
   adds `hooks` for development hooks, outside the ceiling; it holds the plugin ABI of the
   `flui-hot-reload` dlopen path (ADR-0311 §6).
