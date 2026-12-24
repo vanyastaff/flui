@@ -10,7 +10,7 @@
 //!
 //! `queue.write_buffer` writes are applied at submit time before the command
 //! buffer executes. Within a frame, `ring_cursor` only advances monotonically,
-//! so every `alloc` / `alloc_padded` call receives a disjoint 256-byte-aligned
+//! so every `alloc` / `alloc_bound` call writes a disjoint 256-byte-aligned
 //! slice and can never alias another pass in the same frame. When the ring
 //! grows mid-frame, the previous buffer is moved to `retired_rings` until
 //! [`UniformPool::reset_frame`] runs once after the final submit.
@@ -103,7 +103,7 @@ pub(crate) enum RingBlock {
 impl RingBlock {
     const COUNT: usize = 3;
 
-    /// The bytes the shader reads, which the allocation reserves.
+    /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
         match self {
             Self::ClipTable => CLIP_TABLE_UNIFORM_BYTES,
@@ -245,20 +245,23 @@ impl UniformPool {
     /// Write `data` into the next 256-byte-aligned slice of the frame's uniform
     /// ring and return a [`UniformSlice`] for binding.
     pub(crate) fn alloc(&mut self, data: &[u8]) -> UniformSlice {
-        self.alloc_padded(data, data.len() as u64)
+        self.alloc_bound(data, data.len() as u64)
     }
 
-    /// Reserve a slice of `total_size` bytes in the uniform ring and upload
-    /// only `data` at its start offset.
-    pub(crate) fn alloc_padded(&mut self, data: &[u8], total_size: u64) -> UniformSlice {
-        debug_assert!(data.len() as u64 <= total_size);
+    /// Upload `data` to the next slice of the uniform ring and return the slice
+    /// as a binding of `bound_size` bytes. The ring moves on by `data` alone: the
+    /// slices after it lie in the rest of the binding, so its shader must read no
+    /// further than `data`.
+    pub(crate) fn alloc_bound(&mut self, data: &[u8], bound_size: u64) -> UniformSlice {
+        debug_assert!(data.len() as u64 <= bound_size);
         self.last_used = self.now;
         let align = self.align;
-        let aligned_stride = total_size.max(align).next_multiple_of(align);
+        let stride = (data.len() as u64).max(align).next_multiple_of(align);
+        let bound = bound_size.max(align).next_multiple_of(align);
 
-        let needs_grow = self.ring.is_none()
-            || self.ring_cursor.saturating_add(aligned_stride) > self.ring_capacity
-            || self.ring_cursor.saturating_add(aligned_stride) > u64::from(u32::MAX);
+        let bound_end = self.ring_cursor.saturating_add(bound);
+        let needs_grow =
+            self.ring.is_none() || bound_end > self.ring_capacity.min(u64::from(u32::MAX));
         if needs_grow {
             // Flush any pending staged writes into the current ring before retiring it.
             self.flush();
@@ -272,7 +275,7 @@ impl UniformPool {
                 self.ring_capacity.saturating_mul(2)
             };
             let new_cap = min_cap
-                .max(aligned_stride.next_power_of_two())
+                .max(bound.next_power_of_two())
                 .next_multiple_of(align);
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Uniform Ring Buffer"),
@@ -287,7 +290,7 @@ impl UniformPool {
         }
 
         let offset = self.ring_cursor;
-        let next_cursor = offset + aligned_stride;
+        let next_cursor = offset + stride;
         self.ring_cursor = next_cursor;
         if self.batch_depth > 0 {
             let end = next_cursor as usize;
@@ -320,7 +323,7 @@ impl UniformPool {
         UniformSlice {
             buffer: buffer.clone(),
             offset,
-            size: NonZeroU64::new(total_size),
+            size: NonZeroU64::new(bound_size),
         }
     }
 
@@ -339,7 +342,7 @@ impl UniformPool {
         data: &[u8],
         layout: &wgpu::BindGroupLayout,
     ) -> DynamicUniformBinding {
-        let slice = self.alloc_padded(data, block.size());
+        let slice = self.alloc_bound(data, block.size());
         let bind_group = self.ring_bind_groups[block as usize]
             .get_or_insert_with(|| {
                 self.bind_group_creations = self.bind_group_creations.saturating_add(1);
@@ -517,5 +520,42 @@ mod tests {
         assert_eq!(pool.write_buffer_calls(), 2);
         pool.end_batch();
         assert_eq!(pool.write_buffer_calls(), 3);
+    }
+
+    /// A clip table is bound as the 64 entries its shader declares and takes
+    /// the ring by the entries it holds, so a frame of many small segments fits
+    /// one ring; every binding still ends inside the buffer it is made on.
+    ///
+    /// Red-check: with the ring moved on by the binding, the second table
+    /// starts 5120 bytes in; with room looked for by the data alone, the last
+    /// tables of the first ring are bound past its end.
+    #[test]
+    fn a_clip_table_takes_the_ring_by_what_it_holds() {
+        const HELD: usize = 2 * CLIP_UNIFORM_BYTES as usize;
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut pool = UniformPool::new(device, queue);
+        let bound = RingBlock::ClipTable.size();
+
+        let first = pool.alloc_bound(&[1; HELD], bound);
+        let second = pool.alloc_bound(&[2; HELD], bound);
+        let step = (HELD as u64).next_multiple_of(pool.align);
+        assert_eq!((first.offset, second.offset), (0, step));
+
+        let more = INITIAL_RING_CAPACITY / step;
+        for _ in 0..more {
+            let table = pool.alloc_bound(&[3; HELD], bound);
+            let size = table.size.expect("a binding of a size").get();
+            assert_eq!(size, bound);
+            assert!(
+                table.offset + size <= table.buffer.size(),
+                "{size} bytes from {} of a ring of {}",
+                table.offset,
+                table.buffer.size()
+            );
+        }
+        assert!(
+            pool.ring_capacity() > INITIAL_RING_CAPACITY,
+            "the tables filled the first ring"
+        );
     }
 }

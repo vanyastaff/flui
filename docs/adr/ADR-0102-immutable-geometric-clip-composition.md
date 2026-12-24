@@ -9,7 +9,7 @@
   `crates/flui-engine/src/replay/flush/ordered.rs`; a device without the feature draws through
   ADR-0103's portable path); the other decisions remain in force.
 - **Superseded-by:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
-  for §3's lattice as the coverage of a draw under one rounded leaf only.
+  for §3's lattice as the coverage of a draw, or of a group's composite, under one leaf only.
 - **Superseded-by:** [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md)
   for how §3's lattice is evaluated and for the limits that evaluation set only.
 - **Supersedes:** [ADR-0099](ADR-0099-save-layer-region-and-blend.md) §1–§4 (this record's §6
@@ -60,11 +60,12 @@ removes source pixels the effect could have brought into the visible region.
    a difference leaves it unchanged. Non-finite, projective and non-representable
    2D inputs return typed errors; perspective and 3D require their own explicit
    scene/projection contract rather than implicit narrowing into this 2D pass.
-3. **Coverage.** A draw whose expression is hard rectangles on whole pixels is cut by its
-   scissor, and one with a single rounded leaf among them by the slot it carries
+3. **Coverage.** A draw or a group's composite whose expression is upright rectangles that leave
+   each pixel whole is cut by its scissor, and one with a single other leaf among them, rounded or a
+   rectangle, by the slot it carries
    ([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)).
-   Every other expression, and that of a group's composite, is a mask: Boolean membership is
-   evaluated before coverage resolve, on one
+   Every other expression, and that of a composite that reads its destination, is a mask: Boolean
+   membership is evaluated before coverage resolve, on one
    common 8 by 8 sample lattice per attachment pixel. Hard leaves evaluate the
    pixel centre. Repeating the same geometric AA clip is idempotent. R8 is the
    final coverage result, never an intermediate operand in geometric clipping.

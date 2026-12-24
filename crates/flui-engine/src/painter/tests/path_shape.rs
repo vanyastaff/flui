@@ -1189,11 +1189,7 @@ fn a_screen_of_rectangular_materials_is_one_pass() {
         frame.work
     );
     assert_eq!(frame.work.clip_masks, 0, "{:?}", frame.work);
-    assert_eq!(
-        frame.clip_work,
-        4 * 17 * CARDS,
-        "the edges of each card, laid out and looked at once, which hold its child"
-    );
+    assert_eq!(frame.clip_work, 0, "no mask, no work");
     let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
     for (index, card) in cards().iter().enumerate() {
         // 0.2 logical pixels down is 0.4 device pixels: every row fits back.
@@ -1265,16 +1261,21 @@ fn a_screen_of_pill_materials_is_one_pass() {
 /// The same screen with each card's clip between two others, as a scrolling
 /// list nests them: a hard clip to the viewport above each `Material`, and a
 /// clip to the content inside it, 4 in from the card. Where the content's
-/// clip is hard, the scissor and the slot hold all three and no mask is
-/// resolved. Where it is antialiased, one mask a card is, worked out along
-/// the edges and the corners of the card: a screen of them takes under a
-/// six hundredth of what a frame may (`GpuResources::clip_work_left`).
+/// clip is a rectangle, hard or antialiased, the scissor and the slot hold
+/// all three and no mask is resolved. Where it is rounded, one mask a card
+/// is, worked out along the edges and the corners of the card: a screen of
+/// them takes under a five hundredth of what a frame may
+/// (`GpuResources::clip_work_left`).
 #[test]
 fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
     /// The work of the mask of a card.
-    const WORK: usize = 9000;
+    const WORK: usize = 11_000;
     let fill = Paint::fill(Color::RED);
-    for (content, masks) in [(Clip::HardEdge, 0), (Clip::AntiAlias, CARDS)] {
+    for (content, radius, masks) in [
+        (Clip::HardEdge, 0.0, 0),
+        (Clip::AntiAlias, 0.0, 0),
+        (Clip::AntiAlias, 2.0, CARDS),
+    ] {
         let mut stage = Stage::new(SCREEN);
         let frame = stage
             .frame(|painter| {
@@ -1291,7 +1292,16 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
                         Clip::AntiAlias,
                         ClipOp::Intersect,
                     );
-                    painter.clip_rect_operation(card.inset(4.0), content, ClipOp::Intersect);
+                    let within = card.inset(4.0);
+                    if radius > 0.0 {
+                        painter.clip_rrect_operation(
+                            RRect::from_rect_circular(within, radius),
+                            content,
+                            ClipOp::Intersect,
+                        );
+                    } else {
+                        painter.clip_rect_operation(within, content, ClipOp::Intersect);
+                    }
                     painter.draw_rect(*card, &fill);
                     painter.restore();
                 }
@@ -1299,12 +1309,12 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
             .expect("a screen of nested clips fits the frame's clip work");
         assert_eq!(
             frame.work.clip_masks, masks as u64,
-            "{content:?}: {:?}",
+            "{content:?} of radius {radius}: {:?}",
             frame.work
         );
         assert!(
             frame.clip_work <= masks * WORK,
-            "{content:?}: a work of {} for {masks} masks",
+            "{content:?} of radius {radius}: a work of {} for {masks} masks",
             frame.clip_work
         );
         let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
@@ -1313,37 +1323,37 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
             assert_eq!(
                 at(left + 170, top + 120),
                 RED,
-                "{content:?}, card {index}: its centre"
+                "{content:?} of radius {radius}, card {index}: its centre"
             );
             assert_eq!(
                 at(left + 8, top + 120),
                 RED,
-                "{content:?}, card {index}: the content's first column"
+                "{content:?} of radius {radius}, card {index}: the content's first column"
             );
             assert_eq!(
                 at(left + 7, top + 120),
                 BLACK,
-                "{content:?}, card {index}: left of the content"
+                "{content:?} of radius {radius}, card {index}: left of the content"
             );
             assert_eq!(
                 at(right - 9, top + 120),
                 RED,
-                "{content:?}, card {index}: the content's last column"
+                "{content:?} of radius {radius}, card {index}: the content's last column"
             );
             assert_eq!(
                 at(right - 8, top + 120),
                 BLACK,
-                "{content:?}, card {index}: right of the content"
+                "{content:?} of radius {radius}, card {index}: right of the content"
             );
             assert_eq!(
                 at(left + 170, bottom - 9),
                 RED,
-                "{content:?}, card {index}: the content's last row"
+                "{content:?} of radius {radius}, card {index}: the content's last row"
             );
             assert_eq!(
                 at(left + 170, bottom - 8),
                 BLACK,
-                "{content:?}, card {index}: below the content"
+                "{content:?} of radius {radius}, card {index}: below the content"
             );
             // Inside the content and past the card's curve.
             for (x, y) in [
@@ -1355,7 +1365,7 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
                 assert_eq!(
                     at(x, y),
                     BLACK,
-                    "{content:?}, card {index}: past the curve, ({x}, {y})"
+                    "{content:?} of radius {radius}, card {index}: past the curve, ({x}, {y})"
                 );
             }
         }

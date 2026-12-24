@@ -8,8 +8,6 @@ use crate::{
     replay::{GpuReplay, ReplayContext, clip::MaskFootprint},
 };
 
-const IDENTITY_MAPPING: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-
 /// The form of `run`'s clip chain where the run's own pass can read it, and
 /// [`ClipForm::Mask`] where only a coverage mask can.
 ///
@@ -22,13 +20,7 @@ pub(super) fn run_clip(
     segment: &DrawSegment,
     run: &RecordedRun,
 ) -> ClipForm {
-    let form = run.clip.form();
-    if form == ClipForm::Unclipped {
-        return form;
-    }
-    if segment.attachment_to_root != IDENTITY_MAPPING {
-        return ClipForm::Mask;
-    }
+    let form = run.clip.form_through(segment.attachment_to_root);
     if form == ClipForm::Slot {
         if matches!(run.kind, DrawRun::Shadow(_)) || run_needs_portable(device, segment, run) {
             return ClipForm::Mask;

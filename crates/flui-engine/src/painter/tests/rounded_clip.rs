@@ -913,13 +913,14 @@ fn an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip() {
     assert_eq!(binds(None), clipped + 1, "the second card binds its own");
 }
 
-/// A draw of any kind under one rounded clip is cut at the clip's contour, at
-/// rest and turned, alone in its frame and beside two more clips, and in a
-/// viewport that cuts the card by a rectangle on whole pixels. Where the slot
-/// a draw carries is near the shape, the draw is cut by it and no mask is
-/// resolved, whatever its kind; a corner ten times longer than wide is no
-/// slot's and a turned viewport is no scissor, so each of those takes one mask
-/// a card.
+/// A draw of any kind, a group and a backdrop among them, is cut at its clip's
+/// contour, at rest, turned and in a zoom, alone in its frame and beside two
+/// more clips, and in a viewport that cuts the card by a hard rectangle. A
+/// rectangle is cut by its draws' scissor or slot, and a rounded clip by the
+/// slot where that is near the shape, so none of them resolves a mask, whatever
+/// is drawn. A corner ten times longer than wide is no slot's, a turned
+/// viewport is no scissor, and a turned backdrop has a box of its own beside its
+/// clip, so each of those takes one mask a card.
 ///
 /// A turned frame fits nothing to the device grid, and at rest the cards lie
 /// on it, so the contour stands where the clip does (ADR-0425 §4).
@@ -931,7 +932,9 @@ fn an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip() {
 #[test]
 fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     use flui_foundation::geometry::Point;
-    use flui_painting::paint::{BlendMode, ColorFilter, Image, Shader, TileMode};
+    use flui_painting::paint::{
+        BlendMode, ColorFilter, ColorMatrix, Image, ImageFilter, Shader, TileMode,
+    };
 
     const SIZE: (u32, u32) = (400, 300);
     const CARDS: [Rect<f64>; 3] = [
@@ -941,6 +944,8 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     ];
     const CORNER: Radius<f64> = Radius::elliptical(30.0, 10.0);
     const ROUND: Radius<f64> = Radius::circular(24.0);
+    const BACKDROP: &str = "a backdrop";
+    const TURNED: &str = "turned and stretched";
     /// Levels a pixel of the edge may be off its contour on average: a chord of
     /// the contour lies inside the curve by two thirds of its tenth of a pixel.
     const DRIFT: i32 = 17;
@@ -963,7 +968,13 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
         .map(|at| ((at % width) as f64, (at / width) as f64))
         .expect("the word has a stem of solid ink");
     type Draw<'a> = Box<dyn Fn(&mut FramePainter, Rect<f64>) + 'a>;
-    let draws: [(&str, Draw<'_>); 9] = [
+    let redden = ImageFilter::Matrix(ColorMatrix::new([
+        0.0, 0.0, 0.0, 0.0, 1.0, // red
+        0.0, 0.0, 0.0, 0.0, 0.0, // green
+        0.0, 0.0, 0.0, 0.0, 0.0, // blue
+        0.0, 0.0, 0.0, 1.0, 0.0, // alpha
+    ]));
+    let draws: [(&str, Draw<'_>); 11] = [
         (
             "a rectangle",
             Box::new(|painter, card| painter.draw_rect(card, &Paint::fill(Color::RED))),
@@ -1021,6 +1032,22 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
             Box::new(|painter, card| painter.draw_rect(card, &Paint::stroke(Color::RED, 40.0))),
         ),
         (
+            "a group",
+            Box::new(|painter, card| {
+                painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 254)));
+                painter.draw_rect(card, &Paint::fill(Color::RED));
+                painter.restore_layer();
+            }),
+        ),
+        (
+            BACKDROP,
+            Box::new(|painter, card| {
+                painter
+                    .record_backdrop_filter(card, &redden, BlendMode::SrcOver, None)
+                    .expect("the backdrop records");
+            }),
+        ),
+        (
             "an oval past the clip",
             Box::new(|painter, card| {
                 painter.draw_oval(card.inflate(30.0, 30.0), &Paint::fill(Color::RED));
@@ -1038,20 +1065,33 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
         ),
     ];
     type Placed = fn(&mut FramePainter);
-    let placements: [(&str, Placed); 2] = [
+    let placements: [(&str, Placed); 3] = [
         ("at rest", |_| {}),
-        ("turned and stretched", |painter| {
+        (TURNED, |painter| {
             painter.translate(Offset::new(60.0, 4.0));
             painter.rotate(0.2);
             painter.scale(1.5, 1.2);
+        }),
+        ("in a zoom", |painter| {
+            painter.state.concat(
+                &Matrix4::scaling(1.31, 1.27, 1.0),
+                flui_layer::Motion::Moving,
+            );
         }),
     ];
     let squircle =
         |card, corner| RSuperellipse::from_rect_and_corners(card, corner, corner, corner, corner);
     let rrect = |card| RRect::from_rect_and_corners(card, CORNER, ROUND, Radius::ZERO, CORNER);
-    // The part of a card a viewport on whole pixels leaves.
+    // The part of a card a viewport leaves. It cuts the bottom: llvmpipe keeps
+    // the samples of a four-sample pass up to half a pixel past the left and the
+    // top of a scissor.
     let viewport = |card: Rect<f64>| {
-        Rect::from_ltrb(card.left(), card.top(), card.right(), card.bottom() - 25.0)
+        Rect::from_ltrb(
+            card.left() - 5.0,
+            card.top() - 5.0,
+            card.right(),
+            card.bottom() - 25.0,
+        )
     };
     type ClipTo<'a> = &'a dyn Fn(&mut FramePainter, Rect<f64>);
     let contour: fn(&mut FramePainter, Path) = |painter, path| {
@@ -1062,35 +1102,41 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
         );
     };
     let long = |card| RRect::from_rect_elliptical(card, 30.0, 3.0);
-    // The clip, whether a slot holds it at rest and turned, and its contour.
-    let clips: [(&str, [bool; 2], ClipTo<'_>, ClipTo<'_>); 5] = [
+    // The clip, whether no mask is read for it in each placement, and its contour.
+    let clips: [(&str, [bool; 3], ClipTo<'_>, ClipTo<'_>); 6] = [
         (
             "a rounded rectangle of corners ten times longer than wide",
-            [false, false],
+            [false, false, false],
             &|painter, card| painter.clip_rrect(long(card), Clip::AntiAlias),
             &|painter, card| contour(painter, Path::from_rrect(long(card))),
         ),
         (
             "a rounded superellipse of elliptical corners",
-            [true, true],
+            [true, true, true],
             &|painter, card| painter.clip_rsuperellipse(squircle(card, CORNER), Clip::AntiAlias),
             &|painter, card| contour(painter, Path::from_rsuperellipse(squircle(card, CORNER))),
         ),
         (
             "a rounded superellipse",
-            [true, true],
+            [true, true, true],
             &|painter, card| painter.clip_rsuperellipse(squircle(card, ROUND), Clip::AntiAlias),
             &|painter, card| contour(painter, Path::from_rsuperellipse(squircle(card, ROUND))),
         ),
         (
             "a rounded rectangle",
-            [true, true],
+            [true, true, true],
             &|painter, card| painter.clip_rrect(rrect(card), Clip::AntiAlias),
             &|painter, card| contour(painter, Path::from_rrect(rrect(card))),
         ),
         (
+            "a rectangle",
+            [true, true, true],
+            &|painter, card| painter.clip_rect(card.inset(6.0), Clip::AntiAlias),
+            &|painter, card| contour(painter, Path::from_rrect(RRect::from_rect(card.inset(6.0)))),
+        ),
+        (
             "a rounded rectangle in a viewport",
-            [true, false],
+            [true, false, true],
             &|painter, card| {
                 painter.clip_rect(viewport(card), Clip::HardEdge);
                 painter.clip_rrect(rrect(card), Clip::AntiAlias);
@@ -1102,7 +1148,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
         ),
     ];
     for (kind, draw) in &draws {
-        for (turned, (placement, place)) in placements.into_iter().enumerate() {
+        for (at, (placement, place)) in placements.into_iter().enumerate() {
             for count in [1, CARDS.len()] {
                 let mut cards = |clip: ClipTo<'_>| {
                     stage
@@ -1122,23 +1168,27 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
                     let what = format!("{kind} under {shape}, {placement}, {count} in the frame");
                     let reference = cards(at_its_contour);
                     let clipped = cards(clip);
-                    let slotted = in_a_slot[turned];
+                    // A backdrop's own box is a clip too, turned with the rest.
+                    let slotted = in_a_slot[at] && (*kind, placement) != (BACKDROP, TURNED);
                     assert_eq!(
                         clipped.work.clip_masks == 0,
                         slotted,
                         "{what}: {:?}",
                         clipped.work
                     );
+                    // A mask counts samples of the curve, and the contour's
+                    // counts those of chords a tenth of a pixel inside it.
+                    let apart = if slotted { SAMPLED } else { SAMPLED + 25 };
                     let (mut cut, mut fringe, mut drift) = (0, 0, 0);
-                    for at in 0..(SIZE.0 * SIZE.1) as usize {
-                        let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
-                        let expected = reference.pixels[at * 4];
-                        let drawn = clipped.pixels[at * 4];
+                    for pixel in 0..(SIZE.0 * SIZE.1) as usize {
+                        let (x, y) = (pixel % SIZE.0 as usize, pixel / SIZE.0 as usize);
+                        let expected = reference.pixels[pixel * 4];
+                        let drawn = clipped.pixels[pixel * 4];
                         assert!(
-                            drawn.abs_diff(expected) <= SAMPLED,
+                            drawn.abs_diff(expected) <= apart,
                             "{what}, pixel ({x}, {y}): {drawn} for the contour's {expected}",
                         );
-                        cut += usize::from(bounds.pixels[at * 4].abs_diff(expected) > 128);
+                        cut += usize::from(bounds.pixels[pixel * 4].abs_diff(expected) > 128);
                         fringe += i32::from(expected != 0 && expected != 255);
                         drift += i32::from(drawn) - i32::from(expected);
                     }
@@ -1153,5 +1203,169 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
                 }
             }
         }
+    }
+}
+
+/// A group clipped to a part of itself keeps each pixel of its content where
+/// the unclipped group has it, whatever its texture spans: its composite is a
+/// quad cut to the clip, which reads the same part of the texture.
+#[test]
+fn a_group_cut_by_a_clip_keeps_its_content_in_place() {
+    use crate::record::command_ir::ImageFilterSpec;
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{BlendMode, BlurStyle, ImageFilter, MaskFilter, TileMode};
+
+    const SIZE: (u32, u32) = (120, 90);
+    const PANEL: Rect<f64> = Rect::from_ltrb(10.0, 10.0, 110.0, 80.0);
+    // Off the panel's middle on both axes, so that no edge of the part stands
+    // where a mirrored or a stretched one would.
+    const PART: Rect<f64> = Rect::from_ltrb(31.0, 19.0, 97.0, 58.0);
+    const CORNER: f64 = 8.0;
+    // Columns and rows of changing brightness: no pixel is like the one beside it.
+    let pattern = |painter: &mut FramePainter| {
+        for column in 0..20u8 {
+            let left = PANEL.left() + f64::from(column) * 5.0;
+            painter.draw_rect(
+                Rect::from_xywh(left, PANEL.top(), 5.0, PANEL.height()),
+                &Paint::fill(Color::rgb(12 * column, 255 - 12 * column, 0)),
+            );
+        }
+        for row in 0..14u8 {
+            let top = PANEL.top() + f64::from(row) * 5.0;
+            painter.draw_rect(
+                Rect::from_xywh(PANEL.left(), top, PANEL.width(), 5.0),
+                &Paint::fill(Color::rgba(0, 0, 18 * row, 100)),
+            );
+        }
+    };
+    let blur = ImageFilter::blur(2.0);
+    type Draw<'a> = &'a dyn Fn(&mut FramePainter);
+    let nothing: Draw<'_> = &|_| {};
+    // What lies under the clip, and the group drawn in it.
+    let groups: [(&str, Draw<'_>, Draw<'_>); 4] = [
+        ("a layer of an opacity", nothing, &|painter| {
+            painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 200)));
+            pattern(painter);
+            painter.restore_layer();
+        }),
+        ("a blurred layer", nothing, &|painter| {
+            painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
+                sigma_x: 2.0,
+                sigma_y: 2.0,
+                tile_mode: TileMode::Decal,
+            });
+            pattern(painter);
+            painter.restore_layer();
+        }),
+        ("a backdrop", &pattern, &|painter| {
+            painter
+                .record_backdrop_filter(PANEL, &blur, BlendMode::SrcOver, None)
+                .expect("the backdrop records");
+        }),
+        ("a path's shadow", nothing, &|painter| {
+            let mut path = Path::new();
+            path.move_to(Point::new(PANEL.left(), PANEL.top()));
+            path.line_to(Point::new(PANEL.right(), PANEL.top() + 10.0));
+            path.line_to(Point::new(PANEL.left() + 30.0, PANEL.bottom()));
+            path.close();
+            let soft = MaskFilter::blur(BlurStyle::Normal, 7.0).expect("a positive sigma");
+            painter.draw_path(&path, &Paint::fill(Color::RED).with_mask_filter(soft));
+        }),
+    ];
+    let clips: [(&str, Draw<'_>); 2] = [
+        ("a rectangle", &|painter| {
+            painter.clip_rect(PART, Clip::HardEdge);
+        }),
+        ("a rounded rectangle", &|painter| {
+            let round = RRect::from_rect_circular(PART, CORNER);
+            painter.clip_rrect(round, Clip::AntiAlias);
+        }),
+    ];
+    let mut stage = Stage::new(SIZE);
+    for (group, below, draw) in groups {
+        let mut frame = |clip: Draw<'_>, draw: Draw<'_>| {
+            stage
+                .frame(|painter| {
+                    below(painter);
+                    painter.save();
+                    clip(painter);
+                    draw(painter);
+                    painter.restore();
+                })
+                .expect("the frame of the group renders")
+        };
+        let ground = frame(nothing, nothing);
+        let whole = frame(nothing, draw);
+        for (clip, clip_to) in clips {
+            let part = frame(clip_to, draw);
+            assert_eq!(part.work.clip_masks, 0, "{group} under {clip}");
+            let (mut kept, mut shades) = (0, std::collections::BTreeSet::new());
+            for (at, drawn) in part.pixels.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
+                let centre = Point::new(x as f64 + 0.5, y as f64 + 0.5);
+                let expected = if PART.inset(CORNER).contains(centre) {
+                    kept += 1;
+                    &whole.pixels[at * 4..][..4]
+                } else if !PART.contains(centre) {
+                    &ground.pixels[at * 4..][..4]
+                } else {
+                    continue;
+                };
+                shades.insert(expected.to_vec());
+                assert!(
+                    drawn
+                        .iter()
+                        .zip(expected)
+                        .all(|(drawn, expected)| drawn.abs_diff(*expected) <= 1),
+                    "{group} under {clip}, pixel ({x}, {y}): {drawn:?} for {expected:?}"
+                );
+            }
+            assert!(
+                kept > 1000 && shades.len() > 40,
+                "{group} under {clip}: {kept} pixels of {} shades",
+                shades.len()
+            );
+        }
+    }
+}
+
+/// A group is cut by the clip it owns where its bounds reach past that clip
+/// and no scissor of the recording stands there: the whole of a chain a mask
+/// is not read for lies in the quad and the slot of its composite.
+#[test]
+fn a_group_is_cut_by_the_clip_it_owns() {
+    use crate::record::command_ir::GroupClip;
+
+    const PANEL: Rect<f64> = Rect::from_ltrb(4.0, 4.0, 60.0, 44.0);
+    const PART: Rect<f64> = Rect::from_ltrb(15.0, 9.0, 41.0, 30.0);
+    let mut stage = Stage::new((64, 48));
+    for (clip, corner) in [("a rectangle", 0.0), ("a rounded rectangle", 6.0)] {
+        let group = stage
+            .frame(|painter| {
+                painter.save();
+                if corner == 0.0 {
+                    painter.clip_rect(PART, Clip::HardEdge);
+                } else {
+                    painter.clip_rrect(RRect::from_rect_circular(PART, corner), Clip::AntiAlias);
+                }
+                let chain = painter.state.clip_chain();
+                painter.restore();
+                painter.save_layer_clipped(GroupClip { chain }, PANEL);
+                painter.draw_rect(PANEL, &Paint::fill(Color::RED));
+                painter.restore_layer();
+            })
+            .expect("the frame of the group renders");
+        assert_eq!(group.work.clip_masks, 0, "{clip}");
+        let drawn = |x: usize, y: usize| group.pixels[(y * 64 + x) * 4];
+        assert_eq!(
+            [drawn(28, 9), drawn(28, 29), drawn(15, 20), drawn(40, 20)],
+            [255; 4],
+            "{clip}: the group fills its clip to the last pixel of each side"
+        );
+        assert_eq!(
+            [drawn(28, 8), drawn(28, 30), drawn(14, 20), drawn(41, 20)],
+            [0; 4],
+            "{clip}: the group ends where its clip does"
+        );
     }
 }

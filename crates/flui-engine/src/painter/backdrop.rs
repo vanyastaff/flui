@@ -63,6 +63,7 @@ impl FramePainter {
     ) -> Result<()> {
         let matrix = self.current_transform_matrix().m;
         let affine = ValidatedAffine::try_new(glam::DMat4::from_cols_array(&matrix))?;
+        let bounds = self.state.fit_rect_bounds(bounds);
         let shape = ValidatedClip::rect(bounds)?;
         let Some(output_bounds) = affine.map_bounds(bounds)? else {
             return Ok(());

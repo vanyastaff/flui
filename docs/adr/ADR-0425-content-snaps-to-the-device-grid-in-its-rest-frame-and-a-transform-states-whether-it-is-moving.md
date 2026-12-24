@@ -39,7 +39,9 @@
   shrank only when the scope was published again. §4 names `DrawOp::BoxShadow`: a row for the outer
   shadow without a blur, and the circle whose sharp shadow, uneven border and image stand where it
   does. §8 reads the bound for a shrunk chain under a turning one too, as ADR-0304 §4 now keeps the
-  pixels beside a corner; it named the scale alone.
+  pixels beside a corner; it named the scale alone. §4's clip rows say what cuts a rectangle off the
+  grid since ADR-0489 has a scissor and a slot hold it, and a backdrop filter's bounds have a row of
+  their own: they were covered with a layer's
 
 ## Context and problem statement
 
@@ -583,10 +585,11 @@ snaps in the moving frame. Three rules hold on every row:
 | Image, image region, texture | a quad (`ImageQuad`, `images.rs:76-83`) | `fit_edges` on the destination; the source maps onto the fitted destination, so an image at one texel per pixel is sampled at texel centres | |
 | Repeated image | one quad for each tile (`images.rs:344-368`) | `fit_edges` on the destination and on each tile, so two tiles share the edge between them | |
 | Nine-slice | quads | `fit_edges` on the destination and on each slice, so two slices share the edge between them | |
-| Hard rectangle clip | a scissor (`state_stack.rs:590-604`) and a clip link (`transform_clip.rs:140-163`) | `fit_edges` for both; off `Direct`, `fit_cover` for the scissor, as `cover_device` does at `:594-596`, and the link as recorded | |
-| Antialiased rectangle clip | a clip link | `fit_edges`; under `Direct` it is a scissor too, since its coverage is 0 or 1 | off `Direct`, antialiased |
+| Hard rectangle clip | a scissor (`state_stack.rs:590-604`) and a clip link (`transform_clip.rs:140-163`) | `fit_edges` for both; off `Direct` the link as recorded, and the scissor the pixels whose centre it holds (`held_pixels`), or for one that is turned `fit_cover` around the draw's slot (ADR-0489) | |
+| Antialiased rectangle clip | a clip link | `fit_edges`; a rectangle on whole pixels is a scissor too, since its coverage is 0 or 1 | off `Direct`, or thinner than a pixel: the draw's slot, or a mask, holds the coverage inside `fit_cover` |
 | Rounded and superellipse clip | a clip link, and a per-draw slot where the slot is the shape | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
-| Path clip bounds, layer, blur, backdrop and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
+| Bounds of a backdrop filter | a clip link of its composite | `fit_edges`, as the fill that tints the panel: the link is hard, so at a tie its first column would be one before the fill's | |
+| Path clip bounds, layer, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
 | Outer shadow of a box without a blur (`DrawOp::BoxShadow`) | the rounded rectangle fill's carrier | as that fill, at the shadow's offset. A `BoxShape::Circle` records its sharp shadow as the circle it is, drawn where it stands as the circle over it is | the corner curves |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
 | Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |

@@ -1883,20 +1883,18 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
         );
     }
 
-    // In the layer the clip maps into the layer's attachment. The one mask
-    // the frame resolves is the layer's own: its composite reads the clip of
-    // its bounds over the whole surface's footprint, so the clip does not
-    // contain it.
+    // In the layer the clip maps into the layer's attachment, and a scissor
+    // holds the clip of the layer's own bounds.
     let (layer_alone, layer_alone_pixels) = frame(Outer::Alone, inside, true);
     let (layered, layered_pixels) = frame(Outer::Rounded, inside, true);
     assert_eq!(
-        layer_alone.clip_masks, 1,
-        "the layer composites through its bounds' mask: {layer_alone:?}"
+        layer_alone.clip_masks, 0,
+        "the layer composites through a scissor: {layer_alone:?}"
     );
     assert_eq!(
-        layered.clip_masks, layer_alone.clip_masks,
+        layered.clip_masks, 0,
         "draws inside the rounded clip's interior need no mask in a layer: \
-         {layer_alone:?} then {layered:?}"
+         {layered:?}"
     );
     assert_eq!(px(&layered_pixels, 64, 64), [255, 127, 127, 255]);
     assert!(

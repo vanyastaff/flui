@@ -1,7 +1,7 @@
 ### Changed
 
-- **`flui-engine`**: a clip that needs a mask (nested rounded clips, a free-form path, a turned
-  rectangle, a cut-out) is worked out on the CPU along its contours, in tiles of 4 by 4 pixels, and
+- **`flui-engine`**: a clip that needs a mask (nested rounded clips, a free-form path, a
+  cut-out) is worked out on the CPU along its contours, in tiles of 4 by 4 pixels, and
   drawn as quads that carry their coverage. The work follows the length of the edges, where a
   shader asked every pixel of the mask about every edge, and the mask pipeline is two short shaders
   in place of three specialised ones that took seconds to build on Direct3D 12 (ADR-0499).

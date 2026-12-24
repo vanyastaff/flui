@@ -1,7 +1,7 @@
 //! Persistent, admitted clip expressions.
 use std::sync::Arc;
 
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{RRect, Rect};
 use flui_painting::paint::PathCommand;
 use glam::DAffine2;
 
@@ -32,11 +32,11 @@ pub(crate) enum ClipForm {
     /// Nothing: the chain is empty.
     #[default]
     Unclipped,
-    /// The draw's scissor: every link is an upright hard rectangle whose edges
-    /// lie on whole root pixels.
+    /// The draw's scissor: every link is a rectangle that leaves whole pixels
+    /// ([`held_pixels`]).
     Scissor,
     /// The draw's slot of the clip table, inside its scissor: the slot is one
-    /// link's rounded shape ([`ClipSlot`]), and the scissor holds the rest.
+    /// link's shape ([`ClipSlot`]), and the scissor holds the rest.
     Slot,
     /// A coverage mask alone.
     Mask,
@@ -57,48 +57,61 @@ impl ClipForm {
         if op != ClipOp::Intersect {
             return Self::Mask;
         }
-        let matrix = affine.matrix();
-        let slot = match shape {
-            ValidatedClip::Rect(rect) => {
-                return if hard && lies_on_root_pixels(*rect, affine) {
-                    Self::Scissor
-                } else {
-                    Self::Mask
-                };
+        match shape {
+            ValidatedClip::Rect(rect) if held_pixels(*rect, affine, hard).is_some() => {
+                Self::Scissor
             }
+            // `GpuStateStack` holds the slot of the same shape and matrix.
+            _ if Self::slot_of(shape, affine, hard).is_some() => Self::Slot,
+            _ => Self::Mask,
+        }
+    }
+
+    /// The slot an intersection with `shape` is cut by where one is near it, a
+    /// rectangle as a rounded one of square corners; `None` for a rectangle a
+    /// scissor cuts ([`held_pixels`]).
+    pub(crate) fn slot_of(
+        shape: &ValidatedClip,
+        affine: ValidatedAffine,
+        hard: bool,
+    ) -> Option<ClipSlot> {
+        let matrix = affine.matrix();
+        match shape {
             ValidatedClip::RRect(rrect) => ClipSlot::rrect(*rrect, &matrix, hard),
             ValidatedClip::RSuperellipse(rse) => ClipSlot::rsuperellipse(*rse, &matrix, hard),
-            ValidatedClip::Path(_) => None,
-        };
-        // `GpuStateStack` holds the slot of the same shape and matrix.
-        if slot.is_some() {
-            Self::Slot
-        } else {
-            Self::Mask
+            ValidatedClip::Rect(rect) if held_pixels(*rect, affine, hard).is_none() => {
+                ClipSlot::rrect(RRect::from_rect(*rect), &matrix, hard)
+            }
+            ValidatedClip::Rect(_) | ValidatedClip::Path(_) => None,
         }
     }
 }
 
-/// Whether `affine` keeps `rect` upright with every edge on a whole root
-/// pixel, so the scissor recorded with it (`GpuStateStack::clip_content_rect`)
-/// is the clip. Geometry and scissors are packed into the `f32` lattice, so
-/// an `f64` rounding of a device pixel ratio does not count.
-fn lies_on_root_pixels(rect: Rect<f64>, affine: ValidatedAffine) -> bool {
+/// The root pixels an intersection with `rect` leaves under `affine`, where it
+/// leaves each of them whole, so that a scissor is the clip: `rect` stands
+/// upright there, and is hard, which keeps the pixels whose centre it holds, or
+/// has every edge between two pixels. `None` for every other.
+///
+/// Geometry and scissors are packed into the `f32` lattice, so an `f64`
+/// rounding of a device pixel ratio does not take an edge off the pixels'.
+pub(crate) fn held_pixels(
+    rect: Rect<f64>,
+    affine: ValidatedAffine,
+    hard: bool,
+) -> Option<Rect<f64>> {
     let matrix = affine.matrix();
-    if matrix.x_axis.y != 0.0
-        || matrix.y_axis.x != 0.0
-        || matrix.x_axis.x <= 0.0
-        || matrix.y_axis.y <= 0.0
-    {
-        return false;
+    let upright = (matrix.x_axis.y == 0.0 && matrix.y_axis.x == 0.0)
+        || (matrix.x_axis.x == 0.0 && matrix.y_axis.y == 0.0);
+    if !upright {
+        return None;
     }
-    affine.map_bounds(rect).is_ok_and(|bounds| {
-        bounds.is_some_and(|bounds| {
-            [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                .into_iter()
-                .all(|edge| (edge as f32).fract() == 0.0)
-        })
-    })
+    let bounds = affine.map_bounds(rect).ok()??;
+    let edges = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
+    if !hard && edges.iter().any(|edge| (*edge as f32).fract() != 0.0) {
+        return None;
+    }
+    let [left, top, right, bottom] = edges.map(|edge| (edge - 0.5).ceil());
+    Some(Rect::from_ltrb(left, top, right, bottom))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +146,36 @@ impl ClipLink {
             _ => false,
         };
         same_shape && self.op == op && self.hard == hard && self.affine.matrix() == affine.matrix()
+    }
+
+    /// The root pixels' extent of the shape, empty for one without area.
+    fn root_bounds(&self) -> Result<Rect<f64>> {
+        let local = match &self.shape {
+            ValidatedClip::Rect(rect) => *rect,
+            ValidatedClip::RRect(rrect) => rrect.rect,
+            ValidatedClip::RSuperellipse(rse) => rse.outer_rect(),
+            ValidatedClip::Path(clip) => clip.bounds,
+        };
+        Ok(self.affine.map_bounds(local)?.unwrap_or(Rect::ZERO))
+    }
+
+    /// The whole root pixels an intersection with the shape can leave a part of.
+    fn root_pixels(&self) -> Result<Rect<f64>> {
+        if let ValidatedClip::Rect(rect) = self.shape
+            && let Some(held) = held_pixels(rect, self.affine, self.hard)
+        {
+            return Ok(held);
+        }
+        let bounds = self.root_bounds()?;
+        // On the lattice of [`held_pixels`].
+        let [left, top] = [bounds.left(), bounds.top()].map(|low| (low as f32).floor());
+        let [right, bottom] = [bounds.right(), bounds.bottom()].map(|high| (high as f32).ceil());
+        Ok(Rect::from_ltrb(
+            left.into(),
+            top.into(),
+            right.into(),
+            bottom.into(),
+        ))
     }
 }
 
@@ -227,27 +270,25 @@ impl ClipChain {
     /// Conservative root-space output bound; Difference never shrinks it.
     /// None is unbounded. A disjoint or singular intersection is empty.
     pub(crate) fn root_bounds(&self) -> Result<Option<Rect<f64>>> {
-        let mut result: Option<Rect<f64>> = None;
-        let mut cursor = self.0.as_deref();
-        while let Some(link) = cursor {
-            if matches!(link.op, ClipOp::Intersect) {
-                let local = match &link.shape {
-                    ValidatedClip::Rect(rect) => *rect,
-                    ValidatedClip::RRect(rect) => rect.rect,
-                    ValidatedClip::RSuperellipse(rect) => rect.outer_rect(),
-                    ValidatedClip::Path(clip) => clip.bounds,
-                };
-                let Some(mapped) = link.affine.map_bounds(local)? else {
-                    return Ok(Some(Rect::ZERO));
-                };
-                result = Some(match result {
-                    Some(previous) => previous.intersect(&mapped).unwrap_or(Rect::ZERO),
-                    None => mapped,
-                });
-            }
-            cursor = link.parent.0.as_deref();
-        }
-        Ok(result)
+        self.meet(ClipLink::root_bounds)
+    }
+
+    /// The part common to what `extent` answers for every link that intersects,
+    /// empty where they are apart.
+    fn meet(&self, extent: impl Fn(&ClipLink) -> Result<Rect<f64>>) -> Result<Option<Rect<f64>>> {
+        self.links()
+            .filter(|link| link.op == ClipOp::Intersect)
+            .try_fold(None, |met: Option<Rect<f64>>, link| {
+                let extent = extent(link)?;
+                Ok(Some(met.map_or(extent, |met| {
+                    met.intersect(&extent).unwrap_or(Rect::ZERO)
+                })))
+            })
+    }
+
+    /// The links, innermost first.
+    fn links(&self) -> impl Iterator<Item = &ClipLink> {
+        std::iter::successors(self.0.as_deref(), |link| link.parent.0.as_deref())
     }
 
     /// Inward integer device-pixel rectangle inside which every link of `self`
@@ -342,6 +383,34 @@ impl ClipChain {
             .map_or(ClipForm::Unclipped, |link| link.form)
     }
 
+    /// [`Self::form`] on an attachment `to_root` maps to the root. Scissors and
+    /// slots are in root pixels, so any map but the identity takes masks.
+    pub(crate) fn form_through(&self, to_root: [f64; 6]) -> ClipForm {
+        match self.form() {
+            ClipForm::Unclipped => ClipForm::Unclipped,
+            form if to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] => form,
+            _ => ClipForm::Mask,
+        }
+    }
+
+    /// The slot that cuts a chain of the form [`ClipForm::Slot`], for a
+    /// draw recorded without one; `None` for every other form.
+    pub(crate) fn slot(&self) -> Option<ClipSlot> {
+        if self.form() != ClipForm::Slot {
+            return None;
+        }
+        self.links()
+            .find_map(|link| ClipForm::slot_of(&link.shape, link.affine, link.hard))
+    }
+
+    /// The whole root pixels the chain can leave a part of, `None` where no
+    /// link intersects: the clip itself for a chain of the form
+    /// [`ClipForm::Scissor`], and what a scissor beside the slot holds for one
+    /// of the form [`ClipForm::Slot`].
+    pub(crate) fn root_pixels(&self) -> Result<Option<Rect<f64>>> {
+        self.meet(ClipLink::root_pixels)
+    }
+
     pub(crate) fn append(
         &self,
         shape: ValidatedClip,
@@ -380,6 +449,9 @@ impl ClipChain {
         if affine.is_empty() && matches!(op, ClipOp::Difference) {
             return Ok(self.clone());
         }
+        // An edge between two pixels leaves no part of one to be antialiased.
+        let hard = hard
+            || matches!(shape, ValidatedClip::Rect(rect) if held_pixels(rect, affine, hard).is_some());
         // Membership in a shape twice is membership in it once, so a clip repeated
         // over itself is the chain it repeats, slot included.
         if self
@@ -489,11 +561,54 @@ impl ClipChain {
 mod tests {
     use flui_foundation::geometry::{RRect, Rect};
 
-    use super::{ClipChain, ClipOp};
+    use super::{ClipChain, ClipForm, ClipOp};
     use crate::record::{
         budget::RecordingBudget,
         clip_geometry::{ValidatedAffine, ValidatedClip},
     };
+
+    /// A scissor and a slot are in pixels of the root, so an attachment that
+    /// lies elsewhere takes a mask for the same chain, and none for no clip.
+    #[test]
+    fn a_chain_read_through_a_mapping_takes_a_mask() {
+        const HERE: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        const ELSEWHERE: [[f64; 6]; 2] = [
+            [1.0, 0.0, 0.0, 1.0, 8.0, 0.0],
+            [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+        ];
+        let mut budget = RecordingBudget::default_frame();
+        let identity = ValidatedAffine::try_new(glam::DMat4::IDENTITY).expect("identity");
+        let card = Rect::from_xywh(4.0, 4.0, 40.0, 30.0);
+        let mut chain_of = |shape| {
+            ClipChain::default()
+                .append(shape, identity, ClipOp::Intersect, false, &mut budget)
+                .expect("the link records")
+        };
+        let rounded = ValidatedClip::rrect(RRect::from_rect_circular(card, 6.0)).expect("rounded");
+        let rows = [
+            (
+                ClipChain::default(),
+                ClipForm::Unclipped,
+                ClipForm::Unclipped,
+            ),
+            (
+                chain_of(ValidatedClip::rect(card).expect("upright")),
+                ClipForm::Scissor,
+                ClipForm::Mask,
+            ),
+            (chain_of(rounded), ClipForm::Slot, ClipForm::Mask),
+        ];
+        for (chain, here, elsewhere) in rows {
+            assert_eq!(chain.form_through(HERE), here);
+            for to_root in ELSEWHERE {
+                assert_eq!(
+                    chain.form_through(to_root),
+                    elsewhere,
+                    "{here:?} {to_root:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn empty_inner_rect_under_difference_or_non_rect_ancestor_returns_none() {

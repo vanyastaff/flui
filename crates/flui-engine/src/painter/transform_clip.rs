@@ -40,7 +40,7 @@ impl FramePainter {
                     .append_clip(shape, op, hard, &mut self.current_segment.budget)
             });
         match result {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(error) => {
                 self.current_segment.budget.record_error(error);
                 false

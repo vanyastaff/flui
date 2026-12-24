@@ -666,7 +666,9 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
   holds its centre line.
 - **A clip is one rectangle.** A rectangle clip's scissor is its fitted rectangle and its link
   holds `Fitted::local`, so mask and scissor cut at one edge. A rounded or superellipse clip fits
-  its bounds and keeps its radii. Off the grid a hard clip covers its device bounding box.
+  its bounds and keeps its radii. Off the grid an upright hard clip is the pixels whose centre it
+  holds (`held_pixels`), and every other rectangle is cut by its coverage inside a scissor that
+  covers its device bounding box.
 - **Bounds cover** through `GpuStateStack::fit_cover` (floor of the minimum, ceiling of the
   maximum) or, with no stack, `geometry::cover`: the damage scissor, backdrop and advanced-blend
   copies and filter offscreens. None may lose a partly covered pixel
@@ -682,7 +684,9 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 | Ring (`DrawOp::DRRect`) and stroke of a rectangle or rounded rectangle | `fit_ring` | the corner curves; a dash, a bevel, a stroke as wide as its rectangle |
 | Axis-parallel line with a width, butt or square caps | `fit_edges`, a rectangle instance | an oblique line, round caps |
 | Axis-parallel hairline, butt or square caps | `fit_hairline` | an oblique line, round caps |
-| Hard and anti-aliased rectangle clip | `fit_edges` for scissor and link | off `Direct`: the bounding box is covered |
+| Hard rectangle clip | `fit_edges` for scissor and link | off `Direct`: the scissor is the pixels whose centre it holds; turned: a slot, or a mask |
+| Anti-aliased rectangle clip | `fit_edges` for scissor and link | off `Direct`, thinner than a pixel: a slot, or a mask, inside a scissor that covers it |
+| Bounds of a backdrop filter | `fit_edges`, as the panel's tint over it | turned: a slot, or a mask |
 | Rounded and superellipse clip | `fit_edges` on the bounds, `fit_cover` for the scissor | the corner curves |
 | Path clip bounds | `fit_cover` | the path |
 
@@ -705,6 +709,13 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `Intersect` is empty and a singular `Difference` leaves membership intact. Non-finite geometry,
   negative extents or radii and unsupported transforms return typed errors, never a clamped shape
   (`clip_failures_and_singular_membership_recover`).
+- **The form of a chain says what cuts by it** (`ClipForm`,
+  [ADR-0489](../../docs/adr/ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
+  a scissor where every link is an upright rectangle that leaves whole pixels, a slot of the clip
+  table for one other shape among them, and a mask for the rest. A run of draws (`run_clip`) and
+  the composite of a group (`GpuReplay::composite_group_texture`) ask the same chain
+  (`a_chain_is_cut_by_what_its_draws_carry`,
+  `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`).
 - **A chain is bounded, and so is what its masks cost.** A chain holds `MAX_CLIP_DEPTH` links and a
   path `MAX_PATH_COMMANDS` commands. The masks of a frame may take 2²⁶ units of work, one for an
   edge looked at (`GpuResources::clip_work_left`), and the mask that would pass that is refused on
