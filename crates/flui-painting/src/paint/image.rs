@@ -268,6 +268,37 @@ fn pixel_byte_len(width: u32, height: u32, pixels: ImagePixels) -> Option<usize>
         .checked_mul(pixels.bytes_per_pixel())
 }
 
+/// The first of `pixels`, RGBA half floats, whose colour is not finite or whose alpha
+/// lies outside `0.0..=1.0`.
+#[expect(
+    clippy::needless_bitwise_bool,
+    reason = "a branch a channel keeps the loop from taking a vector of them"
+)]
+fn first_out_of_range(pixels: &[[u8; 8]]) -> Option<usize> {
+    /// The pixels folded without a branch between two looks at the result.
+    const RUN: usize = 1024;
+    let out_of_range = |pixel: &[u8; 8]| {
+        let [red, green, blue, alpha] =
+            [0, 2, 4, 6].map(|at| u16::from_le_bytes([pixel[at], pixel[at + 1]]));
+        // Every exponent bit set is an infinity or a NaN; the bits of the half floats
+        // from zero to one stand in their order, and negative zero is zero.
+        let not_finite = |bits: u16| bits & 0x7C00 == 0x7C00;
+        not_finite(red)
+            | not_finite(green)
+            | not_finite(blue)
+            | ((alpha > 0x3C00) & (alpha != 0x8000))
+    };
+    let run = pixels.chunks(RUN).position(|run| {
+        run.iter()
+            .fold(false, |any, pixel| any | out_of_range(pixel))
+    })?;
+    let start = run * RUN;
+    pixels[start..]
+        .iter()
+        .position(out_of_range)
+        .map(|at| start + at)
+}
+
 impl Default for Image {
     #[inline]
     fn default() -> Self {
@@ -365,13 +396,7 @@ impl Image {
             });
         }
         if pixels == ImagePixels::Rgba16Float
-            && let Some(pixel) = data.as_chunks::<8>().0.iter().position(|pixel| {
-                let channel = |at: usize| {
-                    super::half_float::decode(u16::from_le_bytes([pixel[at], pixel[at + 1]]))
-                };
-                !(0..3).all(|index| channel(index * 2).is_finite())
-                    || !(0.0..=1.0).contains(&channel(6))
-            })
+            && let Some(pixel) = first_out_of_range(data.as_chunks::<8>().0)
         {
             return Err(ImageDataError::ChannelOutOfRange { pixel });
         }

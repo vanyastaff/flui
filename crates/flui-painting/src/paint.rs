@@ -9,6 +9,8 @@ mod effects;
 pub(crate) mod half_float;
 mod image;
 #[cfg(feature = "decode")]
+mod image_channels;
+#[cfg(feature = "decode")]
 mod image_decode;
 #[cfg(feature = "decode")]
 mod image_downscale;
@@ -16,6 +18,8 @@ mod image_downscale;
 mod image_gain_map;
 #[cfg(feature = "decode")]
 mod image_hdr;
+#[cfg(feature = "decode")]
+mod image_jpeg;
 #[cfg(feature = "decode")]
 mod image_orientation;
 #[cfg(feature = "decode")]
