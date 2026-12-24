@@ -512,7 +512,8 @@ mod tests {
             HttpError::Connect { .. }
         ));
         // The network going away mid-response (NSURLErrorNotConnectedToInternet)
-        // is a failed connection, as an I/O error in a body is on ureq.
+        // stays a failed connection: only a connection that ended is read by
+        // how far the response got.
         assert!(matches!(
             failure(&url_error(-1009), Reached::Response),
             HttpError::Connect { .. }
