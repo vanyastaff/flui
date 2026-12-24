@@ -72,7 +72,8 @@ pub(crate) const IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm
 /// ADR-0470 §3): filterable in core WebGPU, and never packed into the RGBA8 atlas.
 pub(crate) const WIDE_IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
-/// Maximum `2048x2048` dynamic atlas pages kept before falling back to standalone textures.
+/// Maximum dynamic atlas pages of each kind ([`PageLevels`]) kept before falling back to
+/// standalone textures.
 const MAX_ATLAS_PAGES: usize = 4;
 
 /// The texture of an image a draw reads: the image's identity, whether its mip chain
@@ -152,7 +153,7 @@ impl TextureKey {
     /// The key of the texture a draw of `image` reads: its `RGBA8` pixels premultiplied, so
     /// that the sampler interpolates them. A `KTX2` image has one texture, with the levels it
     /// carries; a decoded image has a one-level texture and, once `mip_chain` asks for it, a
-    /// separate texture with a generated chain.
+    /// separate one with a chain, on an atlas page of levels or of its own.
     pub(crate) fn drawn(image: &Image, mip_chain: bool) -> Self {
         Self {
             premultiplied: image.pixels() == ImagePixels::Rgba8
@@ -518,7 +519,8 @@ pub(crate) struct TextureCache {
     /// GPU textures created by uploads and new atlas pages since the last read.
     texture_creations: u64,
     atlas_pages: Vec<TextureAtlas>,
-    atlas_full: bool,
+    /// Whether an image found every page of its kind full: of one level, and of five.
+    atlas_full: [bool; 2],
     /// The generations of the entries and atlas pages the cache places.
     generations: GenerationMint,
     /// Whether an entry or an atlas page went since
@@ -569,7 +571,7 @@ impl TextureCache {
             atlas_bytes: 0,
             texture_creations: 0,
             atlas_pages: Vec::new(),
-            atlas_full: false,
+            atlas_full: [false; 2],
             generations: GenerationMint::default(),
             placements_gone: false,
             mip_generator,
@@ -776,7 +778,8 @@ impl TextureCache {
 
     /// Loads `image` into the GPU texture cache: a `KTX2` image with its own
     /// levels, a decoded one as one level or, when `mip_chain` asks for it, as
-    /// a standalone texture whose chain [`Self::encode_pending_mipmaps`]
+    /// one with its chain: on an atlas page of levels, or, too large for a page, in a
+    /// standalone texture whose chain [`Self::encode_pending_mipmaps`]
     /// generates once. The chained texture is keyed apart from the one-level
     /// entry ([`TextureKey::drawn`]), so an image drawn only without the
     /// chain never pays for it, and both can coexist within one frame and across
@@ -1018,11 +1021,7 @@ impl TextureCache {
                 crate::resources::atlas::AtlasImageId,
                 crate::resources::atlas::AtlasRect,
             )> = None;
-            let levels = if id.mipmapped {
-                PageLevels::Five
-            } else {
-                PageLevels::One
-            };
+            let levels = PageLevels::of(id.mipmapped);
             for (page_idx, page) in self.atlas_pages.iter_mut().enumerate() {
                 if page.levels() == levels
                     && let Some((image_id, rect)) = page.allocate(width, height)
@@ -1106,7 +1105,7 @@ impl TextureCache {
             }
 
             if self.pages_of(levels) >= MAX_ATLAS_PAGES {
-                self.atlas_full = true;
+                self.atlas_full[levels as usize] = true;
             }
         }
 
@@ -1473,7 +1472,8 @@ impl TextureCache {
             return 0;
         };
         self.atlas_pages[page_idx].deallocate(slot.image_id);
-        self.atlas_full = false;
+        let levels = self.atlas_pages[page_idx].levels();
+        self.atlas_full[levels as usize] = false;
         if self.atlas_pages[page_idx].is_empty() {
             let removed_page = self.atlas_pages.remove(page_idx);
             if self.atlas_pages.is_empty() {
@@ -1551,29 +1551,30 @@ impl TextureCache {
 
     #[cfg(test)]
     pub(crate) fn mark_atlas_full(&mut self) {
-        self.atlas_full = true;
+        self.atlas_full[PageLevels::One as usize] = true;
     }
 
-    /// Frees the atlas slots of the entries the current draw did not use once
-    /// an image found every page full; answers whether it freed any. An image
-    /// it freed is placed again under a new generation when it is next drawn,
-    /// and any page left empty goes at once.
+    /// Frees the atlas slots of the entries the current draw did not use, on the
+    /// pages of the kind ([`PageLevels`]) an image found all full; answers whether
+    /// it freed any. An image it freed is placed again under a new generation when
+    /// it is next drawn, and any page left empty goes at once.
     pub(crate) fn repack_atlas(&mut self) -> bool {
-        if !self.atlas_full {
+        let full = self.atlas_full;
+        if full == [false; 2] {
             return false;
         }
         let now = self.now;
-        let has_stale = self
-            .textures
-            .values()
-            .any(|t| t.is_atlas_entry() && t.last_used < now);
+        let is_stale = |t: &CachedTexture| {
+            t.is_atlas_entry() && full[PageLevels::of(t.has_levels) as usize] && t.last_used < now
+        };
+        let has_stale = self.textures.values().any(is_stale);
         if !has_stale {
             return false;
         }
         let pages = &mut self.atlas_pages;
         self.textures.retain(|_, t| {
             if let Some(slot) = t.atlas_slot
-                && t.last_used < now
+                && is_stale(t)
             {
                 if let Some(page) = pages
                     .iter_mut()
@@ -1599,7 +1600,7 @@ impl TextureCache {
         }
         self.atlas_bytes = self.atlas_bytes.saturating_sub(freed_pages);
         self.dropped.add(MemoryClass::Cache, freed_pages);
-        self.atlas_full = false;
+        self.atlas_full = [false; 2];
         self.placements_gone = true;
         true
     }

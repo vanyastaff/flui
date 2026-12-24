@@ -1360,7 +1360,7 @@ The limits of `flui-engine`, each stated where the code holds it:
   has no sixth level.
 - The generated chain of an image with an odd side stretches each level over the side
   (`mipmap_downsample.wgsl` takes two texels where one of the next level covers a little more). Images of
-  33 to 101 texels came out up to four times further from the mean of their texels than from an atlas
+  33 to 101 texels came out a fifth to four times further from the mean of their texels than from an atlas
   page, which averages the odd texel by itself; a larger image still takes the generated chain.
 - A vertex mesh painted with a gradient or a fragment program draws its vertex colours, or the
   paint's colour; only an image shader is sampled at the mesh's texture coordinates, where Flutter

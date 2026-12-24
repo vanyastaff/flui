@@ -16,6 +16,11 @@ pub(crate) enum PageLevels {
 }
 
 impl PageLevels {
+    /// The page of an image drawn with a mip chain, or with level zero alone.
+    pub(crate) const fn of(has_chain: bool) -> Self {
+        if has_chain { Self::Five } else { Self::One }
+    }
+
     pub(crate) const fn count(self) -> u32 {
         match self {
             Self::One => 1,
@@ -138,8 +143,8 @@ impl PackedLevels {
                 let last: [u8; 4] = own[own.len() - 4..]
                     .try_into()
                     .expect("BUG: a texel is four bytes");
-                for texel in past.chunks_exact_mut(4) {
-                    texel.copy_from_slice(&last);
+                for texel in past.as_chunks_mut::<4>().0 {
+                    *texel = last;
                 }
             }
         }

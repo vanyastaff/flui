@@ -240,11 +240,11 @@ fn area_means(texel: impl Fn(u32, u32) -> [u8; 4], of: u32, side: u32) -> Vec<f6
         .collect()
 }
 
-/// An image of an odd side comes at least as near to the mean of the texels under each pixel
-/// from a page of levels as from a chain of its own, whose levels stretch the odd texel over
+/// A whole image of an odd side comes at least a fifth nearer to the mean of the texels under each
+/// pixel from a page of levels than from a chain of its own, whose levels stretch the odd texel over
 /// the whole side. Half floats take the chain.
 #[test]
-fn an_odd_image_is_shown_no_worse_than_through_a_chain_of_its_own() {
+fn an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own() {
     let opaque = |x: u32, y: u32| {
         let [red, ..] = picture(x, y);
         [red, red, red, 255]
@@ -280,4 +280,81 @@ fn an_odd_image_is_shown_no_worse_than_through_a_chain_of_its_own() {
             );
         }
     }
+}
+
+/// A crop that ends with the image keeps the columns it begins with: past its end lie repeats,
+/// which stand for no texel of it, so a level that has too little of the crop is not read.
+///
+/// Red-check: count the repeats in `TexelWindow::stands_for`, and the first columns are gone.
+#[test]
+fn a_crop_at_the_edge_of_an_odd_image_keeps_its_first_columns() {
+    let mut stage = Stage::new(SIZE);
+    // The side, the first texel of the crop, and the texels of it after which all are white.
+    for (side, start, dark) in [(33, 31, 1), (40, 33, 3), (47, 43, 2)] {
+        for along_y in [false, true] {
+            let edged = image(side, |x, y| {
+                let at = if along_y { y } else { x };
+                let grey = if at < start + dark { 0 } else { 255 };
+                [grey, grey, grey, 255]
+            });
+            let (whole, cut) = (f64::from(side), f64::from(side - start));
+            let from = f64::from(start);
+            // One pixel along the crop, and the whole side at the same scale across it.
+            let across = (whole / cut).round();
+            let (src, dst) = if along_y {
+                (
+                    Rect::from_xywh(0.0, from, whole, cut),
+                    Rect::from_xywh(0.0, 0.0, across, 1.0),
+                )
+            } else {
+                (
+                    Rect::from_xywh(from, 0.0, cut, whole),
+                    Rect::from_xywh(0.0, 0.0, 1.0, across),
+                )
+            };
+            let pixels = stage
+                .frame(|painter| draw(painter, &edged, src, dst, FilterQuality::Medium))
+                .expect("the frame renders")
+                .pixels;
+            let middle = across as usize / 2;
+            let at = if along_y {
+                middle
+            } else {
+                middle * SIZE.0 as usize
+            };
+            let expected = 255.0 * (1.0 - f64::from(dark) / cut);
+            let shown = f64::from(pixels[at * 4]);
+            assert!(
+                (shown - expected).abs() <= 60.0,
+                "{side} from {start}, along y {along_y}: {shown}, not {expected}"
+            );
+        }
+    }
+}
+
+/// Pages of levels that are full free their own stale images: the plain pages, which have room,
+/// keep theirs.
+///
+/// Red-check: free the entries of both kinds in `TextureCache::repack_atlas`.
+#[test]
+fn a_full_kind_of_page_frees_no_image_of_the_other() {
+    let (device, queue) = noop_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, SIZE);
+    let icon = Image::from_rgba8(8, 8, vec![255; 8 * 8 * 4]);
+    let images: Vec<Image> = (0..16 + 3 * 64 + 1)
+        .map(|_| Image::from_rgba8(256, 256, vec![255; 256 * 256 * 4]))
+        .collect();
+    let cache = painter.resources.texture_cache_mut();
+    for image in &images {
+        cache
+            .load_image_with_options(image, true)
+            .expect("the image uploads");
+    }
+    cache.load_image(&icon).expect("the icon uploads");
+    painter.begin_draw();
+    let cache = painter.resources.texture_cache_mut();
+    assert!(cache.repack_atlas(), "stale images of the full pages go");
+    assert!(!cache.textures_contains_test(&TextureKey::drawn(&images[0], true)));
+    assert!(cache.textures_contains_test(&TextureKey::drawn(&icon, false)));
+    assert!(!cache.repack_atlas(), "no page is full any more");
 }

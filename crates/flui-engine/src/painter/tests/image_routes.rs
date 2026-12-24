@@ -53,8 +53,8 @@ fn glass(side: u32) -> impl Fn(u32, u32) -> [u8; 4] {
 
 /// The sampler over premultiplied bytes and the walk over straight half floats read the same
 /// picture at every quality: magnified and minified, turned and stretched so that a footprint
-/// takes several points, whole, cropped off the chain's grid, of a side the chain halves
-/// unevenly, and from a slot of an atlas page, up to the edge of the crop.
+/// takes several points, whole, cropped off the chain's grid, of a side a chain of its own halves
+/// unevenly, and from an atlas page of either kind, up to the edge of the crop.
 ///
 /// Red-check: leave `read_at` out of `texture_image.wgsl`, clamp no read of a level in
 /// `texture_sampled.wgsl`, or premultiply no upload, and a case fails.

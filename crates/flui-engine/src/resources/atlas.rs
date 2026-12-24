@@ -94,7 +94,7 @@ pub(crate) fn fits_in_atlas(width: u32, height: u32) -> bool {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AtlasImageId(NonZeroU64);
 
-/// One `2048x2048` dynamic atlas page backed by `etagere::AtlasAllocator`.
+/// One dynamic atlas page backed by `etagere::AtlasAllocator`.
 pub(crate) struct TextureAtlas {
     texture: Texture,
     view: wgpu::TextureView,

@@ -16,6 +16,8 @@
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the pipelines a process builds at its start)
 - **Revised:** 2026-12-23 (§6, and with it §1, §3, §4, Consequences and Confirmation: the image shader reads
   its image through the sampler too, where it weighed its texels one by one)
+- **Revised:** 2026-12-24 (§7, and with it §2, §6, Consequences and Confirmation: small images drawn at
+  `Medium` and `High` share an atlas page that has their levels, where each took a texture of its own)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
   `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
@@ -108,7 +110,7 @@ pixel and every picture is still the one the walk draws.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
   least three quarters of the source's span there, or two texels, along both axes: with fewer, one texel
-  would be stretched over the whole draw.
+  would be stretched over the whole draw. The texels that repeat an edge (§7) may be read and do not count.
 - Two reads are outside that rule: the levels of a `KTX2` image, whose author's filter may have reached
   past the crop, and a gain map, which is interpolated at the texel's place by a bilinear read of its
   own.
@@ -181,13 +183,13 @@ pixel and every picture is still the one the walk draws.
 - An image takes whole cells of 16 texels, so each of its levels starts and ends on a whole texel of the
   page. The texels of its cells past its own edge repeat it, at every level. A page of levels has no
   gutter: each level is read at the clamp of §2, inside the cells.
-- The CPU averages the levels as the image is packed (`PackedLevels`), at most 87 381 texels, and writes
+- The CPU averages the levels as the image is packed (`PackedLevels`), at most 87 296 texels, and writes
   them with the page's other uploads. A chain on the GPU is a pass a level of each image.
 - A level is the mean of two by two of the one before, and an odd last texel is its own mean. The
   downsampler of a texture of its own stretches the next level over an odd side in place of that. Against
-  the mean of the texels under each pixel, images of 33, 47 and 101 texels shown at a half to a fifth
-  come out 1.25 to 4 times nearer from a page
-  (`an_odd_image_is_shown_no_worse_than_through_a_chain_of_its_own`).
+  the mean of the texels under each pixel, whole images of 33, 47 and 101 texels shown at a half to a fifth
+  come out at least a fifth nearer from a page
+  (`an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own`).
 - The first page of levels is 1024 texels a side, 5.6 MB, and each one after it 2048. Four pages of each
   kind are kept; an image past them has a texture and a chain of its own.
 - An image shown at under a thirty-second of its size is read from the last level and aliases: it is then
@@ -254,6 +256,7 @@ pixel and every picture is still the one the walk draws.
   - `subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed` and
     `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`
     (`painter/tests/image_sampling.rs`);
+  - the tests of `painter/tests/packed_levels.rs` and of `resources/atlas/page_levels.rs` for §7;
   - `a_filtered_image_is_what_the_filter_layer_over_it_draws` (`tests/mode_filter_readback.rs`);
   - the unit tests of `record/texel_read.rs`, which read the level, the share, the points and the
     clamps of a draw, and hold the constants the host packs a read with to the shader's;

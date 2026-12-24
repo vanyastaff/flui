@@ -277,27 +277,30 @@ impl LoadedImage {
             let Some(uv) = source_uv(src, image, self.atlas) else {
                 return false;
             };
-            // Whole texels in the atlas page, or in the image's own texture. A source that
-            // ends with the image ends with the last texel that holds it: an odd last texel
-            // is a part of one at the next level, whose other part repeats it.
+            // Whole texels in the atlas page, or in the image's own texture.
             let left = f64::from(self.atlas[0]) * f64::from(self.size[0]);
             let top = f64::from(self.atlas[1]) * f64::from(self.size[1]);
-            let end = |texel: f64, side: u32, held: u32| {
-                if texel >= f64::from(side) {
-                    f64::from(held)
-                } else {
-                    texel
-                }
-            };
+            let (left, top) = (left.round(), top.round());
             let window = TexelWindow::new(
                 self.size,
                 [
-                    left.round() + texels[0],
-                    top.round() + texels[1],
-                    left.round() + end(texels[2], image.width(), self.held[0]),
-                    top.round() + end(texels[3], image.height(), self.held[1]),
+                    left + texels[0],
+                    top + texels[1],
+                    left + texels[2],
+                    top + texels[3],
                 ],
             );
+            // A source that ends with the image may read what repeats its end: an odd last
+            // texel is a part of one at the next level, whose other part repeats it.
+            let end = |axis: usize, first: f64, side: u32| {
+                if texels[axis + 2] >= f64::from(side) {
+                    first as u32 + self.held[axis]
+                } else {
+                    window.end[axis]
+                }
+            };
+            let window =
+                window.repeated_to([end(0, left, image.width()), end(1, top, image.height())]);
             return append_image(
                 segment,
                 (self.key.clone(), self.generation),
@@ -374,7 +377,7 @@ impl LoadedImage {
 }
 
 /// Loads `image` for a draw with `paint`. `FilterQuality::Medium` and `High` load the
-/// image's mip chain, which the cache generates on the first such draw and keeps; `Low`
+/// image's mip chain, which the cache makes on the first such draw and keeps; `Low`
 /// and `None` load a decoded image's one level, so an image never drawn above `Low` pays for
 /// no chain. A `KTX2` image keeps its own levels at every quality, and the sampling below
 /// decides whether they are read.
