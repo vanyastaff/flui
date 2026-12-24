@@ -36,7 +36,7 @@ use flui_driver::steps::OsEvent;
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator, expect};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetForegroundWindow, SetForegroundWindow,
+    FindWindowW, GetForegroundWindow, IsWindowVisible, SetForegroundWindow,
 };
 
 use crate::private_desktop::{self, LiveDesktop};
@@ -58,6 +58,8 @@ fn scenario_app(app: &str) -> Launch {
 /// `dir`, once the app shows its window.
 pub fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Driver {
     let mut driver = Driver::launch(scenario_app(app)).expect("the scenario app starts");
+    // The first frame shows the window: 2.5 s on a runner, whose processor compiles its shaders.
+    driver.set_timeout(Duration::from_secs(15));
     driver.main_window().expect("the app shows its window");
     let pid = driver.app_pid().expect("a launched app has a process");
     driver
@@ -109,20 +111,42 @@ pub fn give_keyboard(live: &LiveDesktop, driver: &mut Driver, identifier: &str) 
         .timeout(Duration::from_secs(30))
         .to_have_count(1)
         .expect("the app shows its controls");
-    #[expect(unsafe_code, reason = "finds the app's window and asks for its turn")]
-    // SAFETY: a title that names a literal, and then the handle found.
-    let window = unsafe {
-        let window = FindWindowW(None, windows::core::w!("flui-driver scenario"))
-            .expect("the scenario app's window");
-        let _ = SetForegroundWindow(window);
-        window
-    };
+    let window = the_scenario_window();
+    #[expect(unsafe_code, reason = "asks for the window's turn")]
+    // SAFETY: the handle of a window, or of one that is gone, which the call refuses.
+    let _ = unsafe { SetForegroundWindow(window) };
     if comes_to_the_front(window, Duration::from_millis(500)).is_ok() {
         return;
     }
     press_title(live, window);
     if let Err(front) = comes_to_the_front(window, Duration::from_secs(5)) {
         panic!("Windows leaves another window in front: {front:?}");
+    }
+}
+
+/// The scenario app's window, once it is on the screen: its first frame shows it, and Windows
+/// gives the front to a hidden window too.
+fn the_scenario_window() -> HWND {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        #[expect(
+            unsafe_code,
+            reason = "finds the app's window and reads whether it is shown"
+        )]
+        // SAFETY: a title that names a literal, and then the handle found.
+        let (window, shown) = unsafe {
+            let window = FindWindowW(None, windows::core::w!("flui-driver scenario"))
+                .expect("the scenario app's window");
+            (window, IsWindowVisible(window).as_bool())
+        };
+        if shown {
+            return window;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the scenario app shows no window"
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

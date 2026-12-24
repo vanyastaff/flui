@@ -37,7 +37,7 @@ use flui_protocol::input::{
 };
 
 use flui_protocol::method;
-use flui_protocol::session::{Isolation, Placement, WindowParams};
+use flui_protocol::session::Isolation;
 use flui_protocol::snapshot::{
     DELTA_NODES, SNAPSHOT_NODES, Snapshot, SnapshotReading, TreeSnapshot,
 };
@@ -95,9 +95,7 @@ pub(super) fn perform(
     if isolation != Isolation::HeadlessBrowser {
         driver.lock_os_input()?;
     }
-    let placement: Placement =
-        driver.agent::<method::WindowPlacement>(WindowParams::new(window), Duration::ZERO)?;
-    let geometry = run(driver, move |lane| lane.locate_window(&placement))??;
+    let geometry = driver.window(window).on_screen(no_lane)?;
     let events = steps::events_of(&admitted, &geometry)?;
     let announcement = match driver.scenario() {
         Some(scenario) if !scenario.devices().is_empty() => {

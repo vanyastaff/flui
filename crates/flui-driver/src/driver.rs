@@ -56,8 +56,8 @@ const RUN_HOLDS: Duration = Duration::from_mins(10);
 /// the call names no timeout.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How often an app that shows no window yet is asked again for its first.
-const WINDOW_RETRY: Duration = Duration::from_millis(50);
+/// How often an app that shows no window yet, or a lane that does not find one yet, is asked again.
+pub(crate) const WINDOW_RETRY: Duration = Duration::from_millis(50);
 
 /// The most windows a trace takes for the app's first as it starts, each closed before it was recorded.
 const FIRST_WINDOWS: u32 = 4;
