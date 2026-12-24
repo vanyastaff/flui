@@ -124,6 +124,16 @@ pub enum ActionCall {
 }
 
 impl ActionCall {
+    /// The call that runs the custom action `id` as the application filled it in, which is what a platform
+    /// asks for.
+    #[must_use]
+    pub const fn custom_action(id: CustomActionId) -> Self {
+        Self::CustomAction {
+            id,
+            arguments: ArgumentValues::new(),
+        }
+    }
+
     /// The call for an action that takes no payload, or `None` for one that
     /// needs a payload to be meaningful.
     #[must_use]
@@ -277,7 +287,7 @@ impl From<()> for ActionOutcome {
 /// adapter sends a [`SemanticsActionRequest`], never the handler.
 ///
 /// A custom action's handler may offer arguments beside it: the fields of its operation an agent may set,
-/// each with its bounds and the value the application filled in (ADR-0523).
+/// each with its bounds and the value the application filled in (ADR-0524).
 #[derive(Clone)]
 pub struct SemanticsActionHandler {
     run: Rc<RunAction>,

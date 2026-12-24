@@ -981,7 +981,7 @@ the path's render objects are read from the tree the published read is translate
 host each region node names.
 `SemanticsOwner::revision` counts what an agent may read differently: it grows with each publication
 that delivered something, and with one that delivered nothing where a command takes other arguments
-than before, which AccessKit has no word for (ADR-0523). Matches and
+than before, which AccessKit has no word for (ADR-0524). Matches and
 facts carry it.
 
 **Why.** The hit-test is render-tree code and user code (a render object's hit test), so it must

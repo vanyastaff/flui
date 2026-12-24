@@ -1,4 +1,4 @@
-//! Fields of an operation's intent that a call may set (ADR-0523).
+//! Fields of an operation's intent that a call may set (ADR-0524).
 //!
 //! `#[derive(Intent)]` writes an intent's two sides with what is here. It describes each open field as an
 //! [`OpenField`] or a [`ParsedField`], whose [`FilledArgument`]s [`arguments_of`] joins into the forms a node

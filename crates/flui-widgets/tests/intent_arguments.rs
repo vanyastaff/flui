@@ -1,0 +1,463 @@
+//! An operation's intent opens fields to an agent (ADR-0524): what `#[derive(Intent)]` tells of them, what it
+//! takes and refuses, and how a command of a row is offered with them and done.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+use std::str::FromStr;
+
+use flui_foundation::inspect::Inspect;
+use flui_protocol::error::ErrorCode;
+use flui_testing::scenario::{CommandCall, TestError, Tester, find};
+use flui_testing::widgets::SharedSignal;
+use flui_view::prelude::*;
+use flui_widgets::arguments::{Argument, ArgumentForm, ArgumentValue, ArgumentValues};
+use flui_widgets::{
+    Action, ActionOutcome, Actions, Alternative, Column, ControlSpec, GestureAlternatives,
+    GestureCommand, Intent, SizedBox, Text,
+};
+
+/// A day of the year, which reads and writes itself as `03-31`.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+struct Day {
+    month: u8,
+    day: u8,
+}
+
+impl fmt::Display for Day {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02}-{:02}", self.month, self.day)
+    }
+}
+
+impl FromStr for Day {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (month, day) = text.split_once('-').ok_or("a day is MM-DD")?;
+        let number = |text: &str| text.parse::<u8>().map_err(|error| error.to_string());
+        Ok(Self {
+            month: number(month)?,
+            day: number(day)?,
+        })
+    }
+}
+
+const fn day(month: u8, day: u8) -> Day {
+    Day { month, day }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Inspect, Argument)]
+enum Wrapping {
+    Plain,
+    Gift,
+}
+
+/// Every form a field is opened in, beside two that stay the application's.
+#[derive(Clone, Debug, PartialEq, Intent)]
+struct Order {
+    product: &'static str,
+    in_stock: u32,
+    /// How many of them.
+    #[argument(least = 1, most = self.in_stock)]
+    count: u32,
+    #[argument(least = 0.0, most = 0.5)]
+    discount: f32,
+    #[argument(most = 8)]
+    note: String,
+    #[argument]
+    wrapping: Wrapping,
+    /// The first day it may come.
+    #[argument(parse, like = "03-31")]
+    from: Day,
+    /// The last one.
+    #[argument(parse, like = "03-31", least = self.from)]
+    until: Option<Day>,
+    #[argument(one_of = [6_i64, 12, -1])]
+    r#box: i64,
+}
+
+const APRIL: Day = day(4, 1);
+
+fn order() -> Order {
+    Order {
+        product: "Apples",
+        in_stock: 12,
+        count: 1,
+        discount: 0.1,
+        note: String::new(),
+        wrapping: Wrapping::Plain,
+        from: APRIL,
+        until: None,
+        r#box: 6,
+    }
+}
+
+/// The order a call makes of [`order`], or what is wrong with the call.
+fn ordered(given: &ArgumentValues) -> Result<Order, String> {
+    let filled = order();
+    let made = filled
+        .with_arguments(given)
+        .map_err(|wrong| wrong.to_string())?;
+    let Some(made) = made else {
+        return Ok(filled);
+    };
+    let made: &dyn Any = &*made;
+    let made = made.downcast_ref::<Order>().expect("an order stays one");
+    Ok(made.clone())
+}
+
+fn written(forms: &[ArgumentForm]) -> Vec<String> {
+    let line = |form: &ArgumentForm| {
+        let nullable = if form.nullable { "?" } else { "" };
+        format!("{}{nullable}: {} = {}", form.name, form.kind, form.default)
+    };
+    forms.iter().map(line).collect()
+}
+
+/// Each open field is told by its name, its bounds as they are for this order and the value it holds, with its
+/// doc comment. A field without the mark is not told of.
+#[test]
+fn an_intent_tells_its_open_fields() {
+    let forms = order().arguments().expect("every field is in its bounds");
+    assert_eq!(
+        written(&forms),
+        [
+            "count: 1..=12 = 1",
+            "discount: 0.0..=0.5 = 0.1",
+            "note: text(..=8) = \"\"",
+            "wrapping: Plain|Gift = \"Plain\"",
+            "from: text like \"03-31\" = \"04-01\"",
+            "until?: text like \"03-31\" in \"04-01\".. = null",
+            "box: 6|12|-1 = 6",
+        ]
+    );
+    let told = |name: &str| {
+        let form = forms.iter().find(|form| form.name == name);
+        form.map(|form| &*form.description)
+    };
+    assert_eq!(told("count"), Some("How many of them."));
+    assert_eq!(told("note"), Some(""));
+}
+
+/// A call sets the fields it names in a copy, each read into the field's own type, and the bounds hold on that
+/// copy, so one field may move the bound of another.
+#[test]
+fn a_call_sets_the_fields_it_names() {
+    let none = ArgumentValues::new();
+    let is_as_filled = order().with_arguments(&none).expect("nothing is wrong");
+    assert!(is_as_filled.is_none(), "nothing is copied for no arguments");
+
+    let set = |set: fn(&mut Order)| {
+        let mut order = order();
+        set(&mut order);
+        order
+    };
+    let calls = [
+        (none, order()),
+        (
+            ArgumentValues::new().with("count", 12),
+            set(|order| order.count = 12),
+        ),
+        (
+            ArgumentValues::new().with("count", 12.0),
+            set(|order| order.count = 12),
+        ),
+        (
+            ArgumentValues::new().with("discount", 0),
+            set(|order| order.discount = 0.0),
+        ),
+        (
+            ArgumentValues::new().with("discount", 0.5),
+            set(|order| order.discount = 0.5),
+        ),
+        (
+            ArgumentValues::new().with("note", "для Анны"),
+            set(|order| order.note = "для Анны".into()),
+        ),
+        (
+            ArgumentValues::new().with("wrapping", "Gift"),
+            set(|order| order.wrapping = Wrapping::Gift),
+        ),
+        (
+            ArgumentValues::new().with("until", "04-01"),
+            set(|order| order.until = Some(APRIL)),
+        ),
+        (
+            ArgumentValues::new().with("until", ArgumentValue::Null),
+            order(),
+        ),
+        (
+            ArgumentValues::new()
+                .with("until", "02-20")
+                .with("from", "02-14"),
+            set(|order| (order.from, order.until) = (day(2, 14), Some(day(2, 20)))),
+        ),
+        (
+            ArgumentValues::new().with("box", -1),
+            set(|order| order.r#box = -1),
+        ),
+    ];
+    for (given, expected) in calls {
+        assert_eq!(ordered(&given), Ok(expected), "{given:?}");
+    }
+}
+
+/// Whatever is wrong is told at once, each value with what is taken for it, and nothing is made.
+#[test]
+fn a_call_is_told_everything_that_is_wrong() {
+    let null = ArgumentValue::Null;
+    let calls = [
+        (
+            ArgumentValues::new().with("count", 0),
+            "count takes 1..=12, not 0",
+        ),
+        (
+            ArgumentValues::new().with("count", 13),
+            "count takes 1..=12, not 13",
+        ),
+        (
+            ArgumentValues::new().with("count", 1.5),
+            "count takes 1..=12, not 1.5",
+        ),
+        (
+            ArgumentValues::new().with("count", -1),
+            "count takes 1..=12, not -1",
+        ),
+        (
+            ArgumentValues::new().with("count", null),
+            "count takes 1..=12, not null",
+        ),
+        (
+            ArgumentValues::new().with("discount", 0.6),
+            "discount takes 0.0..=0.5, not 0.6",
+        ),
+        (
+            ArgumentValues::new().with("note", "nine char"),
+            "note takes text(..=8), not \"nine char\"",
+        ),
+        (
+            ArgumentValues::new().with("wrapping", "gift"),
+            "wrapping takes Plain|Gift, not \"gift\"",
+        ),
+        (
+            ArgumentValues::new().with("box", 7),
+            "box takes 6|12|-1, not 7",
+        ),
+        (
+            ArgumentValues::new().with("from", "April"),
+            "from takes text like \"03-31\", not \"April\" (\"a day is MM-DD\")",
+        ),
+        // The bound is that of the call's own `from`.
+        (
+            ArgumentValues::new()
+                .with("from", "05-01")
+                .with("until", "04-30"),
+            "until takes text like \"03-31\" in \"05-01\".., not \"04-30\"",
+        ),
+        (
+            ArgumentValues::new()
+                .with("count", "many")
+                .with("in_stock", 40)
+                .with("note", true),
+            "count takes 1..=12, not \"many\"; note takes text(..=8), not true; there is no argument in_stock",
+        ),
+    ];
+    for (given, expected) in calls {
+        assert_eq!(ordered(&given), Err(expected.to_owned()), "{given:?}");
+    }
+    let refused = order().with_arguments(&ArgumentValues::new().with("count", 40));
+    let forms = refused.err().map(|refused| refused.forms);
+    assert_eq!(
+        forms,
+        order().arguments().ok(),
+        "a refusal says what is taken now"
+    );
+}
+
+/// An intent that opens nothing takes nothing.
+#[test]
+fn an_intent_without_open_fields_takes_no_arguments() {
+    #[derive(Intent)]
+    struct Save;
+    struct Print;
+    impl Intent for Print {}
+
+    let given = ArgumentValues::new().with("count", 1);
+    for intent in [&Save as &dyn Intent, &Print] {
+        assert_eq!(intent.arguments(), Ok(Vec::new()));
+        let refused = intent.with_arguments(&given).err();
+        let refused = refused.map(|refused| refused.to_string());
+        assert_eq!(refused.as_deref(), Some("there is no argument count"));
+        assert!(matches!(
+            intent.with_arguments(&ArgumentValues::new()),
+            Ok(None)
+        ));
+    }
+}
+
+/// What a shelf holds and what was taken from it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Shelf {
+    apples: u32,
+    taken: Vec<u32>,
+}
+
+/// Takes apples off the shelf.
+#[derive(Clone, Intent)]
+struct Take {
+    left: u32,
+    #[argument(least = 1, most = self.left)]
+    count: u32,
+}
+
+/// Takes them, but never seven, and notes each intent it is asked of.
+struct TakeAction {
+    shelf: Signal<Shelf>,
+    asked: Rc<RefCell<Vec<u32>>>,
+}
+
+impl Action<Take> for TakeAction {
+    fn is_enabled(&self, take: &Take) -> bool {
+        self.asked.borrow_mut().push(take.count);
+        take.count != 7
+    }
+
+    fn invoke(&self, ctx: &mut EventContext<'_>, take: &Take) -> ActionOutcome {
+        let changed = self.shelf.update(ctx, |shelf| {
+            shelf.apples -= take.count;
+            shelf.taken.push(take.count);
+        });
+        ActionOutcome::performed_if(changed.is_ok())
+    }
+}
+
+/// A row of apples whose control takes one.
+#[derive(Clone, StatefulView)]
+struct Shop {
+    shelf: SharedSignal<Shelf>,
+    asked: Rc<RefCell<Vec<u32>>>,
+}
+
+struct ShopState {
+    shelf: Signal<Shelf>,
+}
+
+impl StatefulView for Shop {
+    type State = ShopState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ShopState {
+            shelf: self.shelf.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<Shop> for ShopState {
+    fn build(&self, view: &Shop, ctx: &dyn BuildContext) -> impl IntoView {
+        let left = self.shelf.with(ctx, |shelf| shelf.apples);
+        let take = GestureCommand::new("Take Apples", Take { left, count: 1 });
+        let control = SizedBox::new(24.0, 24.0).child(Text::new("-"));
+        let alternatives = GestureAlternatives::try_new(Alternative::VisibleControl(
+            ControlSpec::new(take, control),
+        ))
+        .expect("the label names the apples")
+        .target("Apples");
+        let row = alternatives.child(SizedBox::new(300.0, 50.0).child(Text::new("Apples")));
+        Actions::new(Column::new((row,))).action(TakeAction {
+            shelf: self.shelf,
+            asked: Rc::clone(&view.asked),
+        })
+    }
+}
+
+/// The shop with so many apples, the shelf it shows, and what its action was asked about.
+fn shop(apples: u32) -> (Tester, SharedSignal<Shelf>, Rc<RefCell<Vec<u32>>>) {
+    let taken = Vec::new();
+    let shelf = SharedSignal::new(Shelf { apples, taken });
+    let asked = Rc::<RefCell<Vec<u32>>>::default();
+    let t = Tester::mount(Shop {
+        shelf: shelf.clone(),
+        asked: Rc::clone(&asked),
+    });
+    (t, shelf, asked)
+}
+
+fn arguments_offered(t: &mut Tester) -> Vec<String> {
+    let row = t.read(&find::text("Apples"));
+    assert_eq!(row.forms.len(), row.commands.len());
+    let forms = row.forms.iter();
+    forms.flat_map(|form| written(&form.arguments)).collect()
+}
+
+/// A row's command is offered with the arguments of its intent, does the operation with those of a call and as
+/// it is filled for a call without any, and is told by the next frame what the new state allows.
+#[test]
+fn a_command_is_done_with_the_arguments_of_a_call() {
+    let (mut t, shelf, asked) = shop(20);
+    let apples = find::text("Apples");
+    assert_eq!(arguments_offered(&mut t), ["count: 1..=20 = 1"]);
+
+    asked.borrow_mut().clear();
+    t.command(&apples, CommandCall::new("Take Apples").with("count", 12));
+    // Once by the gate for the intent the row shows, once for the one it does.
+    assert_eq!(asked.borrow()[..2], [1, 12]);
+    t.pump();
+    assert_eq!(arguments_offered(&mut t), ["count: 1..=8 = 1"]);
+    t.command(&apples, "Take Apples");
+    t.pump();
+    assert_eq!(shelf.peek(|shelf| shelf.taken.clone()), [12, 1]);
+    t.finish();
+}
+
+/// What a command does not take is refused with what it takes, and no action is asked of it; an intent its
+/// action is disabled for is declined.
+#[test]
+fn a_wrong_argument_runs_no_action() {
+    let (mut t, shelf, asked) = shop(20);
+    let apples = find::text("Apples");
+    asked.borrow_mut().clear();
+    let refused = t
+        .try_command(
+            &apples,
+            CommandCall::new("Take Apples")
+                .with("count", 21)
+                .with("colour", "red"),
+        )
+        .expect_err("there are twenty");
+    let TestError::Agent { error, .. } = &refused else {
+        panic!("{refused}");
+    };
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    let wrong = error.arguments.as_ref().expect("the error says which");
+    assert_eq!(
+        wrong.to_string(),
+        "count takes 1..=20, not 21; there is no argument colour"
+    );
+    assert_eq!(written(&wrong.forms), ["count: 1..=20 = 1"]);
+    assert_eq!(*asked.borrow(), [1], "the gate alone asked the action");
+    drop(refused);
+
+    let seven = CommandCall::new("Take Apples").with("count", 7);
+    let declined = t.try_command(&apples, seven).expect_err("never seven");
+    assert!(matches!(declined, TestError::Declined { .. }), "{declined}");
+    drop(declined);
+    assert!(shelf.peek(|shelf| shelf.taken.is_empty()));
+    t.finish();
+}
+
+/// A command filled with a value out of its own bounds, one apple of none, is offered to nobody, and its control
+/// does nothing.
+#[test]
+fn a_command_that_cannot_be_done_as_filled_is_not_offered() {
+    let (mut t, shelf, _) = shop(1);
+    t.command(&find::text("Apples"), "Take Apples");
+    t.pump();
+    let row = t.read(&find::text("Apples"));
+    assert!(row.commands.is_empty() && row.forms.is_empty(), "{row:?}");
+    t.tap(&find::text("-"));
+    t.pump();
+    assert_eq!(shelf.peek(|shelf| shelf.taken.clone()), [1]);
+    t.finish();
+}

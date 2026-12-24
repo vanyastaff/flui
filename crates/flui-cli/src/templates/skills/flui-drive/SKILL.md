@@ -25,7 +25,9 @@ application does and survives the application restarting.
    until it can be acted on and answer with what ran and what changed in the tree.
    `element_perform_action` does any other action the node lists, and a command of its own with the action
    `command` and the label as `command`: `[commands="Archive Alice"]` is what the swipe of that row does, as
-   a screen reader offers it, so there is no gesture to aim.
+   a screen reader offers it, so there is no gesture to aim. What stands in brackets behind the label,
+   `"Add Apples"(count: 1..=12 = 1)`, are its arguments, each with what it takes and its present value: give those
+   you want otherwise as `arguments`, `{"count": 12}`, rather than do the command twelve times.
 4. The lines under `ran` are the application's code the act ran, in order: the handler
    (`- handler notes::Home::build at src/lib.rs:46:26`), the signals it wrote, whether a key was
    taken, the views built again. An `effect` of `ran` alone says that the input reached the window; `declined`

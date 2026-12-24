@@ -345,7 +345,7 @@ pub fn derive_view_value(input: TokenStream) -> TokenStream {
         .into()
 }
 /// Emit `impl Intent`, with the fields marked `#[argument]` open to a caller that gives them other values
-/// (ADR-0523 §1).
+/// (ADR-0524 §1).
 ///
 /// ```rust,ignore
 /// use flui_widgets::Intent;
@@ -388,7 +388,7 @@ pub fn derive_intent(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Emit `impl Argument` for an enum of variants without fields: a call names one of them (ADR-0523 §1).
+/// Emit `impl Argument` for an enum of variants without fields: a call names one of them (ADR-0524 §1).
 ///
 /// The names are those `#[derive(Inspect)]` shows, which the type derives beside it.
 ///

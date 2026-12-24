@@ -1,7 +1,11 @@
-# ADR-0523: An agent does an operation with some fields of its intent set otherwise
+# ADR-0524: An agent does an operation with some fields of its intent set otherwise
 
-- **Status:** Proposed (2026-12-24)
+- **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24
+- **Supersedes:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) for the clause of §3 that an `Intent` is a marker only (§1);
+  [ADR-0216](ADR-0216-gesture-alternatives.md) for the clause of §3 that every path performs the intent as it is filled only, which is
+  true of every path a person has (§3); [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) for the clause of §2
+  that a control's description reads no bound action only, which is true of a control given a closure (§5)
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (`Intent`, `Action`, `Actions`),
   [ADR-0216](ADR-0216-gesture-alternatives.md) (a gesture's intent is a custom semantics action, a key and a control),
   [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md) (the agent's vocabulary, `command` by label),
@@ -74,9 +78,9 @@ asks. `impl Intent for T {}` stays the way to write an intent that opens nothing
 
 ```rust
 trait Intent: Any {
-    /// The open fields, each with the value it is filled with.
-    fn arguments(&self) -> Vec<ArgumentForm> {
-        Vec::new()
+    /// The open fields, each with what it takes and the value it holds.
+    fn arguments(&self) -> Result<Vec<ArgumentForm>, WrongArguments> {
+        Ok(Vec::new())
     }
 
     /// A copy with the given fields replaced; `None` where none is given, for which the caller performs `self`.
@@ -85,12 +89,16 @@ trait Intent: Any {
     }
 }
 
-/// A type an open field may have (`flui-semantics`, re-exported by `flui-widgets`).
+/// A type an open field may have (`flui-semantics`, re-exported as `flui_widgets::arguments`).
 trait Argument: ToValue + Sized {
+    /// What bounds a value: the type itself for a number, a count of characters for a text.
+    type Bound: Argument;
     fn kind() -> ArgumentKind;
     fn read(given: Value<'_>) -> Result<Self, ArgumentError>;
 }
 ```
+
+`arguments` answers an error where a field is filled with a value out of its own bounds (§2, the gate).
 
 - **Types.** `Argument` is implemented for `bool`, the integers of up to 64 bits, `f32`, `f64`, `String` and `Option<A>`.
   `#[derive(Argument)]` serves an enum of unit variants, as a choice, by the names its `Inspect` gives them. The filled value is
@@ -98,8 +106,9 @@ trait Argument: ToValue + Sized {
 - **`parse`** takes a field of another type through its `Display` and `FromStr`, and with `Option<T>` written so, through those of
   `T`, as clap's derive reads the type's spelling. `like` is one text it accepts, which the agent is shown; without it `parse`
   does not compile, since nothing else says how a date is written.
-- **`least`, `most`, `one_of`** are expressions over `self`, compared in the field's own type, a parsed one by its `PartialOrd`.
-  `one_of = self.sizes` is a list of choices only the running application knows. A field without them has the bounds of its type.
+- **`least`, `most`, `one_of`** are expressions over `self`, compared in the field's own type, a parsed one by its `PartialOrd`; for
+  a text `least` and `most` count its characters. `one_of = self.sizes` is a list of choices only the running application knows. A
+  field without them has the bounds of its type.
 - **An open `Option` left `None`** is a question the interface asks: "Remind me" opens a date picker where the date is `None`. An
   agent that gives the date gets what follows the picker. The action does both, as it reads the field.
 
@@ -107,26 +116,28 @@ What no bound can say is the action's to refuse: it answers `ActionOutcome::NotP
 
 ### §2. A node offers a form, and the values come with the call
 
-What a node offers, a custom action or its click, has beside its label and its gate an `Rc<[ArgumentForm]>`, empty for a closure.
-A form is plain data: the name, the doc comment, `ArgumentKind` with its bounds, and the filled value. Neither the intent nor a
-function that makes one is on the node. The widget's handler holds the intent, as it does today, and takes the values:
+What a node offers, a custom action or its click, has beside its label and its gate an `ArgumentForms`, a shared list that is empty
+for a closure. A form is plain data: the name, the doc comment, `ArgumentKind` with its bounds, whether it may be `null`, and the
+filled value. Neither the intent nor a function that makes one is on the node. The widget's handler holds the intent, as it does
+today, and takes the values:
 
 ```rust
 Semantics::custom_action_with(label, gate, forms,
     |ctx: &mut EventContext<'_>, given: &ArgumentValues| -> Result<ActionOutcome, WrongArguments>)
 ```
 
-`ActionCall` carries the values to the owner's lane, where the handler's cell is. A screen reader's request carries none, which is
-the filled operation. So there is one owner of the intent, its gate and its handler, and a node that is stale holds only text.
+`ActionCall::CustomAction` carries the values to the owner's lane, where the handler's cell is. A screen reader's request carries
+none, which is the filled operation. So there is one owner of the intent, its gate and its handler, and a node that is stale holds
+only text.
 
 - **Made in `build`.** The widget makes the forms where it makes the rest of its description; the author's bounds run there as any
   code of a `build` does.
-- **Kept by the declared action.** The form is a part of the custom action in `SemanticsConfiguration` and goes with it through a
-  merge. A read takes the form from the state it takes the label from, delivered or not yet flushed, so the two never disagree. A
-  label stays the identity: two commands of one label are `ambiguous` as today.
+- **Kept by the declared action.** The form is a part of the handler the custom action names in `SemanticsConfiguration` and goes
+  with it through a merge. A read takes the form from the state it takes the label from, delivered or not yet flushed, so the two
+  never disagree. A label stays the identity: two commands of one label are `ambiguous` as today.
 - **Compared where the action is.** `RenderSemanticsAnnotations::set_custom_actions` says that the description did not change when
-  label, handler and gate are the same; it compares the form too, and keeps the `Rc` it has where the new one is equal, so a rebuild
-  that changes no form changes nothing after it.
+  label, handler and gate are the same; a handler is the same when what it runs and what it takes are, so a rebuild that changes no
+  form changes nothing after it.
 
 **The gate.** An operation is offered while its action is enabled for the filled intent and the filled values lie in their own
 bounds. So a row of which nothing is in stock offers "Add Apples" to neither a person nor an agent, and nobody wrote that twice. An
@@ -210,12 +221,12 @@ button, its shortcut and its menu entry follow one gate.
 ### §6. The other callers
 
 - Rust: `Element::command` and `Tester::command` take `impl Into<CommandCall>`: a label, or
-  `CommandCall::new("Add Apples").with("count", 12)`; `Element::invoke_with` does so for a click.
-- A trace that redacts (ADR-0241) goes by the place in the schema: every scalar under `arguments`, under a form's filled value,
-  bounds, choices and `like`, and in a refusal's echo is replaced, numbers and choices too, since nothing on the driver's side tells
-  a count from a code someone typed. A name under `arguments` that is no open field is replaced as well, as an unknown field of a
-  method is; the names of open fields and their doc comments are the program's text and stay. A replay refuses such a step as it
-  refuses redacted typing.
+  `CommandCall::new("Add Apples").with("count", 12)`. A click with the form of §5 is done the same way.
+- A trace that redacts (ADR-0241) goes by the place in the schema: every text, number and flag under `arguments` and under a node's
+  `forms`, so a call's values, a form's bounds, choices, filled values and names, and all a refusal echoes, is replaced, since nothing
+  on the driver's side tells a count from a code someone typed. The names a call gives its arguments by are kept, as the label of the
+  command is: they are the caller's own words, and say what the step was. A replay refuses such a step as it refuses redacted typing,
+  and a generated test names it as one it cannot do.
 - An exploration does an operation half of the time as it is filled. Otherwise it draws for each argument a place, not a value: the
   least, the most, the third choice, a point between, an empty text, a long one, one that is not ASCII, `null`. The place is kept in
   the step and resolved against the form at each replay, so a step is still equal to itself and a run whose bounds moved goes on. A
@@ -230,9 +241,6 @@ button, its shortcut and its menu entry follow one gate.
 - Bad, because the revision may grow without a call of the adapter, so whoever counts one by the other is wrong.
 - Bad, because a bound that follows the application's state needs that state in the intent.
 - Neutral, because a label that states the value ("Move down") reads wrong beside another one; such a field stays closed.
-- Neutral, because four accepted sentences become narrower when this is the rule, and the change that builds it rewrites them:
-  `Intent` as a marker (ADR-0023 §3), "every path invokes the same `Intent`" (ADR-0216 §3, true of every path a person has), the node
-  that "reads no bound action" (ADR-0322 §2, true of a node given a closure), and what a trace replaces (ADR-0241 §4).
 
 ### Confirmation
 

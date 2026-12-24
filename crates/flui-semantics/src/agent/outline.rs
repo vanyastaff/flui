@@ -201,11 +201,9 @@ impl<'s> Outline<'s> {
     /// The entry at `index` as the wire writes it, with no children.
     pub(super) fn wire(&self, index: usize) -> Node {
         let entry = &self.entries[index];
-        let mut wire = self.owner.with_forms(wire_node(
-            &entry.node,
-            entry.id,
-            self.root_claims_focus,
-        ));
+        let mut wire =
+            self.owner
+                .with_forms(wire_node(&entry.node, entry.id, self.root_claims_focus));
         wire.surface_rect = logical_bounds(&entry.node, self.published_ratio)
             .map(|logical| surface_rect(logical, self.placement));
         if entry.node.is_root() {

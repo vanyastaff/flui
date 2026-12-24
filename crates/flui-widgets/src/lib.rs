@@ -280,7 +280,7 @@ pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterStat
 // `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
 pub use router::__derive;
-/// The arguments of an operation (ADR-0523): what an open field of an [`Intent`] takes, the
+/// The arguments of an operation (ADR-0524): what an open field of an [`Intent`] takes, the
 /// [`ArgumentValues`](arguments::ArgumentValues) a call gives and the types `#[derive(Intent)]` writes its
 /// methods with. A namespace of its own, for whoever writes an intent or an argument by hand.
 pub mod arguments {

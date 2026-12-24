@@ -1,0 +1,185 @@
+//! What a custom action takes (ADR-0524): a node offers the arguments beside the label, an agent reads them
+//! in the state the label is read in, and a change of them alone grows the revision and tells the platform
+//! nothing.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use flui_protocol::act::ActionRequest;
+use flui_protocol::arguments::CommandCall;
+use flui_protocol::snapshot::ChangedField;
+use flui_protocol::tree::{ElementId, ReadQuery};
+use flui_semantics::arguments::{
+    ArgumentForm, ArgumentForms, ArgumentReader, OpenField, arguments_of,
+};
+use flui_semantics::{
+    ActionOutcome, SemanticsAction, SemanticsActionError, SemanticsActionHandler,
+    SemanticsConfiguration, SemanticsOwner, SemanticsRole, WireActionError,
+};
+
+use crate::fixture::{Fixture, element, placement};
+
+/// The arguments of an operation that takes `held`, one of `most`.
+fn count(held: u32, most: u32) -> Vec<ArgumentForm> {
+    let count = OpenField::new("count", "How many.", &held);
+    arguments_of([count.least(1).most(most).filled()]).expect("it is in its bounds")
+}
+
+/// A handler that adds the count a call gives, one of twelve and one by itself, to `taken`.
+fn takes(taken: &Rc<RefCell<Vec<u32>>>) -> SemanticsActionHandler {
+    let taken = Rc::clone(taken);
+    SemanticsActionHandler::reading_arguments(move |call| {
+        let mut held = 1;
+        if let flui_semantics::ActionCall::CustomAction { arguments, .. } = &call
+            && let Some(mut reader) = ArgumentReader::new(arguments)
+        {
+            reader.read("count", &mut held);
+            let made = OpenField::new("count", "How many.", &held);
+            let made = arguments_of([made.least(1).most(12).filled()]);
+            reader.finish(made, || Ok(count(1, 12)))?;
+        }
+        taken.borrow_mut().push(held);
+        Ok(ActionOutcome::Performed)
+    })
+}
+
+/// A row that offers to add apples, with `forms`, and beside it to remove them.
+fn row(config: &mut SemanticsConfiguration, adds: &SemanticsActionHandler, forms: ArgumentForms) {
+    config.remove_action(SemanticsAction::CustomAction);
+    config.set_label("Apples");
+    config.add_custom_action("Add Apples", adds.clone().offering(forms));
+    config.add_custom_action("Remove Apples", SemanticsActionHandler::new(|_| {}));
+}
+
+fn shelf(adds: &SemanticsActionHandler, forms: ArgumentForms) -> Fixture {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.set_role(SemanticsRole::Window);
+    });
+    f.add(Some(1), 2, (0.0, 0.0, 200.0, 40.0), |c| row(c, adds, forms));
+    f
+}
+
+/// The commands of `id` and the arguments each takes, as an agent reads them.
+fn offered(owner: &SemanticsOwner, id: ElementId) -> Vec<String> {
+    let query = ReadQuery::new().root(id).max_depth(0);
+    let tree = owner.read_wire(&query, placement()).expect("a tree");
+    let node = tree.nodes.iter().next().expect("the row").node().clone();
+    let takes = |label: &String| {
+        let mut forms = node.forms.iter();
+        let form = forms.find(|form| form.command.as_ref() == Some(label));
+        let arguments = form.map_or(&[][..], |form| &form.arguments);
+        let mut line = label.clone();
+        for ArgumentForm {
+            name,
+            kind,
+            default,
+            ..
+        } in arguments
+        {
+            line += &format!(" {name}: {kind} = {default}");
+        }
+        line
+    };
+    node.commands.iter().map(takes).collect()
+}
+
+/// A bound that changed by itself is read beside the label it belongs to, before the flush and after it. The
+/// flush tells the platform nothing, which has no word for it, and the tree has another revision; equal
+/// arguments made anew are no change.
+#[test]
+fn a_bound_that_changed_alone_is_an_agents_to_read() {
+    let adds = takes(&Rc::default());
+    let mut f = shelf(&adds, count(1, 12).into());
+    let told = Rc::new(Cell::new(0));
+    let tells = Rc::clone(&told);
+    f.owner
+        .set_callback(Rc::new(move |_| tells.set(tells.get() + 1)));
+    f.owner.flush();
+    let apples = element(2).element;
+    let full = ["Add Apples count: 1..=12 = 1", "Remove Apples"];
+    assert_eq!(offered(&f.owner, apples), full);
+    let (told_first, first) = (told.get(), f.owner.revision());
+    let before = f.owner.snapshot_wire(placement()).expect("a tree");
+
+    f.rebuild(2, &[], |c| row(c, &adds, count(1, 12).into()));
+    f.owner.flush();
+    assert_eq!(f.owner.revision(), first, "the same arguments, made anew");
+
+    f.rebuild(2, &[], |c| row(c, &adds, count(1, 3).into()));
+    let fewer = ["Add Apples count: 1..=3 = 1", "Remove Apples"];
+    assert_eq!(offered(&f.owner, apples), fewer, "before the flush");
+    f.owner.flush();
+    assert_eq!(offered(&f.owner, apples), fewer, "after it");
+    assert!(f.owner.revision() > first, "the tree is another one");
+    assert_eq!(told.get(), told_first, "the platform is told nothing");
+    let after = f.owner.snapshot_wire(placement()).expect("a tree");
+    let delta = before.delta_to(&after, false, 10);
+    let changed = delta.changed.iter().map(|of| (of.node.id, &*of.changed));
+    let changed: Vec<_> = changed.collect();
+    assert_eq!(changed, [(apples, &[ChangedField::Actions][..])]);
+}
+
+/// The values of a call reach the handler of the command, which refuses the wrong ones with nothing done. A
+/// command that takes none refuses any, and only a command is given some.
+#[test]
+fn the_values_of_a_call_reach_the_command() {
+    let taken = Rc::<RefCell<Vec<u32>>>::default();
+    let f = shelf(&takes(&taken), count(1, 12).into());
+    let apples = element(2).element;
+    let asked = |call: CommandCall| {
+        let request = ActionRequest::command(apples, call);
+        let resolved = f
+            .owner
+            .resolve_wire_action(&request)
+            .expect("it is offered");
+        let resolved = f.owner.resolve_action(resolved);
+        resolved.expect("the owner routes it").invoke()
+    };
+    let add = |count: i32| CommandCall::new("Add Apples").with("count", count);
+    assert_eq!(asked(add(12)), Ok(ActionOutcome::Performed));
+    assert_eq!(asked("Add Apples".into()), Ok(ActionOutcome::Performed));
+    let refused = asked(add(13)).expect_err("there are twelve");
+    assert_eq!(refused.to_string(), "count takes 1..=12, not 13");
+    assert_eq!(refused.forms, count(1, 12));
+    assert_eq!(*taken.borrow(), [12, 1]);
+
+    let refused = asked(CommandCall::new("Remove Apples").with("count", 1));
+    let refused = refused.expect_err("it takes nothing");
+    assert_eq!(refused.to_string(), "there is no argument count");
+
+    let refused = |request: ActionRequest| {
+        let refused = f.owner.resolve_wire_action(&request);
+        let refused = refused.expect_err("the request is wrong");
+        assert!(matches!(refused, WireActionError::InvalidArgument { .. }));
+        refused.to_string()
+    };
+    let mut focus = ActionRequest::new(apples, flui_protocol::wire::ActionName::Focus);
+    focus.arguments = add(1).arguments;
+    assert_eq!(refused(focus), "only command takes arguments");
+    let long = CommandCall::new("Add Apples").with("note", "x".repeat(64 * 1024));
+    let long = ActionRequest::command(apples, long);
+    assert_eq!(
+        refused(long),
+        "the arguments of a call are larger than 64 KiB"
+    );
+}
+
+/// A command keeps being the one an agent read while its arguments change: its call is judged by those of now.
+#[test]
+fn a_command_whose_arguments_changed_is_the_same_command() {
+    let taken = Rc::<RefCell<Vec<u32>>>::default();
+    let adds = takes(&taken);
+    let mut f = shelf(&adds, count(1, 12).into());
+    let add = CommandCall::new("Add Apples").with("count", 2);
+    let request = ActionRequest::command(element(2).element, add);
+    let resolved = f
+        .owner
+        .resolve_wire_action(&request)
+        .expect("it is offered");
+    f.rebuild(2, &[], |c| row(c, &adds, count(1, 3).into()));
+    let resolved: Result<_, SemanticsActionError> = f.owner.resolve_action(resolved);
+    let did = resolved.expect("it is the same command").invoke();
+    assert_eq!(did, Ok(ActionOutcome::Performed));
+    assert_eq!(*taken.borrow(), [2]);
+}

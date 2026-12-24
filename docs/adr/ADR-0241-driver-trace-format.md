@@ -11,7 +11,7 @@
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
-- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test), 2026-12-24 (§2, §6: a trace names no seed, which nothing wrote)
+- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test), 2026-12-24 (§2, §6: a trace names no seed, which nothing wrote; §4: what an operation takes or is given is replaced)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -71,6 +71,9 @@ versioned header (ADR-0215 §3).
      caret says how long the password is, and a view's number, colour or duration is what the app
      shows. Where and how large a node is stays (its `rect`, and of a render object where the window
      shows it, how opaque and in which place of the paint order).
+   - What an operation takes or is given ([ADR-0524](ADR-0524-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md)
+     §6) is replaced whole, numbers and flags too: a node's `forms`, the arguments a refusal echoes, and the values of the
+     `arguments` of a call, whose names stay as the label of the command does.
    - A key is named by the character it types, so a key or a chord that may have typed one is
      replaced; a key that types nothing (`Enter`) and a shortcut (`Control+a`) are kept. The caret
      of a composition counts its characters, so it goes with the text. What stays is that a key was

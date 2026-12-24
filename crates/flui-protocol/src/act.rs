@@ -34,8 +34,7 @@ pub struct ActionRequest {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub command: Option<String>,
-    /// The arguments of the operation, for an element that lists it among its `forms`: a value for each
-    /// name to set. A name left out keeps the value the application filled in.
+    /// The values of its arguments, for an operation the element lists among its `forms`.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "ArgumentValues::is_empty")
@@ -221,8 +220,7 @@ pub struct ActParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub command: Option<String>,
-    /// The arguments of the operation, for an element that lists it among its `forms`: a value for each
-    /// name to set. A name left out keeps the value the application filled in.
+    /// The values of its arguments, for an operation the element lists among its `forms`.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "ArgumentValues::is_empty")
@@ -282,6 +280,27 @@ impl ActParams {
     pub fn snapshot(mut self, snapshot: Snapshot) -> Self {
         self.snapshot = snapshot;
         self
+    }
+
+    /// What is asked of `element`, which the target turned out to be.
+    #[must_use]
+    pub fn request(self, element: ElementId) -> ActionRequest {
+        // Every field is named, so that a new one is not left behind here.
+        let Self {
+            target: _,
+            action,
+            value,
+            command,
+            arguments,
+            snapshot: _,
+        } = self;
+        ActionRequest {
+            element,
+            action,
+            value,
+            command,
+            arguments,
+        }
     }
 }
 

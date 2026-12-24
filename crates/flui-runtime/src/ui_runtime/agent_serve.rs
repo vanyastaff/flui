@@ -32,8 +32,8 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{DebugOverlays, PresentationId};
 use flui_protocol::method::{self, Method, MethodEffect, WindowMethod};
 use flui_protocol::{
-    act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityParams,
-    clock::ClockParams, clock::ClockState, error::ErrorObject, events::AnnouncementJournal,
+    act::ActOutcome, act::ActParams, act::ActionabilityParams, clock::ClockParams,
+    clock::ClockState, error::ErrorObject, events::AnnouncementJournal,
     events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalRect,
     geometry::LogicalSize, input::InputParams, input::InputPath, input::Journal,
     input::JournalParams, input::Released, inspect::InspectParams, inspect::InspectReading,
@@ -865,10 +865,10 @@ impl Serve for method::ElementPerformAction {
     /// The target is resolved and the action run in this one turn, so the element acted on is
     /// the one the locator matched on the tree the action starts on.
     fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: ActParams) -> Answer<ActOutcome> {
-        let (element, issued) = match params.target {
+        let (element, issued) = match &params.target {
             Target::Element(element) => (element.element, ctx.was_issued(element.element)),
             // The element comes from the tree the action runs on.
-            Target::Locator(locator) => match resolve(ctx, &locator) {
+            Target::Locator(locator) => match resolve(ctx, locator) {
                 Ok(element) => (element, true),
                 Err(error) => return Answer::Now(Err(error)),
             },
@@ -884,15 +884,14 @@ impl Serve for method::ElementPerformAction {
                 }));
             }
         };
-        let mut request = ActionRequest::new(element, params.action);
-        request.value = params.value;
-        request.command = params.command;
+        let snapshot = params.snapshot;
+        let request = params.request(element);
         ctx.if_panics.set(AgentError::ResolvePanicked { element });
         let served = agent::act(
             ctx.state,
             ctx.window,
             &request,
-            params.snapshot,
+            snapshot,
             issued,
             &ctx.if_panics,
         );

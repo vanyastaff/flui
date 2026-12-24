@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use flui_protocol::act::EffectKind;
+use flui_protocol::arguments::{ArgumentValue, ArgumentValues};
 use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::method::{self, Leaves, Method as _};
@@ -824,10 +825,10 @@ fn gesture(
             "scroll_into_view()".to_owned()
         }
         _ if method == method::ElementPerformAction::NAME
-            && only(&["action", "command"])
+            && only(&["action", "command", "arguments"])
             && fields.get("action")?.as_str()? == ActionName::Command.name() =>
         {
-            format!("command({:?})", fields.get("command")?.as_str()?)
+            command(fields, uses)?
         }
         _ if method == method::ElementTypeText::NAME && only(&["text", "mode"]) => {
             let text = fields.get("text")?.as_str()?;
@@ -850,6 +851,44 @@ fn gesture(
     Some(format!(
         "driver.{window}()?.locate({locator}){timeout}.{call}?;"
     ))
+}
+
+/// The command a call asks for, by its label and with the arguments it gives.
+fn command(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<String> {
+    let label = fields.get("command")?.as_str()?;
+    let arguments: ArgumentValues = match fields.get("arguments") {
+        Some(given) => serde_json::from_value(given.clone()).ok()?,
+        None => ArgumentValues::new(),
+    };
+    if arguments.is_empty() {
+        return Some(format!("command({label:?})"));
+    }
+    uses.name("CommandCall");
+    let given: String = arguments
+        .iter()
+        .map(|(name, value)| format!(".with({name:?}, {})", argument(value)))
+        .collect();
+    Some(format!("command(CommandCall::new({label:?}){given})"))
+}
+
+/// The value of an argument as an expression that becomes it.
+fn argument(value: &ArgumentValue) -> String {
+    match value {
+        ArgumentValue::Flag(flag) => flag.to_string(),
+        ArgumentValue::Number(number) => format!("{:?}", number.get()),
+        ArgumentValue::Text(text) => format!("{text:?}"),
+        ArgumentValue::Integer(whole) => {
+            let whole = whole.get();
+            // A literal without a suffix is an `i32`.
+            let suffix = match (i32::try_from(whole), i64::try_from(whole)) {
+                (Ok(_), _) => "",
+                (_, Ok(_)) => "_i64",
+                _ => "_u64",
+            };
+            format!("{whole}{suffix}")
+        }
+        ArgumentValue::Null => "flui_driver::protocol::arguments::ArgumentValue::Null".to_owned(),
+    }
 }
 
 /// The direction of a stroke as its variant.

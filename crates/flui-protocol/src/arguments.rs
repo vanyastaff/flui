@@ -1,5 +1,5 @@
 //! The arguments of an operation an element offers: a command or a click whose intent lets some of its
-//! fields be set (ADR-0523).
+//! fields be set (ADR-0524).
 //!
 //! A node carries an [`ActionForm`] for each such operation, with an [`ArgumentForm`] for each open field:
 //! its [`ArgumentKind`] with the bounds it has now, and the value the application filled it with. A call

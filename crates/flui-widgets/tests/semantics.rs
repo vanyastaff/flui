@@ -1794,7 +1794,7 @@ pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning
         .expect("the node advertises a tap");
     let (did, log) = flui_testing::log_capture::capture(|| invocation.invoke());
 
-    assert_eq!(did, flui_widgets::ActionOutcome::NotPerformed);
+    assert_eq!(did, Ok(flui_widgets::ActionOutcome::NotPerformed));
     assert_eq!(activations.get(), 0, "the handler did not run");
     assert!(
         log.contains("a semantics action was dropped"),

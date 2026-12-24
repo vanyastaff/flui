@@ -59,7 +59,7 @@ pub type SemanticsUpdateCallback = Rc<dyn Fn(&crate::TreeUpdate)>;
 /// forgiving behavior observable without turning stale platform input into a
 /// panic.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SemanticsActionError {
     /// No rooted semantics result is currently available.
     #[error("no rooted semantics tree is available")]
@@ -108,6 +108,10 @@ pub enum SemanticsActionError {
     /// refused regardless of whether the node itself still resolves.
     #[error("presentation is closing or closed; accessibility action refused")]
     PresentationClosed,
+
+    /// The operation does not take the values the call gives it. Nothing was done.
+    #[error(transparent)]
+    WrongArguments(#[from] WrongArguments),
 }
 
 /// A resolved action whose handler has been cloned out of the semantics tree.
@@ -546,7 +550,10 @@ impl OfferRecord {
     /// Whether the commands of `other` take what an agent read that these do.
     fn takes_as(&self, other: &Self) -> bool {
         let theirs = other.custom.iter().map(|action| &action.arguments);
-        self.custom.iter().map(|action| &action.arguments).eq(theirs)
+        self.custom
+            .iter()
+            .map(|action| &action.arguments)
+            .eq(theirs)
     }
 }
 
@@ -2496,7 +2503,7 @@ impl SemanticsOwner {
             // rebuilt handler behind an unchanged action is still that action.
             // The arguments a command takes are no part of its AccessKit node:
             // where they are others, an agent alone reads another tree, and the
-            // revision tells it so (ADR-0523).
+            // revision tells it so (ADR-0524).
             let _ = self.tree.take_removed_accessibility_ids();
             for id in &dropped {
                 state.forget(*id);
@@ -2699,7 +2706,7 @@ impl SemanticsOwner {
     /// The revision of the tree an agent reads: it grows by one at
     /// every publication that told the platform something, and at one that did
     /// not where a command takes other arguments than before, which only an
-    /// agent is told (ADR-0523). So two readings compare by
+    /// agent is told (ADR-0524). So two readings compare by
     /// revision (`Match::revision`, `Actionability::revision`).
     ///
     /// A flush that finds nothing changed, or no root yet, leaves it as it was.
@@ -3079,7 +3086,8 @@ mod tests {
         owner
             .resolve_action(expand.clone())
             .expect("a collapsed button expands through its click")
-            .invoke();
+            .invoke()
+            .expect("the call gives no arguments");
 
         owner
             .tree_mut()
@@ -3155,7 +3163,7 @@ mod tests {
         owner.set_root(Some(root));
         owner.flush();
         let target = AccessibilityNodeId::from(render);
-        let request = |id| SemanticsActionRequest::new(target, ActionCall::CustomAction(id));
+        let request = |id| SemanticsActionRequest::new(target, ActionCall::custom_action(id));
         let refused = Some(SemanticsActionError::UnsupportedAction {
             node_id: target,
             action: SemanticsAction::CustomAction,
@@ -3165,7 +3173,8 @@ mod tests {
             owner
                 .resolve_action(request(id))
                 .expect("a published custom action resolves")
-                .invoke();
+                .invoke()
+                .expect("the call gives no arguments");
         }
         assert_eq!(
             *ran.borrow(),
@@ -3200,7 +3209,8 @@ mod tests {
         owner
             .resolve_action(request(archive))
             .expect("after publication the id names what the platform shows")
-            .invoke();
+            .invoke()
+            .expect("the call gives no arguments");
         assert_eq!(ran.borrow().last(), Some(&"pin"));
 
         // Two actions with one label are told apart by identity, not text:

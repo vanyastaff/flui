@@ -26,6 +26,9 @@
   states before a callback or a listener runs);
   [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) (the node's state is owner-thread
   `Rc`/`Cell`)
+- **Superseded-by:** [ADR-0524](ADR-0524-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md)
+  for the clause of §2 that the node's own description reads no bound action only: a control that performs an intent takes its
+  switch from the action the intent finds.
 - **Revised:** 2026-12-23: §4 lets a state build no child, for a render object that takes none.
 
 ## Context and problem statement

@@ -39,7 +39,7 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{EventContext, EventOutcome, Provided, ProvidedValue};
 
-/// `#[derive(Intent)]`: `impl Intent`, with the fields marked `#[argument]` open to a caller (ADR-0523 §1).
+/// `#[derive(Intent)]`: `impl Intent`, with the fields marked `#[argument]` open to a caller (ADR-0524 §1).
 pub use flui_macros::Intent;
 pub use flui_semantics::ActionOutcome;
 use flui_semantics::arguments::{ArgumentForm, ArgumentValues, WrongArguments};
@@ -61,7 +61,7 @@ use flui_view::handler::Handler;
 /// error that says so.
 ///
 /// An agent performs it too, and may give some of its fields other values: those its author opens with
-/// `#[argument]` in `#[derive(Intent)]`, within the bounds written there (ADR-0523).
+/// `#[argument]` in `#[derive(Intent)]`, within the bounds written there (ADR-0524).
 ///
 /// ```rust
 /// # use flui_widgets::Intent;

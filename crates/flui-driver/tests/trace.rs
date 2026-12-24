@@ -1062,11 +1062,13 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "../flui-protocol/tests/schema/protocol-{}.json",
         flui_driver::protocol::version::PROTOCOL_VERSION
     ));
-    let schema: serde_json::Value =
+    let mut schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&schema_path).expect("the schema golden"))
             .expect("JSON");
+    leave_out_arguments(&mut schema);
     let mut free = std::collections::BTreeSet::new();
     free_strings(&schema, &mut free);
+    assert!(free.contains("name") && !free.contains("like"), "{free:?}");
     let unclassified: Vec<&String> = free
         .iter()
         .filter(|name| {
@@ -1243,6 +1245,49 @@ fn handle_properties(schema: &serde_json::Value, found: &mut std::collections::B
                 handle_properties(item, found);
             }
         }
+        _ => {}
+    }
+}
+
+/// Take what stands under one of [`trace::ARGUMENT_FIELDS`] out of `schema`, with the definitions nothing else
+/// of it refers to: all of it is redacted, whatever a field there is called.
+fn leave_out_arguments(schema: &mut serde_json::Value) {
+    match schema {
+        serde_json::Value::Object(fields) => {
+            if let Some(serde_json::Value::Object(properties)) = fields.get_mut("properties") {
+                properties.retain(|name, _| !trace::ARGUMENT_FIELDS.contains(&name.as_str()));
+            }
+            fields.values_mut().for_each(leave_out_arguments);
+            let Some(serde_json::Value::Object(mut definitions)) = fields.remove("$defs") else {
+                return;
+            };
+            let mut left = std::collections::BTreeSet::new();
+            fields
+                .values()
+                .for_each(|value| references(value, &mut left));
+            let mut reached = serde_json::Map::new();
+            while let Some(name) = left.pop_first() {
+                if let Some(definition) = definitions.remove(&name) {
+                    references(&definition, &mut left);
+                    reached.insert(name, definition);
+                }
+            }
+            fields.insert("$defs".to_owned(), reached.into());
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(leave_out_arguments),
+        _ => {}
+    }
+}
+
+/// The names of the definitions `schema` refers to.
+fn references(schema: &serde_json::Value, found: &mut std::collections::BTreeSet<String>) {
+    match schema {
+        serde_json::Value::Object(fields) => {
+            let named = fields.get("$ref").and_then(serde_json::Value::as_str);
+            found.extend(named.and_then(|named| Some(named.rsplit_once('/')?.1.to_owned())));
+            fields.values().for_each(|value| references(value, found));
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| references(item, found)),
         _ => {}
     }
 }

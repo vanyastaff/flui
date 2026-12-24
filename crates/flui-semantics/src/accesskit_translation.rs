@@ -29,7 +29,6 @@ use crate::applicability::prohibits_name;
 use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::collection::{Collection, SetSize, SortDirection};
 use crate::configuration::SemanticsConfiguration;
-use crate::arguments::ArgumentValues;
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
 use crate::relation::{SemanticsAnchor, SemanticsRelation};
@@ -645,10 +644,7 @@ pub(crate) fn decode_request(
                 .ok_or(ActionDecodeError::InvalidTextPosition { node_id })?
         }
         (SemanticsAction::CustomAction, Some(ActionData::CustomAction(id))) => {
-            ActionCall::CustomAction {
-                id: CustomActionId::from_published(*id).ok_or(mismatched)?,
-                arguments: ArgumentValues::new(),
-            }
+            ActionCall::custom_action(CustomActionId::from_published(*id).ok_or(mismatched)?)
         }
         (
             SemanticsAction::ScrollUp
@@ -1719,10 +1715,7 @@ mod tests {
             (
                 Ak::CustomAction,
                 Some(Data::CustomAction(9)),
-                Ok(ActionCall::CustomAction {
-                    id: CustomActionId::at(8),
-                    arguments: ArgumentValues::new(),
-                }),
+                Ok(ActionCall::custom_action(CustomActionId::at(8))),
             ),
             (
                 Ak::SetValue,

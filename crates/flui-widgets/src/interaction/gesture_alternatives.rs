@@ -170,10 +170,9 @@ impl GestureCommand {
     /// that platform, less any the platform reserves, and none while a value
     /// the command is filled with lies out of its own bounds.
     pub fn keys(&self, platform: TargetPlatform) -> impl Iterator<Item = SingleActivator> + '_ {
-        self.resolved_keys(platform)
-            .filter(move |activator| {
-                self.arguments.is_some() && reserved_key(platform, activator).is_none()
-            })
+        self.resolved_keys(platform).filter(move |activator| {
+            self.arguments.is_some() && reserved_key(platform, activator).is_none()
+        })
     }
 
     /// Every key of the command resolved for `platform`, reserved or not.

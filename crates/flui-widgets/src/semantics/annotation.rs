@@ -1037,7 +1037,7 @@ impl Semantics {
     /// Offer a custom action that takes `arguments`, only while `enabled` returns `true`.
     ///
     /// Like [`Self::custom_action_when`]; assistive technology does it as it is filled in, and an agent may
-    /// give values for the arguments (ADR-0523). `handler` reads them, none where assistive technology
+    /// give values for the arguments (ADR-0524). `handler` reads them, none where assistive technology
     /// asks, or refuses them before it does anything. A [`GestureCommand`](crate::GestureCommand) whose
     /// intent opens fields offers this action by itself.
     #[must_use]
