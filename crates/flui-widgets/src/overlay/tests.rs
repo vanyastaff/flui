@@ -152,3 +152,13 @@ fn an_entry_builder_drop_may_reenter_its_overlay() {
     );
     assert!(late.is_attached() && late.opaque());
 }
+
+/// An overlay's layer compares itself, so a profile asks its author for nothing.
+#[test]
+fn an_overlay_entry_view_names_no_reason_not_to_be_compared() {
+    use super::{OverlayEntryView, OverlayHandle};
+
+    let entry = OverlayEntry::new(|_| SizedBox::shrink().boxed());
+    let view = OverlayEntryView::new(entry, OverlayHandle::new());
+    assert_eq!(view.uncompared(), None);
+}

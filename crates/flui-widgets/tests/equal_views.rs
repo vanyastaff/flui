@@ -413,3 +413,11 @@ fn an_icon_and_a_texture_are_built_again_only_when_a_part_of_them_changes() {
         t.finish();
     }
 }
+
+/// A text whose links open compares its handler by hand, so a profile of its builds asks its
+/// author for no `PartialEq`.
+#[test]
+fn a_text_with_links_names_no_reason_not_to_be_compared() {
+    let linked = Text::new("terms").on_link(|_, _| {});
+    assert_eq!(View::uncompared(&linked), None);
+}

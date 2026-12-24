@@ -429,6 +429,40 @@ fn every_view_that_is_not_compared_says_why() {
     }
 }
 
+/// The views of this crate that decide for themselves when to be rebuilt name no reason to be
+/// given what they have.
+#[test]
+fn a_view_that_compares_itself_names_no_reason() {
+    use flui_view::element::{
+        LayoutBuilder, PinnedPersistentHeaderView, SliverLayoutBuilder,
+        SliverPersistentHeaderDelegate,
+    };
+
+    struct Header;
+    impl SliverPersistentHeaderDelegate for Header {
+        fn build(&self, _ctx: &dyn BuildContext, _shrink: f64, _overlaps: bool) -> BoxedView {
+            Leaf.boxed()
+        }
+
+        fn min_extent(&self) -> f64 {
+            10.0
+        }
+
+        fn max_extent(&self) -> f64 {
+            20.0
+        }
+    }
+
+    let header = PinnedPersistentHeaderView::new(Rc::new(Header));
+    let named = [
+        LayoutBuilder::new(|_, _| Leaf).uncompared(),
+        SliverLayoutBuilder::new(|_, _| Leaf).uncompared(),
+        header.uncompared(),
+        flui_view::Memo::new(Slow).uncompared(),
+    ];
+    assert_eq!(named, [None; 4]);
+}
+
 /// A first build is counted for its mount, and the time is the view's own: the page's build
 /// does not hold what its slow child took.
 #[test]

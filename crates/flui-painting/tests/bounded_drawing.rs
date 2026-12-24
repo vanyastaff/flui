@@ -226,10 +226,12 @@ pub(crate) fn a_bounded_drawing_is_a_scope_of_its_canvas() {
         }),
     ];
     for (name, draw) in untidy {
-        for clipped in [false, true] {
-            let name = format!("{name}, under a clip: {clipped}");
+        for (saved, clipped) in [(true, false), (true, true), (false, false), (false, true)] {
+            let name = format!("{name}, after a save: {saved}, under a clip: {clipped}");
             let mut canvas = Canvas::new();
-            canvas.save();
+            if saved {
+                canvas.save();
+            }
             canvas.translate(5.0, 0.0);
             if clipped {
                 canvas.clip_rect(Rect::from_ltrb(0.0, 0.0, 200.0, 200.0));
@@ -529,7 +531,7 @@ pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
     }
     const BOX: Rect<f64> = Rect::from_ltrb(-7.0, -4.0, 7.0, 4.0);
     // Each around the origin, with how far its ink reaches from there across and down.
-    let shapes: [(&str, Draw, f64, f64); 13] = [
+    let shapes: [(&str, Draw, f64, f64); 14] = [
         ("a rect", |canvas| canvas.draw_rect(BOX, &red()), 7.0, 4.0),
         (
             "a stroked rect",
@@ -562,6 +564,12 @@ pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
             3.0,
         ),
         ("back", |c| line(c, (8.0, 0.0), (-8.0, 0.0), 6.0), 8.0, 3.0),
+        (
+            "a line shorter than a pixel",
+            |c| line(c, (-0.2, 0.0), (0.2, 0.0), 6.0),
+            0.2,
+            3.0,
+        ),
         ("down", |c| line(c, (0.0, -8.0), (0.0, 8.0), 6.0), 3.0, 8.0),
         ("up", |c| line(c, (0.0, 8.0), (0.0, -8.0), 6.0), 3.0, 8.0),
         // Ten long and five wide: the corners lie 1.5 across and 2 down from the ends.
