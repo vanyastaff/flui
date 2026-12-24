@@ -232,13 +232,14 @@ fn a_command_of_what_is_avoided_is_not_done() {
             Driver::launch(Launch::headless(move || Account(Arc::clone(&counted))))
         };
         let explored = Explore::new(launch).steps(20).avoid(avoid).run();
-        assert!(explored.expect("the account is explored").is_clean());
+        let explored = explored.expect("the account is explored");
+        assert!(explored.is_clean(), "{at}: {explored}");
         let done = signed_out.load(Ordering::Relaxed);
         assert_eq!(done == 0, is_left_alone, "{at}: done {done} times");
     }
 }
 
-/// An account that is signed out by its command alone, as by an entry of a menu that is closed, and a button
+/// An account that is signed out by its command alone, as by an entry of a menu that is closed, and a group
 /// beside it.
 #[derive(Clone, StatelessView)]
 struct Account(Arc<AtomicU32>);
@@ -249,7 +250,7 @@ impl StatelessView for Account {
         let part = |identifier: &str| {
             Semantics::new()
                 .container(true)
-                .role(SemanticsRole::Button)
+                .role(SemanticsRole::Group)
                 .identifier(identifier)
                 .child(SizedBox::new(200.0, 40.0))
         };
