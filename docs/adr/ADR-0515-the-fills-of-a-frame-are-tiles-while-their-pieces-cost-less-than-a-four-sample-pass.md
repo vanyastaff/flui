@@ -9,7 +9,7 @@
   (the pass the other route draws in),
   [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the instance a fill is drawn by then),
-  [ADR-0482](ADR-0482-a-four-sample-pass-draws-the-rects-that-hold-its-edges.md)
+  [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
   (what the pass costs)
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the recordings kept between frames)
