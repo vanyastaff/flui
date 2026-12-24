@@ -97,9 +97,10 @@ pub struct Step<'a> {
     pub command: &'a CommandRow,
     /// Its result; none when the trace ends before it answered.
     pub result: Option<&'a ResultRow>,
-    /// What the window showed as the command was sent, as far as the trace knows: before a command that
-    /// acts, that is what it acted on; before another, what the last look at the window it names found,
-    /// or the last look at any where it names none.
+    /// What the window showed as the command was sent, as far as the trace knows. Before a command that
+    /// acts it is the window it names or, where it names none, the trace's own, though the element it
+    /// then finds may be in another. Before any other it is what the last look at the window it names
+    /// found, or the last look at any where it names none.
     pub before: Option<&'a Shown>,
 }
 
@@ -124,7 +125,9 @@ impl<'a> LastShown<'a> {
 }
 
 impl<'a> Step<'a> {
-    /// What the window showed after the command; none for one that read it alone.
+    /// What the window showed after the command, the one of the element that an act found; none for one
+    /// that read the app alone. After one that the app left unanswered it is the window with neither
+    /// elements nor a picture: nobody knows.
     #[must_use]
     pub fn after(&self) -> Option<&'a Shown> {
         self.result?.shown.as_ref()

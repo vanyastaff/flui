@@ -31,16 +31,15 @@ pub(crate) fn acts(method: &str) -> bool {
     method::find(method).is_some_and(|row| row.effect.changes_app())
 }
 
-/// Whether a window is looked at after `method` came to `outcome`: where it acts, waits or failed. A
-/// reading that succeeded holds what it found, and left the window as the row before it says.
-fn is_looked_at_after<T>(method: &str, outcome: std::result::Result<T, &Error>) -> bool {
-    let waits = || [WaitFrames::NAME, WaitSettled::NAME, WaitUntil::NAME].contains(&method);
-    match outcome {
-        Ok(_) => acts(method) || waits(),
-        // An app that left the command unanswered would leave the look so too.
-        Err(Error::Timeout { awaited, .. }) => *awaited != Awaited::Agent,
-        Err(_) => true,
-    }
+/// Whether a call to `method` that succeeded may have left its window otherwise: it acts, or let the app
+/// go on. A reading holds what it found, and left the window as the row before it says.
+fn is_looked_at_after(method: &str) -> bool {
+    acts(method) || [WaitFrames::NAME, WaitSettled::NAME, WaitUntil::NAME].contains(&method)
+}
+
+/// Whether the app left a command unanswered, and what it did of it is not known.
+fn is_unanswered(error: &Error) -> bool {
+    matches!(error, Error::Timeout { awaited, .. } if *awaited == Awaited::Agent)
 }
 
 impl Driver {
@@ -60,22 +59,42 @@ impl Driver {
         method: &str,
         outcome: std::result::Result<&Value, &Error>,
     ) -> Option<Shown> {
-        if !is_looked_at_after(method, outcome) {
-            return None;
-        }
-        let trace = self.tracing()?;
-        let answered = outcome.ok();
-        let window = named.or_else(|| trace.window_answered_by(method, answered?));
+        let window = match outcome {
+            Ok(_) if !is_looked_at_after(method) => return None,
+            Ok(answer) => named.or_else(|| self.tracing()?.window_answered_by(method, answer)),
+            // The look would be left unanswered too. The row says that nobody looked, so that what the
+            // command did after all is not put down to the next one.
+            Err(error) if is_unanswered(error) => return self.look_missed(named),
+            Err(_) => named,
+        };
         self.look_at_window(window)
     }
 
-    /// The window a command is about, as it is now; `None` where the app publishes no elements at all, and
-    /// where the trace holds nothing more.
-    fn look_at_window(&mut self, named: Option<WindowId>) -> Option<Shown> {
-        if !self.serves(WindowSnapshot::NAME) || self.tracing()?.has_failed() {
+    /// Whether the windows are looked at: not where the app publishes no elements at all, nor where the
+    /// trace holds nothing more.
+    fn looks(&mut self) -> bool {
+        self.serves(WindowSnapshot::NAME) && self.tracing().is_some_and(|trace| !trace.has_failed())
+    }
+
+    /// The window a command is about, of which nothing is known now.
+    fn look_missed(&mut self, named: Option<WindowId>) -> Option<Shown> {
+        if !self.looks() {
             return None;
         }
-        let (window, tree) = self.published(named)?;
+        let trace = self.tracing()?;
+        let last = trace.showed_last().map(|shown| shown.window);
+        let window = named.or(last).or(trace.window())?;
+        Some(trace.keep_look(window, None, None))
+    }
+
+    /// The window a command is about, as it is now.
+    fn look_at_window(&mut self, named: Option<WindowId>) -> Option<Shown> {
+        if !self.looks() {
+            return None;
+        }
+        let Some((window, tree)) = self.published(named) else {
+            return self.look_missed(named);
+        };
         // One whose elements did not come in time is not waited for a second time.
         let picture = if tree.is_some() && self.tracing()?.keeps_captures() {
             self.picture_of(window)
@@ -88,7 +107,7 @@ impl Driver {
     }
 
     /// The window a command is about: the one it `named`, else the trace's, else the app's first. With
-    /// its elements, where it gave them.
+    /// its elements, where it gave them. None while the app has no window.
     fn published(&mut self, named: Option<WindowId>) -> Option<(WindowId, Option<Value>)> {
         let home = self.tracing()?.window();
         for window in [named, home].into_iter().flatten() {
@@ -101,10 +120,8 @@ impl Driver {
         }
         let listed = self.look_at::<WindowList>(Empty {}).ok();
         let listed = listed.and_then(|(listed, _)| received::<WindowList>(listed, None).ok());
-        match listed.and_then(|listed| listed.windows.first().copied()) {
-            Some(first) => Some((first, self.elements_of(first).ok())),
-            None => Some((named.or(home)?, None)),
-        }
+        let first = *listed?.windows.first()?;
+        Some((first, self.elements_of(first).ok()))
     }
 
     /// The elements `window` publishes, as many as two of its trees are compared by: a window may hold

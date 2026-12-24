@@ -140,7 +140,8 @@ struct Screen {
     color: Option<u8>,
     /// How often it was asked for its pixels.
     pictures: usize,
-    /// The most elements it was asked for at once.
+    /// How often it was asked for its elements, and for how many the last time.
+    looks: usize,
     asked_for: Value,
     /// Whether it refuses to say what its windows hold.
     is_busy: bool,
@@ -162,6 +163,7 @@ impl App {
             revision: 1,
             color: Some(10),
             pictures: 0,
+            looks: 0,
             asked_for: Value::Null,
             is_busy: false,
             hangs: false,
@@ -183,8 +185,8 @@ impl App {
                 let reply = screen.answer(name, params);
                 drop(screen);
                 if hangs {
-                    // Past the driver's budget, and the second a withdrawn call has.
-                    std::thread::sleep(Duration::from_millis(1_300));
+                    // Past the budget the test gives the driver.
+                    std::thread::sleep(Duration::from_millis(300));
                 }
                 reply
             }),
@@ -237,6 +239,7 @@ impl Screen {
                 return Reply::Error(ErrorObject::new(ErrorCode::Timeout, busy));
             }
             "window.snapshot" => {
+                self.looks += 1;
                 self.asked_for = params["query"]["max_nodes"].clone();
                 json!({
                     "revision": self.revision,
@@ -366,7 +369,8 @@ fn a_look_the_app_refuses_is_not_taken_for_the_last_one() {
     assert!(!gaps, "the trace lost nothing it was given");
 }
 
-/// An app that leaves a command unanswered is not asked what it shows: it would leave that so too.
+/// An app that leaves a command unanswered is not asked what it shows: it would leave that so too. What
+/// the command did after all is not said to be the next one's work.
 #[test]
 fn an_app_that_hangs_is_not_looked_at_after() {
     let root = tempfile::tempdir().expect("a temporary directory");
@@ -377,12 +381,43 @@ fn an_app_that_hangs_is_not_looked_at_after() {
     let trace = record(&mut app.driver, &dir, TraceOptions::new(&dir), |driver| {
         let unanswered = driver.call_value("clock.set", json!({ "window": "w1" }));
         assert!(unanswered.is_err(), "{unanswered:?}");
+        driver.set_reply_budget(Duration::from_secs(10));
+        driver.call_value("window.log", json!({ "window": "w1" }))?;
         Ok(())
     });
+    assert_eq!(app.lock().looks, 1, "before the command alone");
     let step = step(&trace, method::ClockSet::NAME);
-    assert!(step.before.is_some(), "it answered until then");
+    let before = step.before.expect("it answered until then");
+    assert!(before.tree.is_some());
     assert!(step.result.is_some_and(|result| result.error.is_some()));
-    assert_eq!(step.after(), None);
+    let next = trace.steps()[1].before;
+    for shown in [step.after(), next] {
+        let shown = shown.expect("the window it was");
+        assert_eq!((shown.window, &shown.tree), (before.window, &None));
+    }
+}
+
+/// An app may have closed its windows by the time it is asked: that nobody knows what they show is not
+/// what the last look found.
+#[test]
+fn an_act_without_a_window_is_not_shown_in_the_last_one() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "closed");
+    let mut app = App::new();
+    app.lock().windows.clear();
+    let screen = Arc::clone(&app.screen);
+    let trace = record(&mut app.driver, &dir, TraceOptions::new(&dir), |driver| {
+        screen.lock().windows.push("w2");
+        driver.call_value("clock.set", json!({ "window": "w2" }))?;
+        screen.lock().windows.clear();
+        let named = json!({ "name": { "match": "exact", "text": "Buy" } });
+        let act = json!({ "target": { "locator": named }, "action": "invoke" });
+        driver.call_value("element.perform_action", act)?;
+        Ok(())
+    });
+    let before = trace.steps()[1].before.expect("the window it was");
+    assert_eq!(before.window.to_string(), "w2");
+    assert_eq!(before.tree, None);
 }
 
 /// A command is shown with the window it is about: the one it names, in a trace of another, and the

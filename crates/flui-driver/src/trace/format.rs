@@ -292,8 +292,8 @@ pub struct GapRow {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum GapReason {
-    /// Captures a result would have named: past the trace's budget, or ones that could not be read or
-    /// written.
+    /// Captures, and elements of a window, that a row would have named: past the trace's budget, or ones
+    /// that could not be read or written.
     #[serde(alias = "evidence_budget")]
     EvidenceLost,
     /// Events the connection dropped before the trace took them.

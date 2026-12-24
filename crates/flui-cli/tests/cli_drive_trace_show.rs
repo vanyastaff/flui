@@ -305,7 +305,7 @@ fn a_step_that_changed_nothing_says_so() {
         json!({ "end": {} }),
     ];
     write_trace(project.path(), &rows);
-    let nothing = "its actions alone):\n(nothing)\n";
+    let nothing = "its actions alone):\n(nothing of its elements)\n";
     let (step, _) = shown(project.path(), &["--step", "1"]);
     assert!(step.ends_with(nothing), "{step}");
 
@@ -314,7 +314,9 @@ fn a_step_that_changed_nothing_says_so() {
     std::fs::write(&path, rows.replace("keep_text", "redact")).expect("the rows again");
     let (step, _) = shown(project.path(), &["--step", "1"]);
     assert!(
-        step.ends_with("(nothing; a text may have changed, which this trace leaves out)\n"),
+        step.ends_with(
+            "(nothing of its elements; a text may have changed, which this trace leaves out)\n"
+        ),
         "{step}"
     );
     let (_, beside) = shown(project.path(), &[]);
@@ -322,6 +324,42 @@ fn a_step_that_changed_nothing_says_so() {
         !beside.contains("missing") && !beside.contains("ends before"),
         "{beside}"
     );
+}
+
+/// Pixels are compared where the trace has them: an image that came changes no element.
+#[test]
+fn a_step_that_changed_pixels_alone_says_so() {
+    const REDRAWN: &str = "evidence/redrawn.png";
+    for (picture, said, redrawn) in [
+        (PICTURE, "(nothing)\n", false),
+        (REDRAWN, "(its pixels, and nothing of its elements)\n", true),
+    ] {
+        let project = tempfile::tempdir().expect("a directory");
+        let looked = |mut row: Value, kind: &str, picture: &str| {
+            row[kind]["shown"] = json!({ "window": "w1", "tree": BEFORE, "picture": picture });
+            row
+        };
+        let tap = command(
+            1,
+            0,
+            "element.tap",
+            json!({ "target": { "element": "w1/e4" } }),
+        );
+        let answer = ok(1, 48, json!({ "via": "synthetic" }));
+        let rows = [
+            looked(tap, "command", PICTURE),
+            looked(answer, "result", picture),
+            json!({ "end": {} }),
+        ];
+        write_trace(project.path(), &rows);
+        let file = project.path().join(TRACE).join(REDRAWN);
+        std::fs::write(file, "another picture").expect("the picture");
+        let (step, _) = shown(project.path(), &["--step", "1"]);
+        assert!(step.contains(said), "{step}");
+        let output = show(project.path(), &["--step", "1", "--json"]);
+        let event: Value = serde_json::from_slice(&output.stdout).expect("an event");
+        assert_eq!(event["redrawn"], redrawn, "{event}");
+    }
 }
 
 /// A window with more elements than a trace reads says so: an element beyond the last one read did not
@@ -341,6 +379,11 @@ fn a_step_says_what_the_trace_did_not_read() {
     assert!(step.contains(before), "{step}");
     let changed = "- button \"Same\" [ref=e1]\n+ label \"Same\" [ref=e1]\n(the window held more";
     assert!(step.contains(changed), "{step}");
+    let output = show(project.path(), &["--step", "1", "--json"]);
+    let event: Value = serde_json::from_slice(&output.stdout).expect("an event");
+    for moment in ["before", "after"] {
+        assert_eq!(event[moment]["truncated"], true, "{event}");
+    }
 }
 
 /// A trace may come from elsewhere, with counts nobody counted.

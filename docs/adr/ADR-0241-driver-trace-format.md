@@ -56,14 +56,17 @@ versioned header (ADR-0215 §3).
    and its pixels, each an evidence file. The driver reads them around the commands whose effect a reader
    asks about, and the readings are no rows:
    - before a command that acts, unless the last look found the same elements and pixels;
-   - after a command that acts, one that waits, and one that failed, the failure of an app that stopped
-     answering aside. A reading that succeeded holds what it found.
+   - after a command that acts, one that waits, and one that failed. A reading that succeeded holds what it
+     found.
 
    The window is the one the command names, after an act the one of the element it found where it names
-   none, else the trace's, else the app's first. A tree is read up to 4096 elements, so that a look at a
-   window of any size does not pass what a connection takes, and says that it is `truncated`. The app has
-   two seconds for each part. One that it does not give, or that an interrupted session does not ask for, is
-   left out and the window still named, so that a reader does not take the look before for this one; one the
+   none, else the trace's, else the app's first. So an act that names no window may be shown before in one
+   window and after in another. A tree is read up to 4096 elements and says that it is `truncated`: a window
+   of many elements does not pass what a connection takes, though one of much text may
+   ([gaps](../gaps.md#a-trace-of-a-session-leaves-out-what-did-not-go-through-its-driver)). The app has two
+   seconds for each part. One that it does not give is left out and the window still named, so that a reader
+   does not take the look before for this one. So it is after a command that the app left unanswered, or
+   whose wait was interrupted: the app is not asked, and what it did of the command is not known. One the
    budget has no room for is a `gap`. The driver takes them, and not the caller, so a trace of a run that
    nobody expected to fail has them.
 3. A trace is complete only when it ends with `end`. A writer that fails mid-run leaves an

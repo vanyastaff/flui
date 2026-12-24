@@ -205,6 +205,7 @@ impl<'a> Moment<'a> {
         json!({
             "window": self.shown.window,
             "outline": self.tree.as_ref().map(|tree| outline(&tree.nodes)),
+            "truncated": self.tree.as_ref().map(|tree| tree.truncated),
             "picture": self.picture.as_ref().map(|file| file.display().to_string()),
             "unread": self.unread,
         })
@@ -248,6 +249,7 @@ fn one(trace: &Trace, step: &Step<'_>) -> CliResult<()> {
         event["answer"] = json!(result.and_then(|result| result.ok.as_ref()));
         event["before"] = json!(before.as_ref().map(Moment::to_json));
         event["after"] = json!(after.as_ref().map(Moment::to_json));
+        event["redrawn"] = json!(difference.as_ref().and_then(Difference::is_redrawn));
         event["changes"] = json!(difference.map(|difference| difference.elements));
         ui::emit("drive.trace_step", &event);
         return Ok(());
@@ -285,7 +287,11 @@ fn one(trace: &Trace, step: &Step<'_>) -> CliResult<()> {
         text.push_str(&difference.lines(trace.header().privacy));
         text.push_str(&difference.after.beside());
     } else if let Some(after) = &after {
-        let _ = writeln!(text, "\n{} after the step:", after.shown.window);
+        let is_another = before
+            .as_ref()
+            .is_some_and(|before| before.shown.window != after.shown.window);
+        let another = if is_another { ", another window" } else { "" };
+        let _ = writeln!(text, "\n{} after the step{another}:", after.shown.window);
         text.push_str(&after.text());
     }
     answer::to_stdout(&text)
@@ -315,8 +321,15 @@ impl<'a> Difference<'a> {
         })
     }
 
+    /// Whether the window's pixels are otherwise; none where the trace lacks the picture of either.
+    fn is_redrawn(&self) -> Option<bool> {
+        let before = self.before.shown.picture.as_ref()?;
+        Some(before != self.after.shown.picture.as_ref()?)
+    }
+
     /// The lines of the elements that went, that are otherwise and that came, and of those that only
-    /// offer other actions. `privacy` says whether a text that is otherwise is seen to be.
+    /// offer other actions; what else is otherwise where none are. `privacy` says whether a text that is
+    /// otherwise is seen to be.
     fn lines(&self, privacy: Privacy) -> String {
         let Self {
             before,
@@ -358,10 +371,12 @@ impl<'a> Difference<'a> {
             let _ = writeln!(text, "~ {}", of(&now.node));
         }
         if text.is_empty() {
-            let same = if before.shown.tree == after.shown.tree {
-                "nothing"
-            } else {
-                "nothing an element's line says, as where it stands"
+            let is_same = before.shown.tree == after.shown.tree;
+            let same = match (is_same, self.is_redrawn()) {
+                (true, Some(true)) => "its pixels, and nothing of its elements",
+                (true, Some(false)) => "nothing",
+                (true, None) => "nothing of its elements",
+                (false, _) => "nothing an element's line says, as where it stands",
             };
             let unseen = match privacy {
                 Privacy::Redact => "; a text may have changed, which this trace leaves out",

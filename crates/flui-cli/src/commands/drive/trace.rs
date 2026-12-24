@@ -32,8 +32,8 @@ pub(super) struct Kept {
     /// or its role alone
     #[arg(long, requires = "dir")]
     keep_text: bool,
-    /// Keep the screenshots the commands take, and pictures of the window around each act and wait, in
-    /// the trace, its text still left out
+    /// Keep the screenshots the commands take, and pictures of the window around each act, wait and
+    /// failure, in the trace, its text still left out
     #[arg(long, requires = "dir")]
     keep_captures: bool,
 }
