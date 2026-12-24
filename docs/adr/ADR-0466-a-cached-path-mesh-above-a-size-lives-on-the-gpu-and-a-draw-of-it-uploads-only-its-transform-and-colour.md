@@ -76,11 +76,11 @@ count reaches `RESIDENT_MESH_VERTICES`, so a mesh drawn once, or re-tessellated 
 crosses a bucket every frame, never is. Recording is device-free: it marks the entry wanted, with
 the box of its positions, and the painter, once the frame is recorded, places what is wanted, makes
 the pages that are new and writes each mesh once (`PathCache::prepare_resident_meshes`). A mesh the
-ledger has no page for, or one larger than a page may be, is drawn baked. Each `ResidentMeshBatch` carries that box, so what sizes a layer's target or bounds a
-pass (ADR-0482) reads a resident draw from the recording alone, before any buffer exists. The
-ledger counts the CPU half by its entry and the pages whole, and evicting the entry gives its spans
-back; a hit marks the entry
-used at the current tick when it is recorded and when a cached recording that names it is spliced.
+ledger has no page for, or one larger than a page may be, is drawn baked. Each `ResidentMeshBatch`
+carries that box, so what sizes a layer's target or bounds a pass (ADR-0482) reads a resident draw
+from the recording alone, before any buffer exists. The ledger counts the CPU half by its entry and
+the pages whole, and evicting the entry gives its spans back; a hit marks the entry used at the
+current tick when it is recorded and when a cached recording that names it is spliced.
 
 ### §2. A draw of a resident mesh
 

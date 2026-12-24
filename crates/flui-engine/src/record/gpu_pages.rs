@@ -233,6 +233,14 @@ impl Shelf {
         self.on_gpu + self.staged
     }
 
+    /// The bytes nothing is placed in of the pages there are.
+    pub(crate) fn free_bytes(&self) -> u64 {
+        let pages = self.pages.iter().flatten();
+        let free = pages.flat_map(|page| &page.spans.free);
+        let elements: u64 = free.map(|span| u64::from(span.end - span.start)).sum();
+        elements * u64::from(self.held.each())
+    }
+
     /// The bytes of the pages the next [`Self::prepare`] makes.
     pub(crate) fn to_make(&self) -> u64 {
         let pages = self.pages.iter().flatten();

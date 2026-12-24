@@ -148,8 +148,7 @@ fn fills_from_triangles_are_few_draws() {
 
 /// Shapes drawn once each are placed on the CPU in the frame that cuts them and
 /// kept on the GPU from the next: a warm frame uploads its instances and no
-/// vertex, binds the buffers they share once, and its image is the first
-/// frame's.
+/// vertex, and its image is the first frame's.
 #[test]
 fn shapes_drawn_again_come_from_the_gpu() {
     let Some(mut bench) = Bench::new("shapes drawn again from triangles") else {
@@ -186,6 +185,40 @@ fn shapes_drawn_again_come_from_the_gpu() {
     assert_eq!(warm.draws, u64::from(MANY), "{warm:?}");
     assert_same_triangles(&second, &first, "the frame that places them");
     assert!(third == second, "a warm frame draws what the last one did");
+}
+
+/// A shape of fewer than 16 vertices, all its copies counted, joins the draw of
+/// its neighbours in every frame; one of 16 is kept on the GPU once it is drawn
+/// again.
+#[test]
+fn a_shape_is_kept_on_the_gpu_from_sixteen_vertices_on() {
+    for (corners, copies, kept) in [(15, 1, 0), (16, 1, 1), (7, 2, 0), (8, 2, 1)] {
+        let Some(mut bench) = Bench::new("the bound of a kept shape") else {
+            return;
+        };
+        let points: Vec<(f64, f64)> = (0..corners)
+            .map(|corner| f64::from(corner) * std::f64::consts::TAU / f64::from(corners))
+            .map(|turn| (16.0 + 12.0 * turn.cos(), 16.0 + 12.0 * turn.sin()))
+            .collect();
+        let shape = polygon(&points, PathFillType::NonZero);
+        for frame in 0..3 {
+            let _ = bench.frame(|painter| {
+                painter.follow_fills(Some(FillRoute::Triangles));
+                for copy in 0..copies {
+                    painter.save();
+                    painter.translate(Offset::new(f64::from(copy) * 30.0, 0.0));
+                    painter.draw_path(&shape, &Paint::fill(Color::WHITE));
+                    painter.restore();
+                }
+            });
+            let on_gpu = bench.painter.batcher.path_cache.resident_count();
+            let expected = if frame == 0 { 0 } else { kept };
+            assert_eq!(
+                on_gpu, expected,
+                "{copies} of {corners} corners, frame {frame}"
+            );
+        }
+    }
 }
 
 /// The triangles of a shape are cut from where its contour starts, as its tiles

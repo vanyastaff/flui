@@ -101,13 +101,16 @@ The triangles of a fill belong to the entry that holds its tiles and lie in the 
 fill's anchor in tile units. A draw therefore changes its route and nothing else: the instances, the
 order and the generation stay, copies of one shape stay one draw, and a copy near the origin does not
 take the rounding of a far one that was drawn first. They are flattened for the largest scale of the
-entry's octave, so each scale of it has a finer curve than its own mesh would have. A fill whose copies
-come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance from the GPU at once, without the wait of ADR-0466.
-One an earlier frame cut is kept there from 16 vertices on, copies included (`REUSED_MESH_VERTICES`), and stays while its entry does: a
-scene of hundreds of shapes, no two alike, uploads its triangles in the second frame and 40 bytes a copy after it. What is
-left, small or drawn for the first time, is placed on the CPU, and neighbours of it are one draw. The
-sheets of the tiles are not asked for in such a frame: what waits for them is counted as memory the
-cache holds, and goes with its entry.
+entry's octave, so each scale of it has a finer curve than its own mesh would have. The sheets of the
+tiles are not asked for in such a frame: what waits for them is counted as memory the cache holds, and
+goes with its entry.
+
+A fill whose copies come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance
+from the GPU at once, without the wait of ADR-0466. A fill an earlier frame cut is moved there from 16
+vertices on, its copies counted (`REUSED_MESH_VERTICES`), and stays while its entry does: a scene of
+hundreds of shapes, no two alike, uploads its triangles in the second frame and 40 bytes a copy from
+the third on. What is left, small or drawn for the first time, is placed on the CPU, and neighbours of
+it are one draw.
 
 The step is all or nothing. A frame stays tiles when `lyon` fails on one of its fills, when the memory
 ledger has no room for all the meshes that are to be drawn by instance, and when the device has no four samples for the
@@ -137,6 +140,10 @@ capacity of the largest sheet, and cutting stops there.
   16 px take 1214 microseconds on the UHD 770 in place of 2359.
 - Good, because a scene whose tiles list more than the bound costs the UHD 770 the pass it cost
   before ADR-0512, 0.3 to 2.9 ms less than its tiles in the scenes of letters.
+- Good, because a warm frame of 384 icons, no two alike, takes 0.21 ms of the processor on the UHD 770
+  in Direct3D 12 and 0.12 ms on the RTX 3070 Ti, where placing them anew took 1.39 and 1.18 ms, and
+  uploads 15 KB, not 2.4 MB. A bound of 64 vertices took 0.32 and 0.19 ms there, one of a single vertex
+  0.17 and 0.12 ms, but it would make a draw of every wedge and rectangle.
 - Good, because the route is a function of the content and size of the frame that drew the image whole.
 - Bad, because on a fast GPU, whose tiles stay ahead for longer, a frame past the bound is drawn the
   slower way: 0.13 to 0.27 ms more on the RTX 3070 Ti in the scenes of letters. The adapter that
@@ -163,6 +170,7 @@ capacity of the largest sheet, and cutting stops there.
   `a_copy_near_the_origin_is_not_drawn_from_a_far_ones_rounding` the space of §2.
 - `shapes_drawn_again_come_from_the_gpu` holds that 200 shapes drawn once each upload their instances
   and nothing else from the third frame on, and that the image does not change as they move to the GPU.
+- `a_shape_is_kept_on_the_gpu_from_sixteen_vertices_on` holds the bound, for one copy and for two.
 - `a_fill_out_of_sight_does_not_count` holds the count of §1, and
   `a_pass_costs_the_rect_around_its_edges_or_its_target` (`src/replay/edge_rects.rs`) its price, and
   `the_fills_of_each_layer_are_priced_by_a_pass_of_its_own` the sum over targets.

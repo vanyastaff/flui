@@ -59,6 +59,11 @@ impl MeshPages {
         self.positions.to_make() + self.indices.to_make()
     }
 
+    /// The bytes no mesh takes of the pages there are.
+    pub(super) fn free_bytes(&self) -> u64 {
+        self.positions.free_bytes() + self.indices.free_bytes()
+    }
+
     /// Places a mesh that has a triangle. `None` when it is larger than a page may be; nothing
     /// stays placed then.
     pub(super) fn place(
