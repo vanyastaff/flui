@@ -174,7 +174,7 @@ impl<'d> Window<'d> {
     }
 
     /// The window as the OS accessibility API shows it, through the session's lane, projected
-    /// onto the wire's nodes ([`Lane::read_tree`](crate::Lane::read_tree)), handed the app's own
+    /// onto the wire's nodes ([`Lane::read_tree`]), handed the app's own
     /// tree of the window, read first, when the lane matches against it. Its nodes' ids number
     /// them in the order they were read: they are no handles the app issued.
     ///
@@ -265,7 +265,7 @@ impl<'d> Window<'d> {
             .is_some_and(AccessibilityApi::matches_app_tree))
     }
 
-    /// [`Self::os_tree`], the lane handed `app` ([`Lane::read_tree`](crate::Lane::read_tree)).
+    /// [`Self::os_tree`], the lane handed `app` ([`Lane::read_tree`]).
     fn os_tree_against(&mut self, app: Tree) -> Result<Tree> {
         self.on_lane(no_tree_lane, move |lane, placement| {
             lane.read_tree(placement, &app)
@@ -273,7 +273,7 @@ impl<'d> Window<'d> {
     }
 
     /// Activate the element whose identifier is `identifier` through the OS accessibility API, as
-    /// a screen reader does ([`Lane::invoke`](crate::Lane::invoke)): proof that assistive
+    /// a screen reader does ([`Lane::invoke`]): proof that assistive
     /// technology can act on it, not only read it. The lane is handed the app's own tree of the
     /// window, read first, when it matches against it and its API acts at all
     /// ([`AccessibilityApi::activates`]): a lane that refuses is not preceded by a read whose
