@@ -829,10 +829,10 @@ fn decoration_filters_read_the_interpolated_colour_and_keep_batch_identity() {
 
 fn decoration_matrix_filter_precision() {
     decoration_filter_precision(|alpha| {
-        let mut matrix = flui_painting::paint::ColorMatrix::identity();
-        matrix.values[18] = 0.0;
-        matrix.values[19] = alpha;
-        flui_painting::paint::ColorFilter::Matrix(matrix)
+        let mut values = *flui_painting::paint::ColorMatrix::identity().values();
+        values[18] = 0.0;
+        values[19] = alpha;
+        flui_painting::paint::ColorFilter::Matrix(flui_painting::paint::ColorMatrix::new(values))
     });
 }
 

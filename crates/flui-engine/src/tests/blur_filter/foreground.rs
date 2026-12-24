@@ -13,7 +13,7 @@ use flui_layer::{Scene, SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::Paint,
-    paint::{BlendMode, Clip, Image, ImageFilter, Path, Shader, TileMode},
+    paint::{BlendMode, Clip, FilterLength, Image, ImageFilter, Path, Shader, TileMode},
     styling::Color,
 };
 
@@ -37,21 +37,26 @@ enum Filter {
 impl Filter {
     fn public(self) -> ImageFilter {
         match self {
-            Self::Blur(x, y) => ImageFilter::blur_directional(f64::from(x), f64::from(y)),
-            Self::DoubleBlur => ImageFilter::Compose(vec![ImageFilter::blur(4.0); 2]),
-            Self::Dilate => ImageFilter::dilate(4.0),
-            Self::Erode => ImageFilter::erode(2.0),
-            Self::MorphRadius(radius) => ImageFilter::dilate(f64::from(radius)),
-            Self::PublicSigma(sigma) => ImageFilter::blur(sigma),
+            Self::Blur(x, y) => ImageFilter::blur_directional(
+                FilterLength::new(f64::from(x)),
+                FilterLength::new(f64::from(y)),
+            ),
+            Self::DoubleBlur => {
+                ImageFilter::Compose(vec![ImageFilter::blur(FilterLength::new(4.0)); 2])
+            }
+            Self::Dilate => ImageFilter::dilate(FilterLength::new(4.0)),
+            Self::Erode => ImageFilter::erode(FilterLength::new(2.0)),
+            Self::MorphRadius(radius) => ImageFilter::dilate(FilterLength::new(f64::from(radius))),
+            Self::PublicSigma(sigma) => ImageFilter::blur(FilterLength::new(sigma)),
             Self::ChainSigma(sigma) => ImageFilter::Compose(vec![
-                ImageFilter::blur(1.0),
-                ImageFilter::blur(f64::from(sigma)),
+                ImageFilter::blur(FilterLength::new(1.0)),
+                ImageFilter::blur(FilterLength::new(f64::from(sigma))),
             ]),
             Self::Mixed => ImageFilter::Compose(vec![
-                ImageFilter::blur_directional(3.0, 2.0),
-                ImageFilter::dilate(2.0),
-                ImageFilter::erode(1.0),
-                ImageFilter::blur_directional(2.0, 3.0),
+                ImageFilter::blur_directional(FilterLength::new(3.0), FilterLength::new(2.0)),
+                ImageFilter::dilate(FilterLength::new(2.0)),
+                ImageFilter::erode(FilterLength::new(1.0)),
+                ImageFilter::blur_directional(FilterLength::new(2.0), FilterLength::new(3.0)),
             ]),
         }
     }
@@ -610,7 +615,7 @@ fn scene(c: Case, pad: f64, filtered: bool) -> Scene {
             builder.push_opacity(0.5);
         }
         Scope::NestedFilter => {
-            builder.push_image_filter(ImageFilter::blur(1.0));
+            builder.push_image_filter(ImageFilter::blur(FilterLength::new(1.0)));
         }
         Scope::Plain | Scope::InnerClip | Scope::RoundedClip | Scope::PathClip => {}
     }
@@ -859,26 +864,38 @@ fn foreground_filter_chains_match_independent_nested_layers() {
     let rows = [
         (
             "two blurs",
-            vec![ImageFilter::blur(2.0), ImageFilter::blur(2.0)],
+            vec![
+                ImageFilter::blur(FilterLength::new(2.0)),
+                ImageFilter::blur(FilterLength::new(2.0)),
+            ],
         ),
         (
             "different axis blurs",
             vec![
-                ImageFilter::blur_directional(3.0, 1.0),
-                ImageFilter::blur_directional(1.0, 3.0),
+                ImageFilter::blur_directional(FilterLength::new(3.0), FilterLength::new(1.0)),
+                ImageFilter::blur_directional(FilterLength::new(1.0), FilterLength::new(3.0)),
             ],
         ),
         (
             "blur then dilate",
-            vec![ImageFilter::blur(2.0), ImageFilter::dilate(2.0)],
+            vec![
+                ImageFilter::blur(FilterLength::new(2.0)),
+                ImageFilter::dilate(FilterLength::new(2.0)),
+            ],
         ),
         (
             "dilate then blur",
-            vec![ImageFilter::dilate(2.0), ImageFilter::blur(2.0)],
+            vec![
+                ImageFilter::dilate(FilterLength::new(2.0)),
+                ImageFilter::blur(FilterLength::new(2.0)),
+            ],
         ),
         (
             "erode after blur",
-            vec![ImageFilter::blur(3.0), ImageFilter::erode(1.0)],
+            vec![
+                ImageFilter::blur(FilterLength::new(3.0)),
+                ImageFilter::erode(FilterLength::new(1.0)),
+            ],
         ),
     ];
     let mut failures = Vec::new();
@@ -906,6 +923,9 @@ fn foreground_filter_chains_match_independent_nested_layers() {
     );
 }
 
+/// A pass whose length is not a finite one of zero or more, which no
+/// `ImageFilter` states, is refused by the painter that is given it, and the
+/// next frame draws.
 #[test]
 fn foreground_filter_invalid_parameters_refuse_and_recover() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -935,10 +955,6 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
         ("nan morph radius", Filter::MorphRadius(f32::NAN)),
         ("infinite morph radius", Filter::MorphRadius(f32::INFINITY)),
         ("invalid chain pass", Filter::ChainSigma(f32::NAN)),
-        (
-            "public sigma narrowing underflow",
-            Filter::PublicSigma(1e-100),
-        ),
     ];
     for (name, filter) in invalid {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -951,38 +967,26 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
                 primitive: Primitive::Rect,
                 visible: true,
             };
-            // Through the walk the filter layer is refused where it is
-            // entered and left out with its subtree (ADR-0463 §2).
-            let left_out = renderer
-                .render_scene(&scene(c, 0.0, true), (32, 32))
-                .unwrap_or_else(|error| panic!("{name}: the frame presents: {error}"));
-            assert_eq!(
-                &left_out[(10 * 32 + 10) * 4..(10 * 32 + 10) * 4 + 4],
-                &[255, 255, 255, 255],
-                "{name}: nothing under the refused filter is drawn"
+            painter.begin_frame().expect("invalid direct frame begins");
+            painter.save_layer_with_image_filter(filter.direct());
+            draw_source(&mut painter, c);
+            painter.restore_layer();
+            let (texture, _) = crate::tests::support::create_sampleable_target(
+                &device,
+                "invalid filter target",
+                32,
+                32,
+                wgpu::TextureFormat::Rgba8Unorm,
             );
-            if !matches!(filter, Filter::PublicSigma(_)) {
-                painter.begin_frame().expect("invalid direct frame begins");
-                painter.save_layer_with_image_filter(filter.direct());
-                draw_source(&mut painter, c);
-                painter.restore_layer();
-                let (texture, _) = crate::tests::support::create_sampleable_target(
-                    &device,
-                    "invalid filter target",
-                    32,
-                    32,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                );
-                let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
-                let error = painter
-                    .render_to_texture(&texture, &mut encoder)
-                    .expect_err("invalid direct filter must be refused");
-                painter.finish_frame();
-                assert!(
-                    matches!(error, crate::Error::InvalidGeometry(_)),
-                    "{name}: unexpected direct error {error}"
-                );
-            }
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+            let error = painter
+                .render_to_texture(&texture, &mut encoder)
+                .expect_err("invalid direct filter must be refused");
+            painter.finish_frame();
+            assert!(
+                matches!(error, crate::Error::InvalidGeometry(_)),
+                "{name}: unexpected direct error {error}"
+            );
             let healthy = Case {
                 name: "recovered",
                 filter: Filter::Blur(0.0, 0.0),
@@ -1035,6 +1039,7 @@ fn a_blur_too_small_to_show_leaves_its_content_as_it_is() {
     let small = Rect::from_xywh(8.0, 8.0, 8.0, 8.0);
     let unfiltered = draw(small, Filter::Blur(0.0, 0.0), false);
     for (name, filter) in [
+        ("1e-100, zero as an f32", Filter::PublicSigma(1e-100)),
         ("1e-30", Filter::PublicSigma(1e-30)),
         ("1e-3", Filter::PublicSigma(1e-3)),
         ("the least f32", Filter::Blur(f32::MIN_POSITIVE, 0.0)),

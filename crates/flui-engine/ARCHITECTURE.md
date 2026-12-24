@@ -1174,7 +1174,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`, read the
   interpolated sample with its alpha divided out, before the tint, and batch only when
   texture, scissor, blend, route and filter agree. `color_filter.wgsl` owns the arithmetic layer effects
-  share; a non-finite matrix omits the draw. A filtered pipeline needs four bind groups, admitted
+  share. A filtered pipeline needs four bind groups, admitted
   before creation, so a three-group device refuses it with `PreparedResourceLimit` and still draws
   an unfiltered image next frame.
 - **Image regions** ([ADR-0115](../../docs/adr/ADR-0115-image-source-affine-paint-boundary.md))
@@ -1402,17 +1402,16 @@ and a glyph run is a primitive family of the segment.
   for both paths: a backdrop's lengths map to the device through its transform, a layer's are
   device pixels, and a transform step maps the lengths of the steps after it
   (`a_blur_after_a_magnifier_blurs_by_the_magnified_sigma`,
-  `transform_steps_compose_lengths_in_their_order`). A length a step states is held to
-  `filter_chain::stated_length`, the rule of a lone layer filter
-  (`a_composed_length_is_held_to_the_lone_filters_rule`). On both paths a kernel the device axes
-  do not hold under that map and a chain past 16 steps or 8 nested compositions are refused, a
-  layer's as a recording error and a backdrop's as `Error::UnsupportedBackdropFilter`, as is a
-  backdrop target outside RGBA8, BGRA8 and Rgba16Float, and each leaves its layer out of the
-  frame (ADR-0463 §2)
-  (`quarter_turn_backdrops_match_baked_axes`,
-  `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
-  `a_kernel_under_a_shear_is_refused`,
-  `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`).
+  `transform_steps_compose_lengths_in_their_order`). A kernel the device axes do not hold under that
+  map is drawn by the one on them that bounds it (`ImageFilter::device_sigma` and `device_radius` of
+  `flui-painting`, ADR-0447 §5; `quarter_turn_backdrops_match_baked_axes`,
+  `a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it`), and a length past the
+  greatest a pass draws as that one (`a_length_past_what_a_pass_draws_is_the_greatest_it_draws`). On
+  both paths a chain past 16 steps or 8 nested compositions is refused, a layer's as a recording
+  error and a backdrop's as `Error::UnsupportedBackdropFilter`, as is a backdrop target outside
+  RGBA8, BGRA8 and Rgba16Float. A chain whose transform steps take the map of the lengths after them
+  past the finite range is a geometry error. Each leaves its layer out of the frame (ADR-0463 §2)
+  (`a_backdrop_compose_past_the_step_limit_is_refused_before_planning`).
   `backdrop::Geometry::plan` (`painter/backdrop/plan.rs`) walks the chain backwards from the
   output, cuts the read to the viewport and the live backing, and sizes each step's frame, at
   lowering and at replay (`backdrop_resize_attachment_coordinates`,

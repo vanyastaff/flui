@@ -364,7 +364,7 @@ fn program_filter_clamps_offset_to_declared_reach_on_full_and_partial_frames() {
     };
     use flui_foundation::geometry::Matrix4;
     use flui_layer::{DamageRect, DamageRegion, FullReason, ImageFilterLayer, Layer, Region};
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
 
     // Reads offset (12, 0), which must clamp to declared reach (8, 2).
     let prog = FragmentProgram::try_new(
@@ -417,7 +417,9 @@ fn program_filter_clamps_offset_to_declared_reach_on_full_and_partial_frames() {
         sb.pop();
         let _ = (
             Matrix4::IDENTITY,
-            Layer::from(ImageFilterLayer::new(ImageFilter::blur(0.0))),
+            Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                0.0,
+            )))),
         );
         sb.build()
     };
@@ -700,7 +702,7 @@ fn a_program_registered_for_another_target_format_builds_on_the_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
 
     let prog_registered = FragmentProgram::try_new(
         "prewarmed_filter",
@@ -746,7 +748,7 @@ fn a_program_registered_for_another_target_format_builds_on_the_frame() {
 
     // Warm up standard filter pipelines once on Rgba8Unorm.
     let mut warmup_sb = SceneBuilder::new();
-    warmup_sb.push_image_filter(ImageFilter::blur(0.0));
+    warmup_sb.push_image_filter(ImageFilter::blur(FilterLength::new(0.0)));
     let mut warmup_cv = Canvas::new();
     warmup_cv.draw_rect(
         Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
@@ -890,12 +892,12 @@ fn program_filter_input_past_content_reads_transparent_over_a_dirty_pooled_targe
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
 
     // Step 1: dirty the pooled targets with bright magenta everywhere using a
     // full-frame blur.
     let mut dirty_sb = SceneBuilder::new();
-    dirty_sb.push_image_filter(ImageFilter::blur(1.0));
+    dirty_sb.push_image_filter(ImageFilter::blur(FilterLength::new(1.0)));
     let mut dirty_cv = Canvas::new();
     dirty_cv.draw_rect(
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),

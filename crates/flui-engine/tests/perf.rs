@@ -17,7 +17,7 @@ use flui_layer::{
 };
 use flui_painting::{
     Canvas, DisplayList,
-    paint::{BlendMode, DashPattern, Image, ImageFilter, Paint, Path},
+    paint::{BlendMode, DashPattern, FilterLength, Image, ImageFilter, Paint, Path},
     styling::Color,
 };
 use flui_testing::perf::Baselines;
@@ -162,7 +162,9 @@ fn path_free_scene() -> Scene {
     );
     layered(
         &mut tree,
-        Layer::from(ImageFilterLayer::new(ImageFilter::blur(3.0))),
+        Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            3.0,
+        )))),
         small_rects(380.0, Color::BLUE),
     );
     Scene::new(tree)
@@ -232,7 +234,7 @@ fn path_heavy_scene() -> Scene {
     tree.push_child(
         root,
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur(4.0),
+            ImageFilter::blur(FilterLength::new(4.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(64.0, 64.0, 160.0, 120.0),
         )),

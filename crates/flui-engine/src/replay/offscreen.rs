@@ -394,8 +394,8 @@ fn fold_layer_filter_chain(
         let frame_graph = replay_resources.frame_graph();
         let next = frame_graph.target(frame_graph.layer(stage).1[index]);
         match filter {
-            LayerFilter::ColorMatrix(matrix_values) => apply_color_matrix(
-                *matrix_values,
+            LayerFilter::ColorMatrix(matrix) => apply_color_matrix(
+                matrix,
                 &acc.view,
                 &next,
                 pipelines.filters(device).color_matrix(),

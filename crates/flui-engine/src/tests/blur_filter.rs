@@ -28,17 +28,23 @@ mod gpu_tests {
     #[test]
     fn image_filters_keep_nested_opacity_and_both_siblings() {
         use flui_layer::SceneBuilder;
-        use flui_painting::{Canvas, paint::ImageFilter};
+        use flui_painting::{
+            Canvas,
+            paint::{FilterLength, ImageFilter},
+        };
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
         };
         let cases = [
-            ("blur", ImageFilter::blur(1.0)),
-            ("dilate", ImageFilter::dilate(1.0)),
+            ("blur", ImageFilter::blur(FilterLength::new(1.0))),
+            ("dilate", ImageFilter::dilate(FilterLength::new(1.0))),
             (
                 "compose",
-                ImageFilter::Compose(vec![ImageFilter::blur(1.0), ImageFilter::dilate(1.0)]),
+                ImageFilter::Compose(vec![
+                    ImageFilter::blur(FilterLength::new(1.0)),
+                    ImageFilter::dilate(FilterLength::new(1.0)),
+                ]),
             ),
         ];
         let mut failures = Vec::new();
@@ -234,7 +240,7 @@ mod gpu_tests {
     #[test]
     fn blur_tile_modes_address_backdrop_and_foreground_edges_distinctly() {
         use flui_layer::{BackdropFilterLayer, Layer, LayerTree};
-        use flui_painting::paint::{BlendMode, ImageFilter, TileMode};
+        use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, TileMode};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
@@ -254,7 +260,11 @@ mod gpu_tests {
             tree.push_child(
                 tree.root(),
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::blur_with_tile_mode(4.0, 0.0, mode),
+                    ImageFilter::blur_with_tile_mode(
+                        FilterLength::new(4.0),
+                        FilterLength::new(0.0),
+                        mode,
+                    ),
                     BlendMode::Src,
                     Rect::from_xywh(0.0, 0.0, 32.0, 64.0),
                 )),
@@ -283,7 +293,11 @@ mod gpu_tests {
                 Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
                 flui_painting::paint::Clip::HardEdge,
             );
-            builder.push_image_filter(ImageFilter::blur_with_tile_mode(2.0, 0.0, mode));
+            builder.push_image_filter(ImageFilter::blur_with_tile_mode(
+                FilterLength::new(2.0),
+                FilterLength::new(0.0),
+                mode,
+            ));
             let mut canvas = flui_painting::Canvas::new();
             canvas.draw_rect(
                 Rect::from_xywh(16.0, 16.0, 8.0, 32.0),
@@ -411,7 +425,7 @@ mod gpu_tests {
     /// edge by `255 φ(1) Δ` levels there.
     #[test]
     fn an_animated_sigma_draws_one_width_across_each_halving() {
-        use flui_painting::paint::{BlurAxis, ImageFilter, TileMode};
+        use flui_painting::paint::{BlurAxis, FilterLength, ImageFilter, TileMode};
 
         const NORMAL_DENSITY_AT_ONE: f64 = 0.241_970_724_519_143_37;
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -430,7 +444,7 @@ mod gpu_tests {
                 let drawn: Vec<f64> = red_line(
                     &render_edge(
                         &renderer,
-                        ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Decal),
+                        ImageFilter::blur_with_tile_mode(FilterLength::new(sigma), FilterLength::new(sigma), TileMode::Decal),
                         Across::X,
                         edge,
                         size,
@@ -467,7 +481,7 @@ mod gpu_tests {
     /// for the wide axis along x and along y.
     #[test]
     fn a_blur_of_sigma_100_on_10_draws_both_sigmas() {
-        use flui_painting::paint::{ImageFilter, TileMode};
+        use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
@@ -479,7 +493,11 @@ mod gpu_tests {
                 let line = red_line(
                     &render_edge(
                         &renderer,
-                        ImageFilter::blur_with_tile_mode(sigma_x, sigma_y, TileMode::Decal),
+                        ImageFilter::blur_with_tile_mode(
+                            FilterLength::new(sigma_x),
+                            FilterLength::new(sigma_y),
+                            TileMode::Decal,
+                        ),
                         across,
                         edge,
                         size,
@@ -514,7 +532,7 @@ mod gpu_tests {
     fn a_halved_blur_writes_inside_its_damage_footprint() {
         use flui_foundation::geometry::Matrix4;
         use flui_layer::{Closure, ImageFilterLayer, Layer, read_closure};
-        use flui_painting::paint::{ImageFilter, TileMode};
+        use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
@@ -524,7 +542,11 @@ mod gpu_tests {
             for place in 0..8_u32 {
                 let start = 120 + place;
                 let content = Rect::from_xywh(f64::from(start), f64::from(start), 16.0, 16.0);
-                let filter = ImageFilter::blur_with_tile_mode(sigma_x, sigma_y, TileMode::Decal);
+                let filter = ImageFilter::blur_with_tile_mode(
+                    FilterLength::new(sigma_x),
+                    FilterLength::new(sigma_y),
+                    TileMode::Decal,
+                );
                 let Closure::Bounded { writes, .. } = read_closure(
                     &Layer::from(ImageFilterLayer::new(filter.clone())),
                     &Matrix4::IDENTITY,
@@ -655,7 +677,7 @@ mod gpu_tests {
     /// each tile mode, for sigmas that halve the input from no times to four.
     #[test]
     fn a_layers_blur_extends_its_content_at_its_edges() {
-        use flui_painting::paint::ImageFilter;
+        use flui_painting::paint::{FilterLength, ImageFilter};
 
         const START: i64 = 33;
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -668,12 +690,20 @@ mod gpu_tests {
                     for along in [Across::X, Across::Y] {
                         let (blur, size, rect) = match along {
                             Across::X => (
-                                ImageFilter::blur_with_tile_mode(sigma, 1.0, tile_mode),
+                                ImageFilter::blur_with_tile_mode(
+                                    FilterLength::new(sigma),
+                                    FilterLength::new(1.0),
+                                    tile_mode,
+                                ),
                                 (144, 32),
                                 Rect::from_xywh(START as f64, -8.0, length as f64, 48.0),
                             ),
                             Across::Y => (
-                                ImageFilter::blur_with_tile_mode(1.0, sigma, tile_mode),
+                                ImageFilter::blur_with_tile_mode(
+                                    FilterLength::new(1.0),
+                                    FilterLength::new(sigma),
+                                    tile_mode,
+                                ),
                                 (32, 144),
                                 Rect::from_xywh(-8.0, START as f64, 48.0, length as f64),
                             ),
@@ -713,7 +743,7 @@ mod gpu_tests {
     #[test]
     fn a_backdrops_blur_extends_the_attachment_at_its_edges() {
         use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer};
-        use flui_painting::paint::{BlendMode, ImageFilter};
+        use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
@@ -725,11 +755,19 @@ mod gpu_tests {
                     for along in [Across::X, Across::Y] {
                         let (blur, size) = match along {
                             Across::X => (
-                                ImageFilter::blur_with_tile_mode(sigma, 1.0, tile_mode),
+                                ImageFilter::blur_with_tile_mode(
+                                    FilterLength::new(sigma),
+                                    FilterLength::new(1.0),
+                                    tile_mode,
+                                ),
                                 (length, 32),
                             ),
                             Across::Y => (
-                                ImageFilter::blur_with_tile_mode(1.0, sigma, tile_mode),
+                                ImageFilter::blur_with_tile_mode(
+                                    FilterLength::new(1.0),
+                                    FilterLength::new(sigma),
+                                    tile_mode,
+                                ),
                                 (32, length),
                             ),
                         };
@@ -764,7 +802,7 @@ mod gpu_tests {
     #[test]
     fn a_panel_sliding_over_still_content_draws_the_same_pixels() {
         use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer};
-        use flui_painting::paint::{BlendMode, ImageFilter, TileMode};
+        use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, TileMode};
 
         const SIDE: u32 = 192;
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -788,7 +826,11 @@ mod gpu_tests {
                 tree.push_child(
                     tree.root(),
                     Layer::from(BackdropFilterLayer::new(
-                        ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Clamp),
+                        ImageFilter::blur_with_tile_mode(
+                            FilterLength::new(sigma),
+                            FilterLength::new(sigma),
+                            TileMode::Clamp,
+                        ),
                         BlendMode::Src,
                         Rect::from_xywh(left, 40.0, 100.0, 80.0),
                     )),
@@ -823,7 +865,7 @@ mod gpu_tests {
     /// the pool keeps every texture of the frame, sixty of them and more.
     #[test]
     fn sliding_panels_draw_into_the_textures_of_the_frame_before() {
-        use flui_painting::paint::{BlendMode, ImageFilter};
+        use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
         // Every panel's reach lies inside it, 303 px of a sigma of 60.
         const SIZE: (u32, u32) = (2400, 1600);
@@ -858,7 +900,7 @@ mod gpu_tests {
                 painter
                     .record_backdrop_filter(
                         Rect::from_xywh(at.0 + slid, at.1 + slid, dim.0, dim.1),
-                        &ImageFilter::blur(sigma),
+                        &ImageFilter::blur(FilterLength::new(sigma)),
                         BlendMode::SrcOver,
                         None,
                     )
@@ -888,7 +930,7 @@ mod gpu_tests {
     /// so the blur extends what that step drew and not the content under it.
     #[test]
     fn a_blur_extends_what_a_flooding_step_before_it_drew() {
-        use flui_painting::paint::{ColorMatrix, ImageFilter, TileMode};
+        use flui_painting::paint::{ColorMatrix, FilterLength, ImageFilter, TileMode};
 
         const START: i64 = 40;
         const LENGTH: usize = 48;
@@ -908,7 +950,11 @@ mod gpu_tests {
                 let mut builder = flui_layer::SceneBuilder::new();
                 builder.push_image_filter(ImageFilter::Compose(vec![
                     ImageFilter::matrix(veil),
-                    ImageFilter::blur_with_tile_mode(sigma, 0.0, tile_mode),
+                    ImageFilter::blur_with_tile_mode(
+                        FilterLength::new(sigma),
+                        FilterLength::new(0.0),
+                        tile_mode,
+                    ),
                 ]));
                 let mut canvas = flui_painting::Canvas::new();
                 canvas.draw_rect(
@@ -941,7 +987,7 @@ mod gpu_tests {
     /// so the blur is not the chain's first pass.
     #[test]
     fn a_periodic_blur_tiles_the_whole_period_of_its_input() {
-        use flui_painting::paint::{ColorMatrix, ImageFilter, TileMode};
+        use flui_painting::paint::{ColorMatrix, FilterLength, ImageFilter, TileMode};
 
         const START: i64 = -41;
         const STRIPE: usize = 7;
@@ -962,8 +1008,16 @@ mod gpu_tests {
             for along in [Across::X, Across::Y] {
                 for (sigma, negated) in [(2.0, false), (4.0, false), (4.0, true), (9.0, false)] {
                     let blur = match along {
-                        Across::X => ImageFilter::blur_with_tile_mode(sigma, 0.0, tile_mode),
-                        Across::Y => ImageFilter::blur_with_tile_mode(0.0, sigma, tile_mode),
+                        Across::X => ImageFilter::blur_with_tile_mode(
+                            FilterLength::new(sigma),
+                            FilterLength::new(0.0),
+                            tile_mode,
+                        ),
+                        Across::Y => ImageFilter::blur_with_tile_mode(
+                            FilterLength::new(0.0),
+                            FilterLength::new(sigma),
+                            tile_mode,
+                        ),
                     };
                     let mut builder = flui_layer::SceneBuilder::new();
                     builder.push_image_filter(if negated {
@@ -1003,7 +1057,7 @@ mod gpu_tests {
     /// wherever the strip covers the viewport, along either axis.
     #[test]
     fn a_repeat_blur_over_a_long_strip_still_draws() {
-        use flui_painting::paint::{ImageFilter, TileMode};
+        use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
@@ -1013,11 +1067,19 @@ mod gpu_tests {
         for (strip, blur) in [
             (
                 along_x,
-                ImageFilter::blur_with_tile_mode(4.0, 0.0, TileMode::Repeat),
+                ImageFilter::blur_with_tile_mode(
+                    FilterLength::new(4.0),
+                    FilterLength::new(0.0),
+                    TileMode::Repeat,
+                ),
             ),
             (
                 along_y,
-                ImageFilter::blur_with_tile_mode(0.0, 4.0, TileMode::Repeat),
+                ImageFilter::blur_with_tile_mode(
+                    FilterLength::new(0.0),
+                    FilterLength::new(4.0),
+                    TileMode::Repeat,
+                ),
             ),
         ] {
             let mut builder = flui_layer::SceneBuilder::new();

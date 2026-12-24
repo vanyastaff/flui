@@ -1125,7 +1125,9 @@ mod tests {
         let mut content = BoundaryContent::builder();
         content.push_effect(
             Effect::from(ImageFilterLayer::new(
-                flui_painting::paint::ImageFilter::blur(4.0),
+                flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
+                    4.0,
+                )),
             )),
             flui_foundation::RenderId::new(2),
             0,
@@ -1253,7 +1255,9 @@ mod tests {
             // Drawn at 400..410, spread a few pixels past that by the blur.
             content.push_effect(
                 Effect::from(ImageFilterLayer::new(
-                    flui_painting::paint::ImageFilter::blur(4.0),
+                    flui_painting::paint::ImageFilter::blur(
+                        flui_painting::paint::FilterLength::new(4.0),
+                    ),
                 )),
                 flui_foundation::RenderId::new(row + 4),
                 0,

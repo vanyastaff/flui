@@ -730,13 +730,13 @@ pub(super) mod frame_tests {
     pub(crate) fn blurred_clipped_and_3d() -> Scene {
         use flui_foundation::geometry::{Matrix4, RRect};
         use flui_painting::{
-            paint::{Clip, ImageFilter},
+            paint::{Clip, FilterLength, ImageFilter},
             scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
         };
 
         let whole = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
         let mut builder = SceneBuilder::new();
-        builder.push_image_filter(ImageFilter::blur(6.0));
+        builder.push_image_filter(ImageFilter::blur(FilterLength::new(6.0)));
         let mut blurred = Canvas::new();
         blurred.draw_rect(
             Rect::from_xywh(8.0, 8.0, 24.0, 24.0),

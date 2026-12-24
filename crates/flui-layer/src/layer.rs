@@ -369,7 +369,9 @@ mod tests {
         assert!(!clip(10.0).same_effect(&clip(20.0)));
         let backdrop = |sigma| {
             Layer::from(BackdropFilterLayer::new(
-                flui_painting::paint::ImageFilter::blur(sigma),
+                flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
+                    sigma,
+                )),
                 flui_painting::paint::BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
             ))

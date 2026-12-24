@@ -277,9 +277,7 @@ impl FramePainter {
             let all_per_pixel = passes.iter().all(|pass| {
                 matches!(
                     pass,
-                    ImageFilterPass::Lut(_)
-                        | ImageFilterPass::ColorMatrix(_)
-                        | ImageFilterPass::Identity
+                    ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_)
                 )
             });
             let creates_alpha = passes

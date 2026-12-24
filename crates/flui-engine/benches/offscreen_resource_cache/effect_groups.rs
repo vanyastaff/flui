@@ -15,7 +15,11 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_layer::{
     ColorFilterLayer, ImageFilterLayer, Layer, LayerTree, OffsetLayer, OpacityLayer, PictureLayer,
 };
-use flui_painting::{Canvas, paint::BlendMode, paint::ColorFilter, paint::Paint, styling::Color};
+use flui_painting::{
+    Canvas,
+    paint::{BlendMode, ColorFilter, FilterLength, ImageFilter, Paint},
+    styling::Color,
+};
 use std::hint::black_box;
 
 /// The layer one row nests.
@@ -61,7 +65,9 @@ impl Group {
                 BlendMode::DstIn,
             )),
             Self::Grayscale => Layer::from(ColorFilterLayer::new(ColorFilter::grayscale())),
-            Self::Blur => Layer::from(ImageFilterLayer::blur(3.0)),
+            Self::Blur => Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                3.0,
+            )))),
         }
     }
 

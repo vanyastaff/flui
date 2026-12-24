@@ -58,19 +58,22 @@ const _COLOR_CHAIN_LAYOUT_CHECK: () = {
 
 fn encode_stage(filter: LayerFilter) -> ColorChainStage {
     match filter {
-        LayerFilter::ColorMatrix(v) => ColorChainStage {
-            matrix: [
-                [v[0], v[5], v[10], v[15]],
-                [v[1], v[6], v[11], v[16]],
-                [v[2], v[7], v[12], v[17]],
-                [v[3], v[8], v[13], v[18]],
-            ],
-            offset: [v[4], v[9], v[14], v[19]],
-            color: [0.0; 4],
-            kind: STAGE_KIND_MATRIX,
-            mode: 0,
-            _pad: [0; 2],
-        },
+        LayerFilter::ColorMatrix(matrix) => {
+            let v = matrix.values();
+            ColorChainStage {
+                matrix: [
+                    [v[0], v[5], v[10], v[15]],
+                    [v[1], v[6], v[11], v[16]],
+                    [v[2], v[7], v[12], v[17]],
+                    [v[3], v[8], v[13], v[18]],
+                ],
+                offset: [v[4], v[9], v[14], v[19]],
+                color: [0.0; 4],
+                kind: STAGE_KIND_MATRIX,
+                mode: 0,
+                _pad: [0; 2],
+            }
+        }
         LayerFilter::Mode { color, blend_mode } => ColorChainStage {
             matrix: [[0.0; 4]; 4],
             offset: [0.0; 4],

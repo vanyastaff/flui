@@ -556,7 +556,11 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
 #[cfg(feature = "testing")]
 #[test]
 fn two_armed_slots_each_read_only_their_own_passes() {
-    use flui_painting::{Canvas, paint::ImageFilter, paint::Paint, styling::Color};
+    use flui_painting::{
+        Canvas,
+        paint::{FilterLength, ImageFilter, Paint},
+        styling::Color,
+    };
 
     let Some(context) = context_or_skip() else {
         return;
@@ -582,7 +586,7 @@ fn two_armed_slots_each_read_only_their_own_passes() {
             &Paint::fill(Color::rgb(255, 0, 0)),
         );
         let mut builder = flui_layer::SceneBuilder::new();
-        builder.push_image_filter(ImageFilter::blur(2.0));
+        builder.push_image_filter(ImageFilter::blur(FilterLength::new(2.0)));
         builder.add_picture(canvas.finish());
         builder.pop();
         builder.build()

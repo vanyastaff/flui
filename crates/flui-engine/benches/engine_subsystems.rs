@@ -13,7 +13,9 @@ use flui_engine::testing::{
 use flui_engine::wgpu;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Radius, Rect};
 use flui_layer::{BackdropFilterLayer, BackdropGroupKey, Scene, SceneBuilder, TransformLayer};
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, Paint, Path, Shader, TileMode};
+use flui_painting::paint::{
+    BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, Shader, TileMode,
+};
 use flui_painting::{Canvas, styling::Color};
 
 #[cfg(target_os = "windows")]
@@ -283,8 +285,8 @@ fn bench_backdrop_blur(c: &mut Criterion) {
         builder.add_picture(bg.finish());
 
         let filter = ImageFilter::Blur {
-            sigma_x: 8.0,
-            sigma_y: 8.0,
+            sigma_x: FilterLength::new(8.0),
+            sigma_y: FilterLength::new(8.0),
             tile_mode: TileMode::Clamp,
         };
         let group_key = BackdropGroupKey::new();

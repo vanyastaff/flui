@@ -1,7 +1,7 @@
 //! What the navigation and tab bars paint behind their content: the fill,
 //! the hairline border and the backdrop blur a translucent fill enables.
 
-use flui_sdk::painting::paint::ImageFilter;
+use flui_sdk::painting::paint::{FilterLength, ImageFilter};
 use flui_sdk::painting::styling::{Border, BoxDecoration, Color};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
@@ -11,7 +11,7 @@ use flui_sdk::widgets::{BackdropFilter, DecoratedBox};
 /// translucent bar: `ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0)` in
 /// `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:255`
 /// and `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/bottom_tab_bar.dart:201`.
-const BAR_BLUR_SIGMA: f64 = 10.0;
+const BAR_BLUR_SIGMA: FilterLength = FilterLength::new(10.0);
 
 /// The border a bar paints: its default hairline, one the author set, or
 /// none.
