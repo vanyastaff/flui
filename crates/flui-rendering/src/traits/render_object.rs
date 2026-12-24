@@ -501,7 +501,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
-    /// This node's own paint effects — opacity, clip, and transform — as one
+    /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
     /// Default: [`PaintEffects::NONE`] — a node with no effects of its own.

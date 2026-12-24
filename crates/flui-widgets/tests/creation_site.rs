@@ -8,7 +8,9 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Size};
 use flui_interaction::focus::FocusNode;
 use flui_objects::ClipSourceToken;
-use flui_painting::paint::{FilterLength, Image as PixelImage, ImageFilter, Path, TextureId};
+use flui_painting::paint::{
+    ColorFilter, FilterLength, Image as PixelImage, ImageFilter, Path, TextureId,
+};
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_rendering::delegates::CenterLayoutDelegate;
@@ -17,12 +19,12 @@ use flui_view::{BoxedView, View};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnimateExt, AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, BackdropFilter,
-    BackdropGroup, ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColoredBox, Column,
-    CustomPaint, DecoratedBox, DefaultSelectionControls, EditableText, Effects, ExcludeSemantics,
-    Flex, IconData, IgnorePointer, Image, IndexedSemantics, MergeSemantics, Opacity, PhysicalModel,
-    PhysicalShape, RawTextField, RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer,
-    Semantics, SliverSemantics, Spacer, Stack, Text, TextEditingController, Texture, ToolbarItems,
-    ToolbarPages, Wrap,
+    BackdropGroup, ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered,
+    ColoredBox, Column, CustomPaint, DecoratedBox, DefaultSelectionControls, EditableText, Effects,
+    ExcludeSemantics, Flex, IconData, IgnorePointer, Image, ImageFiltered, IndexedSemantics,
+    MergeSemantics, Opacity, PhysicalModel, PhysicalShape, RawTextField, RepaintBoundary, RichText,
+    Row, SelectionArea, SelectionContainer, Semantics, SliverSemantics, Spacer, Stack, Text,
+    TextEditingController, Texture, ToolbarItems, ToolbarPages, Wrap,
 };
 
 /// Where the widget says it was made, as `(file, line)`.
@@ -354,6 +356,16 @@ fn every_backdrop_filter_constructor_records_its_caller() {
     }
     let blur = ImageFilter::blur(FilterLength::new(1.0));
     assert_caller(line!(), &BackdropFilter::new(blur));
+}
+
+#[test]
+fn every_subtree_filter_constructor_records_its_caller() {
+    if !CreationSite::KEPT {
+        return;
+    }
+    assert_caller(line!(), &ColorFiltered::new(ColorFilter::grayscale()));
+    let blur = ImageFilter::blur(FilterLength::new(1.0));
+    assert_caller(line!(), &ImageFiltered::new(blur));
 }
 
 #[test]

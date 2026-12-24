@@ -450,6 +450,22 @@ pub(crate) fn drawn(draw: impl Fn(&mut PaintContext<'_, Variable>) + 'static) ->
     box_node(Drawn::new(draw))
 }
 
+/// A [`Drawn`] of its children alone whose own effects are `effects`.
+pub(crate) fn stating(effects: PaintEffects) -> TreeNode {
+    box_node(Drawn {
+        effects,
+        ..Drawn::new(only_children)
+    })
+}
+
+/// Gives the [`Drawn`] at `node` other effects by a composited-layer update alone.
+pub(crate) fn restate(stage: &mut Stage, node: RenderId, effects: PaintEffects) {
+    update_render_object::<Drawn>(&mut stage.owner, node, |node| {
+        node.effects = effects;
+        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+    });
+}
+
 impl Drawn {
     fn new(draw: impl Fn(&mut PaintContext<'_, Variable>) + 'static) -> Self {
         Self {

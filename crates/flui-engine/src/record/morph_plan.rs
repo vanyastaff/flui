@@ -11,8 +11,8 @@ use flui_painting::paint::MAX_MORPHOLOGY_RADIUS;
 use smallvec::SmallVec;
 
 /// The most samples a pass takes. One pass serves a radius of up to 5, two up
-/// to 60 and three up to the greatest: a sample more than ten would not save a
-/// pass anywhere below it.
+/// to 60 and three up to the greatest, whose window of 1025 texels three passes
+/// of ten samples fall short of.
 const MAX_SAMPLES: u32 = 11;
 
 /// The passes an axis takes at the greatest radius.

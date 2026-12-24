@@ -503,3 +503,22 @@ fn a_kernel_that_is_not_exact_is_reported_once_for_its_layer() {
         });
     }
 }
+
+/// A box moved under a blur that stands between two device pixels, as a scrolled row does, is
+/// redrawn where it was and where it is with no edge at the damage: the partial frame's blur reads
+/// what the full one's does.
+#[test]
+fn a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let blurred = blur(4.0, TileMode::Decal);
+    let scrolled = Matrix4::translation(3.4, 7.7, 0.0);
+    let [partial, whole] = Page::new(&blurred, scrolled).partial_and_full(
+        &renderer,
+        "a scrolled blur",
+        |parts, writer| parts.place_icon(writer, Offset::new(24.0, 18.0)),
+    );
+    let stale = differing(&partial, &whole, 0);
+    assert!(stale.is_empty(), "stale pixels at {stale:?}");
+}

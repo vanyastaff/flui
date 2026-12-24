@@ -37,7 +37,7 @@ pub use clip_rect::ClipRectLayer;
 pub use clip_rrect::ClipRRectLayer;
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
-pub use effect::Effect;
+pub use effect::{Effect, EffectReach};
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
@@ -59,11 +59,12 @@ pub use transform::{Motion, TransformLayer};
 /// `ARCHITECTURE.md`, mapping decision 1).
 ///
 /// Hot-path payloads (`Picture`, `ClipRect`, `Offset`, `Transform`, `Opacity`,
-/// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, so steady
-/// animation ticks and `SceneWriter::with_effects` updates allocate nothing;
-/// the ten larger clip, filter, follower, annotation and surface payloads sit
-/// behind `Arc` so a [`Layer`] and an [`Effect`] fit in one 64-byte cache line
-/// and clone without heap allocation.
+/// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, and so do
+/// `ColorFilter` and `ImageFilter`, which share their filter with whoever
+/// states it, so steady animation ticks and `SceneWriter::with_effects`
+/// updates allocate nothing; the eight larger clip, mask, backdrop, follower,
+/// annotation and surface payloads sit behind `Arc` so a [`Layer`] and an
+/// [`Effect`] fit in one 64-byte cache line and clone without heap allocation.
 ///
 /// ```rust
 /// use flui_layer::{ClipRectLayer, Layer, OpacityLayer};
@@ -101,9 +102,9 @@ pub enum Layer {
     /// Blends the subtree at an alpha.
     Opacity(OpacityLayer),
     /// Recolours the subtree.
-    ColorFilter(Arc<ColorFilterLayer>),
+    ColorFilter(ColorFilterLayer),
     /// Filters the subtree's pixels (blur, dilate, erode).
-    ImageFilter(Arc<ImageFilterLayer>),
+    ImageFilter(ImageFilterLayer),
     /// Masks the subtree with a shader.
     ShaderMask(Arc<ShaderMaskLayer>),
     /// Filters what is already behind the subtree.
@@ -333,14 +334,14 @@ layer_from_impls! {
         Offset => OffsetLayer;
         Transform => TransformLayer;
         Opacity => OpacityLayer;
+        ColorFilter => ColorFilterLayer;
+        ImageFilter => ImageFilterLayer;
         Leader => LeaderLayer;
     }
     shared {
         ClipRRect => ClipRRectLayer;
         ClipPath => ClipPathLayer;
         ClipSuperellipse => ClipSuperellipseLayer;
-        ColorFilter => ColorFilterLayer;
-        ImageFilter => ImageFilterLayer;
         ShaderMask => ShaderMaskLayer;
         BackdropFilter => BackdropFilterLayer;
         Follower => FollowerLayer;
