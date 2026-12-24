@@ -177,9 +177,10 @@ struct Project {
 
 impl Host for Project {
     fn app(&mut self) -> Result<App, Box<ErrorObject>> {
-        let credentials = Credentials::find(self.session.as_deref()).map_err(run::no_app)?;
+        let credentials = Credentials::find(self.session.as_deref())
+            .map_err(|error| run::no_app(error.to_string()))?;
         Ok(App {
-            endpoint: credentials.endpoint.into(),
+            endpoint: credentials.endpoint,
             token: credentials.token,
         })
     }

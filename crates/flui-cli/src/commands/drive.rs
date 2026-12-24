@@ -45,7 +45,7 @@ use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::agent::drive_session::{self, Ended, Session, Traced};
-use crate::agent::{Credentials, run};
+use crate::agent::{Credentials, find, run};
 use crate::error::{CliError, CliResult};
 use crate::{interrupt, ui};
 use command::{Call, Task};
@@ -208,11 +208,6 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
     outcome
 }
 
-/// The app `session`, or discovery, names.
-fn app(session: Option<&Path>) -> CliResult<Credentials> {
-    Credentials::find(session).map_err(CliError::Missing)
-}
-
 /// The driver's seat of `app`.
 fn connect_to_drive(app: &Credentials) -> CliResult<Driver> {
     app.connect_until(ClientRole::Driver, CONNECT_WAIT, interrupt::for_calls())
@@ -306,7 +301,7 @@ fn role_for(row: &Row) -> ClientRole {
 
 /// Connects to the app for a call of `row`.
 fn connect(session: Option<&Path>, row: &Row) -> CliResult<Driver> {
-    app(session)?
+    find(session)?
         .connect(role_for(row), CONNECT_WAIT)
         .map_err(|error| {
             unreachable_app(&error)

@@ -39,16 +39,17 @@ pub(crate) mod unwritten;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use flui_driver::{Driver, Interrupt};
+use flui_driver::Driver;
+pub(crate) use flui_driver::Endpoint;
+use flui_driver::session;
+pub(crate) use flui_driver::session::Credentials;
 use flui_protocol::events::Event;
 pub(crate) use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
-use flui_protocol::session::ClientRole;
 
 use self::app_process::AppProcesses;
 use self::forward::AdbForward;
@@ -59,51 +60,22 @@ use crate::error::{CliError, CliResult, ResultExt};
 /// in a build without debug assertions; a debug build carries it without one.
 pub(crate) const DRIVER_FEATURE: &str = "driver";
 
-/// The file `flui run --agent` writes beside the build output so
-/// `flui mcp` finds the running app without arguments.
-const SESSION_FILE: &str = "flui-agent.json";
-
 /// The longest Unix socket path every supported OS accepts (`sun_path` is 104
 /// bytes on macOS, 108 on Linux, one of them the terminating NUL).
 #[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 100;
 
-/// Where a client reaches an app's agent.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Endpoint {
-    /// The endpoint the app binds on this host: a pipe name on Windows, a
-    /// socket path elsewhere.
-    Local(String),
-    /// A loopback port that `adb forward` carries to an Android app's
-    /// abstract socket.
-    Forwarded(SocketAddr),
-}
-
-impl fmt::Display for Endpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Local(address) => f.write_str(address),
-            Self::Forwarded(address) => write!(f, "{address} (adb forward)"),
-        }
-    }
-}
-
-impl From<Endpoint> for flui_driver::Endpoint {
-    fn from(endpoint: Endpoint) -> Self {
-        match endpoint {
-            Endpoint::Local(address) => Self::Local(address),
-            Endpoint::Forwarded(address) => Self::Forwarded(address),
-        }
-    }
-}
-
 /// How long a command waits for the app to accept it: it may still be building.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a command that drives asks again for a seat it was refused. An app hears that a driver
-/// left at a later turn of that connection, so the command before this one may still hold it.
-const SEAT_WAIT: Duration = Duration::from_millis(500);
+/// The credentials of the app `session`, or discovery, names.
+///
+/// # Errors
+///
+/// [`CliError::Missing`], saying how one is started.
+pub(crate) fn find(session: Option<&Path>) -> CliResult<Credentials> {
+    Credentials::find(session).map_err(|error| CliError::Missing(error.to_string()))
+}
 
 /// The app `session`, or discovery, names, watched beside the client that drives it.
 ///
@@ -134,228 +106,12 @@ fn reach(
     session: Option<&Path>,
     connect: impl FnOnce(&flui_driver::Endpoint, &str) -> Result<Driver, flui_driver::Error>,
 ) -> CliResult<Driver> {
-    let credentials = Credentials::find(session).map_err(CliError::Missing)?;
-    connect(&credentials.endpoint.into(), &credentials.token).map_err(|error| {
+    let credentials = find(session)?;
+    connect(&credentials.endpoint, &credentials.token).map_err(|error| {
         CliError::Missing(format!(
             "{error}. Is the app running? Start it with `flui run --agent`."
         ))
     })
-}
-
-/// Where a client reaches the app and the token that admits it. Written to
-/// the session file, so it is what `flui mcp` reads.
-#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
-pub(crate) struct Credentials {
-    pub(crate) endpoint: Endpoint,
-    /// At least 32 bytes, hex.
-    pub(crate) token: String,
-    /// The `flui run` process that owns the session.
-    pub(crate) pid: u32,
-    /// Where that `flui run` serves `app.reload`, on this host, admitting the same token
-    /// ([`supervisor`], ADR-0401); absent when the run does not rebuild the app on saves
-    /// (`--no-hot-reload`, `--release`, an iOS Simulator), and in the credentials the
-    /// environment names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) run: Option<String>,
-}
-
-impl fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Credentials")
-            .field("endpoint", &self.endpoint)
-            .field("token", &"<redacted>")
-            .field("pid", &self.pid)
-            .field("run", &self.run)
-            .finish()
-    }
-}
-
-impl Credentials {
-    /// The credentials in [`ENDPOINT_ENV`] and [`TOKEN_ENV`], when both are
-    /// set and non-empty.
-    pub(crate) fn from_env() -> Option<Self> {
-        let endpoint = std::env::var(ENDPOINT_ENV).ok().filter(|v| !v.is_empty())?;
-        let token = std::env::var(TOKEN_ENV).ok().filter(|v| !v.is_empty())?;
-        Some(Self {
-            endpoint: Endpoint::Local(endpoint),
-            token,
-            pid: 0,
-            run: None,
-        })
-    }
-
-    /// A driver over the app these reach, once it accepts one within `wait`: in the one seat that
-    /// drives it, or beside it for an observer. A seat that is taken is asked for again for
-    /// [`SEAT_WAIT`].
-    pub(crate) fn connect(
-        &self,
-        role: ClientRole,
-        wait: Duration,
-    ) -> Result<Driver, flui_driver::Error> {
-        self.connect_until(role, wait, &Interrupt::new())
-    }
-
-    /// As [`Self::connect`], for as long as `interrupt` is not raised.
-    pub(crate) fn connect_until(
-        &self,
-        role: ClientRole,
-        wait: Duration,
-        interrupt: &Interrupt,
-    ) -> Result<Driver, flui_driver::Error> {
-        let endpoint = self.endpoint.clone().into();
-        let mut refused = None;
-        loop {
-            match Driver::connect(&endpoint, &self.token, role, wait, interrupt) {
-                Err(flui_driver::Error::NotDriver { .. })
-                    if refused.get_or_insert_with(Instant::now).elapsed() < SEAT_WAIT
-                        && !interrupt.is_raised() =>
-                {
-                    std::thread::sleep(SEAT_WAIT / 10);
-                }
-                attached => return attached,
-            }
-        }
-    }
-
-    /// The credentials a client uses now: the session file named on its command line, else
-    /// the environment, else the nearest `target/flui-agent.json`.
-    pub(crate) fn find(session: Option<&Path>) -> Result<Self, String> {
-        if let Some(path) = Self::file(session) {
-            return Self::read(&path);
-        }
-        Self::from_env().ok_or_else(|| {
-            let from = std::env::current_dir()
-                .map_or_else(|error| error.to_string(), |cwd| cwd.display().to_string());
-            format!(
-                "no running FLUI app found from {from}. Start one with `flui run --agent`, \
-                 or pass --session <file>, or set {ENDPOINT_ENV} and {TOKEN_ENV}"
-            )
-        })
-    }
-
-    /// The session file [`Self::find`] reads; `None` where the environment names the app, or
-    /// nothing does.
-    fn file(session: Option<&Path>) -> Option<PathBuf> {
-        if let Some(path) = session {
-            return Some(path.to_owned());
-        }
-        if Self::from_env().is_some() {
-            return None;
-        }
-        let cwd = std::env::current_dir().ok()?;
-        find_session_file(&cwd, target_dir_override().as_deref())
-    }
-
-    /// Reads a session file, which must be the current user's own: the search for one goes up from
-    /// the working directory, where another user could have left a file that names an endpoint of
-    /// theirs.
-    ///
-    /// Who answers at a [`Endpoint::Local`] is asked as a client connects
-    /// (`flui_driver`'s `connection::socket`). A forwarded port names nobody, and any user may take one
-    /// that its run let go of, so the session of a run that ended is refused.
-    pub(crate) fn read(path: &Path) -> Result<Self, String> {
-        let bytes =
-            read_own(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        let credentials: Self = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("{} is not a flui agent session: {e}", path.display()))?;
-        #[cfg(unix)]
-        if matches!(credentials.endpoint, Endpoint::Forwarded(_)) && !is_running(credentials.pid) {
-            return Err(format!(
-                "the `flui run` that wrote {} (process {}) has ended: start it again with \
-                 `flui run --agent`",
-                path.display(),
-                credentials.pid
-            ));
-        }
-        Ok(credentials)
-    }
-
-    /// Whether the file at `path` is the session of process `pid`, whoever a mount says owns it.
-    fn is_of(path: &Path, pid: u32) -> bool {
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .is_some_and(|credentials| credentials.pid == pid)
-    }
-}
-
-/// Whether `pid` names a process this user may signal: one of another user has taken the number.
-#[cfg(unix)]
-fn is_running(pid: u32) -> bool {
-    i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
-}
-
-/// The bytes of the file at `path`, refused when another user put it there. On Windows nothing asks
-/// who did (`docs/gaps.md`).
-#[cfg(windows)]
-fn read_own(path: &Path) -> io::Result<Vec<u8>> {
-    fs::read(path)
-}
-
-#[cfg(unix)]
-fn read_own(path: &Path) -> io::Result<Vec<u8>> {
-    read_as(path, rustix::process::geteuid().as_raw())
-}
-
-/// The bytes of the regular file at `path`, which `user` or the superuser owns, as `sshd` asks of
-/// its files. The mode is not asked about: `flui` writes for its user alone, and a mount that keeps
-/// no modes (a Windows drive under WSL) answers one for every file, whatever was asked for.
-#[cfg(unix)]
-fn read_as(path: &Path, user: u32) -> io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-
-    // Asked of the open file, so what is read is what was checked; a pipe put in its place does not
-    // hold the open.
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "it is not a regular file",
-        ));
-    }
-    let owner = metadata.uid();
-    if !is_trusted(owner, user) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "it belongs to user {owner}, and this command runs as user {user}; on a mount that \
-                 gives every file one owner, build into a directory elsewhere (CARGO_TARGET_DIR)"
-            ),
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// Whether the user `current` takes a file of `owner` for its own.
-#[cfg(unix)]
-const fn is_trusted(owner: u32, current: u32) -> bool {
-    owner == current || owner == 0
-}
-
-/// Where `start` or a directory above it keeps its session file.
-///
-/// `target_dir` (the command's [`target_dir_override`]) wins; otherwise the
-/// nearest ancestor's `target/` that holds one is the answer for a reader, and
-/// `start`'s own workspace root for a writer ([`session_file_for_writing`]).
-pub(crate) fn find_session_file(start: &Path, target_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(dir) = target_dir {
-        let file = dir.join(SESSION_FILE);
-        return file.is_file().then_some(file);
-    }
-    start
-        .ancestors()
-        .map(|dir| dir.join("target").join(SESSION_FILE))
-        .find(|file| file.is_file())
 }
 
 /// Where a session started in `start` writes its file: beside the build
@@ -370,16 +126,7 @@ fn session_file_for_writing(
         || workspace_root.unwrap_or(start).join("target"),
         Path::to_path_buf,
     );
-    target.join(SESSION_FILE)
-}
-
-/// The target directory `CARGO_TARGET_DIR` names, which every project builds
-/// into and keeps its session file in. Each command reads it once and passes
-/// it on, so nothing above reads the environment.
-pub(crate) fn target_dir_override() -> Option<PathBuf> {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    target.join(session::FILE_NAME)
 }
 
 /// An agent session owned by one `flui run`: the credentials, what keeps the endpoint (the
@@ -414,7 +161,7 @@ enum Held {
 impl Session {
     /// A new session for the project at `start` (`workspace_root` is the
     /// workspace it belongs to, when it has one; `target_dir` the
-    /// command's [`target_dir_override`]), written to its session file so
+    /// command's [`session::target_dir_override`]), written to its session file so
     /// `flui mcp` finds it.
     pub(crate) fn create(
         start: &Path,
@@ -887,7 +634,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         let session = Session::create(project.path(), None, None).unwrap();
 
-        let found = find_session_file(&nested, None).expect("found from a nested directory");
+        let found = session::find_file(&nested, None).expect("found from a nested directory");
         assert_eq!(found, session.file().expect("a listed session"));
         assert_eq!(Credentials::read(&found).unwrap(), *session.credentials());
 
@@ -908,75 +655,20 @@ mod tests {
         assert_eq!(mode(socket_dir), 0o700, "the app refuses anything wider");
     }
 
-    /// A session file another user made is no session of this user's, whatever mode its mount
-    /// answers; the session removes its file whoever its mount says owns it.
+    /// On a mount that gives every file one owner the session still removes its own.
     #[cfg(unix)]
     #[test]
-    fn a_session_file_another_user_made_is_refused() {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        assert!(is_trusted(1000, 1000), "its own");
-        assert!(is_trusted(0, 1000), "the superuser's");
-        assert!(!is_trusted(1001, 1000), "another user's");
-        assert!(!is_trusted(1000, 0), "a user's, to the superuser");
-
+    fn a_session_removes_its_file_whoever_owns_it() {
+        use std::os::unix::fs::MetadataExt as _;
         let project = tempfile::tempdir().expect("a project directory");
         let session = Session::create(project.path(), None, None).expect("a session");
         let file = session.file().expect("a listed session").to_owned();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o777)).expect("the file is ours");
-        Credentials::read(&file).expect("a mount without modes still holds a session");
-
-        // The superuser owns nothing another user would refuse, so it gives the file away.
+        // Only the superuser can give a file away.
         if fs::metadata(&file).expect("the file").uid() == 0 {
             std::os::unix::fs::chown(&file, Some(1001), None).expect("the superuser may");
         }
-        let owner = fs::metadata(&file).expect("the file").uid();
-        let refused = read_as(&file, owner + 1).expect_err("another user's file");
-        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
-        assert!(
-            refused
-                .to_string()
-                .contains(&format!("belongs to user {owner}")),
-            "{refused}"
-        );
         drop(session);
         assert!(!file.exists(), "the session removes its file");
-    }
-
-    /// A pipe in the file's place neither holds the reader nor is read.
-    #[cfg(unix)]
-    #[test]
-    fn a_session_file_is_a_regular_file() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join(SESSION_FILE);
-        let made = Command::new("mkfifo").arg(&path).status().expect("mkfifo");
-        assert!(made.success(), "{made}");
-        let refused = Credentials::read(&path).expect_err("a pipe");
-        assert!(refused.contains("not a regular file"), "{refused}");
-    }
-
-    /// Whoever took the port of a run that was killed is not told its token.
-    #[cfg(unix)]
-    #[test]
-    fn a_forwarded_session_ends_with_its_run() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join(SESSION_FILE);
-        let write = |pid| {
-            let credentials = Credentials {
-                endpoint: Endpoint::Forwarded(([127, 0, 0, 1], 9).into()),
-                token: "t".repeat(32),
-                pid,
-                run: None,
-            };
-            let bytes = serde_json::to_vec(&credentials).expect("credentials are JSON");
-            fs::write(&path, bytes).expect("a file");
-        };
-        write(std::process::id());
-        Credentials::read(&path).expect("its run goes on");
-        let mut run = Command::new("true").spawn().expect("a process");
-        run.wait().expect("it ends");
-        write(run.id());
-        let refused = Credentials::read(&path).expect_err("its run ended");
-        assert!(refused.contains("has ended"), "{refused}");
     }
 
     /// A run that opens a session only to report its builds leaves the session `flui mcp` finds
@@ -1142,7 +834,7 @@ mod tests {
         assert!(socket.starts_with("flui-agent-"), "{socket}");
         assert_eq!(
             session.credentials().endpoint,
-            Endpoint::Forwarded(SocketAddr::from(([127, 0, 0, 1], 43123))),
+            Endpoint::Forwarded(([127, 0, 0, 1], 43123).into()),
             "a client connects to the forwarded port"
         );
         assert_eq!(
@@ -1204,7 +896,7 @@ mod tests {
             "{refused:?}"
         );
         assert!(
-            find_session_file(project.path(), None).is_none(),
+            session::find_file(project.path(), None).is_none(),
             "no session file names a port nobody forwards"
         );
     }

@@ -1,0 +1,45 @@
+[package]
+name = "flui-inspector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The window that looks into a running FLUI app: its trees, its picture and what a click hits"
+# The suites compile as modules of one binary (`tests/main.rs`).
+autotests = false
+
+[lib]
+name = "flui_inspector"
+
+[[bin]]
+name = "flui-inspector"
+path = "src/main.rs"
+
+[[test]]
+name = "inspector_it"
+path = "tests/main.rs"
+
+[dependencies]
+flui = { path = "../..", features = ["images", "material"] }
+flui-driver = { workspace = true }
+rustc-hash = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# `sync` and `macros`: what the owner thread waits for, a frame of the app or a wish of the person,
+# with no runtime behind it.
+tokio = { workspace = true, features = ["macros", "sync"] }
+
+[dev-dependencies]
+flui = { path = "../..", features = ["material", "testing"] }
+# The host a test's app runs in and the agent it serves, on a port as a running app serves its own.
+flui-runtime = { workspace = true }
+flui-testing = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.flui]
+tier-kind = "tool"
+# A desktop application: it reaches the app it looks into over a local socket.
+wasm = false

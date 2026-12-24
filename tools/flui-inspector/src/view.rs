@@ -1,0 +1,136 @@
+//! The inspector's window: a bar, and under it the tree, the picture and the properties.
+
+mod bar;
+mod facts_pane;
+mod picture_pane;
+mod tree_pane;
+
+use std::sync::Arc;
+
+use flui::painting::typography::{TextAlign, TextStyle};
+use flui::prelude::*;
+use flui::scheduler::TaskToken;
+
+use self::bar::Bar;
+use self::facts_pane::FactsPane;
+use self::picture_pane::PicturePane;
+use self::tree_pane::TreePane;
+use crate::desk::Desk;
+use crate::reader::{Connect, WhyNot};
+use crate::subject::Subject;
+
+/// The inspector as an application's root view.
+#[derive(Clone, StatefulView)]
+#[view(always_rebuild)]
+pub struct Inspector {
+    connect: Connect,
+}
+
+impl Inspector {
+    /// The inspector of the app that `connect` reaches. It is called on a background thread, and
+    /// every second while there is no app: one that a person starts again is looked into again.
+    pub fn new<E: Into<WhyNot>>(
+        connect: impl Fn() -> Result<Subject, E> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            connect: Arc::new(move || connect().map_err(Into::into)),
+        }
+    }
+}
+
+impl std::fmt::Debug for Inspector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inspector").finish_non_exhaustive()
+    }
+}
+
+/// The desk of a mounted [`Inspector`].
+#[derive(Debug)]
+pub struct InspectorState {
+    desk: Desk,
+    /// Reads the app for as long as the window is there.
+    _reading: Option<TaskToken>,
+}
+
+impl StatefulView for Inspector {
+    type State = InspectorState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> InspectorState {
+        let (desk, reading) = Desk::open(ctx, Arc::clone(&self.connect));
+        InspectorState {
+            desk,
+            _reading: reading,
+        }
+    }
+}
+
+impl ViewState<Inspector> for InspectorState {
+    fn build(&self, _view: &Inspector, _ctx: &dyn BuildContext) -> impl IntoView {
+        MaterialApp::new(Panes {
+            desk: self.desk.clone(),
+        })
+        .theme(ThemeData::light())
+        .dark_theme(ThemeData::dark())
+        .theme_mode(ThemeMode::System)
+    }
+}
+
+/// How wide the properties are.
+const FACTS_WIDTH: f64 = 380.0;
+
+/// How opaque the tint of the node under the pointer is, on the picture and in the tree.
+const POINTED: f64 = 0.2;
+
+/// The bar over the three panes.
+#[derive(Clone, PartialEq, StatelessView)]
+struct Panes {
+    desk: Desk,
+}
+
+impl StatelessView for Panes {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let desk = || self.desk.clone();
+        Scaffold::new().body(
+            Column::new((
+                Bar { desk: desk() },
+                Divider::new().height(1.0),
+                Expanded::new(
+                    Row::new((
+                        Expanded::new(TreePane { desk: desk() }).flex(2),
+                        VerticalDivider::new().width(1.0),
+                        Expanded::new(PicturePane { desk: desk() }).flex(3),
+                        VerticalDivider::new().width(1.0),
+                        SizedBox::width(FACTS_WIDTH).child(FactsPane { desk: desk() }),
+                    ))
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                ),
+            ))
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
+    }
+}
+
+/// What a pane says in place of what it has nothing to show of.
+#[derive(Clone, PartialEq, StatelessView)]
+struct Notice {
+    text: Arc<str>,
+}
+
+impl Notice {
+    fn new(text: impl Into<Arc<str>>) -> Self {
+        Self { text: text.into() }
+    }
+}
+
+impl StatelessView for Notice {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let color = Theme::of(ctx).color_scheme.on_surface_variant;
+        Center::new().child(
+            Padding::all(24.0).child(
+                Text::new(&*self.text)
+                    .align(TextAlign::Center)
+                    .style(TextStyle::new().with_font_size(13.0).with_color(color)),
+            ),
+        )
+    }
+}

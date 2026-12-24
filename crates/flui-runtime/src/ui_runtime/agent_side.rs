@@ -72,12 +72,20 @@ pub(crate) trait AgentSide {
     /// `presentation` closes: every lease in it ends, before the jobs parked on it are answered.
     fn end_leases_of(&self, presentation: &PresentationState) -> FirstPanic;
 
-    /// A frame has passed: the readings agents' actions owe, the events the frame produced and
+    /// A frame has passed: the readings agents' actions owe, the tree the frame published and
     /// the waits agents parked, counted for that frame, those that hold without reading
     /// settledness evaluated.
     ///
     /// A running perf span takes the frames presented since its last pull.
     fn after_frame(&self, ui_runtime: &UiRuntime);
+
+    /// `presentation` counted a frame it presented, or one it skipped: its subscribers and waits
+    /// are told of it. Only readers' wakers run, contained.
+    fn frame_counted(&self, presentation: &PresentationState, presented: bool);
+
+    /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
+    /// without reading settledness see what it told.
+    fn after_settlement(&self, ui_runtime: &UiRuntime);
 
     /// The platform reported a frame of `presentation` shown after its snapshot was recorded
     /// (ADR-0347): a running perf span that took the frame before the report counts its inputs'
@@ -148,13 +156,13 @@ pub(crate) trait AgentSide {
     /// A captured frame was never shown: its layer reads wait for the next scene.
     fn restore_layer_reads(&self, producer: &PresentationState, staged: Vec<StagedLayerRead>);
 
-    /// A captured frame's verdict is known: its layer reads are answered if the window showed
-    /// it, and parked again if it did not.
+    /// A captured frame's verdict is known: its layer reads are answered with the number of the
+    /// frame that `shown` its scene, and parked again if none did.
     fn settle_layer_reads(
         &self,
         producer: &PresentationState,
         staged: Vec<StagedLayerRead>,
-        shown: bool,
+        shown: Option<u64>,
     ) -> FirstPanic;
 
     /// `presentation` closes: its window handles stop admitting calls.
@@ -212,8 +220,16 @@ impl AgentSide for AgentOwnerSide {
         for presentation in ui_runtime.presentations.iter() {
             UiRuntime::complete_agent_reads(presentation);
         }
-        ui_runtime.publish_agent_events();
+        ui_runtime.publish_tree_revisions();
         ui_runtime.evaluate_agent_waits(true);
+    }
+
+    fn frame_counted(&self, presentation: &PresentationState, presented: bool) {
+        presentation.emit_frame_event(presented);
+    }
+
+    fn after_settlement(&self, ui_runtime: &UiRuntime) {
+        ui_runtime.evaluate_agent_waits(false);
     }
 
     fn frame_shown(
@@ -306,7 +322,7 @@ impl AgentSide for AgentOwnerSide {
         &self,
         producer: &PresentationState,
         staged: Vec<StagedLayerRead>,
-        shown: bool,
+        shown: Option<u64>,
     ) -> FirstPanic {
         producer.settle_agent_layer_reads(staged, shown)
     }

@@ -44,6 +44,15 @@ pub(super) fn write(f: &mut fmt::Formatter<'_>, prefix: &str, packed: NonZeroU64
     Ok(())
 }
 
+/// The slot and the generation `packed` holds, unless it is a region's.
+pub(super) const fn object(packed: NonZeroU64) -> Option<(u32, u32)> {
+    let packed = packed.get();
+    if packed & REGION != 0 {
+        return None;
+    }
+    Some((packed as u32, (packed >> 32) as u32))
+}
+
 /// Reads what [`write()`] writes behind the prefix, and no other spelling of it.
 pub(super) fn read(text: &str, regions: bool) -> Option<NonZeroU64> {
     let (place, generation) = match text.split_once('.') {

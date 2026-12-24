@@ -41,9 +41,6 @@ use crate::semantics_host::SemanticsHandle;
 /// refused with [`AgentError::TooManySubscriptions`].
 pub(crate) const MAX_SUBSCRIPTIONS: usize = 64;
 
-/// The most frame events one frame report queues for each kind: a stream holds no more.
-const FRAME_EVENTS: u64 = LeaseLines::CAPACITY as u64;
-
 /// The streams a publish queued a line on, whose readers' wakers have not run yet: a waker is a
 /// reader's code, run once the lease table is let go. Each runs contained
 /// ([`LeaseLines::wake`]), so none unwinds into the caller.
@@ -88,13 +85,11 @@ pub(super) fn closed_event(state: &PresentationState) -> Event {
     Event::WindowClosed(WindowEvent::new(state.agent_window()))
 }
 
-/// How far a presentation has reported its frames and its tree. Owner thread only.
+/// How far a presentation has reported its tree. Owner thread only.
 #[derive(Default)]
 pub(crate) struct EventHub {
     /// The last tree revision a `window.snapshot_changed` event named.
     revision: Option<flui_protocol::tree::TreeRevision>,
-    /// Frames presented and frames skipped that `window.frame` events already named.
-    frames: (u64, u64),
 }
 
 impl PresentationState {
@@ -144,20 +139,15 @@ impl PresentationState {
     }
 
     /// A window vend starts semantics collection: with no subscription listening, the hub counts
-    /// as having reported the frames already presented or skipped and the tree already published.
-    /// No frame reported to an agent before the presentation's first vend (ADR-0402), and after
-    /// collection stopped the tree may be a new owner's whose revisions start again. A
-    /// subscription still listening was reported every frame since it registered, so its hub is
-    /// kept.
+    /// as having reported the tree already published. After collection stopped the tree may be a
+    /// new owner's whose revisions start again. A subscription still listening was told of every
+    /// tree since it registered, so its hub is kept.
     pub(crate) fn begin_agent_events(&self) {
         if self.has_subscribers() {
             return;
         }
-        let frames = (self.frames_rendered(), self.frames_dropped());
         let revision = self.published_revision();
-        let mut hub = self.agent_events.borrow_mut();
-        hub.frames = frames;
-        hub.revision = revision;
+        self.agent_events.borrow_mut().revision = revision;
     }
 
     /// The tree revision the semantics owner last published; revision 0 is an owner that has
@@ -171,27 +161,24 @@ impl PresentationState {
         })
     }
 
-    /// Emits what a frame left to report: the frames presented or skipped since the last report,
-    /// and the tree revision when it changed.
-    pub(crate) fn publish_frame_events(&self) {
-        let window = self.agent_window();
-        let (rendered, dropped) = (self.frames_rendered(), self.frames_dropped());
-        let (seen_rendered, seen_dropped) = {
-            let mut hub = self.agent_events.borrow_mut();
-            std::mem::replace(&mut hub.frames, (rendered, dropped))
-        };
-        let mut number = seen_rendered + seen_dropped;
-        for (count, presented) in [
-            (rendered.saturating_sub(seen_rendered), true),
-            (dropped.saturating_sub(seen_dropped), false),
-        ] {
-            for _ in 0..count.min(FRAME_EVENTS) {
-                number += 1;
-                self.emit_agent_event(Event::WindowFrame(FrameEvent::new(
-                    window, number, presented,
-                )));
-            }
-        }
+    /// The number `window.frame` gives the last frame presented or skipped.
+    pub(crate) fn last_frame_number(&self) -> u64 {
+        self.frames_rendered() + self.frames_dropped()
+    }
+
+    /// The window presented a frame, or skipped one, and counted it: that is told with the
+    /// frame's number. A sink that queues its frames gives the verdict after the frame's turn, and
+    /// no turn may follow it, so this waits for none.
+    pub(crate) fn emit_frame_event(&self, presented: bool) {
+        self.emit_agent_event(Event::WindowFrame(FrameEvent::new(
+            self.agent_window(),
+            self.last_frame_number(),
+            presented,
+        )));
+    }
+
+    /// Emits the revision of the tree a frame published, when it changed.
+    pub(crate) fn publish_tree_revision(&self) {
         if let Some(revision) = self.published_revision() {
             let changed = {
                 let mut hub = self.agent_events.borrow_mut();
@@ -199,7 +186,8 @@ impl PresentationState {
             };
             if changed {
                 self.emit_agent_event(Event::WindowSnapshotChanged(SemanticsEvent::new(
-                    window, revision,
+                    self.agent_window(),
+                    revision,
                 )));
             }
         }
@@ -216,10 +204,10 @@ impl PresentationState {
 }
 
 impl UiRuntime {
-    /// Emits what the frame the owner just ran left to report, in every presentation.
-    pub(crate) fn publish_agent_events(&self) {
+    /// Emits the tree the frame the owner just ran published, in every presentation.
+    pub(crate) fn publish_tree_revisions(&self) {
         for presentation in self.presentations.iter() {
-            presentation.publish_frame_events();
+            presentation.publish_tree_revision();
         }
     }
 }

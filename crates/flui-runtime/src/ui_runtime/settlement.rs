@@ -331,13 +331,23 @@ impl UiRuntime {
         let tail =
             self.settle_pending_frame(producer, frame, verdict, counters.as_ref(), fault, held);
         // The settlement discharged the frame in flight, and no owner turn follows it: a wait
-        // that reads settledness is answered here on a host that composes no half of its own,
-        // behind the settlement's own tail and its failure.
+        // for its event is answered here, and one that reads settledness is too on a host that
+        // composes no half of its own, behind the settlement's own tail and its failure.
         let mut first = FirstPanic::new();
         first.contain(|| self.finish_settlement(producer, tail));
-        first.contain(|| self.answer_settled_from_own_half());
+        first.contain(|| self.answer_waits_after_settlement());
         first.resume();
         Settled::Applied
+    }
+
+    /// Answers the waits agents parked that what a settlement did lets hold.
+    pub(super) fn answer_waits_after_settlement(&self) {
+        let mut first = FirstPanic::new();
+        if let Some(agent) = self.agent_side.get() {
+            first.contain(|| agent.after_settlement(self));
+        }
+        first.contain(|| self.answer_settled_from_own_half());
+        first.resume();
     }
 
     /// The tail of a frame settled after its pump: the retry its verdict arms, the hover refresh
@@ -449,7 +459,12 @@ impl UiRuntime {
         // Before anything else that can panic: the frame's layer reads are answered if the
         // window showed the scene, and parked again if it did not.
         if let Some(agent) = producer.agent_side.get() {
-            held.absorb(agent.settle_layer_reads(producer, layer_reads, shown_on_screen));
+            // A presented frame is counted below; one that changed nothing shows the last one's
+            // scene and is not.
+            let is_counted = matches!(render_verdict, SubmitVerdict::Presented);
+            let shown =
+                shown_on_screen.then(|| producer.last_frame_number() + u64::from(is_counted));
+            held.absorb(agent.settle_layer_reads(producer, layer_reads, shown));
         }
         let mut tail = VerdictTail::new(FirstPanic::new());
         // The first panic of the work that follows the submit is kept beside a layer read's

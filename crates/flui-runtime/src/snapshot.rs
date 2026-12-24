@@ -173,6 +173,18 @@ pub enum WindowSnapshotAnswer {
     Refused(WindowSnapshotRefusal),
 }
 
+impl From<WindowSnapshotPixels> for WindowSnapshotAnswer {
+    fn from(pixels: WindowSnapshotPixels) -> Self {
+        Self::Pixels(pixels)
+    }
+}
+
+impl From<WindowSnapshotRefusal> for WindowSnapshotAnswer {
+    fn from(refusal: WindowSnapshotRefusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
 /// Owner-thread callback invoked once with the snapshot answer.
 pub type WindowSnapshotCallback = Box<dyn FnOnce(WindowSnapshotAnswer)>;
 

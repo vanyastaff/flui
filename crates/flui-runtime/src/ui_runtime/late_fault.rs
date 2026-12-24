@@ -147,7 +147,7 @@ impl UiRuntime {
             held.contain(|| self.deliver_failure_report(report));
         }
         held.contain(|| self.deliver_failure_report(fault_report));
-        held.contain(|| self.answer_settled_from_own_half());
+        held.contain(|| self.answer_waits_after_settlement());
         held.resume();
         Settled::Applied
     }
