@@ -7,7 +7,7 @@
   through `moxcms`. An image whose colours leave sRGB is stored as `ImagePixels::Rgba16Float`
   (`Image::pixels`), and `Image::try_from_pixels` builds one from half floats. A profile over
   1 MiB, or one `moxcms` refuses, decodes as sRGB and logs `image_profile_refused`.
-- **`flui-engine`**: gradients dither with an 8x8 ordered pattern of at most `±0.5/255`, so a
+- **`flui-engine`**: gradients dither with noise of at most `±0.5/255`, so a
   slow ramp no longer bands on an 8-bit target; an extended stop keeps its range.
 
 ### Changed

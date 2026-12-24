@@ -341,8 +341,9 @@ fn lay_points(ramp: &ColorRamp, most: u32) -> Option<Vec<[f32; 4]>> {
             return Some(points);
         }
         // Twice the steps leave a quarter of what a curve is off by, and more of a corner: what
-        // is this far off stays so.
-        let left = (most / steps) as f32;
+        // is this far off stays so. Asked of the most steps there are and not of `most`, so that
+        // a small draw and a large one never disagree on what the ramp needs.
+        let left = (MOST_STEPS / steps) as f32;
         if 2 * steps > most || off > 4.0 * TOLERANCE * left * left {
             return None;
         }
@@ -545,7 +546,10 @@ mod tests {
             let points = lay_points(&ramp, MOST_STEPS).unwrap_or_else(|| panic!("{what}"));
             let off = furthest(&ramp, &points);
             assert!(off <= 1.25 * TOLERANCE, "{what}: off by {off}");
-            assert_eq!(points.len() - 1, steps, "{what}");
+            assert_eq!(points.len() as u32 - 1, steps, "{what}");
+            // A draw that may take just as many has the same, and one that may not has none.
+            assert_eq!(lay_points(&ramp, steps), Some(points), "{what}");
+            assert_eq!(lay_points(&ramp, steps - 1), None, "{what}");
         }
     }
 
