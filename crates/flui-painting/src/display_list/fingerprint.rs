@@ -372,6 +372,7 @@ impl<S: Sink> Fingerprint<S> {
             stroke_miter_limit,
             blend_mode,
             anti_alias,
+            seamless,
             filter_quality,
             shader,
             mask_filter,
@@ -385,6 +386,7 @@ impl<S: Sink> Fingerprint<S> {
         self.f64(*stroke_miter_limit);
         self.tag(blend_mode);
         self.bool(*anti_alias);
+        self.bool(*seamless);
         self.tag(filter_quality);
         self.tag(shader);
         if let Some(shader) = shader {

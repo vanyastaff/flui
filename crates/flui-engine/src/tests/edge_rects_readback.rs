@@ -164,7 +164,7 @@ fn page(painter: &mut FramePainter) {
 }
 
 fn translucent() -> Paint {
-    Paint::fill(Color::rgba(20, 140, 60, 170))
+    Paint::fill(Color::rgba(20, 140, 60, 170)).with_seamless(true)
 }
 
 #[track_caller]
@@ -441,7 +441,12 @@ fn a_refused_rect_draws_its_edges_at_one_sample() {
         .set_explicit_budget(Some(8 * 1024));
     *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
     let work = bench.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), &|painter| {
-        wedge_at(painter, 8.0, 8.0, &Paint::fill(Color::BLUE));
+        wedge_at(
+            painter,
+            8.0,
+            8.0,
+            &Paint::fill(Color::BLUE).with_seamless(true),
+        );
     });
     assert_eq!(work.sample_downgrades, 1);
     assert_eq!(work.multisample_passes, 0);
@@ -471,7 +476,12 @@ fn a_refused_scratch_draws_its_edges_at_one_sample() {
         .set_explicit_budget(Some(19 * 1024));
     *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
     let work = bench.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), &|painter| {
-        wedge_at(painter, 8.0, 8.0, &Paint::fill(Color::BLUE));
+        wedge_at(
+            painter,
+            8.0,
+            8.0,
+            &Paint::fill(Color::BLUE).with_seamless(true),
+        );
     });
     assert_eq!(work.texture_creations, 1, "precondition: the attachment");
     assert_eq!(work.sample_downgrades, 1);
@@ -517,7 +527,7 @@ fn window_scene(caret: Color) -> Scene {
     );
     canvas.draw_path(
         &wedge(Rect::from_xywh(420.0, 400.0, 40.0, 40.0)),
-        &Paint::fill(caret),
+        &Paint::fill(caret).with_seamless(true),
     );
     canvas.draw_rect(
         Rect::from_xywh(100.0, 380.0, 400.0, 40.0),

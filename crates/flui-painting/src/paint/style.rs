@@ -178,6 +178,20 @@ pub struct Paint {
     /// Anti-aliasing enabled.
     pub anti_alias: bool,
 
+    /// Draws a filled path so that fills that share an edge leave no seam
+    /// (default `false`).
+    ///
+    /// The edge of a fill is smoothed by the exact share of each pixel the
+    /// fill covers. Two fills that share an edge, drawn one after the other,
+    /// then let a hairline of what lies under them through, since each
+    /// blends its own share of a pixel. With this set the edge is smoothed by
+    /// four samples a pixel, in five steps, and the two fills cover the
+    /// pixels of their edge between them: the slices of a chart, the regions
+    /// of a map. It is read for an anti-aliased fill of a path, and for
+    /// nothing else.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub seamless: bool,
+
     /// How an image this paint draws is sampled: [`FilterQuality::None`]
     /// reads the nearest texel, [`FilterQuality::Low`] filters bilinearly,
     /// and [`FilterQuality::Medium`] and [`FilterQuality::High`] read a mip
@@ -213,6 +227,7 @@ impl Paint {
             stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            seamless: false,
             filter_quality: FilterQuality::Low,
             shader: None,
             mask_filter: None,
@@ -237,6 +252,7 @@ impl Paint {
             stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            seamless: false,
             filter_quality: FilterQuality::Low,
             shader: None,
             mask_filter: None,
@@ -324,6 +340,15 @@ impl Paint {
     #[inline]
     pub const fn with_anti_alias(mut self, aa: bool) -> Self {
         self.anti_alias = aa;
+        self
+    }
+
+    /// Sets whether a filled path is drawn so that fills sharing an edge
+    /// leave no seam ([`Self::seamless`]).
+    #[must_use]
+    #[inline]
+    pub const fn with_seamless(mut self, seamless: bool) -> Self {
+        self.seamless = seamless;
         self
     }
 
@@ -527,6 +552,15 @@ impl PaintBuilder {
     #[inline]
     pub const fn anti_alias(mut self, aa: bool) -> Self {
         self.paint.anti_alias = aa;
+        self
+    }
+
+    /// Sets whether a filled path is drawn so that fills sharing an edge
+    /// leave no seam ([`Paint::seamless`]).
+    #[must_use]
+    #[inline]
+    pub const fn seamless(mut self, seamless: bool) -> Self {
+        self.paint.seamless = seamless;
         self
     }
 

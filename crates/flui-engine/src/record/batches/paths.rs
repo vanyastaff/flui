@@ -1131,13 +1131,14 @@ impl DrawBatcher {
             return;
         }
 
-        // A solid anti-aliased fill is drawn as tiles at one sample, under a
+        // A solid anti-aliased fill is drawn as tiles at one sample, unless its
+        // paint asks for edges without seams (`Paint::seamless`), under a
         // blend mode its coverage folds into (ADR-0511). What the tiles
         // refuse is drawn from triangles below.
         if paint.style == PaintStyle::Fill
             && paint.anti_alias
-            && !paint.blend_mode.is_advanced()
-            && !crate::pipelines::variants::coverage_must_not_fold(paint.blend_mode)
+            && !paint.seamless
+            && crate::pipelines::variants::coverage_folds(paint.blend_mode)
             && self.draw_fill_as_tiles(target, state, path, paint)
         {
             return;

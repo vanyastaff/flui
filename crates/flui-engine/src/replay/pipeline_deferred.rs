@@ -60,6 +60,9 @@ pub(crate) enum DeferredPipeline {
     FourSampleStrokeDepth,
     /// The tessellated shape under this blend mode, sample count and depth mode.
     Shape(BlendMode, Samples, PassDepth),
+    /// The tiles of a path's fill under this blend mode, sample count and
+    /// depth mode (ADR-0511).
+    PathTiles(BlendMode, Samples, PassDepth),
     /// A texture with no colour filter under this blend mode, in this pass.
     TextureComposite(TextureCompositeKey),
     /// A gradient of this kind under this blend mode, sample count and depth
@@ -111,7 +114,7 @@ impl DeferredPipeline {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shaders(self) -> Self {
         match self {
-            Self::FourSampleStrokeDepth | Self::Shape(..) => Self::FourSample,
+            Self::FourSampleStrokeDepth | Self::Shape(..) | Self::PathTiles(..) => Self::FourSample,
             Self::ShapeIsolation(_) => Self::ShapeIsolation(StrokeDepth::Absent),
             Self::Gradient(kind, ..) => {
                 Self::Gradient(kind, BlendMode::SrcOver, Samples::One, PassDepth::None)
@@ -253,6 +256,7 @@ impl PipelineSet {
         // mode names it, and the rest have no entry.
         let mut shapes: Vec<BlendKey> = Vec::new();
         let mut gradients: Vec<BlendKey> = Vec::new();
+        let mut tiles: Vec<BlendKey> = Vec::new();
         for mode in modes() {
             let blend = BlendKey::of_mode(mode, folds);
             if !shapes.contains(&blend) {
@@ -279,6 +283,19 @@ impl PipelineSet {
                         PassDepth::SingleCoverage,
                     ));
                 }
+            }
+            // A fill is drawn as tiles under the modes its coverage folds
+            // into, and its batches ask no single-coverage step.
+            if crate::pipelines::variants::coverage_folds(mode) && !tiles.contains(&blend) {
+                tiles.push(blend);
+                deferred.extend(
+                    [
+                        (Samples::One, PassDepth::None),
+                        (Samples::Four, PassDepth::None),
+                        (Samples::Four, PassDepth::Passthrough),
+                    ]
+                    .map(|(samples, depth)| DeferredPipeline::PathTiles(mode, samples, depth)),
+                );
             }
             deferred.extend(composites(mode, TexelRoute::Sampled));
             if !crate::pipelines::variants::needs_portable(device, mode)
@@ -472,6 +489,12 @@ impl PipelineSet {
                         let _ = self.resident_shape_pipeline(device, key, Samples::Four, depth);
                     }
                 }
+                let _ = self.path_tile_pipeline(
+                    device,
+                    PipelineKey::with_blend(BlendMode::SrcOver),
+                    Samples::Four,
+                    PassDepth::Passthrough,
+                );
                 for kind in GradientKind::ALL {
                     for depth in [PassDepth::Passthrough, PassDepth::SingleCoverage] {
                         self.ensure_gradient(
@@ -488,6 +511,10 @@ impl PipelineSet {
                 let key = PipelineKey::with_blend(mode);
                 let _ = self.shape_pipeline(device, key, samples, depth);
                 let _ = self.resident_shape_pipeline(device, key, samples, depth);
+            }
+            DeferredPipeline::PathTiles(mode, samples, depth) => {
+                let key = PipelineKey::with_blend(mode);
+                let _ = self.path_tile_pipeline(device, key, samples, depth);
             }
             DeferredPipeline::TextureComposite(key) => {
                 self.ensure_texture_composite(device, key);

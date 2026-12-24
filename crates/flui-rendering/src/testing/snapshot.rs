@@ -57,10 +57,14 @@ fn summarize_paint(paint: &Paint) -> String {
     // deviation keeps existing snapshots untouched while making a paint that
     // opted out visible to any test reading these lines.
     let aliased = if paint.anti_alias { "" } else { " aliased" };
+    let seamless = if paint.seamless { " seamless" } else { "" };
     if matches!(paint.style, PaintStyle::Stroke) {
-        format!("{style} {color} stroke={}{aliased}", f(paint.stroke_width))
+        format!(
+            "{style} {color} stroke={}{aliased}{seamless}",
+            f(paint.stroke_width)
+        )
     } else {
-        format!("{style} {color}{aliased}")
+        format!("{style} {color}{aliased}{seamless}")
     }
 }
 
