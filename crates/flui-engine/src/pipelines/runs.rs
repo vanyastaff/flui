@@ -82,6 +82,23 @@ impl RunLayouts {
     }
 }
 
+/// How glyphs some of which take the stripes of the display are blended: the second source is
+/// the part of the destination each channel replaces (`include/fragment_stripes.wgsl`).
+const STRIPES_BLENDING: wgpu::BlendState = {
+    const OVER: wgpu::BlendComponent = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrc1,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: OVER,
+        alpha: wgpu::BlendComponent {
+            dst_factor: wgpu::BlendFactor::OneMinusSrc1Alpha,
+            ..OVER
+        },
+    }
+};
+
 /// What an ordered pass draws a run of instances with. A run under a clip slot takes the form
 /// that reads the clip table, and any other the unclipped one, where the shape has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,11 +116,16 @@ pub(crate) enum RunPipeline {
     /// Glyphs some of which are drawn in a gradient (ADR-0509 §5): a run in colours alone
     /// draws through [`Self::Glyph`].
     GlyphGradient,
+    /// The three above in a segment where a glyph takes the stripes of the display
+    /// (ADR-0526 §3).
+    GlyphStripes,
+    GlyphUnclippedStripes,
+    GlyphGradientStripes,
 }
 
 impl RunPipeline {
     /// How many there are.
-    pub(crate) const COUNT: usize = 11;
+    pub(crate) const COUNT: usize = 14;
 
     /// Every one of them, at its own index.
     pub(crate) const ALL: [Self; Self::COUNT] = [
@@ -118,7 +140,28 @@ impl RunPipeline {
         Self::Glyph,
         Self::GlyphUnclipped,
         Self::GlyphGradient,
+        Self::GlyphStripes,
+        Self::GlyphUnclippedStripes,
+        Self::GlyphGradientStripes,
     ];
+
+    /// What draws the glyphs of a run whose segment holds some that take stripes.
+    pub(crate) const fn in_stripes(self) -> Self {
+        match self {
+            Self::Glyph => Self::GlyphStripes,
+            Self::GlyphUnclipped => Self::GlyphUnclippedStripes,
+            Self::GlyphGradient => Self::GlyphGradientStripes,
+            _ => self,
+        }
+    }
+
+    /// Whether it is one of [`Self::in_stripes`].
+    pub(crate) const fn takes_stripes(self) -> bool {
+        matches!(
+            self,
+            Self::GlyphStripes | Self::GlyphUnclippedStripes | Self::GlyphGradientStripes
+        )
+    }
 
     /// Finds or creates the pipeline for a pass at `samples` and `stroke_depth` over an
     /// attachment of `surface_format`.
@@ -197,11 +240,34 @@ impl RunPipeline {
                 crate::shaders::GLYPH_GRADIENT,
                 instance::GlyphInstance::layout(),
             ),
+            Self::GlyphStripes => (
+                &layouts.glyph_clipped,
+                "Instanced Glyph Stripes Pipeline",
+                crate::shaders::GLYPH_INSTANCED_STRIPES,
+                instance::GlyphInstance::layout(),
+            ),
+            Self::GlyphUnclippedStripes => (
+                &layouts.glyph,
+                "Instanced Glyph Unclipped Stripes Pipeline",
+                crate::shaders::GLYPH_INSTANCED_UNCLIPPED_STRIPES,
+                instance::GlyphInstance::layout(),
+            ),
+            Self::GlyphGradientStripes => (
+                &layouts.glyph_gradient,
+                "Instanced Glyph Gradient Stripes Pipeline",
+                crate::shaders::GLYPH_GRADIENT_STRIPES,
+                instance::GlyphInstance::layout(),
+            ),
+        };
+        let blend = if self.takes_stripes() {
+            STRIPES_BLENDING
+        } else {
+            wgpu::BlendState::ALPHA_BLENDING
         };
         create_unit_quad_pipeline(
             gpu,
             layout,
-            &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+            &blended_target(surface_format, blend),
             QuadPipelineSpec {
                 shader_label: label,
                 pipeline_label: label,
@@ -228,11 +294,15 @@ pub(crate) enum EarlyZPipeline {
     GlyphClipped,
     LinearGradient,
     Shadow,
+    /// [`Self::Glyph`] and [`Self::GlyphClipped`] in a segment where a glyph takes the stripes
+    /// of the display (ADR-0526 §3).
+    GlyphStripes,
+    GlyphClippedStripes,
 }
 
 impl EarlyZPipeline {
     /// How many there are.
-    pub(crate) const COUNT: usize = 8;
+    pub(crate) const COUNT: usize = 10;
 
     /// Finds or creates the pipeline over an attachment of `surface_format`.
     pub(crate) fn create(
@@ -285,6 +355,20 @@ impl EarlyZPipeline {
                 crate::shaders::GLYPH_COMPACT_Z_CLIPPED,
                 instance::CompactGlyphInstance::layout(),
                 BlendState::ALPHA_BLENDING,
+            ),
+            Self::GlyphStripes => (
+                &layouts.glyph,
+                "Instanced Glyph Compact Early-Z Stripes Pipeline",
+                crate::shaders::GLYPH_COMPACT_Z_STRIPES,
+                instance::CompactGlyphInstance::layout(),
+                STRIPES_BLENDING,
+            ),
+            Self::GlyphClippedStripes => (
+                &layouts.glyph_clipped,
+                "Instanced Glyph Compact Clipped Early-Z Stripes Pipeline",
+                crate::shaders::GLYPH_COMPACT_Z_CLIPPED_STRIPES,
+                instance::CompactGlyphInstance::layout(),
+                STRIPES_BLENDING,
             ),
             Self::LinearGradient => (
                 &layouts.linear_gradient,

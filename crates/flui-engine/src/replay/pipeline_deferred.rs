@@ -132,6 +132,33 @@ impl DeferredPipeline {
         ]
     };
 
+    /// How many of [`Self::stripes`] a page of text may ask for in its first frame.
+    pub(crate) const STRIPES_LIKELY: usize = 4;
+
+    /// What draws the glyphs of a window whose display has stripes, those of a page of text
+    /// first; none where `device` has no second blend source (ADR-0526 §3).
+    pub(crate) fn stripes(device: &wgpu::Device) -> Vec<Self> {
+        if !folds_porter_duff(device) {
+            return Vec::new();
+        }
+        let early = [
+            EarlyZPipeline::GlyphStripes,
+            EarlyZPipeline::GlyphClippedStripes,
+        ];
+        let runs = [
+            RunPipeline::GlyphUnclippedStripes,
+            RunPipeline::GlyphStripes,
+            RunPipeline::GlyphGradientStripes,
+        ];
+        early
+            .into_iter()
+            .map(Self::EarlyZ)
+            .chain(PASSES.into_iter().flat_map(|(samples, stroke_depth)| {
+                runs.map(|kind| Self::Run(kind, samples, stroke_depth))
+            }))
+            .collect()
+    }
+
     const fn composite(
         mode: BlendMode,
         route: TexelRoute,
@@ -410,7 +437,7 @@ fn four_sample_twins(stroke_depth: StrokeDepth) -> impl Iterator<Item = Deferred
     });
     let runs = RunPipeline::ALL
         .into_iter()
-        .filter(|kind| *kind != RunPipeline::GlyphGradient)
+        .filter(|kind| *kind != RunPipeline::GlyphGradient && !kind.takes_stripes())
         .map(move |kind| DeferredPipeline::Run(kind, Samples::Four, stroke_depth));
     let gradients = GradientKind::ALL.into_iter().flat_map(move |kind| {
         depths.iter().map(move |depth| {
@@ -493,8 +520,8 @@ mod tests {
         },
         filters::pass_set::FilterKind,
         pipelines::{
-            effects::GradientKind, registered::ProgramTable, textures::TextureCompositeKey,
-            variants::ShapeGeometry,
+            effects::GradientKind, registered::ProgramTable, runs::RunPipeline,
+            textures::TextureCompositeKey, variants::ShapeGeometry,
         },
         replay::pipeline_set::PipelineSet,
         resources::texture_cache::TexelRoute,
@@ -665,6 +692,34 @@ mod tests {
             .position(is_walked)
             .expect("the rarer images read texel by texel are listed");
         assert!(unlikely[shadow + rarest..].iter().all(is_walked));
+    }
+
+    /// The glyph pipelines of a window whose display has stripes (ADR-0526 §3): one for each
+    /// glyph pipeline of each pass, the ones a page of text draws with first. None of them is
+    /// among what any other window is built, and a device with one source has none.
+    #[test]
+    fn a_format_without_stripes_builds_no_twin() {
+        for (features, twins) in DEVICES.into_iter().zip([11, 0]) {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
+            let mut set = support::pipeline_set(&device, FORMAT);
+            find_all(&mut set, &device, every_entry(&device));
+            let stripes = DeferredPipeline::stripes(&device);
+            assert_eq!(stripes.len(), twins, "{features:?}");
+            assert_eq!(
+                find_all(&mut set, &device, stripes.iter().copied()) as usize,
+                twins,
+                "{features:?}: each is a pipeline of its own"
+            );
+            let one_sample = |which: &DeferredPipeline| match which {
+                DeferredPipeline::EarlyZ(_) => true,
+                DeferredPipeline::Run(kind, samples, _) => {
+                    *samples == Samples::One && *kind != RunPipeline::GlyphGradientStripes
+                }
+                _ => false,
+            };
+            let first = stripes.iter().take(DeferredPipeline::STRIPES_LIKELY);
+            assert!(first.clone().all(one_sample), "{first:?}");
+        }
     }
 
     /// Two entries that say they draw with different shaders compile none in common. A warm-up

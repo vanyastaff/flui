@@ -880,7 +880,7 @@ mod tests {
             raster: RasterKey::from_ctm(&at_rest(ctm))
                 .expect("a translation is kept")
                 .0,
-            ambient: AmbientKey::new((64, 64)),
+            ambient: AmbientKey::new((64, 64), false),
             epoch: cache.epoch().expect("a fresh cache has an epoch"),
         }
     }
@@ -1025,8 +1025,20 @@ mod tests {
     /// composite its opacity.
     #[test]
     fn an_ambient_key_holds_the_target_size() {
-        assert_eq!(AmbientKey::new((64, 64)), AmbientKey::new((64, 64)));
-        assert_ne!(AmbientKey::new((64, 64)), AmbientKey::new((32, 64)), "size");
+        assert_eq!(
+            AmbientKey::new((64, 64), false),
+            AmbientKey::new((64, 64), false)
+        );
+        assert_ne!(
+            AmbientKey::new((64, 64), false),
+            AmbientKey::new((32, 64), false),
+            "size"
+        );
+        assert_ne!(
+            AmbientKey::new((64, 64), false),
+            AmbientKey::new((64, 64), true),
+            "stripes"
+        );
     }
 
     /// The ledger a test's cache is charged to, and its draws.

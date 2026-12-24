@@ -1618,11 +1618,12 @@ pub(crate) mod title {
                             let index = (u64::from(row) * u64::from(image.width())
                                 + u64::from(column))
                                 * u64::from(texel);
-                            // Coverage is the mask's byte, or a colour
-                            // glyph's alpha: the bar draws the title in one
-                            // colour.
+                            // Coverage is the mask's byte, the middle of its
+                            // stripes, or a colour glyph's alpha: the bar
+                            // draws the title in one colour.
                             let offset = match image.content() {
                                 GlyphContent::Mask => 0,
+                                GlyphContent::Subpixel => 1,
                                 GlyphContent::Color | GlyphContent::Msdf => 3,
                             };
                             let Some(&value) = usize::try_from(index + offset)

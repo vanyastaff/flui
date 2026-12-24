@@ -217,6 +217,8 @@ pub(crate) struct SwapchainFrame<'a> {
     pub(crate) offscreen: &'a mut crate::blit::SurfaceBlitter,
     /// How the retained target reaches the swapchain.
     pub(crate) output: OutputEncoding,
+    /// The order of the display's stripes, for a frame that reaches it unmixed (ADR-0526 §4).
+    pub(crate) stripes: Option<flui_platform::SubpixelOrder>,
     pub(crate) scene: &'a flui_layer::Scene,
     /// What every clear of the frame writes: the full clear, a partial
     /// frame's damage clear and the present blit's (ADR-0469 §2).
@@ -239,6 +241,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // The images of the frame are sampled for the headroom the blit maps
         // to: one value of the slot's configuration (ADR-0477 §2).
         self.painter.sample_images_for(self.output.headroom());
+        self.painter.draw_text_for(self.stripes);
         let recorded = crate::frame::protocol::record_frame_content(
             self.painter,
             self.scene,

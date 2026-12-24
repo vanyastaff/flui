@@ -21,7 +21,7 @@ use flui_foundation::{
     geometry::DeviceSize,
 };
 use flui_layer::{DamageRegion, FullReason, Scene, SceneSnapshot};
-use flui_platform::{ColorGamut, DisplayColor, DisplayConnection};
+use flui_platform::{ColorGamut, DisplayColor, DisplayConnection, SubpixelOrder};
 
 struct Rig {
     executor: RasterExecutor<ScriptedSlots>,
@@ -240,7 +240,7 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     );
 }
 
-/// The display colour, the latency and the swap mode coalesce in the slot's
+/// The display colour, its stripes, the latency and the swap mode coalesce in the slot's
 /// inbox: the backend sees each kind's latest value once, before the frame of
 /// the same turn, and a colour change repaints the frame in full.
 ///
@@ -259,7 +259,9 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
         SlotChange::DisplayColor(first),
         SlotChange::FrameLatency(FrameLatency::Low),
         SlotChange::SwapMode(SwapMode::Tearing),
+        SlotChange::Subpixels(Some(SubpixelOrder::Bgr)),
         SlotChange::DisplayColor(latest),
+        SlotChange::Subpixels(Some(SubpixelOrder::Rgb)),
         SlotChange::FrameLatency(FrameLatency::Balanced),
         SlotChange::SwapMode(SwapMode::Newest),
     ] {
@@ -277,6 +279,7 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
         [
             SlotCall::FrameLatency(slot, FrameLatency::Balanced),
             SlotCall::SwapMode(slot, SwapMode::Newest),
+            SlotCall::Subpixels(slot, Some(SubpixelOrder::Rgb)),
             SlotCall::DisplayColor(slot, latest),
             SlotCall::Render(slot, DamageRegion::Full(FullReason::SurfaceChanged)),
         ]
@@ -471,6 +474,10 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
 
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> flui_engine::Result<()> {
         self.inner.set_display_color(slot, color)
+    }
+
+    fn set_subpixels(&mut self, slot: SlotId, order: Option<SubpixelOrder>) {
+        self.inner.set_subpixels(slot, order);
     }
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {

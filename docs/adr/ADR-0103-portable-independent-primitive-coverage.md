@@ -12,6 +12,9 @@
   for its sentences on the SSAA tile only (SSAA `Plus`, the tile skipped before admission, SSAA
   destinations); a path draws in its target's pass, at four samples unless ADR-0454 §3 downgrades
   the pass, and the portable isolation of a direct primitive stays
+- **Superseded-by:** [ADR-0526](ADR-0526-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md)
+  §3 for one exception to its first rule only: text takes the stripes of its display on a device that
+  blends from two sources, and is grayscale on another
 - **Related:** [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)
 
 ## Context

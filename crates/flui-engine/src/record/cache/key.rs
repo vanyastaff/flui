@@ -123,12 +123,14 @@ impl RasterKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AmbientKey {
     viewport: (u32, u32),
+    stripes: bool,
 }
 
 impl AmbientKey {
-    /// The ambient of a chunk entered on a target of `viewport` pixels.
-    pub(crate) fn new(viewport: (u32, u32)) -> Self {
-        Self { viewport }
+    /// The ambient of a chunk entered on a target of `viewport` pixels, its text with `stripes`
+    /// or without (ADR-0526 §2).
+    pub(crate) fn new(viewport: (u32, u32), stripes: bool) -> Self {
+        Self { viewport, stripes }
     }
 }
 

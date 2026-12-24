@@ -63,7 +63,7 @@ pub(crate) use gradients::{
 };
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
-pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
+pub(crate) use text::{GlyphCull, GlyphDraw, GlyphInk, field_quad_bounds, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;
 mod paths;

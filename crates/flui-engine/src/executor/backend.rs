@@ -8,7 +8,7 @@ use flui_foundation::{
     memory::MemoryPressureLevel,
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
 
 use super::{
     DeviceRequestId, DeviceWaker, GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
@@ -67,6 +67,10 @@ pub trait RasterBackend {
     /// # Errors
     /// The surface offers no configuration for it; it keeps its old one.
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()>;
+
+    /// The stripes of window slot `slot`'s pixels stand in `order` from now on, for its text to
+    /// take; `None` for grayscale text (ADR-0526 §4). A change owes the slot a full frame.
+    fn set_subpixels(&mut self, slot: SlotId, order: Option<SubpixelOrder>);
 
     /// Window slot `slot`'s swapchain holds `latency` frames from now on.
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency);
@@ -417,6 +421,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
         (**self).set_display_color(slot, color)
+    }
+
+    fn set_subpixels(&mut self, slot: SlotId, order: Option<SubpixelOrder>) {
+        (**self).set_subpixels(slot, order);
     }
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {

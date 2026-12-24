@@ -6,16 +6,21 @@
 @group(1) @binding(3)
 var coverage_table: texture_2d<f32>;
 
-// `coverage` corrected for text of straight-alpha colour `color` blended in
-// sRGB encoding. The row is the Rec. 709 luma of the encoded colour, taken of
-// the colour as recorded and clamped afterwards: a wide colour (ADR-0470) has
-// channels outside 0..1, and clamping each first would pick another row. The
-// row is that luma's top three bits as a byte, as Skia's `preBlend` takes it.
+// The Rec. 709 luma of an encoded colour as it was recorded: a wide one
+// (ADR-0470) has channels outside 0..1, and clamping each first would pick
+// another row of the table.
+fn luma(color: vec3<f32>) -> f32 {
+    return dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// `coverage` corrected for text blended in sRGB encoding, `light` being the
+// luma of its straight-alpha colour, or the colour's own channel where the
+// coverage is that channel's alone. The row is the top three bits of `light`
+// as a byte, as Skia's `preBlend` takes it.
 // Between two entries the coverage is interpolated: a distance field's ramp
 // and a resampled mask lie between the bytes the table holds.
-fn glyph_coverage(coverage: f32, color: vec3<f32>) -> f32 {
-    let luma = clamp(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    let row = i32(u32(round(luma * 255.0)) >> 5u);
+fn glyph_coverage(coverage: f32, light: f32) -> f32 {
+    let row = i32(u32(round(clamp(light, 0.0, 1.0) * 255.0)) >> 5u);
     let position = clamp(coverage, 0.0, 1.0) * 255.0;
     let low = min(i32(floor(position)), 254);
     let below = textureLoad(coverage_table, vec2<i32>(low, row), 0).r;

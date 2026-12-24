@@ -9,7 +9,10 @@ use skrifa::{
         OutlineGlyphFormat, OutlinePen,
     },
 };
-use zeno::{Angle, Format, Mask, Origin, PathData, Point, Scratch, Style, Transform, Vector, Verb};
+use zeno::{
+    Angle, Format, Mask, Origin, PathData, Placement, Point, Scratch, Style, Transform, Vector,
+    Verb,
+};
 
 use rustc_hash::FxHashMap;
 
@@ -310,6 +313,31 @@ pub struct FontRasterizer {
 /// of emoji asks for one per glyph and size, and a full cache starts again.
 const MAX_CACHED_COLOR_IMAGES: usize = 1024;
 
+/// The longest side of a coverage mask, in pixels.
+const MAX_MASK_AXIS: u32 = 2048;
+
+/// Draws the coverage of `outline` moved by `offset` into `data`, which holds
+/// what fits its box; `None` for a box longer than [`MAX_MASK_AXIS`].
+fn coverage_mask(
+    outline: &OutlineBuf,
+    scratch: &mut Scratch,
+    offset: Vector,
+    data: &mut Vec<u8>,
+) -> Option<Placement> {
+    let placement = Mask::with_scratch(outline.path(), scratch)
+        .format(Format::Alpha)
+        .origin(Origin::BottomLeft)
+        .style(Style::default())
+        .offset(offset)
+        .render_offset(offset)
+        .inspect(|fmt, w, h| {
+            data.clear();
+            data.resize(fmt.buffer_size(w, h), 0);
+        })
+        .render_into(&mut data[..], None);
+    (placement.width <= MAX_MASK_AXIS && placement.height <= MAX_MASK_AXIS).then_some(placement)
+}
+
 /// What a key asks the rasterizer for, read once by [`FontRasterizer::admit`]
 /// for a raster and for the box of its colour image alike.
 struct Admitted {
@@ -484,6 +512,61 @@ impl FontRasterizer {
         })
     }
 
+    /// The outline's coverage of the three stripes of each pixel
+    /// ([`GlyphContent::Subpixel`]), moved by `offset`.
+    ///
+    /// Each stripe is the mask of the whole pixel, drawn of the outline moved
+    /// against the stripe by a third of a pixel, as FreeType's Harmony draws
+    /// them. The three are drawn in boxes of their own, so the middle one is
+    /// the mask of a key without stripes to the bit.
+    fn subpixel_mask(&mut self, offset: Vector) -> Option<GlyphImage> {
+        const THIRD: f32 = 1.0 / 3.0;
+        let mut stripes = [THIRD, 0.0, -THIRD].map(|shift| (shift, Vec::new(), None));
+        for (shift, data, placement) in &mut stripes {
+            let offset = Vector::new(offset.x + *shift, offset.y);
+            *placement = Some(coverage_mask(
+                &self.outline,
+                &mut self.scratch,
+                offset,
+                data,
+            )?);
+        }
+        let inked = |placement: &Placement| placement.width > 0 && placement.height > 0;
+        let boxes = || {
+            stripes
+                .iter()
+                .filter_map(|(_, _, placement)| placement.as_ref())
+                .filter(|placement| inked(placement))
+        };
+        // Up is positive: a mask's rows lie from `top` down.
+        let ends = |start: i32, side: u32| i64::from(start) + i64::from(side);
+        let left = boxes().map(|held| held.left).min().unwrap_or(0);
+        let right = boxes().map(|held| ends(held.left, held.width)).max();
+        let top = boxes().map(|held| held.top).max().unwrap_or(0);
+        let bottom = boxes()
+            .map(|held| i64::from(held.top) - i64::from(held.height))
+            .min();
+        let side = |span: Option<i64>| u32::try_from(span.unwrap_or(0)).ok();
+        let width = side(right.map(|right| right - i64::from(left)))?;
+        let height = side(bottom.map(|bottom| i64::from(top) - bottom))?;
+        let mut texels = vec![[0; 4]; width as usize * height as usize];
+        for (channel, (_, data, placement)) in stripes.iter().enumerate() {
+            let Some(held) = placement.as_ref().filter(|placement| inked(placement)) else {
+                continue;
+            };
+            let first_column = held.left.abs_diff(left) as usize;
+            let first_row = top.abs_diff(held.top) as usize;
+            for (row, coverage) in data.chunks_exact(held.width as usize).enumerate() {
+                let start = (first_row + row) * width as usize + first_column;
+                for (texel, coverage) in texels[start..].iter_mut().zip(coverage) {
+                    texel[channel] = *coverage;
+                }
+            }
+        }
+        let texels = texels.into_flattened();
+        GlyphImage::try_new(left, top, width, height, GlyphContent::Subpixel, texels).ok()
+    }
+
     /// The `SVG ` glyphs drawn as their outline since the last call, each
     /// counted once per entry of the conversion cache: a frame report's
     /// `svg_glyphs_drawn_as_fallback` (ADR-0476 §4).
@@ -612,7 +695,6 @@ impl GlyphRasterizer for FontRasterizer {
 
         // 5. Reject non-finite or oversized outlines before either MSDF or
         //    analytic coverage rasterization.
-        const MAX_MASK_AXIS: u32 = 2048;
         if !self.outline.points.is_empty() {
             let mut min_x = f32::INFINITY;
             let mut max_x = f32::NEG_INFINITY;
@@ -643,22 +725,12 @@ impl GlyphRasterizer for FontRasterizer {
             return super::msdf::generate_msdf(&self.outline, GlyphContent::MSDF_PX_RANGE);
         }
 
-        // 7. Crisp 2D analytic scanline coverage mask (`Format::Alpha`).
-        let mut data = Vec::new();
-        let placement = Mask::with_scratch(self.outline.path(), &mut self.scratch)
-            .format(Format::Alpha)
-            .origin(Origin::BottomLeft)
-            .style(Style::default())
-            .offset(offset)
-            .render_offset(offset)
-            .inspect(|fmt, w, h| {
-                data.resize(fmt.buffer_size(w, h), 0);
-            })
-            .render_into(&mut data[..], None);
-        if placement.width > MAX_MASK_AXIS || placement.height > MAX_MASK_AXIS {
-            return None;
+        // 7. Analytic scanline coverage, of the pixel or of its three stripes.
+        if key.subpixels() {
+            return self.subpixel_mask(offset);
         }
-
+        let mut data = Vec::new();
+        let placement = coverage_mask(&self.outline, &mut self.scratch, offset, &mut data)?;
         GlyphImage::try_new(
             placement.left,
             placement.top,

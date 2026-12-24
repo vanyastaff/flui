@@ -55,10 +55,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn glyphFragment(in: VertexOutput) -> GlyphFragment {
     let uv_fwidth = fwidth(in.uv);
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
-    let ink = glyphInColor(in.page, in.uv, uv_fwidth, 0.0, in.color);
-    return vec4<f32>(ink.rgb, ink.a * clip_alpha);
+    return GlyphFragment(in.page, in.uv, uv_fwidth, 0.0, in.color, clip_alpha);
 }

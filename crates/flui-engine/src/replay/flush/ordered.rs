@@ -1806,6 +1806,11 @@ impl GpuReplay {
             }
             _ => return,
         };
+        let kind = if segment.takes_stripes {
+            kind.in_stripes()
+        } else {
+            kind
+        };
         if state.instanced_pipeline != Some(kind) {
             let (samples, stroke_depth) = (pass.samples(), pass.stroke_depth());
             pass.set_pipeline(pipelines.run_pipeline(device, kind, samples, stroke_depth));

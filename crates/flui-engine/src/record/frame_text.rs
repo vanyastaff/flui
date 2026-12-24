@@ -1,0 +1,329 @@
+//! Which glyphs of a frame take the stripes of its display (ADR-0526 §2).
+//!
+//! A glyph recorded for a striped display holds a coverage for each stripe of a pixel, and the
+//! grayscale mask in the middle one. Three coverages are right only where the place under the
+//! glyph is opaque and what it is drawn on is shown pixel for pixel, which no recording knows:
+//! it is drawn on a window here and in a translucent group there. The frame does, once it is
+//! recorded, so it is walked in painting order and each glyph asks for its place. One that
+//! asks for nothing, or in vain, is drawn from its middle coverage.
+
+use flui_foundation::geometry::Rect;
+use flui_painting::paint::{BlendMode, CoverageClass, TileMode};
+use flui_platform::SubpixelOrder;
+use smallvec::SmallVec;
+
+use crate::record::{
+    clip_chain::ClipForm,
+    command_ir::{
+        BackdropOp, DrawItem, DrawRun, DrawSegment, ImageFilterPass, SealedSegment, spans_within,
+    },
+    ink::{PixelBox, transform_quad_aabb},
+    instancing::{GlyphInstance, RectInstance},
+    opaque_place::OpaquePlace,
+};
+
+/// A part of a frame drawn anew on a cleared ground: the whole of it, or one damaged rectangle.
+pub(crate) struct FramePart {
+    /// The items that draw it, of the frame's.
+    pub(crate) items: std::ops::Range<usize>,
+    pub(crate) pixels: PixelBox,
+    /// Whether it is cleared to an opaque colour.
+    pub(crate) starts_opaque: bool,
+}
+
+/// The walk of a frame whose display has stripes.
+pub(crate) struct StripedText {
+    order: SubpixelOrder,
+    /// What the draws ahead of the walk read all channels of at once: of the targets around the
+    /// one that is walked and, on top, of that one, the nearest last.
+    mixed: SmallVec<[PixelBox; 4]>,
+}
+
+impl StripedText {
+    /// Has each glyph of `items`, a frame of `parts` recorded for stripes, take those of `order`
+    /// or not.
+    pub(crate) fn settle(
+        order: SubpixelOrder,
+        items: &mut [DrawItem],
+        parts: impl IntoIterator<Item = FramePart>,
+    ) {
+        let mut text = Self {
+            order,
+            mixed: SmallVec::new(),
+        };
+        for part in parts {
+            text.settle_target(
+                &mut items[part.items],
+                None,
+                part.pixels,
+                part.starts_opaque,
+            );
+        }
+    }
+
+    /// [`Self::settle`] of the items drawn on `target`, and of `last` after them.
+    fn settle_target(
+        &mut self,
+        items: &mut [DrawItem],
+        last: Option<&mut SealedSegment>,
+        target: PixelBox,
+        starts_opaque: bool,
+    ) {
+        let mut place = if starts_opaque {
+            OpaquePlace::of(target)
+        } else {
+            OpaquePlace::default()
+        };
+        self.mixed
+            .extend(items.iter().rev().filter_map(reach_of_mixed_channels));
+        for item in items {
+            if reach_of_mixed_channels(item).is_some() {
+                self.mixed.pop();
+            }
+            match item {
+                DrawItem::Segment(segment) => {
+                    segment.settle_text(self.order, &mut place, &self.mixed);
+                }
+                DrawItem::OpacityLayer(layer) => {
+                    let bounds = whole_pixels(layer.bounds);
+                    // A group is composited pixel for pixel and weighs its channels alike,
+                    // unless it is filtered or its mode makes one of them from all.
+                    if layer.filters.is_empty() && !mixes_channels(layer.blend) {
+                        let last = Some(&mut layer.final_segment);
+                        self.settle_target(&mut layer.items, last, bounds, false);
+                    }
+                    if lowers_alpha(layer.blend) {
+                        place.cut(bounds);
+                    }
+                }
+                DrawItem::AdvancedShape(shape) => {
+                    if lowers_alpha(shape.mode) {
+                        place.cut(PixelBox::EVERYWHERE);
+                    }
+                }
+                DrawItem::PathShadow(shadow) => {
+                    if lowers_alpha(shadow.blend_mode) {
+                        place.cut(PixelBox::EVERYWHERE);
+                    }
+                }
+                DrawItem::Backdrop(op) => {
+                    let keeps = !lowers_alpha(op.blend) && op.chain.iter().all(keeps_opaque);
+                    if !(keeps && place.holds(target)) {
+                        place.cut(written_by(op));
+                    }
+                }
+                // What a filter reads is not shown pixel for pixel, nor is a surface of a 3D
+                // scene, and both are composited over the target.
+                DrawItem::Filter(_) | DrawItem::Spatial(_) => {}
+            }
+        }
+        if let Some(last) = last {
+            last.settle_text(self.order, &mut place, &self.mixed);
+        }
+    }
+}
+
+/// The pixels under `item` whose channels it makes one from another of, as a colour matrix over
+/// a backdrop does: stripes under it would come out as colours. `None` for one that reads none
+/// or, like a plain blur, keeps each channel apart.
+fn reach_of_mixed_channels(item: &DrawItem) -> Option<PixelBox> {
+    let of_mode = |mode, reached| mixes_channels(mode).then_some(reached);
+    match item {
+        DrawItem::OpacityLayer(layer) => of_mode(layer.blend, whole_pixels(layer.bounds)),
+        DrawItem::AdvancedShape(shape) => of_mode(shape.mode, whole_pixels(shape.device_bounds)),
+        DrawItem::PathShadow(shadow) => of_mode(shadow.blend_mode, PixelBox::EVERYWHERE),
+        DrawItem::Backdrop(op) => {
+            let mut reached = of_mode(op.blend, written_by(op));
+            for pass in &op.chain {
+                match pass {
+                    ImageFilterPass::Identity | ImageFilterPass::Blur { .. } => {}
+                    ImageFilterPass::Morph { .. }
+                    | ImageFilterPass::Lut(_)
+                    | ImageFilterPass::ColorMatrix(_) => reached = Some(written_by(op)),
+                    // These read pixels from elsewhere.
+                    ImageFilterPass::Resample { .. }
+                    | ImageFilterPass::Projective(_)
+                    | ImageFilterPass::Program(_) => return Some(PixelBox::EVERYWHERE),
+                }
+            }
+            reached
+        }
+        DrawItem::Segment(_) | DrawItem::Filter(_) | DrawItem::Spatial(_) => None,
+    }
+}
+
+/// The whole pixels `bounds` touches.
+fn whole_pixels(bounds: Rect<f64>) -> PixelBox {
+    PixelBox::from(bounds.to_array().map(|edge| edge as f32)).rounded_out()
+}
+
+/// The pixels a backdrop filter writes.
+fn written_by(op: &BackdropOp) -> PixelBox {
+    let written = whole_pixels(op.output_bounds).within(op.scissor);
+    op.layer_clip_bounds
+        .map_or(written, |shown| written.cut_to(whole_pixels(shown)))
+}
+
+/// Whether an opaque input leaves the pass opaque.
+fn keeps_opaque(pass: &ImageFilterPass) -> bool {
+    match pass {
+        ImageFilterPass::Identity => true,
+        ImageFilterPass::Blur { tile_mode, .. } => *tile_mode != TileMode::Decal,
+        // An erosion may read past the target.
+        ImageFilterPass::Morph { .. }
+        | ImageFilterPass::Lut(_)
+        | ImageFilterPass::ColorMatrix(_)
+        | ImageFilterPass::Resample { .. }
+        | ImageFilterPass::Projective(_)
+        | ImageFilterPass::Program(_) => false,
+    }
+}
+
+/// Whether what is drawn in `mode` can leave an opaque destination translucent.
+const fn lowers_alpha(mode: BlendMode) -> bool {
+    match mode.coverage_class() {
+        CoverageClass::Replacing | CoverageClass::Masking => true,
+        CoverageClass::Absorbing => matches!(mode, BlendMode::DstOut | BlendMode::Xor),
+        CoverageClass::Saturating | CoverageClass::Advanced => false,
+    }
+}
+
+/// Whether `mode` makes a channel of its result from all three of the destination or the source.
+const fn mixes_channels(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity
+    )
+}
+
+/// Where an opaque box paints every pixel in full, less its corners: inside the box that touches
+/// each rounded corner at its middle. `None` for a ring, a box that is turned, and one whose
+/// colour is not opaque.
+fn painted_opaque(rect: &RectInstance) -> Option<PixelBox> {
+    let [across, down, right, up] = rect.transform;
+    let [.., alpha] = rect.color;
+    let is_whole = alpha >= 1.0 && rect.stroke_width == 0.0 && down == 0.0 && right == 0.0;
+    if !is_whole {
+        return None;
+    }
+    let [left, top, right, bottom] =
+        transform_quad_aabb(rect.bounds, rect.transform, rect.transform_translate)?;
+    // Half a chord is shorter than its arc's radius by this part of it. A superellipse leaves
+    // less of its corner out than a circle does.
+    let corner = rect.corner_radii.into_iter().fold(0.0_f32, f32::max)
+        * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    let (inset_x, inset_y) = (corner * across.abs(), corner * up.abs());
+    let held = PixelBox {
+        left: left + inset_x,
+        top: top + inset_y,
+        right: right - inset_x,
+        bottom: bottom - inset_y,
+    };
+    Some(held.rounded_in()).filter(|held| !held.is_empty())
+}
+
+/// The whole pixels a glyph is drawn on texel for texel; `None` for one that is not.
+fn on_the_grid(glyph: &GlyphInstance) -> Option<PixelBox> {
+    let [left, top, width, height] = glyph.dst_rect;
+    let [x, y, _] = glyph.origin;
+    let (left, top) = (left + x, top + y);
+    let on_the_grid =
+        glyph.transform == [1.0, 0.0, 0.0, 1.0] && left.fract() == 0.0 && top.fract() == 0.0;
+    on_the_grid.then_some(PixelBox {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    })
+}
+
+impl DrawSegment {
+    /// Has each glyph of the segment that lies in `place` and under nothing of `mixed` take
+    /// stripes of `order`, and leaves in `place` what the segment's draws make of it.
+    pub(crate) fn settle_text(
+        &mut self,
+        order: SubpixelOrder,
+        place: &mut OpaquePlace,
+        mixed: &[PixelBox],
+    ) {
+        // The boxes of a turned attachment are not where its pixels are.
+        let in_the_root = self.attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        for index in 0..self.runs.len() {
+            let recorded = &self.runs[index];
+            let (kind, form) = (recorded.kind.clone(), recorded.clip.form());
+            match &kind {
+                DrawRun::Rect(range) if in_the_root => {
+                    // A slot or a mask leaves a part of the box, and the instance does not tell.
+                    if !matches!(form, ClipForm::Unclipped | ClipForm::Scissor) {
+                        continue;
+                    }
+                    for (piece, region) in spans_within(&self.rect_scissors, range.clone()) {
+                        for rect in &self.rect_batch.instances[piece] {
+                            if let Some(held) = painted_opaque(rect) {
+                                place.paint(held.within(region.scissor));
+                            }
+                        }
+                    }
+                }
+                DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) if in_the_root => {
+                    for (piece, region) in spans_within(&self.glyph_scissors, range.clone()) {
+                        for glyph in &mut self.glyph_batch.instances[piece] {
+                            let Some(striped) =
+                                glyph.page().and_then(|page| page.in_stripes(Some(order)))
+                            else {
+                                continue;
+                            };
+                            let drawn = on_the_grid(glyph).map(|on| on.within(region.scissor));
+                            if drawn.is_some_and(|drawn| {
+                                place.holds(drawn) && !mixed.iter().any(|under| under.meets(drawn))
+                            }) {
+                                glyph.set_page(striped);
+                                self.takes_stripes = true;
+                            }
+                        }
+                    }
+                }
+                _ if self.lowers_alpha(&kind) => {
+                    place.cut(if in_the_root {
+                        self.ink_of(&kind)
+                    } else {
+                        PixelBox::EVERYWHERE
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether a draw of `run` can leave an opaque destination translucent.
+    fn lowers_alpha(&self, run: &DrawRun) -> bool {
+        match run {
+            DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
+                self.gradient_spans(run)
+                    .any(|(_, span)| lowers_alpha(span.blend))
+            }
+            DrawRun::Tess(range) => self.tess_batches[range.clone()]
+                .iter()
+                .any(|batch| lowers_alpha(batch.pipeline_key.blend_mode())),
+            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => self.resident_mesh_batches
+                [range.clone()]
+            .iter()
+            .any(|batch| lowers_alpha(batch.pipeline_key.blend_mode())),
+            DrawRun::CachedImage(range) => self.cached_images[range.clone()]
+                .iter()
+                .any(|image| lowers_alpha(image.mode)),
+            DrawRun::ShaderFill(range) => self.shader_fills[range.clone()]
+                .iter()
+                .any(|fill| fill.is_mask() || lowers_alpha(fill.blend)),
+            // These are blended over the destination.
+            DrawRun::Rect(_)
+            | DrawRun::EllipticalRect(_)
+            | DrawRun::Circle(_)
+            | DrawRun::Arc(_)
+            | DrawRun::Shadow(_)
+            | DrawRun::ExternalImage(_)
+            | DrawRun::Glyph(_)
+            | DrawRun::GradientGlyph(_) => false,
+        }
+    }
+}

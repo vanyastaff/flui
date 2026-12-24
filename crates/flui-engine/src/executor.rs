@@ -1264,7 +1264,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             generation,
             restoring,
             visibility,
-            color,
+            (color, subpixels),
             (latency, swap_mode, debug_overlays),
             frame,
             queued_at,
@@ -1286,7 +1286,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 state.generation,
                 restoring,
                 state.visibility.take(),
-                state.color.take(),
+                (state.color.take(), state.subpixels.take()),
                 (
                     state.latency.take(),
                     state.swap_mode.take(),
@@ -1350,6 +1350,17 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     retire(None, extra, first);
                 }
                 None => hold_panic(&slot.inbox, caught, first),
+            }
+        }
+        if let Some(order) = subpixels
+            && !died()
+        {
+            let mut caught = FirstPanic::new();
+            if caught
+                .contain(|| backend.set_subpixels(slot.id, order))
+                .is_none()
+            {
+                hold_panic(&slot.inbox, caught, first);
             }
         }
         if let Some(color) = color

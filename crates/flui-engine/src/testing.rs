@@ -462,7 +462,7 @@ use parking_lot::Mutex;
 use flui_foundation::{ManualClock, geometry::DeviceSize, memory::MemoryPressureLevel};
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_painting::paint::TextureId;
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
 
 use crate::{
     FrameLatency, PendingSurface,
@@ -513,6 +513,8 @@ pub enum SlotCall {
     Restore(SlotId),
     /// `set_display_color`.
     DisplayColor(SlotId, DisplayColor),
+    /// `set_subpixels`.
+    Subpixels(SlotId, Option<SubpixelOrder>),
     /// `set_frame_latency`.
     FrameLatency(SlotId, FrameLatency),
     /// `set_swap_mode`.
@@ -1223,6 +1225,7 @@ impl ScriptedSlots {
             SlotCall::Restore(_) => script.restores.pop_front(),
             SlotCall::Release(_)
             | SlotCall::DisplayColor(..)
+            | SlotCall::Subpixels(..)
             | SlotCall::FrameLatency(..)
             | SlotCall::SwapMode(..)
             | SlotCall::NotPresented(..)
@@ -1308,6 +1311,10 @@ impl RasterBackend for ScriptedSlots {
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
         let _none = self.answer(SlotCall::DisplayColor(slot, color));
         Ok(())
+    }
+
+    fn set_subpixels(&mut self, slot: SlotId, order: Option<SubpixelOrder>) {
+        let _none = self.answer(SlotCall::Subpixels(slot, order));
     }
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {

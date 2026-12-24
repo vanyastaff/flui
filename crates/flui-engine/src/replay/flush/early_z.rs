@@ -747,13 +747,15 @@ impl GpuReplay {
                         else {
                             continue;
                         };
+                        let kind = match (table, segment.takes_stripes) {
+                            (None, false) => EarlyZPipeline::Glyph,
+                            (None, true) => EarlyZPipeline::GlyphStripes,
+                            (Some(_), false) => EarlyZPipeline::GlyphClipped,
+                            (Some(_), true) => EarlyZPipeline::GlyphClippedStripes,
+                        };
+                        pass.set_pipeline(pipelines.early_z(device, kind));
                         if let Some(table) = table {
-                            pass.set_pipeline(
-                                pipelines.early_z(device, EarlyZPipeline::GlyphClipped),
-                            );
                             table.bind(2, &mut pass);
-                        } else {
-                            pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::Glyph));
                         }
                         pass.set_bind_group(1, atlas, &[]);
                         &glyphs
@@ -880,6 +882,7 @@ mod tests {
             GlyphPageKind::Color,
             GlyphPageKind::ColorSilhouette,
             GlyphPageKind::Msdf,
+            GlyphPageKind::Stripes,
         ] {
             let page = GlyphPage::new(kind);
             for page in [page, page.silhouette(), page.silhouette().silhouette()] {

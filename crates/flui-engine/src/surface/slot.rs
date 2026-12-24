@@ -13,7 +13,7 @@ use std::sync::Arc;
 use flui_foundation::FrameStamp;
 use flui_foundation::{PresentGrant, SwapMode};
 use flui_layer::{DamageRegion, Scene};
-use flui_platform::{DisplayColor, FramePacing, SurfaceTarget};
+use flui_platform::{DisplayColor, FramePacing, SubpixelOrder, SurfaceTarget};
 
 #[cfg(feature = "testing")]
 use crate::surface::scripted::{AcquireScript, ScriptedAcquire};
@@ -129,6 +129,12 @@ impl Configured {
         (!serves).then_some(room)
     }
 
+    /// Whether each channel of a frame reaches the display as it was drawn, with no
+    /// conversion that makes it from all three.
+    fn shows_channels_unmixed(&self) -> bool {
+        self.color.output() == OutputEncoding::Identity
+    }
+
     /// Whether a frame renders into the retained target and reaches the
     /// surface through the presentation blit.
     fn needs_intermediate(&self) -> bool {
@@ -222,6 +228,8 @@ pub(crate) struct WindowSlot {
     /// or no surface.
     configured: Option<Configured>,
     color: ColorRequest,
+    /// The order of the display's stripes, for text to take; `None` for grayscale text.
+    subpixels: Option<SubpixelOrder>,
     latency: FrameLatency,
     /// The present mode the application asks for and the modes the slot's
     /// surfaces refused (ADR-0462 §1): the slot's, so a resize, a latency
@@ -300,6 +308,7 @@ impl WindowSlot {
                 requested: color,
                 display,
             },
+            subpixels: None,
             latency,
             swap: SwapChoice::new(swap_mode),
             frame: FrameProtocol::new(),
@@ -387,6 +396,7 @@ impl WindowSlot {
                 },
             }),
             color: color.request(),
+            subpixels: None,
             latency: FrameLatency::default(),
             swap: SwapChoice::default(),
             frame: FrameProtocol::new(),
@@ -450,6 +460,7 @@ impl WindowSlot {
                 },
             }),
             color: request,
+            subpixels: None,
             latency: FrameLatency::default(),
             swap: SwapChoice::default(),
             frame: FrameProtocol::new(),
@@ -845,6 +856,23 @@ impl WindowSlot {
         self.configure(gpu)
     }
 
+    /// The stripes of the window's pixels stand in `order` from now on (ADR-0526 §4).
+    pub(crate) fn set_subpixels(&mut self, order: Option<SubpixelOrder>) {
+        if std::mem::replace(&mut self.subpixels, order) != order {
+            self.frame.mark_full_repaint();
+        }
+    }
+
+    /// The stripes the window's text may take: none where a blit mixes the channels on their
+    /// way to the display.
+    pub(crate) fn stripes(&self) -> Option<SubpixelOrder> {
+        let unmixed = self
+            .configured
+            .as_ref()
+            .is_some_and(Configured::shows_channels_unmixed);
+        self.subpixels.filter(|_| unmixed)
+    }
+
     /// The headroom over SDR white the held configuration samples images and
     /// tone-maps for; `None` while the slot is unconfigured.
     pub(crate) fn headroom(&self) -> Option<f32> {
@@ -1079,6 +1107,9 @@ impl WindowSlot {
             return Ok(PresentOutcome::NotShown);
         };
         let needs_intermediate = configured.needs_intermediate() || self.keep_image;
+        let stripes = self
+            .subpixels
+            .filter(|_| configured.shows_channels_unmixed());
         let acquire_phase = Phase::Present.span().entered();
         let acquire_started = web_time::Instant::now();
         // The frame owes the screen its damage from here on: an occluded
@@ -1144,6 +1175,7 @@ impl WindowSlot {
             painter,
             offscreen,
             output: configured.color.output(),
+            stripes,
             scene,
             clear,
         };

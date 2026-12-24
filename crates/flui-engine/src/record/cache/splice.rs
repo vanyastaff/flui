@@ -72,6 +72,7 @@ impl DrawSegment {
             shader_fills: _,
             textured_mesh_vertices: _,
             textured_mesh_indices: _,
+            takes_stripes: _,
             attachment_to_root: _,
             clip_table: _,
             runs: _,

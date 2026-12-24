@@ -903,6 +903,7 @@ fn partial_frame_rect_sized_single_coverage_stroke() {
             painter,
             offscreen: blitter,
             output: OutputEncoding::Identity,
+            stripes: None,
             scene,
             clear: ClearColor::offscreen(scene.version().background()),
         };
