@@ -147,7 +147,7 @@ API, a CLI and MCP.
     - Exploration (`flui_driver::Explore`): steps nobody wrote with what must hold after each, and the
       failing ones shortened to those the failure needs. It starts the app for each of its runs, so it is
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
-      seed.
+      seed. `flui drive explore` runs it over a project's application.
     - `layout.*` and `audit.layout`: exact geometry facts from the render tree and text layout
       (boxes, clips, ink bounds, baselines, colours), assertions such as `to_be_centered_in`, a lint
       for off-centre text, near-miss alignment, uneven gaps, overlap, truncation and contrast, a

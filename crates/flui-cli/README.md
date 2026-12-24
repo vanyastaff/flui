@@ -480,6 +480,30 @@ typed, but it keeps the names a command itself gives, as in
 `--appears name=Saved`. An element named by its handle is then found only by its
 identifier or its role. `--keep-captures` keeps the screenshots alone.
 
+#### Finding what nobody tried
+
+`flui drive explore` needs no running app and no test. It builds the project, starts the app and
+taps, types, swipes and presses keys in it, led towards the code no step has reached yet, until
+something goes wrong: the app panics or hangs, its log tells of a failure, input is left held, or a
+control that offers a press cannot be pressed.
+
+```bash
+flui drive explore                                          # 300 steps, until the first failure
+flui drive explore --for 10m --failures 3                   # longer, and past the first
+flui drive explore --avoid 'name="Sign out"' --seed 7       # leaves a button alone
+flui drive explore -o tests/basket.rs                       # writes what it finds as a Rust test
+```
+
+What it finds is shortened first: the app is started again and again, until no step can be left out.
+It prints the steps that are left, how often they fail, and the taps that did nothing at all, and exits 1
+where it found a failure or the app did not start. With `--json` that is one `drive.exploration` event.
+Ctrl-C ends the search and tells what it found by then. `--example` and `--package` explore another binary
+of the workspace in the directory of its package, with its own identifier, assets and `[platforms]`, and what
+follows `--` is handed to the app.
+
+It opens the app's windows on this desktop and does what the app's buttons do, so start it where that does
+no harm, or name what to leave alone with `--avoid`.
+
 ### Recording
 
 `flui record <file>` writes what a running app's UI runtime applies (its

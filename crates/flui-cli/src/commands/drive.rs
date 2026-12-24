@@ -22,6 +22,7 @@
 
 mod answer;
 mod command;
+mod explore;
 mod flag;
 mod notation;
 mod row;
@@ -70,6 +71,7 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
         Task::Call(call) => make(call, session),
         Task::StartSession(kept) => keep_session(session, &kept),
         Task::Trace(task) => trace::execute(task, session),
+        Task::Explore(asked) => explore::execute(*asked, session),
     }
 }
 

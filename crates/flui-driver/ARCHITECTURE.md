@@ -77,7 +77,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   budget ends is withdrawn too, without waiting for the answer: an app that was stopped reads the
   request and its withdrawal together when it goes on. One loop waits over every transport on the wall
   clock (`Wire`), and looks at its interrupts every 10 ms, events or none; the in-process connection
-  looks once a frame. The interrupts nest: a call ends when any of those around it is raised.
+  looks once a frame. The interrupts nest: a call ends when any of those around it is raised. The wait for
+  an app that starts takes one as well (`Launch::interruptible`), and ends the app.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does

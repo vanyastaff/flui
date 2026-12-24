@@ -205,7 +205,7 @@ impl Driver {
             &launched.token,
             ClientRole::Driver,
             launch.connect_timeout(),
-            &Interrupt::new(),
+            launch.interrupt(),
             &mut || process.is_running(),
         );
         match connected {
@@ -217,6 +217,8 @@ impl Driver {
                 AGENT_REPLY + SOCKET_MARGIN,
             )
             .waiting_for_a_window(launch.connect_timeout())),
+            // The app may start still: nobody waits to hear how it ended.
+            Err(error) if launch.interrupt().is_raised() => Err(error),
             Err(error) => match process.exit_code() {
                 Some(code) => Err(Error::process_gone(
                     format!(
@@ -690,6 +692,17 @@ impl Driver {
         self.run_then(run, |driver| {
             driver.interrupts.pop();
         })
+    }
+
+    /// Withdraw every call from here on once `interrupt` is raised, as [`Self::interruptible`] does for a
+    /// piece of work.
+    pub(crate) fn withdraws_at(&mut self, interrupt: Interrupt) {
+        self.interrupts.push(interrupt);
+    }
+
+    /// Whether whoever waits for the calls being made has stopped.
+    pub(crate) fn is_interrupted(&self) -> bool {
+        self.interrupts.iter().any(Interrupt::is_raised)
     }
 
     /// Run `run`, whose calls are made though nobody waits for the driver's any more: each has a

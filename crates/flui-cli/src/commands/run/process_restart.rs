@@ -51,11 +51,26 @@ pub(super) struct ProcessRestart {
 }
 
 /// A build that succeeded, with its executable staged.
-struct Built {
+pub(super) struct Built {
     executable: BuiltExecutable,
     staged: StagedExecutable,
     /// The project's platform floors the build compiled against, which the app starts with.
     floors: Vec<(&'static str, String)>,
+}
+
+impl Built {
+    /// The copy a process runs.
+    pub(super) fn program(&self) -> &Path {
+        &self.staged.path
+    }
+
+    /// The command that starts it, with the libraries of `toolchain` and the platform floors it was
+    /// compiled against.
+    pub(super) fn command(&self, toolchain: Option<&Path>) -> Command {
+        let mut cmd = launch::command(&self.staged.path, &self.executable, toolchain);
+        cmd.envs(self.floors.iter().map(|(name, value)| (*name, value)));
+        cmd
+    }
 }
 
 impl ReloadStrategy for ProcessRestart {
@@ -146,16 +161,15 @@ impl ProcessRestart {
     /// why. The floors are read before each build, so an edit of `flui.toml` the run cannot honour
     /// leaves the running app in place.
     fn build(&mut self) -> Result<Built, Diagnostics> {
+        let root = here()?;
         let staging = &mut self.staging;
-        let mut outcome = Err(Diagnostics::new());
-        timed_build(|| {
-            outcome = project_floors().and_then(|floors| {
-                run_cargo_build(&self.build, &floors, self.profile.as_deref(), self.verbose)
-                    .and_then(|built| stage(staging, built, floors))
-            });
-            outcome.is_ok()
-        });
-        outcome
+        build_staged(
+            &self.build,
+            &root,
+            self.profile.as_deref(),
+            self.verbose,
+            staging,
+        )
     }
 
     /// Show `state` over the running app's windows, unless `--no-build-overlay`.
@@ -172,8 +186,7 @@ impl ProcessRestart {
             .toolchain_libraries
             .get_or_init(launch::toolchain_libraries)
             .as_deref();
-        let mut cmd = launch::command(&built.staged.path, &built.executable, toolchain);
-        cmd.envs(built.floors.iter().map(|(name, value)| (*name, value)));
+        let mut cmd = built.command(toolchain);
         if let Some(session) = &self.agent {
             session.next_run().apply(&mut cmd);
         }
@@ -193,28 +206,72 @@ impl ProcessRestart {
     }
 }
 
-/// The host floors of the project in the current directory, as the environment the build and the
-/// app take; a `flui.toml` FLUI cannot honour is reported and answers no diagnostics.
-fn project_floors() -> Result<Vec<(&'static str, String)>, Diagnostics> {
-    std::env::current_dir()
-        .map_err(CliError::from)
-        .and_then(|root| crate::config::project_floors(&root))
-        .map(|floors| floors.host_cargo_env())
-        .map_err(|error| {
-            let _ = ui::error(error.to_string());
-            Diagnostics::new()
-        })
+/// The current directory, a run's project; that it cannot be read is reported and answers no diagnostics.
+fn here() -> Result<PathBuf, Diagnostics> {
+    std::env::current_dir().map_err(|error| reported(&error.into()))
 }
 
-/// Runs `cargo build` of the application against the project's host `floors`.
+fn reported(error: &CliError) -> Diagnostics {
+    let _ = ui::error(error.to_string());
+    Diagnostics::new()
+}
+
+/// The host floors of the project at `root`, as the environment the build and the app take; a
+/// `flui.toml` FLUI cannot honour is reported and answers no diagnostics.
+fn project_floors(root: &Path) -> Result<Vec<(&'static str, String)>, Diagnostics> {
+    crate::config::project_floors(root)
+        .map(|floors| floors.host_cargo_env())
+        .map_err(|error| reported(&error))
+}
+
+/// Builds `build` in `root`, whose cargo configuration and `flui.toml` it follows, and stages what was
+/// built, saying how long that took.
+///
+/// # Errors
+///
+/// As [`ProcessRestart::build`].
+pub(super) fn build_staged(
+    build: &DesktopBuild,
+    root: &Path,
+    profile: Option<&str>,
+    verbose: bool,
+    staging: &mut Option<Staging>,
+) -> Result<Built, Diagnostics> {
+    let mut outcome = Err(Diagnostics::new());
+    timed_build(|| {
+        outcome = project_floors(root).and_then(|floors| {
+            run_cargo_build(build, root, &floors, profile, verbose)
+                .and_then(|built| stage(staging, built, floors))
+        });
+        outcome.is_ok()
+    });
+    outcome
+}
+
+/// Runs `cargo build` of the application in `root` against the project's host `floors`.
 fn run_cargo_build(
     build: &DesktopBuild,
+    root: &Path,
     floors: &[(&'static str, String)],
     profile: Option<&str>,
     verbose: bool,
 ) -> Result<BuiltExecutable, Diagnostics> {
     let mut cmd = Command::new("cargo");
-    cmd.arg("build");
+    cmd.arg("build").current_dir(root);
+    // Relative to where this command runs, as every other cargo of its caller reads it, not to `root`; one
+    // that begins with a part cargo fills in, `{workspace-root}`, is relative to nothing.
+    for name in [
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+    ] {
+        if let Some(directory) = std::env::var_os(name)
+            && !directory.as_encoded_bytes().starts_with(b"{")
+            && let Ok(directory) = std::path::absolute(directory)
+        {
+            cmd.env(name, directory);
+        }
+    }
 
     if let Some(prof) = profile {
         cmd.args(["--profile", prof]);

@@ -50,6 +50,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
 
+pub(super) mod built_app;
 mod dev_dylib;
 pub(crate) use dev_dylib::image_compile;
 mod app_output;
@@ -100,7 +101,8 @@ pub(crate) fn execute(
     }
 
     let selected = application_target()?;
-    crate::config::sync_app_id_env_for_current_project()?;
+    let root = std::env::current_dir().context("failed to resolve application directory")?;
+    crate::config::sync_app_id_env_of_project_at(&root)?;
 
     let target = resolve_target(device.as_deref())?;
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;

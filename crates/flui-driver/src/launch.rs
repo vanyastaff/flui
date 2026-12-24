@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, MIN_TOKEN_LEN, TOKEN_ENV};
 
 use crate::error::{Error, Result};
+use crate::interrupt::Interrupt;
 use crate::lane::tool;
 
 /// How long a launched app may take to bind its endpoint.
@@ -57,6 +58,9 @@ pub struct Launch {
     pub(crate) target: Target,
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
+    current_dir: Option<PathBuf>,
+    is_quiet: bool,
+    interrupt: Interrupt,
     connect_wait: Duration,
     #[cfg(feature = "chrome")]
     viewport: (u32, u32),
@@ -82,6 +86,9 @@ impl Launch {
             target: Target::Artifact(artifact),
             args: Vec::new(),
             env: Vec::new(),
+            current_dir: None,
+            is_quiet: false,
+            interrupt: Interrupt::new(),
             connect_wait: CONNECT_WAIT,
             #[cfg(feature = "chrome")]
             viewport: (800, 600),
@@ -139,10 +146,36 @@ impl Launch {
         self
     }
 
+    /// Start the app in `directory`; in the caller's own when not named. An executable named by a relative path
+    /// is looked for as [`Command::current_dir`] says, so name it by an absolute one.
+    pub fn current_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.current_dir = Some(directory.into());
+        self
+    }
+
+    /// Throw away what the app writes to its standard output and error, which it otherwise writes to the
+    /// caller's: for one that is started many times over.
+    pub fn quiet(mut self) -> Self {
+        self.is_quiet = true;
+        self
+    }
+
     /// Give the app `wait` to bind its endpoint; 30 s when not named.
     pub fn connect_wait(mut self, wait: Duration) -> Self {
         self.connect_wait = wait;
         self
+    }
+
+    /// Wait for the app to start no longer once `interrupt` is raised: [`Driver::launch`](crate::Driver::launch)
+    /// ends the app and answers with an error. The build of an example and the start of a browser go on to
+    /// their own ends.
+    pub fn interruptible(mut self, interrupt: &Interrupt) -> Self {
+        self.interrupt = interrupt.clone();
+        self
+    }
+
+    pub(crate) const fn interrupt(&self) -> &Interrupt {
+        &self.interrupt
     }
 
     pub(crate) fn connect_timeout(&self) -> Duration {
@@ -212,6 +245,12 @@ impl Launch {
             .env(TOKEN_ENV, &token)
             .env(EXIT_ON_DISCONNECT_ENV, "1")
             .stdin(Stdio::null());
+        if let Some(directory) = &self.current_dir {
+            command.current_dir(directory);
+        }
+        if self.is_quiet {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
         let endpoint = place.address.clone();
         Ok(Launched {
             endpoint,

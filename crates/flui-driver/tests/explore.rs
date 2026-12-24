@@ -7,13 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use flui_driver::explore::{Act, Exploration, Explore, Found, Gesture, Mix, Step, Violation};
+use flui_driver::explore::{
+    Act, Exploration, Explore, Found, Gesture, Mix, Progress, Step, Violation,
+};
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::input::Direction;
 use flui_driver::protocol::log::LogEntryKind;
 use flui_driver::protocol::tree::Tree;
 use flui_driver::trace::CodegenOptions;
-use flui_driver::{Driver, Error, Launch, Locator, Window};
+use flui_driver::{Driver, Error, Interrupt, Launch, Locator, Window};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, StatelessView, ViewState, WindowHandle};
 use flui_widgets::prelude::{HitTestBehavior, SemanticsRole};
@@ -1281,4 +1283,73 @@ fn an_exploration_keeps_to_what_it_is_given() {
         .run()
         .expect("the shop is explored");
     assert_eq!((timed.steps, timed.launches), (0, 1), "{timed}");
+}
+
+/// Whoever waits for an exploration stops it: it takes no other step, and a failure being shortened then is
+/// answered as short as it was by then.
+#[test]
+fn an_interrupted_exploration_answers_what_it_has() {
+    let stops_at = |defect, is_enough: fn(&Progress) -> bool| {
+        let interrupt = Interrupt::new();
+        let word = interrupt.clone();
+        let mut last = None;
+        let explored = shop(defect)
+            .steps(1000)
+            .interruptible(&interrupt)
+            .watch(|progress| {
+                last = Some(*progress);
+                if is_enough(progress) {
+                    word.raise();
+                }
+            })
+            .run()
+            .expect("what it has");
+        let why = explored.cut_short.as_deref().unwrap_or_default();
+        assert!(why.contains("interrupted"), "{explored}");
+        (explored, last.expect("the exploration was watched"))
+    };
+    let (searched, last) = stops_at(Defect::Nothing, |progress| progress.steps == 7);
+    assert_eq!((searched.steps, last.steps), (7, 7), "{searched}");
+    assert!(searched.is_clean(), "{searched}");
+
+    let (shortened, last) = stops_at(Defect::EmptyingThree, |progress| {
+        progress.shortening.is_some()
+    });
+    let [found] = shortened.found.as_slice() else {
+        panic!("one failure: {shortened}");
+    };
+    assert_eq!((last.failures, found.again.runs), (1, 0), "{shortened}");
+    assert!(!found.is_minimal, "{shortened}");
+    assert_eq!(last.shortening, Some(found.steps.len()), "{shortened}");
+}
+
+/// A call an interrupt withdrew answers as one of an app that hangs does, and a condition that asked it fails:
+/// neither says anything of the app.
+#[test]
+fn what_an_interrupt_withdrew_is_no_failure() {
+    let interrupt = Interrupt::new();
+    let explored = shop(Defect::Nothing)
+        .interruptible(&interrupt)
+        .holds("the window can be read", |window| {
+            interrupt.raise();
+            window.read().map(drop).map_err(|error| error.to_string())
+        })
+        .run()
+        .expect("what it has");
+    assert!(explored.is_clean(), "{explored}");
+    assert!(explored.cut_short.is_some(), "{explored}");
+}
+
+/// What fails for a person who has a keyboard alone is found by keys alone.
+#[test]
+fn a_keyboard_alone_finds_what_it_reaches() {
+    let explored = shop(Defect::EmptyingThree)
+        .mix(Mix::KEYBOARD)
+        .steps(800)
+        .run()
+        .expect("the shop is explored");
+    println!("{explored}");
+    let steps = &found(&explored).steps;
+    let is_key = |step: &Step| matches!(step.act, Act::Press(_));
+    assert!(steps.iter().all(is_key), "{explored}");
 }
