@@ -187,8 +187,8 @@ fn a_geometry_observer_reports_nothing_when_nothing_changed() {
 }
 
 /// An animation beside the observer runs frames that each produce and apply a
-/// scene, which every live watch is compared against, and none of them
-/// moves the child, so the observer's callback runs in none of them.
+/// scene, and none of them moves the child, so the observer's callback runs in
+/// none of them.
 #[test]
 fn an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame() {
     let reports = Reports::default();

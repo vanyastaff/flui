@@ -8,20 +8,24 @@
 //! its size, where it stands (its origin and the map from its space into the
 //! window, which a scroll or a transform above it moves), and the part of the
 //! window the clips on its chain leave it, including after a relayout no build
-//! caused. A [`LeaderWatch`] is that signal: the owner compares each live
-//! watch against the scene version each painted frame is applied as and
-//! queues only the watches whose value changed into the frame's post-frame
-//! lane. A steady layout queues nothing and requests no frame.
+//! caused. A [`LeaderWatch`] is that signal: in the scene version each painted
+//! frame is applied as, the owner reads the live watches whose leader stands
+//! under what the version changed, and queues only those whose value is another
+//! into the frame's post-frame lane. A steady layout queues nothing and requests
+//! no frame.
 
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
 use flui_foundation::ListenerCallback;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Point, Rect, Size};
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver};
-use flui_layer::{LayerLink, SceneVersion};
+use flui_layer::{LayerLink, SceneVersion, WatchedLeaders};
 use flui_scheduler::PostFrameHandle;
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 /// A leader's geometry in a committed frame, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,6 +78,8 @@ pub struct LeaderWatch(Rc<WatchEntry>);
 
 struct WatchEntry {
     link: LayerLink,
+    /// Its place among the watches of its pipeline, in the order they were made.
+    place: u64,
     geometry: Cell<Option<LeaderGeometry>>,
     /// Incremented each time the leader leaves the painted scene (`Some` to
     /// `None`), so listeners whose delivery was deferred past an offstage round
@@ -84,6 +90,7 @@ struct WatchEntry {
     queued: Cell<bool>,
     lane: PostFrameHandle,
     notifier: ChangeNotifier,
+    watches: Weak<LeaderWatches>,
 }
 
 impl LeaderWatch {
@@ -135,41 +142,87 @@ impl Listenable for LeaderWatch {
 /// the last applied version, so a watch made later starts from its leaders.
 #[derive(Default)]
 pub(crate) struct LeaderWatches {
-    entries: RefCell<Vec<Weak<WatchEntry>>>,
-    /// Scratch buffer reused by [`Self::check`] so steady-state scene
-    /// applications allocate nothing; drained before returning so no
-    /// `Rc<WatchEntry>` is retained past the pass.
-    scratch: RefCell<Vec<Rc<WatchEntry>>>,
+    live: RefCell<LiveWatches>,
+    /// The links of the watches that ended since the live ones were last
+    /// touched: a watch ends wherever its last clone drops.
+    ended: RefCell<Vec<LayerLink>>,
     /// The last applied version, with the scale and the window size it was
     /// applied at.
     committed: RefCell<Option<(SceneVersion, DevicePixelRatio, Size<f64>)>>,
+    #[cfg(feature = "testing")]
+    pub(crate) probes: crate::testing::LeaderWatchTotals,
+}
+
+#[derive(Default)]
+struct LiveWatches {
+    /// The watches of each link, which [`Self::leaders`] watches.
+    of_link: FxHashMap<LayerLink, SmallVec<[Weak<WatchEntry>; 1]>>,
+    leaders: WatchedLeaders,
+    /// How many watches were ever made: the place of the next one among them.
+    made: u64,
+    /// The watches a check reads, empty between two and kept for its room.
+    reading: Vec<Rc<WatchEntry>>,
+}
+
+impl LiveWatches {
+    /// Lets go of the watches of `links` that ended, and of each leader left
+    /// with none.
+    fn let_go(&mut self, links: impl Iterator<Item = LayerLink>) {
+        for link in links {
+            let Entry::Occupied(mut entries) = self.of_link.entry(link) else {
+                continue;
+            };
+            entries.get_mut().retain(|entry| entry.strong_count() > 0);
+            if entries.get().is_empty() {
+                entries.remove();
+                self.leaders.unwatch(link);
+            }
+        }
+    }
 }
 
 impl LeaderWatches {
-    pub(crate) fn watch(&self, link: LayerLink, lane: PostFrameHandle) -> LeaderWatch {
-        let entry =
-            Rc::new(WatchEntry {
-                link,
-                geometry: Cell::new(self.committed.borrow().as_ref().and_then(
-                    |(version, dpr, window)| leader_geometry(version, link, *dpr, *window),
-                )),
-                absence_epoch: Cell::new(0),
-                queued: Cell::new(false),
-                lane,
-                notifier: ChangeNotifier::new(),
-            });
-        let mut entries = self.entries.borrow_mut();
-        entries.retain(|entry| entry.strong_count() > 0);
-        entries.push(Rc::downgrade(&entry));
+    pub(crate) fn watch(self: &Rc<Self>, link: LayerLink, lane: PostFrameHandle) -> LeaderWatch {
+        let geometry = self
+            .committed
+            .borrow()
+            .as_ref()
+            .and_then(|(version, dpr, window)| leader_geometry(version, link, *dpr, *window));
+        let mut live = self.live.borrow_mut();
+        live.let_go(self.ended.borrow_mut().drain(..));
+        let place = live.made;
+        live.made += 1;
+        let entry = Rc::new(WatchEntry {
+            link,
+            place,
+            geometry: Cell::new(geometry),
+            absence_epoch: Cell::new(0),
+            queued: Cell::new(false),
+            lane,
+            notifier: ChangeNotifier::new(),
+            watches: Rc::downgrade(self),
+        });
+        live.leaders.watch(link);
+        live.of_link
+            .entry(link)
+            .or_default()
+            .push(Rc::downgrade(&entry));
         LeaderWatch(entry)
     }
 
-    /// Reads the leaders of `version`, the scene a frame's paint was just
-    /// applied as at `device_pixel_ratio` in a window of `window` logical
-    /// pixels (the root's laid-out size), and queues a delivery for each live
-    /// watch whose logical geometry changed by more than rounding
-    /// ([`same_reading`]): a watch whose reading is the same keeps the value
-    /// it holds. Runs no user code: listeners run in the post-frame lane.
+    /// Reads the leaders `version` may draw elsewhere than the scene before
+    /// it: the scene a frame's paint was just applied as, at
+    /// `device_pixel_ratio` in a window of `window` logical pixels (the
+    /// root's laid-out size), and every leader where one of those two changed.
+    /// Queues a delivery for each live watch whose logical geometry changed by
+    /// more than rounding ([`same_reading`]): a watch whose reading is the
+    /// same keeps the value it holds. Watches are read and queued in the order
+    /// they were made.
+    ///
+    /// Listeners run in the post-frame lane, but the scheduler's hook for a
+    /// scheduled frame and a `tracing` subscriber run here. The version is held
+    /// last, so when one of them panics the next check finds that the watched
+    /// leaders were told of another version than the one held, and reads them all.
     #[must_use = "the replaced version drops its annotations, user code"]
     pub(crate) fn check(
         &self,
@@ -177,49 +230,90 @@ impl LeaderWatches {
         device_pixel_ratio: DevicePixelRatio,
         window: Size<f64>,
     ) -> Option<SceneVersion> {
-        let mut live = self.scratch.borrow_mut();
-        live.clear();
-        {
-            let mut entries = self.entries.borrow_mut();
-            entries.retain(|entry| entry.strong_count() > 0);
-            live.extend(entries.iter().filter_map(Weak::upgrade));
-        }
-        for entry in live.drain(..) {
-            let geometry = leader_geometry(version, entry.link, device_pixel_ratio, window);
-            let previous = entry.geometry.get();
-            if same_reading(previous, geometry) {
-                continue;
-            }
-            if previous.is_some() && geometry.is_none() {
-                entry
-                    .absence_epoch
-                    .set(entry.absence_epoch.get().wrapping_add(1));
-            }
-            entry.geometry.set(geometry);
-            if entry.queued.replace(true) {
-                continue;
-            }
-            let delivered = Rc::downgrade(&entry);
-            let scheduled = entry.lane.schedule(move |_| {
-                if let Some(entry) = delivered.upgrade() {
-                    entry.queued.set(false);
-                    entry.notifier.notify_listeners();
+        let mut reading = {
+            let held = self.committed.borrow();
+            let mut live = self.live.borrow_mut();
+            live.let_go(self.ended.borrow_mut().drain(..));
+            let LiveWatches {
+                of_link,
+                leaders,
+                reading,
+                ..
+            } = &mut *live;
+            let moved = leaders.moved(held.as_ref().map(|(before, ..)| before), version);
+            let surface = held.as_ref().map(|&(_, ratio, size)| (ratio, size));
+            if surface == Some((device_pixel_ratio, window)) {
+                for link in moved {
+                    let watches = of_link.get(&link).into_iter().flatten();
+                    reading.extend(watches.filter_map(Weak::upgrade));
                 }
-            });
-            if let Err(error) = scheduled {
-                entry.queued.set(false);
-                tracing::warn!(
-                    ?error,
-                    link = entry.link.id(),
-                    "LeaderWatch: the post-frame lane is closed; the change is not delivered",
-                );
+            } else {
+                drop(moved);
+                reading.extend(of_link.values().flatten().filter_map(Weak::upgrade));
             }
+            std::mem::take(reading)
+        };
+        reading.sort_unstable_by_key(|entry| entry.place);
+        for entry in reading.drain(..) {
+            #[cfg(feature = "testing")]
+            self.probes.leader_read();
+            entry.take(leader_geometry(
+                version,
+                entry.link,
+                device_pixel_ratio,
+                window,
+            ));
         }
+        self.live.borrow_mut().reading = reading;
         // The version replaced goes back to the caller, which drops it once
         // no pipeline borrow is held: an annotation's `Drop` is user code.
-        self.committed
-            .replace(Some((version.clone(), device_pixel_ratio, window)))
-            .map(|(previous, _, _)| previous)
+        let previous =
+            self.committed
+                .borrow_mut()
+                .replace((version.clone(), device_pixel_ratio, window));
+        previous.map(|(previous, _, _)| previous)
+    }
+}
+
+impl WatchEntry {
+    /// Holds `geometry`, the reading of a scene just applied, where it is
+    /// another than the one held, and queues its delivery.
+    fn take(self: &Rc<Self>, geometry: Option<LeaderGeometry>) {
+        let previous = self.geometry.get();
+        if same_reading(previous, geometry) {
+            return;
+        }
+        if previous.is_some() && geometry.is_none() {
+            self.absence_epoch
+                .set(self.absence_epoch.get().wrapping_add(1));
+        }
+        self.geometry.set(geometry);
+        if self.queued.replace(true) {
+            return;
+        }
+        let delivered = Rc::downgrade(self);
+        let scheduled = self.lane.schedule(move |_| {
+            if let Some(entry) = delivered.upgrade() {
+                entry.queued.set(false);
+                entry.notifier.notify_listeners();
+            }
+        });
+        if let Err(error) = scheduled {
+            self.queued.set(false);
+            tracing::warn!(
+                ?error,
+                link = self.link.id(),
+                "LeaderWatch: the post-frame lane is closed; the change is not delivered",
+            );
+        }
+    }
+}
+
+impl Drop for WatchEntry {
+    fn drop(&mut self) {
+        if let Some(watches) = self.watches.upgrade() {
+            watches.ended.borrow_mut().push(self.link);
+        }
     }
 }
 
@@ -245,7 +339,7 @@ fn leader_geometry(
     let scale = device_pixel_ratio.get();
     let logical = |value: f64| value / scale;
     let placement = version.leader_placement(link);
-    // Every watch is read each frame that paints, so the chain is walked once:
+    // Every leader under a scroll is read each frame of it, so the chain is walked once:
     // the origin is where the placement's map puts the leader's corner. A clip
     // with no rect on the surface refuses the placement and not the origin,
     // which is then read over the chain on its own.

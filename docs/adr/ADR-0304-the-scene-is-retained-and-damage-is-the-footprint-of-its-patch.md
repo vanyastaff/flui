@@ -58,6 +58,7 @@
   its sides keeps the pixels beside the corner of what it shows, as does a box a display list cut by
   its own clips, whose extent took no account of them. §9's walk steps over effects with
   what they hold and over blocks of siblings of every kind; it stepped over blocks of chunks alone.
+  2026-12-24: §7 reads the watched leaders the patch may have moved, and no longer each of them.
 
 ## Context and problem statement
 
@@ -581,9 +582,10 @@ the patch where it now freezes the per-frame tree
 overlay, republished when the overlay's numbers change; the overlay-style probe, input regions,
 leader watches and follower hit-test placement read the applied version. The runtime reports it to
 `PipelineOwner::scene_applied`, which reads off it each follower's transform for hit-testing and
-input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and each
-watched leader's geometry (`leader_size`, `leader_origin`, and `leader_placement`, the map onto
-the surface and the clips on its chain); the runtime then probes the overlay
+input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and the
+geometry of the watched leaders the patch may have moved (`WatchedLeaders`, which compares the
+version with the one before it; `leader_size`, `leader_origin`, and `leader_placement`, the map
+onto the surface and the clips on its chain); the runtime then probes the overlay
 style (`SceneVersion::find_annotation`) and collects the input regions. A device-pixel-ratio
 change re-records every chunk,
 as the captures are dropped today (`paint.rs:116-120`), and changes the root placement:
