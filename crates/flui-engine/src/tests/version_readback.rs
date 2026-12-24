@@ -2138,12 +2138,12 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
 }
 
 /// Rows of a background, a dot and a label under a rounded clip draw rect,
-/// circle, glyph, rect, and so on through the clipped pipelines. Each clipped
-/// rect after a glyph run binds the empty group 1 of its layout
-/// (`PipelineSet::shape_group_one`): with no group there, wgpu-core does not
-/// rebind the clip table after the glyph layout, and on D3D12 the rect reads
-/// the glyph atlas's descriptor table as its clip table (WARP removes the
-/// device).
+/// circle, glyph, rect, and so on through the clipped pipelines, for each
+/// background lies over the row before it. Each clipped rect after a glyph run
+/// binds the empty group 1 of its layout (`PipelineSet::shape_group_one`): with
+/// no group there, wgpu-core does not rebind the clip table after the glyph
+/// layout, and on D3D12 the rect reads the glyph atlas's descriptor table as its
+/// clip table (WARP removes the device).
 #[test]
 fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
     use crate::device::encoder::GpuWork;
@@ -2155,7 +2155,7 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
         let mut writer = owner.writer();
         chunk_of(&mut writer, 2, |canvas| {
             for row in 0..3_u8 {
-                let top = 8.0 + 40.0 * f64::from(row);
+                let top = 8.0 + 16.0 * f64::from(row);
                 canvas.draw_rect(
                     Rect::from_xywh(4.0, top, 112.0, 32.0),
                     &Paint::fill(Color::rgba(230, 230, 240, 200)),

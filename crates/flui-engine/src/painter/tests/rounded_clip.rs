@@ -877,19 +877,20 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
         paint::{Shader, TileMode},
     };
 
+    type Kind = (&'static str, fn(&mut FramePainter, Rect<f64>, Paint));
+
     const SIZE: u32 = 64;
-    let mut stage = Stage::new((SIZE, SIZE));
-    let card = Rect::from_ltrb(8.0, 8.0, 56.0, 56.0);
-    let red = Paint::fill(Color::RED);
-    let kinds: [(&str, &dyn Fn(&mut FramePainter)); 5] = [
-        ("a rectangle", &|painter| painter.draw_rect(card, &red)),
-        ("a rounded box", &|painter| {
+    const KINDS: [Kind; 5] = [
+        ("a rectangle", |painter, card, red| {
+            painter.draw_rect(card, &red);
+        }),
+        ("a rounded box", |painter, card, red| {
             painter.draw_rrect(RRect::from_rect_circular(card, 1.0), &red);
         }),
-        ("a circle", &|painter| {
+        ("a circle", |painter, _, red| {
             painter.draw_circle(Point::new(32.0, 32.0), 40.0, &red);
         }),
-        ("a gradient", &|painter| {
+        ("a gradient", |painter, card, red| {
             let across = Shader::linear_gradient(
                 Offset::new(8.0, 0.0),
                 Offset::new(56.0, 0.0),
@@ -897,9 +898,9 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
                 None,
                 TileMode::Clamp,
             );
-            painter.draw_rect(card, &red.clone().with_shader(across));
+            painter.draw_rect(card, &red.with_shader(across));
         }),
-        ("a shadow", &|painter| {
+        ("a shadow", |painter, card, _| {
             painter.draw_box_shadow(
                 RRect::from_rect_circular(card.inflate(8.0, 8.0), 0.0),
                 BoxShadowSide::Outer,
@@ -909,7 +910,9 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
             );
         }),
     ];
-    for (kind, draw) in kinds {
+    let mut stage = Stage::new((SIZE, SIZE));
+    let card = Rect::from_ltrb(8.0, 8.0, 56.0, 56.0);
+    for (kind, draw) in KINDS {
         let rendered = stage
             .frame(|painter| {
                 painter.draw_rect(
@@ -918,7 +921,7 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
                 );
                 painter.save();
                 painter.clip_rrect(RRect::from_rect_circular(card, 24.0), Clip::AntiAlias);
-                draw(painter);
+                draw(painter, card, Paint::fill(Color::RED));
                 painter.restore();
             })
             .expect("a card fits a frame");
