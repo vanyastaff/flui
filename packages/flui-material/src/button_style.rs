@@ -66,7 +66,7 @@ use crate::shape::MaterialShape;
 ///
 /// `text_style`, `background_color`, `foreground_color`,
 /// `overlay_color`, `elevation`, `padding`, `minimum_size`, `fixed_size`,
-/// `maximum_size`, `side`, `shape`, `alignment` — the twelve slots every M3 default table
+/// `maximum_size`, `side`, `shape`, `alignment`: the twelve slots every M3 default table
 /// in the button family populates.
 ///
 /// Named omissions, not silently dropped:
