@@ -33,6 +33,7 @@ struct VertexOutput {
     @location(8) @interpolate(flat) ramp: vec3<u32>, // [flags, stop count, first stop]
     @location(9) @interpolate(flat) geometry: vec4<f32>,
     @location(10) @interpolate(flat) focal: vec4<f32>,
+    @location(11) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -66,6 +67,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.color = instance.color;
 
     out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.clip_id, world_pos);
     out.clip_id = instance.clip_id;
     out.edge_bias = instance.atlas.w;
 
@@ -84,7 +86,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv_fwidth = fwidth(in.uv);
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     var color = in.color;
     if ((in.page & GLYPH_GRADIENT) != 0u) {
         let gradient = GradientHeader(1.0, in.box_size, in.ramp, in.geometry, in.focal);

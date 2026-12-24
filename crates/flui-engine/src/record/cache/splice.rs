@@ -615,6 +615,7 @@ impl DrawSegment {
                             clip: ambient.chain.clone(),
                             single_coverage_steps,
                             ink,
+                            uncut: false,
                         },
                     );
                 }

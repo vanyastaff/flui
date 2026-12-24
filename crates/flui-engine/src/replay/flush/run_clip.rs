@@ -23,6 +23,10 @@ pub(super) fn run_clip(
     run: &RecordedRun,
 ) -> ClipForm {
     let form = run.clip.form_through(segment.attachment_to_root);
+    if form == ClipForm::Slot && run.uncut {
+        // The clip holds its draws, whose scissors say the rest of the chain.
+        return ClipForm::Scissor;
+    }
     let reads_slot = match run.kind {
         DrawRun::ShaderFill(_) => true,
         _ => !run_needs_portable(device, segment, run),
