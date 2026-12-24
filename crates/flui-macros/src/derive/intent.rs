@@ -344,7 +344,7 @@ fn description(attrs: &[Attribute]) -> String {
     });
     let mut description = String::new();
     for line in lines.flat_map(|text| {
-        text.lines()
+        text.split('\n')
             .map(|line| line.trim().to_owned())
             .collect::<Vec<_>>()
     }) {
