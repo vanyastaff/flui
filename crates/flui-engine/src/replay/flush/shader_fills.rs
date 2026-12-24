@@ -325,7 +325,8 @@ impl GpuReplay {
         if let Some(textures) = self.image_bindings.of_program(&read) {
             return Ok(Some((textures, block)));
         }
-        ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
+        // Five views, the widest group a draw binds.
+        ctx.resources.reserve_prepared(PreparedCost::objects(2))?;
         ctx.encoder.count_bind_group_creations(1);
         let textures = program_textures(ctx.device, pipelines, &images, None);
         self.image_bindings.keep_of_program(read, textures.clone());

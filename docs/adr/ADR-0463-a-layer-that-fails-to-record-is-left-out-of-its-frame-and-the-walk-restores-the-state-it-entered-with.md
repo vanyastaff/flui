@@ -90,8 +90,8 @@ at the fault.
 On a fault, `finish` rewinds to the entry: the compositor layers the scope opened are taken off
 without compositing (`LayerCompositor::abandon_top`), each giving back the parent segment and
 draw order it saved, the suppressed count goes back, the draw order is truncated to the entry's
-length (when a seal moved the entry's segment into the draw order, which a full clip table or a
-shader fill does, that segment is taken back as the open one), every arena and tail of the open
+length (when a seal moved the entry's segment into the draw order, which a full clip table
+does, that segment is taken back as the open one), every arena and tail of the open
 segment is truncated to its mark (`DrawSegment::rewind` beside the capture's slicing), which
 gives back the budget's charges for what it truncated, and the state stack and the walk's
 scopes are reinstalled as they were. Clip-table entries the list added stay unreferenced and go

@@ -137,7 +137,7 @@ Targets, each held by a test in Confirmation:
   `GeometryError::VertexIndexOutOfRange` fault of the mesh's display list, which leaves that
   list out of the frame (ADR-0463 §2).
 - A paint whose shader is `Shader::Image` draws the mesh as a shader fill of the image shader
-  (`ShaderFillMesh::Textured`, vertex entry `vs_textured_mesh`): each vertex carries its position,
+  (`ShaderFillGeometry::TexturedMesh`, vertex entry `vs_textured_mesh`): each vertex carries its position,
   its texture coordinate (its position where the mesh has none, as in Flutter) and its colour,
   premultiplied. `VertexBlendMode` combines the vertex colour (the destination) with the sample (the
   source) per fragment; the paint's blend mode then lays the result on the canvas. With no colours

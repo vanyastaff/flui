@@ -272,7 +272,7 @@ fn fragment_program_renders_exact_path_mesh_under_clip_path_and_advanced_blend()
     assert_eq!(
         pixel_at(&pixels, 64, 46, 52),
         [255, 255, 255, 255],
-        "ClipPath must clip ShaderFillOp"
+        "ClipPath must clip a program's fill"
     );
 }
 

@@ -7,5 +7,5 @@
 
 ### Fixed
 
-- **`flui-engine`**: `DrawBatcher::fill_past_box` and `ShaderFillOp` record on the stack without
+- **`flui-engine`**: a clipped fill by a fragment program, and one past its box, record without
   warm-frame heap allocations.

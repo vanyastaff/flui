@@ -387,9 +387,10 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 fn a_frame_admits_what_its_draws_bind() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
 
-    // The kind, a count that fits 64 objects, and one that does not.
+    // The kind, a count that fits 64 objects, and one that does not: a program with its images takes
+    // two of them, since it binds six resources and the device has room for four an object.
     let kinds: [(&str, usize, usize, Draws); 6] = [
-        ("fragment programs", 8, 80, |painter, fills| {
+        ("fragment programs", 8, 40, |painter, fills| {
             let program = FragmentProgram::try_new(
                 "admitted",
                 "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> \
