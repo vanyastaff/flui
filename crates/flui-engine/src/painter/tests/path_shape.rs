@@ -786,7 +786,8 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
             );
         }
     }
-    // An oval with a gradient shader still takes the contour route.
+    // An oval in a gradient is drawn as its contour is: the contour finds the
+    // tiles the oval was cut to, and uploads its instance alone.
     let oval = Path::oval(BOUNDS);
     let oval_contour = contour_of(&oval);
     let grad_paint = Paint::fill(Color::RED).with_shader(across);
@@ -802,7 +803,8 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
             painter.draw_path(&oval_contour, &grad_paint);
         })
         .expect("the oval contour gradient frame renders");
-    assert_eq!(steady_work(of_oval.work), steady_work(of_oval_contour.work));
+    assert_eq!((of_oval.work.draws, of_oval_contour.work.draws), (1, 1));
+    assert_eq!(of_oval_contour.work.uploaded_bytes, 40);
     assert!(of_oval.pixels == of_oval_contour.pixels);
 }
 

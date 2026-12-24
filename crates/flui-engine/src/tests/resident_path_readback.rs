@@ -469,7 +469,8 @@ fn a_resident_hairline_stroke_matches_the_baked_one_under_scale() {
     assert_eq!(baked, resident);
 }
 
-/// T38 trap 4: a gradient-filled path stays baked whatever its vertex count.
+/// A gradient-filled path that is not drawn as tiles stays baked whatever its
+/// vertex count.
 #[test]
 fn a_gradient_filled_path_stays_baked_whatever_its_size() {
     let Some((device, queue)) = try_test_device_and_queue("gradient path stays baked") else {
@@ -483,12 +484,14 @@ fn a_gradient_filled_path_stays_baked_whatever_its_size() {
         (SIZE, SIZE),
     );
     let path = polygon_path(64.0, 64.0, 40.0, 600);
-    let paint = Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
-        Offset::new(20.0, 20.0),
-        Offset::new(108.0, 108.0),
-        [Color::RED, Color::BLUE],
-        TileMode::Clamp,
-    ));
+    let paint = Paint::fill(Color::WHITE)
+        .with_shared_edges(true)
+        .with_shader(Shader::linear_gradient(
+            Offset::new(20.0, 20.0),
+            Offset::new(108.0, 108.0),
+            [Color::RED, Color::BLUE],
+            TileMode::Clamp,
+        ));
 
     for _ in 0..4 {
         let _ = render_frame(&device, &queue, &mut painter, &texture, |p| {

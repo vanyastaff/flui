@@ -1228,18 +1228,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 A solid anti-aliased fill of a path is drawn as tiles of its contour at one sample
 ([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)),
-and a stroke as the tiles of its outline ([ADR-0520](adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
+and a stroke as the tiles of its outline ([ADR-0520](adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)),
+in a colour or a gradient ([ADR-0521](adr/ADR-0521-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)).
 What still draws from `lyon`'s triangles in a four-sample pass, and what the tiles cost:
 
-- a path filled or stroked with a gradient, an image or a fragment program, a path's shadow, a
-  masked path and an aliased one. `lyon` leaves the engine when these are tiles;
+- a path filled or stroked with an image or a fragment program, or with a gradient in a mode other than
+  `SrcOver`, a path's shadow, a masked path and an aliased one. `lyon` leaves the engine when these are tiles;
 - a fill or a stroke in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and
   `Masking` modes, the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
 - every fill of a frame whose tiles list more than a piece for each twenty pixels of the
   four-sample pass they would open (`DrawBatcher::settle_fills`, [ADR-0515](adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)):
   letters drawn as paths in their hundreds. The bound is set for an integrated GPU, so a fast one
   draws such a frame up to 0.3 ms slower than it could. The pass a
-  frame has for a shaded path is not counted. A mask cut on the CPU into an atlas (ADR-0512,
+  frame has for an image over a path is not counted. A mask cut on the CPU into an atlas (ADR-0512,
   option 9) would draw these at one sample;
 - a path whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
   samples (ADR-0512, option 7) would fill a shared edge without triangles;

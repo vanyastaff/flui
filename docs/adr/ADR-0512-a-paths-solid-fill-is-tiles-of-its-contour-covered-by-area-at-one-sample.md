@@ -12,6 +12,8 @@
   tiles take is drawn as tiles whatever else its frame draws
 - **Superseded-by:** [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
   for §4 only, and only for the stroke among what it lists as drawn as before
+- **Superseded-by:** [ADR-0521](ADR-0521-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)
+  for §4 only, and only for a gradient over a path among what it lists as drawn as before
 - **Related:** [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the batch, the instance and the cache entry a fill's tiles reuse),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
@@ -157,8 +159,8 @@ The tiles refuse:
   bounded by it;
 - a fill with no area.
 
-What is refused, a stroke (tiles of its outline by ADR-0520), a gradient or an image over a path, a masked or aliased fill and a fill
-in another mode are drawn as before.
+What is refused, an image over a path, a masked or aliased fill and a fill in another mode are drawn as
+before. A stroke is the tiles of its outline (ADR-0520), and a gradient colours tiles (ADR-0521).
 
 A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles`, in a run of its
 own kind, `DrawRun::PathTiles`. That kind draws no tessellated edge
@@ -319,7 +321,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 The measurements are of one run on each adapter, of a bench that drew the tiles without the
 engine's clip and blend assemblies; it is not in the repository. The engine's own frames are
 counted by `tests/perf.rs`, and [gaps](../gaps.md#a-path-as-tiles-what-is-left) lists what
-the route does not do yet: gradients and shadows of a path, the modes outside §4, small
+the route does not do yet: images over a path and its shadow, the modes outside §4, small
 crowded shapes, one draw for fills of different shapes, the pixel's own box under a turn and a
 lean, the memory of covered cells, and the runs owed on other backends. Option 7 decides whether
 `lyon` goes once shaded paths and shadows are tiles.

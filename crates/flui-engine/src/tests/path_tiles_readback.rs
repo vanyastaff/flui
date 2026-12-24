@@ -64,7 +64,7 @@ impl Bench {
 
     /// One frame over a clear target: its work and its pixels, or why it was
     /// refused.
-    fn try_frame(
+    pub(super) fn try_frame(
         &mut self,
         record: impl FnOnce(&mut FramePainter),
     ) -> crate::error::Result<(GpuWork, Vec<[u8; 4]>)> {

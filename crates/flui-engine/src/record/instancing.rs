@@ -1051,7 +1051,7 @@ impl GlyphInstance {
     }
 
     /// The quad drawn in the gradient whose header stands at `header` of the segment's stops
-    /// (`GlyphGradient`), its corner at `place` in the gradient's box; the alpha it had is
+    /// (`GradientHeader`), its corner at `place` in the gradient's box; the alpha it had is
     /// kept, over the gradient's own. A colour image takes no gradient.
     #[must_use]
     pub(crate) fn in_gradient(mut self, header: u32, place: [f32; 2]) -> Self {

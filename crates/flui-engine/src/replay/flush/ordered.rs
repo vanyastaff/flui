@@ -892,7 +892,8 @@ impl GpuReplay {
         let glyph_gradient_binding = self.prepare_glyph_gradients(segment, ctx)?;
         let buffers = self.upload_arenas(segment, base_stop, ctx);
         let tess = self.prepare_tessellated_geometry(segment, ctx)?;
-        let resident_meshes = self.prepare_resident_meshes(segment, ctx)?;
+        let resident_meshes =
+            self.prepare_resident_meshes(segment, (stop_binding.as_ref(), base_stop), ctx)?;
         let gradient_mesh = GradientMesh::prepare(segment, ctx);
         let external_images_buffer = self.prepare_segment_external_images(segment, ctx)?;
         let has_inline_cached_images = segment.runs.iter().any(|run| match &run.kind {
