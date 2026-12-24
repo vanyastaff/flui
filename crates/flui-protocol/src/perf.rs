@@ -90,6 +90,31 @@ impl Distribution {
     }
 }
 
+/// How often a window's motion tracks moved on without a frame of the window's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct TickCount {
+    /// The ticks the window presented.
+    pub shown: u64,
+    /// The ticks that were due while a track moved and that the window showed nothing new at:
+    /// the thread that draws was late, the window had no room, or a draw failed. One is due at
+    /// each refresh of the display, or at every second or later one on a machine that saves
+    /// energy, as the window's frames are; at 60 Hz while the display's period is unknown. They
+    /// are counted by the draw that ends the wait, a tick or a frame of the window's own: a wait
+    /// that began before the span counts whole, and one that still runs as it ends does not.
+    pub passed_over: u64,
+}
+
+impl TickCount {
+    /// `shown` ticks, and `passed_over` ones nothing was drawn at.
+    #[must_use]
+    pub const fn new(shown: u64, passed_over: u64) -> Self {
+        Self { shown, passed_over }
+    }
+}
+
 /// Input-to-present latency in INP's three phases.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -376,6 +401,15 @@ pub struct PerfReport {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub input_to_present: Option<Latency>,
+    /// The ticks of the window's motion tracks: the scene it shows, drawn again at a later time of
+    /// an animation that nothing else in the window changes with. They are not among `frames`,
+    /// and no time or budget here is about them: a tick builds, lays out and paints nothing.
+    /// `None` where the host does not count them.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub track_ticks: Option<TickCount>,
     /// The worst frames, worst first.
     #[cfg_attr(
         feature = "serde",

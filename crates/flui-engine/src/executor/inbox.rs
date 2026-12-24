@@ -13,7 +13,7 @@ use flui_foundation::{
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
 };
-use flui_layer::{SceneSnapshot, TrackSettled};
+use flui_layer::{SceneSnapshot, TrackSettled, TrackTicks};
 use parking_lot::{Mutex, MutexGuard};
 
 use flui_platform::DisplayColor;
@@ -113,6 +113,9 @@ pub struct SlotStatus {
     /// size, nothing until the window changes) is read here, not from the
     /// failures it takes.
     pub surface: SlotSurface,
+    /// The draws of the slot's scene that only moved its motion tracks on, since the slot was
+    /// made.
+    pub ticks: TrackTicks,
 }
 
 /// The values one slot's owner and executor exchange.
@@ -168,6 +171,8 @@ pub(crate) struct InboxState {
     /// shown since: only a frame of the owner's moves them on (ADR-0439 §3). Not taken by the
     /// owner yet.
     pub(crate) tracks_cut: bool,
+    /// The ticks the slot drew since it was made.
+    pub(crate) ticks: TrackTicks,
     /// Number of queued `Lifecycle::Restore` messages not yet processed by the
     /// executor for this slot.
     pub(crate) pending_restores: u32,
@@ -213,6 +218,7 @@ impl SlotInbox {
                 panicked: false,
                 track_settled: None,
                 tracks_cut: false,
+                ticks: TrackTicks::default(),
                 pending_restores: 0,
             }),
         }
@@ -232,6 +238,7 @@ impl SlotInbox {
             undrained: state.settlements.len(),
             required_generation: state.generation,
             surface: state.surface,
+            ticks: state.ticks,
         }
     }
 }
@@ -262,6 +269,11 @@ impl Drop for InboxState {
 }
 
 impl InboxState {
+    /// Count the ticks that were `shown`, and those `passed_over` before a draw.
+    pub(crate) fn count_ticks(&mut self, shown: u64, passed_over: u64) {
+        self.ticks = self.ticks.and(TrackTicks { shown, passed_over });
+    }
+
     /// Settle `frame` (the one the executor took): one fewer in flight. The
     /// settlement is marked when a panic of the slot was held since its last
     /// one: the owner tells the frame a slot's panic came with however late

@@ -20,7 +20,11 @@ use web_time::Instant;
 
 use super::super::frame_pacing::WakeAction;
 use super::RasterSlot;
+#[cfg(not(target_os = "android"))]
+use super::tests::{LoopRasterHost, attach_window, slot_of, window_frame};
 use super::tests::{window_placed, window_showing};
+#[cfg(not(target_os = "android"))]
+use super::{RasterFactory, RasterHost, SharedRasterHost};
 use crate::app::ui_runtime::UiRuntime;
 
 /// One refresh of a 60 Hz display.
@@ -131,6 +135,99 @@ fn a_moving_track_is_drawn_once_in_each_frame_of_the_window() {
     assert!(
         !ui_runtime.needs_redraw(),
         "a scene at rest asks for no frame"
+    );
+}
+
+/// An agent's performance span on a window that the runner built tells the draws of the scene that
+/// only moved its tracks from the window's frames, and goes on counting them in the slot the
+/// window gets on a new graphics context.
+///
+/// Red-check: leave `with_track_ticks` out of the services a runner builds its runtimes with, and
+/// the report has no ticks; leave the ticks out of the `CarriedSlot`, and it has those of the last
+/// slot alone; answer another window's record in `RasterHost::track_ticks`, and it has none.
+#[cfg(not(target_os = "android"))]
+#[test]
+fn a_perf_span_reads_the_ticks_of_the_windows_slot() {
+    use flui_foundation::{PresentationAddress, PresentationId};
+    use flui_protocol::method::{PerfStart, PerfStop};
+    use flui_protocol::perf::PerfStartParams;
+    use flui_protocol::session::{ClientRole, WindowParams};
+    use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
+    use flui_view::dev_agent::{AgentWindow, DevAgentHook};
+
+    struct Serving;
+    impl DevAgentHook for Serving {
+        fn attach(&mut self) -> bool {
+            true
+        }
+        fn window_opened(&mut self, _window: AgentWindow) {}
+    }
+
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(RasterFactory::Scripted(slots), RasterPlacement::Inline);
+    let _loop_host = LoopRasterHost::swap_in(&shared);
+    let mut ui_runtime = crate::app::runner::host::build_ui_runtime(
+        crate::app::window_test_support::headless_test_window(),
+        1.0,
+    )
+    .expect("the runner builds a runtime");
+    let root = Slid::at_rest();
+    ui_runtime
+        .attach_root_widget(&root)
+        .expect("the root attaches");
+    let mut slot = slot_of(&ui_runtime, shared);
+    let shown = slot.address.presentation_id;
+    let another = PresentationAddress {
+        presentation_id: PresentationId::new_gen(shown.index() + 1, shown.generation()),
+        ..slot.address
+    };
+    attach_window(&slot.host, another);
+    assert!(window_frame(&mut slot, &mut ui_runtime), "the first frame");
+
+    let agents = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        flui_foundation::trail::Trail::new(),
+        [Box::new(Serving) as Box<dyn DevAgentHook>],
+    );
+    let window = agents
+        .vend(&ui_runtime, ui_runtime.presentation_id())
+        .expect("the window has an agent's handle");
+    let mut leased = window.lease(ClientRole::Observer).expect("inbox room");
+    let _ = ui_runtime.drain_owner_inbox();
+    let lease = (leased.try_take().expect("answered")).expect("an observer's lease");
+    let mut started = lease
+        .call::<PerfStart>(PerfStartParams::new(lease.window()))
+        .expect("inbox room");
+    let _ = ui_runtime.drain_owner_inbox();
+    (started.try_take().expect("answered")).expect("the span starts");
+
+    root.slide();
+    let start = Instant::now();
+    let draw = |frames: std::ops::Range<u32>, slot: &mut RasterSlot, ui: &mut UiRuntime| {
+        for n in frames {
+            let drawn = slot.pump(ui, start + REFRESH * n, None);
+            assert!(drawn, "frame {n} draws");
+        }
+    };
+    draw(0..5, &mut slot, &mut ui_runtime);
+    let at = slot.address;
+    let counted = |slot: &RasterSlot| slot.host.track_ticks(at).map(|ticks| ticks.shown);
+    assert_eq!(counted(&slot), Some(4));
+    let _retired = slot.host.try_with(RasterHost::retire_executor);
+    assert_eq!(counted(&slot), Some(4), "between two slots");
+    attach_window(&slot.host, at);
+    ui_runtime.mark_primary_needs_full_repaint();
+    draw(5..8, &mut slot, &mut ui_runtime);
+    let mut stopped = lease
+        .call::<PerfStop>(WindowParams::new(lease.window()))
+        .expect("inbox room");
+    let _ = ui_runtime.drain_owner_inbox();
+    let report = (stopped.try_take().expect("answered")).expect("the span reports");
+    let ticks = report.track_ticks.expect("the runner's host counts them");
+    assert_eq!(
+        (report.frames, ticks.shown, ticks.passed_over),
+        (2, 6, 0),
+        "the first frame of the slide and of the new slot has a scene of its own: {report:#?}"
     );
 }
 

@@ -8820,6 +8820,16 @@
             "null"
           ]
         },
+        "track_ticks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TickCount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "views": {
           "items": {
             "$ref": "#/$defs/ViewCost"
@@ -13031,6 +13041,25 @@
           "type": "object"
         }
       ]
+    },
+    "TickCount": {
+      "properties": {
+        "passed_over": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shown": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shown",
+        "passed_over"
+      ],
+      "type": "object"
     },
     "Time": {
       "oneOf": [

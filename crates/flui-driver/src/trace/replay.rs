@@ -79,6 +79,7 @@ fn is_of_the_run(
             "dropped",
             "janky",
             "input_to_present",
+            "track_ticks",
             "worst",
             "views",
         ]

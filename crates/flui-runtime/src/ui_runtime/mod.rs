@@ -327,6 +327,8 @@ pub struct UiRuntime {
     /// Live window snapshot handler ([`RuntimeHostServices::with_window_snapshot`]);
     /// `None` on hosts that draw no pixels (ADR-0472 §4).
     window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
+    /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
+    track_ticks: Option<crate::runtime_services::TrackTicksSource>,
     /// The fan-out of the host's native journal, once the host attached one: the recordings of
     /// the `native` layer join it.
     native_lines: RefCell<Option<agent_record::NativeLines>>,

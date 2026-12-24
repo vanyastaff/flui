@@ -49,7 +49,7 @@ impl PipelineOwner {
             text_measurers: crate::pipeline::NodeRecord::default(),
             ratio_readers: crate::pipeline::NodeRecord::default(),
             text_sizing: flui_painting::TextSizing::default(),
-            text,
+            text: crate::pipeline::text_context::PipelineText::new(text),
             relocation_owner_seal: std::rc::Rc::new(super::relocation::RelocationOwnerSeal),
             render_tree: RenderTree::new(),
             transform_paths: super::buffer_pool::BufferPool::default(),
@@ -157,7 +157,10 @@ impl PipelineOwner {
         self.drain_pending_dirty();
 
         let mut layout = self.layout_pass();
-        layout.run_layout().map_err(|error| layout.in_tree(error))?;
+        let laid_out = layout.run_layout().map_err(|error| layout.in_tree(error));
+        // The page this frame shows has taken its texts by now, and one it took away gave its back.
+        layout.text.trim();
+        laid_out?;
 
         let mut compositing = layout.into_compositing();
         compositing.run_compositing();
@@ -196,7 +199,12 @@ impl PipelineOwner {
     ) -> Result<(), flui_foundation::TreeError<crate::error::RenderError>> {
         self.drain_pending_dirty();
         let mut layout = self.layout_pass();
-        layout.run_layout().map_err(|error| layout.in_tree(error))
+        let laid_out = layout.run_layout().map_err(|error| layout.in_tree(error));
+        // A frame ends with a layout that fails, before the pass that lets go of the texts nothing holds.
+        if laid_out.is_err() {
+            layout.text.trim();
+        }
+        laid_out
     }
 
     /// The text context this pipeline was built with.

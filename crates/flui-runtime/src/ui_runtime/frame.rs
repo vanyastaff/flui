@@ -1130,7 +1130,8 @@ impl UiRuntime {
                 sink.set_debug_overlays(producer.debug_overlays());
                 // The raster side samples the frame's tracks from the frame's time on, and
                 // the events that follow are hit-tested at the same ticks (ADR-0439 §3).
-                publication.cadence = self.state_track_cadence(producer, frame_time);
+                publication.cadence =
+                    self.state_track_cadence(producer, &publication.scene, frame_time);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {

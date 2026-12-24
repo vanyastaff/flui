@@ -178,6 +178,12 @@ impl Rig {
         (track, cadence)
     }
 
+    /// The ticks the slot's record counts: those shown, and those passed over.
+    fn counted(&self) -> (u64, u64) {
+        let status = (self.sender.slot_status(self.slot)).expect("the slot is attached");
+        (status.ticks.shown, status.ticks.passed_over)
+    }
+
     /// The time each render so far sampled the slot's tracks at.
     fn sampled(&self) -> Vec<TrackTime> {
         self.backend
@@ -194,7 +200,8 @@ impl Rig {
 /// shows the scene at rest.
 ///
 /// Red-check: without the `tick` call in `RasterExecutor::step` the renders stop at the frame's
-/// own; without the settle branch the ticks never end.
+/// own; without the settle branch the ticks never end; without the count in `settle_tick` the
+/// slot's record says that none was shown.
 #[test]
 fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
     let mut rig = rig();
@@ -231,6 +238,11 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
         (1, Some(tick(5)))
     );
     assert_eq!(rig.sampled(), [start, tick(1), tick(4)]);
+    assert_eq!(
+        rig.counted(),
+        (2, 2),
+        "two came between, and none was the frame"
+    );
     assert_eq!(
         rig.wakes.load(Ordering::SeqCst),
         wakes,
@@ -353,6 +365,7 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
     assert_eq!(draw(&mut rig, slot, start), 0, "a frame before it");
     assert_eq!(draw(&mut rig, slot, frame_at(2)), 1);
     assert_eq!(rig.sampled(), [start, frame_at(1), frame_at(2)]);
+    assert_eq!(rig.counted(), (2, 0), "each at its window's refresh");
 
     // A frame with a scene shows the tracks itself, at its own time however late it is.
     let cadence = TrackCadence::try_new(frame_at(3), INTERVAL).expect("a cadence");
@@ -360,6 +373,26 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
     assert_eq!(sent, FrameStatus::Presented);
     assert_eq!(draw(&mut rig, slot, frame_at(3)), 0);
     assert_eq!(rig.sampled()[3..], [frame_at(3)]);
+    assert_eq!(rig.counted(), (2, 0), "a frame is no tick");
+
+    // The owner was late with this one: the scene stood still for four of its refreshes.
+    let cadence = TrackCadence::try_new(frame_at(8), INTERVAL).expect("a cadence");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::Presented);
+    assert_eq!(rig.counted(), (2, 4), "missed before a frame with a scene");
+    // Another rate from here on, and back: each frame comes as late as the slower one has it.
+    for (n, interval) in [(10, INTERVAL * 2), (12, INTERVAL)] {
+        let cadence = TrackCadence::try_new(frame_at(n), interval).expect("a cadence");
+        let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+        assert_eq!(sent, FrameStatus::Presented);
+        assert_eq!(rig.counted(), (2, 4), "{interval:?}");
+    }
+    let rest = Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY));
+    let sent = rig.send_in(Ticks::None, Scene::new(LayerTree::new(rest)), None);
+    assert_eq!(sent, FrameStatus::Presented);
+    assert_eq!(rig.counted(), (2, 4), "a scene with no track has no time");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::Presented);
 
     let settles = track.settles_at();
     assert_eq!(draw(&mut rig, slot, settles), 1);
@@ -436,7 +469,8 @@ enum Ending {
 /// Red-check: with the generation check out of `tick` the resized slot keeps drawing the scene
 /// sized for the surface it no longer has; without the painter reset of a fault the GPU fault
 /// row keeps the painter epoch; end the ticks without a word, and an owner at rest never moves
-/// the tracks on.
+/// the tracks on; count from the scene the ticks draw, and those that nobody saw meanwhile are
+/// not told; count from what a hidden window showed, and those that nobody looked at are.
 #[test]
 fn a_tick_that_cannot_draw_ends_the_ticks() {
     for ending in [
@@ -500,6 +534,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
             (0, None),
             "{ending:?}"
         );
+        assert_eq!(rig.counted(), (1, 0), "{ending:?}: nobody saw this one");
         assert!(
             !rig.backend
                 .calls()
@@ -582,6 +617,15 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
         assert_eq!(rig.executor.step().ticks, 0, "{ending:?}: the ticks ended");
 
         if matches!(ending, Ending::Hidden) {
+            let _receipt = rig
+                .sender
+                .send(RasterCommand::Configure {
+                    slot: rig.slot,
+                    change: SlotChange::Visibility(SlotVisibility::Shown),
+                })
+                .expect("accepted");
+            let _spring = rig.send_spring();
+            assert_eq!(rig.counted(), (1, 0), "nobody looked");
             continue;
         }
         // The owner's next frame takes the tracks up again, in full.
@@ -594,6 +638,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
             "{ending:?}: {:?}",
             renders[before].1
         );
+        assert_eq!(rig.counted(), (1, 3), "{ending:?}: the tracks stood still");
         rig.clock.advance(INTERVAL);
         assert_eq!(
             rig.executor.step().ticks,

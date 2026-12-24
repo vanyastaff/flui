@@ -400,6 +400,8 @@ pub(super) fn build_lending_ui_runtime(
         host = host.with_flush_registry(registry);
     }
     host = host.with_close_vetoes(&close_vetoes());
+    let raster_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    host = host.with_track_ticks(move |address| raster_host.track_ticks(address));
     // The loop's rule for the in-flight floors it owes, which its wake reads
     // (`AppRuntime::next_wake`): the runtime's half of what keeps the
     // application from being idle reads the same one.
