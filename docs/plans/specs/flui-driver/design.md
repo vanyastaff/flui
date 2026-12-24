@@ -899,7 +899,7 @@ composed from public methods, so it works on every target:
 - leaving the app is excluded by `Explore::stay_within`, and an element that must not be touched by
   `Explore::avoid`, which holds before every step, those that shorten or replay a failure included.
 
-`flui drive explore` and the MCP tool are not built.
+`flui drive explore` runs it over a project's application; the MCP tool is not built.
 
 ### Reports (R34)
 

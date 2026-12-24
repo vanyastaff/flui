@@ -13,6 +13,7 @@ mod gesture_params;
 mod gestures;
 mod input_plan;
 mod key_counts;
+mod locator_match;
 mod method_table;
 mod native_recording_bounds;
 mod process_state;

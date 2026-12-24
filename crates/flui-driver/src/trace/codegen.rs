@@ -213,9 +213,15 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     Ok(out)
 }
 
+/// Whether a test can be named `name`: a Rust identifier other than `expect` and `Ok`, which the test calls.
+#[must_use]
+pub fn is_test_name(name: &str) -> bool {
+    is_identifier(name) && !SHADOWED.contains(&name)
+}
+
 /// Refuse a test name no function of the test's file can have.
 fn checked_name(name: &str) -> Result<()> {
-    if is_identifier(name) && !SHADOWED.contains(&name) {
+    if is_test_name(name) {
         return Ok(());
     }
     Err(Error::invalid_argument(format!(

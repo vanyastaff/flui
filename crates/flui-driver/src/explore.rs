@@ -57,6 +57,7 @@ pub use violation::Violation;
 
 use crate::driver::Driver;
 use crate::error::Result;
+use crate::interrupt::Interrupt;
 use crate::trace::{CodegenOptions, TestLine};
 use crate::window::Window;
 use map::{Map, Next, Outcome};
@@ -88,6 +89,9 @@ type Begins<'a> = dyn Fn() -> Box<Condition<'a>> + 'a;
 /// What a test takes some trees or elements by.
 type Takes<'a, T> = dyn Fn(&T) -> bool + 'a;
 
+/// Hears how far an exploration is.
+type Watches<'a> = dyn FnMut(&Progress) + 'a;
+
 /// What must hold after every step beside what holds of any app, and where the steps stay.
 #[derive(Default)]
 struct Conditions<'a> {
@@ -111,6 +115,8 @@ pub struct Explore<'a> {
     failures: usize,
     runs: u32,
     conditions: Conditions<'a>,
+    interrupt: Interrupt,
+    watched: Option<Box<Watches<'a>>>,
 }
 
 impl<'a> Explore<'a> {
@@ -129,6 +135,8 @@ impl<'a> Explore<'a> {
             failures: 1,
             runs: 200,
             conditions: Conditions::default(),
+            interrupt: Interrupt::new(),
+            watched: None,
         }
     }
 
@@ -181,6 +189,22 @@ impl<'a> Explore<'a> {
     /// to see how often what is left of it fails.
     pub const fn runs(mut self, runs: u32) -> Self {
         self.runs = runs;
+        self
+    }
+
+    /// End early once `interrupt` is raised: the call under way is withdrawn, no step is taken and no app
+    /// started any more. What was found by then is answered as short as it was made, and
+    /// [`Exploration::cut_short`] says why there is no more of it. An app that is being started is the caller's to
+    /// end: give its [`Launch::interruptible`](crate::Launch::interruptible) the same word.
+    pub fn interruptible(mut self, interrupt: &Interrupt) -> Self {
+        self.interrupt = interrupt.clone();
+        self
+    }
+
+    /// Tell `watch` how far the exploration has come, after every step and every run that shortens a
+    /// failure: for a person who waits.
+    pub fn watch(mut self, watch: impl FnMut(&Progress) + 'a) -> Self {
+        self.watched = Some(Box::new(watch));
         self
     }
 
@@ -299,6 +323,7 @@ impl<'a> Explore<'a> {
             }
         };
         let cut_short = match cut_short {
+            Some(_) if self.interrupt.is_raised() => Some(run::interrupted().to_string()),
             Some(error) if search.found.is_empty() => return Err(error),
             cut_short => cut_short.map(|error| error.to_string()),
         };
@@ -314,6 +339,16 @@ impl<'a> Explore<'a> {
         })
     }
 
+    /// A fresh run of the app, whose calls end with the exploration's.
+    fn started(&mut self) -> Result<Driver> {
+        if self.interrupt.is_raised() {
+            return Err(run::interrupted());
+        }
+        let mut driver = (self.start)()?;
+        driver.withdraws_at(self.interrupt.clone());
+        Ok(driver)
+    }
+
     /// Whether the exploration has done or found all it may.
     fn is_over(&self, search: &Search, began: Instant) -> bool {
         search.taken >= self.steps
@@ -325,8 +360,8 @@ impl<'a> Explore<'a> {
 
     /// Explore one run of the app, until something is wrong, it leaves, or it has nothing new to show.
     fn one_run(&mut self, search: &mut Search, began: Instant) -> Result<()> {
+        let driver = self.started()?;
         search.launches += 1;
-        let driver = (self.start)()?;
         let mut run = match Run::open(driver, self.patience, &self.conditions)? {
             Opened::Run(run) => run,
             Opened::Wrong(violation) => {
@@ -350,6 +385,10 @@ impl<'a> Explore<'a> {
         // was chosen on, which may be gone.
         let mut in_haste = false;
         while dull < DULL && !self.is_over(search, began) {
+            // Raised between two steps: the next one is not begun.
+            if self.interrupt.is_raised() {
+                return Err(run::interrupted());
+            }
             let next = search.map.choose(&mut search.rng, &here, !path.is_empty());
             let Some(Next::Offer { offer, element }) = next else {
                 break;
@@ -391,6 +430,7 @@ impl<'a> Explore<'a> {
             if step.is_some() && is_missed {
                 idle.push(path.len() - 1);
             }
+            tell(&mut self.watched, search.progress());
             let was_worth_it = match (came, step) {
                 (Came::Left, _) => {
                     if is_awaited {
@@ -485,10 +525,17 @@ impl<'a> Explore<'a> {
         let mut found = failed.as_it_was(self.patience);
         let runs = self.runs;
         let mut others = Vec::new();
+        let mut progress = search.progress();
+        progress.failures += 1;
+        progress.shortening = Some(found.steps.len());
         // What the list held came to when it last failed: another is only tried while it is no longer than that.
         let mut latest = None;
         let mut fails = |steps: &[Step]| -> Result<Option<Failing>> {
             let came = self.fails_as(&found.violation, steps, &mut others)?;
+            if let Some((failing, _)) = &came {
+                progress.shortening = progress.shortening.min(Some(failing.length));
+            }
+            tell(&mut self.watched, progress);
             Ok(came.map(|(failing, met)| {
                 latest = Some((failing.idle.clone(), met));
                 failing
@@ -572,7 +619,7 @@ impl<'a> Explore<'a> {
     }
 
     fn take_steps(&mut self, steps: &[Step]) -> Result<Taken> {
-        let driver = (self.start)()?;
+        let driver = self.started()?;
         let mut taken = Taken::default();
         let mut run = match Run::open(driver, self.patience, &self.conditions)? {
             Opened::Run(run) => run,
@@ -611,6 +658,31 @@ impl fmt::Debug for Explore<'_> {
     }
 }
 
+/// How far an exploration has come: what [`Explore::watch`] is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Progress {
+    /// The steps taken, those of the runs that shorten a failure aside.
+    pub steps: u32,
+    /// How often the app was started for them.
+    pub launches: u32,
+    /// How many different screens were seen.
+    pub screens: usize,
+    /// How many places of the application's code ran.
+    pub places: usize,
+    /// How many different failures were come upon.
+    pub failures: usize,
+    /// While a failure is shortened, the length of the shortest list of steps that failed so far.
+    pub shortening: Option<usize>,
+}
+
+/// Tell whoever watches.
+fn tell(watched: &mut Option<Box<Watches<'_>>>, progress: Progress) {
+    if let Some(watch) = watched {
+        watch(&progress);
+    }
+}
+
 /// What an exploration has learned so far.
 struct Search {
     rng: Rng,
@@ -626,6 +698,18 @@ struct Search {
 }
 
 impl Search {
+    /// How far it has come.
+    fn progress(&self) -> Progress {
+        Progress {
+            steps: self.taken,
+            launches: self.launches,
+            screens: self.map.screens(),
+            places: self.places.len(),
+            failures: self.found.len() + self.met.len(),
+            shortening: None,
+        }
+    }
+
     /// The exploration came upon `failed`.
     fn come_upon(&mut self, failed: Failed) {
         let mut found = self.found.iter_mut();
@@ -768,8 +852,8 @@ pub struct Exploration {
     pub silent: Vec<Step>,
     /// What went wrong, each failure once, and no more than were [looked for](Explore::failures).
     pub found: Vec<Found>,
-    /// What ended the exploration before its time, when something was found by then: the app that did
-    /// not start again, the connection that broke.
+    /// What ended the exploration before its time: the word of whoever [waited for it](Explore::interruptible),
+    /// or, when something was found by then, the app that did not start again or the connection that broke.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_short: Option<String>,
 }

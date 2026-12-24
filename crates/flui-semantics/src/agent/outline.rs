@@ -8,10 +8,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use accesskit_consumer::{FilterResult, NodeRef, TreeState};
-use flui_protocol::{
-    locator::Locator, locator::Pick, locator::StateFilter, locator::TextMatch, tree::ElementId,
-    tree::Node,
-};
+use flui_protocol::locator::{Described, Locator, Pick};
+use flui_protocol::tree::{ElementId, Node};
+use flui_protocol::wire::{Checked, Role};
 
 use super::{
     AgentFilter, Placement, WireFields, element_id, logical_bounds, surface_rect, wire_node,
@@ -181,35 +180,12 @@ impl<'s> Outline<'s> {
         holds
     }
 
-    /// Whether `entry` meets each of `locator`'s own criteria (not its scoping), those that read
-    /// a word of the node before those that read its text.
+    /// Whether `entry` meets each of `locator`'s own criteria, not its scoping.
     fn describes(&self, locator: &Locator, entry: &Entry<'_>) -> bool {
-        let fields = self.fields(entry);
-        let StateFilter {
-            checked,
-            disabled,
-            focused,
-            expanded,
-            selected,
-            ..
-        } = locator.state;
         (!locator.root || entry.parent.is_none())
-            && locator
-                .role
-                .is_none_or(|role| role == wire_role(entry.node.role()))
-            && locator
-                .identifier
-                .as_deref()
-                .is_none_or(|identifier| fields.identifier() == Some(identifier))
-            && disabled.is_none_or(|disabled| disabled == entry.disabled)
-            && focused.is_none_or(|focused| focused == fields.focused())
-            && (checked.is_none() || checked == fields.checked())
-            && (expanded.is_none() || expanded == fields.expanded())
-            && (selected.is_none() || selected == fields.selected())
-            && reads(locator.name.as_ref(), || fields.name())
-            && reads(locator.value.as_ref(), || fields.value())
-            && reads(locator.description.as_ref(), || {
-                fields.description().map(Cow::Borrowed)
+            && locator.describes(&Shown {
+                fields: self.fields(entry),
+                disabled: entry.disabled,
             })
     }
 
@@ -233,7 +209,51 @@ impl<'s> Outline<'s> {
     }
 }
 
-/// Whether the node has the text `criterion` asks for, when it asks for any.
-fn reads<'t>(criterion: Option<&TextMatch>, text: impl FnOnce() -> Option<Cow<'t, str>>) -> bool {
-    criterion.is_none_or(|criterion| text().is_some_and(|text| criterion.matches(&text)))
+/// An entry as a locator asks of it: each field is read off the published node when it is compared.
+struct Shown<'e, 's> {
+    fields: WireFields<'e, 's>,
+    /// Itself or an ancestor the tree shows.
+    disabled: bool,
+}
+
+impl Described for Shown<'_, '_> {
+    fn role(&self) -> Role {
+        wire_role(self.fields.node.role())
+    }
+
+    fn name(&self) -> Option<Cow<'_, str>> {
+        self.fields.name()
+    }
+
+    fn value(&self) -> Option<Cow<'_, str>> {
+        self.fields.value()
+    }
+
+    fn description(&self) -> Option<Cow<'_, str>> {
+        self.fields.description().map(Cow::Borrowed)
+    }
+
+    fn identifier(&self) -> Option<&str> {
+        self.fields.identifier()
+    }
+
+    fn checked(&self) -> Option<Checked> {
+        self.fields.checked()
+    }
+
+    fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    fn focused(&self) -> bool {
+        self.fields.focused()
+    }
+
+    fn expanded(&self) -> Option<bool> {
+        self.fields.expanded()
+    }
+
+    fn selected(&self) -> Option<bool> {
+        self.fields.selected()
+    }
 }

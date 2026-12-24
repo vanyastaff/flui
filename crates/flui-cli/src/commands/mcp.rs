@@ -92,25 +92,31 @@ impl FromStr for IdleTimeout {
     type Err = &'static str;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        const EXPECTED: &str = "expected a time above zero, like `90s`, `5m` or `1h`, or `never`";
         if text == "never" {
             return Ok(Self(None));
         }
-        let split = text.len() - text.chars().next_back().map_or(0, char::len_utf8);
-        let (number, unit) = text.split_at(split);
-        let seconds = match unit {
-            "s" => 1,
-            "m" => 60,
-            "h" => 60 * 60,
-            _ => return Err(EXPECTED),
-        };
-        number
-            .parse::<u32>()
-            .ok()
-            .filter(|number| *number > 0)
-            .map(|number| Self(Some(Duration::from_secs(u64::from(number) * seconds))))
-            .ok_or(EXPECTED)
+        time(text)
+            .map(|time| Self(Some(time)))
+            .map_err(|_| "expected a time above zero, like `90s`, `5m` or `1h`, or `never`")
     }
+}
+
+/// Reads `90s`, `5m` or `1h`, a time above zero.
+pub(super) fn time(text: &str) -> Result<Duration, &'static str> {
+    let split = text.len() - text.chars().next_back().map_or(0, char::len_utf8);
+    let (number, unit) = text.split_at(split);
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        _ => 0,
+    };
+    number
+        .parse::<u32>()
+        .ok()
+        .map(|number| Duration::from_secs(u64::from(number) * seconds))
+        .filter(|time| !time.is_zero())
+        .ok_or("expected a time above zero, like `90s`, `5m` or `1h`")
 }
 
 impl std::fmt::Display for IdleTimeout {

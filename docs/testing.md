@@ -1452,6 +1452,9 @@ ran in the step the application ended with, which tells nothing any more.
 `Found::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
 reproduces it: the same seed takes the same steps only while the application stays as it is.
 
+`flui drive explore` does the same to the application of a project from the command line, with no test written
+([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
+
 ### Accessibility
 
 `laid.enable_semantics()` then `laid.a11y_tree()` (`HeadlessHost::enable_semantics` then

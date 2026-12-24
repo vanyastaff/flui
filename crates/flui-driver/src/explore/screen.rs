@@ -75,6 +75,19 @@ pub struct Mix {
     pub press: u32,
 }
 
+impl Mix {
+    /// What a person does who has a keyboard alone.
+    pub const KEYBOARD: Self = Self {
+        tap: 0,
+        double_tap: 0,
+        long_press: 0,
+        swipe: 0,
+        drag: 0,
+        type_text: 0,
+        press: 1,
+    };
+}
+
 impl Default for Mix {
     /// Taps first, then texts; held presses, double taps and drags now and then.
     fn default() -> Self {

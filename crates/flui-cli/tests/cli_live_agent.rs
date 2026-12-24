@@ -962,7 +962,7 @@ fn timed_edits(
 
 /// Whether `FLUI_CLI_LIVE_DEVICE` asks for the desktop scenarios; `test`
 /// says it skips otherwise.
-fn on_the_desktop(test: &str) -> bool {
+pub(crate) fn on_the_desktop(test: &str) -> bool {
     let desktop = std::env::var("FLUI_CLI_LIVE_DEVICE").as_deref() == Ok("desktop");
     if !desktop {
         eprintln!("skipping {test}: set FLUI_CLI_LIVE_DEVICE=desktop to run it on this machine");

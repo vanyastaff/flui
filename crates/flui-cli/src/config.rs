@@ -574,36 +574,16 @@ pub(crate) fn sync_app_id_env(root: &Path, config: &FluiConfig) -> CliResult<()>
     std::fs::write(&path, updated).with_context(|| format!("failed to write {}", path.display()))
 }
 
-/// The nearest `flui.toml` at or above the current directory, with the
-/// directory it is in; `None` outside a FLUI project.
-///
-/// # Errors
-///
-/// The current directory cannot be read, or the file found is not valid.
-pub(crate) fn find_flui_config() -> CliResult<Option<(std::path::PathBuf, FluiConfig)>> {
-    let mut dir = std::env::current_dir().context("could not read current directory")?;
-    loop {
-        let path = dir.join("flui.toml");
-        if path.exists() {
-            let config = FluiConfig::load_from(&path)?;
-            return Ok(Some((dir, config)));
-        }
-        if !dir.pop() {
-            return Ok(None);
-        }
-    }
-}
-
-/// Before `flui build` or `flui run` compiles: bring the project's
+/// Before cargo compiles the application in `root`: bring the project's
 /// `.cargo/config.toml` in line with its `flui.toml` identifier. Nothing to do
 /// outside a FLUI project, such as an example in FLUI's own repository.
 ///
 /// # Errors
 ///
-/// As [`find_flui_config`] and [`sync_app_id_env`].
-pub(crate) fn sync_app_id_env_for_current_project() -> CliResult<()> {
-    match find_flui_config()? {
-        Some((root, config)) => sync_app_id_env(&root, &config),
+/// As [`nearest_project`] and [`sync_app_id_env`].
+pub(crate) fn sync_app_id_env_of_project_at(root: &Path) -> CliResult<()> {
+    match nearest_project(root)? {
+        Some(project) => sync_app_id_env(&project.dir, &project.config),
         None => Ok(()),
     }
 }

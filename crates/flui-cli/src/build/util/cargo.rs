@@ -15,6 +15,7 @@ use crate::build::util::not_started;
 pub(crate) struct CargoTarget {
     package: PackageId,
     package_name: String,
+    directory: PathBuf,
     name: String,
     kind: TargetKind,
     crate_type: CrateType,
@@ -43,6 +44,11 @@ impl CargoTarget {
     /// writes for it.
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The directory of that member, where its manifest is.
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// The package id of the workspace member the build compiles.
@@ -320,6 +326,10 @@ async fn select_target_for(
             candidates.push(CargoTarget {
                 package: package.id.clone(),
                 package_name: package.name.to_string(),
+                directory: package
+                    .manifest_path
+                    .parent()
+                    .map_or_default(|directory| directory.as_std_path().to_path_buf()),
                 version: package.version.to_string(),
                 framework: FrameworkDependency::of(
                     &package.dependencies,

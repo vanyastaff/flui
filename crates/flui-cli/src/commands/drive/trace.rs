@@ -2,11 +2,13 @@
 //! or done again in the running app.
 
 use std::fmt::Display;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use flui_driver::trace::{self, CodegenOptions, ReplayReport, Trace, TraceOptions, TraceSummary};
+use flui_driver::trace::{
+    self, CodegenOptions, ReplayReport, Trace, TraceOptions, TraceSummary, is_test_name,
+};
 use serde_json::json;
 
 use crate::agent::drive_session;
@@ -148,7 +150,7 @@ fn open(dir: &Path) -> CliResult<Trace> {
 
 /// `text` with each character a terminal acts on written out, as in `\u{1b}`: a trace may come from
 /// elsewhere, and what it holds is in most of what is said of it.
-fn printable(text: &impl Display) -> String {
+pub(super) fn printable(text: &impl Display) -> String {
     let text = text.to_string();
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
@@ -211,8 +213,13 @@ impl Codegen {
     }
 }
 
-/// Writes `source` to `file`, which is not there yet: a test is edited once it is written.
-fn write_new(file: &Path, source: &str) -> CliResult<()> {
+/// Writes `source` to `file`, which is not there yet: a test is edited once it is written. Its directory is made
+/// where it is not there either, as `tests` of a new project is not.
+pub(super) fn write_new(file: &Path, source: &str) -> CliResult<()> {
+    if let Some(directory) = file.parent() {
+        fs::create_dir_all(directory)
+            .with_context(|| format!("could not make {}", directory.display()))?;
+    }
     match File::create_new(file) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             Err(CliError::Usage(format!(
@@ -226,9 +233,20 @@ fn write_new(file: &Path, source: &str) -> CliResult<()> {
     }
 }
 
-/// The name of a test from the trace in `dir`: `login_works` for `login-works.flui-trace`.
+/// The name of a test from the trace in `dir`.
 fn named_after(dir: &Path) -> CliResult<String> {
-    let stem = dir.file_stem().and_then(|stem| stem.to_str());
+    test_name(dir).ok_or_else(|| {
+        CliError::Usage(format!(
+            "no test is named after {}: name it with `--name`",
+            dir.display()
+        ))
+    })
+}
+
+/// The name of a test after `path`: `login_works` for `login-works.flui-trace`; none where it begins with no
+/// letter, or is a word a test cannot be named.
+pub(super) fn test_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem().and_then(|stem| stem.to_str());
     let name: String = stem
         .unwrap_or_default()
         .chars()
@@ -240,14 +258,8 @@ fn named_after(dir: &Path) -> CliResult<String> {
             }
         })
         .collect();
-    if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        Ok(name)
-    } else {
-        Err(CliError::Usage(format!(
-            "no test is named after {}: name it with `--name`",
-            dir.display()
-        )))
-    }
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic()) && is_test_name(&name);
+    is_name.then_some(name)
 }
 
 /// How a test of the package in the current directory starts its binary.
@@ -354,4 +366,23 @@ fn unlike(report: &ReplayReport) -> Option<String> {
             report.replayed
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test is written where a new project has no `tests` yet, and over nothing.
+    #[test]
+    fn a_test_is_written_into_a_directory_that_is_not_there() {
+        let project = tempfile::tempdir().expect("a directory");
+        let file = project.path().join("tests/shop/basket.rs");
+        write_new(&file, "// first").expect("the test is written");
+        assert!(matches!(
+            write_new(&file, "// second"),
+            Err(CliError::Usage(_))
+        ));
+        let written = fs::read_to_string(&file).expect("the test is there");
+        assert_eq!(written, "// first");
+    }
 }

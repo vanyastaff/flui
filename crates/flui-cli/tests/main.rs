@@ -34,6 +34,7 @@ mod cli_devices;
 mod cli_doctor;
 #[path = "cli_drive.rs"]
 mod cli_drive;
+mod cli_drive_explore;
 mod cli_drive_session;
 mod cli_drive_trace;
 #[path = "cli_errors.rs"]
