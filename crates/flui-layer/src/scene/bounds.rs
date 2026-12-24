@@ -113,17 +113,21 @@ impl BoundsRefit {
                 *reads += geometry.structural_len(node) as u64;
                 geometry.subtree_scope(node)
             });
-            let (bounds, kernel) = (scope.local.bounds(), scope.kernel);
-            let stands = next.record(node).is_some_and(|record| {
-                record.subtree() == bounds && record.kernel().to_bits() == kernel.to_bits()
-            });
-            if stands {
+            // What is not finite has no bound to store.
+            let drawn = Scope {
+                local: Reach::of(scope.local.bounds()),
+                ..scope
+            };
+            if next
+                .record(node)
+                .is_some_and(|record| record.scope() == drawn)
+            {
                 continue;
             }
             next.nodes
                 .get_mut(node.table_key(), table)
                 .expect("BUG: a node whose bounds are refitted is in the table")
-                .set_subtree(bounds, kernel);
+                .set_scope(drawn);
             self.push_parent(next, node);
         }
     }
@@ -152,9 +156,9 @@ impl BoundsRefit {
 /// neighbours; `None` where only a fold of its content can tell.
 ///
 /// Each side of a stored bound is the outermost of what the children and the
-/// chunks draw. It stands without a child that did not reach it, and it is
-/// the child's new side where the child reaches further than before. A child
-/// that held a side and drew back leaves it to the others: to a neighbour
+/// chunks draw, and how far it blurs is the widest of theirs. Either stands without a child that
+/// did not reach it, and is the child's where the child reaches further than before. A child
+/// that held one and drew back leaves it to the others: to a neighbour
 /// that reaches as far, as the rows of a list do ([`held_beside`]), or to one
 /// unread here. A child one of the steps above its slot does not take side by
 /// side ([`Scope::through_by_side`]) is left to the fold too.
@@ -185,14 +189,21 @@ fn grown(
         let mut links = Links::new();
         new.content_links(node, slot, &mut links, 0);
         let (before, after) = (old.slot_scope(child), new.slot_scope(child));
-        if before.kernel.to_bits() != after.kernel.to_bits() {
+        // One that begins or ends to blur changes what a clip keeps of its siblings.
+        let blurs = |scope: Scope| scope.spread > 0.0;
+        if before.kernel != after.kernel || blurs(before) != blurs(after) {
             return None;
         }
-        let before = before.through_by_side(&links)?.local;
-        let after = after.through_by_side(&links)?;
-        if !held.local.can_replace(before, after.local)
+        let before = before.through_by_side(&links, held.spread)?;
+        let after = after.through_by_side(&links, held.spread)?;
+        // Where a map takes one past `f64` its blur goes with its bound, and its siblings' with it.
+        let anywhere = |scope: Scope| scope.local == Reach::Unbounded;
+        if anywhere(after) && !anywhere(before) {
+            return None;
+        }
+        if !held.can_replace(before, after)
             && !held_beside(new, node, slot, &links, reads, |beside| {
-                held.local.can_replace(before, after.local.union(beside))
+                held.can_replace(before, after.join(beside))
             })
         {
             return None;
@@ -215,13 +226,14 @@ fn held_beside<'v>(
     slot: EntryIndex,
     links: &Links<'v>,
     reads: &mut u64,
-    enough: impl Fn(Reach) -> bool,
+    enough: impl Fn(Scope) -> bool,
 ) -> bool {
-    let content = next.record(node).content();
+    let record = next.record(node);
+    let (content, widest_blur) = (record.content(), record.scope().spread);
     let (entries, structural) = (content.entries(), content.structural());
     let at = structural.partition_point(|&index| index < slot);
     let parent = entries[slot.get()].parent();
-    let mut beside = Reach::Nothing;
+    let mut beside = Scope::EMPTY;
     structural[..at]
         .iter()
         .rev()
@@ -243,10 +255,13 @@ fn held_beside<'v>(
                 next.content_links(node, index, &mut own, 0);
                 &own
             };
-            let Some(scope) = next.slot_scope(child.key()).through_by_side(links) else {
+            let Some(scope) = next
+                .slot_scope(child.key())
+                .through_by_side(links, widest_blur)
+            else {
                 return false;
             };
-            beside = beside.union(scope.local);
+            beside = beside.join(scope);
             enough(beside)
         })
 }

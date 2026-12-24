@@ -252,7 +252,7 @@ mod tests {
         let (device, queue) = crate::tests::support::test_device_and_queue("Glyph Coverage Probe");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glyph coverage probe"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::GLYPH_COVERAGE_PROBE.into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::GLYPH_COVERAGE_PROBE.wgsl()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("glyph coverage probe"),

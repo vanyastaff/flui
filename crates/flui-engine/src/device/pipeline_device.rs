@@ -1,11 +1,14 @@
 //! The one seam through which layouts, shader modules and render pipelines are created
 //! (ADR-0513 §1, ADR-0456 §5, ADR-0458 §3 M7).
 
-use std::{borrow::Cow, cell::Cell};
+use std::cell::Cell;
 
-use crate::device::{
-    built_once::Found,
-    pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
+use crate::{
+    device::{
+        built_once::Found,
+        pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
+    },
+    shaders::ShaderText,
 };
 
 /// What the pipelines of one device are created from: the driver's pipeline cache, where the
@@ -111,17 +114,13 @@ impl<'a> PipelineDevice<'a> {
         self.source.clone()
     }
 
-    /// The module of `wgsl`, one of the engine's own shaders: compiled under
+    /// The module of `shader`, one of the engine's own: compiled under
     /// `label` the first time any pipeline of the device asks for it.
-    pub(crate) fn shader_module(
-        self,
-        label: &str,
-        wgsl: impl Into<Cow<'static, str>>,
-    ) -> wgpu::ShaderModule {
+    pub(crate) fn shader_module(self, label: &str, shader: ShaderText) -> wgpu::ShaderModule {
         self.source
             .table
             .modules()
-            .module(self.device, label, wgsl.into())
+            .module(self.device, label, shader)
     }
 
     /// The layout of a bind group of `entries`: created under `label` the
@@ -238,7 +237,7 @@ fn targets_blend_alike(descriptor: &wgpu::RenderPipelineDescriptor<'_>) -> bool 
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use super::PipelineSource;
+    use super::{PipelineSource, ShaderText};
 
     /// Builds a pipeline over two targets that blend by `blends`.
     fn build_over_two_targets(blends: [wgpu::BlendState; 2]) {
@@ -247,9 +246,11 @@ mod tests {
         let gpu = source.ahead(&device);
         let module = gpu.shader_module(
             "two targets",
-            "struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }
+            ShaderText::Piece(
+                "struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }
                 @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
                 @fragment fn fs() -> Out { return Out(vec4<f32>(1.0), vec4<f32>(1.0)); }",
+            ),
         );
         let targets = blends.map(|blend| {
             Some(wgpu::ColorTargetState {

@@ -58,6 +58,12 @@ mod lerp;
 #[path = "geometry/matrix4_lerp.rs"]
 mod matrix4_lerp;
 
+#[path = "geometry/rect.rs"]
+mod rect;
+
+#[path = "geometry/corners.rs"]
+mod corners;
+
 #[path = "geometry/angle.rs"]
 mod angle;
 

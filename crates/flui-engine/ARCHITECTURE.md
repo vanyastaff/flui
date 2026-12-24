@@ -81,8 +81,8 @@ the same row do not import each other.
 
 | Row | Modules | What lives there |
 |---|---|---|
-| 0 | `error`, `pixel_space`, `pulse` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces, the signs of life a thread gives an owner that waits for it |
-| 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `PipelineTable` and `ShaderModules` (ADR-0513), readback helpers, slot/request ids |
+| 0 | `error`, `pixel_space`, `pulse`, `shaders` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces, the signs of life a thread gives an owner that waits for it. `shaders`: WGSL shader sources (`ShaderText`) and `PipelineKey` / geometry constants |
+| 1 | `device` | Adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `PipelineTable` and `ShaderModules` (ADR-0513), readback helpers, slot/request ids |
 | 2 | `resources` | `GpuResources`, `MemoryLedger`, texture/buffer/uniform pools, image `TextureCache`, KTX2 uploads, external textures and imported surfaces, glyph atlas, `SampleAttachments` |
 | 3 | `record` | Command IR (`DrawItem`, `DrawSegment`, `StageId`), `DrawBatcher`, `GpuStateStack` and `Ctm`, clip chains, `RecordingCache`, `PathCache`, `LayerCompositor`, backdrop and blur/shadow stage geometry, `IsolatedSurface` / `SpatialOp` |
 | 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, stored pipeline cache, fragment programs and the table of the registered ones (`ProgramTable`), external YUV pipelines |
@@ -108,6 +108,10 @@ blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_web
 several targets gives them all one blend state and write mask for the same reason, which
 `PipelineDevice::create` asserts in a debug build on every backend. The
 second-source texts are apart: only a device with dual-source blending builds them.
+
+Every application links the text of every shader, so what several shaders share is linked once: a
+`ShaderText` of several files names them, and `ShaderModules` joins them where a device compiles the
+module (`a_piece_of_a_shader_is_linked_once`).
 
 ## The frame path
 
@@ -965,7 +969,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`any_other_paint_of_a_path_made_as_one_shape_reads_its_curves`).
 - **The direct SDF route** draws rounded rectangles and superellipse path fills under
   antialiased `SrcOver` without a shader. A rounded rectangle's corners, fitted by
-  `RRect::normalized` and a corner zero on one axis taken as square, take `RectInstance` when all
+  `RRect::normalized` with a corner zero on one axis squared before the fit, take `RectInstance` when all
   are circular and at most half the shorter side, and `EllipticalRectInstance` otherwise, whose
   four corners are ellipse quarters under any affine
   (`elliptical_corners_are_ellipse_quarters_under_any_affine`). `draw_rrect` takes every finite
