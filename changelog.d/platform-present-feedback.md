@@ -9,7 +9,9 @@
   presents through, once per shown present and never measuring a period across a break in the
   statistics; the native Wayland host from `wp_presentation_time`. The web answers
   `NotOnThisPlatform`; winit, AppKit, UIKit and Android `NotYetOnThisHost`.
-
+- `FrameClock::record_presentation` and `next_presentation_after` (`flui-scheduler`): a
+  presentation's frame clock keeps the newest report, and a frame whose request names no present
+  time bounds its idle work by the next refresh on the grid of a report at most eight refreshes old.
 - `HeadlessHost::report_presented`, `HeadlessWindow::with_presentation_reports` and
   `HeadlessHostWindow::simulate_presented` inject a presentation on the headless hosts; recordings carry it
   in their frame rows.

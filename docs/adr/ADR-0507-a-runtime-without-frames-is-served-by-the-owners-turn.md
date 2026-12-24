@@ -77,10 +77,10 @@ has no `suspended` state to tell. So a runtime whose frames are on also watches 
 long, the owner's turn serves the runtime, and goes on serving it as one without frames, each deadline
 at its instant, until a window of it is given a frame. The wait counts from the later of the work and
 the end of the last frame, so a long frame is not taken for one withheld, and begins anew as the frames
-come back on, so a window seen again has as long for its first. The scheduler holds that state
-(`UpdateScheduler::withhold_frames`, `frame_given`), so a waker on any thread, the owner's turn and the
-loop's deadlines read one answer. The first frame given again asks for the drawing of what those turns
-changed.
+come back on, whoever served the runtime before, so a window seen again has as long for its first. The
+scheduler holds that state (`UpdateScheduler::withhold_frames`, `frame_given`), so a waker on any
+thread, the owner's turn and the loop's deadlines read one answer. The first frame given again asks for
+the drawing of what those turns changed.
 
 The bound is longer than a frame takes to come to a window that gets one, and a turn taken in vain costs
 a turn: it draws nothing, and the window, which may well be seen, keeps what it shows. Only frames that

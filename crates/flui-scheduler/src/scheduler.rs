@@ -1502,6 +1502,14 @@ impl UpdateScheduler {
             .wake
             .frames_enabled
             .swap(should_render, Ordering::SeqCst);
+        if !should_render {
+            // What the window system withheld is over with the frames: those
+            // that come back are waited for anew.
+            self.inner
+                .wake
+                .frames_withheld
+                .store(false, Ordering::SeqCst);
+        }
 
         // Schedule a frame on exactly the disabled→enabled edge, not on every
         // transition that happens to leave frames enabled. Without this leg,
@@ -1737,8 +1745,9 @@ impl UpdateScheduler {
     }
 
     /// The frames asked for do not come, and the window system says nothing of
-    /// it: until [`Self::frame_given`] the owner's turns serve the UI runtime,
-    /// as they do while frames are disabled (ADR-0507 §1).
+    /// it: until [`Self::frame_given`], or until the lifecycle disables frames,
+    /// the owner's turns serve the UI runtime, as they do while frames are
+    /// disabled (ADR-0507 §1).
     pub fn withhold_frames(&self) {
         self.inner
             .wake

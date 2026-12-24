@@ -433,27 +433,39 @@ pub(crate) fn a_change_made_without_frames_is_drawn_once_they_come() {
 }
 
 /// A window seen again waits for its first frame, however long work waited for
-/// one before it was covered.
+/// one before it was covered, and whether the owner's turns served it by then:
+/// AppKit tells that a window is covered up to a second after its last frame.
 ///
-/// Red-check: keep the wait as the frames go off and come back.
+/// Red-check: keep the wait, or that the frames were withheld, as they go off
+/// and come back.
 pub(crate) fn a_window_seen_again_waits_for_its_first_frame() {
-    let app = Started::new();
-    let (first, got_first) = app.wait_for_mail();
-    let (second, got_second) = app.wait_for_mail();
-    app.turn();
-    app.window.simulate_frames_held(true);
-    send(&first);
-    app.turn();
-    app.window.simulate_occlusion(true);
-    app.pass(FRAME_WAIT * 4);
-    assert_eq!(got_first.get(), Some(7), "nobody sees the window");
+    for told_late in [false, true] {
+        let app = Started::new();
+        let (first, got_first) = app.wait_for_mail();
+        let (second, got_second) = app.wait_for_mail();
+        app.turn();
+        app.window.simulate_frames_held(true);
+        send(&first);
+        app.turn();
+        if told_late {
+            app.pass(FRAME_WAIT * 4);
+            assert_eq!(got_first.get(), Some(7), "no frame came");
+        }
+        app.window.simulate_occlusion(true);
+        app.pass(FRAME_WAIT * 4);
+        assert_eq!(got_first.get(), Some(7), "nobody sees the window");
 
-    send(&second);
-    app.window.simulate_occlusion(false);
-    app.turn();
-    assert_eq!(got_second.get(), None, "the frame may still come");
-    app.pass(FRAME_WAIT);
-    assert_eq!(got_second.get(), Some(7));
+        send(&second);
+        app.window.simulate_occlusion(false);
+        app.turn();
+        assert_eq!(
+            got_second.get(),
+            None,
+            "{told_late}: the frame may still come"
+        );
+        app.pass(FRAME_WAIT);
+        assert_eq!(got_second.get(), Some(7), "{told_late}");
+    }
 }
 
 /// What another thread finished reaches the application at once, its window

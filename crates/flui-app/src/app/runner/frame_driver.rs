@@ -400,7 +400,8 @@ impl FrameDrivers {
             .filter_map(|record| {
                 // Frames that are only withheld stay asked for at these
                 // deadlines (a device to build again, a present to retry):
-                // that request is the way back to them (ADR-0507).
+                // that request is the way back to them (ADR-0507), and is made
+                // once for each, as the runtime answers for its window.
                 let enabled = logical
                     .runtime_status(record.binding.0.ui_runtime_id)
                     .is_ok_and(|status| status.frames_enabled);
@@ -410,7 +411,11 @@ impl FrameDrivers {
                 let period = logical
                     .presentation_frame_interval(record.binding.0)
                     .unwrap_or(flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD);
-                record.deadlines.as_ref()?.next_wake(enabled, period)
+                let at = record.deadlines.as_ref()?.next_wake(enabled, period)?;
+                (logical
+                    .frame_due_for(record.binding.0.ui_runtime_id, at)
+                    .ok())
+                .flatten()
             })
             .min()
     }
