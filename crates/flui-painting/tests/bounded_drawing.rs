@@ -529,7 +529,7 @@ pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
     }
     const BOX: Rect<f64> = Rect::from_ltrb(-7.0, -4.0, 7.0, 4.0);
     // Each around the origin, with how far its ink reaches from there across and down.
-    let shapes: [(&str, Draw, f64, f64); 12] = [
+    let shapes: [(&str, Draw, f64, f64); 13] = [
         ("a rect", |canvas| canvas.draw_rect(BOX, &red()), 7.0, 4.0),
         (
             "a stroked rect",
@@ -548,6 +548,12 @@ pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
             |canvas| canvas.draw_circle(Point::ZERO, 5.0, &Paint::stroke(Color::RED, 2.0)),
             6.0,
             6.0,
+        ),
+        (
+            "a thin ring",
+            |canvas| canvas.draw_circle(Point::ZERO, 5.0, &Paint::stroke(Color::RED, 0.5)),
+            5.25,
+            5.25,
         ),
         (
             "a line",
