@@ -30,15 +30,16 @@ use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
     AppAsks, AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
-    canonical_or_given, dep_info, env, kept_code, placed_reason, placement, reap_exited,
-    reported_path, spawn_child, statics, stop_and_report, timed_build, with_asset_root,
-    write_build_manifest,
+    env, kept_code, placed_reason, placement, reap_exited, reported_path, spawn_child, statics,
+    stop_and_report, timed_build, with_asset_root, write_build_manifest,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
 use crate::agent::reload_outcome::describe_fallback;
+use crate::dep_info;
 use crate::error::{CliError, CliResult};
 use crate::ui;
+use crate::watch::canonical_or_given;
 
 /// The symbol an image's `#[flui::main]` writes, which the launcher's loader runs.
 const IMAGE_ENTRY: &[u8] = b"flui_image_entry";

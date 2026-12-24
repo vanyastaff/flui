@@ -60,6 +60,8 @@ mod cli_skills;
 mod cli_test;
 #[path = "cli_test_processes.rs"]
 mod cli_test_processes;
+#[path = "cli_test_watch.rs"]
+mod cli_test_watch;
 mod peer;
 mod platform_floor;
 

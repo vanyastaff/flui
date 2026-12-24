@@ -176,6 +176,10 @@ pub(crate) enum CliError {
     #[error("tests failed")]
     TestsFailed,
 
+    /// The test programs did not build, so none ran.
+    #[error("the tests do not build")]
+    TestsNotBuilt,
+
     /// The filter of a test run leaves every test out.
     #[error("no test matches `{selection}`; the project has {tests}")]
     NoTestMatches {
@@ -353,6 +357,7 @@ impl CliError {
             | Self::RunFailed { .. }
             | Self::AnalysisFailed
             | Self::TestsFailed
+            | Self::TestsNotBuilt
             | Self::NoTestMatches { .. }
             | Self::FormattingCheckFailed
             | Self::FormattingFailed => exit_code::BUILD,
@@ -457,6 +462,7 @@ mod tests {
             3
         );
         assert_eq!(CliError::TestsFailed.exit_code(), 4);
+        assert_eq!(CliError::TestsNotBuilt.exit_code(), 4);
         assert_eq!(CliError::build_failed("desktop", "").exit_code(), 4);
         assert_eq!(CliError::context(std::fmt::Error, "x").exit_code(), 1);
         assert_eq!(CliError::FormattingCheckFailed.exit_code(), 4);

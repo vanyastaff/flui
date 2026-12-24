@@ -56,10 +56,12 @@ mod build;
 mod commands;
 mod config;
 mod declarations;
+mod dep_info;
 mod dependency_skills;
 mod error;
 mod https;
 mod interrupt;
+mod keys;
 mod output_lines;
 mod proc;
 mod process_tree;
@@ -432,6 +434,15 @@ enum Commands {
         /// tens of milliseconds
         #[arg(long, requires = "filter")]
         capture: bool,
+
+        /// Go on after the run: each save runs the tests it reaches, and a save of a source ends the
+        /// run it overtakes
+        #[arg(short, long, conflicts_with_all = ["failed", "shard", "junit"])]
+        watch: bool,
+
+        /// Write the run to this file as JUnit's XML, which CI services read
+        #[arg(long, value_name = "FILE")]
+        junit: Option<std::path::PathBuf>,
 
         /// Arguments for the test harness (after `--`), such as `--exact`, `--skip NAME`,
         /// `--ignored` or `--nocapture`; one it does not know goes to each test's process
@@ -1133,7 +1144,11 @@ fn main() {
             retries,
             fail_fast,
             shard,
+            watch,
+            junit,
         } => commands::test::execute(&commands::test::TestOptions {
+            watch,
+            junit,
             failed,
             jobs,
             timeout_secs: timeout,

@@ -15,7 +15,7 @@ use super::harness_report::{HarnessReport, Outcome, Reported};
 use super::last_failed::TestName;
 use super::output_tail::{Printed, Tail};
 use super::programs::Program;
-use crate::interrupt;
+use crate::interrupt::Stop;
 use crate::output_lines::Lines;
 use crate::process_tree::{End, ProcessTree, follow};
 use crate::ui;
@@ -73,6 +73,8 @@ pub(super) struct Rules {
     pub(super) arguments: Vec<String>,
     /// The arguments of a test's own process, after its name.
     pub(super) passed_on: Vec<String>,
+    /// What ends the run early.
+    pub(super) stop: Stop,
 }
 
 /// How a job ended.
@@ -113,8 +115,8 @@ pub(super) enum Event {
     Ended(usize, Ran),
 }
 
-/// Runs `jobs` in their order under `rules`, and tells of each by its place among them. When the user
-/// stops the run, those under way are stopped and the rest do not start, and neither is told to have
+/// Runs `jobs` in their order under `rules`, and tells of each by its place among them. Once the word
+/// to stop comes, those under way are stopped and the rest do not start, and neither is told to have
 /// ended.
 pub(super) fn run(jobs: &[Job<'_>], rules: &Rules, mut told: impl FnMut(Event)) {
     let next = AtomicUsize::new(0);
@@ -125,7 +127,7 @@ pub(super) fn run(jobs: &[Job<'_>], rules: &Rules, mut told: impl FnMut(Event)) 
             let events = events.clone();
             let (next, is_stopped) = (&next, &is_stopped);
             scope.spawn(move || {
-                while !is_stopped.load(Ordering::SeqCst) && !interrupt::is_set() {
+                while !is_stopped.load(Ordering::SeqCst) && !rules.stop.is_set() {
                     let at = next.fetch_add(1, Ordering::SeqCst);
                     let Some(job) = jobs.get(at) else { return };
                     if events.send(Event::Started(at)).is_err() {
@@ -170,8 +172,8 @@ pub(super) fn run(jobs: &[Job<'_>], rules: &Rules, mut told: impl FnMut(Event)) 
     });
 }
 
-/// Runs `job` until it passes or has no try left; `None` when the user stopped the run before it
-/// ended once.
+/// Runs `job` until it passes or has no try left; `None` when the run was stopped before that, but for
+/// a test that failed until a user stopped it.
 fn attempt(job: &Job<'_>, rules: &Rules) -> Option<Ran> {
     let mut failed: Option<Ran> = None;
     loop {
@@ -183,7 +185,9 @@ fn attempt(job: &Job<'_>, rules: &Rules) -> Option<Ran> {
             None => run_program(job.program, rules),
         };
         let Some((outcome, printed, told)) = ended else {
-            return failed;
+            // A user who stops the run is told that the test failed. In a watch it runs again, and
+            // may pass.
+            return failed.filter(|_| !rules.stop.is_supersedable());
         };
         let ran = Ran {
             outcome,
@@ -199,7 +203,7 @@ fn attempt(job: &Job<'_>, rules: &Rules) -> Option<Ran> {
     }
 }
 
-/// Runs the test `name` of `program`; `None` when the user stopped the run.
+/// Runs the test `name` of `program`; `None` when the run was stopped.
 fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Printed)> {
     // Uncaptured, so what the test printed is there when it aborts or is stopped; quiet, so the
     // harness adds the least of its own; an ignored test is here because the run asked for it.
@@ -217,14 +221,17 @@ fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Pr
         if ui::is_json() {
             command.stdout(Stdio::from(std::io::stderr()));
         }
-        let end = ProcessTree::spawn(command, Some(rules.limit)).and_then(ProcessTree::wait);
+        let end =
+            ProcessTree::spawn(command, Some(rules.limit), &rules.stop).and_then(ProcessTree::wait);
         let (outcome, why) = judge(end, rules.limit)?;
         let text = why.unwrap_or_default();
         let is_cut = false;
         return Some((outcome, Printed { text, is_cut }));
     }
     let mut tail = Tail::default();
-    let end = follow(command, Some(rules.limit), |chunk| tail.push(chunk));
+    let end = follow(command, Some(rules.limit), &rules.stop, |chunk| {
+        tail.push(chunk);
+    });
     let (outcome, why) = judge(end, rules.limit)?;
     let mut printed = tail.finish();
     // A flag passed on may have the harness do something else, and end well.
@@ -240,7 +247,7 @@ fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Pr
 }
 
 /// What the end of a test's process says of the test, and what its output does not say of it;
-/// `None` when the user stopped the run.
+/// `None` when the run was stopped.
 fn judge(end: std::io::Result<End>, limit: Duration) -> Option<(Outcome, Option<String>)> {
     Some(match end {
         Ok(End::Ended(status)) if status.success() => (Outcome::Passed, None),
@@ -262,7 +269,7 @@ fn judge(end: std::io::Result<End>, limit: Duration) -> Option<(Outcome, Option<
 }
 
 /// Runs a program without the standard harness, whose report may be in the standard form; `None`
-/// when the user stopped the run.
+/// when the run was stopped.
 fn run_program(program: &Program, rules: &Rules) -> Option<(Outcome, Printed, Vec<Reported>)> {
     let command = program.command(&rules.arguments);
     let mut report = HarnessReport::of(program.target.clone());
@@ -274,7 +281,7 @@ fn run_program(program: &Program, rules: &Rules) -> Option<(Outcome, Printed, Ve
             told.push(reported);
         }
     };
-    let end = follow(command, None, |chunk| {
+    let end = follow(command, None, &rules.stop, |chunk| {
         lines.push(chunk, &mut |line: &str| report.read(line, &mut keep));
         if rules.shows_output {
             let _ = std::io::stderr().lock().write_all(chunk);
