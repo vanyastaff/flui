@@ -90,6 +90,8 @@ mod trace_codegen;
 mod trace_generated;
 mod trace_privacy;
 mod trace_replay;
+#[cfg(any(unix, windows))]
+mod trace_shown;
 mod trees;
 mod wayland_lane;
 #[cfg(windows)]

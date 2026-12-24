@@ -10,9 +10,9 @@ use std::time::Duration;
 use flui_protocol::events::Event;
 use flui_protocol::input_recording;
 use flui_protocol::locator::DerivedLocator;
-use flui_protocol::method::{ElementLocator, Method as _};
+use flui_protocol::method::{ElementLocator, Method as _, WindowSnapshot};
 use flui_protocol::record::{RecordEvent, RecordNativeEvent, RecordSummary};
-use flui_protocol::tree::ElementRef;
+use flui_protocol::tree::{ElementRef, WindowId};
 use flui_protocol::verdict::Verdict;
 use serde::Serialize;
 use serde_json::Value;
@@ -20,12 +20,12 @@ use sha2::{Digest, Sha256};
 
 use super::aimed;
 use super::format::{
-    CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, TraceError,
-    leave_out_trail,
+    CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, Shown,
+    TraceError, leave_out_trail,
 };
 use super::handles::WireSchema;
 use super::native::{INDEX_FILE, NativeFiles, WrittenStream, at};
-use super::reader::{EVIDENCE_DIR, INPUT_FILE, NATIVE_DIR, ROWS_FILE};
+use super::reader::{EVIDENCE_DIR, INPUT_FILE, NATIVE_DIR, PICTURE, ROWS_FILE, TREE};
 use super::redact;
 use crate::error::{Error, Result};
 use crate::pixels::{Image, codec};
@@ -139,7 +139,7 @@ pub struct TraceSummary {
 #[derive(Debug)]
 struct Recorder {
     /// The window it records, and its number there.
-    window: flui_protocol::tree::WindowId,
+    window: WindowId,
     number: flui_protocol::record::RecordingNumber,
     input: File,
     native: Option<NativeFiles>,
@@ -164,6 +164,10 @@ pub(crate) struct TraceWriter {
     withheld: u64,
     evidence_left: u64,
     evidence_seen: BTreeSet<String>,
+    /// The window the trace is of, the main one as it began.
+    window: Option<WindowId>,
+    /// What the last look at a window found, which the next is compared with.
+    looked: Option<Looked>,
     pending_evidence: Vec<String>,
     pending_gap: u64,
     pending_withheld: u64,
@@ -174,6 +178,15 @@ pub(crate) struct TraceWriter {
     created: Vec<Made>,
     /// Whether this writer made the trace's directory.
     made_dir: bool,
+}
+
+/// What a look at a window found.
+#[derive(Debug)]
+struct Looked {
+    window: WindowId,
+    tree: Option<String>,
+    /// Its pixels, which are not encoded again while they stay the same, and the file they are in.
+    picture: Option<(Image, String)>,
 }
 
 /// What a writer made, which it removes when the trace is not kept.
@@ -219,6 +232,8 @@ impl TraceWriter {
             withheld: 0,
             evidence_left: options.evidence_budget,
             evidence_seen: BTreeSet::new(),
+            window: header.window.and_then(|window| window.id),
+            looked: None,
             pending_evidence: Vec::new(),
             pending_gap: 0,
             pending_withheld: 0,
@@ -244,7 +259,7 @@ impl TraceWriter {
     /// [`Error::Io`] when its files cannot be made.
     pub(crate) fn hold_recording(
         &mut self,
-        window: flui_protocol::tree::WindowId,
+        window: WindowId,
         number: flui_protocol::record::RecordingNumber,
         header: &input_recording::Header,
         native: bool,
@@ -318,12 +333,7 @@ impl TraceWriter {
     }
 
     /// The app's recording the trace holds: its window and its number there.
-    pub(crate) fn recording(
-        &self,
-    ) -> Option<(
-        flui_protocol::tree::WindowId,
-        flui_protocol::record::RecordingNumber,
-    )> {
+    pub(crate) fn recording(&self) -> Option<(WindowId, flui_protocol::record::RecordingNumber)> {
         self.recorder
             .as_ref()
             .map(|recorder| (recorder.window, recorder.number))
@@ -344,15 +354,33 @@ impl TraceWriter {
         aimed::elements(&self.schema, method, params)
     }
 
+    /// The window the call to `method` with `params` names, itself or by an element of it.
+    pub(crate) fn window_named_by(&self, method: &str, params: &Value) -> Option<WindowId> {
+        aimed::window(&self.schema, method, params)
+    }
+
+    /// The window the trace is of: the main one as it began.
+    pub(crate) const fn window(&self) -> Option<WindowId> {
+        self.window
+    }
+
+    /// Whether the trace keeps the pixels of the app.
+    pub(crate) const fn keeps_captures(&self) -> bool {
+        self.keep_captures
+    }
+
     /// Write the command `method` with `params`, sent at `now`, with `locators` of the elements it is
-    /// aimed at by handle, each at the place of its target; its number.
+    /// aimed at by handle, each at the place of its target, and what the window showed where that is
+    /// news; its number.
     pub(crate) fn command(
         &mut self,
         method: &str,
         mut params: Value,
         locators: Vec<(String, DerivedLocator)>,
+        shown: Option<Shown>,
         now: Duration,
     ) -> u64 {
+        self.write_gap();
         if !self.keeps_text {
             redact::params(&self.schema, method, &mut params);
         }
@@ -370,7 +398,6 @@ impl TraceWriter {
         self.seq += 1;
         self.commands += 1;
         self.pending_evidence.clear();
-        self.pending_gap = 0;
         self.pending_withheld = 0;
         let row = Row::Command(CommandRow {
             seq: self.seq,
@@ -378,27 +405,35 @@ impl TraceWriter {
             method: method.to_owned(),
             params,
             locators,
+            shown,
         });
         self.write_row(&row);
         self.seq
     }
 
-    /// Write what command `seq`, a call to `method`, came to at `now`, with the evidence it left.
-    pub(crate) fn result(
-        &mut self,
-        seq: u64,
-        method: &str,
-        outcome: std::result::Result<Value, &Error>,
-        now: Duration,
-    ) {
-        if self.pending_gap > 0 {
-            let rows = std::mem::take(&mut self.pending_gap);
+    /// Marks the evidence lost since the last row, if any was.
+    fn write_gap(&mut self) {
+        let rows = std::mem::take(&mut self.pending_gap);
+        if rows > 0 {
             self.gaps = self.gaps.saturating_add(rows);
             self.write_row(&Row::Gap(GapRow {
                 rows,
                 reason: GapReason::EvidenceLost,
             }));
         }
+    }
+
+    /// Write what command `seq`, a call to `method`, came to at `now`, with the evidence it left and
+    /// what the window showed after it.
+    pub(crate) fn result(
+        &mut self,
+        seq: u64,
+        method: &str,
+        outcome: std::result::Result<Value, &Error>,
+        shown: Option<Shown>,
+        now: Duration,
+    ) {
+        self.write_gap();
         let withheld = std::mem::take(&mut self.pending_withheld);
         self.withheld = self.withheld.saturating_add(withheld);
         let (ok, error) = match outcome {
@@ -424,6 +459,7 @@ impl TraceWriter {
             error,
             evidence: std::mem::take(&mut self.pending_evidence),
             withheld,
+            shown,
         });
         self.write_row(&row);
     }
@@ -530,29 +566,91 @@ impl TraceWriter {
             self.pending_withheld = self.pending_withheld.saturating_add(1);
             return;
         }
+        let kept = self.keep_png(image);
+        self.pending_evidence.extend(kept);
+    }
+
+    /// The file that holds `image`, a capture; none for one it could not hold, which the next `gap`
+    /// counts.
+    fn keep_png(&mut self, image: &Image) -> Option<String> {
         let Ok(bytes) = codec::encode(image) else {
-            self.pending_gap = self.pending_gap.saturating_add(1);
-            return;
+            self.lose_evidence();
+            return None;
         };
-        let name = format!("{EVIDENCE_DIR}/{}.png", sha256_hex(&bytes));
+        self.keep_evidence(&bytes, PICTURE)
+    }
+
+    /// The file that holds `bytes`, a kind of evidence named `extension`; none for what is past the
+    /// budget or could not be written, which the next `gap` counts.
+    fn keep_evidence(&mut self, bytes: &[u8], extension: &str) -> Option<String> {
+        let name = format!("{EVIDENCE_DIR}/{}.{extension}", sha256_hex(bytes));
         if self.evidence_seen.contains(&name) {
-            self.pending_evidence.push(name);
-            return;
+            return Some(name);
         }
         let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if size > self.evidence_left || self.failure.is_some() {
-            self.pending_gap = self.pending_gap.saturating_add(1);
-            return;
+            self.lose_evidence();
+            return None;
         }
-        let written = self.write_evidence(&name, &bytes);
-        if written.is_ok() {
-            self.evidence_left -= size;
-            self.evidence_seen.insert(name.clone());
-            self.pending_evidence.push(name);
-        } else {
-            self.pending_gap = self.pending_gap.saturating_add(1);
-        }
+        let written = self.write_evidence(&name, bytes);
+        let is_written = written.is_ok();
         self.keep_failure(written);
+        if !is_written {
+            self.lose_evidence();
+            return None;
+        }
+        self.evidence_left -= size;
+        self.evidence_seen.insert(name.clone());
+        Some(name)
+    }
+
+    /// The file that holds `tree`, an answer of `window.snapshot`. Its text is redacted first unless
+    /// the trace keeps text, so its name says nothing of that either.
+    pub(crate) fn keep_tree(&mut self, mut tree: Value) -> Option<String> {
+        if !self.keeps_text {
+            redact::output(&self.schema, WindowSnapshot::NAME, &mut tree);
+        }
+        let Ok(bytes) = serde_json::to_vec(&tree) else {
+            self.lose_evidence();
+            return None;
+        };
+        self.keep_evidence(&bytes, TREE)
+    }
+
+    /// Whether the last look found `window` with the elements of the file `tree`.
+    pub(crate) fn showed_last(&self, window: WindowId, tree: Option<&str>) -> bool {
+        let looked = self.looked.as_ref();
+        looked.is_some_and(|looked| {
+            looked.window == window && tree.is_some() && looked.tree.as_deref() == tree
+        })
+    }
+
+    /// Keeps what a look at `window` found: the elements of the file `tree`, and its `picture`.
+    pub(crate) fn keep_look(
+        &mut self,
+        window: WindowId,
+        tree: Option<String>,
+        picture: Option<Image>,
+    ) -> Shown {
+        let last = self.looked.take().and_then(|looked| looked.picture);
+        let picture = picture.and_then(|image| {
+            let name = match last {
+                Some((same, name)) if same == image => name,
+                _ => self.keep_png(&image)?,
+            };
+            Some((image, name))
+        });
+        let shown = Shown {
+            window,
+            tree: tree.clone(),
+            picture: picture.as_ref().map(|(_, name)| name.clone()),
+        };
+        self.looked = Some(Looked {
+            window,
+            tree,
+            picture,
+        });
+        shown
     }
 
     /// Counts a capture of the command being run that could not be read in its `gap`.

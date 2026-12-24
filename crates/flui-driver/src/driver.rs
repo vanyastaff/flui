@@ -785,6 +785,18 @@ impl Driver {
         params: Value,
         holds: Duration,
     ) -> Result<Reply> {
+        let budget = self.reply_budget.saturating_add(holds);
+        self.agent_reply_within(method, repeats, params, budget)
+    }
+
+    /// As [`Self::agent_reply`], waited for at most `budget` altogether.
+    pub(crate) fn agent_reply_within(
+        &mut self,
+        method: &'static str,
+        repeats: bool,
+        params: Value,
+        budget: Duration,
+    ) -> Result<Reply> {
         let interrupts = self.interrupts.clone();
         if !self.outlasts_interrupts && interrupts.iter().any(Interrupt::is_raised) {
             return Err(crate::connection::not_sent(method));
@@ -793,7 +805,7 @@ impl Driver {
             method,
             repeats,
             params,
-            budget: self.reply_budget.saturating_add(holds),
+            budget,
             interrupts,
             outlasts_interrupts: self.outlasts_interrupts,
         };
@@ -853,21 +865,25 @@ impl Driver {
         let written = serde_json::to_value(&params)
             .unwrap_or_else(|error| serde_json::json!({ "unserializable": error.to_string() }));
         let named = trace.elements_aimed_at(method, &written);
-        let locators = self.inside_a_command(|driver| driver.locators_of(named));
+        let window = trace.window_named_by(method, &written);
+        let (locators, shown) = self.inside_a_command(|driver| {
+            let shown = trace::acts(method).then(|| driver.look_before(window));
+            (driver.locators_of(named), shown.flatten())
+        });
         let now = self.clock();
-        let seq = self
-            .trace
-            .as_mut()
-            .map_or(0, |trace| trace.command(method, written, locators, now));
+        let seq = self.trace.as_mut().map_or(0, |trace| {
+            trace.command(method, written, locators, shown, now)
+        });
         let result = self.inside_a_command(|driver| run(driver, params));
         self.drain_into_trace();
         let now = self.clock();
+        let shown = self.inside_a_command(|driver| driver.look_after(window, method, &result));
         if let Some(trace) = self.trace.as_mut() {
             let outcome = match &result {
                 Ok(output) => Ok(serde_json::to_value(output).unwrap_or(Value::Null)),
                 Err(error) => Err(error),
             };
-            trace.result(seq, method, outcome, now);
+            trace.result(seq, method, outcome, shown, now);
         }
         result
     }
@@ -887,6 +903,11 @@ impl Driver {
         let ran = catch(|| run(&mut *self));
         after(self);
         ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic.into_payload()))
+    }
+
+    /// The trace being recorded.
+    pub(crate) fn tracing(&mut self) -> Option<&mut TraceWriter> {
+        self.trace.as_mut()
     }
 
     /// The locators the app derives for the elements `named`, for a trace to hold beside their
@@ -1489,7 +1510,7 @@ pub(crate) fn decode<T: DeserializeOwned>(method: &str, output: Value) -> Result
 
 /// `M`'s answer as its output, holding the payload that came behind it where the output has a
 /// place for one.
-fn received<M: Method>(output: Value, payload: Option<Vec<u8>>) -> Result<M::Output>
+pub(crate) fn received<M: Method>(output: Value, payload: Option<Vec<u8>>) -> Result<M::Output>
 where
     M::Output: DeserializeOwned,
 {
