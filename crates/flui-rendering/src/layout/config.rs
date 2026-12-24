@@ -7,7 +7,7 @@ pub use flui_macros::RenderConfig;
 
 /// A configuration that takes over the fields of the next one and says what the change marks.
 ///
-/// `#[derive(RenderConfig)]` is the one way to implement it. Each field states with
+/// It is implemented by `#[derive(RenderConfig)]`. Each field states with
 /// `#[affects(..)]` what the frame does again when its value changes:
 ///
 /// | Attribute | A changed field marks |

@@ -4,9 +4,11 @@
 
 use std::any::TypeId;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_objects::{RenderColoredBox, RenderSliverToBoxAdapter, RenderViewport};
+use flui_objects::{RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderViewport};
+use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
@@ -281,6 +283,28 @@ fn a_through_box_answers_as_its_child() {
 
     assert_eq!(run.hit(39.0, 29.0), [child, plain]);
     assert_eq!(run.hit(41.0, 29.0), []);
+}
+
+/// A baseline asked before a layout is the child's own: a wrapped line of text aligns as it
+/// would alone.
+#[test]
+fn a_through_box_has_the_baseline_of_its_child() {
+    let text = RenderParagraph::new(TextSpan::new("line"), TextDirection::Ltr);
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(Plain {}))
+            .label("plain")
+            .child(box_node(text).label("child")),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+    .run_layout();
+    let (plain, child) = (run.id("plain"), run.id("child"));
+    let loose = BoxConstraints::loose(Size::new(100.0, 100.0));
+    let of_child = run.dry_baseline(child, loose, TextBaseline::Alphabetic);
+    assert!(of_child.is_some(), "a text has a baseline");
+    assert_eq!(
+        run.dry_baseline(plain, loose, TextBaseline::Alphabetic),
+        of_child
+    );
 }
 
 /// Without a child a box takes the least size of its constraints and is not hit, and a sliver

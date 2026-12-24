@@ -56,8 +56,9 @@ impl<T> Hooks<T> {
         visits: None,
     };
 
-    /// The opacity, clip and transform the node paints its children under. Without the hook,
-    /// [`PaintEffects::NONE`].
+    /// The opacity the node paints its children under. Without the hook,
+    /// [`PaintEffects::NONE`]. A clip or a transform here would change the picture alone: hits
+    /// and semantics do not read this hook.
     #[must_use]
     pub const fn effects(mut self, hook: fn(&Shown<'_, T>) -> PaintEffects) -> Self {
         self.effects = Some(hook);

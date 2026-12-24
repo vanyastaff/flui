@@ -58,15 +58,6 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         ctx.layout_child(0, constraints)
     }
 
-    fn constraints_hold(
-        &self,
-        cached_constraints: &BoxConstraints,
-        _cached_geometry: &Size,
-        incoming_constraints: &BoxConstraints,
-    ) -> bool {
-        cached_constraints == incoming_constraints
-    }
-
     fn paint_raw(
         &self,
         recorder: &mut FragmentRecorder,

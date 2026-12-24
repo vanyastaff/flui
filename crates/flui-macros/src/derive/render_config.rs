@@ -25,9 +25,20 @@ use crate::refusals::Refusals;
 /// What the one entry of `#[affects(..)]` names.
 const EFFECTS: &str = "`none`, `layout`, `paint`, `layer`, `semantics` or `by = path`";
 
-/// The types with a `&self` write in the standard library and `parking_lot`; an atomic is any
-/// name that starts with `Atomic`.
-const CELLS: [&str; 11] = [
+/// The types with a `&self` write in the standard library and `parking_lot`.
+const CELLS: [&str; 23] = [
+    "AtomicBool",
+    "AtomicI8",
+    "AtomicI16",
+    "AtomicI32",
+    "AtomicI64",
+    "AtomicIsize",
+    "AtomicPtr",
+    "AtomicU8",
+    "AtomicU16",
+    "AtomicU32",
+    "AtomicU64",
+    "AtomicUsize",
     "Cell",
     "FairMutex",
     "LazyCell",
@@ -40,6 +51,9 @@ const CELLS: [&str; 11] = [
     "RwLock",
     "UnsafeCell",
 ];
+
+/// The modules those types are reached through: `table::Cell` is another type.
+const CELL_MODULES: [&str; 4] = ["atomic", "cell", "parking_lot", "sync"];
 
 /// What a change of a field marks.
 enum Affects {
@@ -238,15 +252,15 @@ struct NamesCell<'a>(Option<&'a Ident>);
 
 impl<'ast> Visit<'ast> for NamesCell<'ast> {
     fn visit_path(&mut self, path: &'ast Path) {
-        if self.0.is_none() {
-            self.0 = path
-                .segments
-                .last()
-                .map(|segment| &segment.ident)
-                .filter(|ident| {
-                    let name = ident.unraw().to_string();
-                    CELLS.contains(&name.as_str()) || name.starts_with("Atomic")
-                });
+        let mut segments = path.segments.iter().rev().map(|segment| &segment.ident);
+        if self.0.is_none()
+            && let Some(name) = segments.next()
+            && CELLS.iter().any(|cell| name.unraw() == cell)
+            && segments
+                .next()
+                .is_none_or(|module| CELL_MODULES.iter().any(|known| module.unraw() == known))
+        {
+            self.0 = Some(name);
         }
         syn::visit::visit_path(self, path);
     }
@@ -310,6 +324,7 @@ mod tests {
             (parse_quote!(Rc<std::cell::RefCell<Vec<u8>>>), "`RefCell`"),
             (parse_quote!(Option<[r#OnceCell<u8>; 2]>), "`OnceCell`"),
             (parse_quote!(&'static AtomicBool), "`AtomicBool`"),
+            (parse_quote!(std::sync::atomic::AtomicU32), "`AtomicU32`"),
             (parse_quote!(Arc<parking_lot::Mutex<u8>>), "`Mutex`"),
             (parse_quote!(Rc<dyn Holds<Item = Cell<u8>>>), "`Cell`"),
         ] {
@@ -323,6 +338,8 @@ mod tests {
     fn a_type_that_only_sounds_like_a_cell_is_not_refused() {
         for written in [
             parse_quote!(TableCell),
+            parse_quote!(AtomicNumber),
+            parse_quote!(table::Cell),
             parse_quote!(cell::Position),
             parse_quote!(fn(&Cell<u8>)),
             parse_quote!(Rc<dyn Fn(&Cell<u8>)>),

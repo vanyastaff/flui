@@ -1,7 +1,7 @@
 //! ConfiguredView - Views that say what their render object is configured with.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::fmt;
 
 use flui_rendering::RenderUpdateImpact;
@@ -57,8 +57,9 @@ where
     /// The configuration of the render object, in full.
     ///
     /// Every build of the element calls it. `shown` is the configuration mounted by then, `None`
-    /// in the first build: what has to outlive an update, such as a target registered through
-    /// `ctx`, is carried over from it.
+    /// in the first build, for a value that has to outlive an update. Nothing tells a view that
+    /// its element is gone, so a target registered through `ctx` belongs to a [`RenderView`],
+    /// whose [`did_unmount_render_object`](RenderView::did_unmount_render_object) releases it.
     fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
@@ -109,13 +110,13 @@ where
 /// Holds what an update replaced until the render object is back in its tree and the impact of
 /// the update is applied: its `Drop` is user code, which may read the tree and may panic.
 #[derive(Default)]
-pub(crate) struct Replaced(Cell<Option<Box<dyn Any>>>);
+pub(crate) struct Replaced(RefCell<Vec<Box<dyn Any>>>);
 
 impl Replaced {
-    /// Holds `value`, of the one update this was made for. A value without a `Drop` is not held.
+    /// Holds `value` beside what the update holds already. A value without a `Drop` is not held.
     pub(super) fn hold<T: 'static>(&self, value: T) {
         if std::mem::needs_drop::<T>() {
-            self.0.set(Some(Box::new(value)));
+            self.0.borrow_mut().push(Box::new(value));
         }
     }
 }
