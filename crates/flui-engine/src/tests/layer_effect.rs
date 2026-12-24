@@ -1730,12 +1730,20 @@ fn layer_effects_capture_as_specified() {
             backdrop_chain::a_blur_after_a_magnifier_blurs_by_the_magnified_sigma,
         ),
         (
-            "backdrop kernels off the device axes",
-            backdrop_chain::a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it,
+            "kernels under the map above their filter",
+            backdrop_chain::a_kernel_is_drawn_by_its_lengths_under_the_map_above_it,
         ),
         (
             "backdrop chain past its limits",
             backdrop_chain::a_backdrop_compose_past_the_step_limit_is_refused_before_planning,
+        ),
+        (
+            "subtree blur past a texture",
+            backdrop_chain::a_subtrees_blur_past_what_a_texture_holds_is_drawn,
+        ),
+        (
+            "shrink of more than a texture",
+            backdrop_chain::a_shrink_of_more_than_a_texture_is_refused,
         ),
         (
             "backdrop sigma past the greatest",

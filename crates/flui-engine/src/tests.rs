@@ -12,6 +12,7 @@ mod card_batching;
 mod clip_layer_readback;
 mod coverage_blend_readback;
 mod damage_readback;
+mod filter_damage_readback;
 mod frame_fault_readback;
 mod gradient_blend_readback;
 mod gradient_paint_alpha_readback;

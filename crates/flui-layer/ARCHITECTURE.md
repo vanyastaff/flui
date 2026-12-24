@@ -173,16 +173,18 @@ paint order changed relative to the other kept ones (those outside a longest inc
 their previous order), an added or removed boundary its one region; external texture draws (through
 `DisplayList::volatile_extent`) and anything under a follower
 are damaged every frame; a shader mask or backdrop filter's bounds are not clipped by the clips
-above it (the engine composites the offscreen unscissored), and an opacity layer whose blend
+above it (a superset of what the engine composites), and an opacity layer whose blend
 changes pixels under a transparent source damages the whole surface. The damage then closes
 over every effect's `read_closure` (`src/damage/closure.rs`, ADR-0304 §6) with `close_over`: a
 backdrop filter reads its bounds grown by the kernel's reach in every tile mode, since it addresses its
 tile mode at the edge of that read (the kernel the renderer draws under the transform,
 `ImageFilter::device_sigma` and `device_radius`, and `BlurAxis::reach` of it for a blur) and
-writes its bounds; a foreground image filter reads and writes its children's extents moved or
-grown the same way, since the engine composites its whole output; a layer's blur whose tile mode
-is not `Decal`, which fills its whole demand, and a colour or image filter that
-paints transparent black has no bound and makes the frame `Full(Unbounded)`. Damage that meets a
+writes its bounds; a foreground image filter with a kernel, a program or a transform stage reads and
+writes its children's extents moved and grown the same way (`FilterReads::Near`); one that holds a blur
+whose tile mode is not `Decal`, which smears or tiles its input across all its clips show, reads and
+writes the region those clips allow, and the whole surface under none (`FilterReads::Any`); a filter
+whose stages each read one pixel, a tint among them, has no closure, whether or not it paints
+transparent pixels, since each pixel it writes is made from the one at its own place ([ADR-0447](../../docs/adr/ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §6). Damage that meets a
 closure takes all of it, and damage that meets one member of a backdrop group takes the rect over every
 member's (a `Closures` set keys them by `BackdropGroupKey`), to a fixed point of at most 64 rounds. The engine's backdrop planning
 reaches the same two functions through `SceneVersion::close_damage`, and the crate exports them
@@ -279,10 +281,13 @@ under both. Both chains of a follower stop at the lowest common ancestor of it a
 effect changes its display list's damage extent. A subtree carries, beside its local
 bounds, how far a blur in it reaches (the renderer blurs as wide on both axes as the chain stretches
 the longer one, so a map that scales the axes apart grows the bounds by the rest) and
-the device-pixel kernel its filters spread by (the renderer takes a kernel in physical
-pixels, which bounds in a boundary's space would shrink under a shrinking ancestor; a filter adds
-its own to the maximum of its children's, a sum along a chain), and a
-footprint adds it once mapped to the surface. The region then closes over the filtered nodes of
+a kernel in device pixels. How far a filter reaches is in the bounds, as the lengths of its own space a
+map above it scales with them (`ImageFilter::local_reach`, ADR-0447 §6), so a scale that changes above a
+boundary republishes nothing below it; the kernel holds only the device pixels a kernel is rounded up
+by and those a moving translation carries, the maximum of the children's and a sum along a chain. A
+filter no length bounds, one with a tiled blur or a transform that is not a uniform scale, is unbounded
+up to the nearest clip. A
+footprint adds the kernel once the bounds are mapped to the surface. The region then closes over the filtered nodes of
 both versions. A follower under `LeaderClip::Hide` is damaged when the patch changes a node on its
 leader's branch, and so is every follower whose chains pass through it, since hidden it hides
 them. A scope's footprint folds only its effects and slots, in one pass in paint order that keeps

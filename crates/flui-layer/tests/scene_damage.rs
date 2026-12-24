@@ -10,15 +10,15 @@ use flui_foundation::{LayerId, RenderId, SurfaceGeneration};
 use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
-    ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry, FollowerLayer,
-    ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode, LayerTree, LeaderClip, LeaderLayer,
-    OffsetLayer, OpacityLayer, PictureLayer, Placement, Region, SceneNodeId, SceneOp, SceneOwner,
-    SceneVersion, ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer,
-    close_over, resolve_follower_transform,
+    ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
+    FollowerLayer, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode, LeaderClip,
+    LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region, SceneNodeId, SceneOp,
+    SceneOwner, SceneVersion, ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey,
+    TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
-    BlendMode, BlurStyle, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform,
-    MaskFilter,
+    BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
+    ImageTransform, MaskFilter, TileMode,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
@@ -59,7 +59,7 @@ pub(crate) fn publish(node: SceneNodeId, content: BoundaryContent) -> SceneOp {
     }
 }
 
-fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
+pub(crate) fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
     DamageRect::try_covering(Rect::from_ltrb(l, t, r, b), SURFACE.size)
         .expect("finite")
         .expect("on the surface")
@@ -667,48 +667,58 @@ pub(crate) fn a_hidden_follower_hides_the_followers_of_the_leader_inside_it() {
     );
 }
 
-/// A filter under a shrinking ancestor spreads by the renderer's
-/// device-pixel kernel, not by its local reach scaled down: a move of its
-/// boundary damages where the kernel lands, even when the shrunk content
-/// itself lies off the surface.
-pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_device_kernel() {
-    let mut owner = SceneOwner::new();
-    let mut writer = owner.writer();
-    let root = writer.current().root();
-    let filtered = writer.mint_node();
-    let version = writer.next_content_version().expect("a version");
-    let mut content = BoundaryContent::builder();
-    content.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
-            FilterLength::new(20.0),
-        ))),
-        RenderId::new(1),
-        0,
-    );
-    content.chunk(chunk(1, version, Rect::from_xywh(0.0, 0.0, 100.0, 100.0)));
-    writer.push(publish(filtered, content.finish()));
-    let mut top = BoundaryContent::builder();
-    top.push_effect(
-        Effect::from(TransformLayer::at_rest(
-            Matrix4::translation(-10.0, 100.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0),
-        )),
-        RenderId::new(2),
-        0,
-    );
-    top.slot(filtered);
-    writer.push(publish(root, top.finish()));
-    owner
-        .apply(SURFACE)
-        .expect("a dilated boundary under a shrink");
+/// A filter under a shrinking ancestor spreads by its kernel shrunk with the
+/// content (ADR-0447 §5): a move of its boundary damages where that kernel
+/// lands on the surface, even when the shrunk content itself lies off it, and
+/// nothing when the kernel does not reach the surface either.
+pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel() {
+    for (radius, reaches) in [(2_000.0, true), (500.0, false)] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let filtered = writer.mint_node();
+        let version = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+                FilterLength::new(radius),
+            ))),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(1, version, Rect::from_xywh(0.0, 0.0, 100.0, 100.0)));
+        writer.push(publish(filtered, content.finish()));
+        let mut top = BoundaryContent::builder();
+        top.push_effect(
+            Effect::from(TransformLayer::at_rest(
+                Matrix4::translation(-10.0, 100.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0),
+            )),
+            RenderId::new(2),
+            0,
+        );
+        top.slot(filtered);
+        writer.push(publish(root, top.finish()));
+        owner
+            .apply(SURFACE)
+            .expect("a dilated boundary under a shrink");
 
-    let mut writer = owner.writer();
-    writer.push(place(filtered, 10.0, 0.0));
-    owner.apply(SURFACE).expect("the boundary moves");
-    let damage = rects(owner.patch_damage());
-    assert!(
-        covered(&damage, covering(0.0, 90.0, 8.0, 110.0)),
-        "the kernel's on-surface pixels: {damage:?}"
-    );
+        let mut writer = owner.writer();
+        writer.push(place(filtered, 10.0, 0.0));
+        owner.apply(SURFACE).expect("the boundary moves");
+        if reaches {
+            let damage = rects(owner.patch_damage());
+            assert!(
+                covered(&damage, covering(0.0, 90.0, 8.0, 110.0)),
+                "the kernel's on-surface pixels: {damage:?}"
+            );
+        } else {
+            assert_eq!(
+                owner.patch_damage(),
+                DamageRegion::Unchanged,
+                "a radius of {radius} ends 4 pixels short of the surface"
+            );
+        }
+    }
 }
 
 /// A boundary of thirty thousand nested effects publishes and moves on a
@@ -758,9 +768,9 @@ pub(crate) fn a_deep_effect_chain_applies_without_recursion() {
 }
 
 /// A clip around a filter under a shrinking effect bounds what the filter's
-/// device kernel draws, not the shrunk content alone: moving the boundary
+/// kernel draws there, not the shrunk content alone: moving the boundary
 /// damages the clipped dilation.
-pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
+pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_kernel() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -782,7 +792,7 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
     );
     content.push_effect(
         Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
-            FilterLength::new(20.0),
+            FilterLength::new(2_000.0),
         ))),
         RenderId::new(1),
         2,
@@ -811,9 +821,9 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
 }
 
 /// The same clip over a shrunk filter when the filter arrives in a slotted
-/// child: growing the parent's bounds keeps the device kernel through the
+/// child: growing the parent's bounds keeps its kernel through the
 /// clip, so moving the parent damages the clipped dilation.
-pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
+pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -847,7 +857,7 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
     let mut filtered = BoundaryContent::builder();
     filtered.push_effect(
         Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
-            FilterLength::new(20.0),
+            FilterLength::new(2_000.0),
         ))),
         RenderId::new(2),
         0,
@@ -874,7 +884,8 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
 /// it, and then in one fold of its content: fifty nested blurs over two
 /// hundred chunks cost one visit of each filter when a node far away
 /// moves, never a pass over the chunks, and each version's entries once
-/// when a chunk under them changes.
+/// when a chunk under them changes. A blur of 1 reaches 6 pixels, so the fifty
+/// reach 300 of the 490 between the chunks and the far node.
 pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
     const FILTERS: u32 = 50;
     const CHUNKS: u32 = 200;
@@ -888,7 +899,7 @@ pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
         for ordinal in 0..FILTERS {
             content.push_effect(
                 Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
-                    2.0,
+                    1.0,
                 )))),
                 RenderId::new(1),
                 ordinal,
@@ -1007,8 +1018,8 @@ pub(crate) fn sibling_followers_pair_in_one_pass_over_their_links() {
 /// span given, and moving the boundary by one device pixel damages both
 /// ends of it.
 pub(crate) fn nested_filter_kernels_add_along_the_chain() {
-    let dilate = || ImageFilter::dilate(FilterLength::new(20.0));
-    let blur = || ImageFilter::blur(FilterLength::new(5.0));
+    let dilate = || ImageFilter::dilate(FilterLength::new(2_000.0));
+    let blur = || ImageFilter::blur(FilterLength::new(500.0));
     let magnify = || {
         ImageFilter::try_magnify(Point::new(10_050.0, 10_050.0), 2.0).expect("a finite magnifier")
     };
@@ -1423,6 +1434,8 @@ pub(crate) enum Item {
     Effect {
         owner: u32,
         layer: Effect,
+        /// A clip around it alone, for a filter whose output only a clip bounds.
+        clip: Option<Rect<f64>>,
         items: Vec<Item>,
     },
     Slot(usize),
@@ -1436,6 +1449,8 @@ pub(crate) struct Model {
     leader: Option<(usize, LayerLink)>,
     /// What makes its effects.
     effect: fn(&mut Rng) -> Effect,
+    /// What makes its foreground filters, each under a clip of its own; `None` for a model of none.
+    filter: Option<fn(&mut Rng) -> Effect>,
     /// How many boundaries it has at most.
     most: usize,
     /// The nodes retired since: no slot names one and no patch touches it.
@@ -1453,6 +1468,7 @@ impl Model {
     /// top of its boundary, where no clip is.
     fn bounded_by_the_diff() -> Self {
         Self {
+            filter: Some(foreground_filter),
             nested_slots: false,
             ..Self::of(effect, 8)
         }
@@ -1469,6 +1485,7 @@ impl Model {
             leader: None,
             effect,
             most,
+            filter: None,
             nested_slots: true,
             reshapes: false,
         }
@@ -1492,6 +1509,7 @@ impl Model {
             leader: self.leader,
             effect: self.effect,
             most: self.most,
+            filter: self.filter,
             nested_slots: self.nested_slots,
             gone: self.gone.clone(),
             reshapes: self.reshapes,
@@ -1540,10 +1558,12 @@ impl Model {
             Item::Effect {
                 owner: self.owner(),
                 layer: (self.effect)(rng),
+                clip: None,
                 items: vec![if rng.chance(30) {
                     Item::Effect {
                         owner: self.owner(),
                         layer: (self.effect)(rng),
+                        clip: None,
                         items: vec![Item::Slot(child)],
                     }
                 } else {
@@ -1576,11 +1596,20 @@ impl Model {
                     Item::Effect {
                         owner,
                         layer,
+                        clip,
                         items,
                     } => {
-                        builder.push_effect(layer.clone(), RenderId::new(*owner as usize), 0);
+                        let owner = RenderId::new(*owner as usize);
+                        if let Some(clip) = clip {
+                            let clip = ClipRectLayer::hard_edge(*clip);
+                            builder.push_effect(Effect::from(clip), owner, 1);
+                        }
+                        builder.push_effect(layer.clone(), owner, 0);
                         build(model, builder, items);
                         builder.pop_effect();
+                        if clip.is_some() {
+                            builder.pop_effect();
+                        }
                     }
                     Item::Slot(child) => {
                         builder.slot(model.ids[*child]);
@@ -1601,13 +1630,19 @@ pub(crate) fn effect(rng: &mut Rng) -> Effect {
         0 => Effect::from(OpacityLayer::new([0.3, 0.6, 1.0][rng.below(3)])),
         1 => {
             // Out of the plane, a chain of layers is not the product of its
-            // matrices: each drops the depth its own gives (ADR-0437).
+            // matrices: each drops the depth its own gives (ADR-0437). Half to
+            // the last bit across: the two walks fold a chain in different
+            // orders, and an edge a rounding error past a whole pixel in one of
+            // them would take a pixel more there, of which it covers nothing a
+            // renderer shows.
+            let mut sideways = Matrix4::rotation_y(std::f64::consts::FRAC_PI_3);
+            sideways.m[0] = 0.5;
             let shape = [
                 Matrix4::scaling(0.5, 0.5, 1.0),
                 Matrix4::scaling(1.0, 0.25, 1.0),
                 Matrix4::IDENTITY,
                 Matrix4::scaling(2.0, 2.0, 1.0),
-                Matrix4::rotation_y(std::f64::consts::FRAC_PI_3),
+                sideways,
             ][rng.below(5)];
             let matrix =
                 Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0) * shape;
@@ -1624,6 +1659,34 @@ pub(crate) fn effect(rng: &mut Rng) -> Effect {
             BlendMode::SrcOver,
             rng.rect(),
         )),
+    }
+}
+
+/// A foreground filter that draws all its clip allows, a tint that colours transparent pixels or a
+/// blur that smears or tiles its content, or one that keeps to its content's pixels. Not one that
+/// spreads its content by a kernel: the diff places what is under one anywhere in its clips, which
+/// bounds no patch.
+fn foreground_filter(rng: &mut Rng) -> Effect {
+    match rng.below(3) {
+        0 => Effect::from(ColorFilterLayer::new(ColorFilter::Mode {
+            color: Color::BLUE,
+            blend_mode: [BlendMode::Src, BlendMode::SrcIn][rng.below(2)],
+        })),
+        1 => {
+            // It makes a transparent pixel a fifth opaque.
+            let mut values = *ColorMatrix::identity().values();
+            values[19] = 0.2;
+            Effect::from(ImageFilterLayer::new(ImageFilter::Matrix(
+                ColorMatrix::new(values),
+            )))
+        }
+        _ => {
+            let sigma = FilterLength::new([1.0, 3.0][rng.below(2)]);
+            let edges = [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror][rng.below(3)];
+            Effect::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
+                sigma, sigma, edges,
+            )))
+        }
     }
 }
 
@@ -1653,6 +1716,7 @@ pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) 
             Item::Effect {
                 owner: model.owner(),
                 layer: (model.effect)(rng),
+                clip: None,
                 items: vec![slot],
             }
         } else {
@@ -1666,9 +1730,14 @@ pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) 
                 new_chunk(rng, model, &mut writer)
             } else {
                 let items = vec![new_chunk(rng, model, &mut writer)];
+                let (layer, clip) = match model.filter {
+                    Some(filter) if rng.chance(50) => (filter(rng), Some(rng.rect())),
+                    _ => ((model.effect)(rng), None),
+                };
                 Item::Effect {
                     owner: model.owner(),
-                    layer: (model.effect)(rng),
+                    layer,
+                    clip,
                     items,
                 }
             };
@@ -1684,6 +1753,7 @@ pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) 
             0,
             Item::Effect {
                 owner,
+                clip: None,
                 layer: Effect::from(LeaderLayer::with_offset(
                     link,
                     Size::new(10.0, 10.0),
@@ -1697,6 +1767,7 @@ pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) 
         model.items[0].push(Item::Effect {
             owner,
             layer: Effect::from(FollowerLayer::new(link)),
+            clip: None,
             items,
         });
         model.leader = Some((node, link));
@@ -1858,8 +1929,23 @@ pub(crate) fn mutate(
                     continue;
                 }
                 let index = effects[rng.below(effects.len())];
-                if let Item::Effect { layer, .. } = &mut model.items[node][index] {
-                    *layer = (model.effect)(rng);
+                match (&mut model.items[node][index], model.filter) {
+                    (
+                        Item::Effect {
+                            clip: Some(clip), ..
+                        },
+                        _,
+                    ) if rng.chance(50) => *clip = rng.rect(),
+                    (
+                        Item::Effect {
+                            layer,
+                            clip: Some(_),
+                            ..
+                        },
+                        Some(filter),
+                    ) => *layer = filter(rng),
+                    (Item::Effect { layer, .. }, _) => *layer = (model.effect)(rng),
+                    _ => unreachable!("the position holds an effect"),
                 }
                 republish.push(node);
             }
@@ -1965,9 +2051,8 @@ impl Oracle {
         let mut baked = StampedTree::new(copy(&stamped, stamped.root(), None));
         let root = baked.root();
         bake(&stamped, stamped.root(), &mut baked, root);
-        let mut closures = Closures::new();
-        backdrops(&baked, baked.root(), Matrix4::IDENTITY, &mut closures);
-        (self.differ.diff(&baked, SURFACE.size), closures)
+        let damage = self.differ.diff(&baked, SURFACE.size);
+        (damage, self.differ.closures().clone())
     }
 
     fn stamped(&mut self, version: &SceneVersion) -> StampedTree {
@@ -2063,14 +2148,27 @@ fn bake(tree: &StampedTree, from: LayerId, baked: &mut StampedTree, to: LayerId)
     }
 }
 
-/// Whether `patch` covers `diff`. The differ answers one rect, which closes
-/// over every backdrop its bounding box meets, so the patch's region is
-/// compared the same way: its bounds, closed over the same backdrops.
+/// Whether `patch` covers `diff`. The patch's region holds every effect it
+/// meets, by the effects the differ found. The differ answers one rect, which
+/// closes over every effect its bounding box meets, so the patch's region is
+/// compared the same way: its bounds, closed over the same effects.
 fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool {
     match (patch, diff) {
         (_, DamageRegion::Unchanged) | (DamageRegion::Full(_), _) => true,
         (_, DamageRegion::Full(_)) | (DamageRegion::Unchanged, DamageRegion::Region(_)) => false,
         (DamageRegion::Region(patch), DamageRegion::Region(diff)) => {
+            let DamageRegion::Region(held) =
+                close_over(DamageRegion::Region(patch), closures, SURFACE.size)
+            else {
+                return false;
+            };
+            if !held
+                .rects()
+                .iter()
+                .all(|rect| covered(patch.rects(), *rect))
+            {
+                return false;
+            }
             match close_over(
                 DamageRegion::Region(Region::new(patch.bounds())),
                 closures,
@@ -2081,23 +2179,6 @@ fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool 
                 DamageRegion::Unchanged => false,
             }
         }
-    }
-}
-
-/// What each backdrop of `tree` reads and writes.
-fn backdrops(tree: &LayerTree, id: LayerId, parent: Matrix4, out: &mut Closures) {
-    let layer = tree.layer(id).expect("a node of the tree");
-    let ctm = if let Layer::Transform(transform) = layer {
-        parent * transform.transform()
-    } else {
-        let offset = layer.local_translation();
-        parent * Matrix4::translation(offset.dx, offset.dy, 0.0)
-    };
-    if let Layer::BackdropFilter(_) = layer {
-        out.push_effect(layer, &ctm, Rect::ZERO);
-    }
-    for &child in tree.children(id).expect("a node of the tree") {
-        backdrops(tree, child, ctm, out);
     }
 }
 

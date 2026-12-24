@@ -621,7 +621,7 @@ mod tests {
     fn a_blur_before_a_wide_one_stays_within_the_devices_textures() {
         const LIMIT: u32 = 4096;
         let size = (3120, 200);
-        for wide in [40.0, 150.0, 1600.0] {
+        for wide in [40.0, 150.0, 540.0] {
             for tile_mode in [
                 TileMode::Decal,
                 TileMode::Clamp,

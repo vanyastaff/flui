@@ -457,6 +457,7 @@ pub(crate) fn record_pass(
             // records inside a scope that takes back whatever it began.
             let mut scope = self.backend.painter_mut().begin_effect_entry();
             let mut local = None;
+            let mut kernels = None;
             let step = match layer {
                 Layer::Follower(_) => match (site.follower_transform(), site.key()) {
                     (Some(transform), Some(at)) => {
@@ -466,6 +467,10 @@ pub(crate) fn record_pass(
                     }
                     _ => Step::SkipSubtree,
                 },
+                Layer::ImageFilter(layer) => {
+                    kernels = self.backend.enter_image_filter(layer);
+                    Step::Descend
+                }
                 Layer::BackdropFilter(layer) => {
                     local = Some(layer.bounds());
                     match self.backend.painter_mut().record_backdrop_filter(
@@ -474,7 +479,10 @@ pub(crate) fn record_pass(
                         layer.blend_mode(),
                         layer.group(),
                     ) {
-                        Ok(()) => Step::Descend,
+                        Ok(drawn) => {
+                            kernels = drawn;
+                            Step::Descend
+                        }
                         Err(error) => {
                             self.refuse(&mut scope, error);
                             Step::SkipSubtree
@@ -501,13 +509,14 @@ pub(crate) fn record_pass(
                     Step::Descend
                 }
             };
-            match scope.finish(self.backend.painter_mut(), None) {
-                Some(kind) => {
-                    self.leave_out(site, kind, local);
-                    Step::SkipSubtree
-                }
-                None => step,
+            if let Some(kind) = scope.finish(self.backend.painter_mut(), None) {
+                self.leave_out(site, kind, local);
+                return Step::SkipSubtree;
             }
+            if let (Some(at), Some(kernels)) = (site.key(), kernels) {
+                self.backend.painter_mut().note_kernels(at, kernels);
+            }
+            step
         }
 
         fn exit_layer(&mut self, site: Site<'_>, layer: &Layer) {
@@ -630,6 +639,7 @@ pub(crate) fn record_pass(
         }
     }
     backend.painter_mut().evict_retired_scene_nodes(scene);
+    backend.painter_mut().forget_gone_filters(scene);
     backend.painter_mut().end_mesh_surfaces();
     let cull = cull.unwrap_or_else(|| backend.painter().viewport_bounds());
     let surfaces = MeshSurfaceScope(backend);

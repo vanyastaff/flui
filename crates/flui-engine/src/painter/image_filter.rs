@@ -10,6 +10,7 @@ use super::{
     bounds::{
         ContentBounds, layer_content_bounds, layer_geometric_bounds, unclipped_geometric_bounds,
     },
+    filter_demand::FilterDemand,
 };
 use crate::{
     error::GeometryError,
@@ -193,14 +194,23 @@ impl FramePainter {
         self.current_segment.budget.record_error(error);
     }
 
+    /// What can show of a nested effect's output: [`Self::nested_demand`], or nothing.
+    pub(super) fn filter_desired_output(&self) -> Result<Rect<f64>, RecordError> {
+        Ok(self
+            .nested_demand()?
+            .map_or(Rect::ZERO, |demand| demand.shown))
+    }
+
     /// Bound a nested effect's desired output by all enclosing layers' regions,
     /// composite clips and filter preimages, from outermost to innermost: each
     /// layer cuts what can show to its own region and clip, then an image
-    /// filter maps that output demand backwards through its passes.
-    pub(super) fn filter_desired_output(&self) -> Result<Rect<f64>, RecordError> {
+    /// filter maps that output demand backwards through its passes. `None`
+    /// where nothing can show.
+    fn nested_demand(&self) -> Result<Option<FilterDemand>, RecordError> {
         let viewport = self.viewport_bounds();
-        let mut desired = viewport;
+        let mut demand = FilterDemand::of_viewport(viewport);
         for layer in self.compositor.layers() {
+            let mut region = demand.shown;
             if let Some([x, y, w, h]) = layer.bounds {
                 let layer_rect = Rect::from_ltrb(
                     f64::from(x),
@@ -208,36 +218,37 @@ impl FramePainter {
                     f64::from(x + w),
                     f64::from(y + h),
                 );
-                desired = desired.intersect(&layer_rect).unwrap_or(Rect::ZERO);
+                region = region.intersect(&layer_rect).unwrap_or(Rect::ZERO);
             }
             if let Some(clip) = &layer.composite_clip {
-                desired = intersect_composite_clip(desired, clip)?;
+                region = intersect_composite_clip(region, clip)?;
             }
-            if desired.is_empty() {
-                return Ok(Rect::ZERO);
-            }
+            let Some(within) = demand.within(region) else {
+                return Ok(None);
+            };
+            demand = within;
             if let Some(filter) = &layer.image_filter {
-                desired = filter
+                demand = filter
                     .with_passes(|passes| {
-                        passes.iter().rev().try_fold(desired, |demand, pass| {
+                        passes.iter().rev().try_fold(demand, |demand, pass| {
                             let base = match pass {
                                 ImageFilterPass::Blur { tile_mode, .. }
                                     if *tile_mode != TileMode::Decal =>
                                 {
-                                    demand.union(&viewport)
+                                    demand.with(viewport)
                                 }
                                 _ => demand,
                             };
-                            pass.required_input(base)
+                            base.before(pass)
                         })
                     })
                     .map_err(RecordError::Geometry)?;
-                if desired.is_empty() {
-                    return Ok(Rect::ZERO);
+                if demand.shown.is_empty() {
+                    return Ok(None);
                 }
             }
         }
-        Ok(desired)
+        Ok(Some(demand))
     }
 
     pub(super) fn queue_image_filter(
@@ -249,23 +260,24 @@ impl FramePainter {
     ) {
         let planned = (|| {
             let passes = spec.into_passes();
-            let mut desired = self.filter_desired_output()?;
-            if let Some(clip) = &composite_clip {
-                desired = intersect_composite_clip(desired, clip)?;
-            }
-            if desired.is_empty() {
+            let Some(mut demand) = self.nested_demand()? else {
                 return Ok(None);
+            };
+            if let Some(clip) = &composite_clip {
+                let region = intersect_composite_clip(demand.shown, clip)?;
+                let Some(within) = demand.within(region) else {
+                    return Ok(None);
+                };
+                demand = within;
             }
-            let mut demands: SmallVec<[Rect<f64>; 5]> = SmallVec::new();
-            demands.push(desired);
+            let mut demands: SmallVec<[FilterDemand; 5]> = SmallVec::new();
+            demands.push(demand);
             for pass in passes.iter().rev() {
-                let next = pass
-                    .required_input(*demands.last().expect("BUG: demands start with the output"))
-                    .map_err(RecordError::Geometry)?;
-                demands.push(next);
+                demand = demand.before(pass).map_err(RecordError::Geometry)?;
+                demands.push(demand);
             }
             demands.reverse();
-            let required = demands[0].expand_to_int();
+            let required = demands[0].shown.expand_to_int();
             let last_tiled_blur = passes.iter().rposition(|pass| {
                 matches!(
                     pass,
@@ -328,15 +340,16 @@ impl FramePainter {
             stage_supports.push(support);
             periods.push(period);
             for (idx, (pass, demand)) in passes.iter().zip(&demands[1..]).enumerate() {
+                let demand = demand.shown;
                 let fills_its_demand = pass.modifies_transparent_black()
                     || matches!(
                         pass,
                         ImageFilterPass::Blur { tile_mode, .. }
                             if *tile_mode != flui_painting::paint::TileMode::Decal
                     );
-                let output = |support: Rect<f64>| -> Result<Rect<f64>, RecordError> {
+                let output = |support: Rect<f64>| {
                     if fills_its_demand {
-                        Ok(*demand)
+                        Ok(demand)
                     } else if support.is_empty() {
                         Ok(Rect::ZERO)
                     } else {
@@ -347,7 +360,7 @@ impl FramePainter {
                 support = if last_tiled_blur.is_some_and(|tiled_idx| idx < tiled_idx) {
                     next_support
                 } else {
-                    next_support.intersect(demand).unwrap_or(Rect::ZERO)
+                    next_support.intersect(&demand).unwrap_or(Rect::ZERO)
                 };
                 if support.is_empty() && !creates_alpha {
                     return Ok(None);
@@ -362,8 +375,8 @@ impl FramePainter {
             }
 
             let viewport = self.viewport_bounds();
-            let tex_cap =
-                (f64::from(self.device.limits().max_texture_dimension_2d) - 16.0).max(256.0);
+            let max_extent = self.device.limits().max_texture_dimension_2d;
+            let tex_cap = (f64::from(max_extent) - 16.0).max(256.0);
             let epoch_fb = |start: usize, end: usize| -> Result<Option<FilterFrame>, RecordError> {
                 let periodic = || {
                     (start..end).filter_map(|index| {
@@ -382,13 +395,17 @@ impl FramePainter {
                 // region. Keep the source domain inside the epoch frame while
                 // the combined span stays within twice `max(demand, viewport)`
                 // and the device texture dimension limit.
-                let mut ceiling =
-                    periodic().fold(demands[start].expand_to_int(), |ceiling, (index, mode)| {
-                        hold_period(ceiling, demands[index], periods[index], mode)
-                    });
+                let mut ceiling = periodic().fold(
+                    demands[start].shown.expand_to_int(),
+                    |ceiling, (index, mode)| {
+                        hold_period(ceiling, demands[index].shown, periods[index], mode)
+                    },
+                );
                 if last_tiled_blur.is_some_and(|tiled_idx| tiled_idx >= start) {
-                    let max_w = (2.0 * demands[start].width().max(viewport.width())).min(tex_cap);
-                    let max_h = (2.0 * demands[start].height().max(viewport.height())).min(tex_cap);
+                    let max_w =
+                        (2.0 * demands[start].shown.width().max(viewport.width())).min(tex_cap);
+                    let max_h =
+                        (2.0 * demands[start].shown.height().max(viewport.height())).min(tex_cap);
                     for &s in stage_supports[start..=end].iter().chain(held_inputs()) {
                         ceiling = widen_within_cap(ceiling, s, max_w, max_h);
                     }
@@ -402,6 +419,12 @@ impl FramePainter {
                     } else {
                         return Ok(None);
                     }
+                }
+                // The epoch's last demand holds what its first pass is asked
+                // for but for the kernels' reach.
+                bounded = demands[start].held_to_a_texture(bounded, max_extent);
+                if bounded.is_empty() {
+                    return Ok(None);
                 }
                 let (origin, dim) = self.filter_fb_rect(bounded)?;
                 Ok(Some(FilterFrame { origin, dim }))
@@ -442,6 +465,21 @@ impl FramePainter {
                 pass_frames.push(tail_fb);
             }
             debug_assert_eq!(pass_frames.len(), passes.len());
+            // A frame cut to a texture holds less than its supports. A tiled
+            // blur addresses its frame's edges, whatever its input's support.
+            let output_support = output_support
+                .intersect(&pass_frames.last().unwrap_or(&initial_fb).bounds())
+                .unwrap_or(Rect::ZERO);
+            let input_support = if has_tiled_blur {
+                input_support
+            } else {
+                input_support
+                    .intersect(&initial_fb.bounds())
+                    .unwrap_or(Rect::ZERO)
+            };
+            if output_support.is_empty() {
+                return Ok(None);
+            }
             let (fb_origin, fb_dim) = (initial_fb.origin, initial_fb.dim);
             let content_bounds = match unclipped_geometric_bounds(&input, &items) {
                 ContentBounds::Bounded(bounds) => bounds,
@@ -602,7 +640,7 @@ mod period_tests {
                 demand,
                 demand,
                 Rect::from_ltrb(150.0, 0.0, 150.0, 80.0),
-                TileMode::Mirror
+                TileMode::Mirror,
             ),
             demand
         );

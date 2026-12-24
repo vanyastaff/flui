@@ -1499,10 +1499,10 @@ fn damaged_and_full(
     frame(&mut partial, before, region, |plan| {
         plan == FramePlan::Direct
     });
-    // The warm-up seeds the retained target, unless `before` holds a filter
-    // that paints transparent black: its version closes every damage to the
-    // whole surface (`SceneVersion::close_damage`), so the frame renders in
-    // full and direct, as a pipeline's version with that filter does.
+    // The warm-up seeds the retained target, unless a filter of `before`
+    // takes even this pixel to the whole surface (`SceneVersion::close_damage`):
+    // then the frame renders in full and direct, as a pipeline's version with
+    // that filter does.
     partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     partial.render_scene(before).expect("the warm-up renders");
     assert!(
@@ -2398,11 +2398,10 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// A change in the halo of a foreground blur under a shrinking transform
-/// presents the same pixels as a full frame. The renderer blurs with the
-/// filter's sigma in physical pixels whatever the transform, so its halo
-/// reaches as far where the transform shrinks the content to a quarter, and
-/// damage there must take in the blur.
+/// A change in the halo of a subtree's blur under a shrinking transform
+/// presents the same pixels as a full frame. The transform shrinks the
+/// stated sigma with the content (ADR-0447 §5): the change lies past the
+/// content's own edge, where the damage has to take in what the halo covers.
 #[test]
 fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
     use flui_layer::ImageFilterLayer;
@@ -2428,7 +2427,7 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
             let filter = tree.push_child(
                 boundary,
                 Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
-                    8.0,
+                    32.0,
                 )))),
             );
             // Device rect (54, 48)-(70, 64).
@@ -2447,8 +2446,8 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
             );
         })
     };
-    // Beside the blur, 8 to 12 px past its edge: inside the 33 px the
-    // renderer's kernel reaches, past the 6 px of a sigma scaled to a quarter.
+    // Beside the blur, 8 to 12 px past its edge: inside the 33 px a kernel of
+    // sigma 8 reaches on the device, where the filter states 32.
     let (before, after) = (
         build(Offset::new(78.0, 50.0)),
         build(Offset::new(78.0, 56.0)),
@@ -2457,7 +2456,7 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
     assert_ne!(
         px(&full_before, 77, 62),
         GREEN,
-        "precondition: the halo reaches past the quarter-scaled reach"
+        "precondition: the halo reaches the change"
     );
     let (partial, full) = partial_and_full(&renderer, &before, &after);
     let stale = mismatches(&partial, &full, 2);
@@ -2468,10 +2467,10 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
 /// layer whose blend changes what a transparent source covers, a colour
 /// filter or an image filter that paints transparent pixels, alone or inside
 /// a composition) matches a full frame when an
-/// unrelated boundary elsewhere changes. The layer's child is recorded under
-/// the damage scissor but its result composites over the viewport, so a
-/// partial frame would composite a truncated input over retained pixels
-/// that already hold its result, and over a later sibling it would wipe.
+/// unrelated boundary elsewhere changes. A partial frame cuts the layer's
+/// composite by the damage and draws its child in full inside it, so the
+/// retained pixels outside, which already hold its result, are not written
+/// again, nor is a later sibling there wiped.
 ///
 /// A shader mask, which composites an offscreen of its own, keeps its
 /// composite inside the damage scissor the same way: a translucent one

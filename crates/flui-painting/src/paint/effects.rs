@@ -660,9 +660,9 @@ pub const MAX_MORPHOLOGY_RADIUS: f64 = 512.0;
 /// Combines blur and color filters into a single enum for use with
 /// backdrop-filter and filter effects. Similar to CSS filter functions.
 ///
-/// A backdrop filter's lengths, and those of a kernel after a `Transform` step, are mapped to the
-/// surface by [`ImageFilter::device_sigma`] and [`ImageFilter::device_radius`], so what scales the
-/// backdrop scales its blur. A layer filter's lengths are device pixels, whatever scales the layer.
+/// The lengths of a filter are its layer's, a backdrop's as a subtree's, and [`ImageFilter::device_sigma`]
+/// and [`ImageFilter::device_radius`] map them to the surface, so what scales the content under the filter
+/// scales its blur.
 /// No length, amount, matrix or map in it is NaN or infinite; a program's uniforms are its author's.
 ///
 /// # Examples
