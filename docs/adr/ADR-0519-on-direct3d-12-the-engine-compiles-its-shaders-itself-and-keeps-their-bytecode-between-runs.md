@@ -135,15 +135,15 @@ enum Kept {
 
 - `GpuContext::load_pipeline_cache` reads the value ADR-0305 §1 describes, its envelope and its digest included. The key
   in the envelope is the adapter's on Vulkan and the compiler's here, so neither reads the other's value.
-- The payload is entries one after another: the key, how many saves passed it by unused, the length and the
+- The payload is entries one after another: the key, how many runs in a row passed it by, the length and the
   bytecode. A payload that does not divide into entries is emptied and the launch starts cold.
 - The warm-up saves as ADR-0513 §4 says. A run that compiled nothing and had nothing refused writes nothing.
 - A stage has one place, among what earlier runs left or among what this one compiled, and does not move from one to
   the other, so a save on one thread misses nothing another is taking.
 - A save writes what this run used, then what earlier runs left, the latest used first, up to 32 MiB. An entry
-  that sixteen such runs in a row passed by goes: a save happens only where something was compiled, so an
-  application whose shaders do not change keeps everything, and one that is updated sheds the old ones. A stage first
-  used after a save that had it down as passed by has the next save write it as used.
+  no run uses is written by sixteen such runs and left out by the next: a save happens only where something was
+  compiled, so an application whose shaders do not change keeps everything, and one that is updated sheds the old
+  ones. A stage first used after a save that had it down as passed by has the next save write it as used.
 - Bytecode belongs to no device, so a rebuilt device starts with all of it.
 
 ### Failure paths

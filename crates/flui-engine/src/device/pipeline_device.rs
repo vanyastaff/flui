@@ -545,7 +545,7 @@ mod tests {
     /// Each pipeline a raster thread builds shows its owner that it gets on: a
     /// first frame on Direct3D 12 builds them for seconds.
     ///
-    /// Red-check: leave the beat out of `PipelineDevice::report`, and the wait
+    /// Red-check: leave the beat out of `PipelineRequest::answered`, and the wait
     /// goes on from its start.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

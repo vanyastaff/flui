@@ -11,12 +11,11 @@ use super::{
     tests::context_or_skip,
     warm_up_tests::{
         FORMAT, SIDE, builds_of, card_scene, every_cache_scene, everyday_scenes, filtered_scene,
-        program, with_slot,
+        program, warm_every_pipeline, with_slot,
     },
 };
 use crate::{
-    ProgramDraws, device::bytecode::Compiler, pipelines::store::PIPELINE_CACHE,
-    tests::support::readback_bytes,
+    device::bytecode::Compiler, pipelines::store::PIPELINE_CACHE, tests::support::readback_bytes,
 };
 
 /// A context on Direct3D 12 that keeps its bytecode in `storage`; `None` on another backend.
@@ -38,14 +37,6 @@ fn keeping_context(storage: &MemoryStorage) -> Option<GpuContext> {
         "a Direct3D 12 device takes bytecode"
     );
     Some(context)
-}
-
-/// Builds every pipeline a window and an application's program draw with.
-fn warm(context: &mut GpuContext) {
-    context
-        .register_fragment_program(ProgramDraws::new(program()).stroked_mesh(true))
-        .expect("the program compiles");
-    context.warm_every_key(FORMAT);
 }
 
 /// Texts that wait for a comparison: the calls that give them have no place for the test's own.
@@ -92,7 +83,7 @@ fn every_stage_is_the_text_wgpu_compiles() {
         .map(|store| store.compiled_by(listed));
     log::set_logger(&Listener).expect("the test's process has no other logger");
     log::set_max_level(log::LevelFilter::Debug);
-    warm(&mut context);
+    warm_every_pipeline(&mut context);
 
     let watch = &context.domain.pipeline_table().watch;
     assert_eq!(watch.without_hlsl(), Vec::<String>::new());
@@ -157,7 +148,7 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
     };
     // What a frame builds is saved with the warm-up's next order.
     let (mut first, _) = pixels_of_every_scene(first);
-    warm(&mut first);
+    warm_every_pipeline(&mut first);
     let compiled_by_wgpu =
         |context: &GpuContext| context.domain.pipeline_table().watch.take_compiled();
     assert_eq!(compiled_by_wgpu(&first), Vec::<String>::new());
@@ -170,7 +161,7 @@ fn a_second_launch_compiles_no_shader_and_draws_the_same() {
         .pipeline_store
         .take()
         .map(|store| store.compiled_by(nothing));
-    warm(&mut second);
+    warm_every_pipeline(&mut second);
     let (second, kept) = pixels_of_every_scene(second);
     assert_eq!(compiled_by_wgpu(&second), Vec::<String>::new());
     assert_eq!(

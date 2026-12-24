@@ -512,7 +512,6 @@ impl FragmentProgramPipelines {
                 self.surface_format,
                 key,
             );
-            request.answered(Found::Built);
             self.fragment_pipelines.insert(
                 key,
                 CachedFragmentPipeline {
@@ -521,6 +520,7 @@ impl FragmentProgramPipelines {
                     last_used: serial,
                 },
             );
+            request.answered(Found::Built);
         }
 
         let entry = self
@@ -933,6 +933,50 @@ mod tests {
         }
         assert_eq!(cache.program_pipelines(), 2);
         assert_eq!(source.table().watch.take_compiled().len(), 1);
+    }
+
+    /// What is said of the pipeline of a program nobody registered is said once the cache holds
+    /// it: a subscriber that panics costs the event alone, not a build in every frame.
+    ///
+    /// Red-check: call `answered` in `FragmentProgramPipelines::fragment_program` before the
+    /// pipeline is inserted.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_subscriber_hears_of_a_programs_pipeline_the_cache_has() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        use crate::tests::support::PanickingSubscriber;
+
+        let device = crate::tests::support::noop_device();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let set = crate::tests::support::pipeline_set(&device, format);
+        let source = PipelineSource::default();
+        let gpu = source.ahead(&device);
+        let mut cache = FragmentProgramPipelines::new(
+            gpu,
+            format,
+            set.viewport_bind_group_layout(),
+            &ProgramTable::default(),
+        );
+        let program = FragmentProgram::try_new(
+            "a program heard of",
+            "fn flui_fragment(coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return uv.xyxy; }",
+            0,
+        )
+        .expect("the program is valid");
+        let heard = tracing::subscriber::with_default(PanickingSubscriber, || {
+            catch_unwind(AssertUnwindSafe(|| {
+                let _pipeline = cache.fragment_program(
+                    gpu,
+                    &program,
+                    BlendMode::SrcOver,
+                    ProgramGeometry::Quad,
+                    ProgramUse::Paint,
+                );
+            }))
+        });
+        assert!(heard.is_err(), "the subscriber heard of it");
+        assert_eq!(cache.program_pipelines(), 1);
     }
 
     /// The names the host declares at module scope around a program: each

@@ -100,9 +100,10 @@ asks for the pipelines first.
 // crates/flui-engine/src/device/pipeline_table.rs
 #[derive(Clone, Default)]
 pub(crate) struct PipelineTable { /* Arc: shaders, group layouts, pipeline layouts, pipelines */ }
-/// Layouts the table made: nothing else can make one.
-pub(crate) struct GroupLayout(wgpu::BindGroupLayout);
-pub(crate) struct PipelineLayout(wgpu::PipelineLayout);
+/// Layouts the table made: nothing else can make one. Where the engine compiles the shaders
+/// itself (ADR-0519), each also holds what it binds, which wgpu does not tell.
+pub(crate) struct GroupLayout { handle: wgpu::BindGroupLayout, /* … */ }
+pub(crate) struct PipelineLayout { handle: wgpu::PipelineLayout, /* … */ }
 
 // crates/flui-engine/src/device/pipeline_device.rs
 impl PipelineDevice<'_> {
@@ -115,8 +116,8 @@ impl PipelineDevice<'_> {
     pub(crate) fn pipeline_layout(
         self, label: &str, groups: &[Option<&GroupLayout>],
     ) -> PipelineLayout;
-    /// The shader of `wgsl`, compiled with the first pipeline created from it.
-    pub(crate) fn shader(self, label: &str, wgsl: impl Into<Cow<'static, str>>) -> Shader;
+    /// The shader of `text`, compiled with the first pipeline created from it.
+    pub(crate) fn shader(self, label: &str, text: ShaderText) -> Shader;
     /// The pipeline `descriptor` describes over `layout`: the one the device has, or a new one.
     pub(crate) fn render_pipeline(
         self, layout: &PipelineLayout, descriptor: &PipelineDescriptor<'_>,

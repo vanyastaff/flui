@@ -817,7 +817,27 @@ fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
     );
 }
 
-/// Where the engine keeps bytecode, both stages of every pipeline of a format, an application's
+/// Builds every pipeline there is for a window of one format: those its frames draw with, those
+/// that put a finished frame on a surface and draw the overlays on it, and those of an
+/// application's program in each use and geometry.
+pub(super) fn warm_every_pipeline(context: &mut GpuContext) {
+    let draws = ProgramDraws::new(program())
+        .mesh(true)
+        .stroked_mesh(true)
+        .filter(true)
+        .mask(true);
+    context
+        .register_fragment_program(draws)
+        .expect("the program compiles");
+    context.order([
+        Order::Frames(FORMAT),
+        Order::Presentation(FORMAT),
+        Order::Overlays(FORMAT),
+    ]);
+    context.finish_warmup();
+}
+
+/// Where the engine keeps bytecode, both stages of every pipeline of a window, an application's
 /// program included, are written as HLSL for the registers of the pipeline's layout. The device
 /// here takes no bytecode, and each pipeline is then created from the shader's text: none is
 /// refused.
@@ -840,10 +860,7 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
         },
         std::sync::Arc::new(flui_platform::testing::MemoryStorage::new()),
     );
-    context
-        .register_fragment_program(ProgramDraws::new(program()).stroked_mesh(true))
-        .expect("the program compiles");
-    context.warm_every_key(FORMAT);
+    warm_every_pipeline(&mut context);
 
     let table = context.domain.pipeline_table();
     assert_eq!(table.watch.without_hlsl(), Vec::<String>::new());

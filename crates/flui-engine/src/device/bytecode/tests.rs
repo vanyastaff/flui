@@ -222,10 +222,14 @@ fn a_payload_written_beside_other_threads_lacks_nothing() {
                 assert!(run.code(&stage(source)).is_ok());
             }
         });
-        while !taking.is_finished() {
+        loop {
+            let last = taking.is_finished();
             run.save_again();
             let written = run.unsaved_payload().expect("it was asked for");
             assert_eq!(written.len(), payload.len());
+            if last {
+                break;
+            }
         }
     });
 }
