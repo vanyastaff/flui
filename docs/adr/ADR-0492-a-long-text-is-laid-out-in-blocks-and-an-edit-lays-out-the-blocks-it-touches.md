@@ -10,7 +10,8 @@
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md) (a recolour shapes nothing),
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (one layout measures and paints),
   [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (the runs a field publishes)
-- **Revised:** 2026-12-23: §2 says how a block's lines follow a new width (ADR-0491)
+- **Revised:** 2026-12-24: the consequences count blocks whose buffers fit them. 2026-12-23: §2 says how a
+  block's lines follow a new width (ADR-0491)
 
 ## Context and problem statement
 
@@ -162,7 +163,8 @@ structure of shared pieces replaces the string: every reader of a field's text, 
 - Good, because tops are sums in `f64`. One layout adds its lines up in `f32`, whose step is 0.016 px
   at the end of 10 000 lines.
 - Neutral, because opening a text still lays out all of it: 10 000 lines take 34 ms in place of 32, and at
-  the peak 13.9 MB in place of 20.3, since the buffers one block was built in serve the next.
+  the peak 8.9 MB in place of 20.3, since each block is built in the one layout the context keeps for that
+  and holds a copy whose buffers fit it.
 - Bad, because a paragraph of a megabyte without a break is one block, and a key in it costs all of it.
 - Bad, because there are two painters of text. `TextPainter` keeps what a field does not need (spans of
   several styles, a line limit, an ellipsis, placeholders) and `LongTextPainter` what a label does not.
@@ -211,7 +213,8 @@ egui caches a galley per paragraph and joins them for each frame
 line ([buffer.rs](https://raw.githubusercontent.com/pop-os/cosmic-text/main/src/buffer.rs)).
 
 - Good, because a key shapes the line it is in and nothing else.
-- Bad, because 10 000 lines take 42.9 MB in place of 13.9 and 68 ms in place of 34 to open, measured with
+- Bad, because 10 000 lines take 42.9 MB in place of 13.9, each block in the buffers Parley built it in, and
+  68 ms in place of 34 to open, measured with
   one paragraph to a block.
 - Bad, because the index has one entry a line, which asks for a tree at a million.
 

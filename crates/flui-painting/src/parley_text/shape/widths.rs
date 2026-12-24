@@ -243,7 +243,8 @@ impl ParagraphLayout {
             return;
         };
         let placed = counted.placed.take();
-        let shaping = self.shaping.to_mut();
+        let shaping = Arc::make_mut(&mut self.shaping);
+        let parted = shaping.words_parted();
         shaping.ink = OnceLock::new();
         if let Some(placed) = placed {
             shaping.layout = *placed;
@@ -253,6 +254,7 @@ impl ParagraphLayout {
                 .ends
                 .place(width, above, &mut shaping.layout, aligned);
         }
+        shaping.lines_moved(parted);
         self.counted = None;
     }
 

@@ -225,9 +225,8 @@ shaping and nothing is shaped. A fill is in no shaping: the painter holds the
 fills of its spans' glyphs beside it (`GlyphFills`). The first painting of a kept
 shaping is kept with it and the fills it is in, so a later painter in those paints
 that `ShapedParagraph` instead of collecting its glyphs again, and one in others
-builds its own. A paragraph lays out into a shaping of its own and moves into an
-`Arc` only when it is kept: a text the second time it is shaped, a further layout of
-a kept text the second time it is asked for. Until then it is remembered by its hash
+builds its own. The cache keeps a text the second time it is shaped, and a further
+layout of a kept text the second time it is asked for. Until then it is remembered by its hash
 alone (16 384 hashes, the least recently seen forgotten first), so a counter, the rows
 of a scrolled list or a text dragged through a hundred widths hold no paragraph for
 the cache. It holds at most 16 384 paragraphs and an estimate of
@@ -240,6 +239,21 @@ holds, counted against the bound and held once. A registration (the
 collection's generation) and `reclaim` drop it.
 `shape_cache_contract` holds what a text is found by, the admission, the shared painting,
 that a kept text lays out what one shaped for its box does, and both resets.
+
+A shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
+reserves a glyph for every character though a cluster holds its own where it has one, at its
+pen. So a text new to its painter is built in the one layout the context keeps for that
+(`TextContext::working_layout`) and keeps a copy whose buffers fit it (`Shaping::fit`): "Margaret
+Hamilton" keeps 1 977 bytes beside the 376 of its painter. The same text in another size or font is
+built there too, and so is one more than twice as long as the longest its painter's buffers have
+held, or less than half, or of so many more or fewer spans; a text of many short lines is as long as
+what those take. A text near those, as a counter's next
+value and a field's next key are, is built in its painter's own buffers (`Shaping::serves`), and
+keeps the room they had. Other lines of the same text grow in the buffers they are in too, by more
+than the lines where one ends inside a word, whose parts Parley shapes again beside the whole. A
+paragraph the cache comes to share gives all such room up.
+`text_memory_contract` holds what a text keeps, what a new and a changed one ask of the heap, and
+that the cache counts what it holds.
 
 A paragraph laid out at another width keeps its shaping. Its lines are added up (ADR-0491): Parley breaks them
 at the first width that moves them, the

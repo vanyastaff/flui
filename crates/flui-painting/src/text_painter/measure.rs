@@ -12,7 +12,7 @@ use flui_foundation::geometry::Size;
 use super::constraints::ShapedBox;
 use super::decor::SpanDecor;
 use super::{
-    Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
+    LayoutMetrics, LayoutSlot, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
 };
 use crate::parley_text::GlyphFills;
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
@@ -53,14 +53,7 @@ impl TextPainter {
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        let before = match self.layout_cache.take_dropped() {
-            Some(Dropped::Shaping(layout)) => Some(layout),
-            Some(Dropped::Buffers(layout)) => {
-                text_ctx.recycle(layout);
-                None
-            }
-            None => None,
-        };
+        let before = self.layout_cache.take_dropped();
 
         let spec = self.paragraph_spec(&resolved, shaped);
         let layout = text_ctx.relayout(&spec, before)?;

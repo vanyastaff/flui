@@ -472,10 +472,12 @@ impl LineEnds {
     /// An estimate of the bytes the table of `text` holds: a step for each
     /// character, and a place for the end and for each character a line may end
     /// beside: one that is part of no word, and one from the first ideograph on
-    /// (U+2E80), between any two of which it may. With `cut`, a unit for each character too.
+    /// (U+2E80), between any two of which it may. A combining diacritical mark goes with the
+    /// character it is on. With `cut`, a unit for each character too.
     pub(super) fn bytes_for(text: &str, cut: bool) -> usize {
         let (characters, places) = text.chars().fold((0, 1), |(characters, places), c| {
-            let place = !c.is_alphanumeric() || c >= '\u{2e80}';
+            let mark = ('\u{300}'..='\u{36f}').contains(&c);
+            let place = !(c.is_alphanumeric() || mark) || c >= '\u{2e80}';
             (characters + 1, places + usize::from(place))
         });
         let units = if cut {

@@ -18,7 +18,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::{GlyphFills, Moved, ParagraphLayout};
+use crate::parley_text::{Dropped, GlyphFills, Moved, ParagraphLayout};
 
 mod constraints;
 mod decor;
@@ -114,10 +114,10 @@ pub struct TextPainter {
 /// A painter's one layout slot: the cached layout, or the buffers of the one
 /// an invalidation dropped.
 ///
-/// An invalidation keeps only the dropped layout's buffers, in the same slot:
-/// the next layout hands them to the shaping to build into, so a painter
-/// whose text changes reshapes without reallocating them, and a painter holds
-/// room for one layout, not two.
+/// An invalidation keeps only the dropped layout's buffers, in the same slot: the next layout
+/// hands them to the shaping, which builds a text near the last one in length into them. So a
+/// painter whose text changes a little reshapes without asking for them again, and a painter
+/// holds room for one layout, not two.
 #[derive(Debug, Default)]
 pub(super) enum LayoutSlot {
     /// Never laid out, or the dropped layout's buffers were handed on.
@@ -131,15 +131,6 @@ pub(super) enum LayoutSlot {
     /// unchanged: the dropped layout, whose shaping the next layout breaks
     /// into lines again; no query reads it.
     Resized(ParagraphLayout),
-}
-
-/// What a dropped layout gives the next one.
-pub(super) enum Dropped {
-    /// Its buffers, to shape into.
-    Buffers(ParagraphLayout),
-    /// Its shaping, of the text and styles the next layout lays out, to break
-    /// into lines at the new widths.
-    Shaping(ParagraphLayout),
 }
 
 impl LayoutSlot {

@@ -36,7 +36,7 @@ mod stable_widths;
 pub(crate) use glyph_fills::GlyphFills;
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
-pub(crate) use shape::{DecoratedStretch, LinePlacement, Moved, Unpainted};
+pub(crate) use shape::{DecoratedStretch, Dropped, LinePlacement, Moved, Unpainted};
 pub use shape::{ParagraphLayout, ParagraphSpec};
 pub(crate) use shape_cache::ShapeCache;
 #[cfg(any(test, feature = "testing"))]

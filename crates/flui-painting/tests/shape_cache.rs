@@ -510,18 +510,18 @@ pub(crate) fn a_long_paragraph_is_not_kept() {
 }
 
 /// The painting a kept paragraph remembers counts toward the size an entry
-/// may have: 450 characters lay out within it, and their glyphs painted take
+/// may have: 600 characters lay out within it, and their glyphs painted take
 /// them past it, so they are shaped every time.
 pub(crate) fn a_paragraph_whose_painting_passes_the_entry_size_is_not_kept() {
     let mut context = TextContext::new(&fonts());
-    let text = TEXT.chars().cycle().take(450).collect::<String>();
+    let text = TEXT.chars().cycle().take(600).collect::<String>();
     let spans = plain(&text);
     let paragraph = spec(&spans);
     keep(&mut context, &paragraph);
     assert_eq!(
         lay_out(&mut context, &paragraph).1,
         1,
-        "a painted paragraph of 450 characters is not kept"
+        "a painted paragraph of 600 characters is not kept"
     );
 }
 
@@ -719,34 +719,6 @@ pub(crate) fn a_page_of_labels_shown_again_is_not_shaped() {
     assert_eq!(
         shaped, 0,
         "the page's labels were kept from its second visit"
-    );
-}
-
-/// A layout the cache drops, held by nothing else, is what the next
-/// paragraph shaped is built into: that shaping allocates less than the one
-/// after it, which finds no layout to build into.
-pub(crate) fn an_evicted_layout_is_built_into() {
-    let mut context = TextContext::new(&fonts());
-    bound_shape_cache(&mut context, 128, usize::MAX, 64);
-    let rows: Vec<_> = (0..129).map(|row| plain(&format!("Row {row}"))).collect();
-    for row in &rows {
-        keep(&mut context, &spec(row));
-    }
-    let after_eviction = plain("A paragraph laid out once, after an eviction.");
-    let without_spare = plain("A paragraph laid out once, with no spare left.");
-    let (into_evicted, _) = crate::foreign_image::allocations_during(|| {
-        context
-            .shape(&spec(&after_eviction))
-            .expect("the fixture shapes")
-    });
-    let (fresh, _) = crate::foreign_image::allocations_during(|| {
-        context
-            .shape(&spec(&without_spare))
-            .expect("the fixture shapes")
-    });
-    assert!(
-        into_evicted + 5 <= fresh,
-        "a shaping into the evicted layout asked the heap for {into_evicted} blocks, a fresh one {fresh}"
     );
 }
 

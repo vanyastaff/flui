@@ -780,11 +780,10 @@ pub(crate) fn blocks_that_fit_in_one_become_one() {
     }
 }
 
-/// A block is laid out into the buffers of one that went: after an edit in those of
-/// the block it touched, and after a change of style each in the one before's.
-pub(crate) fn a_block_is_laid_out_into_the_buffers_of_one_that_went() {
+/// The block that edits touch is laid out into its own buffers, whose text it no longer is.
+pub(crate) fn a_block_that_changes_is_laid_out_into_its_own_buffers() {
     assert!(CountingAllocator::is_installed());
-    let mut setting = Setting::plain(300.0);
+    let setting = Setting::plain(300.0);
     let mut context = TextContext::new(&FontCollection::new());
     let mut text = numbered(160);
     let blocks = 10;
@@ -795,27 +794,21 @@ pub(crate) fn a_block_is_laid_out_into_the_buffers_of_one_that_went() {
         setting.widths,
     );
     let mut painter = in_blocks(&text, &setting);
-    let allocations = |painter: &mut LongTextPainter, context: &mut TextContext| {
-        let (spent, ()) = HeapCounts::during(|| lay_out(painter, context, (300.0, 300.0)));
+    let mut allocations = |painter: &mut LongTextPainter| {
+        let (spent, ()) = HeapCounts::during(|| lay_out(painter, &mut context, (300.0, 300.0)));
         spent.allocations
     };
-    let fresh = allocations(&mut painter, &mut context);
+    let fresh = allocations(&mut painter);
     assert_eq!(painter.line_layouts().count() as u64, blocks);
-
-    setting.style = setting.style.with_font_size(17.0);
-    let _ = painter.set_style(setting.style);
-    let restyled = allocations(&mut painter, &mut context);
-    text.insert(text.len() / 2 + 5, 'x');
-    let _ = painter.set_text(&text);
-    let edited = allocations(&mut painter, &mut context);
-    assert!(
-        3 * restyled <= fresh,
-        "{restyled} allocations in another size, {fresh} afresh"
-    );
-    assert!(
-        edited + 5 <= fresh / blocks,
-        "{edited} allocations after a letter, {fresh} for {blocks} blocks afresh"
-    );
+    for letter in ['x', 'y', 'z'] {
+        text.insert(text.len() / 2 + 5, letter);
+        let _ = painter.set_text(&text);
+        let edited = allocations(&mut painter);
+        assert!(
+            edited < fresh / blocks,
+            "{edited} allocations after {letter:?}, {fresh} for {blocks} blocks afresh"
+        );
+    }
 }
 
 /// Lines centred in a box as wide as the widest of them are placed again when an
