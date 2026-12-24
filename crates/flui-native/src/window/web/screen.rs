@@ -50,8 +50,9 @@ impl LitScreen {
         let held = Rc::new(OnceCell::new());
         if let Some(locks) = wake_locks() {
             let wanted = Rc::downgrade(&held);
+            let asked = locks.request("screen");
             wasm_bindgen_futures::spawn_local(async move {
-                let given = async { JsFuture::from(locks.request("screen")?).await };
+                let given = async { JsFuture::from(asked?).await };
                 let sentinel = match given.await {
                     Ok(sentinel) => sentinel.unchecked_into::<WakeLockSentinel>(),
                     Err(refusal) => {

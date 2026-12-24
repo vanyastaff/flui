@@ -469,7 +469,7 @@ pub struct HeadlessWindowSystem {
     /// Whether the simulated system keeps the window out of captures.
     pub excluded_from_capture: bool,
     /// Whether the window keeps its screen on
-    /// ([`WindowCommand::KeepScreenOn`](flui_platform::WindowCommand::KeepScreenOn)).
+    /// ([`WindowCommand::KeepScreenOn`]).
     pub screen_on: bool,
     /// Where the window last told its accessibility bridge it lies, as every
     /// native window tells its own ([`WindowAccessibility::bounds_changed`](crate::host::WindowAccessibility::bounds_changed)).
