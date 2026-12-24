@@ -95,7 +95,7 @@ pub struct FramePainter {
 
     // ===== Segment-flush replay / GPU plumbing =====
     /// Owns the five static GPU plumbing fields (`viewport_buffer`,
-    /// `viewport_bind_group`, `unit_quad_buffer`, `unit_quad_index_buffer`,
+    /// `viewport_bind_group`, `quads`,
     /// `linear_sampler`), the per-frame texture-instance scratch batch, all
     /// six segment-flush methods, the frame's `submit` and its item loop, and
     /// opacity-layer recursion (`flush_opacity_layer`).  Separated so the

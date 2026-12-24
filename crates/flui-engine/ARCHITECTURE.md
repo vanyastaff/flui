@@ -607,10 +607,12 @@ chunk replays it instead of recording again.
   (`GlyphAtlas::retain`, `TextureCache::retain`). An image evicted or placed again, or a tile that
   went or moved on its page, is a miss, and the recording is made again
   (`a_recording_over_an_image_placed_again_records_again_and_draws_it`,
-  `a_recording_is_kept_until_its_tile_goes_or_moves`). The epoch is one per font source: a plugin
-  loaded again drops the recordings of its own, and a raster panic (ADR-0304 §10) drops every one.
-  The target format is not an input: no recording names a pipeline. An admitted capture that is
-  refused starts its key over.
+  `a_recording_is_kept_until_its_tile_goes_or_moves`). So is a recording with a stroke that took a
+  depth step, or none, by how the clip cut pixels (ADR-0481 §1), where the clip it is entered
+  under cuts them otherwise (`a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels`).
+  The epoch is one per font source: a plugin loaded again drops the recordings of its own, and a
+  raster panic (ADR-0304 §10) drops every one. The target format is not an input: no recording
+  names a pipeline. An admitted capture that is refused starts its key over.
 - **Eviction.** The memory ledger's order evicts entries least recently rastered first, and
   entries past `PER_CONTENT` per chunk go at once, from a `RecencyList` indexed by content version, lineage, chunk
   slot and node,
@@ -876,6 +878,18 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`; the early-Z shaders:
   `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`,
   `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`.
+- **A box pays for its edge alone.** One instance of a rounded box, of a frame or of a box that a
+  gradient fills is drawn as two parts (`replay/quad.rs`, `shaders/include/box_parts.wgsl`): the
+  ring its edge lies in, from 1.5 device pixels outside the contour to 1.5 inside it, and the
+  middle, an octagon whose every pixel the box covers whole. A pixel of the ring finds its distance
+  to the contour; one of the middle takes the colour and the clip's coverage; the middle of a frame
+  has no area. The vertex stage places both from the instance, so a run stays one draw of the same
+  instances, of 24 vertices each in place of four. The octagon cuts each corner by the chord of its
+  arc. A box with elliptical corners, and one that the scissor of the pass that tests depth cuts,
+  has the largest rectangle inside its arcs as its middle. A box whose middle would be less than 8
+  device pixels across or 1024 in area is drawn whole. The parts show the pixels of the box drawn
+  whole (`a_box_in_two_parts_has_the_pixels_of_one_drawn_whole`), and no pixel is shaded twice
+  (`a_box_shades_each_pixel_once_and_the_edge_of_few`).
 - **One classification of blend modes.** Every routing predicate (`coverage_must_not_fold`,
   `needs_portable`, `PipelineKey::for_tiles`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively

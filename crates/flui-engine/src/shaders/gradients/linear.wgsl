@@ -9,9 +9,10 @@
 // - Progress bars (horizontal gradients)
 // - Background overlays (fade effects)
 
-// Vertex input (unit quad)
+// Vertex input
 struct VertexInput {
-    @location(0) position: vec2<f32>,  // [0-1, 0-1]
+    /// A corner of a mesh, or the name of one of a box (`include/box_parts.wgsl`).
+    @location(0) position: vec2<f32>,
 }
 
 // Instance input (112 bytes per gradient rectangle)
@@ -63,17 +64,15 @@ fn vertexStage(
 ) -> VertexOutput {
     var out: VertexOutput;
 
-    // Expand the unit quad by a 1.5 device-pixel fringe so rotated or scaled
-    // rounded-box edges keep their full anti-aliased feather; meshes keep their
-    // exact vertex positions.
-    let is_mesh = (instance.stops_and_clip.x & 0x80000000u) != 0u;
-    let fringe_device = 1.5;
-    let col0_len = max(length(instance.transform.xy), 1e-6);
-    let col1_len = max(length(instance.transform.zw), 1e-6);
-    let size_safe = max(instance.bounds.zw, vec2<f32>(1e-6));
-    let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
-    let quad_pos = select(vertex.position * (1.0 + 2.0 * expand) - expand, vertex.position, is_mesh);
-    let local_pos = quad_pos * instance.bounds.zw;
+    let corner = gradientCorner(
+        vertex.position,
+        instance.stops_and_clip.x,
+        instance.bounds.zw,
+        instance.transform,
+        instance.corner_radii,
+        instance.corner_radii_y,
+    );
+    let local_pos = corner.uv * instance.bounds.zw;
     let local_absolute = local_pos + instance.bounds.xy;
     let world_pos = mat2x2<f32>(instance.transform.xy, instance.transform.zw) * local_absolute + instance.transform_translate.xy;
 
@@ -89,7 +88,7 @@ fn vertexStage(
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     out.corner_radii_y = instance.corner_radii_y;
-    out.stop_count = instance.stops_and_clip.x;
+    out.stop_count = corner.word;
     out.stop_offset = instance.stops_and_clip.y;
     out.clip_and_flags = instance.stops_and_clip.zw;
 
