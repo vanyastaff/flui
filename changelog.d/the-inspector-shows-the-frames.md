@@ -18,5 +18,7 @@
 
 ### Fixed
 
+- **`flui mcp`** says of a tool whose `window` may be left out what that means there. It said of each
+  that the app's only window was taken.
 - **`window.frame`** tells a frame that the GPU reported lost after it was told as presented under
   that frame's number. It was told as a frame of its own, and nothing said which one had failed.

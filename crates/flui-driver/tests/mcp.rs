@@ -471,11 +471,22 @@ fn every_tool_is_described_by_its_method() {
             assert!(!is_handle, "{name}: `{quoted}` does not say its run");
         }
         if let Some(said) = input["properties"]["since"]["description"].as_str() {
-            // `app_trail` takes no window: its entry is a handle, which says its own run.
-            let takes_window = !input["properties"]["window"].is_null();
+            // The entry of `app_trail` is a handle, which says its own run.
             assert_eq!(
                 said.ends_with("; needs `window`"),
-                takes_window,
+                name != "app.trail",
+                "{name}: {said}"
+            );
+        }
+        if let Some(said) = input["properties"]["window"]["description"].as_str() {
+            // The others say themselves what a call with no window means.
+            let is_one_windows = !matches!(
+                name,
+                "app.trail" | "element.press_keys" | "events.unsubscribe" | "recording.start"
+            );
+            assert_eq!(
+                said.ends_with("; the app's only one when left out"),
+                is_one_windows,
                 "{name}: {said}"
             );
         }
