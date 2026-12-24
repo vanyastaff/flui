@@ -718,6 +718,9 @@ fn a_key_runs_every_test_and_another_ends_the_watch() {
     let mut terminal = Command::new("script")
         .current_dir(package)
         .args(["-qefc", &format!("'{flui}' test --watch"), "/dev/null"])
+        // A CI service sets one, and `flui` reads no key where it is set.
+        .env_remove("CI")
+        .env_remove("FLUI_NON_INTERACTIVE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
