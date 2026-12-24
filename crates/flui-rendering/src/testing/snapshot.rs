@@ -57,10 +57,18 @@ fn summarize_paint(paint: &Paint) -> String {
     // deviation keeps existing snapshots untouched while making a paint that
     // opted out visible to any test reading these lines.
     let aliased = if paint.anti_alias { "" } else { " aliased" };
-    if matches!(paint.style, PaintStyle::Stroke) {
-        format!("{style} {color} stroke={}{aliased}", f(paint.stroke_width))
+    let shared = if paint.shares_edges {
+        " shares_edges"
     } else {
-        format!("{style} {color}{aliased}")
+        ""
+    };
+    if matches!(paint.style, PaintStyle::Stroke) {
+        format!(
+            "{style} {color} stroke={}{aliased}{shared}",
+            f(paint.stroke_width)
+        )
+    } else {
+        format!("{style} {color}{aliased}{shared}")
     }
 }
 

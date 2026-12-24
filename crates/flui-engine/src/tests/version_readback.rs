@@ -2313,7 +2313,7 @@ fn paint_triangle(canvas: &mut Canvas, at: Offset<f64>) {
     path.line_to(Point::new(at.dx + 14.0, at.dy));
     path.line_to(Point::new(at.dx + 7.0, at.dy + 12.0));
     path.close();
-    canvas.draw_path(&path, &Paint::fill(Color::GREEN));
+    canvas.draw_path(&path, &Paint::fill(Color::GREEN).with_shared_edges(true));
 }
 
 /// A 4×4 image of two colours, small enough for the shared atlas.

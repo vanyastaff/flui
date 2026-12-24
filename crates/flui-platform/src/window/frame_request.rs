@@ -10,7 +10,11 @@ use crate::{EventTime, RefreshPeriod};
 /// [`vsync`](Self::vsync) is the platform's frame timestamp rebased onto the event epoch, or the
 /// backend's own reading of that clock when the request was admitted where the platform reports
 /// none, and [`target_present`](Self::target_present) is `None` unless the platform names when
-/// this frame will be shown. Neither is a prediction. [`presented`](Self::presented) is the
+/// this frame will be shown. A host that chose when the frame starts (ADR-0514) names both: the
+/// refresh it chose the start for, which the frame is seen at if it is done in time, and one so
+/// many refreshes before it as for the frame before, so an animation moves on by as much as the
+/// display does however late in its refresh each frame starts.
+/// [`presented`](Self::presented) is the
 /// platform's newest report, since the window's last request, of an earlier frame shown, naming
 /// that frame (ADR-0347), so a request and the input before it are measured on one timeline.
 ///
@@ -49,9 +53,10 @@ use crate::{EventTime, RefreshPeriod};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameRequest {
-    /// When the frame's vsync happened.
+    /// When the frame's vsync happened: the time its animations show.
     pub vsync: EventTime,
-    /// When the platform says this frame will be shown, if it says.
+    /// When the frame will be shown if it is done in time, where the platform says so or the host
+    /// chose its start for a refresh.
     pub target_present: Option<EventTime>,
     /// The platform's newest report, since the window's last request, of an earlier frame shown,
     /// if it made one. A window whose capabilities say it reports no presentation
@@ -105,7 +110,7 @@ impl FrameRequest {
         self
     }
 
-    /// The same request with the platform's target present time.
+    /// The same request with the time its frame is to be shown at.
     #[must_use]
     pub const fn target_present(mut self, target_present: EventTime) -> Self {
         self.target_present = Some(target_present);

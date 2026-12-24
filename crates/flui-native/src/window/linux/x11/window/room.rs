@@ -3,16 +3,15 @@
 //! (`presented::PresentsInFlight::chain_state`), and each one wakes the loop. A frame
 //! started without room would end in the driver's wait for a free image, up to a
 //! second for a window the server does not draw, with the input of every window
-//! behind it (ADR-0495); one started before the chain is empty is seen a refresh
-//! later than it could be, where it fits one (ADR-0508).
+//! behind it (ADR-0495); one started sooner than its work needs shows older input
+//! than it could (ADR-0514).
 
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::present_events::PresentEvents;
 use super::{X11Window, X11Windows};
 use crate::owner::frame_hold::FrameHold;
-use crate::owner::frame_lead::{ChainState, Ticked};
+use crate::owner::frame_lead::{Asked, ChainState};
 
 impl X11Window {
     /// What the renderer's swap chain holds as a frame starts now. None waits for it
@@ -29,11 +28,19 @@ impl X11Window {
     /// What holds back the frame the window asked for, at `now`; `None` with
     /// none asked for.
     pub(super) fn asked_frame(&self, now: Instant) -> Option<FrameHold> {
-        if !self.redraw.load(Ordering::Acquire) {
-            return None;
-        }
-        let chain = self.chain_state();
-        Some(self.room_wait.borrow_mut().hold(chain, Ticked::No, now))
+        let wanted = Some(self.asked.since()?);
+        let presents = self.presents.as_ref();
+        // The refresh of the newest present that the server took, which left the chain then.
+        let refreshed = presents.and_then(PresentEvents::refreshed);
+        let asked = Asked {
+            chain: self.chain_state(),
+            refreshed,
+            left: refreshed,
+            wanted,
+            drawn_between: false,
+        };
+        let took = presents.map_or_default(PresentEvents::frames_took);
+        Some(self.room_wait.borrow_mut().hold(asked, took, now))
     }
 }
 

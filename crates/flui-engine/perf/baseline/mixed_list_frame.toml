@@ -2,9 +2,9 @@
 # counts, not timings.
 
 [mixed_list_frame]
-draws = 8
-multisample_passes = 1
-render_passes = 2
+draws = 4
+multisample_passes = 0
+render_passes = 1
 sample_downgrades = 0
-texture_copies = 2
+texture_copies = 0
 texture_creations = 0

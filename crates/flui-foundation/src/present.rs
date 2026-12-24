@@ -55,9 +55,9 @@ pub enum SwapMode {
 pub enum FrameLatency {
     /// At most two frames in flight, and one where that is enough: a frame whose work fits a display
     /// period is seen at the next refresh, and a window whose frames take longer keeps a second one
-    /// ahead of the display, so that it misses no more of them than it must. The desktop hosts tell
-    /// the two apart by themselves, window by window, and a rare long frame shows the one before it
-    /// for a refresh more (ADR-0508).
+    /// ahead of the display, so that it misses no more of them than it must. The desktop hosts start
+    /// each frame as late as the window's frames before it allow, and a rare long one shows the one
+    /// before it for a refresh more (ADR-0514).
     #[default]
     Balanced,
     /// One frame in flight, always: the displayed frame is the newest one, at the cost of missing

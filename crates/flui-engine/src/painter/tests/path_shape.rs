@@ -640,7 +640,11 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
             };
             let of_path = frame(&|painter| painter.draw_path(path, &fill));
             let of_shape = frame(&|painter| draw(painter, &fill));
-            let of_contour = frame(&|painter| painter.draw_path(&contour, &fill));
+            // The contour is no shape, and its paint keeps it off the tiles of
+            // ADR-0512: what the path's own draw is told apart from.
+            let of_contour = frame(&|painter| {
+                painter.draw_path(&contour, &fill.clone().with_shared_edges(true));
+            });
             assert_eq!(
                 steady_work(of_path.work),
                 steady_work(of_shape.work),

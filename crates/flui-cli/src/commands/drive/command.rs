@@ -12,6 +12,7 @@ use clap::{Arg, ArgMatches, Args as _, Command, FromArgMatches, Subcommand};
 use flui_protocol::method::{GROUPS, Method as _, SessionClose};
 use serde_json::{Value, json};
 
+use super::explore::Exploring;
 use super::flag::Flags;
 use super::notation;
 use super::trace::{Kept, TraceTask};
@@ -40,6 +41,8 @@ pub(crate) enum Task {
     Call(Call),
     /// Keeps a connection for the commands after it, until it is closed.
     StartSession(Kept),
+    /// Uses the app until something goes wrong.
+    Explore(Box<Exploring>),
     /// Writes the trace of a session as a test, or does it again.
     Trace(TraceTask),
 }
@@ -103,6 +106,9 @@ const START: &str = "start";
 
 /// The command for the traces that sessions kept.
 const TRACE: &str = "trace";
+
+/// The command that explores the app.
+const EXPLORE: &str = "explore";
 
 /// The argument that names the file an image goes to.
 const OUTPUT: &str = "output";
@@ -170,6 +176,24 @@ fn start_command() -> Command {
     Kept::augment_args(command)
 }
 
+/// The command that explores the app.
+fn explore_command() -> Command {
+    let command = Command::new(EXPLORE)
+        .about("Use the app as nobody planned to until something goes wrong, and say by which steps")
+        .long_about(
+            "Use the app as nobody planned to until something goes wrong, and say by which steps.\n\n\
+             The project's app is built, started and tapped, typed into, swiped and pressed keys in, led \
+             towards the code no step reached yet. After every step it must run, answer, hold no \
+             failure and no input, and offer no control that cannot be pressed. A failure is \
+             shortened: the app is started again and again, until no step can be left out, and \
+             `-o tests/basket.rs` writes what is left as a Rust test. It opens its windows on this \
+             desktop and does what its buttons do, so keep it from what it should not touch: \
+             `--avoid`.\n\n\
+             Exits 1 when something went wrong. Ctrl-C ends the search and tells what it found.",
+        );
+    Exploring::augment_args(command)
+}
+
 impl Subcommand for Task {
     fn augment_subcommands(command: Command) -> Command {
         let groups = GROUPS.iter().map(|(group, _)| {
@@ -195,6 +219,7 @@ impl Subcommand for Task {
                     .subcommand_required(true)
                     .arg_required_else_help(true),
             ))
+            .subcommand(explore_command())
             .subcommand(
                 Command::new(CALL)
                     .about("Call a method by its name in the protocol, its parameters as JSON")
@@ -224,7 +249,7 @@ impl Subcommand for Task {
     }
 
     fn has_subcommand(name: &str) -> bool {
-        name == CALL || name == TRACE || GROUPS.iter().any(|(group, _)| *group == name)
+        [CALL, TRACE, EXPLORE].contains(&name) || GROUPS.iter().any(|(group, _)| *group == name)
     }
 }
 
@@ -244,6 +269,10 @@ impl FromArgMatches for Task {
                 written_to(matches),
             )
             .map(Self::Call);
+        }
+        if group == EXPLORE {
+            return Exploring::from_arg_matches(matches)
+                .map(|asked| Self::Explore(Box::new(asked)));
         }
         if group == TRACE {
             return TraceTask::from_arg_matches(matches).map(Self::Trace);

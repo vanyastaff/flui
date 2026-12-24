@@ -60,6 +60,9 @@ pub(crate) enum DeferredPipeline {
     FourSampleStrokeDepth,
     /// The tessellated shape under this blend mode, sample count and depth mode.
     Shape(BlendMode, Samples, PassDepth),
+    /// The tiles of a path's fill under this blend mode, sample count and
+    /// depth mode (ADR-0512).
+    PathTiles(BlendMode, Samples, PassDepth),
     /// A texture with no colour filter under this blend mode, in this pass.
     TextureComposite(TextureCompositeKey),
     /// A gradient of this kind under this blend mode, sample count and depth
@@ -111,7 +114,7 @@ impl DeferredPipeline {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shaders(self) -> Self {
         match self {
-            Self::FourSampleStrokeDepth | Self::Shape(..) => Self::FourSample,
+            Self::FourSampleStrokeDepth | Self::Shape(..) | Self::PathTiles(..) => Self::FourSample,
             Self::ShapeIsolation(_) => Self::ShapeIsolation(StrokeDepth::Absent),
             Self::Gradient(kind, ..) => {
                 Self::Gradient(kind, BlendMode::SrcOver, Samples::One, PassDepth::None)
@@ -253,6 +256,7 @@ impl PipelineSet {
         // mode names it, and the rest have no entry.
         let mut shapes: Vec<BlendKey> = Vec::new();
         let mut gradients: Vec<BlendKey> = Vec::new();
+        let mut tiles: Vec<BlendKey> = Vec::new();
         for mode in modes() {
             let blend = BlendKey::of_mode(mode, folds);
             if !shapes.contains(&blend) {
@@ -279,6 +283,19 @@ impl PipelineSet {
                         PassDepth::SingleCoverage,
                     ));
                 }
+            }
+            // A fill is drawn as tiles under the modes its coverage folds
+            // into, and its batches ask no single-coverage step.
+            if PipelineKey::for_tiles(mode).is_some() && !tiles.contains(&blend) {
+                tiles.push(blend);
+                deferred.extend(
+                    [
+                        (Samples::One, PassDepth::None),
+                        (Samples::Four, PassDepth::None),
+                        (Samples::Four, PassDepth::Passthrough),
+                    ]
+                    .map(|(samples, depth)| DeferredPipeline::PathTiles(mode, samples, depth)),
+                );
             }
             deferred.extend(composites(mode, TexelRoute::Sampled));
             if !crate::pipelines::variants::needs_portable(device, mode)
@@ -445,6 +462,12 @@ impl PipelineSet {
                     let _ =
                         self.resident_shape_pipeline(device, key, Samples::One, PassDepth::None);
                 }
+                // A fill drawn as tiles carries its coverage in its colour,
+                // so it blends whatever its paint (ADR-0512).
+                let tiles = PipelineKey::with_blend(BlendMode::SrcOver);
+                for samples in [Samples::One, Samples::Four] {
+                    let _ = self.path_tile_pipeline(device, tiles, samples, PassDepth::None);
+                }
                 for kind in GradientKind::ALL {
                     self.ensure_gradient(
                         device,
@@ -466,6 +489,12 @@ impl PipelineSet {
                         let _ = self.resident_shape_pipeline(device, key, Samples::Four, depth);
                     }
                 }
+                let _ = self.path_tile_pipeline(
+                    device,
+                    PipelineKey::with_blend(BlendMode::SrcOver),
+                    Samples::Four,
+                    PassDepth::Passthrough,
+                );
                 for kind in GradientKind::ALL {
                     for depth in [PassDepth::Passthrough, PassDepth::SingleCoverage] {
                         self.ensure_gradient(
@@ -482,6 +511,10 @@ impl PipelineSet {
                 let key = PipelineKey::with_blend(mode);
                 let _ = self.shape_pipeline(device, key, samples, depth);
                 let _ = self.resident_shape_pipeline(device, key, samples, depth);
+            }
+            DeferredPipeline::PathTiles(mode, samples, depth) => {
+                let key = PipelineKey::with_blend(mode);
+                let _ = self.path_tile_pipeline(device, key, samples, depth);
             }
             DeferredPipeline::TextureComposite(key) => {
                 self.ensure_texture_composite(device, key);
@@ -526,6 +559,7 @@ impl PipelineSet {
         let Self {
             shape_cache,
             resident_shape_cache,
+            path_tile_cache,
             gradients,
             textures,
             fragment_programs,
@@ -566,6 +600,7 @@ impl PipelineSet {
         } = other;
         self.shape_cache.absorb(shape_cache);
         self.resident_shape_cache.absorb(resident_shape_cache);
+        self.path_tile_cache.absorb(path_tile_cache);
         self.gradients.absorb(gradients);
         self.textures.absorb(textures);
         match (self.fragment_programs.as_mut(), fragment_programs) {
@@ -687,19 +722,48 @@ mod tests {
     /// The shaders those are created from.
     const FIRST_SET_SHADERS: usize = 21;
     /// The list a one-source device that isolates and filters builds
-    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has two entries
-    /// more and twenty pipelines less: unclipped `Clear` and `Src` are idempotent
-    /// and clipped ones divert to `isolation_pass` on a one-source device, so their
-    /// four-sample `SingleCoverage` shape pipelines are omitted there, while its
-    /// folded modes share one pipeline.
-    const DEFERRED_ENTRIES: usize = 270;
-    const DEFERRED_PIPELINES: u32 = 392;
+    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4, ADR-0512 §4). A two-source device
+    /// has an entry and twenty-three pipelines less: unclipped `Clear` and `Src`
+    /// are idempotent and clipped ones divert to `isolation_pass` on a
+    /// one-source device, so their four-sample `SingleCoverage` shape pipelines
+    /// are omitted there, while its folded modes share one pipeline, a fill's
+    /// tiles among them.
+    const DEFERRED_ENTRIES: usize = 285;
+    const DEFERRED_PIPELINES: u32 = 410;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)
             .into_iter()
             .map(|which| set.build_deferred(device, which))
             .sum()
+    }
+
+    /// A fill's tiles are deferred under each mode its coverage folds into
+    /// other than `SrcOver`, at the three pairs of sample count and depth a
+    /// pass asks them at, and `SrcOver`'s are built with the four-sample
+    /// pipelines (ADR-0512 §4). The modes a two-source device folds share a
+    /// pipeline.
+    #[test]
+    fn a_fills_tiles_are_deferred_under_each_mode_its_coverage_folds_into() {
+        for (features, modes) in [
+            (wgpu::Features::DUAL_SOURCE_BLENDING, 4),
+            (wgpu::Features::empty(), 5),
+        ] {
+            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
+            let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
+            let deferred = set.deferred(&device);
+            let tiles = deferred
+                .iter()
+                .filter(|which| matches!(which, DeferredPipeline::PathTiles(..)))
+                .count();
+            assert_eq!(tiles, modes * 3, "{features:?}");
+            let _ = build_every_deferred(&mut set, &device);
+            assert_eq!(
+                set.path_tile_cache.built(),
+                (modes + 1) * 3,
+                "{features:?}: the deferred modes and `SrcOver`"
+            );
+        }
     }
 
     /// A set built on several threads is the set one thread builds: as many pipelines, those of

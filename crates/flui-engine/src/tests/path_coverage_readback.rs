@@ -130,9 +130,10 @@ fn path_edges_match_the_coverage_oracle() {
         );
     }
 
-    // 3. 300 px fill rotated 17 deg: every edge holds all three 4x MSAA
-    // fractional levels (1/4, 1/2, 3/4) and matches the 8x8 coverage oracle
-    // within mean error 1/8.
+    // 3. 300 px fill rotated 17 deg. Drawn as a fill that shares edges, at four samples, every
+    // edge holds the three fractional levels (1/4, 1/2, 3/4) and stays within
+    // mean error 1/8 of the 8x8 coverage oracle. Drawn by the default, as
+    // tiles, a pixel holds the area the fill covers of it: mean error 1/32.
     let fill_angle = 17.0_f32.to_radians();
     let (fill_w, fill_h) = (384_u32, 256_u32);
     let (fill_cx, fill_cy) = (192.0_f32, 128.0_f32);
@@ -150,29 +151,38 @@ fn path_edges_match_the_coverage_oracle() {
             fill_cy + lx * sin_a + ly * cos_a,
         )
     });
-    let rotated_fill_rgba = render_canvas(&renderer, (fill_w, fill_h), |canvas| {
-        canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, f64::from(fill_w), f64::from(fill_h)),
-            &Paint::fill(Color::BLACK),
-        );
-        let mut poly = Path::new();
-        for (i, &(px, py)) in rot_corners.iter().enumerate() {
-            let pt = Point::new(f64::from(px), f64::from(py));
-            if i == 0 {
-                poly.move_to(pt);
-            } else {
-                poly.line_to(pt);
+    let rotated_fill = |shared: bool| {
+        render_canvas(&renderer, (fill_w, fill_h), |canvas| {
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, f64::from(fill_w), f64::from(fill_h)),
+                &Paint::fill(Color::BLACK),
+            );
+            let mut poly = Path::new();
+            for (i, &(px, py)) in rot_corners.iter().enumerate() {
+                let pt = Point::new(f64::from(px), f64::from(py));
+                if i == 0 {
+                    poly.move_to(pt);
+                } else {
+                    poly.line_to(pt);
+                }
             }
-        }
-        poly.close();
-        canvas.draw_path(&poly, &Paint::fill(Color::WHITE));
-    });
+            poly.close();
+            canvas.draw_path(&poly, &Paint::fill(Color::WHITE).with_shared_edges(shared));
+        })
+    };
+    let in_fill =
+        |px, py| inside_rotated_rect(px - fill_cx, py - fill_cy, half_w, half_h, fill_angle);
     assert_four_sample_levels_and_oracle(
-        &rotated_fill_rgba,
+        &rotated_fill(true),
         fill_w,
         fill_h,
-        "300 px 17 deg fill",
-        |px, py| inside_rotated_rect(px - fill_cx, py - fill_cy, half_w, half_h, fill_angle),
+        "300 px 17 deg fill that shares edges",
+        in_fill,
+    );
+    let as_tiles = edge_error(&rotated_fill(false), fill_w, fill_h, in_fill);
+    assert!(
+        as_tiles.pixels >= 20 && as_tiles.mean <= 1.0 / 32.0 && as_tiles.worst <= 1.0 / 12.0,
+        "300 px 17 deg fill as tiles: {as_tiles:?} against the 8x8 oracle"
     );
 
     // 4. Sloped 17 deg stroke and dashed stroke: fractional levels (1/4, 1/2,
@@ -242,7 +252,7 @@ fn path_edges_match_the_coverage_oracle() {
         corner.line_to(Point::new(10.0, 3.0));
         corner.line_to(Point::new(3.0, 10.0));
         corner.close();
-        canvas.draw_path(&corner, &Paint::fill(Color::BLUE));
+        canvas.draw_path(&corner, &Paint::fill(Color::BLUE).with_shared_edges(true));
 
         canvas.save();
         canvas.translate(f64::from(img_cx), f64::from(img_cy));
@@ -272,6 +282,46 @@ fn path_edges_match_the_coverage_oracle() {
             inside_rotated_rect(px - img_cx, py - img_cy, img_hw, img_hh, fill_angle)
         },
     );
+}
+
+/// How far a white-on-black shape's edge pixels are from the 8x8 coverage
+/// oracle, as fractions of full coverage.
+#[derive(Debug)]
+struct EdgeError {
+    pixels: u32,
+    mean: f64,
+    worst: f64,
+}
+
+/// The [`EdgeError`] of `rgba` over the pixels the oracle finds partly covered.
+fn edge_error(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    inside: impl Fn(f32, f32) -> bool,
+) -> EdgeError {
+    let (mut pixels, mut summed, mut worst) = (0_u32, 0.0_f64, 0.0_f64);
+    for y in 0..height {
+        for x in 0..width {
+            let coverage = f64::from(super::aa_oracle::analytic_coverage(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                &inside,
+            ));
+            if !(0.05..=0.95).contains(&coverage) {
+                continue;
+            }
+            let error = (f64::from(pixel(rgba, width, x, y)[0]) / 255.0 - coverage).abs();
+            pixels += 1;
+            summed += error;
+            worst = worst.max(error);
+        }
+    }
+    EdgeError {
+        pixels,
+        mean: summed / f64::from(pixels.max(1)),
+        worst,
+    }
 }
 
 /// Checks that a white-on-black shape's edge holds all three 4x MSAA
@@ -841,14 +891,9 @@ fn inside_triangle(vertices: &[(f32, f32); 3], x: f32, y: f32) -> bool {
     sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
 }
 
-/// Two paths meeting along a shared fractional edge inside one 4x MSAA target
-/// leave no background seam (ADR-0454 §4).
-#[test]
-fn paths_that_meet_leave_no_seam() {
-    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
-        return;
-    };
-    let rgba = render_canvas(&renderer, (64, 64), |canvas| {
+/// Two fills that share a fractional edge, white on red, whose paint says they share edges, or not.
+fn fills_that_meet(renderer: &HeadlessRenderer, shared: bool) -> Vec<u8> {
+    render_canvas(renderer, (64, 64), |canvas| {
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
             &Paint::fill(Color::RED),
@@ -867,9 +912,20 @@ fn paths_that_meet_leave_no_seam() {
         right.line_to(Point::new(28.63, 56.0));
         right.close();
 
-        canvas.draw_path(&left, &Paint::fill(Color::WHITE));
-        canvas.draw_path(&right, &Paint::fill(Color::WHITE));
-    });
+        let white = Paint::fill(Color::WHITE).with_shared_edges(shared);
+        canvas.draw_path(&left, &white);
+        canvas.draw_path(&right, &white);
+    })
+}
+
+/// Two fills whose paint says they share edges, meeting along a fractional edge inside one 4x
+/// MSAA target leave no background seam (ADR-0454 §4, ADR-0512 §5).
+#[test]
+fn paths_that_say_they_share_an_edge_leave_no_seam() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let rgba = fills_that_meet(&renderer, true);
 
     // Every pixel across the shared seam between y = 12 and y = 52 must be pure
     // white with zero red background bleed.
@@ -883,6 +939,39 @@ fn paths_that_meet_leave_no_seam() {
             );
         }
     }
+}
+
+/// Two fills drawn by the default meet in a seam: each holds its own share of
+/// a pixel on the edge, and the two shares are composited one after the other,
+/// so at most a quarter of the background stays (ADR-0512 §5). The pixels off
+/// the edge are whole.
+#[test]
+fn paths_that_meet_by_default_keep_at_most_a_quarter_of_the_background() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let rgba = fills_that_meet(&renderer, false);
+
+    let mut faintest = 255_u8;
+    for y in 12..52 {
+        // The shared edge runs from x = 32.37 at y = 8 to x = 28.63 at y = 56.
+        let edge = 32.37 - (f64::from(y) + 0.5 - 8.0) * (32.37 - 28.63) / 48.0;
+        for x in 20..44 {
+            let p = pixel(&rgba, 64, x, y);
+            assert_eq!([p[0], p[3]], [255, 255], "({x}, {y}) is {p:?}");
+            if (f64::from(x) + 0.5 - edge).abs() > 1.0 {
+                assert_eq!(p, [255, 255, 255, 255], "({x}, {y}) is off the edge");
+            } else {
+                // 255 * (1 - 1/4), less two steps of rounding.
+                assert!(p[1] >= 189 && p[1] == p[2], "({x}, {y}) is {p:?}");
+                faintest = faintest.min(p[1]);
+            }
+        }
+    }
+    assert!(
+        faintest < 255,
+        "precondition: the fills are drawn at one sample, where the seam shows"
+    );
 }
 
 /// A frame of 100 large fills and strokes draws in the exact same number of
@@ -941,9 +1030,16 @@ fn a_frames_paths_draw_in_its_content_pass() {
 /// A partial frame redraws its damage rect, through which a path's edge and a
 /// backdrop blur's kernel cross: the pixels outside the rect equal the
 /// committed frame byte for byte, and the pixels inside equal a full frame of
-/// the same scene (ADR-0454 §3).
+/// the same scene (ADR-0454 §3). The paths are drawn from triangles at four
+/// samples, and again as tiles at one (ADR-0512).
 #[test]
 fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
+    for shares_edges in [true, false] {
+        partial_frame_keeps_the_pixels_outside_its_rects(shares_edges);
+    }
+}
+
+fn partial_frame_keeps_the_pixels_outside_its_rects(shares_edges: bool) {
     use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, Scene};
     use flui_painting::paint::ImageFilter;
 
@@ -971,13 +1067,16 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
         wedge.line_to(Point::new(80.0, 33.0));
         wedge.line_to(Point::new(31.0, 80.0));
         wedge.close();
-        canvas.draw_path(&wedge, &Paint::fill(Color::GREEN));
+        canvas.draw_path(
+            &wedge,
+            &Paint::fill(Color::GREEN).with_shared_edges(shares_edges),
+        );
         let mut inside = Path::new();
         inside.move_to(Point::new(50.0, 48.0));
         inside.line_to(Point::new(66.0, 53.0));
         inside.line_to(Point::new(55.0, 66.0));
         inside.close();
-        canvas.draw_path(&inside, &Paint::fill(inner));
+        canvas.draw_path(&inside, &Paint::fill(inner).with_shared_edges(shares_edges));
         let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
         let root = tree.root();
         tree.push_child(
@@ -1009,9 +1108,10 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
         ),
         "precondition: the frame repaints its damage rects, so its passes load and are seeded"
     );
-    assert!(
+    assert_eq!(
         capture.counters().gpu.multisample_passes > 0,
-        "precondition: the partial frame draws its paths at four samples"
+        shares_edges,
+        "precondition: the partial frame draws its paths at four samples only from triangles"
     );
 
     let mut reference = renderer.retained_capture(size).expect("reference capture");

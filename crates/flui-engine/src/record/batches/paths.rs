@@ -1004,17 +1004,21 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a filled or stroked path, using the per-frame tessellation cache
-    /// to avoid re-tessellating identical paths.
+    /// Record a filled or stroked path: a solid fill as tiles of its contour,
+    /// any other from the per-frame tessellation cache.
     ///
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
     ///    A gradient or solid shader then takes `draw_shaded_path` instead.
-    /// 2. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
+    /// 2. A solid anti-aliased fill in a mode [`PipelineKey::for_tiles`] has a
+    ///    key for, whose paint does not share its edges, is an instance of
+    ///    its tiles (`draw_fill_as_tiles`, ADR-0512). What the tiles refuse
+    ///    goes on.
+    /// 3. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
     ///    positions with the *current* `paint.color`, then submit. A dashed
     ///    stroke is cached under its pattern.
-    /// 3. **Cache miss**: refuse a path the tessellator cannot take
+    /// 4. **Cache miss**: refuse a path the tessellator cannot take
     ///    ([`tessellate_outline`]), tessellate the fill, stroke or dashed
     ///    stroke, store its untransformed positions, then submit.
     pub(crate) fn draw_path(
@@ -1131,6 +1135,19 @@ impl DrawBatcher {
             return;
         }
 
+        // A solid anti-aliased fill is drawn as tiles at one sample, unless its
+        // paint asks for edges without seams (`Paint::shares_edges`), under a
+        // blend mode its coverage folds into (ADR-0512). What the tiles
+        // refuse is drawn from triangles below.
+        if paint.style == PaintStyle::Fill
+            && paint.anti_alias
+            && !paint.shares_edges
+            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode)
+            && self.draw_fill_as_tiles(target, state, path, paint, key)
+        {
+            return;
+        }
+
         // Key from path geometry, the paint's tessellation parameters and dash
         // pattern, and the bucketed world scale (so a scale-1 entry is not
         // reused at a larger scale with scale-1 chord density).
@@ -1187,6 +1204,7 @@ impl DrawBatcher {
                             crate::record::command_ir::ResidentMeshBatch {
                                 slot,
                                 generation,
+                                geometry: crate::record::command_ir::PathGeometry::Mesh,
                                 mesh_bounds,
                                 pipeline_key,
                                 scissor: state.current_scissor(),
@@ -1246,6 +1264,84 @@ impl DrawBatcher {
             pipeline_key,
             Self::classify_tessellated_coverage(paint, state),
         );
+    }
+
+    /// Records `path`'s fill as tiles (ADR-0512): one instance of the tiles
+    /// the path cache keeps for the scale of the current transform, drawn
+    /// with `pipeline_key`, which blends whatever the paint's alpha, since
+    /// the coverage is in the colour. `false` where the fill is not drawn as
+    /// tiles, and nothing was recorded.
+    fn draw_fill_as_tiles(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+        pipeline_key: PipelineKey,
+    ) -> bool {
+        use crate::record::command_ir::{PathGeometry, ResidentMeshBatch, ResidentMeshDraw};
+        let transform = state.current_transform();
+        let linear = [
+            transform.x_axis.x,
+            transform.x_axis.y,
+            transform.y_axis.x,
+            transform.y_axis.y,
+        ];
+        let Some(scale) = crate::record::path_tiles::TileScale::of(linear.map(f64::from)) else {
+            return false;
+        };
+        let Some(tiles) = self.path_cache.tiles(path, scale) else {
+            return false;
+        };
+        // The instance takes tile space to device pixels: the path's
+        // transform over the tile units to a unit of the path, from where
+        // the transform puts the path's anchor.
+        let [m00, m01, m10, m11] = linear.map(|m| (f64::from(m) / scale.units()) as f32);
+        let [across, down] = tiles.anchor;
+        let placed = |x: f32, y: f32, w: f32| {
+            (f64::from(x) * across + f64::from(y) * down + f64::from(w)) as f32
+        };
+        let affine = [
+            m00,
+            m01,
+            m10,
+            m11,
+            placed(transform.x_axis.x, transform.y_axis.x, transform.w_axis.x),
+            placed(transform.x_axis.y, transform.y_axis.y, transform.w_axis.y),
+        ];
+        let Ok(instance_start) = u32::try_from(target.segment.resident_mesh_instances.len()) else {
+            return true;
+        };
+        if !affine.iter().all(|v| v.is_finite()) {
+            return true;
+        }
+        target.segment.resident_mesh_instances.push(
+            &mut target.segment.budget,
+            ResidentMeshDraw {
+                affine,
+                color: paint.color.to_rgba_f32_array(),
+            },
+        );
+        target.segment.push_resident_mesh_batch(
+            ResidentMeshBatch {
+                slot: tiles.slot,
+                generation: tiles.generation,
+                geometry: PathGeometry::Tiles,
+                mesh_bounds: tiles.bounds,
+                pipeline_key,
+                scissor: state.current_scissor(),
+                clip: state.active_clip(),
+                instance_start,
+                instance_count: 1,
+                single_coverage: crate::device::samples::SingleCoverage::NotNeeded,
+            },
+            state.clip_chain_ref(),
+            None,
+        );
+        if pipeline_key.blend_mode() != BlendMode::SrcOver {
+            target.seal();
+        }
+        true
     }
 
     /// Record a path whose paint carries a gradient shader.

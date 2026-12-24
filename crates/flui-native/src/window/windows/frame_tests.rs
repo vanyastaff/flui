@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_foundation::{
-    FrameEpoch, FrameLatency, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration,
-    UiRuntimeId,
+    FrameEpoch, FrameLatency, FrameStamp, GpuFrameTime, PresentationAddress, PresentationId,
+    SurfaceGeneration, UiRuntimeId,
 };
 use flui_platform::{
     CloseDecision, NewSwapChain, RedrawRequester, SurfaceTarget, SwapChainStatistics,
-    WindowCommand, WindowMode, WindowOptions,
+    WindowCommand, WindowLevel, WindowMode, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
@@ -77,6 +77,14 @@ fn frame(number: usize) -> FrameStamp {
     )
 }
 
+/// Keeps `window` above the others of the desktop, which other tests show meanwhile: a covered
+/// window presents nothing, so its frames wait for no room.
+fn keep_on_top(window: &dyn HostWindow) {
+    window
+        .admit_and_apply(WindowCommand::SetLevel(WindowLevel::AlwaysOnTop))
+        .expect("a window on top");
+}
+
 /// A shown window that counts its frames and calls `on_frame` in each.
 fn open(
     owner: &OwnerPlatform,
@@ -90,11 +98,13 @@ fn open(
         drawn.0.fetch_add(1, Ordering::SeqCst);
         on_frame();
     });
-    owner
+    let window = owner
         .open_window(WindowOptions::default().title(title), handler)
         .expect("a window opens")
         .try_ready()
-        .expect("at once")
+        .expect("at once");
+    keep_on_top(window.as_ref());
+    window
 }
 
 /// A window whose frames each present to `chain`, which holds one present, and
@@ -179,7 +189,7 @@ fn run<T: Send + 'static>(
 
 /// A frame another thread is to present keeps the room it started with. An animated
 /// window over a chain of two, whose first frame is still on its way two refreshes
-/// later, sends a second (ADR-0508) and no third, until one of them presented and
+/// later, sends a second (ADR-0514) and no third, until one of them presented and
 /// left the chain, or ended without a present.
 ///
 /// Red-check: leave `Win32Surface::frame_sent_notify` to its default, and every
@@ -227,7 +237,7 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
 }
 
 /// An animated window whose frames fit a refresh has one of them in its chain of
-/// two at a time (ADR-0508), on a display whose period the system names, and two on
+/// two at a time (ADR-0514), on a display whose period the system names, and two on
 /// another.
 ///
 /// Red-check: start the frame without the display's period, and every frame finds
@@ -246,14 +256,7 @@ fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
                     presented.0.fetch_add(1, Ordering::SeqCst);
                     redraw.request_redraw();
                 });
-                let displays = owner.display_snapshot().expect("the displays");
-                let on = window
-                    .state()
-                    .outer
-                    .position()
-                    .map(flui_platform::WindowPosition::display);
-                let period = on.and_then(|on| displays.get(on)?.refresh_period);
-                (chain, period.is_some())
+                (chain, refresh_period(owner, window.as_ref()).is_some())
             }
         },
         move |(chain, period): (StandInChain, bool)| {
@@ -274,6 +277,81 @@ fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
             assert_eq!(in_a_row == 10, period, "{in_a_row} frames in a row");
         },
     );
+}
+
+/// A window starts its frames late before their refresh by what they take (ADR-0514): one
+/// whose device tells nothing by the time until it presents them, and one whose device tells
+/// that the GPU takes half a refresh that much sooner. A display whose period the system does
+/// not name has no refresh to be late for.
+///
+/// Red-check: leave `Win32Surface::frame_gpu_time_notify` to its default, and both start as
+/// late.
+#[test]
+fn a_window_starts_its_frames_as_late_as_what_they_take_allows() {
+    let [(untold, every), (told, _)] = [false, true].map(typical_start);
+    if let Some(every) = every {
+        assert!(untold > every / 2, "{untold:?} of {every:?}");
+        assert!(told + every / 4 < untold, "{told:?}, not {untold:?}");
+    } else {
+        assert!(untold.max(told) < Duration::from_millis(5), "{told:?}");
+    }
+}
+
+/// How long after the chain let go of a frame a window starts its next one, once the frames
+/// before taught it, and the refresh period of its display: a window without work of its own,
+/// whose GPU takes half a refresh for each frame where it is `timed`.
+fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
+    let (drawn, presented) = (Drawn::default(), Drawn::default());
+    let chain = StandInChain::new(FrameLatency::Balanced);
+    let (result, started) = std::sync::mpsc::channel();
+    run(
+        {
+            let presented = presented.clone();
+            move |_, owner| {
+                let told = chain.told(FrameLatency::Balanced);
+                let period = Rc::new(Cell::new(None));
+                let gpu = Rc::clone(&period);
+                let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                    let frame = frame(presented.count() + 1);
+                    target.frame_sent_notify(frame);
+                    target.pre_present_notify(Some(frame), SwapChainStatistics::None);
+                    if let Some(every) = gpu.get().filter(|_| timed) {
+                        let time = GpuFrameTime::new(frame.epoch, every / 2);
+                        target.frame_gpu_time_notify(time);
+                    }
+                    presented.0.fetch_add(1, Ordering::SeqCst);
+                    redraw.request_redraw();
+                });
+                period.set(refresh_period(owner, window.as_ref()));
+                (chain, period.get())
+            }
+        },
+        move |(chain, period): (StandInChain, Option<Duration>)| {
+            presented.wait_for(1);
+            let every = period.unwrap_or(Duration::from_millis(16));
+            let mut refresh = Instant::now();
+            let mut waits: Vec<Duration> = (0..100)
+                .map(|_| {
+                    std::thread::sleep(refresh.saturating_duration_since(Instant::now()));
+                    refresh = Instant::now() + every;
+                    let before = presented.count();
+                    chain.shows_one();
+                    presented.wait_for(before + 1)
+                })
+                .collect();
+            let learned = &mut waits[70..];
+            learned.sort_unstable();
+            let _ = result.send((learned[learned.len() / 2], period));
+        },
+    );
+    started.recv().expect("the refreshes were counted")
+}
+
+/// The refresh period of the display `window` is on, where the system names it.
+fn refresh_period(owner: &OwnerPlatform, window: &dyn HostWindow) -> Option<Duration> {
+    let displays = owner.display_snapshot().expect("the displays");
+    let on = window.state().outer.position()?.display();
+    (displays.get(on)?.refresh_period).map(flui_platform::RefreshPeriod::get)
 }
 
 /// The refresh a window's frames are due after is one its own swap chain showed a
@@ -583,6 +661,7 @@ fn a_full_chain_leaves_another_loop_its_input() {
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
         .expect("a window opens");
+    keep_on_top(window.as_ref());
     let target = window.surface_target();
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
     target.pre_present_notify(None, SwapChainStatistics::None);
@@ -622,6 +701,7 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
         .expect("a window opens");
+    keep_on_top(window.as_ref());
     handler.react_to_frame({
         let drawn = drawn.clone();
         move |_| {
@@ -754,6 +834,7 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
         .expect("a window opens");
+    keep_on_top(window.as_ref());
     let target = window.surface_target();
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
     let in_step = Rc::new(Cell::new(false));
@@ -937,6 +1018,7 @@ impl ResizedWindow {
         let shown = platform
             .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
             .expect("a window opens");
+        keep_on_top(shown.as_ref());
         let target = shown.surface_target();
         target.swap_chain_notify(Some(chain.told(FrameLatency::Balanced)));
         handler.react_to_frame({
@@ -997,6 +1079,7 @@ fn a_minimized_window_waits_for_no_room() {
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
         .expect("a window opens");
+    keep_on_top(window.as_ref());
     let target = window.surface_target();
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
     handler.react_to_frame({
@@ -1033,6 +1116,7 @@ fn a_window_with_nothing_to_paint_holds_no_deadline_back() {
     let window = platform
         .open_window(WindowOptions::default(), RecordingWindowHandler::new())
         .expect("a window opens");
+    keep_on_top(window.as_ref());
     let target = window.surface_target();
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
     target.pre_present_notify(None, SwapChainStatistics::None);

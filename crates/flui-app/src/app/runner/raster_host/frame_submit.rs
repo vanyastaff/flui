@@ -517,7 +517,8 @@ impl RasterHost {
     }
 
     /// Move the GPU times the executor holds for `address`'s slot into
-    /// `into` (ADR-0388); a window with no slot has none.
+    /// `into` (ADR-0388), and tell the window of them
+    /// (`SurfaceTarget::frame_gpu_time_notify`); a window with no slot has none.
     pub(super) fn drain_gpu_times(
         &self,
         address: PresentationAddress,
@@ -527,7 +528,11 @@ impl RasterHost {
             return;
         };
         if let Some(slot) = placed.slots.get(&address) {
+            let held = into.len();
             let _drained = placed.sender.drain_gpu_times(slot.slot, into);
+            for time in &into[held..] {
+                slot.surface_target.frame_gpu_time_notify(*time);
+            }
         }
     }
 

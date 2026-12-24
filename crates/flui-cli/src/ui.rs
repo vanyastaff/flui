@@ -421,6 +421,13 @@ impl Spinner {
         *active.thread.borrow_mut() = handle;
     }
 
+    /// Spin with this message from here on. A pipe is told nothing: it holds a line for good.
+    pub(crate) fn say(&self, message: impl Display) {
+        if let Some(active) = &self.0 {
+            *active.message.lock() = message.to_string();
+        }
+    }
+
     fn finish(&self, glyph: StyledObject<&'static str>, message: impl Display) {
         let Some(active) = &self.0 else { return };
         active.stop.store(true, Ordering::SeqCst);

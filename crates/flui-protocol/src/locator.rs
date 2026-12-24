@@ -5,6 +5,8 @@
 //! A locator is re-resolved at every use, in the app, over the published semantics tree. It
 //! never caches a node, so it cannot act on one that has since been replaced.
 
+use std::borrow::Cow;
+
 use crate::geometry::LogicalPoint;
 use crate::tree::{ElementRef, Node, TreeRevision, WindowId};
 use crate::wire::{Checked, Role};
@@ -287,6 +289,80 @@ pub struct Locator {
     pub pick: Pick,
 }
 
+/// What a [`Locator`] asks of one element. The tree an app holds and the [`Node`] it sends both answer it, so an
+/// element is matched by one rule wherever it is read.
+pub trait Described {
+    /// Its role.
+    fn role(&self) -> Role;
+    /// Its accessible name.
+    fn name(&self) -> Option<Cow<'_, str>>;
+    /// Its current value.
+    fn value(&self) -> Option<Cow<'_, str>>;
+    /// Its description.
+    fn description(&self) -> Option<Cow<'_, str>>;
+    /// The identifier its author gave it.
+    fn identifier(&self) -> Option<&str>;
+    /// Its checked state, where it has one.
+    fn checked(&self) -> Option<Checked>;
+    /// Whether it is disabled, itself or through an ancestor its reader knows of.
+    fn disabled(&self) -> bool;
+    /// Whether it holds the keyboard focus.
+    fn focused(&self) -> bool;
+    /// Whether it is expanded, where it can be.
+    fn expanded(&self) -> Option<bool>;
+    /// Whether it is selected, where it can be.
+    fn selected(&self) -> Option<bool>;
+}
+
+/// A node says of itself what the app wrote of it. It names no ancestor, so one that is disabled through an
+/// ancestor alone does not say so.
+impl Described for Node {
+    fn role(&self) -> Role {
+        self.role
+    }
+
+    fn name(&self) -> Option<Cow<'_, str>> {
+        self.name.as_deref().map(Cow::Borrowed)
+    }
+
+    fn value(&self) -> Option<Cow<'_, str>> {
+        self.value.as_deref().map(Cow::Borrowed)
+    }
+
+    fn description(&self) -> Option<Cow<'_, str>> {
+        self.description.as_deref().map(Cow::Borrowed)
+    }
+
+    fn identifier(&self) -> Option<&str> {
+        self.identifier.as_deref()
+    }
+
+    fn checked(&self) -> Option<Checked> {
+        self.checked
+    }
+
+    fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    fn focused(&self) -> bool {
+        self.focused
+    }
+
+    fn expanded(&self) -> Option<bool> {
+        self.expanded
+    }
+
+    fn selected(&self) -> Option<bool> {
+        self.selected
+    }
+}
+
+/// Whether `text` is there and what `criterion` asks for, when it asks for any.
+fn reads<'t>(criterion: Option<&TextMatch>, text: impl FnOnce() -> Option<Cow<'t, str>>) -> bool {
+    criterion.is_none_or(|criterion| text().is_some_and(|text| criterion.matches(&text)))
+}
+
 impl Locator {
     /// The root element of each window, or of the window [`Self::in_window`] names.
     #[must_use]
@@ -382,6 +458,44 @@ impl Locator {
     pub fn pick(mut self, pick: Pick) -> Self {
         self.pick = pick;
         self
+    }
+
+    /// Whether `element` meets each criterion that is told by the element alone: every one but
+    /// `window`, `root`, `within`, `has` and the `pick`, which [`Self::asks_of_one_element`] says there are none
+    /// of. Those that read a word come before those that read text.
+    #[must_use]
+    pub fn describes(&self, element: &impl Described) -> bool {
+        let StateFilter {
+            checked,
+            disabled,
+            focused,
+            expanded,
+            selected,
+        } = self.state;
+        self.role.is_none_or(|role| role == element.role())
+            && self
+                .identifier
+                .as_deref()
+                .is_none_or(|identifier| element.identifier() == Some(identifier))
+            && disabled.is_none_or(|disabled| disabled == element.disabled())
+            && focused.is_none_or(|focused| focused == element.focused())
+            && (checked.is_none() || checked == element.checked())
+            && (expanded.is_none() || expanded == element.expanded())
+            && (selected.is_none() || selected == element.selected())
+            && reads(self.name.as_ref(), || element.name())
+            && reads(self.value.as_ref(), || element.value())
+            && reads(self.description.as_ref(), || element.description())
+    }
+
+    /// Whether nothing is asked of where the element stands among others, so [`Self::describes`] says all there is
+    /// to say.
+    #[must_use]
+    pub fn asks_of_one_element(&self) -> bool {
+        self.window.is_none()
+            && !self.root
+            && self.within.is_none()
+            && self.has.is_none()
+            && self.pick == Pick::Strict
     }
 }
 

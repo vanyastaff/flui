@@ -51,6 +51,16 @@ impl PipelineKey {
         }
     }
 
+    /// The key a fill's tiles draw with under `mode`: `None` unless partial
+    /// coverage folds exactly into the source a fixed-function blend takes,
+    /// which is the `Absorbing` class of [`BlendMode::coverage_class`]. The
+    /// coverage of tiles is in their colour on every device, so a fill under
+    /// another mode is drawn from triangles (ADR-0512 §4).
+    pub(crate) fn for_tiles(mode: BlendMode) -> Option<Self> {
+        use flui_painting::paint::CoverageClass;
+        matches!(mode.coverage_class(), CoverageClass::Absorbing).then(|| Self::with_blend(mode))
+    }
+
     /// Check if pipeline requires alpha blending.
     pub(crate) fn is_alpha_blended(self) -> bool {
         self.bits & Self::ALPHA_BLEND != 0

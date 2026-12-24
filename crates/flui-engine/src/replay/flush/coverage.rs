@@ -55,6 +55,9 @@ pub(super) fn run_needs_portable(
                     .iter()
                     .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
         }
+        // A fill is recorded as tiles only under a mode its coverage folds
+        // into (`DrawBatcher::draw_path`).
+        DrawRun::PathTiles(_) => false,
         // All gradient shaders apply SDF edge AA, including zero-radius
         // rectangles. Neither corner radii nor the clip chain can rule out
         // partial coverage; Paint::anti_alias is not carried by gradient
@@ -778,6 +781,11 @@ impl GpuReplay {
             DrawRun::ResidentMesh(range) => {
                 if let Some(resident) = inputs.resident_meshes {
                     self.replay_resident_meshes(segment, range.clone(), resident, &mut open);
+                }
+            }
+            DrawRun::PathTiles(range) => {
+                if let Some(tiles) = inputs.path_tiles {
+                    self.replay_resident_meshes(segment, range.clone(), tiles, &mut open);
                 }
             }
             gradient => {

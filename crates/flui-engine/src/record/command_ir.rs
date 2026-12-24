@@ -238,6 +238,27 @@ impl ResidentMeshDraw {
     }
 }
 
+/// How a batch of [`DrawSegment::resident_mesh_batches`] draws its entry of
+/// the path cache, and so the kind of the run it is recorded in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathGeometry {
+    /// The triangles of a mesh, whose edges four samples smooth (ADR-0466).
+    Mesh,
+    /// The tiles of a fill, which work out their coverage at one sample
+    /// (ADR-0512).
+    Tiles,
+}
+
+impl PathGeometry {
+    /// A run of batches that draw this way.
+    pub(crate) const fn run(self, range: std::ops::Range<usize>) -> DrawRun {
+        match self {
+            Self::Mesh => DrawRun::ResidentMesh(range),
+            Self::Tiles => DrawRun::PathTiles(range),
+        }
+    }
+}
+
 /// One recorded draw (or consecutive instanced range) of a GPU-resident path
 /// mesh (ADR-0466 §2).
 #[derive(Debug, Clone)]
@@ -246,6 +267,8 @@ pub(crate) struct ResidentMeshBatch {
     pub(crate) slot: crate::resources::recency::EntryId,
     /// Placement generation checked at splice and replay (ADR-0461 §3).
     pub(crate) generation: Generation,
+    /// Whether the entry is drawn as a mesh or as tiles.
+    pub(crate) geometry: PathGeometry,
     /// The box of the mesh's positions, `[left, top, right, bottom]`, in the
     /// space each instance's transform maps from.
     pub(crate) mesh_bounds: [f32; 4],
@@ -267,6 +290,23 @@ impl ResidentMeshBatch {
     /// The batch's instances in [`DrawSegment::resident_mesh_instances`].
     pub(crate) const fn instances(&self) -> std::ops::Range<u32> {
         self.instance_start..self.instance_start + self.instance_count
+    }
+
+    /// Whether one draw can cover this batch's instances and `next`'s: the
+    /// same entry, pipeline, scissor and clip, instances that follow this
+    /// batch's own, and no single-coverage step, which each stroke that needs
+    /// one takes alone (ADR-0481 §2).
+    pub(crate) fn runs_on_into(&self, next: &Self) -> bool {
+        use crate::device::samples::SingleCoverage;
+        self.single_coverage == SingleCoverage::NotNeeded
+            && next.single_coverage == SingleCoverage::NotNeeded
+            && self.slot == next.slot
+            && self.generation == next.generation
+            && self.geometry == next.geometry
+            && self.pipeline_key == next.pipeline_key
+            && self.scissor == next.scissor
+            && self.clip == next.clip
+            && self.instances().end == next.instance_start
     }
 }
 
@@ -403,7 +443,9 @@ pub(crate) struct DrawSegment {
     /// Per-instance transforms and colours for GPU-resident path meshes
     /// (ADR-0466 §2).
     pub(crate) resident_mesh_instances: crate::record::budget::BudgetVec<ResidentMeshDraw>,
-    /// Recorded resident path mesh draw batches for this segment (ADR-0466 §2).
+    /// The batches of paths drawn by instance: meshes resident on the GPU
+    /// (ADR-0466 §2), in runs of [`DrawRun::ResidentMesh`], and the tiles of
+    /// fills (ADR-0512), in runs of [`DrawRun::PathTiles`].
     pub(crate) resident_mesh_batches: crate::record::budget::BudgetVec<ResidentMeshBatch>,
     /// Glyph quads, sampled from the painter's glyph atlas. Text is a batch
     /// like any other, so it takes its place in the segment's phase order
@@ -549,6 +591,10 @@ pub(crate) enum DrawRun {
     SweepGradient(std::ops::Range<usize>),
     Tess(std::ops::Range<usize>),
     ResidentMesh(std::ops::Range<usize>),
+    /// Batches of the same arena as [`Self::ResidentMesh`], each the tiles
+    /// of a path's fill: they draw their own coverage at one sample
+    /// (ADR-0512).
+    PathTiles(std::ops::Range<usize>),
     CachedImage(std::ops::Range<usize>),
     ExternalImage(std::ops::Range<usize>),
     Glyph(std::ops::Range<usize>),
@@ -573,9 +619,32 @@ impl DrawRun {
             | Self::SweepGradient(_)
             | Self::Tess(_)
             | Self::ResidentMesh(_)
+            | Self::PathTiles(_)
             | Self::CachedImage(_)
             | Self::ExternalImage(_)
             | Self::GradientGlyph(_) => false,
+        }
+    }
+
+    /// How the batches of the run draw, for a run of
+    /// [`DrawSegment::resident_mesh_batches`].
+    pub(crate) const fn path_geometry(&self) -> Option<PathGeometry> {
+        match self {
+            Self::ResidentMesh(_) => Some(PathGeometry::Mesh),
+            Self::PathTiles(_) => Some(PathGeometry::Tiles),
+            Self::Rect(_)
+            | Self::EllipticalRect(_)
+            | Self::Circle(_)
+            | Self::Arc(_)
+            | Self::Shadow(_)
+            | Self::LinearGradient(_)
+            | Self::RadialGradient(_)
+            | Self::SweepGradient(_)
+            | Self::Tess(_)
+            | Self::CachedImage(_)
+            | Self::ExternalImage(_)
+            | Self::Glyph(_)
+            | Self::GradientGlyph(_) => None,
         }
     }
 
@@ -592,6 +661,7 @@ impl DrawRun {
             | Self::SweepGradient(range)
             | Self::Tess(range)
             | Self::ResidentMesh(range)
+            | Self::PathTiles(range)
             | Self::CachedImage(range)
             | Self::ExternalImage(range)
             | Self::Glyph(range)
@@ -625,6 +695,7 @@ impl DrawRun {
             Self::SweepGradient(_) => Self::SweepGradient(range),
             Self::Tess(_) => Self::Tess(range),
             Self::ResidentMesh(_) => Self::ResidentMesh(range),
+            Self::PathTiles(_) => Self::PathTiles(range),
             Self::CachedImage(_) => Self::CachedImage(range),
             Self::ExternalImage(_) => Self::ExternalImage(range),
             Self::Glyph(_) => Self::Glyph(range),
@@ -678,7 +749,9 @@ impl DrawSegment {
                 self.gradient_spans(run)
                     .any(|(_, span)| span.mesh.is_some())
             }
-            DrawRun::Rect(_)
+            // Tiles work their coverage out at one sample.
+            DrawRun::PathTiles(_)
+            | DrawRun::Rect(_)
             | DrawRun::EllipticalRect(_)
             | DrawRun::Circle(_)
             | DrawRun::Arc(_)
@@ -950,7 +1023,7 @@ impl DrawSegment {
                     visit(batch.scissor);
                 }
             }
-            DrawRun::ResidentMesh(range) => {
+            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
                 for batch in &self.resident_mesh_batches[range.clone()] {
                     visit(batch.scissor);
                 }
@@ -1031,10 +1104,11 @@ impl DrawSegment {
                 .iter()
                 .filter(|b| b.single_coverage == SingleCoverage::Required)
                 .count(),
-            DrawRun::ResidentMesh(range) => self.resident_mesh_batches[range.clone()]
-                .iter()
-                .filter(|b| b.single_coverage == SingleCoverage::Required)
-                .count(),
+            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => self.resident_mesh_batches
+                [range.clone()]
+            .iter()
+            .filter(|b| b.single_coverage == SingleCoverage::Required)
+            .count(),
             _ => self
                 .gradient_spans(run)
                 .filter(|(_, span)| span.single_coverage == SingleCoverage::Required)
@@ -1144,9 +1218,10 @@ impl DrawSegment {
         self.record_measured_run(DrawRun::Tess(batch_index..batch_index + 1), chain, ink);
     }
 
-    /// Appends a resident mesh draw batch whose instances follow the segment's
+    /// Appends a batch that draws a cached path by instance, a mesh or tiles
+    /// ([`PathGeometry`]), whose instances follow the segment's
     /// last, extending that batch into one instanced draw call when it is the
-    /// last run under the same clip chain and targets the same cached mesh,
+    /// last run under the same clip chain and targets the same cached entry,
     /// generation, pipeline key, scissor and SDF clip (ADR-0466 §2).
     ///
     /// Two draws merge into one batch only when both have
@@ -1161,10 +1236,12 @@ impl DrawSegment {
     ) {
         use crate::device::samples::SingleCoverage;
         let batch_index = self.resident_mesh_batches.len();
+        let geometry = batch.geometry;
         let adjacent = batch.single_coverage == SingleCoverage::NotNeeded
             && self.runs.last().is_some_and(|run| {
                 &run.clip == chain
-                    && matches!(&run.kind, DrawRun::ResidentMesh(range) if range.end == batch_index)
+                    && run.kind.path_geometry() == Some(geometry)
+                    && run.kind.range().end == batch_index
             });
         let merged = adjacent
             && self.resident_mesh_batches.last_mut().is_some_and(|last| {
@@ -1185,11 +1262,7 @@ impl DrawSegment {
             });
         if !merged {
             self.resident_mesh_batches.push(&mut self.budget, batch);
-            self.record_measured_run(
-                DrawRun::ResidentMesh(batch_index..batch_index + 1),
-                chain,
-                ink,
-            );
+            self.record_measured_run(geometry.run(batch_index..batch_index + 1), chain, ink);
         } else if let Some(run) = self.runs.last_mut() {
             run.reach_further(ink);
         }

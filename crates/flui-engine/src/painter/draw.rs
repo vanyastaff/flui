@@ -418,8 +418,10 @@ impl super::FramePainter {
     /// rectangle also dispatches through `draw_rect` or `draw_rrect`. Any other
     /// path, and any other paint of such a path, takes the path route below.
     ///
-    /// The path is tessellated by lyon into a triangle mesh for filled paths or
-    /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
+    /// A solid anti-aliased fill is drawn as tiles of its contour at one
+    /// sample (ADR-0512). A fill the tiles refuse or whose paint sets
+    /// `Paint::shares_edges`, a shaded fill and a stroke are cut into
+    /// triangles by lyon and drawn at four samples.  For `SrcOver` blend mode the mesh
     /// is accumulated in the current `DrawSegment`; for advanced (dst-read)
     /// blend modes the mesh is isolated into a `DrawItem::AdvancedShape` so
     /// `flush_advanced_shape` can dst-read the backdrop.
@@ -445,16 +447,19 @@ impl super::FramePainter {
             return;
         }
         // A `Material` fills its surface with the path of its shape, and a
-        // screen holds dozens of them: as a path each fill is tessellated
-        // into a four-sample pass, as its shape it is an analytic instance in
+        // screen holds dozens of them: as a path each fill is tiles of its
+        // contour with a draw of its own, as its shape it is an analytic instance in
         // the single-sample pass of its neighbours. A clip to the path reads
         // the same shape, so the two end at one edge. `Path` leaves a rounded
         // shape this route draws unbuilt (`ShapeHint::may_defer`): a stroke
         // or another paint of it reads its curves, which each recorded clone
-        // then builds for itself.
+        // then builds for itself. A fill that says it shares its edges is not
+        // this route's: an analytic instance covers a pixel of a shared edge
+        // as tiles do (ADR-0512 §5).
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
+            && !paint.shares_edges
         {
             use crate::record::path_shape::PathShape;
             let gradient_or_solid_shader = paint.shader.as_ref().is_some_and(|shader| {

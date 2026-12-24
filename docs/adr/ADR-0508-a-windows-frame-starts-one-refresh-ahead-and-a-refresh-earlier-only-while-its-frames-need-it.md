@@ -1,11 +1,13 @@
 # ADR-0508: A window's frame starts one refresh ahead, and a refresh earlier only while its frames need it
 
-- **Status:** Accepted (2026-12-23)
+- **Status:** Superseded (2026-12-24)
 - **Date:** 2026-12-23
 - **Supersedes:** [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)
   §2 only, for what a frame on X11 and Win32 waits for (fewer presents in the chain than it holds);
   [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
   decision 4 only, for what `FrameLatency::Balanced` holds (two frames in flight)
+- **Superseded-by:** [ADR-0514](ADR-0514-a-windows-frame-starts-as-late-before-its-refresh-as-its-frames-allow.md) whole: a frame starts
+  as late before its refresh as the window's frames allow, by how long they took; its §7 is §8 there
 - **Related:** [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)
   §1 and §4 (the count of the chain and the grace, which stay),
   [ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md) §5 (a step of a drag waits

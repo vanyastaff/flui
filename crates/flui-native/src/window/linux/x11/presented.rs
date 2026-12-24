@@ -189,10 +189,9 @@ impl ChainRoom {
     }
 
     fn state(self) -> ChainState {
-        match self.in_it() {
-            0 => ChainState::Empty,
-            some if some < self.holds => ChainState::Room,
-            _ => ChainState::Full,
+        ChainState::Holds {
+            presents: u32::try_from(self.in_it()).unwrap_or(u32::MAX),
+            room: self.in_it() < self.holds,
         }
     }
 }
@@ -355,7 +354,7 @@ fn serial_of(place: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::owner::frame_lead::ChainState::{Empty, Full, Room, Unawaited};
+    use crate::owner::frame_lead::ChainState::Unawaited;
 
     fn frame(epoch: u64) -> FrameStamp {
         FrameStamp::new(
@@ -370,6 +369,11 @@ mod tests {
 
     const fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
+    }
+
+    /// A chain that has `room` for one present more than the `presents` in it.
+    const fn holds(presents: u32, room: bool) -> ChainState {
+        ChainState::Holds { presents, room }
     }
 
     /// Present `serial` taken at the refresh that began at `ust` ms.
@@ -428,11 +432,11 @@ mod tests {
             );
         }
         let _ = presents.completed(taken(1, 16), ms(17));
-        assert_eq!(presents.chain_state(), Full, "two wait");
+        assert_eq!(presents.chain_state(), holds(2, false), "two wait");
         let _ = presents.completed(skipped(2, 33), ms(34));
-        assert_eq!(presents.chain_state(), Room, "one waits");
+        assert_eq!(presents.chain_state(), holds(1, true), "one waits");
         let _ = presents.completed(taken(3, 50), ms(51));
-        assert_eq!(presents.chain_state(), Empty, "none waits");
+        assert_eq!(presents.chain_state(), holds(0, true), "none waits");
 
         let mut swapped = PresentsInFlight::default();
         swapped.swap_chain(Some(FrameLatency::Low));
@@ -441,9 +445,9 @@ mod tests {
         }
         let _ = swapped.completed(taken(2, 16), ms(17));
         let _ = swapped.completed(skipped(1, 16), ms(17));
-        assert_eq!(swapped.chain_state(), Empty, "none waits");
+        assert_eq!(swapped.chain_state(), holds(0, true), "none waits");
         swapped.presenting(2, Some(frame(3)), ms(18));
-        assert_eq!(swapped.chain_state(), Full, "one waits");
+        assert_eq!(swapped.chain_state(), holds(1, false), "one waits");
 
         let mut foreign = PresentsInFlight::default();
         foreign.swap_chain(Some(FrameLatency::Low));
@@ -466,23 +470,23 @@ mod tests {
         presents.presenting(0, Some(frame(1)), ms(0));
         let _ = presents.completed(taken(1, 16), ms(17));
         presents.presenting(1, Some(frame(2)), ms(18));
-        assert_eq!(presents.chain_state(), Full);
+        assert_eq!(presents.chain_state(), holds(1, false));
         presents.swap_chain(None);
         assert_eq!(presents.chain_state(), Unawaited, "no chain");
 
         // The second present of the first chain is lost.
         presents.swap_chain(Some(FrameLatency::Low));
-        assert_eq!(presents.chain_state(), Empty, "it made none");
+        assert_eq!(presents.chain_state(), holds(0, true), "it made none");
         presents.presenting(0, Some(frame(3)), ms(20));
-        assert_eq!(presents.chain_state(), Full);
+        assert_eq!(presents.chain_state(), holds(1, false));
         let _ = presents.completed(taken(1, 33), ms(34));
-        assert_eq!(presents.chain_state(), Empty);
+        assert_eq!(presents.chain_state(), holds(0, true));
         presents.presenting(1, Some(frame(4)), ms(35));
-        assert_eq!(presents.chain_state(), Full);
+        assert_eq!(presents.chain_state(), holds(1, false));
         let _ = presents.completed(taken(2, 50), ms(51));
         assert_eq!(
             presents.chain_state(),
-            Empty,
+            holds(0, true),
             "its own second present is shown"
         );
 
@@ -490,7 +494,7 @@ mod tests {
         presents.swap_chain(Some(FrameLatency::Low));
         presents.presenting(0, Some(frame(5)), ms(52));
         let _ = presents.completed(taken(2, 66), ms(67));
-        assert_eq!(presents.chain_state(), Full);
+        assert_eq!(presents.chain_state(), holds(1, false));
     }
 
     /// Each completion names the frame its own present carried, not the

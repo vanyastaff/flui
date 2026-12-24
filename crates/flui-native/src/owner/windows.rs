@@ -106,7 +106,7 @@ use com_apartment::ComApartment;
 use deadline_wait::{DeadlineWait, Woken};
 use flui_platform::{DisplayId, DisplaySnapshot};
 pub(crate) use modal_loop::ModalLoops;
-use room::{HeldPaint, HeldPaintList, HeldPaints};
+use room::{HeldPaint, HeldPaintList, HeldPaints, woke_after};
 pub(crate) use window_table::{WindowDpi, WindowScale, WindowTable};
 
 /// The name of FLUI's window class, which every window the host opens has.
@@ -1361,12 +1361,18 @@ impl WindowsLoop {
                         .and_then(|source| source.retry_deadline()),
                 )
                 .min();
-            let signals: SmallVec<[HANDLE; 4]> = held.iter().map(HeldPaint::signal).collect();
+            let (awaiting, signals): (SmallVec<[&HeldPaint; 4]>, SmallVec<[HANDLE; 4]>) = (held
+                .iter())
+            .filter_map(|paint| Some((paint, paint.signal()?)))
+            .unzip();
             // `wake`, `wait` and `held` own the handles waited on and outlive every
             // native wait, including reentrant shutdown.
+            let began = web_time::Instant::now();
             let woken = wait.wait(wake.handle(), &signals, next_deadline);
             if let Ok(Woken::Signal(place)) = woken {
-                held[place].took();
+                let woke = woke_after(began);
+                awaiting[place].took();
+                awaiting.iter().for_each(|paint| paint.woke(woke));
                 // One refresh ends the waits of several windows: each is asked now, or
                 // the frame of the first would pass for time the next one's chain took.
                 for paint in &held {

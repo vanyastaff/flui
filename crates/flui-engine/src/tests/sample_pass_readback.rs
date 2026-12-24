@@ -28,7 +28,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 14] = [
+const KINDS: [DrawRun; 15] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Circle(0..0),
@@ -39,6 +39,7 @@ const KINDS: [DrawRun; 14] = [
     DrawRun::SweepGradient(0..0),
     DrawRun::Tess(0..0),
     DrawRun::ResidentMesh(0..0),
+    DrawRun::PathTiles(0..0),
     DrawRun::CachedImage(0..0),
     DrawRun::ExternalImage(0..0),
     DrawRun::Glyph(0..0),
@@ -51,6 +52,11 @@ enum Compare {
     /// Edges included: the kind computes its own coverage, and a full
     /// sample mask leaves it as it is.
     Whole,
+    /// Edges included, but for the pixels a side of a tile splits: there the
+    /// tile without the pixel's centre gives its samples the box of its own
+    /// nearest point, at most 0.4 of a pixel away, and it has at most half
+    /// the samples (`path_tiles.wgsl`).
+    Tiles,
     /// The interior only: an image quad's edge takes the sample mask's
     /// coverage in a four-sample pass.
     Interior,
@@ -134,25 +140,22 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             ("sweep_gradient", Compare::Whole)
         }
         DrawRun::Tess(_) => {
-            painter.draw_path(&wedge(area), &Paint::fill(Color::GREEN));
+            painter.draw_path(
+                &wedge(area),
+                &Paint::fill(Color::GREEN).with_shared_edges(true),
+            );
             ("tess", Compare::Whole)
         }
         DrawRun::ResidentMesh(_) => {
-            let mut poly = Path::new();
-            let c = area.center();
-            let r = area.width().min(area.height()) * 0.45;
-            for i in 0..300_usize {
-                let a = std::f64::consts::TAU * (i as f64) / 300.0;
-                let p = Point::new(c.x + r * a.cos(), c.y + r * a.sin());
-                if i == 0 {
-                    poly.move_to(p);
-                } else {
-                    poly.line_to(p);
-                }
-            }
-            poly.close();
-            painter.draw_path(&poly, &Paint::fill(Color::GREEN));
+            painter.draw_path(
+                &polygon(area),
+                &Paint::fill(Color::GREEN).with_shared_edges(true),
+            );
             ("resident_mesh", Compare::Whole)
+        }
+        DrawRun::PathTiles(_) => {
+            painter.draw_path(&polygon(area), &Paint::fill(Color::GREEN));
+            ("path_tiles", Compare::Tiles)
         }
         DrawRun::CachedImage(_) => {
             let texels = (0..16 * 16)
@@ -198,6 +201,28 @@ fn wedge(area: Rect<f64>) -> Path {
     path.move_to(Point::new(area.left(), area.top()));
     path.line_to(Point::new(area.right(), area.top() + 9.0));
     path.line_to(Point::new(area.left() + 13.0, area.bottom()));
+    path.close();
+    path
+}
+
+/// A polygon of 300 sides in `area`: enough vertices for its mesh to live
+/// on the GPU (ADR-0466 §3), and few enough pieces to a tile for its tiles.
+fn polygon(area: Rect<f64>) -> Path {
+    let mut path = Path::new();
+    let center = area.center();
+    let radius = area.width().min(area.height()) * 0.45;
+    for side in 0..300_usize {
+        let angle = std::f64::consts::TAU * (side as f64) / 300.0;
+        let point = Point::new(
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
+        );
+        if side == 0 {
+            path.move_to(point);
+        } else {
+            path.line_to(point);
+        }
+    }
     path.close();
     path
 }
@@ -325,7 +350,7 @@ fn draw_frame(
     if with_path {
         painter.draw_path(
             &wedge(Rect::from_ltrb(72.0, 64.0, 120.0, 120.0)),
-            &Paint::fill(Color::BLUE),
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
         );
     }
     let mut encoder = FrameEncoder::new(&device, None);
@@ -383,9 +408,15 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
             );
         }
         let inset = match compare {
-            Compare::Whole => 0,
+            Compare::Whole | Compare::Tiles => 0,
             Compare::Interior => 1,
         };
+        // The levels a split pixel may differ by, and how many may.
+        let (split_by, splits) = match compare {
+            Compare::Tiles => (51, 64),
+            Compare::Whole | Compare::Interior => (1, 0),
+        };
+        let mut split = 0;
         let mut drawn = 0;
         for y in (8 + inset)..(56 - inset) {
             for x in (8 + inset)..(56 - inset) {
@@ -393,12 +424,17 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
                 let (a, b) = (with_path.pixels[index], alone.pixels[index]);
                 drawn += usize::from(b != [255, 255, 255, 255]);
                 assert!(
-                    a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 1),
+                    a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= split_by),
                     "{name}: pixel ({x}, {y}) is {a:?} beside a path and {b:?} alone"
                 );
+                split += usize::from(a.iter().zip(b).any(|(&a, b)| a.abs_diff(b) > 1));
             }
         }
         assert!(drawn > 0, "{name}: precondition, the kind draws");
+        assert!(
+            split <= splits,
+            "{name}: {split} pixels differ between the two frames"
+        );
     }
 
     // Early-Z row: a segment of four opaque pixel-aligned rects (admitted by
@@ -977,7 +1013,7 @@ fn draw_whole(painter: &mut FramePainter) {
 fn wedge_at(painter: &mut FramePainter, x: f64, color: Color) {
     painter.draw_path(
         &wedge(Rect::from_ltrb(x, 8.0, x + 16.0, 24.0)),
-        &Paint::fill(color),
+        &Paint::fill(color).with_shared_edges(true),
     );
 }
 

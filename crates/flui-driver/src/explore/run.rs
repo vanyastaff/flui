@@ -18,7 +18,7 @@ use super::violation::{self, Refused, Violation};
 use super::{Condition, Conditions, Takes};
 use crate::compose;
 use crate::driver::Driver;
-use crate::error::{Error, Result};
+use crate::error::{Awaited, Error, Result};
 use crate::window::Window;
 
 /// The most entries of the trail read after one step, several alike as one.
@@ -80,6 +80,16 @@ pub(super) enum Came {
     },
 }
 
+/// What an exploration ends with that whoever waits for it gave up.
+pub(super) fn interrupted() -> Error {
+    Error::Timeout {
+        awaited: Awaited::Agent,
+        effect: None,
+        message: "the exploration was interrupted".to_owned(),
+        retry: Retry::Soon,
+    }
+}
+
 /// What the app's trail says ran in the time of a step.
 #[derive(Debug, Default)]
 struct Ran {
@@ -111,7 +121,8 @@ impl<'r, 'a> Run<'r, 'a> {
             held: held.map(|(name, start)| (&**name, start())).collect(),
         };
         run.window = run.driver.top_window()?.id();
-        match run.look()? {
+        let came = run.look();
+        match run.unless_interrupted(came)? {
             Came::Wrong(violation) => Ok(Opened::Wrong(violation)),
             Came::Left => Err(Error::not_found(
                 "the app left before the exploration took a step",
@@ -147,6 +158,20 @@ impl<'r, 'a> Run<'r, 'a> {
     /// Take `step`. One that is `hurried` is not waited for, unless it is the last: what its handler came to
     /// is seen, and the step after it answers for the rest.
     pub(super) fn take(&mut self, step: &Step, is_last: bool) -> Result<Came> {
+        let came = self.take_and_look(step, is_last);
+        self.unless_interrupted(came)
+    }
+
+    /// What was read, unless whoever waits for the exploration has stopped: the calls they withdrew answer
+    /// as those of an app that hangs do, and a condition fails with them.
+    fn unless_interrupted(&self, came: Result<Came>) -> Result<Came> {
+        if self.driver.is_interrupted() {
+            return Err(interrupted());
+        }
+        came
+    }
+
+    fn take_and_look(&mut self, step: &Step, is_last: bool) -> Result<Came> {
         let conditions = self.conditions;
         if let Some(avoid) = conditions.avoid.as_deref() {
             return self.take_guarded(step, avoid);
@@ -211,7 +236,8 @@ impl<'r, 'a> Run<'r, 'a> {
 
     /// Take no step, and see what the ones before it came to.
     pub(super) fn rest(&mut self) -> Result<Came> {
-        Ok(match self.look()? {
+        let came = self.look();
+        Ok(match self.unless_interrupted(came)? {
             Came::Taken { .. } => Came::Missed(None),
             Came::Wrong(violation) => Came::Missed(Some(violation)),
             came => came,
