@@ -30,6 +30,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::{self, Rc};
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{self, ConnectionExt as _, NotifyDetail, NotifyMode};
 
 use super::input_context::{ANSWER_TIMEOUT, KeyHold, Told, chars_before, deletion};
-use super::text_input::{ChangeCause, ContentType, TextInputClient, TextInputWire};
+use super::text_input::{ChangeCause, ContentType, LastWord, TextInputClient, TextInputWire};
 use crate::executor::NativeExecutor;
 use crate::host::Text;
 use crate::owner::linux::x11::{
@@ -61,10 +62,10 @@ mod xim;
 pub(crate) use self::xim::server_bytes_decode_or_are_refused;
 
 use bus::{Bus, ContextId, Heard, Reach, Request};
-use fence::{Fence, Fences};
+use fence::Fences;
 
-/// How soon a focus the bus could not take is sent again.
-const FOCUS_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
+/// How soon what the bus had no room for is sent again.
+const STATED_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
 
 // ============================================================================
 // The text position
@@ -116,7 +117,10 @@ impl TextInput for WindowText {
     fn fence_sizing(&self) {}
 
     fn detach(&self) {
-        if let Some(client) = self.client.borrow_mut().take() {
+        // The field commits what it composes, and its listeners may ask for
+        // the window's text input: no borrow is held over them.
+        let client = self.client.borrow_mut().take();
+        if let Some(client) = client {
             client.retire();
         }
     }
@@ -142,6 +146,25 @@ impl std::fmt::Debug for WindowText {
 /// `x`, `y`, width and height in pixels of the root window.
 type Locate = Box<dyn Fn(Bounds<f64>) -> Option<(i32, i32, i32, i32)>>;
 
+/// What a window's client states of its field and the bus has not taken yet, in order.
+#[derive(Debug, Default)]
+struct Stated(VecDeque<Request>);
+
+impl Stated {
+    /// Add `request`, in place of the one before that it makes old: the last of its
+    /// kind is all the input method needs, so these are a few however long the bus is
+    /// behind.
+    fn push(&mut self, request: Request) {
+        let focus =
+            |request: &Request| matches!(request, Request::FocusIn { .. } | Request::FocusOut);
+        self.0.retain(|before| {
+            std::mem::discriminant(before) != std::mem::discriminant(&request)
+                && !(focus(before) && focus(&request))
+        });
+        self.0.push_back(request);
+    }
+}
+
 /// A window's input context as its client reaches it: what the client
 /// states is gathered and sent at its `commit`.
 struct BusWire {
@@ -152,21 +175,22 @@ struct BusWire {
     xid: xproto::Window,
     bus: Arc<Bus>,
     locate: Locate,
-    batch: RefCell<Vec<Request>>,
+    /// What the client stated since its last `commit`, behind what the bus had no
+    /// room for then, which the owner sends again in its turn. Until the daemon
+    /// answers a focus among them, what it sends stays the field's before.
+    stated: RefCell<Stated>,
     /// The surrounding text last stated, which a deletion counts in.
     told: RefCell<Told>,
     /// The input method's preedit as it last sent it, which every batch
     /// states again: a commit or a deletion leaves it as it was.
     preedit: RefCell<(String, i32)>,
     commits: Cell<u32>,
+    last_word: RefCell<LastWord>,
     /// The last focus asked of the input method, and the last it answered:
     /// until they match, what it sends was for the field it served before,
     /// and reaches none.
     fences: Fences,
-    /// The fence of a focus the bus could not take yet: the owner sends it
-    /// again in its turn, and until the daemon answers it, what it sends
-    /// stays the field's before.
-    unsent: Cell<Option<Fence>>,
+
     /// The field has the input method's focus: keys are asked of it.
     focused: Cell<bool>,
     /// The context was asked for.
@@ -187,6 +211,20 @@ impl BusWire {
         self.fences.current()
     }
 
+    /// Send what is stated, as far as the bus takes it: nothing once the context went.
+    fn send(&self) {
+        let mut stated = self.stated.borrow_mut();
+        if self.lost.get() {
+            *stated = Stated::default();
+        }
+        self.bus.send_all(self.context.get(), &mut stated.0);
+    }
+
+    /// Whether the bus had no room for all that is stated.
+    fn owes(&self) -> bool {
+        !self.stated.borrow().0.is_empty()
+    }
+
     /// The composition ended (the field changed, or the window lost the
     /// focus): its preedit is stated again in no later batch.
     fn forget_preedit(&self) {
@@ -204,27 +242,31 @@ impl TextInputWire for BusWire {
         // forgets it too. A focus alone would not reach an engine already
         // focused, and one that keeps its composition across a focus out
         // would bring it to the next field.
-        self.batch.borrow_mut().push(Request::Reset);
+        self.stated.borrow_mut().push(Request::Reset);
         self.forget_preedit();
         // Out of fences, no focus can be told from the one before: the
         // input method is told the window has none, its keys go as typed,
         // and what it sends is never current again.
         let Ok(fence) = self.fences.ask() else {
             self.focused.set(false);
-            self.batch.borrow_mut().push(Request::FocusOut);
+            self.stated.borrow_mut().push(Request::FocusOut);
             tracing::warn!(
                 "the input method's focus fences are exhausted: the field goes without it"
             );
             return;
         };
         self.focused.set(true);
-        self.batch.borrow_mut().push(Request::FocusIn { fence });
+        self.stated.borrow_mut().push(Request::FocusIn { fence });
+    }
+
+    fn enable_resets(&self) -> bool {
+        true
     }
 
     fn disable(&self) {
         self.focused.set(false);
         self.forget_preedit();
-        self.batch.borrow_mut().push(Request::FocusOut);
+        self.stated.borrow_mut().push(Request::FocusOut);
     }
 
     fn set_surrounding_text(&self, text: &str, cursor: usize, anchor: usize) {
@@ -234,7 +276,7 @@ impl TextInputWire for BusWire {
             cursor,
             anchor,
         };
-        self.batch.borrow_mut().push(Request::Surrounding {
+        self.stated.borrow_mut().push(Request::Surrounding {
             text: text.to_owned(),
             cursor: cursor_chars,
             anchor: anchor_chars,
@@ -246,12 +288,12 @@ impl TextInputWire for BusWire {
     fn set_text_change_cause(&self, _cause: ChangeCause) {}
 
     fn set_content_type(&self, content: ContentType) {
-        self.batch.borrow_mut().push(Request::Content(content));
+        self.stated.borrow_mut().push(Request::Content(content));
     }
 
     fn set_cursor_rectangle(&self, rect: Bounds<f64>) {
         if let Some((x, y, width, height)) = (self.locate)(rect) {
-            self.batch.borrow_mut().push(Request::Cursor {
+            self.stated.borrow_mut().push(Request::Cursor {
                 x,
                 y,
                 width,
@@ -261,30 +303,9 @@ impl TextInputWire for BusWire {
     }
 
     fn commit(&self) {
-        let batch = std::mem::take(&mut *self.batch.borrow_mut());
-        if !self.lost.get() {
-            for request in batch {
-                let fence = match request {
-                    Request::FocusIn { fence } => Some(fence),
-                    _ => None,
-                };
-                if self.bus.send(self.context.get(), request) {
-                    if fence.is_some() {
-                        // A newer focus went: it fences what the one unsent
-                        // would have.
-                        self.unsent.set(None);
-                    }
-                } else {
-                    tracing::debug!(
-                        "the input method's bus is behind: a field's state goes untold"
-                    );
-                    // The daemon still serves the field before: the fence
-                    // stays up, and the focus goes in a later turn.
-                    if fence.is_some() {
-                        self.unsent.set(fence);
-                    }
-                }
-            }
+        self.send();
+        if self.owes() {
+            tracing::debug!("the input method's bus is behind: a field's state waits");
         }
         // Wraps, as the wire's `commits` says.
         self.commits.set(self.commits.get().wrapping_add(1));
@@ -293,6 +314,10 @@ impl TextInputWire for BusWire {
     /// Wrapping, as the client compares a batch's count with it alone.
     fn commits(&self) -> u32 {
         self.commits.get()
+    }
+
+    fn last_word(&self) -> &RefCell<LastWord> {
+        &self.last_word
     }
 }
 
@@ -451,28 +476,11 @@ impl X11Ime {
         f(&mut self.state.borrow_mut())
     }
 
-    /// Send again each focus the bus could not take, while its window's
-    /// context lives: what the daemon sends stays fenced until it answers.
-    fn resend_focus(&self) {
+    /// Send what each window stated and the bus had no room for.
+    fn send_stated(&self) {
         self.ime(|ime| {
             for held in &ime.windows {
-                let wire = &held.wire;
-                let Some(fence) = wire.unsent.get() else {
-                    continue;
-                };
-                // A field that went needs no focus: its fence stays up until
-                // the next.
-                if wire.lost.get()
-                    || !wire.focused.get()
-                    // The reset first, as every enablement sends it: the
-                    // daemon forgets the composition the field ended.
-                    || (self.bus.send(wire.context.get(), Request::Reset)
-                        && self
-                            .bus
-                            .send(wire.context.get(), Request::FocusIn { fence }))
-                {
-                    wire.unsent.set(None);
-                }
+                held.wire.send();
             }
         });
     }
@@ -496,7 +504,7 @@ impl X11Ime {
             }
             let entering = (held.text.client(), Rc::clone(&held.wire));
             let previous = ime.focused.replace(id);
-            let leaving = previous.and_then(|previous| self.leave(ime, previous));
+            let leaving = previous.and_then(|previous| Self::leave(ime, previous));
             Some((entering, leaving))
         });
         let Some(((client, wire), leaving)) = moved else {
@@ -536,7 +544,7 @@ impl X11Ime {
                 return None;
             }
             ime.focused = None;
-            self.leave(ime, id)
+            Self::leave(ime, id)
         });
         if let Some(leaving) = leaving {
             self.finish_leaving(leaving, failure);
@@ -545,12 +553,13 @@ impl X11Ime {
 
     /// Window `id` loses the focus: the keys it held stop waiting, and its
     /// input context hears it.
-    fn leave(&self, ime: &mut Ime, id: WindowId) -> Option<Leaving> {
+    fn leave(ime: &mut Ime, id: WindowId) -> Option<Leaving> {
         ime.hold.release_where(|key| key.window.id == id);
         let held = ime.by_id(id)?;
         let wire = Rc::clone(&held.wire);
-        if wire.focused.replace(false) && !wire.lost.get() {
-            self.bus.send(wire.context.get(), Request::FocusOut);
+        if wire.focused.replace(false) {
+            wire.stated.borrow_mut().push(Request::FocusOut);
+            wire.send();
         }
         // The client takes the preedit out of the field as it hears the
         // window leave: no later batch states it again.
@@ -591,7 +600,7 @@ impl X11Ime {
             // The keys the old context still holds go as typed too.
             ime.hold.release_where(|key| key.window.id == id);
             wire.fences.settle();
-            wire.unsent.set(None);
+            wire.stated.replace(Stated::default());
             wire.forget_preedit();
             Some((old, next, wire, client))
         });
@@ -797,12 +806,13 @@ impl LoopText for X11Ime {
                 xid: window.xid,
                 bus: Arc::clone(&self.bus),
                 locate,
-                batch: RefCell::new(Vec::new()),
+                stated: RefCell::default(),
                 told: RefCell::new(Told::default()),
                 preedit: RefCell::new((String::new(), 0)),
                 commits: Cell::new(0),
+                last_word: RefCell::default(),
                 fences: Fences::default(),
-                unsent: Cell::new(None),
+
                 focused: Cell::new(false),
                 opened: Cell::new(false),
                 lost: Cell::new(false),
@@ -977,7 +987,7 @@ impl LoopText for X11Ime {
             self.replace_context(window, &mut failure);
         }
         self.deliver_ready(&mut failure);
-        self.resend_focus();
+        self.send_stated();
         failure.resume();
     }
 
@@ -986,8 +996,8 @@ impl LoopText for X11Ime {
             let retry = ime
                 .windows
                 .iter()
-                .any(|held| held.wire.unsent.get().is_some())
-                .then(|| Instant::now() + FOCUS_RETRY);
+                .any(|held| held.wire.owes())
+                .then(|| Instant::now() + STATED_RETRY);
             [ime.hold.deadline(), retry].into_iter().flatten().min()
         })
     }

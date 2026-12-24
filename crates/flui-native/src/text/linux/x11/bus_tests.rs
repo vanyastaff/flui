@@ -600,6 +600,14 @@ impl Rig {
         }
     }
 
+    /// Leaves the owner's requests no room until what it answers drops.
+    fn falls_behind(&self) -> impl Sized + '_ {
+        self.settle("the task takes what it was sent", || {
+            self.ime.bus.all_room().is_some()
+        });
+        (self.ime.bus.all_room()).expect("nobody else asks for room")
+    }
+
     /// How many things the stand-in heard start with `prefix`.
     fn heard_count(&self, prefix: &str) -> usize {
         self.heard
@@ -1034,20 +1042,31 @@ fn a_window_closed_while_the_bus_is_behind_still_destroys_its_context() {
     let Some(rig) = Rig::start() else {
         return;
     };
-    let context = rig
-        .ime
-        .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
-        .expect("the window's context");
-    let mut full = false;
-    for _ in 0..1_000_000 {
-        if !rig.ime.bus.send(context, super::bus::Request::FocusOut) {
-            full = true;
-            break;
-        }
-    }
-    assert!(full, "the bus task fell behind");
+    let _room = rig.falls_behind();
     rig.ime.window_closed(rig.window);
     rig.settle("the context is destroyed", || rig.heard_any("destroy"));
+}
+
+/// What a field states while the bus task is behind is told once that has room for it, as
+/// the field stands.
+/// Red-check: drop what has no room, and the input method goes on by the text of before.
+#[test]
+fn a_field_that_changes_while_the_bus_is_behind_is_told_of_later() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.settle("the field told", || rig.heard_any("cursor"));
+    let wire = rig
+        .ime
+        .ime(|ime| ime.by_id(rig.window.id).map(|held| Rc::clone(&held.wire)))
+        .expect("the window's wire");
+    let room = rig.falls_behind();
+    rig.store
+        .app_replace(Utf16Range::collapsed(Utf16Offset::new(0)), "a");
+    assert!(wire.owes(), "a state with no room for it");
+    drop(room);
+    let told = format!("surrounding \"{}\"", rig.store.text());
+    rig.settle("the field told as it stands", || rig.heard_any(&told));
 }
 
 /// The input method going mid-composition ends the composition in the
@@ -1359,7 +1378,10 @@ fn a_composition_left_for_another_field_resets_the_engine() {
 }
 
 /// A focus the bus could not take leaves the earlier field's edits fenced
-/// off until the focus, sent again once the bus takes it, is answered.
+/// off until the focus, sent again once the bus takes it, is answered. All that
+/// states the field waits and goes with it, in order: that it holds a password too.
+/// Red-check: drop what the bus has no room for, and the input method serves the
+/// password as the text before.
 #[test]
 fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
     let Some(rig) = Rig::start() else {
@@ -1375,20 +1397,10 @@ fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(100));
-    let context = rig
-        .ime
-        .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
-        .expect("the window's context");
-    let mut full = false;
-    for _ in 0..1_000_000 {
-        if !rig.ime.bus.send(context, super::bus::Request::FocusOut) {
-            full = true;
-            break;
-        }
-    }
-    assert!(full, "the bus task fell behind");
+    let room = rig.falls_behind();
     let resets = rig.heard_count("reset");
     let next = InMemoryTextStore::new("");
+    next.set_protected(true);
     rig.text
         .client()
         .expect("the window's client")
@@ -1400,12 +1412,21 @@ fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
         "",
         "the earlier field's commit reaches no field"
     );
+    drop(room);
     rig.settle("the next field's focus sent again", || {
         rig.heard_count("focus in") == 2
     });
     assert!(
         rig.heard_count("reset") > resets,
         "the engine is reset with the focus sent again"
+    );
+    rig.settle("the next field's purpose", || rig.heard_any("content 8 "));
+    let heard = rig.heard.lock().clone();
+    let last = |prefix| heard.iter().rposition(|heard| heard.starts_with(prefix));
+    assert!(
+        last("reset") < last("focus in") && last("focus in") < last("content 8 "),
+        "in order: {:?}",
+        &heard[heard.len().saturating_sub(6)..]
     );
 }
 

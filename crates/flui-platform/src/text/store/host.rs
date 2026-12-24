@@ -114,9 +114,9 @@ pub enum SelectionUi {
 pub enum CompositionEnd {
     /// The platform committed its composition into the store.
     Committed,
-    /// The platform could not end its composition (its lock was refused);
-    /// it discarded its own. The caller commits the store's composition in
-    /// place ([`commit_composition_in_place`]).
+    /// The store's composition is the caller's to commit in place
+    /// ([`commit_composition_in_place`]): the store refused the platform's lock or
+    /// holds it back, or the platform forgot what it composed and wrote nothing.
     Abandoned,
     /// The request arrived inside a platform call into a store. The host
     /// ends the composition when that call returns and, if the platform

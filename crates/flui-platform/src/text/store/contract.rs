@@ -1,11 +1,12 @@
 //! The text-store contract a field implements and the observer a platform
 //! registers on it.
 
-use std::rc::Rc;
+use std::cell::Cell;
+use std::rc::{Rc, Weak};
 
 use super::OwnerCalls;
 use super::lock::{CommitGate, LockGrant, LockOutcome, LockTiming, TextStoreError};
-use super::session::{TextChange, TextStoreStatus};
+use super::session::{TextChange, TextStoreEdit, TextStoreRead, TextStoreStatus};
 
 /// A text field's document as the platform's input method sees it
 /// (ADR-0090 §1).
@@ -117,6 +118,62 @@ pub trait TextStore {
     fn perform_edit_command(&self, command: EditCommand) -> bool {
         let _ = command;
         false
+    }
+}
+
+impl dyn TextStore + '_ {
+    /// What `body` reads from the document now, under a synchronous read lock.
+    ///
+    /// `body` runs before this returns or never: a store that keeps the
+    /// grant against the contract finds that its caller has gone.
+    ///
+    /// # Errors
+    ///
+    /// The store's refusal of the lock ([`TextStore::request_lock`]);
+    /// [`TextStoreError::SyncLockUnavailable`] also when the store accepted
+    /// the grant and did not run it.
+    pub fn read_now<R: 'static>(
+        &self,
+        body: impl FnOnce(&dyn TextStoreRead) -> R + 'static,
+    ) -> Result<R, TextStoreError> {
+        self.lock_now(|answer| LockGrant::read(move |session| answer.fill(|| body(session))))
+    }
+
+    /// What `body` answers after it edited the document now, under a
+    /// synchronous read-write lock.
+    ///
+    /// `body` runs before this returns or never, as for `read_now`.
+    ///
+    /// # Errors
+    ///
+    /// As for `read_now`. What `body` could not do is its own answer.
+    pub fn edit_now<R: 'static>(
+        &self,
+        body: impl FnOnce(&mut dyn TextStoreEdit) -> R + 'static,
+    ) -> Result<R, TextStoreError> {
+        self.lock_now(|answer| LockGrant::read_write(move |session| answer.fill(|| body(session))))
+    }
+
+    fn lock_now<R>(
+        &self,
+        grant: impl FnOnce(Awaited<R>) -> LockGrant,
+    ) -> Result<R, TextStoreError> {
+        let answer = Rc::new(Cell::new(None));
+        let _outcome =
+            self.request_lock(grant(Awaited(Rc::downgrade(&answer))), LockTiming::Sync)?;
+        answer.take().ok_or(TextStoreError::SyncLockUnavailable)
+    }
+}
+
+/// Where a grant leaves its answer for the call that asked for the lock, while
+/// that call waits for it.
+struct Awaited<R>(Weak<Cell<Option<R>>>);
+
+impl<R> Awaited<R> {
+    fn fill(self, answer: impl FnOnce() -> R) {
+        if let Some(caller) = self.0.upgrade() {
+            caller.set(Some(answer()));
+        }
     }
 }
 

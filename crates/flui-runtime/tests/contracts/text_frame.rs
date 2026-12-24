@@ -738,22 +738,10 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
             .is_empty(),
         "the mounted editable contributes real hit-test targets"
     );
-    let initial_caret = Rc::new(RefCell::new(None));
-    let initial = Rc::clone(&initial_caret);
-    assert_eq!(
-        focused.request_lock(
-            LockGrant::read(move |session| {
-                *initial.borrow_mut() = Some(
-                    session
-                        .rect_for_range(Utf16Range::collapsed(Utf16Offset::new(4)))
-                        .expect("committed initial caret geometry"),
-                );
-            }),
-            LockTiming::Sync,
-        ),
-        Ok(LockOutcome::Granted)
-    );
-    assert!(initial_caret.borrow().is_some());
+    let initial_caret = focused
+        .read_now(|session| session.rect_for_range(Utf16Range::collapsed(Utf16Offset::new(4))))
+        .expect("a free store reads at once")
+        .expect("committed initial caret geometry");
     let fallback_rect = flui_foundation::geometry::Rect::from_ltwh(-1000.0, -1000.0, 7.0, 11.0);
     focus.set_rect(fallback_rect);
     let initial_focus_rect = runtime.enter(|_| focus.rect());
@@ -879,13 +867,7 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
         ),
         Ok(LockOutcome::Granted)
     );
-    let initial_height = initial_caret
-        .borrow()
-        .as_ref()
-        .expect("initial caret")
-        .bounds
-        .size
-        .height;
+    let initial_height = initial_caret.bounds.size.height;
     let recovered_height = recovered
         .borrow()
         .as_ref()
@@ -1159,21 +1141,10 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
         &mut writer,
     );
     let store = host.focused_store().expect("actual focused editable store");
-    let baseline = Rc::new(RefCell::new(None));
-    let baseline_read = Rc::clone(&baseline);
-    assert_eq!(
-        store.request_lock(
-            LockGrant::read(move |session| {
-                *baseline_read.borrow_mut() = Some(
-                    session
-                        .rect_for_range(Utf16Range::collapsed(Utf16Offset::new(4)))
-                        .expect("committed baseline caret"),
-                );
-            }),
-            LockTiming::Sync
-        ),
-        Ok(LockOutcome::Granted)
-    );
+    let baseline = store
+        .read_now(|session| session.rect_for_range(Utf16Range::collapsed(Utf16Offset::new(4))))
+        .expect("a free store reads at once")
+        .expect("committed baseline caret");
     animation
         .forward()
         .expect("start the real presentation-bound animation");
@@ -1342,13 +1313,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
     sink.assert_text_size("role", 30.5);
     assert_eq!(completed.get(), 1);
     assert_eq!(*lock_outcome.borrow(), Some(Ok(LockOutcome::Deferred)));
-    let baseline_height = baseline
-        .borrow()
-        .as_ref()
-        .expect("baseline")
-        .bounds
-        .size
-        .height;
+    let baseline_height = baseline.bounds.size.height;
     let final_height = caret
         .borrow()
         .as_ref()

@@ -1080,10 +1080,8 @@ pub(crate) fn a_tap_on_the_focused_field_asks_for_the_keyboard() {
 /// given: with no text to cover it, and with text that runs past it, which
 /// is clipped there and must not draw a tap beside the field into it.
 pub(crate) fn a_fields_bounds_are_its_box() {
-    use flui_platform::text::store::{LockGrant, LockOutcome, LockTiming};
     use flui_view::ViewExt;
     use flui_widgets::SizedBox;
-    use std::cell::Cell;
 
     let bounds_of = |text: &str| {
         let controller = TextEditingController::with_text(text);
@@ -1096,16 +1094,10 @@ pub(crate) fn a_fields_bounds_are_its_box() {
         let _ = focus.request_focus();
         harness.tick();
         let store = harness.active_text_store().expect("focused input store");
-        let found = Rc::new(Cell::new(None));
-        let sink = Rc::clone(&found);
-        assert_eq!(
-            store.request_lock(
-                LockGrant::read(move |session| sink.set(session.document_bounds().ok())),
-                LockTiming::Sync
-            ),
-            Ok(LockOutcome::Granted)
-        );
-        found.get().expect("a laid out field has bounds")
+        store
+            .read_now(|session| session.document_bounds())
+            .expect("a free store reads at once")
+            .expect("a laid out field has bounds")
     };
     let empty = bounds_of("");
     assert!(
@@ -1143,11 +1135,7 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
         )
     };
     let geometry = |harness: &crate::common::harness::Harness| {
-        use flui_platform::text::store::{
-            LockGrant, LockOutcome, LockTiming,
-            utf16::{Utf16Offset, Utf16Range},
-        };
-        use std::cell::RefCell;
+        use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 
         let result = with_render_editable(harness, |render| {
             (
@@ -1156,24 +1144,12 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
             )
         })
         .expect("mounted editable");
-        let slot = Rc::new(RefCell::new(None));
-        let sink = Rc::clone(&slot);
         let store = harness.active_text_store().expect("focused input store");
-        assert_eq!(
-            store.request_lock(
-                LockGrant::read(move |session| {
-                    *sink.borrow_mut() = Some(
-                        session
-                            .rect_for_range(Utf16Range::collapsed(Utf16Offset::new(4)))
-                            .expect("actual IME caret geometry")
-                            .bounds,
-                    );
-                }),
-                LockTiming::Sync
-            ),
-            Ok(LockOutcome::Granted)
-        );
-        let ime = slot.take().expect("IME grant ran");
+        let ime = store
+            .read_now(|session| session.rect_for_range(Utf16Range::collapsed(Utf16Offset::new(4))))
+            .expect("a free store reads at once")
+            .expect("actual IME caret geometry")
+            .bounds;
         assert!(
             (ime.size.height - result.1.height()).abs() < 0.001,
             "IME and painted caret use the same text sizing"
@@ -1919,28 +1895,14 @@ pub(crate) mod text_store {
         store: &Rc<dyn TextStore>,
         body: impl FnOnce(&dyn TextStoreRead) -> R + 'static,
     ) -> R {
-        let slot = Rc::new(RefCell::new(None));
-        let sink = Rc::clone(&slot);
-        let outcome = store.request_lock(
-            LockGrant::read(move |session| *sink.borrow_mut() = Some(body(session))),
-            LockTiming::Sync,
-        );
-        assert_eq!(outcome, Ok(LockOutcome::Granted));
-        slot.take().expect("the grant ran")
+        store.read_now(body).expect("a free store reads at once")
     }
 
     fn edit<R: 'static>(
         store: &Rc<dyn TextStore>,
         body: impl FnOnce(&mut dyn TextStoreEdit) -> R + 'static,
     ) -> R {
-        let slot = Rc::new(RefCell::new(None));
-        let sink = Rc::clone(&slot);
-        let outcome = store.request_lock(
-            LockGrant::read_write(move |session| *sink.borrow_mut() = Some(body(session))),
-            LockTiming::Sync,
-        );
-        assert_eq!(outcome, Ok(LockOutcome::Granted));
-        slot.take().expect("the grant ran")
+        store.edit_now(body).expect("a free store edits at once")
     }
 
     pub(crate) fn rtl_scalar_rect_midpoints_resolve_to_the_source_scalar() {
@@ -2073,10 +2035,7 @@ pub(crate) mod text_store {
     /// owner receives the preedit.
     pub(crate) fn on_changed_runs_after_the_lock_is_released() {
         use flui_platform::text::store::{Composition, utf16::Utf16Range};
-        type Seen = (
-            Result<LockOutcome, TextStoreError>,
-            Option<(Utf16Offset, Option<Utf16Range>)>,
-        );
+        type Seen = Result<(Utf16Offset, Option<Utf16Range>), TextStoreError>;
         let controller = TextEditingController::new();
         let focus_node = FocusNode::with_debug_label("settled field");
         let slot: Rc<RefCell<Option<Rc<dyn TextStore>>>> = Rc::new(RefCell::new(None));
@@ -2088,18 +2047,12 @@ pub(crate) mod text_store {
                 move |_ctx, text| {
                     let store = store_slot.borrow().clone();
                     let seen = store.map(|store| {
-                        let read = Rc::new(RefCell::new(None));
-                        let out = Rc::clone(&read);
-                        let outcome = store.request_lock(
-                            LockGrant::read(move |session| {
-                                *out.borrow_mut() = Some((
-                                    session.document_len(),
-                                    session.composition().map(|composition| composition.range),
-                                ));
-                            }),
-                            LockTiming::Sync,
-                        );
-                        (outcome, read.take())
+                        store.read_now(|session| {
+                            (
+                                session.document_len(),
+                                session.composition().map(|composition| composition.range),
+                            )
+                        })
                     });
                     sink.borrow_mut().push((text.to_owned(), seen));
                 },
@@ -2124,10 +2077,7 @@ pub(crate) mod text_store {
         slot.borrow_mut().take();
         assert_eq!(
             *heard.borrow(),
-            vec![(
-                "東京".to_owned(),
-                Some((Ok(LockOutcome::Granted), Some((at(6), Some(composing))))),
-            )],
+            vec![("東京".to_owned(), Some(Ok((at(6), Some(composing)))),)],
             "one owner notification with the committed text, its lock granted after the session"
         );
         assert_eq!(controller.text(), "東京おおさか");
@@ -2417,13 +2367,10 @@ pub(crate) mod text_store {
             }
             let field = LISTENED_FIELD.with(|slot| slot.borrow().clone());
             if let Some(field) = field {
-                let outcome = field.request_lock(
-                    LockGrant::read_write(|session| {
-                        session.insert_at_selection("b").expect("in range");
-                    }),
-                    LockTiming::Sync,
-                );
-                assert_eq!(outcome, Ok(LockOutcome::Granted), "the listener's session");
+                field
+                    .edit_now(|session| session.insert_at_selection("b"))
+                    .expect("the listener's session runs at once")
+                    .expect("in range");
             }
         }));
         edit(&field, |session| {

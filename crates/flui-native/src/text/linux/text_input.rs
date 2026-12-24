@@ -19,11 +19,15 @@
 //! A preedit, a commit and a deletion are each reset by the `done` that
 //! applies them, so a `done` that names no preedit clears it. The state is
 //! sent again after a `done` only when that `done` counted every commit sent,
-//! and otherwise waits for one that does, as the protocol requires.
+//! and otherwise waits for one that does, as the protocol requires. It is sent
+//! only when the `done` changed it: Mutter and KWin answer every commit with a
+//! `done`, and one more commit for each would never end.
 //!
 //! Every edit runs under an asynchronous read-write lock: at once when the
 //! store is free, else when its frame transaction lets it, so a string the
-//! input method committed is never dropped. Host operations never run under
+//! input method committed is not lost to a busy field. The one that closes a word
+//! the field ended itself is dropped, since the word stands there already
+//! ([`composed`]). Host operations never run under
 //! a call into a store: a request made while one is on the stack (a lock
 //! grant's application code moving focus) waits in the client's queue.
 //!
@@ -36,18 +40,25 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::IdMint;
 use flui_foundation::geometry::Bounds;
+use flui_foundation::panic::FirstPanic;
 use flui_platform::text::store::utf16::{self, Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
     Capitalization, Composition, CompositionEnd, Correction, LockGrant, LockOutcome, LockTiming,
     NumberFormat, Selection, TextChange, TextInputPurpose, TextStore, TextStoreEdit, TextStoreHost,
     TextStoreHostError, TextStoreObserver, TextStoreRead, TextStoreStatus,
 };
+use web_time::Instant;
 
 use crate::owner::panic_boundary::contain_owner_callback;
-use crate::text::host_queue::{HostQueue, MirrorHostOp};
+use crate::text::host_queue::HostQueue;
+use crate::text::mirror_host::{self, MirrorHost, MirrorHostOp};
 
+mod composed;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use composed::LastWord;
+use composed::{Composed, SentAs};
 
 /// The most bytes of surrounding text one request carries: the protocol
 /// caps the whole request at 4000 bytes, its header included.
@@ -173,8 +184,11 @@ impl ContentType {
 /// The backend's own code: no call runs application code or comes back into
 /// the client, so the client calls it under a lock grant.
 pub(crate) trait TextInputWire {
-    /// `enable`: the field takes text input. Resets the input method's state.
+    /// `enable`: the field takes text input.
     fn enable(&self);
+    /// Whether an `enable` on an enabled wire makes the input method forget what it
+    /// composes. Where it does not, the wire is disabled first.
+    fn enable_resets(&self) -> bool;
     /// `disable`: no field takes text input.
     fn disable(&self);
     /// `set_surrounding_text`, with `cursor` and `anchor` in bytes of `text`.
@@ -186,11 +200,14 @@ pub(crate) trait TextInputWire {
     /// `set_cursor_rectangle`, from `rect` in the window's logical
     /// coordinates; the wire places it on the surface.
     fn set_cursor_rectangle(&self, rect: Bounds<f64>);
-    /// `commit`: what was sent since becomes current.
+    /// `commit`: what was sent since becomes current, at once or as soon as the way to
+    /// the input method has room for it.
     fn commit(&self);
     /// How many `commit`s were sent on this object, counted round past
     /// `u32::MAX` as a `done` counts them.
     fn commits(&self) -> u32;
+    /// The word the input method behind it told last.
+    fn last_word(&self) -> &RefCell<LastWord>;
 }
 
 /// The surrounding text the client sends: a window of the document around
@@ -376,6 +393,32 @@ struct Pending {
     delete: Option<(u32, u32)>,
 }
 
+impl Pending {
+    /// The preedit it leaves the field.
+    fn composed(&self) -> Option<&str> {
+        let text = self.preedit.as_ref()?.text.as_str();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Whether it closes what the input method composed before it: with the text it
+    /// comes to, or with none.
+    fn closes(&self) -> bool {
+        self.commit.is_some() || self.composed().is_none()
+    }
+
+    /// What is left of it once the word it was sent toward stands in the field: the
+    /// preedit of the next one, where it closes that word with a text of its own. An
+    /// input method that commits a word in parts closes it with the first, and what it
+    /// goes on with is the rest of the same word: that rest is composed again.
+    fn past_ended(self) -> Self {
+        Self {
+            preedit: self.preedit.filter(|_| self.commit.is_some()),
+            commit: None,
+            delete: None,
+        }
+    }
+}
+
 /// One window's text input over `zwp_text_input_v3`: the store it serves and
 /// the wire of the seat whose text input is in the window.
 pub(crate) struct TextInputClient {
@@ -393,19 +436,26 @@ pub(crate) struct TextInputClient {
     /// without the input method ([`Self::enable_on`]).
     sessions: IdMint<NonZeroU64>,
     /// The commit on the wire that first told the input method of the focused
-    /// field, or that ended the composition it had there: a `done` that
-    /// counted fewer was made for the text before that, and applies nothing.
-    /// `None` until the field's first `enable` is sent. A later `enable` of
-    /// the same field keeps it, so a string the input method committed while
-    /// the field changed its content type is not lost.
+    /// field: a `done` that counted fewer was made for the field before it, and
+    /// applies nothing. `None` until the field's first `enable` is sent.
     since: Cell<Option<u32>>,
+    /// The commit that carried the last `enable`. The input method forgot what it
+    /// composed before that one: by the `enable`, or by the `disable` ahead of it.
+    enabled_at: Cell<Option<u32>>,
+    /// Whether a `done` has counted that commit: until then the input method may
+    /// still compose what it did before.
+    heard: Cell<bool>,
+
     /// The content type the input method was last told under this
     /// `enable`.
     content: Cell<Option<ContentType>>,
-    /// Whether the focused field currently holds an active preedit composition.
-    composing: Cell<bool>,
-    /// A content-type status change arrived during active composition and waits
-    /// until composition ends before re-enabling the input method.
+    /// The state of the field it was last told under this `enable`.
+    told: RefCell<Option<Told>>,
+    /// What the input method composed in the focused field as it sent its last
+    /// `done`.
+    composed: RefCell<Rc<Composed>>,
+    /// The input method has yet to be enabled afresh for a status the field took: the
+    /// field composes, or the query of the status failed.
     pending_restatus: Cell<bool>,
     pending: RefCell<Pending>,
     /// The requests made while the client is inside a call into a store.
@@ -425,17 +475,34 @@ impl std::fmt::Debug for TextInputClient {
     }
 }
 
-/// Send the field's state on `wire`, read from `session`: the content type,
-/// the surrounding text (none for a protected field) and the caret's
-/// rectangle, then commit.
-fn send_state(wire: &dyn TextInputWire, session: &dyn TextStoreRead, cause: ChangeCause) {
-    let sent = surrounding(session);
-    if let Some(surrounding) = &sent {
-        wire.set_surrounding_text(&surrounding.text, surrounding.cursor, surrounding.anchor);
-        wire.set_text_change_cause(cause);
+/// The state of the field as the input method is told it: the surrounding text, none
+/// for a protected field, and the caret's rectangle, none where the field is not laid
+/// out.
+#[derive(Clone, Debug, PartialEq)]
+struct Told {
+    surrounding: Option<Surrounding>,
+    caret: Option<Bounds<f64>>,
+}
+
+impl Told {
+    fn of(field: &dyn TextStoreRead) -> Self {
+        Self {
+            surrounding: surrounding(field),
+            caret: caret_rect(field),
+        }
     }
-    send_caret(wire, session);
-    wire.commit();
+
+    /// Send it on `wire`, then commit.
+    fn send(&self, wire: &dyn TextInputWire, cause: ChangeCause) {
+        if let Some(surrounding) = &self.surrounding {
+            wire.set_surrounding_text(&surrounding.text, surrounding.cursor, surrounding.anchor);
+            wire.set_text_change_cause(cause);
+        }
+        if let Some(caret) = self.caret {
+            wire.set_cursor_rectangle(caret);
+        }
+        wire.commit();
+    }
 }
 
 /// The number the next `commit` on `wire` will have, as a `done` counts them.
@@ -443,21 +510,19 @@ fn next_commit(wire: &dyn TextInputWire) -> u32 {
     wire.commits().wrapping_add(1)
 }
 
-/// Whether the commit `serial` came before the commit `other`. The counts
-/// wrap, so the shorter way round tells the order.
-fn precedes(serial: u32, other: u32) -> bool {
-    (serial.wrapping_sub(other) as i32) < 0
+/// Whether the commit `serial` came before the commit `other`, where there was one.
+/// The counts wrap, so the shorter way round tells the order.
+fn came_before(serial: u32, other: Option<u32>) -> bool {
+    other.is_some_and(|other| (serial.wrapping_sub(other) as i32) < 0)
 }
 
-/// Send the caret's rectangle: the composition's, else the selection's.
-fn send_caret(wire: &dyn TextInputWire, session: &dyn TextStoreRead) {
-    let range = session.composition().map_or_else(
-        || Utf16Range::collapsed(session.selection().active),
+/// The caret's rectangle: the composition's, else the selection's.
+fn caret_rect(field: &dyn TextStoreRead) -> Option<Bounds<f64>> {
+    let range = field.composition().map_or_else(
+        || Utf16Range::collapsed(field.selection().active),
         |composition| composition.range,
     );
-    if let Ok(rect) = session.rect_for_range(range) {
-        wire.set_cursor_rectangle(rect.bounds);
-    }
+    field.rect_for_range(range).ok().map(|rect| rect.bounds)
 }
 
 /// Apply one `done`'s edits in the protocol's order (see the module).
@@ -571,8 +636,12 @@ impl TextInputClient {
             session: Cell::new(None),
             sessions: IdMint::new(),
             since: Cell::new(None),
+            enabled_at: Cell::new(None),
+            heard: Cell::new(false),
+
             content: Cell::new(None),
-            composing: Cell::new(false),
+            told: RefCell::default(),
+            composed: RefCell::default(),
             pending_restatus: Cell::new(false),
             pending: RefCell::new(Pending::default()),
             queue: HostQueue::new(),
@@ -587,25 +656,12 @@ impl TextInputClient {
         if self.retired.replace(true) {
             return;
         }
-        self.queue.clear();
-        self.composing.set(false);
         self.pending_restatus.set(false);
-        if self.enabled.replace(false)
-            && let Some(wire) = self.wire()
-        {
-            wire.disable();
-            wire.commit();
-        }
+        let mut failure = FirstPanic::new();
+        failure.contain(|| mirror_host::retire(self));
         let wire = self.wire.borrow_mut().take();
-        drop(wire);
-        let store = self.focused.borrow_mut().take();
-        if let Some(store) = store {
-            contain_owner_callback(|| store.set_observer(None));
-        }
-    }
-
-    fn focused(&self) -> Option<Rc<dyn TextStore>> {
-        self.focused.borrow().clone()
+        failure.contain(|| drop(wire));
+        failure.resume();
     }
 
     fn wire(&self) -> Option<Rc<dyn TextInputWire>> {
@@ -622,7 +678,7 @@ impl TextInputClient {
         if self.retired.get() {
             return;
         }
-        let previous = self.wire.borrow_mut().replace(wire);
+        let previous = self.wire.borrow_mut().replace(Rc::clone(&wire));
         // Another seat's text input served the window: its input method is
         // let go first, so it neither keeps the field nor hears its keys.
         if self.enabled.get()
@@ -630,10 +686,19 @@ impl TextInputClient {
         {
             previous.disable();
             previous.commit();
+            previous.last_word().borrow_mut().is_reset();
         }
         self.enabled.set(false);
-        *self.pending.borrow_mut() = Pending::default();
+        self.input_method_leaves();
+        let field = self.focused();
+        (wire.last_word().borrow_mut()).is_entered(field.as_ref());
         self.since.set(None);
+        if !wire.enable_resets() {
+            // It may be as it was when it left a window last: KWin keeps it enabled,
+            // with its preedit.
+            wire.disable();
+            wire.commit();
+        }
         {
             // The store's `status` is application code, which may move
             // focus: a request it makes waits in the queue until this
@@ -661,12 +726,25 @@ impl TextInputClient {
         if !self.serves(wire) {
             return false;
         }
-        let wire = self.wire.borrow_mut().take();
-        drop(wire);
+        let left = self.wire.borrow_mut().take();
+        drop(left);
+        let field = self.focused();
+        (wire.last_word().borrow_mut()).is_left(field.as_ref());
         self.enabled.set(false);
-        *self.pending.borrow_mut() = Pending::default();
-        self.edit(|session| apply(session, Pending::default()));
+        self.input_method_leaves();
+        let _ = self.edit(|session| apply(session, Pending::default()));
         true
+    }
+
+    /// The input method, or the field, is another from here on: nothing it sent
+    /// before its next `done` reaches the field, and it composes nothing there.
+    fn input_method_leaves(&self) {
+        *self.pending.borrow_mut() = Pending::default();
+        self.composed.replace(Rc::default());
+    }
+
+    fn composed(&self) -> Rc<Composed> {
+        Rc::clone(&self.composed.borrow())
     }
 
     /// `preedit_string` on `wire`.
@@ -723,40 +801,94 @@ impl TextInputClient {
     /// this one's stale, so the last edit's state is the one the input
     /// method holds.
     ///
-    /// The protocol applies a `done` whatever it counted. One that counted
-    /// less than the focused field's first commit was composed for the field
-    /// that had focus before, so its text never reaches this one.
+    /// The protocol applies a `done` whatever it counted, and this takes four of
+    /// them otherwise. One that counted less than the focused field's first commit
+    /// was composed for the field that had focus before, so its text never reaches
+    /// this one. The preedit of one that did not count the last `enable` is
+    /// forgotten by the time the input method reads that, so only its text is
+    /// taken. One that counts it may still close what was composed before: an input
+    /// method that is reset or loses its field may commit its preedit then (IBus's
+    /// `IBUS_ENGINE_PREEDIT_COMMIT`). The field committed the word itself by then, so
+    /// the text is dropped, in this field and in the next ([`LastWord`]). And what is
+    /// sent toward a word
+    /// that was committed where it stood is dropped up to the text that closes it
+    /// ([`Composed`]), or the word would stand there twice.
     pub(crate) fn done(&self, wire: &dyn TextInputWire, serial: u32) {
         if !self.serves(wire) {
             return;
         }
-        let pending = std::mem::take(&mut *self.pending.borrow_mut());
-        if !self.enabled.get() {
+        let mut pending = std::mem::take(&mut *self.pending.borrow_mut());
+        let sent = if !self.enabled.get() || came_before(serial, self.since.get()) {
+            SentAs::OfFieldBefore
+        } else if came_before(serial, self.enabled_at.get()) {
+            SentAs::BeforeReset
+        } else {
+            SentAs::Current
+        };
+        let written_again = (wire.last_word().borrow_mut()).hears(&pending, sent, Instant::now());
+        if sent == SentAs::OfFieldBefore {
             return;
         }
-        if self
-            .since
-            .get()
-            .is_some_and(|since| precedes(serial, since))
-        {
-            return;
+        if sent == SentAs::Current && !self.heard.replace(true) {
+            self.composed.replace(Rc::default());
+        }
+        if written_again {
+            pending.commit = None;
+        }
+        let forgets = sent == SentAs::BeforeReset;
+        let toward = self.composed();
+        let next = toward.after(&pending);
+        self.composed.replace(Rc::clone(&next));
+        if forgets {
+            pending.preedit = None;
+        }
+        if pending.composed().is_some() {
+            next.is_sent();
         }
         let current = wire.commits() == serial;
         let session = self.session.get();
         let this = self.this.clone();
-        self.edit(move |edit| {
-            apply(edit, pending);
-            let Some(client) = this.upgrade() else {
+        let applied = Rc::clone(&next);
+        let accepted = self.edit(move |edit| {
+            let client = this.upgrade();
+            let ended = toward.has_ended_in(edit);
+            if ended && pending.commit.is_none() {
+                applied.follows_ended();
+            }
+            if applied.is_ended()
+                && let Some(client) = &client
+                && client.reset_past(&applied, edit)
+            {
                 return;
-            };
-            client.composing.set(edit.composition().is_some());
-            if current && let Some(wire) = client.wire_of(session) {
-                send_state(&*wire, edit, ChangeCause::InputMethod);
+            }
+            apply(edit, if ended { pending.past_ended() } else { pending });
+            applied.is_applied(edit);
+            if current && let Some(client) = client {
+                client.answer(session, edit);
             }
         });
-        if !self.composing.get() && self.pending_restatus.replace(false) {
-            self.restatus();
+        if !accepted {
+            next.is_refused();
         }
+        self.restatus_if_due();
+    }
+
+    /// Tell the input method the state its `done` left the `field` in, while the
+    /// `enable` of `session` holds: where it is not the state it was told last.
+    fn answer(&self, session: Option<Session>, field: &dyn TextStoreRead) {
+        let Some(wire) = self.wire_of(session) else {
+            return;
+        };
+        let state = Told::of(field);
+        if self.told.borrow().as_ref() != Some(&state) {
+            self.tell(&*wire, state, ChangeCause::InputMethod);
+        }
+    }
+
+    /// Send the field's `state` on `wire`, which it took for `cause`.
+    fn tell(&self, wire: &dyn TextInputWire, state: Told, cause: ChangeCause) {
+        state.send(wire, cause);
+        self.told.replace(Some(state));
     }
 
     /// The wire while the `enable` of `session` holds: the field it
@@ -764,6 +896,54 @@ impl TextInputClient {
     fn wire_of(&self, session: Option<Session>) -> Option<Rc<dyn TextInputWire>> {
         self.wire()
             .filter(|_| self.enabled.get() && self.session.get() == session)
+    }
+
+    /// Reset the input method by a fresh `enable` where it still composes the `ended`
+    /// word, which stands in the `field`, and send it the state of that. A word it closed
+    /// itself needs no reset, nor does one in a field that lost the focus, nor one that an
+    /// `enable` on its way ends. Whether it was owed one.
+    fn reset_past(&self, ended: &Rc<Composed>, field: &dyn TextStoreRead) -> bool {
+        let session = self.session.get();
+        let wire = || {
+            self.wire_of(session)
+                .filter(|_| self.heard.get() && Rc::ptr_eq(&self.composed(), ended))
+        };
+        let Some(store) = wire().and_then(|_| self.focused()) else {
+            return false;
+        };
+        // `enable` resets the content type too: it is sent again, read now, so
+        // a status that changed while the store held the grant this runs in is
+        // the one the input method keeps. The status query is application code:
+        // a focus change it requests runs once the query returns, and this
+        // `enable` is then no longer current. One that panics leaves the reset
+        // owed.
+        let content = {
+            let _entered = self.queue.enter();
+            ContentType::of_store(&*store)
+        };
+        self.drain();
+        if let Some(wire) = wire() {
+            self.send_enable(&*wire, content);
+            self.tell(&*wire, Told::of(field), ChangeCause::Other);
+        }
+        true
+    }
+
+    /// Send `enable` with the `content` type of the field; the state and the commit
+    /// follow. The input method forgets what it composes.
+    fn send_enable(&self, wire: &dyn TextInputWire, content: ContentType) {
+        if self.enabled.replace(true) && !wire.enable_resets() {
+            wire.disable();
+            wire.commit();
+        }
+        self.pending_restatus.set(false);
+        wire.last_word().borrow_mut().is_reset();
+        self.enabled_at.set(Some(next_commit(wire)));
+        self.heard.set(false);
+        self.content.set(Some(content));
+        self.told.replace(None);
+        wire.enable();
+        wire.set_content_type(content);
     }
 
     // ------------------------------------------------------------------
@@ -798,6 +978,7 @@ impl TextInputClient {
     fn enable_on(&self, wire: &Rc<dyn TextInputWire>, store: &Rc<dyn TextStore>) {
         let Ok(session) = self.sessions.next().map(Session) else {
             self.session.set(None);
+            self.pending_restatus.set(false);
             if self.enabled.replace(false) {
                 wire.disable();
                 wire.commit();
@@ -805,36 +986,30 @@ impl TextInputClient {
             tracing::warn!("the input method's sessions are exhausted: the field goes without it");
             return;
         };
-        self.enabled.set(true);
+        // Application code: a panic in it leaves the field to be enabled later.
+        self.pending_restatus.set(true);
+        let content = ContentType::of_store(&**store);
         self.session.set(Some(session));
-        self.composing.set(false);
-        self.pending_restatus.set(false);
-        // A batch the input method sent before this `enable` was for the
-        // field it served then: its `done` applies nothing here.
-        *self.pending.borrow_mut() = Pending::default();
         if self.since.get().is_none() {
             self.since.set(Some(next_commit(&**wire)));
         }
-        wire.enable();
-        let content = ContentType::of_store(&**store);
-        self.content.set(Some(content));
-        wire.set_content_type(content);
-        let sent = {
-            let wire = Rc::clone(wire);
-            self.read(move |session| send_state(&*wire, session, ChangeCause::Other))
+        self.send_enable(&**wire, content);
+        let tells = {
+            let this = self.this.clone();
+            move |field: &dyn TextStoreRead| {
+                if let Some(client) = this.upgrade()
+                    && let Some(wire) = client.wire_of(Some(session))
+                {
+                    client.tell(&*wire, Told::of(field), ChangeCause::Other);
+                }
+            }
         };
-        if sent.is_none() {
+        if self.read(tells.clone()).is_none() {
             // The store could not be read now (its frame holds it): the
             // input method is enabled at once, and the field's state follows
             // when the store lets a read run, while this `enable` holds.
             wire.commit();
-            let session = self.session.get();
-            let this = self.this.clone();
-            let grant = LockGrant::read(move |read| {
-                if let Some(wire) = this.upgrade().and_then(|client| client.wire_of(session)) {
-                    send_state(&*wire, read, ChangeCause::Other);
-                }
-            });
+            let grant = LockGrant::read(tells);
             let _entered = self.queue.enter();
             if let Err(error) = store.request_lock(grant, LockTiming::Async) {
                 tracing::debug!(?error, "the focused store refused the input method's read");
@@ -846,7 +1021,8 @@ impl TextInputClient {
     /// fresh `enable`, as the protocol lets a compositor ignore one sent
     /// within an enablement, so a field turned protected never keeps the
     /// hints of ordinary text. While a composition is in progress, the restart
-    /// waits until the composition ends (`TextStoreObserver::status_changed`).
+    /// waits until the composition ends (`TextStoreObserver::status_changed`), and
+    /// where the application's status query panics, until the field changes again.
     fn restatus(&self) {
         if !self.enabled.get() {
             return;
@@ -858,13 +1034,12 @@ impl TextInputClient {
             // The status query and the enablement it decides run application
             // code: a focus change they request waits for the drain below.
             let _entered = self.queue.enter();
-            let wanted = ContentType::of_store(&*store);
-            if self.content.get() == Some(wanted) {
-                self.pending_restatus.set(false);
-            } else if self.composing.get() {
-                self.pending_restatus.set(true);
-            } else {
-                self.pending_restatus.set(false);
+            // Due until the query returns, should it panic.
+            self.pending_restatus.set(true);
+            let differs = self.content.get() != Some(ContentType::of_store(&*store));
+            let waits = differs && self.composed().is_open();
+            self.pending_restatus.set(waits);
+            if differs && !waits {
                 crate::text::refusal::commit_in_place(&*store);
                 self.enable_on(&wire, &store);
             }
@@ -881,13 +1056,22 @@ impl TextInputClient {
             return;
         };
         let this = self.this.clone();
-        let _ = self.read(move |session| {
-            if let Some(client) = this.upgrade() {
-                client.composing.set(session.composition().is_some());
+        let composed = self.composed();
+        let _ = self.read(move |field| {
+            let Some(client) = this.upgrade() else {
+                return;
+            };
+            if !(composed.has_ended_in(field) && client.reset_past(&composed, field)) {
+                client.tell(&*wire, Told::of(field), ChangeCause::Other);
             }
-            send_state(&*wire, session, ChangeCause::Other);
         });
-        if !self.composing.get() && self.pending_restatus.replace(false) {
+        self.restatus_if_due();
+    }
+
+    /// Enable the field afresh for the status it took while the input method
+    /// composed in it, once it does not.
+    fn restatus_if_due(&self) {
+        if !self.composed().is_open() && self.pending_restatus.get() {
             self.restatus();
         }
     }
@@ -901,9 +1085,18 @@ impl TextInputClient {
         let Some(wire) = self.wire() else {
             return;
         };
-        let _ = self.read(move |session| {
-            send_caret(&*wire, session);
+        let this = self.this.clone();
+        let _ = self.read(move |field| {
+            let caret = caret_rect(field);
+            if let Some(caret) = caret {
+                wire.set_cursor_rectangle(caret);
+            }
             wire.commit();
+            if let Some(client) = this.upgrade()
+                && let Some(told) = client.told.borrow_mut().as_mut()
+            {
+                told.caret = caret;
+            }
         });
     }
 
@@ -912,200 +1105,115 @@ impl TextInputClient {
     // ------------------------------------------------------------------
 
     fn drain(&self) {
-        while let Some(op) = self.queue.next() {
-            self.run(op);
-        }
-    }
-
-    fn run(&self, op: MirrorHostOp) {
-        match op {
-            MirrorHostOp::Focus(store) => self.refocus(store),
-            MirrorHostOp::Complete(store) => {
-                let focused = self
-                    .focused()
-                    .is_some_and(|focused| Rc::ptr_eq(&focused, &store));
-                let end = if focused {
-                    self.end_composition(&store)
-                } else {
-                    CompositionEnd::Abandoned
-                };
-                if end != CompositionEnd::Committed {
-                    let _entered = self.queue.enter();
-                    crate::text::refusal::commit_in_place(&*store);
-                }
-            }
-        }
-    }
-
-    fn refocus(&self, store: Option<Rc<dyn TextStore>>) {
-        let same = match (&store, &self.focused()) {
-            (Some(next), Some(current)) => Rc::ptr_eq(next, current),
-            (None, None) => true,
-            _ => false,
-        };
-        if same || self.retired.get() {
-            return;
-        }
-        // The calls below reach the stores' application code (a commit's
-        // change listeners, an observer's `Drop`): a focus request made there
-        // waits in the queue until this transition is whole, and the caller's
-        // drain applies it after, so it is never overwritten by this one.
-        let _entered = self.queue.enter();
-        // What the input method sent since its last `done` was for the field
-        // losing focus: it never reaches the next one.
-        *self.pending.borrow_mut() = Pending::default();
-        self.since.set(None);
-        if let Some(previous) = self.focused() {
-            // The input method's composition belongs to the field losing
-            // focus: it is committed there, and the input method is reset by
-            // the next `enable` or told no field takes text.
-            crate::text::refusal::commit_in_place(&*previous);
-            *self.focused.borrow_mut() = None;
-            contain_owner_callback(|| previous.set_observer(None));
-            if self.enabled.replace(false)
-                && let Some(wire) = self.wire()
-            {
-                wire.disable();
-                wire.commit();
-            }
-        }
-        if let Some(store) = store {
-            let observer: Rc<dyn TextStoreObserver> = Rc::new(ClientObserver {
-                client: self.this.clone(),
-            });
-            *self.focused.borrow_mut() = Some(Rc::clone(&store));
-            contain_owner_callback(|| store.set_observer(Some(observer)));
-        }
-        self.sync_enablement();
-    }
-
-    /// End the input method's composition in `store`, the focused one: the
-    /// preedit stays as the field's text, and the input method, reset by a
-    /// fresh `enable`, forgets it. `Committed` when that ran now, `Abandoned`
-    /// when the store queued it and the caller commits in place too.
-    fn end_composition(&self, store: &Rc<dyn TextStore>) -> CompositionEnd {
-        let this = self.this.clone();
-        // `store` has focus now: a grant the store holds acts on the wire
-        // only while the same `enable` holds, so a field focused since is
-        // never reset or told this one's text.
-        let session = self.session.get();
-        let grant = LockGrant::read_write(move |edit| {
-            let composed = edit.composition().is_some();
-            if composed && let Err(error) = edit.set_composition(None) {
-                tracing::debug!(?error, "a completed preedit could not be ended");
-            }
-            let Some(client) = this.upgrade() else {
-                return;
-            };
-            let Some(store) = client.wire_of(session).and(client.focused()) else {
-                return;
-            };
-            // `enable` resets the content type too: it is sent again, read as
-            // the grant runs, so a status that changed while the store held
-            // the grant is the one the input method keeps. The status query
-            // is application code: a focus change it requests runs once the
-            // query returns, and this `enable` is then no longer current.
-            let content = {
-                let _entered = client.queue.enter();
-                ContentType::of_store(&*store)
-            };
-            client.drain();
-            if let Some(wire) = client.wire_of(session) {
-                client.content.set(Some(content));
-                // The input method is reset: what it sent before, and the
-                // `done` that closes it, belong to the composition just ended.
-                *client.pending.borrow_mut() = Pending::default();
-                if composed {
-                    client.since.set(Some(next_commit(&*wire)));
-                }
-                wire.enable();
-                wire.set_content_type(content);
-                send_state(&*wire, edit, ChangeCause::Other);
-            }
-        });
-        // The input method composed the preedit being ended: a batch it sent
-        // toward it never restarts it after the reset.
-        *self.pending.borrow_mut() = Pending::default();
-        let outcome = {
-            let _entered = self.queue.enter();
-            store.request_lock(grant, LockTiming::Async)
-        };
-        match outcome {
-            Ok(LockOutcome::Granted) => CompositionEnd::Committed,
-            Ok(LockOutcome::Deferred) | Err(_) => CompositionEnd::Abandoned,
-        }
+        mirror_host::drain_now(self);
     }
 
     /// Read the focused store under a synchronous lock: `None` when no field
     /// has focus or the store cannot grant one now.
     fn read<R: 'static>(&self, body: impl FnOnce(&dyn TextStoreRead) -> R + 'static) -> Option<R> {
         let store = self.focused()?;
-        let answer: Rc<RefCell<Option<R>>> = Rc::default();
-        let out = Rc::clone(&answer);
-        let grant = LockGrant::read(move |session| {
-            *out.borrow_mut() = Some(body(session));
-        });
-        {
+        let answer = {
             let _entered = self.queue.enter();
-            let _ = store.request_lock(grant, LockTiming::Sync);
-        }
+            store.read_now(body)
+        };
         self.drain();
-        answer.take()
+        answer.ok()
     }
 
     /// Edit the focused store under an asynchronous lock: now when it is
-    /// free, else when its frame transaction lets it.
-    fn edit(&self, body: impl FnOnce(&mut dyn TextStoreEdit) + 'static) {
+    /// free, else when its frame transaction lets it. `false` when no field has
+    /// focus or the store refused, and then nothing runs.
+    fn edit(&self, body: impl FnOnce(&mut dyn TextStoreEdit) + 'static) -> bool {
         let Some(store) = self.focused() else {
-            return;
+            return false;
         };
-        {
+        let asked = {
             let _entered = self.queue.enter();
-            if let Err(error) = store.request_lock(LockGrant::read_write(body), LockTiming::Async) {
-                tracing::debug!(?error, "the focused store refused the input method's edit");
-            }
+            store.request_lock(LockGrant::read_write(body), LockTiming::Async)
+        };
+        if let Err(error) = &asked {
+            tracing::debug!(?error, "the focused store refused the input method's edit");
         }
         self.drain();
+        asked.is_ok()
+    }
+}
+
+impl MirrorHost for TextInputClient {
+    fn queue(&self) -> &HostQueue<MirrorHostOp> {
+        &self.queue
+    }
+
+    fn is_retired(&self) -> bool {
+        self.retired.get()
+    }
+
+    fn focused(&self) -> Option<Rc<dyn TextStore>> {
+        self.focused.borrow().clone()
+    }
+
+    fn leave(&self) {
+        // What the input method sent since its last `done` was for the field
+        // losing focus: it never reaches the next one.
+        self.input_method_leaves();
+        self.since.set(None);
+        let left = self.focused.borrow_mut().take();
+        if let Some(wire) = self.wire() {
+            // The input method is reset by the next `enable`, or told here that no
+            // field takes text.
+            wire.last_word().borrow_mut().is_reset();
+            if self.enabled.replace(false) {
+                wire.disable();
+                wire.commit();
+            }
+        }
+        drop(left);
+    }
+
+    fn serve(&self, store: Rc<dyn TextStore>) {
+        let observer: Rc<dyn TextStoreObserver> = Rc::new(ClientObserver {
+            client: self.this.clone(),
+        });
+        *self.focused.borrow_mut() = Some(Rc::clone(&store));
+        contain_owner_callback(|| store.set_observer(Some(observer)));
+    }
+
+    fn focus_moved(&self, _: bool) {
+        self.sync_enablement();
+    }
+
+    /// The preedit stays as the field's text, and the input method, reset by a
+    /// fresh `enable`, forgets it. `Committed` when that ran now, `Abandoned`
+    /// when the store queued or refused it and the caller commits in place too.
+    /// The input method composes on past a refusal, as the field does until that
+    /// commit: once the field is found without the word, the input method is reset
+    /// ([`Self::reset_past`]).
+    fn end_composition(&self, store: &Rc<dyn TextStore>) -> CompositionEnd {
+        let (this, composed) = (self.this.clone(), self.composed());
+        let grant = LockGrant::read_write(move |edit| {
+            if composed.commit_in(edit)
+                && let Some(client) = this.upgrade()
+            {
+                client.reset_past(&composed, edit);
+            }
+        });
+        match store.request_lock(grant, LockTiming::Async) {
+            Ok(LockOutcome::Granted) => CompositionEnd::Committed,
+            Ok(LockOutcome::Deferred) | Err(_) => CompositionEnd::Abandoned,
+        }
     }
 }
 
 impl TextStoreHost for TextInputClient {
     fn focus_store(&self, store: Option<Rc<dyn TextStore>>) {
-        if let Some(op) = self.queue.defer(MirrorHostOp::Focus(store)) {
-            // A store call that unwound skipped its drain: what it accepted
-            // runs first, so this newer request is the one that stays.
-            self.drain();
-            self.run(op);
-            self.drain();
-        }
+        mirror_host::focus(self, store);
     }
 
     fn complete_composition(
         &self,
         store: &Rc<dyn TextStore>,
     ) -> Result<CompositionEnd, TextStoreHostError> {
-        if self.retired.get() {
-            return Err(flui_platform::Unsupported::new(
-                flui_platform::UnsupportedReason::NoWindow,
-            )
-            .into());
-        }
-        // Requests a store call accepted before it unwound run first.
-        self.drain();
-        let focused = self.queue.focus_after_queue(|| self.focused());
-        if !focused.is_some_and(|focused| Rc::ptr_eq(&focused, store)) {
-            return Err(TextStoreHostError::NotFocused);
-        }
-        if self
-            .queue
-            .defer(MirrorHostOp::Complete(Rc::clone(store)))
-            .is_none()
-        {
-            return Ok(CompositionEnd::Deferred);
-        }
-        let end = self.end_composition(store);
-        self.drain();
-        Ok(end)
+        mirror_host::complete(self, store)
     }
 
     /// `text-input-v3`, IBus, Fcitx5 and XIM have no request to show an
