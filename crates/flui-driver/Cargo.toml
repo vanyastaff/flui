@@ -63,6 +63,8 @@ flui-platform = { workspace = true, optional = true }
 # The containment of a panic out of the headless host, which ends the app, and out of a lane's
 # code on its worker (ADR-0287).
 flui-foundation = { workspace = true }
+# The choices of an exploration, from its seed.
+fastrand = { workspace = true }
 # The instants the in-process agent's conversation is polled at (std's on native targets).
 web-time = { workspace = true, optional = true }
 # Baselines, a trace's captured evidence and the Chrome lane's screenshots are PNG files: the

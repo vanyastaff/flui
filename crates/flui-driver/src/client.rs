@@ -6,10 +6,10 @@
 //! `gone`: the connection is not moved to another window.
 //!
 //! A call goes the way [`Driver::call`] sends it, through the session's input policy and lanes.
-//! A call the app's agent left unanswered asks the agent to release the window's held input, and
-//! says whether it answered that it did. A tool on the host that hung is the lane's failure,
-//! answered with its message. An OS lane releases what it pressed on every exit of each send, so
-//! between calls it holds nothing.
+//! A call the app had no time left for, its agent silent or answering `timeout`, asks the agent to
+//! release the window's held input, and says whether it answered that it did. A tool on the host that
+//! hung is the lane's failure, answered with its message. An OS lane releases what it pressed on
+//! every exit of each send, so between calls it holds nothing.
 
 use std::any::{Any, TypeId};
 use std::time::Duration;
@@ -119,13 +119,13 @@ impl Connection for Driver {
     }
 }
 
-/// What a call that failed with `error` answers. A call the app's agent left unanswered releases
-/// the held input of the connection's window, when one was resolved (`window`), and says whether
-/// the agent answered that it did; every other failure, a host tool's timeout included, is
-/// answered as it stands.
+/// What a call that failed with `error` answers. One the app had no time left for, whether its agent
+/// said so or nothing, releases the held input of the connection's window, when one was resolved
+/// (`window`), and says whether the agent answered that it did; every other failure, a host tool's
+/// timeout included, is answered as it stands.
 fn call_error(driver: &mut Driver, window: Option<WindowId>, error: Error) -> CallError {
     if let Error::Timeout {
-        awaited: Awaited::Agent,
+        awaited: Awaited::Agent | Awaited::App,
         ..
     } = error
     {

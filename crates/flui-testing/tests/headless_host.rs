@@ -357,6 +357,70 @@ fn a_close_a_widget_asks_for_is_carried_out_at_the_next_turn() {
     );
 }
 
+/// The app a host stands in for is its primary window: a panic of the turn that closes it is raised
+/// though another window stays open, and a panic of another window's end is not.
+#[test]
+fn a_primary_window_that_breaks_as_it_goes_is_told_past_the_windows_left() {
+    let handles = [(); 2].map(|()| Rc::new(RefCell::new(None)));
+    let breaks = |of: usize| BreaksAsItGoes {
+        handle: Rc::clone(&handles[of]),
+    };
+    let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
+    host.attach(&breaks(0)).expect("primary root");
+    let second = host.open_window(HeadlessWindow::new(10, 10));
+    host.attach_to(second, &breaks(1))
+        .expect("a fresh window has no root");
+    let _third = host.open_window(HeadlessWindow::new(10, 10));
+    let _ = host.pump(Duration::ZERO);
+
+    let mut breaks_as_it_closes = |of: usize| {
+        let handle = handles[of].borrow().clone().expect("the view was built");
+        handle.request_close().expect("the window is open");
+        let turn = || {
+            let _ = host.pump_past_failures(Duration::ZERO);
+        };
+        catch_unwind(AssertUnwindSafe(turn)).is_err()
+    };
+    assert!(
+        !breaks_as_it_closes(1),
+        "the app goes on without its second"
+    );
+    assert!(breaks_as_it_closes(0), "the app ends with its window");
+}
+
+/// Panics as its window closes.
+#[derive(Clone)]
+struct BreaksAsItGoes {
+    handle: Rc<RefCell<Option<flui_view::WindowHandle>>>,
+}
+
+struct GoingState;
+
+impl StatefulView for BreaksAsItGoes {
+    type State = GoingState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        *self.handle.borrow_mut() = ctx.window();
+        GoingState
+    }
+}
+
+impl View for BreaksAsItGoes {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+impl ViewState<BreaksAsItGoes> for GoingState {
+    fn build(&self, _view: &BreaksAsItGoes, _ctx: &dyn BuildContext) -> impl IntoView {
+        flui_widgets::SizedBox::new(10.0, 10.0)
+    }
+
+    fn dispose(&mut self) {
+        panic!("it would not go");
+    }
+}
+
 /// Keeps its window's handle.
 #[derive(Clone)]
 struct TakesHandle {

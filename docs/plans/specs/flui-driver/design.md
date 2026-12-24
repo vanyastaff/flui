@@ -171,7 +171,7 @@ placed by that record's procedure.
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
 | layout | reserved | `layout.facts`, `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
-| pixels, baseline, trace, report, explore | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
+| pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
 `window.rendered_screenshot` the layer tree
@@ -873,24 +873,33 @@ A green parity table is then a set of reports, not a set of claims.
 
 ### Exploration
 
-`explore.run{window, seed, steps | budget, paths, invariants}` is composed in the driver from
-public methods, so it works on every target:
+`flui_driver::Explore` (built, FD22) starts an app, takes steps in it that nobody wrote until something
+that must hold does not, and answers the shortest list of steps found that fails the same way. It is
+composed from public methods, so it works on every target:
 
-- a `ChaCha8Rng` from the seed picks the next step among the actionable elements of the current
-  snapshot, weighted by role: tap, long press, drag, scroll, text into text fields, key chords,
-  back;
-- the input path is the session's (synthetic by default);
-- after each step the invariants are checked:
-  - no contained frame failure or panic report;
-  - no visible enabled element `not_actionable` other than `covered_by` another app node;
-  - semantics consistent: unique ids, parent and child links agree, finite bounds;
-  - no driver-injected contact or key still held.
+- **the next step** is one the screen offers, drawn by `Mix`'s weights: tap, double tap, long press,
+  swipe, drag to another element, text into a text field, a key chord. What a step reached
+  (`app.trail`) decides what is tried first and when to start the app again, and the way back to a
+  screen, or to a state of one, with something left to try is the one that led there;
+- **the input path** is the session's (synthetic by default);
+- **what must hold** after each step:
+  - the app runs, answers, and contained no failure;
+  - no input is left held;
+  - the tree names each element once (that parents and children agree is the shape it is sent in);
+  - the control a step is aimed at takes the press it offers, unless something covers it. The others of the
+    screen are looked at when a step is aimed at them, and all at once by the screen audit;
+  - the conditions the test names, of a screen (`Explore::holds`) or of how the app changes in a run
+    (`Explore::holds_throughout`);
+- **shortening** first sees the list fail again, then takes runs of steps out while it still fails in a
+  fresh start, and makes the steps that are left plainer, within a budget of runs. A step names its
+  element by a locator, never by a point. The answer says how often the short list failed when it was
+  run again;
+- **what is kept** is the steps, as data or as a Rust test (`Found::to_test`). The seed repeats a search
+  only on an unchanged app;
+- leaving the app is excluded by `Explore::stay_within`, and an element that must not be touched by
+  `Explore::avoid`, which holds before every step, those that shorten or replay a failure included.
 
-The trace is always on. On a failure, `explore.shrink` delta-debugs the action list: it removes
-chunks and replays from a fresh launch, keeps a shorter list only while it still fails the same
-invariant, and stops at a 1-minimal list or a replay budget. The report names the seed, the
-invariant and the minimal trace. Navigation away from the app (system back on the last route,
-links) is excluded by a configurable `stay_within` predicate.
+`flui drive explore` and the MCP tool are not built.
 
 ### Reports (R34)
 
@@ -1129,8 +1138,9 @@ fixture, with an identifier on every interactive widget.
     frame) must fail it.
   - Audit: one rule table over fixtures with an unnamed button, a reversed focus pair in LTR and
     RTL, an undersized target, and a gesture-only control with and without its alternative.
-  - Exploration: a fixture with a planted invariant break (a button that leaves a contact held)
-    is found from a fixed seed, shrunk to the minimal trace, and reproduced by replay.
+  - Exploration: each planted defect (a contact left held, an element published twice, a handler that
+    fails, an app that ends or hangs) is found, shortened to the steps it needs, and fails again when
+    they are taken again.
 - **Layout and parity.**
   - Layout rules: one table over fixtures with a label off centre by 6 px, near-miss leading edges
     2 px apart, one uneven gap, sibling overlap in a column, an ellipsized title, content past the

@@ -2084,6 +2084,7 @@ dependencies = [
  "base64",
  "block2 0.6.2",
  "enumflags2",
+ "fastrand",
  "flui-app",
  "flui-driver",
  "flui-foundation",

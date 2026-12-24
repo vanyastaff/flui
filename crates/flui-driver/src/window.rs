@@ -14,11 +14,12 @@ use flui_protocol::input::{
     ScrollIntoViewParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Target};
+use flui_protocol::log::{LogJournal, LogParams};
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::session::{Placement, WindowParams};
 use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::{ElementRef, Preorder, ReadParams, ReadQuery, Tree, WindowId};
-use flui_protocol::wait::{Condition, WaitOutcome};
+use flui_protocol::wait::{Condition, SettledParams, WaitOutcome};
 use flui_protocol::window::Environment;
 
 use crate::compose;
@@ -290,6 +291,31 @@ impl<'d> Window<'d> {
         compose::wait_until(self.driver, self.id, condition, timeout)
     }
 
+    /// Hold out until the window has settled (`wait.settled`): no frame scheduled, no animation or
+    /// gesture under way, at most `timeout` of the app's clock. One that has not by then is an
+    /// answer, `unsatisfied`, with what kept it.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn settle(&mut self, timeout: Duration) -> Result<WaitOutcome> {
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        self.driver
+            .call::<method::WaitSettled>(SettledParams::new(self.id).timeout_ms(timeout_ms))
+    }
+
+    /// The failures the app contained in the window and logged, after the entry numbered `since`
+    /// where one is given (`window.log`).
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn log(&mut self, since: Option<u64>) -> Result<LogJournal> {
+        let mut params = LogParams::new(self.id);
+        params.since = since;
+        self.driver.call::<method::WindowLog>(params)
+    }
+
     /// Perform `actions` by the session's input path.
     ///
     /// # Errors
@@ -339,6 +365,18 @@ impl<'d> Window<'d> {
     pub fn release_input(&mut self) -> Result<Released> {
         self.driver
             .agent::<method::InputReleaseActions>(WindowParams::new(self.id), Duration::ZERO)
+    }
+
+    /// Press each chord in turn (`"Control+a"`, `"Tab"`) to whatever holds the window's focus.
+    ///
+    /// # Errors
+    ///
+    /// As `element.press_keys`.
+    pub fn press_keys(&mut self, chords: &[&str]) -> Result<ActOutcome> {
+        let keys = chords.iter().map(|chord| (*chord).to_owned()).collect();
+        let params = PressKeysParams::new(self.id, keys);
+        self.driver
+            .command(method::ElementPressKeys::NAME, params, compose::press_keys)
     }
 
     /// The input the window's journal still holds.

@@ -62,6 +62,9 @@ const WINDOW_RETRY: Duration = Duration::from_millis(50);
 /// The most windows a trace takes for the app's first as it starts, each closed before it was recorded.
 const FIRST_WINDOWS: u32 = 4;
 
+/// How many windows in a row [`Driver::settle`] waits for, where each closes or opens another as it settles.
+const TOP_TURNS: u32 = 5;
+
 /// One target driven through one connection: the app's methods go to its agent as they are, the
 /// driver's are composed from them, and a lane's need one attached.
 ///
@@ -508,6 +511,32 @@ impl Driver {
     pub fn ended(&mut self) -> Option<Error> {
         let why = self.look()?;
         Some(self.with_exit(Error::process_gone(why, None)))
+    }
+
+    /// What `error` came of: why the conversation ended, once it did. An app that says it is shutting down has
+    /// as long to be gone as it has to answer a call, so that how it went is told and not only that it was
+    /// going; where nobody can say how, as of an app that was attached to or still runs then, what it said
+    /// stands.
+    pub(crate) fn came_of(&mut self, error: Error) -> Error {
+        if !matches!(error, Error::ShuttingDown { .. }) {
+            return self.ended().unwrap_or(error);
+        }
+        let told = Instant::now();
+        while (self.is_connected() || self.is_running()) && told.elapsed() < self.reply_budget {
+            std::thread::sleep(WINDOW_RETRY);
+            // A connection may learn of its end only as it waits for an answer.
+            let _ = self.windows();
+        }
+        let can_say = self.process.is_some() && !self.is_running();
+        match self.ended() {
+            Some(Error::Gone { exit: None, .. }) if !can_say => error,
+            ended => ended.unwrap_or(error),
+        }
+    }
+
+    /// Whether the driver started the app and its process still runs.
+    fn is_running(&mut self) -> bool {
+        self.process.as_mut().is_some_and(AppProcess::is_running)
     }
 
     /// Why the conversation ended, once it did; what the app sent until now goes to the trace.
@@ -1108,7 +1137,6 @@ impl Driver {
             }),
             isolation: self.isolation(),
             fidelity: trace::Fidelity { positions },
-            seed: None,
             started_unix_ms,
             privacy: if options.keep_text {
                 trace::Privacy::KeepText
@@ -1158,7 +1186,10 @@ impl Driver {
                 message,
                 retry,
             } => {
-                let exit = self.process.as_mut().and_then(AppProcess::exit_code);
+                let process = self.process.as_mut();
+                let exit = process
+                    .and_then(AppProcess::exit_code)
+                    .or_else(|| self.connection.exit_code());
                 Error::Gone {
                     kind: Some(HandleKind::Process),
                     handle,
@@ -1216,6 +1247,61 @@ impl Driver {
         first
             .map(|first| Window::new(self, first))
             .ok_or_else(|| Error::not_found("the app has no window with content"))
+    }
+
+    /// The window the app opened last, which stands on its others: the [main one](Self::main_window),
+    /// and waited for as that is, where the app has no other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::main_window`].
+    pub fn top_window(&mut self) -> Result<Window<'_>> {
+        let last = self.windows_once_shown()?.into_iter().next_back();
+        last.map(|last| Window::new(self, last))
+            .ok_or_else(|| Error::not_found("the app has no window with content"))
+    }
+
+    /// Hold out until the [window on top](Self::top_window) has settled, as [`Window::settle`] does, at most
+    /// `timeout` of the app's clock; where one opened or closed by then, as long again for the one on top
+    /// now. A window that never settles, as one with a spinner does not, has had its time, and an app with
+    /// no window left has nothing to wait for: neither is an error.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer. One that ended says how, as [`Error::Gone`] with its exit code, and one that is
+    /// going is waited for until it has.
+    pub fn settle(&mut self, timeout: Duration) -> Result<()> {
+        let settled = self.windows_once_shown().and_then(|windows| {
+            let top = windows.last().copied();
+            top.map_or(Ok(()), |top| self.settle_from(top, timeout).map(drop))
+        });
+        settled.map_err(|error| self.came_of(error))
+    }
+
+    /// [`Self::settle`] from the window `top`, which may have closed since: the app's windows once all is
+    /// done, the one on top last.
+    pub(crate) fn settle_from(
+        &mut self,
+        mut top: WindowId,
+        timeout: Duration,
+    ) -> Result<Vec<WindowId>> {
+        let mut turns = 1;
+        loop {
+            match self.window(top).settle(timeout) {
+                Ok(_) => {}
+                // It closed: another is on top now, or none.
+                Err(Error::Gone { .. }) if self.is_connected() => {}
+                Err(error) => return Err(error),
+            }
+            let windows = self.windows()?;
+            let Some(now) = windows.last().copied() else {
+                return Ok(windows);
+            };
+            if std::mem::replace(&mut top, now) == now || turns == TOP_TURNS {
+                return Ok(windows);
+            }
+            turns += 1;
+        }
     }
 
     /// The app's windows, as [`Self::windows`] lists them, for a caller that goes on with one: the
