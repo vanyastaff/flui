@@ -116,7 +116,6 @@ pub use windows::X11Windows;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size, WindowMetrics};
@@ -153,6 +152,7 @@ use crate::input::regions::ProjectedInputRegions;
 use crate::input::regions::presses::{
     ChromePress, ChromePresses, PressButton, ResizeBand, device_point,
 };
+use crate::owner::frame_asked::FrameAsked;
 use crate::owner::frame_hold::RoomWait;
 use crate::owner::linux::x11::{
     Doorbell, HostDisplays, LoopDrag, LoopInput, LoopText, WindowRef, WindowScale, X11Connection,
@@ -484,8 +484,8 @@ pub struct X11Window {
     /// text input, and the haptics and chrome X11 does not have.
     facets: WindowFacets,
     cell: Arc<WindowStateCell>,
-    /// A frame was asked for and not delivered yet.
-    redraw: Arc<AtomicBool>,
+    /// The frame asked for and not delivered yet.
+    asked: Arc<FrameAsked>,
     /// An `Expose` came since the last frame delivered: the next frame's
     /// request says the window's content was lost.
     exposed: Cell<bool>,
@@ -727,7 +727,7 @@ impl X11Window {
         if resized {
             self.request_redraw();
         }
-        self.resize_read(self.redraw.load(Ordering::Acquire));
+        self.resize_read(self.asked.since().is_some());
         if published.changed || unannounced {
             self.delivery.dispatch_state_changed();
         }
@@ -1444,15 +1444,10 @@ impl X11Window {
         if self.closed.get() {
             return;
         }
-        self.redraw.store(true, Ordering::Release);
+        self.asked.ask();
         if let Err(error) = self.doorbell.ring() {
             tracing::error!(%error, "a frame request could not wake the X11 loop");
         }
-    }
-
-    /// The frame asked for since the last call, if any.
-    fn take_redraw(&self) -> bool {
-        self.redraw.swap(false, Ordering::AcqRel)
     }
 
     /// Close the window, once: withdrawn at once, `closed` delivered, out of

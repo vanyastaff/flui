@@ -437,8 +437,8 @@ impl RestorePace {
 /// holds one frame rendering and one in its inbox, and the display paces both,
 /// by the present, which waits for it, or by the host, which counts the frames on
 /// their way (`SurfaceTarget::frame_sent_notify`) and starts the next once the
-/// display took them all, or once the swap chain has room for one more where they
-/// do not fit a refresh (ADR-0508). A surface its compositor paces takes
+/// swap chain has room for it, as late before its refresh as the frames before
+/// allow (ADR-0514). A surface its compositor paces takes
 /// one frame whatever the placement. The host withholds such a window's next
 /// frame only from the present that arms its frame callback
 /// (`SurfaceTarget::pre_present_notify`) until the compositor answers it, and

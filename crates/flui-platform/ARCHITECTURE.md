@@ -345,8 +345,8 @@ this one path (ADR-0151 §9).
   calls before each present. `swap_chain_notify`, which most hosts ignore, tells it
   of each swap chain before the chain's first present, and of a surface left with
   none, so an X11 or Win32 host
-  counts the chain's room and starts a frame once the chain is empty, or has some for a window
-  whose frames take longer than a refresh (ADR-0495, ADR-0508).
+  counts the chain's room and starts a frame as late as it may (ADR-0495, ADR-0514), which
+  `frame_gpu_time_notify` tells it by how long the frames before took on the GPU.
   `layers`, which only the Win32 host answers, gives the presenter layers the
   window can be composed of, so it makes a swap chain beside the one on the
   screen and shows it once it holds a frame (ADR-0500).
@@ -377,7 +377,8 @@ this one path (ADR-0151 §9).
   started showing it, an `EventTime` like every input stamp, so
   input-to-photon time is a subtraction, and the display's period as a checked
   `RefreshPeriod`; never a prediction (a platform that names when a frame is
-  due fills `target_present`). The raster side hands each present's stamp to
+  due, or a host that chose its start for a refresh, fills `target_present`).
+  The raster side hands each present's stamp to
   the target (`pre_present_notify(Option<FrameStamp>, SwapChainStatistics)`,
   `None` for a present that shows no frame), and a host carries it to the
   platform's answer for that present, never to "the newest present". Whether a

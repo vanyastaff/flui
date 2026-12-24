@@ -3,10 +3,10 @@
 //! (`presented::PresentsInFlight`) and reported on the event timeline.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_foundation::{FrameLatency, FrameStamp};
+use flui_foundation::{FrameLatency, FrameStamp, GpuFrameTime};
 use flui_platform::{FramePresented, SwapChainStatistics};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::present::{
@@ -14,7 +14,9 @@ use x11rb::protocol::present::{
 };
 use x11rb::protocol::xproto;
 
+use crate::owner::frame_hold::Begun;
 use crate::owner::frame_lead::ChainState;
+use crate::owner::frame_times::{FrameTimes, FramesTook};
 use crate::owner::frame_timing::{PresentationReports, instant_of, rebased};
 use crate::owner::linux::monotonic;
 use crate::window::linux::x11::presented::{Answer, Completion, PresentCount, PresentsInFlight};
@@ -52,6 +54,8 @@ pub(super) struct PresentEvents {
     selection: present::Event,
     window: xproto::Window,
     in_flight: Arc<CrossThreadMutex<PresentsInFlight>>,
+    /// How long the window's frames take.
+    times: Arc<CrossThreadMutex<FrameTimes>>,
     reports: PresentationReports,
 }
 
@@ -71,6 +75,7 @@ impl PresentEvents {
             selection,
             window,
             in_flight: Arc::default(),
+            times: Arc::default(),
             reports,
         })
     }
@@ -96,9 +101,27 @@ impl PresentEvents {
     /// chain `statistics` counts the presents of. Any thread.
     pub(super) fn presenting(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics) {
         self.reports.presenting(frame);
+        if let Some(frame) = frame {
+            self.times.lock().presents(frame, Instant::now());
+        }
         if let SwapChainStatistics::Presents(made) = statistics {
             self.in_flight.lock().presenting(made, frame, monotonic());
         }
+    }
+
+    /// A frame of the window has `begun`.
+    pub(super) fn frame_starts(&self, begun: Begun) {
+        self.times.lock().starts(begun.start);
+    }
+
+    /// How long the GPU took for a frame.
+    pub(super) fn gpu(&self, time: GpuFrameTime) {
+        self.times.lock().gpu(time);
+    }
+
+    /// What the window's frames took that were measured since the last call.
+    pub(super) fn frames_took(&self) -> FramesTook {
+        self.times.lock().take()
     }
 
     /// The server completed a present of the window, which is `mapped` or not:
@@ -118,7 +141,7 @@ impl PresentEvents {
             serial: event.serial,
             taken: event.mode != CompleteMode::SKIP,
             mapped,
-            ust: std::time::Duration::from_micros(event.ust),
+            ust: Duration::from_micros(event.ust),
         };
         let answer = self.in_flight.lock().completed(completion, now);
         match answer {

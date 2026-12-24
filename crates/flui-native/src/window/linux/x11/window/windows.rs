@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use flui_foundation::panic::FirstPanic;
@@ -476,7 +475,7 @@ impl X11Windows {
             delivery,
             facets,
             cell: Arc::new(WindowStateCell::new(initial)),
-            redraw: Arc::new(AtomicBool::new(false)),
+            asked: Arc::default(),
             exposed: Cell::new(false),
             doorbell: owner.doorbell().clone(),
             displays: Arc::clone(owner.displays()),

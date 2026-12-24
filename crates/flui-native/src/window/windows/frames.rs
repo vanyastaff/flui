@@ -1,14 +1,14 @@
 //! When a window's frame is asked for, and when it starts.
 //!
 //! A shown window asks with an invalidation ([`FramePost`]) and draws when the
-//! system tells it to paint. Its frame starts once the renderer's swap chain is
-//! empty, or has room for the present it ends with where the window's frames need
-//! more than a refresh (ADR-0508): the main loop holds the paint back until then
+//! system tells it to paint. Its frame starts once the renderer's swap chain has room
+//! for the present it ends with, and as late before its refresh as the window's frames
+//! allow (ADR-0514): the main loop holds the paint back until then
 //! (`owner::windows::room`), and a paint another loop dispatches waits in the
 //! window's procedure (ADR-0495). The frame then reads the input that arrived in
 //! the meantime, and nothing in it waits for the display.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,8 +20,10 @@ use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 
 use super::frame_timing::{RefreshTiming, refresh_timing};
 use super::proc::{REQUEST_FRAME, WindowContext, WindowPost};
+use crate::owner::frame_asked::FrameAsked;
 use crate::owner::frame_hold::{FrameHold, RoomWait};
-use crate::owner::frame_lead::{ChainState, Refreshes};
+use crate::owner::frame_lead::{Asked, ChainState, Start};
+use crate::owner::frame_timing::frame_request_of;
 use crate::owner::windows::WindowIdentity;
 use crate::owner::windows::control::OwnerQueue;
 use crate::owner::windows::room::{HeldPaint, SwapChainRoom};
@@ -46,16 +48,23 @@ const ROOM_SLICE: Duration = Duration::from_millis(50);
 /// the other kind as well, an invalidation nothing paints or a posted frame
 /// beside its paint. That costs at most one extra frame, never a lost one.
 #[derive(Clone, Debug)]
-pub(crate) struct FramePost(WindowPost);
+pub(crate) struct FramePost {
+    post: WindowPost,
+    asked: Arc<FrameAsked>,
+}
 
 impl FramePost {
     pub(crate) fn new(hwnd: HWND, identity: WindowIdentity, queue: OwnerQueue) -> Self {
-        Self(WindowPost::new(hwnd, identity, REQUEST_FRAME, queue))
+        Self {
+            post: WindowPost::new(hwnd, identity, REQUEST_FRAME, queue),
+            asked: Arc::default(),
+        }
     }
 
     /// Ask for a frame of the window.
     pub(crate) fn request(&self) {
-        let hwnd = HWND(self.0.hwnd as *mut _);
+        self.asked.ask();
+        let hwnd = HWND(self.post.hwnd as *mut _);
         // SAFETY: plain queries of a window handle with no pointer arguments,
         // legal from any thread; for a window that is already gone they
         // answer false, which leaves nothing to paint.
@@ -66,15 +75,16 @@ impl FramePost {
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             // A drag loop resting in OLE dispatches no paint: its pacing
             // paints the window once knocked.
-            self.0.queue.wake_modal();
+            self.post.queue.wake_modal();
         } else {
-            self.0.ask();
+            self.post.ask();
         }
     }
 
     /// The window took the posted request.
     pub(super) fn taken(&self) {
-        self.0.taken();
+        self.post.taken();
+        self.asked.take();
     }
 }
 
@@ -84,6 +94,8 @@ pub(crate) struct FrameRoom {
     /// The chain's room, shared with the surface the renderer presents to.
     chain: Arc<SwapChainRoom>,
     wait: RefCell<RoomWait>,
+    /// How the frame started that the window is about to be asked for.
+    started: Cell<Option<Start>>,
 }
 
 impl FrameRoom {
@@ -91,44 +103,50 @@ impl FrameRoom {
         Self {
             chain,
             wait: RefCell::default(),
+            started: Cell::default(),
         }
     }
 
     /// When a refresh of the display the window is on began, the newest its chain told.
+    #[cfg(test)]
     pub(super) fn refreshed(&self) -> Option<Instant> {
         self.chain.refreshed()
     }
 
-    /// What holds back a frame asked for at `now`: nothing where it `presents`
-    /// none.
-    fn hold(&self, presents: bool, now: Instant) -> FrameHold {
-        let awaits = self.wait.borrow().awaits();
-        let chain = if presents {
-            self.chain.state_for_frame(awaits, now)
-        } else {
-            ChainState::Unawaited
+    /// What holds back a frame asked for at `now` and `wanted` since then: nothing where
+    /// it `presents` none.
+    fn hold(&self, presents: bool, wanted: Option<Instant>, now: Instant) -> FrameHold {
+        let mut wait = self.wait.borrow_mut();
+        if presents {
+            return self.chain.holds(&mut wait, wanted, now);
+        }
+        let asked = Asked {
+            chain: ChainState::Unawaited,
+            refreshed: None,
+            left: None,
+            wanted,
+            drawn_between: false,
         };
-        let ticked = self.chain.ticked();
-        self.wait.borrow_mut().hold(chain, ticked, now)
+        wait.hold(asked, [], now)
     }
 
-    /// A frame starts at `now` on a display that refreshes every `period`: with what
-    /// it awaits of the chain, or without once its grace is over.
+    /// A frame starts at `now` on a display that refreshes every `period`: with room in
+    /// the chain, or without once its grace is over.
     fn starts(&self, now: Instant, period: Option<Duration>) {
-        let ticked = self.chain.ticked();
-        let at = self.refreshed();
-        let refreshes = period.map(|period| Refreshes { period, at });
-        let mut wait = self.wait.borrow_mut();
-        let overrun = wait.starts(ticked, refreshes, now);
-        self.chain.frame_starts(overrun, wait.started_after(), now);
+        let begun = self.wait.borrow_mut().starts(period);
+        self.started.set(begun.start);
+        self.chain.frame_starts(begun, now);
     }
 }
 
-/// A frame request with the compositor's last and next refresh, where the desktop window manager
-/// reports them, and the event clock's reading otherwise.
-fn frame_request() -> FrameRequest {
-    compositor_refresh().map_or_else(crate::frame_request_now, |timing| {
-        crate::frame_request_timed(timing.since_refresh, Some(timing.until_refresh))
+/// The request of a frame that starts now as `start` says, where that knows its refresh; with the
+/// compositor's last and next one, where the desktop window manager reports them, and the event
+/// clock's reading otherwise.
+fn frame_request(start: Option<Start>) -> FrameRequest {
+    frame_request_of(start).unwrap_or_else(|| {
+        compositor_refresh().map_or_else(crate::frame_request_now, |timing| {
+            crate::frame_request_timed(timing.since_refresh, Some(timing.until_refresh))
+        })
     })
 }
 
@@ -163,10 +181,11 @@ fn compositor_refresh() -> Option<RefreshTiming> {
 impl WindowContext {
     /// Runs this window's frame callback; its callbacks count it on the
     /// platform only if one is registered to run. The request carries the
-    /// compositor's last and next refresh when DWM reports them, and the
-    /// event clock's reading otherwise.
+    /// refresh the frame follows and the one it is for, the compositor's last
+    /// and next where it waited for none, and the event clock's reading where
+    /// DWM reports none either.
     pub(crate) fn request_frame(&self) {
-        self.dispatch_frame(frame_request());
+        self.dispatch_frame(frame_request(self.frame_room.started.take()));
     }
 
     fn dispatch_frame(&self, request: FrameRequest) {
@@ -183,24 +202,32 @@ impl WindowContext {
     /// the frame presented: the window has its new size already, and Win32
     /// waits for no content before it shows it.
     pub(super) fn request_resize_step(&self) {
-        self.dispatch_frame(frame_request().resize_step());
+        self.dispatch_frame(frame_request(self.frame_room.started.take()).resize_step());
     }
 
     /// The paint of `hwnd`, this context's window, where its frame may not
     /// start at `now` for want of room; `None` where it may.
     pub(super) fn paint_without_room(&self, hwnd: HWND, now: Instant) -> Option<HeldPaint> {
+        let (room, wanted) = (&self.frame_room, self.frame_post.asked.since());
         let presents = self.snapshot.presents_frames();
-        if let FrameHold::Until(until) = self.frame_room.hold(presents, now) {
-            HeldPaint::new(hwnd, until, &self.frame_room.chain)
-        } else {
-            None
-        }
+        let FrameHold::Until(until) = room.hold(presents, wanted, now) else {
+            return None;
+        };
+        let awaits_chain = room.wait.borrow().awaits_chain();
+        Some(HeldPaint::new(
+            hwnd,
+            until,
+            awaits_chain.then_some(&room.chain),
+        ))
     }
 
     /// Whether a frame of `hwnd`, this context's window, starts now: with room
     /// in its swap chain, waited for up to [`ROOM_SLICE`], or once the frame's
-    /// grace is over. The main loop dispatches no paint without room, so this
-    /// waits only where another loop runs: a resize, a menu, a message box.
+    /// grace is over. The main loop dispatches no paint before its frame may start, so
+    /// this waits only where another loop runs: a resize, a menu, a message box. Its wait
+    /// counts in ticks of the system clock, some milliseconds each, so a frame does not
+    /// wait for its time there, and one that shows a new size would only show it later
+    /// ([`RoomWait::starts_early`]).
     /// `false` leaves the window its paint, which that loop is asked for again
     /// after the input that came meanwhile. The messages other threads send are
     /// handled during the wait, so the application's code may run, with nothing
@@ -211,17 +238,23 @@ impl WindowContext {
         while self.still_owns(hwnd) {
             let presents = self.snapshot.presents_frames();
             let now = Instant::now();
-            let FrameHold::Until(until) = self.frame_room.hold(presents, now) else {
-                let period = self.snapshot.refresh_period(&self.displays.published());
-                self.frame_room.starts(now, period);
-                return true;
+            let (room, wanted) = (&self.frame_room, self.frame_post.asked.since());
+            let hold = room.hold(presents, wanted, now);
+            let early = room.wait.borrow().starts_early();
+            let until = match hold {
+                FrameHold::Until(until) if !early => until,
+                _ => {
+                    let period = self.snapshot.refresh_period(&self.displays.published());
+                    self.frame_post.asked.take();
+                    room.starts(now, period);
+                    return true;
+                }
             };
             if slice <= now {
                 return false;
             }
-            self.frame_room
-                .chain
-                .wait(until.min(slice).saturating_duration_since(now));
+            let wait = until.min(slice).saturating_duration_since(now);
+            room.chain.wait(wait);
         }
         false
     }

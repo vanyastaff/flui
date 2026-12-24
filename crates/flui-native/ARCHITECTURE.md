@@ -3888,35 +3888,35 @@ drift apart.
 - The estimator table's `measures_until_a_window_and_again_after_a_restart`.
 - The wasm32 suite's `web_frames_run_only_while_one_is_asked_for`.
 
-### A frame starts once its window's swap chain is ready for it
+### A frame starts once its window's swap chain has room, as late as its frames allow
 
 **Rule:** a desktop host whose swap chain would make a frame wait asks for no frame until the chain
-has what the window's frames wait for (ADR-0495, ADR-0508), so the owner thread sleeps in its loop, where input, a wake and the
-other windows end the sleep, and a frame shows the input read right before it. The rule and its times
-are one module, `owner::frame_hold`: `RoomWait` holds a frame back and lets it go ahead after a grace,
-`CountedRoom` counts a signal that takes room as it is waited for, and `deadline_wake` keeps a wake
-deadline asleep while no window can start a frame.
+has room for it, and then none until its time (ADR-0495, ADR-0514), so the owner thread sleeps in its loop, where input, a
+wake and the other windows end the sleep, and a frame shows the input read right before it. In
+`owner::frame_hold` `RoomWait` holds a frame back and lets it go ahead after a grace, and `deadline_wake`
+keeps a wake deadline asleep while no window can start a frame. `owner::counted_room::CountedRoom` counts a
+signal that takes room as it is waited for.
 
 A frame on its way to a raster thread's present keeps the room it started with, by its `FrameStamp`:
 the thread also presents what ends no frame, a tick of an animation it draws alone and a second
 present of one frame. It asks before a tick (`SurfaceTarget::tick_has_room`), which then holds room as
 a frame on its way does. `CountedRoom::tick_has_room` refuses it while a frame of the window comes, which
-shows the animation too, until that frame is late, by a tick once it started and by two after it last
-asked for room in vain: the window's thread is busy then, and the ticks go on with the room. It refuses it
-too for a refresh after the start of a frame that presented, which is seen where the tick would be, and an
-eighth longer while that frame is in the chain: the tick then tells whether the frame fitted its refresh
-(`Ticked`), since the window's thread no longer sees the chain run empty. While a step
+shows the animation too, until that frame is late for its refresh, or two ticks after it last asked in vain:
+the window's thread is busy then, and the ticks go on with the room. It refuses it too while the last frame
+that presented is in the chain, until the refresh that shows it. A frame drawn for longer than a refresh leaves the
+one before its own to a tick. While a step
 of a resize waits for the display it refuses too, or the chain would never be empty. A frame or a tick
 that ends without a present gives its room back with no signal, so the target sends the window a message,
 which ends the wait in its procedure.
 
-What a frame awaits of the chain is each window's own (`owner::frame_lead::FrameLead`, ADR-0508): that it
-is empty, so the frame is seen at the next refresh, and room for one present more once a frame started so
-is still in it half a refresh after that. When the refreshes begin is what the window's own chain told last, by
-DXGI's frame statistics on Win32 and the server's completions on X11, so a frame behind another window's on the
-same thread is due when it would be alone, and another display's refreshes are not taken for the window's. The
-window tries an empty chain again after a wait that grows only while the tries do not pay, and a frame seen a
-refresh sooner is weighed against a refresh without a new frame at one rate, `FrameLead::WORTH`.
+How long before its refresh a frame starts is each window's own (`owner::frame_lead::FrameLead`, ADR-0514): the lead
+that costs least by what its frames took lately, where a frame seen a refresh sooner is weighed against a refresh
+without a new one at one rate, `Needs::WORTH`. `owner::frame_times::FrameTimes` measures a frame from the moment it could
+start until the GPU was done with it (`SurfaceTarget::frame_gpu_time_notify`), so the time a window's frame waited for
+another window's on the same thread is in it. When the refreshes begin is what the window's own chain told last, by DXGI's
+frame statistics on Win32 and the server's completions on X11, so another display's are not taken for the window's.
+What no measure holds, as the compositor's own work or a GPU that tells no time, is learned from the frames that were late
+though they fitted their time.
 
 - **X11** counts the presents of the chain `SurfaceTarget::swap_chain_notify` named that the server has
   not completed (`presented::PresentsInFlight::chain_state`). The redraw flag stays set, and the
@@ -3944,7 +3944,8 @@ as the chain is full.
 - `x11_presented::a_frame_starts_once_the_swap_chain_has_room_for_it` and
   `a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain`, on a real X server.
 - `window::windows::frame_tests`, real windows over a semaphore in place of the chain's object.
-- `owner::frame_lead::tests`, `owner::windows::room::tests` and `owner::frame_hold::tests`, where
+- `owner::frame_lead::tests`, `owner::frame_times::tests`, `owner::frame_hold::tests`,
+  `owner::windows::room::tests` and `owner::counted_room::tests`, where
   `the_ticks_of_an_animation_leave_a_frame_its_room` runs frames and ticks over a display and a chain of
   its own.
 
