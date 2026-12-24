@@ -397,6 +397,63 @@ fn a_page_that_goes_takes_what_was_held() {
     );
 }
 
+/// Every process, by its directory in `/proc`, its parent, its group and its command line.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<(std::path::PathBuf, u32, u32, String)> {
+    std::fs::read_dir("/proc")
+        .expect("the processes")
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let status = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // The name, in parentheses, may hold anything.
+            let (_, fields) = status.rsplit_once(") ")?;
+            let mut fields = fields.split(' ').skip(1).map(str::parse::<u32>);
+            let (parent, group) = (fields.next()?.ok()?, fields.next()?.ok()?);
+            let line = std::fs::read(entry.path().join("cmdline")).ok()?;
+            let line = String::from_utf8_lossy(&line).replace('\0', " ");
+            Some((entry.path(), parent, group, line))
+        })
+        .collect()
+}
+
+/// The process group and the profile of the browser this process started.
+#[cfg(target_os = "linux")]
+fn started_browser() -> (u32, String) {
+    processes()
+        .into_iter()
+        .filter(|(_, parent, ..)| *parent == std::process::id())
+        .find_map(|(_, _, group, line)| {
+            let (_, rest) = line.split_once("--user-data-dir=")?;
+            Some((group, rest.split(' ').next()?.to_owned()))
+        })
+        .expect("a browser runs")
+}
+
+/// Ends the page's renderer as a system out of memory does. `Page.crash` faults it instead, which a Linux host
+/// may answer by writing its memory out first: on GitHub's, Chrome had told of no crash after a minute.
+#[cfg(target_os = "linux")]
+fn end_renderer(_: &ChromePage) {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let (group, _) = started_browser();
+    let mut ended = 0;
+    for (process, _, of, line) in processes() {
+        if of != group || !line.contains("--type=renderer") {
+            continue;
+        }
+        let id = process.file_name().and_then(|id| id.to_str());
+        let id = id.and_then(|id| Pid::from_raw(id.parse().ok()?));
+        // A spare renderer may end by itself.
+        ended += u32::from(kill_process(id.expect("a process"), Signal::KILL).is_ok());
+    }
+    assert!(ended > 0, "the page has a renderer");
+}
+
+#[cfg(not(target_os = "linux"))]
+fn end_renderer(page: &ChromePage) {
+    page.crash();
+}
+
 /// Once Chrome tells of a crash, input fails at once with that reason, and nothing is left to release.
 #[test]
 fn a_page_that_crashes_is_told_of_at_once() {
@@ -407,10 +464,8 @@ fn a_page_that_crashes_is_told_of_at_once() {
     lane.check(std::slice::from_ref(&shift))
         .expect("the lane takes it");
     lane.send(&shift).expect("Shift is down");
-    page.crash();
-    // Chrome tells of it once the renderer's process is gone, which may take the system long: it can write
-    // the process's memory out first.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    end_renderer(&page);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         match page.call("() => 1") {
             Err(why) if why.to_string().contains("crashed") => break,
@@ -439,23 +494,6 @@ fn a_started_chrome_listens_on_nothing_and_leaves_nothing() {
     let Some((page, lane, _, _served)) = opened("listeners") else {
         return;
     };
-    // Every process, by its directory in `/proc`, its parent, its group and its command line.
-    let processes = || -> Vec<(PathBuf, u32, u32, String)> {
-        std::fs::read_dir("/proc")
-            .expect("the processes")
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let status = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-                // The name, in parentheses, may hold anything.
-                let (_, fields) = status.rsplit_once(") ")?;
-                let mut fields = fields.split(' ').skip(1).map(str::parse::<u32>);
-                let (parent, group) = (fields.next()?.ok()?, fields.next()?.ok()?);
-                let line = std::fs::read(entry.path().join("cmdline")).ok()?;
-                let line = String::from_utf8_lossy(&line).replace('\0', " ");
-                Some((entry.path(), parent, group, line))
-            })
-            .collect()
-    };
     let listening: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"]
         .iter()
         .filter_map(|table| std::fs::read_to_string(table).ok())
@@ -469,14 +507,7 @@ fn a_started_chrome_listens_on_nothing_and_leaves_nothing() {
         })
         .collect();
     assert!(!listening.is_empty(), "the page's server listens, at least");
-    let (group, profile) = processes()
-        .into_iter()
-        .filter(|(_, parent, ..)| *parent == std::process::id())
-        .find_map(|(_, _, group, line)| {
-            let (_, rest) = line.split_once("--user-data-dir=")?;
-            Some((group, rest.split(' ').next()?.to_owned()))
-        })
-        .expect("a browser runs");
+    let (group, profile) = started_browser();
     let is_the_browsers = |of: u32, line: &str| of == group || line.contains(profile.as_str());
     let mut count = 0;
     for (process, _, of, line) in processes() {
