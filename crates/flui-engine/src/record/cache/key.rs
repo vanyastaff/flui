@@ -113,7 +113,8 @@ impl RasterKey {
 
 /// What a chunk's IR bakes from outside it, beyond its transform: the size
 /// of the target, which a fill of the whole target (`DrawOp::Color`,
-/// `DrawOp::Paint`) records. The scissor, the SDF clip and the clip chain it is
+/// `DrawOp::Paint`) records, and whether its glyphs hold a coverage for each
+/// stripe of a pixel (ADR-0528 §2). The scissor, the SDF clip and the clip chain it is
 /// entered under are not in it: a chunk is recorded in its own pixel frame,
 /// culled by none of them, and the splice applies the entry's (ADR-0306 §2).
 /// Nor is an opacity: a translucent layer is a group of its own, and the
@@ -123,12 +124,14 @@ impl RasterKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AmbientKey {
     viewport: (u32, u32),
+    stripes: bool,
 }
 
 impl AmbientKey {
-    /// The ambient of a chunk entered on a target of `viewport` pixels.
-    pub(crate) fn new(viewport: (u32, u32)) -> Self {
-        Self { viewport }
+    /// The ambient of a chunk entered on a target of `viewport` pixels, its text with `stripes`
+    /// or without (ADR-0528 §2).
+    pub(crate) fn new(viewport: (u32, u32), stripes: bool) -> Self {
+        Self { viewport, stripes }
     }
 }
 

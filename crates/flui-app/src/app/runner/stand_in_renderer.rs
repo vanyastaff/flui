@@ -350,6 +350,8 @@ impl RasterBackend for StandInBackend {
         Ok(())
     }
 
+    fn set_subpixels(&mut self, _slot: SlotId, _order: Option<flui_platform::SubpixelOrder>) {}
+
     fn set_frame_latency(&mut self, _slot: SlotId, _latency: FrameLatency) {}
 
     fn set_swap_mode(&mut self, _slot: SlotId, _mode: flui_engine::SwapMode) {}

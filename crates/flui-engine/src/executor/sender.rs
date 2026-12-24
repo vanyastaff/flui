@@ -847,6 +847,10 @@ impl RasterSender {
                 state.color = Some(color);
                 SendOutcome::Accepted
             }
+            SlotChange::Subpixels(order) => {
+                state.subpixels = Some(order);
+                SendOutcome::Accepted
+            }
             SlotChange::FrameLatency(latency) => {
                 state.latency = Some(latency);
                 SendOutcome::Accepted

@@ -17,6 +17,7 @@ use crate::record::{
 use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{Point, Rect};
 use flui_painting::styling::Color;
+use flui_platform::SubpixelOrder;
 
 /// Instance data for a rectangle
 ///
@@ -822,15 +823,18 @@ impl TextureInstance {
 
 /// What a glyph quad samples and how its coverage is drawn: lane 2 of
 /// [`GlyphInstance::atlas`], which the glyph shaders read as an integer
-/// (`include/glyph_page.wgsl`), the [`GlyphPageKind`] in bits 0 and 1 and the
-/// [`GlyphPageInk`] above them.
+/// (`include/glyph_page.wgsl`), a bit field of the [`GlyphPageKind`], the [`GlyphPageInk`] and
+/// the stripes the glyph is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GlyphPage {
     kind: GlyphPageKind,
     ink: GlyphPageInk,
+    /// The order of the display's stripes, for a glyph of [`GlyphPageKind::Stripes`] that takes
+    /// them; `None` for one drawn in grays.
+    stripes: Option<SubpixelOrder>,
 }
 
-/// The texels a glyph quad samples: bits 0 and 1 of its [`GlyphPage`].
+/// The texels a glyph quad samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GlyphPageKind {
     /// A coverage mask, drawn in what its [`GlyphPageInk`] says.
@@ -841,10 +845,12 @@ pub(crate) enum GlyphPageKind {
     ColorSilhouette,
     /// A 3-channel distance field, drawn as a mask is.
     Msdf,
+    /// The coverage of a pixel's three stripes, whose middle one is the mask: drawn as a mask
+    /// is unless the glyph takes stripes (ADR-0528 §1).
+    Stripes,
 }
 
-/// What the coverage of a mask or a distance field is drawn in: bits 2 and 3 of its
-/// [`GlyphPage`].
+/// What the coverage of a glyph that is no colour image is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GlyphPageInk {
     /// The instance's colour, corrected for the blend of text (ADR-0471 §1).
@@ -857,24 +863,13 @@ enum GlyphPageInk {
 }
 
 impl GlyphPage {
-    /// Every page a constructor writes, for [`Self::from_lane`].
-    const ALL: [Self; 8] = [
-        Self::new(GlyphPageKind::Mask),
-        Self::new(GlyphPageKind::Color),
-        Self::new(GlyphPageKind::ColorSilhouette),
-        Self::new(GlyphPageKind::Msdf),
-        Self::new(GlyphPageKind::Mask).in_ink(GlyphPageInk::Shadow),
-        Self::new(GlyphPageKind::Msdf).in_ink(GlyphPageInk::Shadow),
-        Self::new(GlyphPageKind::Mask).in_ink(GlyphPageInk::Gradient),
-        Self::new(GlyphPageKind::Msdf).in_ink(GlyphPageInk::Gradient),
-    ];
-
     /// `kind`, its coverage corrected where it has coverage.
     #[must_use]
     pub(crate) const fn new(kind: GlyphPageKind) -> Self {
         Self {
             kind,
             ink: GlyphPageInk::Text,
+            stripes: None,
         }
     }
 
@@ -882,7 +877,22 @@ impl GlyphPage {
     const fn in_ink(self, ink: GlyphPageInk) -> Self {
         match self.kind {
             GlyphPageKind::Color | GlyphPageKind::ColorSilhouette => self,
-            GlyphPageKind::Mask | GlyphPageKind::Msdf => Self { ink, ..self },
+            GlyphPageKind::Mask | GlyphPageKind::Msdf | GlyphPageKind::Stripes => {
+                Self { ink, ..self }
+            }
+        }
+    }
+
+    /// The page drawn in stripes of `order`, or in grays for `None`: `None` for a page that
+    /// holds no stripes, and for a shadow's, which is drawn in grays.
+    #[must_use]
+    pub(crate) const fn in_stripes(self, order: Option<SubpixelOrder>) -> Option<Self> {
+        match (self.kind, self.ink) {
+            (GlyphPageKind::Stripes, GlyphPageInk::Text | GlyphPageInk::Gradient) => Some(Self {
+                stripes: order,
+                ..self
+            }),
+            _ => None,
         }
     }
 
@@ -903,12 +913,19 @@ impl GlyphPage {
             GlyphPageKind::Color | GlyphPageKind::ColorSilhouette => {
                 Self::new(GlyphPageKind::ColorSilhouette)
             }
-            GlyphPageKind::Mask | GlyphPageKind::Msdf => self.in_ink(GlyphPageInk::Shadow),
+            GlyphPageKind::Mask | GlyphPageKind::Msdf | GlyphPageKind::Stripes => Self {
+                stripes: None,
+                ..self.in_ink(GlyphPageInk::Shadow)
+            },
         }
     }
 
     /// The highest bit of the lane, `GLYPH_GRADIENT` of the shaders.
-    const GRADIENT_BIT: u8 = 8;
+    const GRADIENT_BIT: u8 = 64;
+    const SHADOW_BIT: u8 = 4;
+    const STRIPES_BIT: u8 = 8;
+    const RGB_BIT: u8 = 16;
+    const BGR_BIT: u8 = 32;
 
     /// The bits the shaders read.
     const fn bits(self) -> u8 {
@@ -917,13 +934,19 @@ impl GlyphPage {
             GlyphPageKind::Color => 1,
             GlyphPageKind::ColorSilhouette => 2,
             GlyphPageKind::Msdf => 3,
+            GlyphPageKind::Stripes => Self::STRIPES_BIT,
         };
         let ink = match self.ink {
             GlyphPageInk::Text => 0,
-            GlyphPageInk::Shadow => 4,
+            GlyphPageInk::Shadow => Self::SHADOW_BIT,
             GlyphPageInk::Gradient => Self::GRADIENT_BIT,
         };
-        kind | ink
+        let stripes = match self.stripes {
+            None => 0,
+            Some(SubpixelOrder::Rgb) => Self::RGB_BIT,
+            Some(SubpixelOrder::Bgr) => Self::BGR_BIT,
+        };
+        kind | ink | stripes
     }
 
     /// The page as lane 2 of [`GlyphInstance::atlas`].
@@ -941,7 +964,29 @@ impl GlyphPage {
     /// The page `lane` holds; `None` for a value [`Self::lane`] never writes.
     #[must_use]
     pub(crate) fn from_lane(lane: f32) -> Option<Self> {
-        Self::ALL.into_iter().find(|page| page.lane() == lane)
+        let bits = lane as u8;
+        let kind = match bits & (Self::STRIPES_BIT | 3) {
+            0 => GlyphPageKind::Mask,
+            1 => GlyphPageKind::Color,
+            2 => GlyphPageKind::ColorSilhouette,
+            3 => GlyphPageKind::Msdf,
+            Self::STRIPES_BIT => GlyphPageKind::Stripes,
+            _ => return None,
+        };
+        let ink = match bits & (Self::SHADOW_BIT | Self::GRADIENT_BIT) {
+            0 => GlyphPageInk::Text,
+            Self::SHADOW_BIT => GlyphPageInk::Shadow,
+            Self::GRADIENT_BIT => GlyphPageInk::Gradient,
+            _ => return None,
+        };
+        let page = Self::new(kind).in_ink(ink);
+        let page = match bits & (Self::RGB_BIT | Self::BGR_BIT) {
+            0 => page,
+            Self::RGB_BIT => page.in_stripes(Some(SubpixelOrder::Rgb))?,
+            Self::BGR_BIT => page.in_stripes(Some(SubpixelOrder::Bgr))?,
+            _ => return None,
+        };
+        (page.lane() == lane).then_some(page)
     }
 }
 
@@ -1039,6 +1084,11 @@ impl GlyphInstance {
     #[must_use]
     pub(crate) fn page(&self) -> Option<GlyphPage> {
         GlyphPage::from_lane(self.atlas[2])
+    }
+
+    /// Samples `page` from now on, one that lies where the quad's did.
+    pub(crate) fn set_page(&mut self, page: GlyphPage) {
+        self.atlas[2] = page.lane();
     }
 
     /// The quad drawn as a silhouette ([`GlyphPage::silhouette`]).

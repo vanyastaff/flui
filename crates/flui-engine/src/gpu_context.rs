@@ -29,7 +29,7 @@ use flui_foundation::{
     FrameStamp, geometry::DeviceSize, memory::MemoryPressureLevel, panic::FirstPanic,
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
-use flui_platform::{DisplayColor, DisplayConnection, SettledFrames, SurfaceTarget};
+use flui_platform::{DisplayColor, DisplayConnection, SettledFrames, SubpixelOrder, SurfaceTarget};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pipelines::store::PipelineStore;
@@ -1366,6 +1366,13 @@ impl RasterBackend for GpuContext {
                 configured
             }
             None => Ok(()),
+        }
+    }
+
+    fn set_subpixels(&mut self, slot: SlotId, order: Option<SubpixelOrder>) {
+        if let Some((window, _)) = self.window_slot(slot) {
+            window.set_subpixels(order);
+            self.warm_slot(slot);
         }
     }
 

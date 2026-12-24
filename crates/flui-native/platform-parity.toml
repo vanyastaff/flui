@@ -594,6 +594,13 @@ note = "A solid anti-aliased fill of a path in an absorbing blend mode is cut on
 evidence = "`crates/flui-engine/src/tests/path_tiles_readback.rs`, `stroke_tiles_readback.rs`, `gradient_tiles_readback.rs`, `record::path_tiles::tests`, `record::path_cache::tests`, `tests/perf.rs::mixed_list_frame` and `path_heavy_frame` on lavapipe."
 
 [[group.section.row]]
+id = "text-in-the-stripes-of-the-display"
+feature = "Text in the stripes of the display"
+status = { windows = "partial", macos = "na", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
+note = "A glyph on the device grid whose place is opaque is drawn with a coverage for each red, green and blue stripe of a pixel, in a window whose slot was told their order (`SlotChange::Subpixels`), and in grays anywhere else: in a transparent place, a filtered group, a turned text, and on a device without dual-source blending (ADR-0528). Run on lavapipe. No host tells an order yet, so no application shows it ([gaps](gaps.md#accepted-adr-sections-not-built-yet)). Owed with it: the order from the user's setting on Windows, X11 and Wayland, a run on each with a striped panel, a drag of the window's edge among them, and `text_stripes_readback.rs` on Direct3D 12. macOS, iOS and Android draw grayscale text, and a browser names no order."
+evidence = "`crates/flui-engine/src/tests/text_stripes_readback.rs`, `record::opaque_place::tests` and `flui-painting` `glyph_mask` on lavapipe."
+
+[[group.section.row]]
 id = "a-gpu-surface-a-producer-lends-is-sampled-without-a-copy"
 feature = 'A GPU surface a producer lends (a decoded video frame, a camera frame) is sampled without a copy'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "na" }

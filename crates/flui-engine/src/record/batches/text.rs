@@ -68,17 +68,15 @@ impl DrawBatcher {
     /// A run whose face the rasterizer cannot register (its blob holds no
     /// face at the run's index) is not drawn; the rest of the paragraph is.
     ///
+    /// With [`GlyphDraw::stripes`], a grid glyph's mask holds a coverage for each stripe of a
+    /// pixel, which the frame takes or leaves (ADR-0528).
+    ///
     /// Under [`GlyphCull::Scissor`], a paragraph whose
     /// [`ShapedParagraph::ink_bounds`] lies wholly outside the active scissor
     /// returns before registering faces, rasterising glyphs, or walking
     /// placement. Otherwise, glyphs whose quad (on the field route, the device
     /// box of the mapped quad) lies outside the active scissor are not
     /// recorded.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the record target, the state and the atlas are disjoint FramePainter borrows; \
-                  the paragraph, its position, fill, ink and cull each shape the draw"
-    )]
     pub(crate) fn draw_paragraph(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -86,8 +84,7 @@ impl DrawBatcher {
         paragraph: &ShapedParagraph,
         position: Point<f64>,
         fill: &GlyphFill,
-        ink: GlyphInk,
-        cull: GlyphCull,
+        GlyphDraw { ink, cull, stripes }: GlyphDraw,
     ) {
         if target.segment.recording_result().is_err() {
             return;
@@ -163,15 +160,15 @@ impl DrawBatcher {
             match run_route {
                 GlyphRoute::Grid(grid) => {
                     for glyph in run.placed_glyphs(key, grid.whole, grid.offset, grid.scale) {
-                        let glyph_key = ink_key(atlas, ink, glyph.key, run_fill.foreground);
+                        let glyph_key = glyph.key.with_subpixels(stripes);
+                        let glyph_key = ink_key(atlas, ink, glyph_key, run_fill.foreground);
                         let Some(slot) = atlas.slot(glyph_key) else {
                             continue;
                         };
                         if slot.is_empty() {
                             continue;
                         }
-                        // A grid key asks for no distance field, so its slot
-                        // is a mask or a colour image.
+                        // A grid key asks for no distance field.
                         debug_assert_ne!(slot.kind, GlyphSlotKind::Msdf);
                         // A representable placed origin can have bitmap bearings
                         // outside i32. Keep the quad wide until scissor exclusion.
@@ -259,12 +256,14 @@ impl DrawBatcher {
                             // bitmap's edge fades into it under bilinear
                             // sampling instead of being cut where the quad
                             // ends (ADR-0454 §6).
-                            GlyphSlotKind::Mask | GlyphSlotKind::Color => GlyphInstance::with_rgba(
-                                gutter_quad(dst_rect),
-                                slot.texel.map(|texel| texel - GLYPH_BORDER),
-                                slot_page(slot.kind),
-                                rgba,
-                            ),
+                            GlyphSlotKind::Mask | GlyphSlotKind::Color | GlyphSlotKind::Stripes => {
+                                GlyphInstance::with_rgba(
+                                    gutter_quad(dst_rect),
+                                    slot.texel.map(|texel| texel - GLYPH_BORDER),
+                                    slot_page(slot.kind),
+                                    rgba,
+                                )
+                            }
                         };
                         // The device box of the instance's mapped quad: a
                         // glyph a rotation or zoom carries out of the scissor
@@ -334,6 +333,15 @@ impl RecordedGlyphs {
 /// Logical pixels per texel of a canonical field, in a run set at `font_size`.
 fn field_ratio(font_size: f32) -> f32 {
     font_size / GlyphContent::MSDF_CANONICAL_SIZE
+}
+
+/// How a paragraph's glyphs are recorded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GlyphDraw {
+    pub(crate) ink: GlyphInk,
+    pub(crate) cull: GlyphCull,
+    /// Whether the display it is drawn for has stripes.
+    pub(crate) stripes: bool,
 }
 
 /// What a paragraph's glyphs are drawn in: see [`DrawBatcher::draw_paragraph`].
@@ -563,6 +571,7 @@ const fn slot_page(kind: GlyphSlotKind) -> GlyphPage {
         GlyphSlotKind::Mask => GlyphPageKind::Mask,
         GlyphSlotKind::Color => GlyphPageKind::Color,
         GlyphSlotKind::Msdf => GlyphPageKind::Msdf,
+        GlyphSlotKind::Stripes => GlyphPageKind::Stripes,
     })
 }
 

@@ -1,12 +1,12 @@
 //! Every non-colour glyph mask `FontRasterizer` draws has one coverage channel
 //! (`GlyphContent::Mask`, one byte per texel), while hinting stays on the
-//! horizontal grid (ADR-0475).
+//! horizontal grid (ADR-0528).
 
 use std::sync::Arc;
 
 use flui_painting::glyphs::{
-    ColorImage, FaceKey, FontBytes, FontRasterizer, GlyphContent, GlyphKey, GlyphRasterizer,
-    SubpixelBin, Synthesis,
+    ColorImage, FaceKey, FontBytes, FontRasterizer, GlyphContent, GlyphImage, GlyphKey,
+    GlyphRasterizer, SubpixelBin, Synthesis,
 };
 use flui_painting::testing::{
     SvgDocument, colrv1_foreground_font, colrv1_large_font, svg_glyph_font,
@@ -421,6 +421,9 @@ fn check_one_channel_mask(
             image.data().len()
         ));
     }
+    if let Err(difference) = green_is(raster, key, &image) {
+        failed.push(format!("{label}: {difference}"));
+    }
     Some((
         image.width(),
         image.height(),
@@ -429,11 +432,50 @@ fn check_one_channel_mask(
     ))
 }
 
+/// Whether green of `key`'s glyph with stripes is `mask`, its glyph without, and
+/// nothing outside its box (ADR-0528 §1).
+fn green_is(raster: &mut FontRasterizer, key: GlyphKey, mask: &GlyphImage) -> Result<(), String> {
+    let striped = raster
+        .rasterize(key.with_subpixels(true))
+        .ok_or("no glyph with stripes")?;
+    if striped.content() != GlyphContent::Subpixel {
+        return Err(format!("{:?} in place of stripes", striped.content()));
+    }
+    let coverage = |column: i32, row: i32| {
+        let at = |start: i32, side: u32| u32::try_from(start).ok().filter(|at| *at < side);
+        at(column - mask.left(), mask.width())
+            .zip(at(mask.top() - row, mask.height()))
+            .map_or(0, |(x, y)| mask.data()[(y * mask.width() + x) as usize])
+    };
+    let mut green = 0_u64;
+    for (index, texel) in striped.data().as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (
+            index as i32 % striped.width() as i32,
+            index as i32 / striped.width() as i32,
+        );
+        let expected = coverage(striped.left() + x, striped.top() - y);
+        if texel[1] != expected || texel[3] != 0 {
+            return Err(format!("{texel:?} at ({x}, {y}), want green {expected}"));
+        }
+        green += u64::from(texel[1]);
+    }
+    let whole: u64 = mask
+        .data()
+        .iter()
+        .map(|coverage| u64::from(*coverage))
+        .sum();
+    if green != whole {
+        return Err(format!("the box holds {green} of {whole}"));
+    }
+    Ok(())
+}
+
 /// Every non-colour glyph mask `FontRasterizer` produces is one-channel
 /// grayscale (`GlyphContent::Mask`, `data.len() == width * height`) across
 /// resting hinted sizes, large outline sizes above 64 px, all four horizontal
 /// subpixel phases, synthetic bold and oblique styles, variable font weight and
-/// width axes, and outline fallbacks on colour-table faces (ADR-0475).
+/// width axes, and outline fallbacks on colour-table faces, for a key that asks
+/// for no stripes; the same key with stripes holds it in green (ADR-0528 §1).
 pub(crate) fn glyph_masks_are_one_channel() {
     assert_eq!(
         SUBPIXEL_PHASES.map(SubpixelBin::offset),
@@ -855,4 +897,52 @@ pub(crate) fn glyph_masks_are_one_channel() {
     }
 
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A box whose right edge covers the left third of its last pixel lights the left
+/// stripe first and the right one hardly at all, and its left edge the other way
+/// round: each stripe is the coverage of a box a pixel wide about it.
+pub(crate) fn the_left_stripe_covers_what_lies_left() {
+    // The box reaches from 1.05 to 7.35 pixels at this size.
+    const SIZE: f32 = 10.5;
+    let bytes = variable_weight_width_outline_font();
+    let glyph = glyph_id(&bytes, 'A');
+    let face = FaceKey {
+        blob_id: 1,
+        index: 0,
+    };
+    let mut raster = FontRasterizer::new();
+    raster
+        .fonts_mut()
+        .register_face(face, Arc::new(bytes))
+        .expect("test face registers");
+    let key = GlyphKey::new(face, glyph, SIZE, SubpixelBin::Zero).with_subpixels(true);
+    let image = raster.rasterize(key).expect("a box is drawn");
+
+    let row = image.height() as usize / 2;
+    let covered = |column: i32| -> [f32; 3] {
+        let at = (row * image.width() as usize + (column - image.left()) as usize) * 4;
+        [0, 1, 2].map(|channel| f32::from(image.data()[at + channel]) / 255.0)
+    };
+    let third = 1.0 / 3.0;
+    let share = |column: f32, from: f32, to: f32| {
+        [-third, 0.0, third].map(|stripe| {
+            let left = column + stripe;
+            ((left + 1.0).min(to) - left.max(from)).clamp(0.0, 1.0)
+        })
+    };
+    for column in 1..=7 {
+        let (got, want) = (covered(column), share(column as f32, 1.05, 7.35));
+        assert!(
+            got.iter()
+                .zip(want)
+                .all(|(got, want)| (got - want).abs() < 0.02),
+            "column {column}: {got:?}, want {want:?}"
+        );
+    }
+    let [left, middle, right] = covered(7);
+    assert!(
+        left > middle + 0.3 && middle > right + 0.3,
+        "{left} {middle} {right}"
+    );
 }
