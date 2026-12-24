@@ -38,6 +38,8 @@ mod message_box;
 mod modal;
 #[expect(unsafe_code, reason = "the version and system information calls")]
 mod os;
+#[expect(unsafe_code, reason = "the data protection calls and their memory")]
+mod secrets;
 #[expect(unsafe_code, reason = "the share sheet's interop call")]
 mod share;
 #[expect(unsafe_code, reason = "RegisterHotKey and its message-only window")]
@@ -59,7 +61,7 @@ use std::os::windows::ffi::OsStrExt as _;
 
 use flui_platform::capability::{ProviderContext, WindowRef};
 use flui_platform::launch::Launcher;
-use flui_platform::{SystemFailure, Unsupported};
+use flui_platform::{AppDataDir, SystemFailure, Unsupported};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 
@@ -67,8 +69,11 @@ use crate::autostart::Autostart;
 use crate::dialog::{FileDialogs, MessageBoxes};
 use crate::grant::Grants;
 use crate::jump_list::JumpList;
+use crate::off_owner::OffOwner;
 use crate::os::Os;
-use crate::providers::{Providers, Provision};
+use crate::providers::{NO_APP_ID, Providers, Provision};
+use crate::secrets::Secrets;
+use crate::secrets::lane::{LaneSecrets, blocking};
 use crate::share::Share;
 use crate::shortcuts::GlobalShortcuts;
 use crate::taskbar::TaskbarEntry;
@@ -187,6 +192,20 @@ pub(crate) fn providers() -> Providers {
         grants: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Grants::new(
                 grants::WindowsGrants::new(ctx.runtime_local::<ShellThreads>()),
+                ctx,
+            ))
+        }),
+        secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
+            let app =
+                AppDataDir::try_new(app.as_str()).expect("BUG: an application's id names a folder");
+            Ok::<_, Unsupported>(Secrets::new(
+                LaneSecrets::new(
+                    ctx,
+                    blocking(OffOwner::clone(&OffOwner::of(ctx)), move || {
+                        secrets::store(&app)
+                    }),
+                ),
                 ctx,
             ))
         }),

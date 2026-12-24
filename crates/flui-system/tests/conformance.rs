@@ -46,6 +46,7 @@ use flui_system::jump_list::{
     JumpList, JumpListCapability, JumpListError, JumpListTask, MalformedTask,
 };
 use flui_system::os::{Architecture, OsCapability};
+use flui_system::secrets::SecretCapability;
 use flui_system::share::{MalformedShare, ShareCapability, ShareError, ShareRequest};
 use flui_system::shortcuts::{
     GlobalShortcutCapability, MalformedShortcut, ShortcutError, ShortcutEvent,
@@ -201,6 +202,10 @@ fn each_service_is_provided_or_refused_for_a_lasting_reason(subject: Subject) {
             "{provided:?}"
         );
     }
+    // The hosts of this suite name no application, and a desktop tells its
+    // secrets from another's by its id.
+    let secrets = bench.handle::<SecretCapability>().is_some();
+    assert_eq!(secrets, matches!(subject, Subject::Scripted));
     bench.verify();
 }
 

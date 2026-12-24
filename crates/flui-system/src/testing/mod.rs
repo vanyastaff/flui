@@ -26,6 +26,7 @@ pub(crate) mod win32;
 pub(crate) mod window;
 
 mod grants;
+mod secrets;
 
 use std::{cell::Cell, cell::RefCell, fmt, rc::Rc};
 
@@ -47,6 +48,7 @@ use crate::grant::Grants;
 use crate::jump_list::{JumpList, JumpListBackend, JumpListResult, JumpListTask};
 use crate::os::{Architecture, Os, OsBackend, OsInfo, OsVersion};
 use crate::providers::{Providers, Provision};
+use crate::secrets::Secrets;
 use crate::share::{Share, ShareBackend, ShareRequest, ShareResult};
 use crate::shortcuts::{
     GlobalShortcuts, Shortcut, ShortcutBackend, ShortcutEvent, ShortcutFeed, ShortcutHold,
@@ -54,6 +56,7 @@ use crate::shortcuts::{
 use crate::taskbar::{EntryState, Honoured, TaskbarBackend, TaskbarEntry};
 use crate::user_dirs::{UserDir, UserDirBackend, UserDirResult, UserDirs};
 pub use grants::{GrantStore, ScriptedGrants};
+pub use secrets::{ScriptedSecrets, SecretVault};
 
 /// One dialog a [`ScriptedFileDialogs`] was asked to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -548,6 +551,7 @@ pub struct ScriptedSystem {
     jump_list: ScriptedJumpList,
     os: ScriptedOs,
     grants: ScriptedGrants,
+    secrets: ScriptedSecrets,
 }
 
 impl Default for ScriptedSystem {
@@ -584,6 +588,7 @@ impl ScriptedSystem {
             jump_list: ScriptedJumpList::on(scenario),
             os: ScriptedOs::default(),
             grants: ScriptedGrants::default(),
+            secrets: ScriptedSecrets::default(),
         }
     }
 
@@ -652,6 +657,12 @@ impl ScriptedSystem {
     pub fn grants(&self) -> &ScriptedGrants {
         &self.grants
     }
+
+    /// The secrets the plugin provides over.
+    #[must_use]
+    pub fn secrets(&self) -> &ScriptedSecrets {
+        &self.secrets
+    }
 }
 
 impl Plugin for ScriptedSystem {
@@ -667,6 +678,7 @@ impl Plugin for ScriptedSystem {
         let jump_list = self.jump_list.clone();
         let os = self.os.clone();
         let grants = self.grants.clone();
+        let secrets = self.secrets.clone();
         Providers {
             launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(launcher.clone(), ctx))
@@ -700,6 +712,9 @@ impl Plugin for ScriptedSystem {
             }),
             grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Grants::new(grants.clone(), ctx))
+            }),
+            secrets: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(Secrets::new(secrets.clone(), ctx))
             }),
         }
         .register(registrar);

@@ -117,6 +117,9 @@ mod services {
             // A browser's lasting access is a `FileSystemHandle` kept in the
             // page's IndexedDB, an object and not bytes; no provider keeps one.
             grants: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+            // A page has no store of its own that its scripts cannot read: what
+            // must stay secret stays on the server, behind an `HttpOnly` cookie.
+            secrets: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         }
     }
 }
