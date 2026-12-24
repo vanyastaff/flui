@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-20
 - **Revised:** 2026-12-24: §4 names the warm-up's list of ADR-0513 in place of a set's deferred pipelines.
-- **Revised:** 2026-12-24: the strokes of images and programs are fills of a segment (ADR-0523), several to a
+- **Revised:** 2026-12-24: the strokes of images and programs are fills of a segment (ADR-0524), several to a
   pass of §4, where each had a pass of its own.
 - **Supersedes:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
@@ -270,7 +270,7 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   `EarlyZ` never admits a segment with tessellated geometry (`early_z.rs:572,714`), so the two
   mechanisms never share a pass.
 - **Strokes of images and programs (`FillPass::Stepped`,
-  [ADR-0523](ADR-0523-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2):**
+  [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2):**
   a run of them is drawn in a pass requesting `(Samples::One, StrokeDepth::Present)`, beside other such runs
   alone, where each takes the next step; one that keeps its coverage apart takes the first step of its
   isolation pass.
@@ -307,8 +307,8 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
   - `ShapeIsolation` and `GradientIsolation` at `Samples::One` (`isolation_pass`);
   - `ImageShader` with `ShaderGeometryKind::Mesh` at `Samples::One` for every `mode` in
     `PORTER_DUFF_MODES` where `!coverage_must_not_fold(mode)` (`SrcOver`, `Dst`, `DstOver`,
-    `DstOut`, `SrcAtop`, `Xor`; modes diverted by `shader_fill_draw_mode` draw into an isolated
-    `BlendMode::SrcOver` offscreen pass, `FragmentProgramPipelines`, `pipelines/deferred.rs:172-181`);
+    `DstOut`, `SrcAtop`, `Xor`; an advanced mode draws by `SrcOver` into a layer, and any other by the one
+    pipeline that leaves colour and coverage apart, `FillOutput`, `pipelines/fragment_program.rs`);
   - `FragmentProgram` stroked-mesh draws at `Samples::One`: `ProgramPipelineKey` and
     `ProgramDraws` (`pipelines/registered.rs:25`, gaining `ProgramDraws::stroked_mesh(self, stroked: bool) -> Self`)
     distinguish a stroked mesh (`StrokeDepth::Present`) from a filled mesh (`StrokeDepth::Absent`).

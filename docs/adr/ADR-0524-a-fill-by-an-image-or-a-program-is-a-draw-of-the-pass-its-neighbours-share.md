@@ -1,4 +1,4 @@
-# ADR-0523: A fill by an image or a program is a draw of the pass its neighbours share
+# ADR-0524: A fill by an image or a program is a draw of the pass its neighbours share
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
@@ -85,7 +85,10 @@ recorded, which its uniform holds beside the fitted one (`uv_box`), so a card th
 not move what its program draws.
 
 A box with square corners on the device grid, under no clip but a scissor, covers each of its pixels
-whole (`ShaderFill::whole_pixels`), so `Src` or `Plus` over it is drawn in place.
+whole, so `Src` or `Plus` over it is drawn in place, scissored to those pixels. `ShaderFill::under` answers
+this from the fill as it stands and the form of the chain over it. A kept recording is entered under
+whatever clip its layer has in the frame, so the splice asks again, and parts or joins the runs of fills by
+what it is told (`DrawSegment::record_fills`).
 
 ### Consequences
 
@@ -108,7 +111,8 @@ whole (`ShaderFill::whole_pixels`), so `Src` or `Plus` over it is drawn in place
   `a_program_masks_a_layer_as_a_gradient_does_without_a_copy` hold §2's other two rows, and
   `a_program_reads_zero_past_its_own_uniforms` the block of §1.
 - `a_recording_spliced_after_another_prefix_equals_one_recorded_there` (`src/tests/version_readback.rs`)
-  splices recordings that hold fills, and `a_frame_admits_what_its_draws_bind`
+  splices recordings that hold fills, one of them into a rounded clip and out of one, and
+  `a_frame_admits_what_its_draws_bind`
   (`src/tests/memory_ledger.rs`) holds what their groups are admitted as.
 - The warm-up tests (`src/gpu_context/warm_up_tests.rs`) draw each kind of fill and build no pipeline in a
   warmed frame.

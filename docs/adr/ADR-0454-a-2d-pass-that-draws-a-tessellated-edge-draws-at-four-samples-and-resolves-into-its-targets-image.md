@@ -11,7 +11,7 @@
   both counts.
 - **Revised:** 2026-12-24: the `Four` pipelines are placed in the warm-up's lists (ADR-0513 §4), where a first
   set and a deferred list held them.
-- **Revised:** 2026-12-24: §1 no longer names a shader fill among the composites with a pass of their own (ADR-0523).
+- **Revised:** 2026-12-24: §1 no longer names a shader fill among the composites with a pass of their own (ADR-0524).
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
     for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
@@ -199,7 +199,7 @@ The families split into two closed sets:
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
   (the advanced-blend composite, the portable isolation's composite, the backdrop composite, the
   path shadow's composite), the fills of images and programs, which draw in a pass of one sample beside
-  other runs ([ADR-0523](ADR-0523-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)),
+  other runs ([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)),
   the filter passes, the clip mask, the mipmap
   and blit pipelines, and the path shadow's silhouette and blur.
 

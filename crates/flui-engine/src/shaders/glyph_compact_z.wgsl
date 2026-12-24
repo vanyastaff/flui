@@ -58,7 +58,6 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv_fwidth = fwidth(in.uv);
-    // The clip takes derivatives too: resolved before the branch on the page.
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     let ink = glyphInColor(in.page, in.uv, uv_fwidth, 0.0, in.color);
     return vec4<f32>(ink.rgb, ink.a * clip_alpha);

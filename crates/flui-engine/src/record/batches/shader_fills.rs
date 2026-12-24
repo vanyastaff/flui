@@ -1,19 +1,14 @@
 //! Recording the fills of image shaders and fragment programs.
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{CoverageClass, FragmentShader, Paint, Shader};
+use flui_painting::paint::{FragmentShader, Paint, Shader};
 
 use super::{DrawBatcher, RecordTarget, ShaderGeometry};
-use crate::{
-    pixel_space::RootRect,
-    record::{
-        clip_chain::ClipForm,
-        command_ir::{
-            DrawRun, DrawSegment, RecordError, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
-        },
-        ink::sdf_box_bounds,
-        state_stack::GpuStateStack,
+use crate::record::{
+    command_ir::{
+        DrawRun, DrawSegment, RecordError, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
     },
+    state_stack::GpuStateStack,
 };
 
 impl DrawBatcher {
@@ -174,7 +169,7 @@ impl DrawBatcher {
         } else {
             SingleCoverage::NotNeeded
         };
-        let mut fill = ShaderFill {
+        let fill = ShaderFill {
             paint: shader,
             bounds: [
                 bounds.left() as f32,
@@ -200,21 +195,7 @@ impl DrawBatcher {
             whole_pixels: false,
         };
         let chain = state.clip_chain_ref();
-        if matches!(
-            fill.blend.coverage_class(),
-            CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking
-        ) && matches!(
-            chain.form_through(segment.attachment_to_root),
-            ClipForm::Unclipped | ClipForm::Scissor
-        ) {
-            if fill.is_mask() {
-                // Its shader gives it no edge: the clip of the layer it masks is its edge.
-                fill.whole_pixels = true;
-            } else if let Some(pixels) = whole_pixels(&fill) {
-                fill.whole_pixels = true;
-                fill.scissor = Some(fill.scissor.map_or(pixels, |cut| cut.intersection(pixels)));
-            }
-        }
+        let fill = fill.under(chain.form_through(segment.attachment_to_root));
         let index = segment.shader_fills.len();
         segment.shader_fills.push(&mut segment.budget, fill);
         segment.record_run(DrawRun::ShaderFill(index..index + 1), chain);
@@ -236,27 +217,6 @@ pub(super) fn program_over(
             uv_box.height() as f32,
         ],
     }
-}
-
-/// The pixels of `fill` where it is a box with square corners on the device grid, which
-/// covers each of them whole and no other.
-fn whole_pixels(fill: &ShaderFill) -> Option<RootRect> {
-    let square = [fill.corner_radii, fill.corner_radii_y] == [[0.0; 4]; 2];
-    if !square || !matches!(fill.geometry, ShaderFillGeometry::Box) {
-        return None;
-    }
-    let [_, _, width, height] = fill.bounds;
-    let local = [0.0, 0.0, width, height];
-    let (geometry, ink) = sdf_box_bounds(local, fill.transform, fill.translate, 0.0)?;
-    let [left, top, right, bottom] = geometry;
-    (geometry == ink).then(|| {
-        RootRect::new(
-            left as i64,
-            top as i64,
-            (right - left) as u32,
-            (bottom - top) as u32,
-        )
-    })
 }
 
 /// What a [`ShaderFill`] covers, with the corners of a box.

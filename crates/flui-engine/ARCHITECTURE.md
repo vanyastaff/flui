@@ -540,8 +540,9 @@ Two IRs sit in a producer/consumer chain
 - **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in the sealed order in
   one pass on one attachment; texture runs and portable destination-reading coverage end a pass. A fill by
   an image shader or a fragment program is a run too, drawn in a pass of one sample beside the others
-  (`FillPass`, [ADR-0523](../../docs/adr/ADR-0523-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md);
+  (`FillPass`, [ADR-0524](../../docs/adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md);
   `fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups`).
+  A tessellated run invalidates the quad state cache, so the next quad restores its inputs,
   pipeline, bindings and scissor (`tess_merge_preserves_order_and_clip_boundaries`). Adjacent
   tessellated geometry merges only when pipeline, scissor, resolved clip and contiguous index
   ranges match; a draw between two paths that the second one meets keeps them apart.

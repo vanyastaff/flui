@@ -391,16 +391,20 @@ impl DrawSegment {
             (textured_mesh_indices.iter()).map(|&index| index + textured_vertex_base),
         );
         let index_bases = [mesh_index_base, textured_index_base];
+        let entered_through = ambient.chain.form_through(self.attachment_to_root);
         self.shader_fills.extend(
             &mut self.budget,
-            shader_fills.iter().map(|fill| ShaderFill {
-                scissor: ambient.scissor,
-                clip: entry,
-                translate: moved(fill.translate, shift),
-                geometry: (fill.geometry)
-                    .rebased(index_bases, u32::checked_add)
-                    .expect("BUG: the arena's total was held to u32"),
-                ..fill.clone()
+            shader_fills.iter().map(|fill| {
+                let placed = ShaderFill {
+                    scissor: ambient.scissor,
+                    clip: entry,
+                    translate: moved(fill.translate, shift),
+                    geometry: (fill.geometry)
+                        .rebased(index_bases, u32::checked_add)
+                        .expect("BUG: the arena's total was held to u32"),
+                    ..fill.clone()
+                };
+                placed.under(entered_through)
             }),
         );
 
@@ -588,6 +592,11 @@ impl DrawSegment {
                     after_cull = true;
                 }
                 None => {}
+                Some(DrawRun::ShaderFill(range)) => {
+                    self.record_fills(range, ambient.chain, ink);
+                    merges = false;
+                    after_cull = false;
+                }
                 Some(kind) if merges => {
                     self.record_measured_run(kind, ambient.chain, ink);
                     merges = false;

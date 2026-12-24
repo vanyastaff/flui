@@ -233,6 +233,53 @@ fn fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups
     );
 }
 
+/// A box on the device grid whose blend writes where its colour is empty leaves the pixels
+/// beside it alone, and takes no pass of its own.
+///
+/// Red-check: leave the scissor uncut in `ShaderFill::under` and the ring about the box, which its
+/// quad reaches into, is erased.
+#[test]
+fn a_fill_that_replaces_leaves_the_pixels_beside_its_box() {
+    let Some(mut frames) = Frames::new() else {
+        return;
+    };
+    let mut failures = Vec::new();
+    for (name, shader) in [
+        ("image", flat_image(SOURCE)),
+        ("program", flat_program(SOURCE)),
+    ] {
+        for mode in [
+            BlendMode::Src,
+            BlendMode::Clear,
+            BlendMode::SrcIn,
+            BlendMode::SrcOut,
+            BlendMode::DstIn,
+            BlendMode::DstAtop,
+            BlendMode::Plus,
+        ] {
+            let (work, pixels) = frames.draw(|painter| {
+                painter.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 48.0, 48.0),
+                    &Paint::fill(DESTINATION),
+                );
+                painter.draw_rect(
+                    Rect::from_xywh(12.0, 16.0, 20.0, 10.0),
+                    &white_paint(&shader).with_blend_mode(mode),
+                );
+            });
+            let within = |x: u32, y: u32| (12..32).contains(&x) && (16..26).contains(&y);
+            let changed = |x: u32, y: u32| at(&pixels, x, y) != DESTINATION.to_rgba8();
+            let wrong = (0..SIDE)
+                .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+                .find(|&(x, y)| changed(x, y) != within(x, y));
+            if wrong.is_some() || work.render_passes != 1 {
+                failures.push((name, mode, wrong, work.render_passes));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
 /// A rounded clip cuts a fill in its own shader as the coverage mask of the same clip does,
 /// under a blend that goes with the pass, one that keeps the coverage apart and one that reads
 /// the destination.
@@ -406,6 +453,10 @@ fn a_program_reads_zero_past_its_own_uniforms() {
 
 /// Frames of flat fills under modes, clips and boxes drawn at random look the same whether an
 /// image, a program or a gradient gives the colour.
+///
+/// Red-check: say of a fill with round corners that it covers whole pixels
+/// (`ShaderFill::pixels_of_its_box`), or give a program's box the bounds it was recorded with, and
+/// frames differ.
 #[test]
 fn fills_drawn_at_random_look_as_gradients_do() {
     let Some(mut frames) = Frames::new() else {

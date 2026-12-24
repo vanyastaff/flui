@@ -15,7 +15,7 @@
   mask, rewritten for a shader that takes the shape once a pixel in place of four times; and which
   rectangles a scissor and a slot hold, and the form of a group's composite, which read a mask for
   every clip
-- **Revised:** 2026-12-24: a shadow and the fills of ADR-0523 read a slot, where each took a mask.
+- **Revised:** 2026-12-24: a shadow and the fills of ADR-0524 read a slot, where each took a mask.
 - **Sources:** `google/skia@0442877 src/gpu/graphite/ClipStack.cpp:1758`
   (`ClipStack::visitClipStackForDraw`: one rectangle or circular rounded rectangle a draw is
   evaluated in its shader, and an atlas mask holds the rest); `servo/webrender@e1c924e
@@ -79,7 +79,7 @@ inside a shape twice is being inside it once, so the chain keeps its form (`Clip
 **The form of a run** (`run_clip`, `replay/flush/run_clip.rs`) is its chain's, and `Mask` where
 the run's pass cannot read it: a run that isolates its coverage (ADR-0103), which mixes by the mask, but
 for the fills of images and programs, which fold the slot into the coverage they write
-([ADR-0523](ADR-0523-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §3);
+([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §3);
 and a segment whose attachment maps to the root by
 more than the identity (`ClipChain::form_through`), which ADR-0102 §3 allows and no recording makes
 yet, since scissors and slots are in root pixels. The early-Z pass, the ordered pass, its passes
@@ -177,6 +177,10 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
 - Bad, because the composite of a group that reads its destination, for its blend or for the sake of
   its coverage, still takes a mask under a slot's shape, and so does a backdrop turned under another
   clip, whose own box is a second shape.
+- Bad, because every pixel of a clipped draw asks for the shape, a pixel deep inside it too. On an
+  Intel UHD 770 the 24 shadowed cards of one rounded clip take 5 to 15 % longer on the GPU than under a mask
+  (2.23 ms for 1.94 at 1920 by 1080), and on an Apple M1 up to 7 %, where the frame, a pass and a mask shorter, is 16
+  to 44 % faster. An RTX 3070 Ti takes the same.
 
 ### Confirmation
 
@@ -188,7 +192,7 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   read their destination.
 - `a_rounded_clip_cuts_a_shadow_as_its_mask_does` (`painter/tests/rounded_clip.rs`) compares seven kinds of
   shadows cut by the slot with the same cut by a mask, and
-  `a_fill_is_cut_by_a_slot_as_by_a_mask` (`src/tests/shader_fill_readback.rs`) the fills of ADR-0523.
+  `a_fill_is_cut_by_a_slot_as_by_a_mask` (`src/tests/shader_fill_readback.rs`) the fills of ADR-0524.
 - `a_chain_is_cut_by_what_its_draws_carry` (`crates/flui-engine/src/record/state_stack.rs`) holds
   the table above, in every order of links, and that a draw under `Slot` carries one;
   `a_rounded_clip_installs_the_slot_of_its_shape` holds which shapes have a slot.

@@ -17,6 +17,7 @@
     panics).
   - [ADR-0519](ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md)
     for option 11, not chosen here, which it builds.
+- **Revised:** 2026-12-24: §1 says what pipelines a registered program's draws ask for since ADR-0524.
 - **Supersedes:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
   in full: its creation seam is §5 here, its worker §6, and its first set, wasm32 clause and
   program rule are replaced by §1, §3 and §4;
@@ -189,15 +190,16 @@ impl GpuContext {
 - Registration checks the program with `naga` and the device's binding limits, and a context
   keeps at most `MAX_REGISTERED_PROGRAMS` programs; it registers nothing when one of them refuses
   (`Error::InvalidFragmentShader`, `Error::RegisteredProgramLimit`). Draws of a program
-  registered before take its place. A mode the frame draws through an isolated layer (an
-  advanced mode, or one whose coverage does not fold into its alpha) asks for the `SrcOver`
-  pipeline, the one that draw uses (`shader_fill_draw_mode`, which the frame path calls too).
+  registered before take its place. An advanced mode asks for the `SrcOver` pipeline, by which its fill
+  goes into a layer; a mode whose coverage does not fold into its alpha for the one that leaves the two
+  apart, and for a box over whole pixels for its own (`FillOutput::all_of`, ADR-0524 §3).
 - The context keeps the list through a trim and a device rebuild. A pipeline a registered program's draws
   ask for is kept with the registration, apart from the bounded cache a frame fills, whoever builds it
   first. Neither that cache's bound nor `MemoryPressureLevel::Critical` lets one go; a registration that no
   longer asks for its key does, whether the program was unregistered or registered again with fewer draws.
-  The bound on programs bounds what is kept: a program's draws ask for at most twelve pipelines (the six
-  modes a program is drawn under directly, under two geometries) in each format a context draws to.
+  The bound on programs bounds what is kept: a program's draws ask for no more than a pipeline for each mode
+  a blend state expresses and one that keeps coverage apart, under each geometry and use, in each format a
+  context draws to.
 - Where those pipelines are found, who builds them and when is ADR-0513 §5's.
 - `HeadlessRenderer::register_fragment_program` and `unregister_fragment_program` forward to the
   context. `RasterBackend` and `RasterCommand::{RegisterFragmentProgram, UnregisterFragmentProgram}`

@@ -1235,10 +1235,11 @@ in a colour or a gradient ([ADR-0522](adr/ADR-0522-a-path-in-a-gradient-is-an-in
 What still draws from `lyon`'s triangles, and what the tiles cost:
 
 - a path filled or stroked with an image or a fragment program, whose edge is not smoothed at all: its
-  pipelines draw at one sample ([ADR-0523](adr/ADR-0523-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2).
+  pipelines draw at one sample ([ADR-0524](adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2).
   The tiles of the path would give it the coverage of a solid one;
 - in a four-sample pass, a path in a gradient in a mode other than `SrcOver`, a path's shadow, a masked path
   and an aliased one. `lyon` leaves the engine when these and those of the point above are tiles;
+- a fill or a stroke in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and
   `Masking` modes, the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
 - every fill of a frame whose tiles list more than a piece for each twenty pixels of the
   four-sample pass they would open (`DrawBatcher::settle_fills`, [ADR-0515](adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)):

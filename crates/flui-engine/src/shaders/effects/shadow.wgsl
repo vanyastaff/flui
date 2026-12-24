@@ -326,7 +326,6 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // The clip takes derivatives, so it is resolved before the first branch.
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,

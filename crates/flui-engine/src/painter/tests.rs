@@ -3112,7 +3112,7 @@ fn featureless_direct_aa_refusal_recovers() {
 }
 
 /// A device that binds two uniform buffers a fragment stage draws under a
-/// clip mask, which takes none of its own to resolve.
+/// clip mask, which takes none of its own to resolve, and refuses a fill by an image shader.
 fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
     use flui_painting::{paint::Clip, paint::Paint, styling::Color};
     let instance =
@@ -3207,6 +3207,26 @@ fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
             );
         }
     }
+
+    // The uniform of a fill by an image shader would be the third: its frame is refused, not
+    // drawn without it.
+    painter.begin_frame().expect("the filled frame begins");
+    let image = flui_painting::paint::Image::from_rgba8(1, 1, vec![255; 4]);
+    let shader = flui_painting::paint::ImageShader::from_image(
+        image,
+        flui_painting::paint::TileMode::Repeat,
+        flui_painting::paint::TileMode::Repeat,
+    );
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        &Paint::fill(Color::BLUE).with_shader(flui_painting::paint::Shader::image(shader)),
+    );
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    let refused = painter.render_to_view(&view, &mut encoder);
+    assert!(
+        matches!(refused, Err(crate::Error::InvalidFragmentShader { .. })),
+        "{refused:?}"
+    );
 }
 
 /// Binary bounds coverage needs no readable destination: fixed-function

@@ -9,9 +9,12 @@ use flui_painting::paint::{
 use super::{DrawRun, DrawSegment, RecordError, ScissorRect};
 use crate::{
     device::samples::SingleCoverage,
+    pixel_space::RootRect,
     record::{
         budget::{BudgetVec, RecordingBudget},
+        clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
+        ink::{PixelBox, sdf_box_bounds},
     },
     shaders::keys::ShaderGeometryKind,
 };
@@ -122,9 +125,7 @@ pub(crate) struct ShaderFill {
     pub(crate) clip: ClipSlot,
     pub(crate) geometry: ShaderFillGeometry,
     /// Whether it covers every pixel it writes whole, so that its colour needs no coverage
-    /// beside it under a blend that keeps the two apart: a mask, or a box with square corners on
-    /// the device grid, its scissor cut to it, each under no clip but a scissor. Told of a fill
-    /// under such a blend alone.
+    /// beside it under a blend that keeps the two apart ([`Self::under`]).
     pub(crate) whole_pixels: bool,
     /// Whether it is a stroke whose triangles overlap, which takes a depth
     /// step of its own (ADR-0481 §1).
@@ -132,6 +133,53 @@ pub(crate) struct ShaderFill {
 }
 
 impl ShaderFill {
+    /// The fill under a chain of the form `clip`, by its scissor and its slot: whether it covers
+    /// whole pixels, told of a fill whose blend keeps its coverage apart alone. A mask does, and a
+    /// box with square corners on the device grid, whose scissor is cut to it, each where no clip
+    /// but a scissor cuts it.
+    ///
+    /// Another clip may answer otherwise, so a recording that is entered under one asks again.
+    pub(crate) fn under(mut self, clip: ClipForm) -> Self {
+        self.whole_pixels = false;
+        if !matches!(
+            self.blend.coverage_class(),
+            CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking
+        ) || !matches!(clip, ClipForm::Unclipped | ClipForm::Scissor)
+        {
+            return self;
+        }
+        if self.is_mask() {
+            // Its shader gives it no edge: the clip of the layer it masks is its edge.
+            self.whole_pixels = true;
+        } else if let Some(pixels) = self.pixels_of_its_box() {
+            // The quad reaches past the box, where the blend would write no colour over the target.
+            self.whole_pixels = true;
+            self.scissor = Some(self.scissor.map_or(pixels, |cut| cut.intersection(pixels)));
+        }
+        self
+    }
+
+    /// Its pixels where it is a box with square corners on the device grid, which covers each of
+    /// them whole and no other.
+    fn pixels_of_its_box(&self) -> Option<RootRect> {
+        let square = [self.corner_radii, self.corner_radii_y] == [[0.0; 4]; 2];
+        if !square || !matches!(self.geometry, ShaderFillGeometry::Box) {
+            return None;
+        }
+        let [_, _, width, height] = self.bounds;
+        let local = [0.0, 0.0, width, height];
+        let (geometry, ink) = sdf_box_bounds(local, self.transform, self.translate, 0.0)?;
+        let [left, top, right, bottom] = geometry;
+        (geometry == ink).then(|| {
+            RootRect::new(
+                left as i64,
+                top as i64,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            )
+        })
+    }
+
     /// The bytes it holds on the heap beside the pixels of its images.
     pub(crate) fn heap_bytes(&self) -> usize {
         match &self.paint {
@@ -222,6 +270,32 @@ impl DrawSegment {
             self.record_error = self.budget.error();
         }
         drawn
+    }
+
+    /// Records the fills `range`, under `clip` already, in a run for each stretch of them that is
+    /// drawn alike: the clip they come from may have told them apart otherwise.
+    pub(crate) fn record_fills(
+        &mut self,
+        range: Range<usize>,
+        clip: &ClipChain,
+        ink: Option<PixelBox>,
+    ) {
+        if self.budget.error().is_some() {
+            return;
+        }
+        let mut rest = range.clone();
+        while !rest.is_empty() {
+            let fills = &self.shader_fills[rest.clone()];
+            let alike = fills
+                .iter()
+                .take_while(|fill| fill.pass() == fills[0].pass())
+                .count();
+            let stretch = rest.start..rest.start + alike;
+            rest.start = stretch.end;
+            // What a part of them reaches is measured as the segment is sealed.
+            let ink = ink.filter(|_| stretch == range);
+            self.record_measured_run(DrawRun::ShaderFill(stretch), clip, ink);
+        }
     }
 
     /// How `run` is drawn where it holds fills, which are all drawn alike.
