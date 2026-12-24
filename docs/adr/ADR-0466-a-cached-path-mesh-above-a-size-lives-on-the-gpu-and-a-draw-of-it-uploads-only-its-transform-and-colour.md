@@ -75,8 +75,8 @@ An entry becomes resident when it is hit on two consecutive ticks (ADR-0461 §2)
 count reaches `RESIDENT_MESH_VERTICES`, so a mesh drawn once, or re-tessellated by a scale that
 crosses a bucket every frame, never is. Recording is device-free: it marks the entry wanted, with
 the box of its positions, and the painter, once the frame is recorded, places what is wanted, makes
-the pages that are new and writes each mesh once (`PathCache::prepare_resident_meshes`). Where the
-ledger refuses the pages, or a mesh is larger than a page may be, those meshes are drawn baked. Each `ResidentMeshBatch` carries that box, so what sizes a layer's target or bounds a
+the pages that are new and writes each mesh once (`PathCache::prepare_resident_meshes`). A mesh the
+ledger has no page for, or one larger than a page may be, is drawn baked. Each `ResidentMeshBatch` carries that box, so what sizes a layer's target or bounds a
 pass (ADR-0482) reads a resident draw from the recording alone, before any buffer exists. The
 ledger counts the CPU half by its entry and the pages whole, and evicting the entry gives its spans
 back; a hit marks the entry
@@ -113,6 +113,7 @@ gains `uploaded_bytes`, the bytes the frame writes to buffers.
 
 - `meshes_share_their_pages` (`src/record/path_cache.rs`): two meshes lie in one pair of pages, the
   indices of the second count from where its positions start, and the pages go with the last of them.
+- `a_refused_mesh_takes_no_other_with_it`: a mesh there is no room for leaves the room to the others.
 - A counting test: a 10 000-vertex path drawn on 10 frames under 10 translations writes its
   positions once, on the second frame, and each later frame's `uploaded_bytes` for it is 40.
 - A readback test: the path drawn resident and drawn baked read back equal under a rotation and a
