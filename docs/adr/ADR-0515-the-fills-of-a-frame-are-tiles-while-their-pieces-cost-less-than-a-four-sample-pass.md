@@ -100,7 +100,7 @@ fill's anchor in tile units. A draw therefore changes its route and nothing else
 order and the generation stay, copies of one shape stay one draw, and a copy near the origin does not
 take the rounding of a far one that was drawn first. They are flattened for the largest scale of the
 entry's octave, so each scale of it has a finer curve than its own mesh would have. A fill whose copies
-come to 256 vertices is drawn by instance from the GPU at once, without the wait of ADR-0466; what is
+come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance from the GPU at once, without the wait of ADR-0466; what is
 left is placed on the CPU, less than 256 vertices for each entry, and neighbours of it are one draw. The
 sheets of the tiles are not asked for in such a frame: what waits for them is counted as memory the
 cache holds, and goes with its entry.
@@ -142,7 +142,7 @@ capacity of the largest sheet, and cutting stops there.
   would make the image depend on the frames before.
 - Bad, because a frame past the bound has cut the tiles it does not draw, once for each shape, and
   holds triangles beside them.
-- Bad, because a frame with another draw at four samples, a shaded path or an advanced blend, has that pass anyway, and its
+- Bad, because a frame with another draw at four samples, an image over a path or an advanced blend, has that pass anyway, and its
   tiles are weighed as if they saved it. Taking that into account would change the edges of every
   icon while such a draw is on screen.
 - Neutral, because a fill of a few pixels with many edges is tiles in a small frame, exact at a cost

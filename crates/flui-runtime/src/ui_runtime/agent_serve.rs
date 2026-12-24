@@ -886,6 +886,7 @@ impl Serve for method::ElementPerformAction {
         };
         let mut request = ActionRequest::new(element, params.action);
         request.value = params.value;
+        request.command = params.command;
         ctx.if_panics.set(AgentError::ResolvePanicked { element });
         let served = agent::act(
             ctx.state,

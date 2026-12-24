@@ -12,6 +12,8 @@ use flui_driver::protocol::wire::Checked;
 
 use crate::tree::{Pick, TreeKind};
 
+pub(crate) mod frame;
+
 /// A node and its properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Facts {
@@ -37,7 +39,7 @@ pub(crate) struct Property {
 }
 
 impl Property {
-    fn new(name: &str, value: impl Into<String>) -> Self {
+    pub(crate) fn new(name: &str, value: impl Into<String>) -> Self {
         Self {
             name: name.to_owned(),
             value: value.into(),

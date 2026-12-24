@@ -11,7 +11,7 @@ use crate::{
     error::Result,
     pipelines::variants::ShapeGeometry,
     record::{
-        command_ir::{DrawSegment, PathGeometry, ResidentMeshBatch, TessellatedBatch},
+        command_ir::{DrawSegment, PathFill, PathGeometry, ResidentMeshBatch, TessellatedBatch},
         path_cache::{PathCache, ResidentMesh},
         path_tiles::pages::PlacedTiles,
         vertex::Vertex,
@@ -36,6 +36,8 @@ pub(super) struct PreparedResidentMeshes<'a> {
     instances: Option<wgpu::Buffer>,
     baked: Option<BakedBatches>,
     pub(super) clips: BatchClips,
+    /// The stops of the segment's gradients, for the batches drawn in one.
+    stops: Option<wgpu::BindGroup>,
 }
 
 /// The geometry of the batches whose mesh is not on the GPU at this flush: the
@@ -181,11 +183,13 @@ impl GpuReplay {
     }
 
     /// Prepares the segment's resident batches: their clips, their 40-byte
-    /// instances and the baked geometry of those whose mesh is not on the GPU
-    /// (ADR-0466 §2).
+    /// instances, those in gradients counting their headers from the stop the
+    /// segment's own are at in the table of `stops`, and the baked geometry of
+    /// those whose mesh is not on the GPU (ADR-0466 §2).
     pub(super) fn prepare_resident_meshes<'a>(
         &mut self,
         segment: &DrawSegment,
+        (stops, base_stop): (Option<&wgpu::BindGroup>, u32),
         ctx: &mut ReplayContext<'a>,
     ) -> Result<Option<PreparedResidentMeshes<'a>>> {
         let Some(cache) = ctx.path_cache else {
@@ -218,15 +222,17 @@ impl GpuReplay {
                     ctx.device,
                     ctx.encoder.untallied(),
                     "Resident Mesh Instance Buffer",
-                    bytemuck::cast_slice(&segment.resident_mesh_instances),
+                    self.gradient_stops.rebased_paths(segment, base_stop),
                 )
                 .clone()
         });
-        // Tiles have no baked form: a batch whose entry is gone draws nothing.
+        // Tiles have no baked form, and neither has a mesh in a gradient, which a
+        // frame draws from triangles only once they are on the GPU
+        // (`DrawBatcher::settle_fills`): a batch whose entry is gone draws nothing.
         let baked = if segment
             .resident_mesh_batches
             .iter()
-            .all(|batch| batch.geometry == PathGeometry::Tiles || on_gpu(batch))
+            .all(|batch| !has_baked_form(batch) || on_gpu(batch))
         {
             None
         } else {
@@ -237,6 +243,7 @@ impl GpuReplay {
             instances,
             baked,
             clips,
+            stops: stops.cloned(),
         }))
     }
 
@@ -292,6 +299,7 @@ impl GpuReplay {
         let mut bound = BoundPath::default();
         let mut instances_bound = false;
         let mut baked_bound = false;
+        let mut stops_bound = false;
         // The pages of pieces, vertices and indices the last tiles drew from.
         let mut tile_pages_bound = None;
         let batches = &segment.resident_mesh_batches;
@@ -337,11 +345,19 @@ impl GpuReplay {
                 continue;
             }
             let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
-            let pipeline = match geometry {
-                DrawnPath::Mesh(ResidentGeometry::Mesh { .. }) => ShapeGeometry::Resident,
-                DrawnPath::Mesh(ResidentGeometry::Baked { .. }) => ShapeGeometry::Baked,
-                DrawnPath::Tiles { .. } => ShapeGeometry::Tiles,
+            let pipeline = match (&geometry, batch.fill) {
+                (DrawnPath::Mesh(ResidentGeometry::Baked { .. }), _) => ShapeGeometry::Baked,
+                (DrawnPath::Mesh(_), PathFill::Color) => ShapeGeometry::Resident,
+                (DrawnPath::Mesh(_), PathFill::Gradient) => ShapeGeometry::GradientResident,
+                (DrawnPath::Tiles { .. }, PathFill::Color) => ShapeGeometry::Tiles,
+                (DrawnPath::Tiles { .. }, PathFill::Gradient) => ShapeGeometry::GradientTiles,
             };
+            if batch.fill == PathFill::Gradient && !std::mem::replace(&mut stops_bound, true) {
+                let stops = prepared.stops.as_ref();
+                let stops =
+                    stops.expect("BUG: a segment with a path in a gradient packed its stops");
+                open.pass.set_bind_group(STOPS_GROUP, stops, &[]);
+            }
             bound.pipeline(pipeline, batch.pipeline_key, depth, open);
             prepared
                 .clips
@@ -390,6 +406,14 @@ impl GpuReplay {
     }
 }
 
+/// Whether `batch` can be drawn from triangles placed on the CPU.
+fn has_baked_form(batch: &ResidentMeshBatch) -> bool {
+    batch.geometry == PathGeometry::Mesh && batch.fill == PathFill::Color
+}
+
+/// The group that binds the stops of a path's gradient (`PATH_FILL_GRADIENT`).
+const STOPS_GROUP: u32 = 2;
+
 /// The group of `path_tiles.wgsl` that binds the sheet of a page's pieces.
 const SHEET_GROUP: u32 = 3;
 
@@ -415,8 +439,7 @@ fn bake_batches(
         .resident_mesh_batches
         .iter()
         .map(|batch| {
-            if batch.geometry == PathGeometry::Tiles
-                || cache.resident_mesh(batch.slot, batch.generation).is_some()
+            if !has_baked_form(batch) || cache.resident_mesh(batch.slot, batch.generation).is_some()
             {
                 return None;
             }

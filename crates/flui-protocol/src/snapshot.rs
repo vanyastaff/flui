@@ -49,7 +49,7 @@ vocabulary! {
         Description => "description",
         /// Checked, disabled, focused, focusable, expanded or selected, or a heading's level.
         State => "state",
-        /// The actions it offers.
+        /// The actions or commands it offers.
         Actions => "actions",
         /// Its bounds; reported only when the delta was asked to include them.
         Bounds => "bounds",

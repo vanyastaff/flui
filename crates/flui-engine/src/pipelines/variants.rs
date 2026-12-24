@@ -430,16 +430,39 @@ pub(crate) enum ShapeGeometry {
     /// The tiles of a fill, an instance a draw (ADR-0512). Its coverage is in its colour, so it
     /// is drawn under the modes that fold and is never isolated.
     Tiles,
+    /// [`Self::Resident`] in a gradient, of a path that [`Self::GradientTiles`] draws in a frame of
+    /// tiles: it is never isolated either.
+    GradientResident,
+    /// [`Self::Tiles`] in a gradient.
+    GradientTiles,
 }
 
 impl ShapeGeometry {
-    pub(crate) const ALL: [Self; 3] = [Self::Baked, Self::Resident, Self::Tiles];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Baked,
+        Self::Resident,
+        Self::Tiles,
+        Self::GradientResident,
+        Self::GradientTiles,
+    ];
+
+    /// Whether it draws tiles, whose pieces a sheet holds.
+    const fn has_sheet(self) -> bool {
+        matches!(self, Self::Tiles | Self::GradientTiles)
+    }
+
+    /// Whether it draws a gradient, whose stops a table holds.
+    const fn has_stops(self) -> bool {
+        matches!(self, Self::GradientResident | Self::GradientTiles)
+    }
 
     const fn sources(self) -> CoverageShaderSources {
         match self {
             Self::Baked => crate::shaders::SHAPE,
             Self::Resident => crate::shaders::SHAPE_INSTANCED,
             Self::Tiles => crate::shaders::PATH_TILES,
+            Self::GradientResident => crate::shaders::SHAPE_INSTANCED_GRADIENT,
+            Self::GradientTiles => crate::shaders::PATH_TILES_GRADIENT,
         }
     }
 
@@ -448,6 +471,8 @@ impl ShapeGeometry {
             Self::Baked => "Shape Shader",
             Self::Resident => "Instanced Shape Shader",
             Self::Tiles => "Path Tile Shader",
+            Self::GradientResident => "Instanced Gradient Shape Shader",
+            Self::GradientTiles => "Gradient Path Tile Shader",
         }
     }
 
@@ -456,6 +481,8 @@ impl ShapeGeometry {
             Self::Baked => "Specialized Shape Pipeline",
             Self::Resident => "Instanced Resident Shape Pipeline",
             Self::Tiles => "Path Tile Pipeline",
+            Self::GradientResident => "Instanced Gradient Shape Pipeline",
+            Self::GradientTiles => "Gradient Path Tile Pipeline",
         }
     }
 }
@@ -495,6 +522,9 @@ pub(crate) struct PipelineVariants {
 
     /// The layout of the sheet a fill's tiles read their pieces from (group 3).
     sheet_bind_group_layout: GroupLayout,
+
+    /// The layout of the stops of the gradient a path is drawn in (group 2).
+    stops_bind_group_layout: GroupLayout,
 }
 
 impl PipelineVariants {
@@ -537,6 +567,7 @@ impl PipelineVariants {
                 "Path Tile Sheet Layout",
                 &[crate::record::path_tiles::pages::SHEET_ENTRY],
             ),
+            stops_bind_group_layout: super::effects::gradient_bind_group_layout(gpu),
         }
     }
 
@@ -613,14 +644,23 @@ impl PipelineVariants {
     ) -> RenderPipeline {
         #[cfg(debug_assertions)]
         tracing::trace!("PipelineVariants::create_pipeline: blend={:?}", blend);
-        // The isolation mapping is group 2 whatever the geometry; a sheet of
-        // tile pieces is group 3, after a hole where nothing is isolated.
-        let has_sheet = self.geometry == ShapeGeometry::Tiles;
+        // Group 2 is the isolation mapping, or the stops of a gradient, which
+        // is never isolated; a sheet of tile pieces is group 3, after a hole
+        // where group 2 is neither.
+        let second = if isolation {
+            Some(&self.isolation_bind_group_layout)
+        } else {
+            self.geometry
+                .has_stops()
+                .then_some(&self.stops_bind_group_layout)
+        };
         let groups = [
             Some(&self.viewport_bind_group_layout),
             Some(&self.clip_bind_group_layout),
-            isolation.then_some(&self.isolation_bind_group_layout),
-            has_sheet.then_some(&self.sheet_bind_group_layout),
+            second,
+            self.geometry
+                .has_sheet()
+                .then_some(&self.sheet_bind_group_layout),
         ];
         let bound = groups
             .iter()
@@ -632,7 +672,10 @@ impl PipelineVariants {
         // their own, unblended; every other draw takes its key's assembly.
         let (shader, targets, constants) = if isolation {
             (
-                self.geometry.sources().isolation,
+                self.geometry
+                    .sources()
+                    .isolation
+                    .expect("BUG: only a mesh in one colour is isolated"),
                 isolation_targets(self.format).to_vec(),
                 [].as_slice(),
             )
@@ -650,11 +693,11 @@ impl PipelineVariants {
         let instances = || Some(crate::record::command_ir::ResidentMeshDraw::instance_layout());
         let buffers = match self.geometry {
             ShapeGeometry::Baked => vec![Some(crate::record::vertex::Vertex::layout())],
-            ShapeGeometry::Resident => vec![
+            ShapeGeometry::Resident | ShapeGeometry::GradientResident => vec![
                 Some(crate::record::command_ir::ResidentMeshDraw::position_layout()),
                 instances(),
             ],
-            ShapeGeometry::Tiles => vec![
+            ShapeGeometry::Tiles | ShapeGeometry::GradientTiles => vec![
                 Some(crate::record::path_tiles::TileVertex::layout()),
                 instances(),
             ],

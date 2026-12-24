@@ -744,6 +744,20 @@ pub(crate) fn scroll_into_view(
     Ok(outcome)
 }
 
+/// `element.perform_action` for the command `params` name, once the element is there: it need not be
+/// actionable, as it need not be for an assistive technology. A command has no other path, so a call that
+/// requires one is refused by [`choose_path`].
+pub(crate) fn command(
+    driver: &mut Driver,
+    mut params: ActParams,
+    options: &GestureOptions,
+) -> Result<ActOutcome> {
+    choose_path(driver, options.via, Forms::SEMANTIC, Player::Driver)?;
+    let within = timeout_of(driver, options);
+    params.target = resolve(driver, &params.target, within)?.into();
+    driver.agent::<method::ElementPerformAction>(params, Duration::ZERO)
+}
+
 /// `element.type_text`: give the field the focus, select what it holds when the text replaces it,
 /// then commit the text.
 ///

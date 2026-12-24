@@ -27,7 +27,7 @@ use flui_scheduler::FrameSnapshot;
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::WindowLease;
 
-use super::agent_events::ReaderWakes;
+use super::agent_events::{FrameCut, ReaderWakes, SettledFrame};
 use super::agent_held::{Frameless, Pass};
 use super::agent_inspect::StagedLayerRead;
 use super::{DrainReport, UiRuntime};
@@ -79,9 +79,23 @@ pub(crate) trait AgentSide {
     /// A running perf span takes the frames presented since its last pull.
     fn after_frame(&self, ui_runtime: &UiRuntime);
 
+    /// How far the input of `producer` and the application's code have come as its frame is
+    /// captured: what ran up to there led to it.
+    fn frame_cut(&self, producer: &PresentationState) -> FrameCut;
+
     /// `presentation` counted a frame it presented, or one it skipped: its subscribers and waits
-    /// are told of it. Only readers' wakers run, contained.
-    fn frame_counted(&self, presentation: &PresentationState, presented: bool);
+    /// are told of it, and of what the frame came to where `settled` says it. Only readers' wakers
+    /// run, contained.
+    fn frame_counted(
+        &self,
+        presentation: &PresentationState,
+        presented: bool,
+        settled: Option<&SettledFrame>,
+    );
+
+    /// Frame `number` of `presentation`, which was told as presented, was lost: that is told in
+    /// its place. Only readers' wakers run, contained.
+    fn frame_lost(&self, presentation: &PresentationState, number: u64);
 
     /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
     /// without reading settledness see what it told.
@@ -127,14 +141,15 @@ pub(crate) trait AgentSide {
     /// answered from the runtime's half at `now` alone (`SettleScope::RuntimeOnly`).
     fn answer_from_runtime_half(&self, ui_runtime: &UiRuntime, now: Instant);
 
-    /// Platform input reached `presentation`: its agent's journal records it.
+    /// Platform input reached `presentation`: its agent's journal records it. Answers how far
+    /// the journal had come before.
     fn journal_input(
         &self,
         ui_runtime: &UiRuntime,
         presentation: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    );
+    ) -> u64;
 
     /// The runtime reports a failure `presentation` contained: its agent's log journal
     /// records it, with the text `detail` keeps. The readers it queued an event for are
@@ -224,8 +239,21 @@ impl AgentSide for AgentOwnerSide {
         ui_runtime.evaluate_agent_waits(true);
     }
 
-    fn frame_counted(&self, presentation: &PresentationState, presented: bool) {
-        presentation.emit_frame_event(presented);
+    fn frame_cut(&self, producer: &PresentationState) -> FrameCut {
+        producer.frame_cut()
+    }
+
+    fn frame_counted(
+        &self,
+        presentation: &PresentationState,
+        presented: bool,
+        settled: Option<&SettledFrame>,
+    ) {
+        presentation.emit_frame_event(presented, settled);
+    }
+
+    fn frame_lost(&self, presentation: &PresentationState, number: u64) {
+        presentation.emit_lost_frame(number);
     }
 
     fn after_settlement(&self, ui_runtime: &UiRuntime) {
@@ -293,8 +321,8 @@ impl AgentSide for AgentOwnerSide {
         presentation: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    ) {
-        ui_runtime.journal_input(presentation, input, injected);
+    ) -> u64 {
+        ui_runtime.journal_input(presentation, input, injected)
     }
 
     fn journal_failure(

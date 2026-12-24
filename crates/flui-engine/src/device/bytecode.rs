@@ -288,7 +288,7 @@ impl Bytecode {
     /// The bytecode of the stages of a pipeline of `descriptor` that binds `groups`.
     pub(super) fn stages(
         &self,
-        groups: &[Group],
+        groups: &[Group<'_>],
         descriptor: &PipelineDescriptor<'_>,
     ) -> Result<Stages, LeftToWgpu> {
         let multisampled = descriptor.multisample.count > 1;

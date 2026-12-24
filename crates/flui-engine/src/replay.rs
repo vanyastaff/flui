@@ -813,6 +813,10 @@ impl GpuReplay {
                 });
             };
 
+            // Its uniform and its group, which binds up to seven resources.
+            ctx.resources
+                .reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+
             (|| -> crate::error::Result<bool> {
                 let pass_target = match &offscreen {
                     Some((tex, _, _)) => RenderTarget::sampleable(tex.view(), tex.texture()),

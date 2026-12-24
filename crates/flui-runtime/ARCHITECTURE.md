@@ -1563,13 +1563,23 @@ is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManyS
 `busy`, retry `soon`). Only events after the registration are delivered, never a replay.
 `input.entry_added` comes from the input journal (above); `window.opened` and
 `window.announcement_added` are accepted as filters and not emitted yet (the second comes from the
-announcement fan-out); `time_us` of a `window.frame` is not filled yet. Pinned by
-`src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
+announcement fan-out). Pinned by `src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
 window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
 and the agent service streams it from one bounded log of the application's events, which
 `Service::code_reloaded` feeds and each such cursor reads from where it subscribed, with an
 `events.gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
 `tests/contracts/agent_service.rs`).
+
+A `window.frame` says what the frame took (`FrameWork`) and what led to it: the entries of the input
+journal, and the part of the application's trail, that came since the last frame that presented and
+before this one was painted. Where the two logs stood is noted as the frame is painted (`FrameCut`)
+and told with the sink's verdict, so what runs while a frame waits in a raster thread's queue is the
+next frame's; so is a pointer's input that waits for a frame to show the tree it is for, and what
+came after it. A frame that was not shown leaves what led to it to the next one as well. One that the
+GPU reports lost after it was told as presented (ADR-0460 §1) is told again under its own number, as
+one that was not, and its causes go to the next one unless a later frame has shown them. The event
+names spans and copies neither log: whoever watches the frames reads one with `app.trail` or
+`input.journal`.
 
 **Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for

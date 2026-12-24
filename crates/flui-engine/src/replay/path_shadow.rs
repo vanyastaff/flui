@@ -245,9 +245,10 @@ impl GpuReplay {
                 .and_then(|texels| texels.checked_mul(taps))
                 .ok_or(Error::PreparedResourceOverflow)?;
             ctx.resources.admit_effect_work(work)?;
-            ctx.resources
-                .reserve_prepared(crate::device::domain::PreparedCost::objects(5))?;
         }
+        // Three buffers of uniforms and three groups, which bind seven resources.
+        ctx.resources
+            .reserve_prepared(crate::device::domain::PreparedCost::objects(5))?;
 
         let ReplayContext {
             device,

@@ -14,6 +14,8 @@ use flui_protocol::session::RunMark;
 use flui_protocol::window::Screenshot;
 use serde_json::{Value, json};
 
+use crate::trace::HANDLES;
+
 mod arguments;
 pub mod schema;
 mod text;
@@ -22,7 +24,7 @@ pub(crate) use arguments::COVERED_BY;
 #[cfg(all(feature = "mcp", any(unix, windows)))]
 pub(crate) use arguments::SINCE;
 pub use arguments::{Arguments, qualify_refusal};
-use schema::Shape;
+use schema::{Property, Shape};
 
 /// One method of the table.
 #[non_exhaustive]
@@ -105,11 +107,31 @@ impl Row {
         (self.text)()?(answer, page).ok()
     }
 
-    /// Whether the method has the parameter `name`.
-    pub(crate) fn takes(&self, name: &str) -> bool {
+    /// Whether the method has the parameter `name`, and it `is` so.
+    fn has_param(&self, name: &str, is: impl Fn(&Property<'_>) -> bool) -> bool {
         Shape::root(&self.params_schema())
             .properties()
-            .any(|property| property.name == name)
+            .any(|property| property.name == name && is(&property))
+    }
+
+    /// Whether the method has the parameter `name`.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) fn takes(&self, name: &str) -> bool {
+        self.has_param(name, |_| true)
+    }
+
+    /// Whether a call is of one window: a front end names the app's only one where the caller
+    /// names none.
+    pub(crate) fn needs_window(&self) -> bool {
+        self.has_param("window", |window| window.required)
+    }
+
+    /// Whether the method's `since` is the number of an entry in a journal of a window, which
+    /// says nothing of the run it is of. An entry of the app's trail is a handle, which does.
+    pub(crate) fn counts_since(&self) -> bool {
+        self.has_param(arguments::SINCE, |since| {
+            !since.shape.name.is_some_and(|name| HANDLES.contains(&name))
+        })
     }
 
     /// Writes `window` where `params` need one and name none, and says whether there is such a
@@ -120,11 +142,7 @@ impl Row {
         let Some(object) = params.as_object_mut() else {
             return false;
         };
-        let schema = self.params_schema();
-        let needs = Shape::root(&schema)
-            .properties()
-            .any(|property| property.name == "window" && property.required);
-        if needs && !object.contains_key("window") {
+        if self.needs_window() && !object.contains_key("window") {
             lacking = true;
             if let Some(window) = window {
                 object.insert("window".to_owned(), Value::from(window));

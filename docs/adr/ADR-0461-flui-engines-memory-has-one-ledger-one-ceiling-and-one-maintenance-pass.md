@@ -36,7 +36,8 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §2 (the crossings a shared value may make)
 - **Revised:** 2026-12-23: the clip masks of the last draws are a cache too, of eight draws (§1, §2,
-  [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6)
+  [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6);
+  2026-12-24: §6, what a device takes before a frame asks
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
   `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`
   (<https://developer.android.com/reference/android/content/ComponentCallbacks2>) and AOSP HWUI
@@ -332,6 +333,44 @@ devtools capture and timeline read them back. `GpuContext::memory()` and
 frame's report cannot show: it is taken after the next frame filled the caches again.
 `RasterCounters::recording_cache_bytes` went.
 
+### §6. What a device takes before a frame asks
+
+The ledger counts what the engine asks for. A Direct3D 12 or Vulkan device takes more than that ahead, by two numbers
+of the request for it, the same for a window and for a capture.
+
+**Memory comes in blocks**, a run of them for each kind of memory the device tells apart. The first block of a run holds
+32 MiB, 16 MiB of memory the processor writes or reads, and each after it twice the one before, up to 256 and 128 MiB
+(`memory_blocks`). An allocation larger than the block to come has one of its own, which goes with it. A program with a
+gradient, a rounded clip and text, 1280 by 720 on Direct3D 12, by the first block (2026-12-24, medians of four runs):
+
+| First block | UHD 770, before the first frame | after the warm-up | RTX 3070 Ti, before | after |
+|---|---|---|---|---|
+| 128 MiB, wgpu's `Performance`, a million descriptors | 321 MiB | 461 MiB | 321 MiB | 494 MiB |
+| 128 MiB | 275 | 415 | 299 | 474 |
+| **32 MiB** | **122** | **222** | **154** | **284** |
+| 8 MiB | 87 | 190 | 121 | 254 |
+
+The table is of one build that differs in these two numbers alone. With layouts made as pipelines ask for them
+([ADR-0513](ADR-0513-a-pipeline-is-built-once-a-device-by-whoever-needs-it-first-and-found-in-one-table.md) §1) and what
+naga read of the shaders let go
+([ADR-0519](ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md)),
+the program holds 209 MiB on the UHD and 266 on the RTX.
+
+A window that changes its size asks for its targets anew at every frame. A capture of such frames, from 1280 by 720 to
+1875 by 1077, takes 2.6 ms a frame on the RTX with a first block of 128 or of 32 MiB, and 3.5 ms with one of 8, which
+their four-sample target does not fit in; the UHD takes 8.3 to 8.4 ms with each. So the first block is one that such a
+target fits in, and no larger. The four-sample target of a larger window is past the first block (56 MiB at 2560 by
+1440) and fits the second or the third; its resizing was not timed, nor was any on Vulkan. wgpu's `MemoryUsage`, which
+Iced asks for, begins at 8 MiB and stops at 64.
+
+**Direct3D 12 takes the room of every descriptor** as the device is created: `max_non_sampler_bindings`, a million by
+default, 32 or 64 bytes each. The engine asks for four for each of the 65 536 objects its domain prepares at most
+(`MAX_BOUND_RESOURCES`). wgpu loses the device that runs out of them, so what a draw binds for itself is admitted first:
+a fill with a shader, a layer's filters and its composite, the shadow of a path, a card of a 3D scene, a clip mask. A
+frame that would need more is refused by the domain. The widest group, of an application's program with its images,
+holds seven descriptors and is admitted as two objects. The groups made for a texture (an image, a page of glyphs, the
+levels of a mip chain) are a few for each, and the ledger bounds the textures' bytes.
+
 ### Consequences
 
 - Good, because every byte the engine keeps is counted once, where it is made or dropped, and one
@@ -406,6 +445,8 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   uploads past the hard limit are refused cleanly
   (`texture_cache_refuses_upload_past_hard_limit_without_corrupting_cache`); float images at their
   own size: `a_float_image_is_charged_at_eight_bytes_a_pixel`.
+- What a device takes ahead: `a_device_holds_little_memory_before_a_frame_asks` (both requests, by wgpu's own report) and
+  `a_frame_admits_what_its_draws_bind`. The times and the memory of a process are of a run by hand.
 - The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
   carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes
   and the overrun reach the capture and the trace).

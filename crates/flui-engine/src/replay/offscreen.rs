@@ -278,14 +278,16 @@ impl GpuReplay {
             )
         })?;
 
-        if self.filter_attachment_depth != 0 && !layer.filters.is_empty() {
+        if !layer.filters.is_empty() {
             let passes = crate::filters::color_chain::fused_pass_count(layer.filters.len());
-            let work = (tight_dim.0 as usize)
-                .checked_mul(tight_dim.1 as usize)
-                .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
-                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            ctx.resources.admit_effect_work(work)?;
-            ctx.resources.admit_foreground_target(tight_dim, passes)?;
+            if self.filter_attachment_depth != 0 {
+                let work = (tight_dim.0 as usize)
+                    .checked_mul(tight_dim.1 as usize)
+                    .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
+                    .ok_or(crate::error::Error::PreparedResourceOverflow)?;
+                ctx.resources.admit_effect_work(work)?;
+                ctx.resources.admit_foreground_target(tight_dim, passes)?;
+            }
             ctx.resources
                 .reserve_prepared(crate::device::domain::PreparedCost::objects(
                     passes

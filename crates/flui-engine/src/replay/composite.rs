@@ -164,8 +164,7 @@ impl GpuReplay {
                 },
                 table.as_ref(),
                 ctx,
-            );
-            Ok(())
+            )
         };
         if form == ClipForm::Mask
             && let Ok(unclipped_bg) =

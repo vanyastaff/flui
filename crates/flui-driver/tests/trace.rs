@@ -989,6 +989,8 @@ fn a_trace_records_the_apps_layers_only_when_asked() {
 fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
     // Strings of the wire that carry no text the app shows or the user typed.
     const KEPT: &[&str] = &[
+        // The label of the command a caller asked for, its selector as a text match is.
+        "command",
         // Handles, ids the author or the toolkit assigns (ADR-0240), and paths the caller gave.
         "artifact",
         "automation_id",

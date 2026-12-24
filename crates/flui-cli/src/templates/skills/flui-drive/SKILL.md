@@ -23,7 +23,9 @@ application does and survives the application restarting.
    `window_list` gives it.
 3. `element_tap` and `element_type_text` act on a `target`, a handle or such a locator. They wait
    until it can be acted on and answer with what ran and what changed in the tree.
-   `element_perform_action` does any other action the node lists.
+   `element_perform_action` does any other action the node lists, and a command of its own with the action
+   `command` and the label as `command`: `[commands="Archive Alice"]` is what the swipe of that row does, as
+   a screen reader offers it, so there is no gesture to aim.
 4. The lines under `ran` are the application's code the act ran, in order: the handler
    (`- handler notes::Home::build at src/lib.rs:46:26`), the signals it wrote, whether a key was
    taken, the views built again. An `effect` of `ran` alone says that the input reached the window.
@@ -62,8 +64,8 @@ application does and survives the application restarting.
 13. Before you call a change done, `app_explore` uses the application as nobody planned to, 30 seconds unless
    `seconds` says otherwise, and answers with what breaks, the steps to it and a Rust test that takes them.
    Keep that test: it fails until the failure is mended. Then ask again, for what comes after it. It starts
-   processes of its own from the sources as they are now, and does what the buttons do: name in `avoid` what
-   must not be pressed.
+   processes of its own from the sources as they are now, and does what the buttons and the `commands` do:
+   name in `avoid` what must not be done, a command as a button of its label.
 
 ## Rules
 

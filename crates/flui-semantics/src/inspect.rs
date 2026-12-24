@@ -55,6 +55,8 @@ impl Inspect for SemanticsConfiguration {
         out.field("value", &self.value()).default(&None::<&str>);
         out.field("hint", &self.hint()).default(&None::<&str>);
         out.field("tooltip", &self.tooltip()).default(&None::<&str>);
+        out.field("fallback_label", &self.fallback_label())
+            .default(&None::<&str>);
         out.field("placeholder", &self.placeholder())
             .default(&None::<&str>);
         out.field("heading_level", &self.heading_level())

@@ -19,7 +19,7 @@ use flui::view::SignalError;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect, LogicalSize};
 
 use super::{Notice, POINTED};
-use crate::desk::Desk;
+use crate::desk::{Chosen, Desk};
 use crate::subject::Scene;
 use crate::tree::{Pick, Tree};
 
@@ -203,12 +203,17 @@ impl Picture {
         is_again: bool,
     ) -> Result<(), SignalError> {
         let found = self.nodes_at(ctx, at)?;
-        let selected = self.desk.selected.peek(ctx, Clone::clone)?;
+        let chosen = self.desk.chosen.peek(ctx, Clone::clone)?;
+        let selected = chosen.and_then(|chosen| match chosen {
+            Chosen::Node(node) => Some(node),
+            Chosen::Frame(_) => None,
+        });
         let next = selected
             .filter(|_| is_again)
             .and_then(|selected| found.iter().position(|node| node.is_same_node(&selected)))
             .map_or(0, |at| (at + 1) % found.len());
-        self.desk.select(ctx, found.get(next).cloned())
+        self.desk
+            .choose(ctx, found.get(next).cloned().map(Chosen::Node))
     }
 }
 
@@ -296,7 +301,7 @@ impl StatelessView for Marks {
             })
         };
         CustomPaint::new().painter(Outlines {
-            selected: mark(self.desk.selected.get(ctx)),
+            selected: mark(self.desk.chosen_node(ctx)),
             pointed: mark(self.desk.pointed.get(ctx)),
             color: colors.primary,
             ink: colors.on_primary,

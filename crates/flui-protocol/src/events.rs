@@ -9,10 +9,12 @@
 //! missed, never a silently shortened stream. A subscription to the app's events holds nothing
 //! in a window: it is the conversation's cursor in the app's log.
 
+use crate::act::JournalSpan;
 use crate::input::JournalEntry;
 use crate::log::LogEntryAdded;
 use crate::record::{RecordEvent, RecordNativeEvent};
 use crate::reload::{CodeVersion, ProcessOutcome};
+use crate::trail::TrailSpan;
 use crate::tree::{TreeRevision, WindowId};
 
 vocabulary! {
@@ -146,7 +148,8 @@ impl Subscription {
     }
 }
 
-/// `window.frame`: a frame presented, or was skipped.
+/// `window.frame`: a frame presented, or was skipped. One that was told as presented is told again
+/// under its number, as one that was not, where the GPU reports after it that the frame was lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -158,16 +161,42 @@ pub struct FrameEvent {
     pub frame: u64,
     /// Whether it reached the screen.
     pub presented: bool,
-    /// When it presented, in microseconds of the runtime's clock.
+    /// When the backend answered that it presented, or did not, in microseconds of the runtime's
+    /// clock; absent where a lost frame is told of. The time since the end of its paint is no part
+    /// of its `work`: where the backend's present blocks, it holds the wait for the next vsync.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub time_us: Option<u64>,
+    /// What it took: next to nothing for one that shows again what its surface withheld before.
+    /// Absent where a lost frame is told of.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub work: Option<FrameWork>,
+    /// The entries of the window's input journal that were delivered since the last frame that
+    /// presented, and before this one was painted; absent when there are none. A pointer's input
+    /// that waits for a frame to show the tree it is for, and all that comes after it, led to the
+    /// frame that is painted once it was delivered.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub inputs: Option<JournalSpan>,
+    /// The part of the application's trail that was written in that time, by every window: code of
+    /// the framework's own may be all there is in it. Absent when nothing was written, and in a
+    /// build of the app that keeps no trail.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub trail: Option<TrailSpan>,
 }
 
 impl FrameEvent {
-    /// Frame `frame` of `window`, with no time recorded.
+    /// Frame `frame` of `window`, with nothing known of what it took or what led to it.
     #[must_use]
     pub const fn new(window: WindowId, frame: u64, presented: bool) -> Self {
         Self {
@@ -175,7 +204,58 @@ impl FrameEvent {
             frame,
             presented,
             time_us: None,
+            work: None,
+            inputs: None,
+            trail: None,
         }
+    }
+}
+
+/// What a frame took on the thread that builds, lays out and paints it, in microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct FrameWork {
+    /// When its build began, on the clock of [`JournalEntry::time_us`].
+    pub began_us: u64,
+    /// The whole of it, from the start of build to the end of paint: the frame time that
+    /// `perf.stop` reports.
+    pub took_us: u64,
+    /// Its build, animation ticks included.
+    pub build_us: u64,
+    /// Its layout.
+    pub layout_us: u64,
+    /// Its paint.
+    pub paint_us: u64,
+    /// The time to the window's next frame, which one that took longer missed: the display's
+    /// refresh period, or several of them where the host saves energy. Absent while the display's
+    /// rate is unknown.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub period_us: Option<u64>,
+}
+
+impl FrameWork {
+    /// Work that began at `began_us` and took `took_us`, with nothing known of its phases.
+    #[must_use]
+    pub const fn new(began_us: u64, took_us: u64) -> Self {
+        Self {
+            began_us,
+            took_us,
+            build_us: 0,
+            layout_us: 0,
+            paint_us: 0,
+            period_us: None,
+        }
+    }
+
+    /// Whether the frame took longer than `period_us`; `None` while that is unknown.
+    #[must_use]
+    pub fn is_late(&self) -> Option<bool> {
+        self.period_us.map(|period| self.took_us > period)
     }
 }
 
@@ -265,9 +345,10 @@ impl GapEvent {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum Event {
-    /// A frame presented, or was skipped.
+    /// A frame presented, or was skipped; boxed, since what it says of one is larger than most
+    /// other events.
     #[cfg_attr(feature = "serde", serde(rename = "window.frame"))]
-    WindowFrame(FrameEvent),
+    WindowFrame(Box<FrameEvent>),
     /// A window opened.
     #[cfg_attr(feature = "serde", serde(rename = "window.opened"))]
     WindowOpened(WindowEvent),

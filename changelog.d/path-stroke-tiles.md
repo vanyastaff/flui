@@ -5,8 +5,8 @@
   dashes opens no four-sample pass. A stroke keeps its place and its width below a pixel, where it was
   widened to a pixel and faded. So are the strokes of circles, ovals and arcs, dashed and bevelled
   strokes of rectangles, and rings thinner than a pixel. The dashes of a circle begin at its
-  rightmost point, as in SVG, where they began at its leftmost. Drawn as before: strokes with a
-  gradient or an image, aliased ones, those whose paint sets `Paint::shares_edges`, those in the modes
+  rightmost point, as in SVG, where they began at its leftmost. Drawn as before: strokes with an
+  image, aliased ones, those whose paint sets `Paint::shares_edges`, those in the modes
   outside `SrcOver`, `DstOver`, `SrcAtop`, `DstOut` and `Xor`, and all the strokes of a frame drawn from
   triangles because it has too many edges
   ([ADR-0520](/docs/adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).

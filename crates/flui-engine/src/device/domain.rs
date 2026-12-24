@@ -83,6 +83,9 @@ impl SubmissionSerial {
     }
 }
 
+/// How many GPU objects a device's frames prepare at once: past it a frame is refused.
+pub(crate) const MAX_PREPARED_OBJECTS: usize = 65_536;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PreparedIrLimits {
     pub(crate) cost: PreparedCost,
@@ -93,7 +96,7 @@ pub(crate) struct PreparedIrLimits {
 
 impl Default for PreparedIrLimits {
     fn default() -> Self {
-        let cost = PreparedCost::objects(65_536);
+        let cost = PreparedCost::objects(MAX_PREPARED_OBJECTS);
         Self {
             cost,
             submissions: 64,

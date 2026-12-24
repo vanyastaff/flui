@@ -91,6 +91,18 @@ pub(crate) enum AgentError {
         /// The action it does not offer.
         action: ActionName,
     },
+    /// The element offers no command of the label asked for now.
+    #[error("element {element} offers no command of that label; its `commands` are what it offers")]
+    CommandUnsupported {
+        /// The element addressed.
+        element: ElementId,
+    },
+    /// The element offers several commands of the label asked for, which nothing on the wire tells apart.
+    #[error("element {element} offers several commands of that label")]
+    CommandAmbiguous {
+        /// The element addressed.
+        element: ElementId,
+    },
     /// The element refuses interaction.
     #[error("element {element} is disabled")]
     Disabled {
@@ -334,11 +346,13 @@ impl AgentError {
             Self::NodeNotFound { issued: false, .. } | Self::UnknownHold { .. } => {
                 ErrorCode::UnknownHandle
             }
-            Self::ActionUnsupported { .. } => ErrorCode::ActionUnsupported,
+            Self::ActionUnsupported { .. } | Self::CommandUnsupported { .. } => {
+                ErrorCode::ActionUnsupported
+            }
             Self::Disabled { .. } => ErrorCode::Disabled,
             Self::InvalidArgument { .. } | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
             Self::NoMatch | Self::ScrollEnded => ErrorCode::NotFound,
-            Self::Ambiguous { .. } => ErrorCode::Ambiguous,
+            Self::Ambiguous { .. } | Self::CommandAmbiguous { .. } => ErrorCode::Ambiguous,
             Self::NotSupported { .. } => ErrorCode::NotSupported,
             Self::Malformed
             | Self::HandlerPanicked { .. }
@@ -390,6 +404,8 @@ impl AgentError {
         match self {
             Self::NodeNotFound { element, .. }
             | Self::ActionUnsupported { element, .. }
+            | Self::CommandUnsupported { element }
+            | Self::CommandAmbiguous { element }
             | Self::Disabled { element }
             | Self::HandlerPanicked { element }
             | Self::ResolvePanicked { element }
@@ -483,6 +499,8 @@ impl AgentError {
             WireActionError::ActionUnsupported { element, action } => {
                 Self::ActionUnsupported { element, action }
             }
+            WireActionError::CommandUnsupported { element } => Self::CommandUnsupported { element },
+            WireActionError::CommandAmbiguous { element } => Self::CommandAmbiguous { element },
             WireActionError::InvalidArgument { reason } => Self::InvalidArgument { reason },
             _ => Self::Malformed,
         }
@@ -1589,6 +1607,7 @@ impl UiRuntime {
             .agent_side
             .set(Some(&super::agent_side::AGENT_OWNER_SIDE));
         let window = window_of(presentation);
+        let is_first = state.dev_agent.borrow().is_none();
         let (port, collecting, trail, fresh) = {
             let mut slot = state.dev_agent.borrow_mut();
             let slot = slot.get_or_insert_with(|| {
@@ -1618,6 +1637,9 @@ impl UiRuntime {
             let trail = slot.trail.trail().clone();
             (Arc::clone(&slot.port), collecting, trail, fresh)
         };
+        if is_first {
+            state.begin_frame_cuts();
+        }
         if fresh {
             // Collection starts: no frame reported to an agent before the first vend, and the
             // tree may be a new owner's after a restart. The hub starts at what is shown, so a

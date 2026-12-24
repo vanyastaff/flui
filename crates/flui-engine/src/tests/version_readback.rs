@@ -3326,7 +3326,11 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                 path.line_to(Point::new(30.0, 16.0));
                 path.line_to(Point::new(15.0, 34.0));
                 path.close();
-                canvas.draw_path(&path, &Paint::fill(Color::WHITE).with_shader(shader));
+                let paint = Paint::fill(Color::WHITE).with_shader(shader);
+                canvas.draw_path(&path, &paint);
+                // From triangles, which one that shares its edges is drawn from.
+                canvas.translate(4.0, 3.0);
+                canvas.draw_path(&path, &paint.with_shared_edges(true));
             },
             (10.0, 20.0),
             (13.0, 26.0),

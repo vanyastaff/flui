@@ -27,7 +27,7 @@ fn window(id: u32) -> WindowId {
 
 #[test]
 fn a_server_line_is_read_by_its_keys_and_writes_back_the_same() {
-    let frame = Event::WindowFrame(FrameEvent::new(window(2), 7, true));
+    let frame = Event::WindowFrame(Box::new(FrameEvent::new(window(2), 7, true)));
     let table: &[(&str, Value, ServerLine<Value>)] = &[
         (
             "the hello",

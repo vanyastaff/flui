@@ -11,7 +11,8 @@ use tokio::sync::Notify;
 
 use crate::facts::Facts;
 use crate::reader::{Connect, Reader};
-use crate::subject::Scene;
+use crate::subject::{Code, Scene};
+use crate::timeline::{ChosenFrame, Strip};
 use crate::tree::{Listed, Pick, Stage, TreeKind};
 
 /// How the conversation with the app stands.
@@ -27,6 +28,25 @@ pub(crate) enum Status {
     Away(Arc<str>),
 }
 
+/// What a person chose, to be told all of it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Chosen {
+    /// A node of one of the trees.
+    Node(Pick),
+    /// One of the app's last frames.
+    Frame(ChosenFrame),
+}
+
+/// What the app answered of the one that was chosen.
+#[derive(Debug, Clone)]
+pub(crate) enum Said {
+    /// All that the chosen node and those of its counterparts whose trees are read say about
+    /// themselves; empty where nothing is chosen.
+    OfNode(Rc<[Facts]>),
+    /// The code that led to the frame, or why the app does not say.
+    OfFrame(ChosenFrame, Result<Rc<Code>, Arc<str>>),
+}
+
 /// The signals the panes read and write. Two desks are equal when they are the same one.
 #[derive(Debug, Clone)]
 pub(crate) struct Desk {
@@ -34,21 +54,26 @@ pub(crate) struct Desk {
     /// The name of the app.
     pub(crate) app: Signal<Arc<str>>,
     pub(crate) scene: Signal<Option<Rc<Scene>>>,
-    /// All that the selected node and those of its counterparts whose trees are read say about
-    /// themselves.
-    pub(crate) facts: Signal<Rc<[Facts]>>,
+    pub(crate) said: Signal<Said>,
+    /// The last frames of the window.
+    pub(crate) strip: Signal<Option<Strip>>,
     /// The tree that is listed.
     pub(crate) tree: Signal<TreeKind>,
     /// Which widgets are listed; the other trees are listed whole.
     pub(crate) widgets: Signal<Listed>,
     /// Whether the panes follow the app's frames.
     pub(crate) live: Signal<bool>,
+    /// Whether the strip of the frames stands still under the pointer, which could not meet a
+    /// frame of an app that is animating otherwise.
+    pub(crate) is_held: Signal<bool>,
     pub(crate) window: Signal<Option<Stage>>,
-    pub(crate) selected: Signal<Option<Pick>>,
+    pub(crate) chosen: Signal<Option<Chosen>>,
     /// The node under the pointer.
     pub(crate) pointed: Signal<Option<Pick>>,
     /// Rung when a person asked for something that has to be read.
     pub(crate) asked: Rc<Notify>,
+    /// Rung when the strip may move on.
+    pub(crate) released: Rc<Notify>,
 }
 
 impl PartialEq for Desk {
@@ -74,14 +99,17 @@ impl Desk {
             status: ctx.signal(status),
             app: ctx.signal("app".into()),
             scene: ctx.signal(None),
-            facts: ctx.signal(Rc::new([])),
+            said: ctx.signal(Said::OfNode(Rc::new([]))),
+            strip: ctx.signal(None),
             tree: ctx.signal(TreeKind::Widgets),
             widgets: ctx.signal(Listed::Own),
             live: ctx.signal(true),
+            is_held: ctx.signal(false),
             window: ctx.signal(None),
-            selected: ctx.signal(None),
+            chosen: ctx.signal(None),
             pointed: ctx.signal(None),
             asked: Rc::new(Notify::new()),
+            released: Rc::new(Notify::new()),
         };
         let reading = hands.map(|((background, timer), tasks)| {
             let reader = Reader::new(desk.clone(), background, timer, ctx.writer_source());
@@ -110,17 +138,36 @@ impl Desk {
     ) -> Result<(), SignalError> {
         self.window.set(ctx, Some(window))?;
         self.pointed.set(ctx, None)?;
-        self.select(ctx, None)
+        self.choose(ctx, None)
     }
 
-    /// Selects `node`, or nothing.
-    pub(crate) fn select(
+    /// Chooses a node, a frame, or nothing.
+    pub(crate) fn choose(
         &self,
         ctx: &mut EventContext<'_>,
-        node: Option<Pick>,
+        chosen: Option<Chosen>,
     ) -> Result<(), SignalError> {
-        self.selected.set_if_changed(ctx, node)?;
+        self.chosen.set_if_changed(ctx, chosen)?;
         self.asked.notify_one();
+        Ok(())
+    }
+
+    /// The node that is chosen, for a view that shows where it is.
+    pub(crate) fn chosen_node(&self, ctx: &dyn BuildContext) -> Option<Pick> {
+        match self.chosen.get(ctx)? {
+            Chosen::Node(node) => Some(node),
+            Chosen::Frame(_) => None,
+        }
+    }
+
+    /// Has the strip of the frames stand still, or lets it move on.
+    pub(crate) fn hold_strip(
+        &self,
+        ctx: &mut EventContext<'_>,
+        is_held: bool,
+    ) -> Result<(), SignalError> {
+        self.is_held.set_if_changed(ctx, is_held)?;
+        self.released.notify_one();
         Ok(())
     }
 
@@ -152,6 +199,7 @@ impl Desk {
     ) -> Result<(), SignalError> {
         self.live.set(ctx, live)?;
         self.asked.notify_one();
+        self.released.notify_one();
         Ok(())
     }
 }

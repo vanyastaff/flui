@@ -41,6 +41,7 @@ use crate::held_input::HeldPointerQueue;
 use crate::occluded_frame::{AskedFrame, OccludedFrame};
 use crate::renderer_binding::RenderingBinding;
 use crate::semantics_host::SemanticsHost;
+use crate::ui_runtime::SettledFrame;
 use crate::ui_runtime::text_preparation::TextPreparation;
 
 mod accessibility;
@@ -57,6 +58,8 @@ mod motion;
 mod segment;
 mod tracks;
 pub(crate) mod window_pace;
+
+pub(crate) use frame_failure::RECENT_SHOWN_CAP;
 
 fn format_millis(duration: Duration) -> String {
     format!("{:.1}ms", duration.as_secs_f64() * 1_000.0)
@@ -643,6 +646,9 @@ pub struct PresentationState {
     frames_rendered: Cell<u64>,
     /// Frames dropped due to surface errors. See [`Self::frames_rendered`].
     frames_dropped: Cell<u64>,
+    /// The frames that are in both counts: rendered by their verdict, and lost by a fault the GPU
+    /// reported after it.
+    frames_counted_twice: Cell<u64>,
     /// Consecutive frames this presentation produced and handed to the
     /// backend that the backend could not put on screen, reset by a frame
     /// that presents or finds no damage and when the window is shown again
@@ -973,21 +979,41 @@ impl PresentationState {
         self.frames_dropped.get()
     }
 
-    /// Record a successfully presented frame.
-    pub(crate) fn record_frame_rendered(&self) {
+    /// Record a successfully presented frame, and tell the agents what it came to.
+    pub(crate) fn record_frame_rendered(&self, settled: &SettledFrame) {
         self.frames_rendered.set(self.frames_rendered.get() + 1);
-        self.tell_agents_of_frame(true);
+        self.tell_agents_of_frame(true, Some(settled));
     }
 
-    /// Record a frame dropped due to a surface error.
-    pub(crate) fn record_frame_dropped(&self) {
+    /// Record a frame dropped due to a surface error, and tell the agents what it came to.
+    pub(crate) fn record_frame_dropped(&self, settled: &SettledFrame) {
         self.frames_dropped.set(self.frames_dropped.get() + 1);
-        self.tell_agents_of_frame(false);
+        self.tell_agents_of_frame(false, Some(settled));
     }
 
-    fn tell_agents_of_frame(&self, presented: bool) {
+    /// Record that a frame was lost after its verdict said it was shown: the one that was counted
+    /// as `number`, or one that had changed nothing and was not counted.
+    pub(crate) fn record_frame_lost(&self, number: Option<u64>) {
+        self.frames_dropped.set(self.frames_dropped.get() + 1);
+        let Some(number) = number else {
+            self.tell_agents_of_frame(false, None);
+            return;
+        };
+        self.frames_counted_twice
+            .set(self.frames_counted_twice.get() + 1);
         if let Some(agent) = self.agent_side.get() {
-            agent.frame_counted(self, presented);
+            agent.frame_lost(self, number);
+        }
+    }
+
+    /// The number of the last frame that was presented or dropped.
+    pub(crate) fn last_frame_number(&self) -> u64 {
+        self.frames_rendered() + self.frames_dropped() - self.frames_counted_twice.get()
+    }
+
+    fn tell_agents_of_frame(&self, presented: bool, settled: Option<&SettledFrame>) {
+        if let Some(agent) = self.agent_side.get() {
+            agent.frame_counted(self, presented, settled);
         }
     }
 

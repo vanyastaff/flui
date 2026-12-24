@@ -94,7 +94,7 @@ fn published_role(role: SemanticsRole, label: bool) -> accesskit::Role {
         label: label.then(|| "label".into()),
         ..Default::default()
     };
-    resolve_role(&attrs)
+    resolve_role(&attrs, 0)
 }
 
 /// ADR-0095's "Mapping pinned": every semantics role reads as a wire role
@@ -348,6 +348,12 @@ fn every_wire_action_routes_to_a_semantics_action() {
             ActionName::ShowContextMenu,
             Ak::ShowContextMenu,
             SemanticsAction::ShowContextMenu,
+        ),
+        // Nor a command: the request is AccessKit's `CustomAction` with the id its label stands for.
+        (
+            ActionName::Command,
+            Ak::CustomAction,
+            SemanticsAction::CustomAction,
         ),
     ];
 
@@ -772,6 +778,152 @@ fn set_value_reaches_the_handler_with_its_payload() {
     }
 }
 
+/// A node lists the commands an assistive technology is offered there, by their labels, and the one asked
+/// for by its label reaches its own handler: the one done is the one read, whatever came before it.
+#[test]
+fn a_command_is_read_and_done_by_its_label() {
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    let says = |what: &'static str| -> crate::SemanticsActionHandler {
+        let done = Rc::clone(&done);
+        Rc::new(move |_| done.borrow_mut().push(what))
+    };
+    f.add(Some(root), 2, |c| {
+        c.set_label("Alice");
+        c.add_action(SemanticsAction::Click, noop());
+        c.add_custom_action("Archive Alice", says("archive"));
+        c.add_custom_action("Pin \"Alice\"", says("pin"));
+        c.add_custom_action("Mute", says("one mute"));
+        c.add_custom_action("Mute", says("another"));
+    });
+    f.add(Some(root), 3, |c| {
+        c.set_label("Bob");
+        c.add_custom_action("Archive Bob", says("bob"));
+        c.set_blocks_user_actions(true);
+    });
+    f.add(Some(root), 4, |c| {
+        c.set_label("Carol");
+        c.add_custom_action("Archive Carol", says("carol"));
+        c.set_enabled(Some(false));
+    });
+    // One that is nothing else by itself is a group, which is not looked through.
+    f.add(Some(root), 5, |c| {
+        c.add_custom_action("Undo", says("undo"));
+    });
+    // Where it offers nothing it is looked through.
+    f.add(Some(root), 6, |c| {
+        c.add_custom_action("Redo", says("redo"));
+        c.set_blocks_user_actions(true);
+    });
+
+    let alice = f.only(e(2));
+    assert_eq!(
+        alice.commands,
+        ["Archive Alice", "Pin \"Alice\"", "Mute", "Mute"]
+    );
+    assert_eq!(alice.actions, [ActionName::Invoke], "none is an action");
+    assert!(f.only(e(3)).commands.is_empty(), "nothing is offered there");
+    let unnamed = f.only(e(5));
+    assert_eq!(
+        (unnamed.role, unnamed.commands),
+        (Role::Group, vec!["Undo".to_owned()])
+    );
+
+    let asked = |element, label: &str| {
+        let request = ActionRequest::command(element, label);
+        let resolved = f.owner.resolve_wire_action(&request)?;
+        f.owner
+            .resolve_action(resolved)
+            .expect("the owner routes what the wire resolved")
+            .invoke();
+        Ok(())
+    };
+    asked(e(2), "Pin \"Alice\"").expect("it is offered");
+    asked(e(2), "Archive Alice").expect("it is offered");
+    assert_eq!(*done.borrow(), ["pin", "archive"]);
+
+    let unsupported = |element| Err(WireActionError::CommandUnsupported { element });
+    assert_eq!(asked(e(2), "archive alice"), unsupported(e(2)));
+    assert_eq!(asked(e(3), "Archive Bob"), unsupported(e(3)));
+    assert_eq!(
+        asked(e(4), "Archive Carol"),
+        Err(WireActionError::Disabled { element: e(4) })
+    );
+    let refused = |request: ActionRequest| {
+        let answer = f.owner.resolve_wire_action(&request);
+        assert!(
+            matches!(answer, Err(WireActionError::InvalidArgument { .. })),
+            "{request:?}: {answer:?}"
+        );
+    };
+    assert_eq!(
+        asked(e(2), "Mute"),
+        Err(WireActionError::CommandAmbiguous { element: e(2) })
+    );
+    assert_eq!(
+        asked(e(6), "Redo"),
+        Err(WireActionError::NotFound { element: e(6) })
+    );
+    refused(ActionRequest::new(e(2), ActionName::Command));
+    let mut both = ActionRequest::command(e(2), "Archive Alice");
+    both.value = Some("now".to_owned());
+    refused(both);
+    let mut click = ActionRequest::new(e(2), ActionName::Invoke);
+    click.command = Some("Archive Alice".to_owned());
+    refused(click);
+    assert_eq!(done.borrow().len(), 2, "nothing else was done");
+}
+
+/// What a request lacks or holds too much of is told before the element is looked at, so the answer
+/// does not change with what the tree shows.
+#[test]
+fn a_request_of_the_wrong_shape_is_told_so_whatever_the_element_is() {
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    f.add(Some(root), 2, |c| {
+        c.set_label("Send");
+        c.set_enabled(Some(false));
+        c.add_action(SemanticsAction::Click, noop());
+    });
+    let value = Some("now".to_owned());
+    let command = Some("Archive Alice".to_owned());
+    for element in [e(1), e(2), e(40)] {
+        for (action, value, command) in [
+            (ActionName::Invoke, None, command.clone()),
+            (ActionName::Invoke, value.clone(), None),
+            (ActionName::SetValue, None, None),
+            (ActionName::SetValue, value.clone(), command.clone()),
+            (ActionName::Command, None, None),
+            (ActionName::Command, value.clone(), command.clone()),
+        ] {
+            let mut request = ActionRequest::new(element, action);
+            request.value = value;
+            request.command = command;
+            let answer = f.owner.resolve_wire_action(&request);
+            assert!(
+                matches!(answer, Err(WireActionError::InvalidArgument { .. })),
+                "{request:?}: {answer:?}"
+            );
+        }
+    }
+}
+
+/// The root of a window is the window whatever it offers, and offers it as any element does.
+#[test]
+fn a_root_with_commands_is_the_window_still() {
+    for is_barred in [false, true] {
+        let mut f = Fixture::new();
+        f.add(None, 1, |c| {
+            c.add_custom_action("Undo", noop());
+            c.set_blocks_user_actions(is_barred);
+        });
+        let root = f.only(e(1));
+        assert_eq!(root.role, Role::Window, "barred: {is_barred}");
+        assert_eq!(root.commands.len(), usize::from(!is_barred));
+    }
+}
+
 /// What one node publishes for `set_value`: a text value, a numeric range,
 /// and which handlers it registers.
 struct ValueShape {
@@ -1163,18 +1315,19 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
 }
 
 /// A heading whose level changed, and a node of no selection role whose selection changed, are
-/// reported as a change of state.
+/// reported as a change of state, and a command that came as one of its actions.
 #[test]
 fn a_changed_level_or_selection_is_a_change_of_state() {
     use crate::properties::HeadingLevel;
     use flui_protocol::snapshot::ChangedField;
 
     type Configure = fn(&mut SemanticsConfiguration);
-    let rows: [(&str, Configure, Configure); 2] = [
+    let rows: [(&str, Configure, Configure, ChangedField); 3] = [
         (
             "a heading's level",
             |c| c.set_heading_level(HeadingLevel::H1),
             |c| c.set_heading_level(HeadingLevel::H2),
+            ChangedField::State,
         ),
         (
             "a label's selection",
@@ -1186,9 +1339,19 @@ fn a_changed_level_or_selection_is_a_change_of_state() {
                 c.set_label("Home");
                 c.set_selected(true);
             },
+            ChangedField::State,
+        ),
+        (
+            "what a row offers",
+            |c| c.set_label("Alice"),
+            |c| {
+                c.set_label("Alice");
+                c.add_custom_action("Archive", noop());
+            },
+            ChangedField::Actions,
         ),
     ];
-    for (name, before, after) in rows {
+    for (name, before, after, field) in rows {
         let snapshot = |configure: Configure| {
             let mut f = Fixture::new();
             let root = f.add(None, 1, |_| {});
@@ -1203,7 +1366,7 @@ fn a_changed_level_or_selection_is_a_change_of_state() {
             .iter()
             .map(|change| (change.node.id, change.changed.clone()))
             .collect();
-        assert_eq!(changed, [(e(2), vec![ChangedField::State])], "{name}");
+        assert_eq!(changed, [(e(2), vec![field])], "{name}");
     }
 }
 

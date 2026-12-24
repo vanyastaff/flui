@@ -738,7 +738,8 @@ impl Serve for method::RecordingStart {
             drop(unheld);
             return Answer::Now(Err(AgentError::LeaseEnded));
         }
-        Answer::Now(Ok(Recording::new(ctx.window, number, header)))
+        let recorded_as = ctx.state.window_id().get().get();
+        Answer::Now(Ok(Recording::new(ctx.window, number, recorded_as, header)))
     }
 }
 

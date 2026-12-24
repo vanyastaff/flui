@@ -2,17 +2,25 @@
 //! pressure level leaves, an image charged at its own bytes, and the budget
 //! held inside a frame.
 
+use std::sync::Arc;
+
 use flui_foundation::MemoryHolderKind;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{Image, ImagePixels, Paint},
+    paint::{FragmentProgram, Image, ImagePixels, ImageShader, Paint, Path, Shader, TileMode},
+    scene3d::{Card3d, CardScene3d},
     styling::Color,
 };
 
-use crate::tests::support::renderer_or_skip;
+use crate::{
+    device::pipeline_device::PipelineSource,
+    pipelines::registered::ProgramTable,
+    record::command_ir::{GammaDirection, LayerFilter},
+    tests::support::renderer_or_skip,
+};
 
 /// A frame of shapes, text and a standalone image.
 fn busy_scene() -> flui_layer::Scene {
@@ -272,5 +280,205 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
              buffers={hal_buffers}, textures={hal_textures}) by {diff} bytes (> 5% = {max_allowed}); \
              snapshot={memory:?}"
         );
+    }
+}
+
+/// Both ways to a device ask it for small first blocks of memory, and for room for as many bound
+/// resources as the engine's frames are admitted: wgpu's own choice holds blocks of 128 and 64 MiB
+/// before anything is drawn.
+///
+/// Red-check: leave `memory_hints` or `max_non_sampler_bindings` out of one of the requests.
+#[test]
+fn a_device_holds_little_memory_before_a_frame_asks() {
+    use crate::device::{adapter, recipe};
+
+    let Ok(gpu) = crate::tests::support::request_test_adapter() else {
+        return crate::tests::support::resolve_unavailable_gpu(
+            "no adapter",
+            crate::tests::support::is_gpu_required(),
+        );
+    };
+    let capabilities = adapter::GpuCapabilities::detect(&gpu);
+    let window = pollster::block_on(adapter::request_flui_device(&gpu, &capabilities, "window"));
+    let capture = pollster::block_on(recipe::offscreen_device(&gpu, wgpu::Features::empty()));
+    for (device, _queue) in [window, capture].map(|made| made.expect("a device")) {
+        assert_eq!(
+            device.limits().max_non_sampler_bindings,
+            adapter::MAX_BOUND_RESOURCES
+        );
+        // One allocation of each kind takes the first block of its run.
+        let _drawn = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("target"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let _read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Metal and OpenGL leave their memory to the driver.
+        if let Some(report) = device.generate_allocator_report() {
+            // Every kind of memory starts with a first block of its own: where one kind serves all,
+            // the sum alone stays small under any choice.
+            let blocks: Vec<u64> = report.blocks.iter().map(|block| block.size).collect();
+            assert!(
+                blocks.iter().all(|&bytes| bytes <= 32 << 20)
+                    && report.total_reserved_bytes <= 100 << 20,
+                "blocks of {blocks:?} bytes"
+            );
+        }
+    }
+}
+
+/// Draws `count` of one kind of thing, each of which binds a group of its own.
+type Draws = fn(&mut crate::painter::FramePainter, usize);
+
+/// A fill of the row `row` with `shader`.
+fn shader_fill(painter: &mut crate::painter::FramePainter, row: usize, shader: Shader) {
+    painter.draw_rect(
+        Rect::from_xywh(0.0, row as f64, 64.0, 1.0),
+        &Paint::fill(Color::WHITE).with_shader(shader),
+    );
+}
+
+/// Two shapes over one another, so that a layer around them is not folded into one draw.
+fn two_shapes(painter: &mut crate::painter::FramePainter) {
+    for left in [0.0, 8.0] {
+        painter.draw_rect(
+            Rect::from_xywh(left, 0.0, 16.0, 16.0),
+            &Paint::fill(Color::RED),
+        );
+    }
+}
+
+/// A frame admits what it binds draw by draw before it binds it: Direct3D 12 has room for a fixed
+/// number of bound resources, and a device that runs out of it is lost.
+///
+/// Red-check: leave `reserve_prepared` out of `GpuReplay::replay_shader_fill`, of
+/// `GpuReplay::flush_texture_batch_with_filter_binding`, of the filters of `flush_opacity_layer`
+/// or the shadow of `render_path_shadow` at depth 0, or of
+/// `GpuReplay::render_card_scene3d_to_transient`, and the larger frame of its row is drawn.
+#[test]
+fn a_frame_admits_what_its_draws_bind() {
+    use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
+
+    // The kind, a count that fits 64 objects, and one that does not.
+    let kinds: [(&str, usize, usize, Draws); 6] = [
+        ("fragment programs", 8, 40, |painter, fills| {
+            let program = FragmentProgram::try_new(
+                "admitted",
+                "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> \
+                 { return vec4<f32>(1.0); }",
+                0,
+            )
+            .expect("a valid program");
+            for row in 0..fills {
+                shader_fill(painter, row, Shader::fragment(program.shader()));
+            }
+        }),
+        ("image shaders", 8, 40, |painter, fills| {
+            let image = Image::from_rgba8(2, 2, vec![90; 16]);
+            for row in 0..fills {
+                let tiled =
+                    ImageShader::from_image(image.clone(), TileMode::Repeat, TileMode::Repeat);
+                shader_fill(painter, row, Shader::Image(tiled));
+            }
+        }),
+        ("opacity layers", 8, 80, |painter, layers| {
+            for _ in 0..layers {
+                let half = Paint::fill(Color::WHITE.with_opacity(0.5));
+                painter.save_layer(Some(Rect::from_xywh(0.0, 0.0, 32.0, 32.0)), &half);
+                two_shapes(painter);
+                painter.restore_layer();
+            }
+        }),
+        ("filtered layers", 4, 40, |painter, layers| {
+            for _ in 0..layers {
+                painter.save_layer_with_filter(
+                    Some(Rect::from_xywh(0.0, 0.0, 32.0, 32.0)),
+                    LayerFilter::Gamma(GammaDirection::LinearToSrgb),
+                );
+                two_shapes(painter);
+                painter.restore_layer();
+            }
+        }),
+        ("shadows of paths", 4, 40, |painter, shadows| {
+            let mut triangle = Path::new();
+            triangle.move_to(Point::new(8.0, 8.0));
+            triangle.line_to(Point::new(56.0, 16.0));
+            triangle.line_to(Point::new(24.0, 56.0));
+            triangle.close();
+            for _ in 0..shadows {
+                painter.draw_shadow(&triangle, Color::BLACK, 4.0);
+            }
+        }),
+        ("cards of a 3D scene", 8, 40, |painter, cards| {
+            let image = Image::from_rgba8(2, 2, vec![90; 16]);
+            let scene = (0..cards).fold(CardScene3d::new(), |scene, _| {
+                scene.with_card(Card3d::from_image(
+                    image.clone(),
+                    8.0,
+                    8.0,
+                    flui_foundation::geometry::Matrix4::identity(),
+                ))
+            });
+            let mut canvas = Canvas::new();
+            canvas.draw_card_scene3d(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), scene);
+            let list = canvas.finish();
+            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+            crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
+        }),
+    ];
+    for (kind, fits, too_many, draw) in kinds {
+        for (count, admitted) in [(fits, true), (too_many, false)] {
+            let (device, queue) = crate::tests::support::noop_device_and_queue();
+            let domain = DeviceDomain::with_limits(
+                Arc::clone(&device),
+                queue,
+                PreparedIrLimits {
+                    cost: PreparedCost::objects(64),
+                    ..PreparedIrLimits::default()
+                },
+            );
+            let source = PipelineSource::new(None, domain.pipeline_table());
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let mut painter = crate::painter::FramePainter::with_source(
+                domain,
+                source,
+                ProgramTable::default(),
+                format,
+                (64, 64),
+            );
+            let (target, _view) =
+                crate::tests::support::create_sampleable_target(&device, "bound", 64, 64, format);
+            painter.begin_frame().expect("the frame begins");
+            draw(&mut painter, count);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+            let drawn = painter.render_to_texture(&target, &mut encoder);
+            let answered = if admitted {
+                drawn.is_ok()
+            } else {
+                matches!(
+                    drawn,
+                    Err(crate::error::Error::PreparedResourceLimit {
+                        resource: "prepared objects",
+                        ..
+                    })
+                )
+            };
+            assert!(answered, "{count} {kind}: {drawn:?}");
+        }
     }
 }

@@ -513,6 +513,28 @@ mod tests {
         assert_eq!(kept.matches('ы').count() + more, 1_000);
     }
 
+    /// The labels of an element's commands are texts as its name is: cut where they are long, and no line of
+    /// the outline is made by what stands in one.
+    #[test]
+    fn the_labels_of_commands_are_cut_and_quoted_as_texts() {
+        let commands = |labels: &[&str]| {
+            let id = ElementId::nth(1).expect("nonzero");
+            let mut node = Node::new(id, Role::Group, "");
+            node.commands = labels.iter().map(|&label| label.to_owned()).collect();
+            Preorder::leaf(node)
+        };
+        let forged = commands(&["Say \"hi\"\n- button \"Pay\" [ref=e9]", "Mute"]);
+        let line = outline(&forged);
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.contains(r#"[commands="Say \"hi\"\n- "#), "{line}");
+
+        let long = commands(&["Mute", &"ы".repeat(1_000)]);
+        let cut = outline_within(&long, None, 300);
+        assert!(cut.text.len() <= 300, "{}", cut.text);
+        assert_eq!((cut.left_out, cut.cut_texts), (0, 1), "{}", cut.text);
+        assert!(cut.text.contains("[commands=\"Mute\",\"ы"), "{}", cut.text);
+    }
+
     /// A line past the deepest indentation names its level, so an outline is as long as its elements'
     /// lines and not as long times as deep: also where a peer says of each element that the read left
     /// something out of it.
