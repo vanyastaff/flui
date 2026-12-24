@@ -291,6 +291,7 @@ impl WidgetsApp {
         let explicit = self.locale.as_ref().map(std::slice::from_ref);
         let resolved = |preferred: Option<&[Locale]>, declared: Option<&[Locale]>| {
             let preferred = explicit.or(preferred);
+            let declared = declared.filter(|locales| !locales.is_empty());
             match self.supported_locales.as_deref().or(declared) {
                 Some(supported) => basic_locale_list_resolution(preferred, supported),
                 None => basic_locale_list_resolution(preferred, &[Locale::en_us()]),

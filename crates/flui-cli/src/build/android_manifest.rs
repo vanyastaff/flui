@@ -327,6 +327,17 @@ mod tests {
         );
         let without = render(&FACTS, &Declarations::default());
         assert!(!without.contains("<uses-permission"), "{without}");
+        let unnamed = ManifestFacts {
+            names_languages: false,
+            ..FACTS
+        };
+        let named = "        android:localeConfig=\"@xml/flui_locales\"\n";
+        assert!(without.contains(named), "{without}");
+        assert_eq!(
+            render(&unnamed, &Declarations::default()),
+            without.replace(named, ""),
+            "without languages the manifest names no list of them and lacks nothing else"
+        );
 
         let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../flui-native");
         let dex: Vec<(&str, &Path)> = declarations.android_dex().collect();

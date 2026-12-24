@@ -69,12 +69,14 @@ fn the_declared_languages_are_the_supported_ones() {
 
     let locale = |tag: &str| tag.parse::<Locale>().expect("a tag");
     let (probe, captured) = capture(|ctx| (Localizations::locale_of(ctx), Directionality::of(ctx)));
-    for (declared, own, expected) in [
+    let cases: [(Option<&[&str]>, Option<&str>, &str); 5] = [
         (None, None, "en-US"),
-        (Some(["fr", "ar"]), None, "ar"),
-        (Some(["fr", "de"]), None, "fr"),
-        (Some(["fr", "ar"]), Some("de"), "de"),
-    ] {
+        (Some(&[]), None, "en-US"),
+        (Some(&["fr", "ar"]), None, "ar"),
+        (Some(&["fr", "de"]), None, "fr"),
+        (Some(&["fr", "ar"]), Some("de"), "de"),
+    ];
+    for (declared, own, expected) in cases {
         let app = WidgetsApp::new(probe.clone());
         let app = match own {
             Some(own) => app.supported_locales(vec![locale(own)]),
@@ -82,7 +84,7 @@ fn the_declared_languages_are_the_supported_ones() {
         };
         let data = MediaQueryData {
             preferred_locales: Some(vec![locale("ar-EG")].into()),
-            application_locales: declared.map(|tags| tags.map(locale).into()),
+            application_locales: declared.map(|tags| tags.iter().map(|tag| locale(tag)).collect()),
             ..MediaQueryData::default()
         };
         let _mounted = mount(MediaQuery::new(data, app));
