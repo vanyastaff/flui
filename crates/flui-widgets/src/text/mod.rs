@@ -3,6 +3,7 @@
 
 mod animated_default_text_style;
 mod default_text_style;
+mod edit_history;
 mod linked_text;
 mod primary_selection;
 mod rich_text;

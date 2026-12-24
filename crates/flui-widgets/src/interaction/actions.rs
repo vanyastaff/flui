@@ -33,6 +33,7 @@ use flui_interaction::focus::{
     FocusManager, FocusNode, FocusNodeRegistration, KeyEventResult, NodeContext,
 };
 use flui_platform::TargetPlatform;
+use flui_platform::input::keyboard::NamedKey;
 use flui_view::element::ElementKind;
 
 use flui_view::prelude::*;
@@ -853,3 +854,48 @@ impl Intent for PasteTextIntent {}
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SelectAllTextIntent;
 impl Intent for SelectAllTextIntent {}
+
+/// Undo or redo an edit of the focused field. Bound to Ctrl+Z and to Ctrl+Shift+Z and Ctrl+Y by
+/// [`DefaultFocusTraversal`](super::shortcuts::DefaultFocusTraversal), to Cmd+Z and Cmd+Shift+Z on
+/// Apple platforms. With nothing to undo the key is not consumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an edit is taken back or made again"
+)]
+pub enum TextHistoryIntent {
+    /// Take the newest edit back.
+    Undo,
+    /// Make the edit taken back last again.
+    Redo,
+}
+impl Intent for TextHistoryIntent {}
+
+/// What a Control chord of the Cocoa text system does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppleTextKey {
+    /// What this key does.
+    Named(NamedKey),
+    /// The caret goes a character on in the text, whichever way it reads.
+    Step { forward: bool },
+    /// The caret goes to an end of its paragraph.
+    ParagraphEnd { forward: bool },
+    /// The rest of the paragraph is taken out.
+    Kill,
+    /// What `Kill` took out is put back.
+    Yank,
+    /// The characters around the caret swap.
+    Transpose,
+    /// A line break goes after the caret.
+    OpenLine,
+}
+
+/// A Control chord of the Cocoa text system, which the focused field answers.
+/// Bound on macOS and iOS by [`DefaultFocusTraversal`](super::shortcuts::DefaultFocusTraversal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AppleTextKeyIntent {
+    pub(crate) key: AppleTextKey,
+    /// Whether a motion extends the selection.
+    pub(crate) extend: bool,
+}
+impl Intent for AppleTextKeyIntent {}
