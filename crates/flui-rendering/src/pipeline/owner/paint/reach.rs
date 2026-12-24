@@ -231,6 +231,9 @@ impl Cull {
 pub(super) enum ScopeReach {
     /// The ink passes through as it is: an opacity, a clip this module does not bound.
     Through,
+    /// A group whose composite changes all its clips show, with or without ink in it: it erases
+    /// where it drew nothing.
+    Everywhere,
     /// A clip that shows ink from this rect alone: its own, grown by the edge there.
     Clipped(Rect<f64>),
     /// The ink lands where a transform puts it.
@@ -245,6 +248,9 @@ impl ScopeReach {
     /// `edge` wide, does.
     pub(super) fn of(scope: &FragmentScope, origin: Offset, edge: Edge) -> Self {
         match scope {
+            FragmentScope::Opacity(group) if group.composite().reaches_past_its_content() => {
+                Self::Everywhere
+            }
             FragmentScope::Opacity(_) => Self::Through,
             FragmentScope::Clip(clip) => match clip {
                 PaintClip::Rect { rect, behavior } if *behavior != Clip::None => {
@@ -281,7 +287,7 @@ impl ScopeReach {
     /// What stays visible inside the scope, of what `outside` left.
     pub(super) fn cull(self, outside: Cull) -> Cull {
         match self {
-            Self::Through => outside,
+            Self::Through | Self::Everywhere => outside,
             Self::Clipped(seen) => outside.clipped_to(seen),
             Self::Transformed => outside.under_transform(),
             // What the scene reads of the scope it reads wherever the clips are.
@@ -293,6 +299,7 @@ impl ScopeReach {
     pub(super) fn close(self, inside: Reach) -> Reach {
         match self {
             Self::Through => inside,
+            Self::Everywhere => inside.filled(),
             Self::Clipped(seen) => inside.clipped_to(seen),
             Self::Transformed => inside.transformed(),
             Self::Pinned => Reach::Pinned,
@@ -408,6 +415,10 @@ impl FragmentReach {
                 // A scope the scene reads shows though nothing is drawn in it.
                 shown: match scope {
                     ScopeReach::Pinned => Some(Reach::Pinned),
+                    ScopeReach::Everywhere => Reach::Unbounded
+                        .shows_through(cull)
+                        .then_some(Reach::Unbounded)
+                        .or(inside.shown.map(|shown| scope.close(shown))),
                     _ => inside.shown.map(|shown| scope.close(shown)),
                 },
             });

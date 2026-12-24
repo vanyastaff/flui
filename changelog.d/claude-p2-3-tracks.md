@@ -5,7 +5,7 @@
   animation stated as a pure function of time, evaluated in closed form with no allocation, whose
   settle time is part of the value and whose `try_retarget` keeps value and velocity (ADR-0439).
   `TransformLayer::tracked` and `OpacityLayer::tracked` carry one, `TransformLayer::sample` and
-  `OpacityLayer::alpha_at` read it at a time, and `SceneVersion::tracks_settle_at` says when a
+  `OpacityLayer::composite_at` read it at a time, and `SceneVersion::tracks_settle_at` says when a
   scene's last track rests.
 - **Raster executor**: a `SceneSnapshot` that states a `cadence` is drawn at its frame's time until
   the refresh it is seen at (`TrackCadence::seen_at`), and while one of its tracks moves the executor

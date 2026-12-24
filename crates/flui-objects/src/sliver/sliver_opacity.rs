@@ -45,8 +45,8 @@ use super::pass_through;
 /// At `1.0` the child paints without a layer, and at `0.0` it does not paint.
 #[derive(Debug, Clone)]
 pub struct RenderSliverOpacity {
-    /// Opacity in `[0.0, 1.0]`.
-    opacity: f64,
+    /// The group the child is composited as.
+    group: PaintOpacity,
     /// Whether the child's semantics are published at opacity `0.0` too.
     always_include_semantics: bool,
 }
@@ -55,9 +55,8 @@ impl RenderSliverOpacity {
     /// Creates a sliver-opacity render object with the given opacity
     /// (clamped to `[0, 1]`).
     pub fn new(opacity: f64) -> Self {
-        let clamped = PaintOpacity::new(opacity).alpha();
         Self {
-            opacity: clamped,
+            group: PaintOpacity::new(opacity),
             always_include_semantics: false,
         }
     }
@@ -79,27 +78,27 @@ impl RenderSliverOpacity {
     /// Returns the current opacity in `[0.0, 1.0]`.
     #[inline]
     pub fn opacity(&self) -> f64 {
-        self.opacity
+        self.group.alpha()
     }
 
     /// Updates the opacity (clamped to `[0, 1]`) and reports its exact pipeline
     /// impact.
     pub fn set_opacity(&mut self, opacity: f64) -> flui_rendering::RenderUpdateImpact {
-        let clamped = PaintOpacity::new(opacity).alpha();
-        if self.opacity == clamped {
+        let group = PaintOpacity::new(opacity);
+        if self.group == group {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let was_layered = OpacitySample::is_layered(self.opacity);
-        let was_painted = self.opacity > 0.0;
+        let was_layered = OpacitySample::is_layered(self.group);
+        let was_hidden = self.skip_paint();
         let old_includes_semantics = self.includes_child_semantics();
-        self.opacity = clamped;
+        self.group = group;
         // An alpha that stays between the ends lands only on the `OpacityLayer` this node pushes,
         // so the frame rebuilds that layer and replays the retained output of the enclosing
         // repaint boundary.
         let mut impact = flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE;
         // At 0 the subtree is not painted and at 1 it is painted without a layer. A step to or
         // from either changes what the frame holds, and there is no layer to patch on one side.
-        if was_layered != OpacitySample::is_layered(clamped) || was_painted != (clamped > 0.0) {
+        if was_layered != OpacitySample::is_layered(group) || was_hidden != self.skip_paint() {
             impact |= flui_rendering::RenderUpdateImpact::PAINT;
         }
         if old_includes_semantics != self.includes_child_semantics() {
@@ -138,7 +137,7 @@ impl RenderSliverOpacity {
     /// Whether the child's semantics are visited: at a positive opacity, or
     /// at any opacity with [`always_include_semantics`](Self::always_include_semantics).
     fn includes_child_semantics(&self) -> bool {
-        self.always_include_semantics || self.opacity > 0.0
+        self.always_include_semantics || !self.skip_paint()
     }
 }
 
@@ -155,7 +154,7 @@ impl Inspect for RenderSliverOpacity {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        out.field("opacity", &self.opacity)
+        out.field("opacity", &self.opacity())
             .unit(Unit::Fraction)
             .default(&1.0_f64);
         out.field("always_include_semantics", &self.always_include_semantics)
@@ -191,15 +190,11 @@ impl RenderSliver for RenderSliverOpacity {
     }
 
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        if OpacitySample::is_layered(self.opacity) {
-            PaintEffects::NONE.with_opacity(PaintOpacity::new(self.opacity))
-        } else {
-            PaintEffects::NONE
-        }
+        OpacitySample::effects(self.group)
     }
 
     fn skip_paint(&self) -> bool {
-        self.opacity == 0.0
+        self.group.composite().is_hidden()
     }
 }
 

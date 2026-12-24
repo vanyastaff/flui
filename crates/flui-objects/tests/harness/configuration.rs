@@ -22,7 +22,7 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::LayerLink;
 use flui_objects::*;
 use flui_painting::paint::{
-    Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
+    BlendMode, Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
 };
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::{TextSpan, TextStyle};
@@ -330,6 +330,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             FilterLength::new(5.0),
         )))
         .child(leaf())
+    }),
+    ("RenderBlendGroup", || {
+        box_node(RenderBlendGroup::new(BlendMode::Multiply)).child(leaf())
+    }),
+    ("RenderMask", || {
+        box_node(RenderMask::new()).child(leaf()).child(leaf())
     }),
     ("RenderColorFiltered", || {
         box_node(RenderColorFiltered::new(ColorFilter::sepia())).child(leaf())

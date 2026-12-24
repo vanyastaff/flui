@@ -33,8 +33,8 @@ use flui_rendering::{
 /// ```
 #[derive(Debug, Clone)]
 pub struct RenderOpacity {
-    /// Opacity value (0.0 = transparent, 1.0 = opaque).
-    opacity: f64,
+    /// The group the child is composited as.
+    group: PaintOpacity,
     /// Whether we have a child.
     has_child: bool,
     /// Whether the child's semantics are published at opacity `0.0` too.
@@ -49,9 +49,8 @@ impl RenderOpacity {
     /// * `opacity` - Opacity value (0.0 = transparent, 1.0 = opaque). Values
     ///   outside [0.0, 1.0] are clamped.
     pub fn new(opacity: f64) -> Self {
-        let clamped = PaintOpacity::new(opacity).alpha();
         Self {
-            opacity: clamped,
+            group: PaintOpacity::new(opacity),
             has_child: false,
             always_include_semantics: false,
         }
@@ -69,7 +68,7 @@ impl RenderOpacity {
 
     /// Returns the current opacity value.
     pub fn opacity(&self) -> f64 {
-        self.opacity
+        self.group.alpha()
     }
 
     /// Sets the opacity value.
@@ -78,21 +77,21 @@ impl RenderOpacity {
     ///
     /// * `opacity` - Opacity value (0.0 = transparent, 1.0 = opaque).
     pub fn set_opacity(&mut self, opacity: f64) -> flui_rendering::RenderUpdateImpact {
-        let clamped = PaintOpacity::new(opacity).alpha();
-        if self.opacity == clamped {
+        let group = PaintOpacity::new(opacity);
+        if self.group == group {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let was_layered = OpacitySample::is_layered(self.opacity);
-        let was_painted = self.opacity > 0.0;
+        let was_layered = OpacitySample::is_layered(self.group);
+        let was_hidden = self.skip_paint();
         let old_includes_semantics = self.includes_child_semantics();
-        self.opacity = clamped;
+        self.group = group;
         // An alpha that stays between the ends lands only on the `OpacityLayer` this node pushes,
         // so the frame rebuilds that layer and replays the retained output of the enclosing
         // repaint boundary.
         let mut impact = flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE;
         // At 0 the subtree is not painted and at 1 it is painted without a layer. A step to or
         // from either changes what the frame holds, and there is no layer to patch on one side.
-        if was_layered != OpacitySample::is_layered(clamped) || was_painted != (clamped > 0.0) {
+        if was_layered != OpacitySample::is_layered(group) || was_hidden != self.skip_paint() {
             impact |= flui_rendering::RenderUpdateImpact::PAINT;
         }
         if old_includes_semantics != self.includes_child_semantics() {
@@ -132,7 +131,7 @@ impl RenderOpacity {
     /// Whether the child's semantics are visited: at a positive opacity, or
     /// at any opacity with [`always_include_semantics`](Self::always_include_semantics).
     fn includes_child_semantics(&self) -> bool {
-        self.always_include_semantics || self.opacity > 0.0
+        self.always_include_semantics || !self.skip_paint()
     }
 }
 
@@ -148,7 +147,7 @@ impl flui_foundation::inspect::Inspect for RenderOpacity {
     }
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("opacity", &self.opacity)
+        out.field("opacity", &self.opacity())
             .unit(flui_foundation::inspect::Unit::Fraction)
             .default(&1.0_f64);
         out.field("always_include_semantics", &self.always_include_semantics)
@@ -203,14 +202,10 @@ impl RenderBox for RenderOpacity {
     }
 
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        if OpacitySample::is_layered(self.opacity) {
-            PaintEffects::NONE.with_opacity(PaintOpacity::new(self.opacity))
-        } else {
-            PaintEffects::NONE
-        }
+        OpacitySample::effects(self.group)
     }
 
     fn skip_paint(&self) -> bool {
-        self.opacity == 0.0
+        self.group.composite().is_hidden()
     }
 }

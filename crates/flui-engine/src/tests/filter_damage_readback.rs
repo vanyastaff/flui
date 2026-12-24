@@ -10,8 +10,8 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipRRectLayer, ClipRectLayer, ColorFilterLayer,
-    DamageRegion, Effect, FullReason, ImageFilterLayer, Placement, Scene, SceneNodeId, SceneOp,
-    SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
+    DamageRegion, Effect, FullReason, GroupComposite, ImageFilterLayer, OpacityLayer, Placement,
+    Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
 };
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, ColorLut, ColorMatrix, FilterLength, FragmentProgram,
@@ -206,8 +206,12 @@ fn blur(sigma: f64, edges: TileMode) -> Effect {
     image(ImageFilter::blur_with_tile_mode(sigma, sigma, edges))
 }
 
-/// The filters a clip alone bounds: each writes every pixel its clip shows.
-fn bounded_by_their_clip() -> [(&'static str, Effect); 7] {
+fn group(composite: GroupComposite) -> Effect {
+    Effect::from(OpacityLayer::group(composite, Offset::ZERO))
+}
+
+/// The effects a clip alone bounds: each writes every pixel its clip shows.
+fn bounded_by_their_clip() -> [(&'static str, Effect); 8] {
     // Identity plus an offset that turns transparent black into a half red.
     let mut offset = *ColorMatrix::identity().values();
     offset[4] = 1.0;
@@ -227,6 +231,10 @@ fn bounded_by_their_clip() -> [(&'static str, Effect); 7] {
                 color: Color::rgba(255, 0, 255, 128),
                 blend_mode: BlendMode::SrcOver,
             })),
+        ),
+        (
+            "a group that erases",
+            group(GroupComposite::new(0.5, BlendMode::DstIn)),
         ),
         ("a colour matrix", image(half_red())),
         ("a colour table", image(table())),
@@ -521,4 +529,87 @@ fn a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge() {
     );
     let stale = differing(&partial, &whole, 0);
     assert!(stale.is_empty(), "stale pixels at {stale:?}");
+}
+
+/// An isolated group at full alpha is composited like any other: the damage cuts what it draws, and
+/// where the damage crosses its content the partial frame has the pixels of a full one.
+#[test]
+fn a_partial_frame_inside_an_isolated_group_matches_a_full_frame() {
+    // Across the box at (30, 30), and one over the page.
+    const ACROSS: Rect<f64> = Rect::from_ltrb(36.0, 24.0, 60.0, 38.0);
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        let isolated = group(GroupComposite::new(1.0, mode).isolated());
+        let mut page = Page::new(&isolated, Matrix4::IDENTITY);
+        let case = format!("an isolated group in {mode:?}");
+        let [partial, whole] = page.partial_and_full(&renderer, &case, |parts, writer| {
+            parts.fill_beside(writer, ACROSS, Color::rgba(0, 0, 255, 128));
+        });
+        let stale = differing(&partial, &whole, 0);
+        assert!(stale.is_empty(), "{case}: stale pixels at {stale:?}");
+    }
+}
+
+/// Under a mask the boxes of the content and of the mask change one at a time: each partial frame
+/// leaves the pixels of a full one, in the clip and past it.
+#[test]
+fn a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let isolated = group(GroupComposite::IDENTITY.isolated());
+    let mut page = Page::new(&isolated, Matrix4::IDENTITY);
+    // The content is the box; the mask stands in a node of its own.
+    let mut shape = None;
+    page.apply(|parts, writer| {
+        let node = writer.mint_node();
+        shape = Some(node);
+        filled(
+            writer,
+            node,
+            Rect::from_ltrb(20.0, 20.0, 36.0, 60.0),
+            Color::BLACK,
+        );
+        let mut content = BoundaryContent::builder();
+        content.push_effect(isolated.clone(), RenderId::new(2), 0);
+        content.slot(parts.icon);
+        let through = group(GroupComposite::new(1.0, BlendMode::DstIn));
+        content.push_effect(through, RenderId::new(2), 1);
+        content.slot(node);
+        content.pop_effect();
+        content.pop_effect();
+        writer.push(SceneOp::Publish {
+            node: parts.filtered,
+            content: Arc::new(content.finish()),
+        });
+    });
+    let shape = shape.expect("the mask was slotted");
+    let mut before = None;
+    for (case, node, rect, color) in [
+        ("the content", page.parts.icon, ICON, Color::BLUE),
+        (
+            "the mask",
+            shape,
+            Rect::from_ltrb(34.0, 20.0, 60.0, 60.0),
+            Color::BLACK.with_alpha(128),
+        ),
+        (
+            "the content under it",
+            page.parts.icon,
+            Rect::from_ltrb(-4.0, 0.0, 20.0, 12.0),
+            Color::RED,
+        ),
+    ] {
+        let [partial, whole] = page.partial_and_full(&renderer, case, |_, writer| {
+            filled(writer, node, rect, color);
+        });
+        let stale = differing(&partial, &whole, 0);
+        assert!(stale.is_empty(), "{case}: stale pixels at {stale:?}");
+        if let Some(before) = before.replace(whole.clone()) {
+            let changed = differing(&whole, &before, 0);
+            assert!(!changed.is_empty(), "{case}: the change shows");
+        }
+    }
 }

@@ -9,7 +9,7 @@ use flui_foundation::geometry::{EdgeInsets, Matrix4, Size};
 use flui_interaction::focus::FocusNode;
 use flui_objects::ClipSourceToken;
 use flui_painting::paint::{
-    ColorFilter, FilterLength, Image as PixelImage, ImageFilter, Path, TextureId,
+    BlendMode, ColorFilter, FilterLength, Image as PixelImage, ImageFilter, Path, TextureId,
 };
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::{TextSpan, TextStyle};
@@ -19,12 +19,12 @@ use flui_view::{BoxedView, View};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnimateExt, AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, BackdropFilter,
-    BackdropGroup, ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered,
-    ColoredBox, Column, CustomPaint, DecoratedBox, DefaultSelectionControls, EditableText, Effects,
-    ExcludeSemantics, Flex, IconData, IgnorePointer, Image, ImageFiltered, IndexedSemantics,
-    MergeSemantics, Opacity, PhysicalModel, PhysicalShape, RawTextField, RepaintBoundary, RichText,
-    Row, SelectionArea, SelectionContainer, Semantics, SliverSemantics, Spacer, Stack, Text,
-    TextEditingController, Texture, ToolbarItems, ToolbarPages, Wrap,
+    BackdropGroup, BlendGroup, ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect,
+    ColorFiltered, ColoredBox, Column, CustomPaint, DecoratedBox, DefaultSelectionControls,
+    EditableText, Effects, ExcludeSemantics, Flex, IconData, IgnorePointer, Image, ImageFiltered,
+    IndexedSemantics, Mask, MergeSemantics, Opacity, PhysicalModel, PhysicalShape, RawTextField,
+    RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer, Semantics, SliverSemantics,
+    Spacer, Stack, Text, TextEditingController, Texture, ToolbarItems, ToolbarPages, Wrap,
 };
 
 /// Where the widget says it was made, as `(file, line)`.
@@ -366,6 +366,15 @@ fn every_subtree_filter_constructor_records_its_caller() {
     assert_caller(line!(), &ColorFiltered::new(ColorFilter::grayscale()));
     let blur = ImageFilter::blur(FilterLength::new(1.0));
     assert_caller(line!(), &ImageFiltered::new(blur));
+}
+
+#[test]
+fn blend_group_and_mask_record_their_caller() {
+    if !CreationSite::KEPT {
+        return;
+    }
+    assert_caller(line!(), &BlendGroup::new(BlendMode::Multiply));
+    assert_caller(line!(), &Mask::new(SizedBox::shrink()));
 }
 
 #[test]

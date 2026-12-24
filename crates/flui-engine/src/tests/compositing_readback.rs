@@ -11,6 +11,18 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::surface::color::OutputEncoding;
 
+/// A source-over group at `alpha`, isolated so that it keeps its target, or one the painter may
+/// draw without it.
+fn group(alpha: f64, isolated: bool) -> flui_layer::GroupComposite {
+    let composite =
+        flui_layer::GroupComposite::new(alpha, flui_painting::paint::BlendMode::SrcOver);
+    if isolated {
+        composite.isolated()
+    } else {
+        composite
+    }
+}
+
 fn surface_caps(
     pairs: &[(wgpu::TextureFormat, wgpu::SurfaceColorSpaces)],
 ) -> wgpu::SurfaceCapabilities {
@@ -1055,9 +1067,8 @@ fn content_sized_offscreens_and_clipped_opacity_elision_match_reference_readback
             draw_backdrop(painter);
             painter.save();
             painter.clip_rect(Rect::from_xywh(16.0, 16.0, 96.0, 96.0), clip_behavior);
-            painter.save_layer(None, &Paint::fill(Color::WHITE).with_opacity(0.5));
+            painter.save_group(None, group(0.5, true));
             draw_three_rects(painter);
-            painter.force_top_layer_isolation();
             painter.restore_layer();
             painter.restore();
         });
@@ -1128,12 +1139,7 @@ fn content_sized_offscreens_and_clipped_opacity_elision_match_reference_readback
 
     let draw_sub_epsilon = |painter: &mut FramePainter, force: bool| {
         draw_backdrop(painter);
-        let paint = Paint::fill(Color::WHITE.with_opacity(f64::from(SUB_EPSILON_BELOW_ONE)));
-        assert_eq!(paint.color.opacity(), SUB_EPSILON_BELOW_ONE);
-        painter.save_layer(None, &paint);
-        if force {
-            painter.force_top_layer_isolation();
-        }
+        painter.save_group(None, group(f64::from(SUB_EPSILON_BELOW_ONE), force));
         painter.draw_rect(
             Rect::from_xywh(24.0, 24.0, 40.0, 40.0),
             &Paint::fill(Color::rgba(255, 0, 0, 255)),
@@ -1604,10 +1610,7 @@ fn rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_f
         painter.save();
         painter.scale(1.5, 1.5);
         painter.clip_rect(Rect::from_xywh(13.9, 14.0, 60.0, 60.0), Clip::HardEdge);
-        painter.save_layer(None, &Paint::fill(Color::WHITE).with_opacity(0.6));
-        if force {
-            painter.force_top_layer_isolation();
-        }
+        painter.save_group(None, group(0.6, force));
         painter.translate(Offset::new(18.85, 28.0));
         painter.rotate(std::f32::consts::FRAC_PI_4);
         painter.draw_rect(
@@ -1647,10 +1650,7 @@ fn rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_f
     let draw_sheared_clipped = |painter: &mut FramePainter, force: bool| {
         painter.save();
         painter.clip_rect(Rect::from_xywh(20.9, 20.0, 80.0, 80.0), Clip::HardEdge);
-        painter.save_layer(None, &Paint::fill(Color::WHITE).with_opacity(0.6));
-        if force {
-            painter.force_top_layer_isolation();
-        }
+        painter.save_group(None, group(0.6, force));
         painter.transform(&shear_matrix);
         // At y in [20, 40], x_local = -19 -> x_device = -19 + 2*20 = 21.0 >= cb_left (21.0).
         painter.draw_rect(

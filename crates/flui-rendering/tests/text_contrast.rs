@@ -12,9 +12,10 @@ use flui_foundation::geometry::{
 };
 use flui_foundation::{Single, TextDirection};
 use flui_objects::{
-    RenderBackdropFilter, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect,
-    RenderCustomPaint, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
-    RenderPadding, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
+    RenderBackdropFilter, RenderBlendGroup, RenderClipPath, RenderClipRRect,
+    RenderClipRSuperellipse, RenderClipRect, RenderCustomPaint, RenderFlex, RenderFollowerLayer,
+    RenderLeaderLayer, RenderMask, RenderOpacity, RenderPadding, RenderRepaintBoundary,
+    RenderShaderMask, RenderTransform,
 };
 use flui_painting::BoxShadowSide;
 use flui_painting::paint::{
@@ -1263,6 +1264,63 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                 nothing,
             ),
             Expect::Meets(4.5),
+        ),
+        (
+            "a text in an isolated group at full alpha",
+            around(
+                move |ctx| fill(ctx, white),
+                box_node(RenderBlendGroup::new(BlendMode::SrcOver)).child(leaf(write_black)),
+                nothing,
+            ),
+            Expect::Meets(4.5),
+        ),
+        (
+            "a text in a group that multiplies",
+            around(
+                move |ctx| fill(ctx, white),
+                box_node(RenderBlendGroup::new(BlendMode::Multiply)).child(leaf(write_black)),
+                nothing,
+            ),
+            unresolved,
+        ),
+        (
+            "a group that multiplies, over the text",
+            around(
+                move |ctx| {
+                    fill(ctx, white);
+                    write_black(ctx);
+                },
+                box_node(RenderBlendGroup::new(BlendMode::Multiply))
+                    .child(leaf(move |ctx| fill(ctx, white))),
+                nothing,
+            ),
+            Expect::NotChecked(ContrastUnknown::PaintedOver),
+        ),
+        (
+            "a group that multiplies, clear of the text",
+            around(
+                move |ctx| {
+                    fill(ctx, white);
+                    write_black(ctx);
+                },
+                box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
+                    box_node(RenderBlendGroup::new(BlendMode::Multiply))
+                        .child(leaf(move |ctx| fill(ctx, white))),
+                ),
+                nothing,
+            ),
+            Expect::Meets(4.5),
+        ),
+        (
+            "a text in the content of a mask",
+            around(
+                move |ctx| fill(ctx, white),
+                box_node(RenderMask::new())
+                    .child(leaf(write_black))
+                    .child(leaf(nothing)),
+                nothing,
+            ),
+            Expect::NotChecked(ContrastUnknown::PaintedOver),
         ),
         (
             "a text under a shader mask",

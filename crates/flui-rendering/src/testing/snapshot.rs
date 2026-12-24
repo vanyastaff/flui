@@ -13,7 +13,7 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
 use flui_foundation::{LayerId, RenderId};
 use flui_layer::LayerTree;
 use flui_painting::paint::PaintStyle;
-use flui_painting::paint::{ClipOp, Paint, Shader};
+use flui_painting::paint::{BlendMode, ClipOp, Paint, Shader};
 use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp, GlyphFill};
 use flui_painting::{paint::Clip, styling::Color};
 
@@ -647,7 +647,15 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
         }
         Layer::Opacity(o) => {
             out.push_str(&indent);
-            let _ = writeln!(out, "Opacity alpha={}", f(o.alpha()));
+            let composite = o.composite();
+            let _ = write!(out, "Opacity alpha={}", f(composite.alpha()));
+            if composite.blend() != BlendMode::SrcOver {
+                let _ = write!(out, " blend={:?}", composite.blend());
+            }
+            if composite.is_isolated() {
+                out.push_str(" isolated");
+            }
+            out.push('\n');
         }
         Layer::ColorFilter(_) => {
             out.push_str(&indent);

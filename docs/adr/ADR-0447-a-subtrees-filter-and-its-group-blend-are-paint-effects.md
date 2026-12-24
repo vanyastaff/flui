@@ -5,8 +5,10 @@
   under a projection, where nothing drawn has a bound,
   and of a filter no length bounds, whose stored bound is `Unbounded` and not a finite rect under an infinite
   kernel; `LocalReach` says its magnification. One readback holds §5's kernel rule for both filters. §1
-  says that a layer shares the node's filter, and that a bicubic read is no identity. §7 is a change of
-  its own.
+  says that a layer shares the node's filter, and that a bicubic read is no identity. §7 states the
+  region the engine cuts a group to, which it did before this record, so no change builds it. §3 and §4
+  state what is built: a blend group is isolated in every mode, and the audit marks a group's clips only
+  for a mode that reaches them.
 - **Date:** 2026-12-14
 - **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Supersedes:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -67,7 +69,7 @@ Four effects have no producer, and the pipeline answers for them in several plac
 | `ShaderMaskLayer` masks by a shader. Nothing masks one widget by another | `crates/flui-layer/src/layer/shader_mask.rs` |
 | Each effect layer opens a saved layer of its own. A saved layer takes an alpha, a blend mode and a chain of colour filters together, or one image filter at alpha 1 and source-over | `enter_layer`, `LayerFilters` and `save_layer_with_image_filter` (`crates/flui-engine/src/painter/layer.rs`) |
 | A colour filter layer with the identity matrix opens no group. An image filter layer always opens one, whatever its value | `enter_layer`: the `ColorFilter` arm tests `is_identity`, the `ImageFilter` arm does not |
-| A group whose layer states no bounds is drawn into a target the size of the clip in force: the viewport, cut by the ancestor scissors and a partial frame's damage | `composite_region` and `restore_layer` (`painter/layer.rs`), `filter_desired_output` (`crates/flui-engine/src/painter/image_filter.rs`) |
+| A group is drawn into a target cut to what it holds, inside the clip in force. One that reaches past its content takes that clip: the viewport, cut by the ancestor scissors and a partial frame's damage | `offscreen_layer_bounds` (`painter/bounds.rs`), `composite_region` (`painter/layer.rs`), `filter_desired_output` (`crates/flui-engine/src/painter/image_filter.rs`) |
 | A foreground blur's sigma is device pixels whatever the transform. A backdrop blur's sigma is scaled by the transform on each axis, and a transform under which the device axes do not hold the kernel is a typed error | `push_image_filter` (`state_stack.rs`), `record::filter_chain::lower` (`crates/flui-engine/src/record/filter_chain.rs`), `quarter_turn_backdrops_match_baked_axes` |
 | The scene keeps a filter's spread as device pixels beside each stored bound, since a bound in a boundary's space cannot hold them | `Scope::kernel` (`crates/flui-layer/src/scene/geometry/scope.rs`), `device_spread` (`crates/flui-layer/src/damage/closure.rs`) |
 | A colour or image filter that colours transparent pixels has an unbounded read closure, and one such entry makes every partial frame a full one | `read_closure` and `close_over` (`closure.rs`), `direct_closures` (`crates/flui-layer/src/scene/footprint.rs`) |
@@ -178,8 +180,8 @@ A group's alpha is not one of these parameters: it keeps the mapping it has on `
 | A blur with two sigmas under a turn, and a blur under a shear | a frame is presented, drawn with the device sigmas of §5, and 1 diagnostic for the layer over any number of frames | `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
 | A filtered row whose halo reaches into a clip its ink misses | painted | `a_blurred_child_outside_a_clip_is_painted_for_its_halo` |
 | A column of 500 rows, each under a blur of its own, in a clip that shows 3 | the rows whose reach, grown by the step of its margin, meets the clip are painted and no other; a second paint walks 0 clean rows | `a_blurred_row_far_from_its_clip_is_left_out` |
-| A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint` |
-| One group's cost | the render passes, texture copies and target texels one group adds, held as counts | a perf scenario of the blend group under `flui_testing::perf::Baselines` |
+| A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_takes_the_footprint_of_its_content_and_a_destructive_one_its_clip` |
+| The cost of one group and one mask | the render passes, texture copies and texture creations of the frame, held as counts | `blend_group_frame` under `flui_testing::perf::Baselines` |
 | A filter parameter that is NaN or infinite | refused by its type's `try_new` with `NonFiniteParameter`; a literal one in a `const` does not compile; no `f64` or `f32` builds a filter field | `a_filter_parameter_that_is_not_finite_is_refused`, the trybuild cases `a_filter_from_a_raw_float` and `a_const_filter_parameter_that_is_not_finite` |
 | An animated filter at a step that is not finite | 0 render objects painted, 0 layers updated; the node keeps the filter of the step before | `an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite` |
 
@@ -397,7 +399,7 @@ becomes:
 | `PaintContext::with_opacity` skips the scope when `alpha() == 1.0`, so a `DstIn` scope at alpha 1 would record nothing | `opacity.composite().is_identity()` |
 | `opacity_is_identity` (`layer_scope.rs`), read by `enter_layer` and `exit_layer` | deleted. Both read `layer.composite_at(tick).is_identity()`, the sampled alpha of a tracked layer included |
 | `composites` (`compositor.rs`), and through it `save_layer_impl` and `pop_layer` | takes the `GroupComposite` |
-| The contrast audit's `alpha() >= 1.0 && blend() == SrcOver` (`audit/backdrop.rs`) | `!composite.draws_as_recorded()` marks the group's children unresolved. An isolated group at alpha 1 and source-over marks nothing: its target is composited as drawn, so text in it has the backdrop it would have without the group. A group whose mode is not source-over also pushes `UnresolvedEffect` over the region it composites, as the `SaveLayer` arm of the same walk does for a command with that mode, which is what marks text in a mask's content (§4) |
+| The contrast audit's `alpha() >= 1.0 && blend() == SrcOver` (`audit/backdrop.rs`) | `!composite.draws_as_recorded()` marks the group's children unresolved. An isolated group at alpha 1 and source-over marks nothing: its target is composited as drawn, so text in it has the backdrop it would have without the group. A group whose composite reaches past its content also pushes `UnresolvedEffect` over all its clips allow: text in a mask's content (§4) is not checked, since the mask's group changes it after it is drawn; under any other mode the marks of what the group draws say where |
 | `Layer`'s `Inspect` prints an opacity layer's `alpha`, `blend` and `offset` (`crates/flui-layer/src/inspect.rs`) | prints `isolated` beside them, so two trees that differ in an isolation do not print alike |
 | `RenderOpacity::paint_effects` and `skip_paint`, and their sliver twins, compare the alpha with 0 and 1 | `is_identity()` and `is_hidden()` of the composite they would state |
 | `PaintedChild` records a scope's `alpha()` (`paint.rs`), and `presented_nodes` multiplies a node's own `alpha()` | `shown_alpha()` in both |
@@ -440,7 +442,11 @@ has no target: a fade that ends at alpha 1 changes what a blend inside it reads.
 fades a blending child states `PaintOpacity::new(alpha).isolated()`, and its group holds at
 alpha 1.
 
-`RenderBlendGroup` is a proxy whose `paint_effects` returns the composite.
+`RenderBlendGroup` is a proxy whose `paint_effects` returns the composite. It isolates in every mode, so
+what is inside it never blends with what is behind it, and a group in `SrcOver` at alpha 1 is the way to
+isolate a subtree and nothing else, as `isolation: isolate` is in CSS. With no child it states no group:
+one in a mode that erases would take the clip in force with nothing in it. A hidden group is still hit and
+is not published to semantics, as under `RenderOpacity`.
 
 ### §4 A mask is a clip and two groups, opened in its paint
 
@@ -457,7 +463,8 @@ The clip is the mask's bound in every reader, with no rule of its own:
   masked row outside a list's clip is left out like any other row.
 - The scene maps the `DstIn` group's `Link::Everywhere` out to the clip's `Link::Clip`, which
   `Scope::through`, `map_out_spread` and the chain above a node each already cut by.
-- The engine draws both groups into targets of the clip in force (§7).
+- The engine draws the outer group into a target of what it holds, which with the `DstIn` group inside
+  it is the box, and the inner one into a target of the box (§7).
 
 The mask clips to its box: content and mask ink outside it are not shown. CSS clips a masked
 element to its mask painting area (`mask-clip`, initial value `border-box`, CSS Masking
@@ -936,35 +943,31 @@ where a pixel of the output reads the input at another pixel:
 
 ### §7 A group's region and cost, and who may avoid it
 
-**A group's region.** A group is one offscreen target and one composite. On `main` the target
-of a group whose layer states no bounds is the clip in force, so a tinted 40 × 40 icon under no
-clip layer is drawn into a target the size of the viewport. This record gives a group the
-footprint of its scope:
+**A group's region.** A group is one offscreen target and one composite, and the target is cut to
+what the group holds. The engine answers it from the items it recorded for the group, where the
+layer closes (`offscreen_layer_bounds`, `crates/flui-engine/src/painter/bounds.rs`):
 
-- The engine's scene walk opens an opacity group and a colour-filter group over the reach of the
-  scope under the effect, cut by the clip in force. The scene answers that reach from the fold of a
-  node's content that gives a foreground filter its input today (`Geometry::filter_inputs`), one
-  fold of the node for all its effects, counted in `filter_input_reads`.
-- An image filter's group is opened over that reach passed through the filter, and not over its
-  input: moved by the filter's transform stages and grown by each kernel's reach under §5's device
-  sigmas, the answer the footprint of a filter under a chain that ends on the surface is (§6). An
-  output opened over its input would cut the halo.
-- The region is grown by the device pixel each moving translation under the effect carries its
-  content by (`Link::carried`, ADR-0425 §3). `Geometry::filter_inputs` asks its landing with no
-  such pixel on `main`, which costs a foreground filter the edge of an input that a moving
-  translation inside it shifts.
-- A scope with no bound keeps the clip in force, and so does a group whose composite reaches
-  past its content, a tint that colours transparent pixels and a tiled blur: each writes every pixel its
-  clips allow.
-- The region is read from the scene on each frame, so nothing is kept beside the layer.
+- The region is the device box of the recorded items, each cut by its scissor and rounded out to
+  whole pixels, inside the clip in force. A 40 × 40 icon is drawn into a 40 × 40 target however
+  large the clip around it is.
+- An image filter's input is cut the same way, and its output is that box passed through the filter's
+  stages and cut by what can show of it (`FramePainter::filter_desired_output`,
+  `painter/image_filter.rs`).
+- A group whose composite reaches past its content and a tint that colours transparent pixels keep the
+  clip in force: each writes every pixel its clips allow. So does an item with no finite box.
+
+The box is the recorded one, so it holds what the map, the clip and the pixel snapping of the frame made
+of the content. A fold over the scene's stored bounds was weighed and is not made: it answers the same
+question from bounds that are wider (a glyph run's ink, a moved row's spare pixel, a kernel's linear
+reach), on every frame of every group, for a target that is never smaller.
 
 **Measured.** `FLUI_REQUIRE_GPU=1 cargo heli bench -p flui-engine --features testing --bench
 offscreen_resource_cache -- "effect_group|mask_depth"`, on this container's software Vulkan
 (Mesa 25.2.8 lavapipe, four cores), from recording to the last readback byte, criterion median
 of 20 samples. The rows are `effect_groups` in
 `crates/flui-engine/benches/offscreen_resource_cache/`: a red square with a blue rectangle over
-its left half, under no layer, under one and under one nested in another, with no bounds and no
-clip, so each group's region is the whole surface.
+its left half, under no layer, under one and under one nested in another. The two cover the surface, so
+each group's region is the whole of it.
 
 | Group, milliseconds | 128 × 128: none | one | two nested | 512 × 512: none | one | two nested |
 |---|---|---|---|---|---|---|
@@ -995,8 +998,9 @@ at the top of an opacity group's range.
 
 A software rasteriser pays for every pixel on the CPU, so these are the shape of the cost and
 not a hardware figure. The cost on a hardware GPU is not measured. The change that builds the
-blend group commits a perf scenario for one group and holds its render passes, texture copies
-and target texels with `Baselines`, and the run on a desktop GPU and a tiling mobile GPU is a
+blend group commits a perf scenario of one group and one mask (`blend_group_frame`, `crates/flui-engine/tests/perf.rs`)
+and holds its render passes, texture copies and texture creations with `Baselines`; the size of their targets
+is held by the test of the region (Confirmation, §7), and the run on a desktop GPU and a tiling mobile GPU is a
 row of `platform-parity.toml`.
 
 Three rules follow:
@@ -1374,7 +1378,7 @@ The spec that builds this record changes with it, in
 
 ### What each change builds
 
-Five changes build this record, the filter first.
+Four changes build this record, the filter first.
 
 - **The parameters and the kernel** build §8's parameter types with the filter constructors that take
   them, the deletion of the engine's arms for a parameter that is not finite, the closing of
@@ -1391,16 +1395,11 @@ Five changes build this record, the filter first.
   boundary is served, the field and its lowering, the two producers and their widgets, `is_identity`
   and the engine's guard. No node states a filter before it, so nothing asks the walk for the class of
   one.
-- **The region of a group** builds §7: a group's target is cut to the footprint of what it holds.
 - **The blend group** builds §3, §4 and the rest of §8: `GroupComposite` and every reader of
   the table, the deletion of `force_isolation`, the differ's opacity arm and the arm of
-  `ScopeReach::of` for an opacity scope (§6), `RenderBlendGroup`, `RenderMask` and their widgets, and
-  the perf scenario.
+  `ScopeReach::of` for an opacity scope (§6), `RenderBlendGroup`, `RenderMask` and their widgets, the
+  tests that hold §7's region, and the perf scenario.
 
-Until the last lands, `OpacityLayer` keeps its alpha and mode as fields, no paint scope states a mode,
-and the copies of §3's table stand as they are on `main`: the changes before it add no reader of a
-composite's identity, and `Layer::effect_reach` reads the layer's blend mode where §3 gives it
-`reaches_past_its_content`.
 ### Consequences
 
 - Good, because a colour filter, an alpha and a blend mode that keeps the destination animate without
@@ -1470,10 +1469,10 @@ composite's identity, and `Layer::effect_reach` reads the layer's blend mode whe
 - Bad, because a mask costs two groups, and a destructive mode on a node reaches every pixel
   the clips above it allow and is never left out by the cull.
 - Neutral, because the contrast audit answers `UnresolvedEffect` for text inside a filter or a
-  group that changes its content's pixels, and for text a group of another mode than
-  source-over composites over, once its `Layer::Opacity` arm reads the composite (§3). Text in
+  group that changes its content's pixels, and `PaintedOver` for text a group drawn later reaches,
+  which one that reaches past its content does wherever its clips allow (§3). Text in
   a group that is isolated and nothing else stays resolved. On `main` the arm marks the
-  children of a group only, so text under a mask's content would read as resolved.
+  children of a group only, so text in a mask's content would read as resolved.
 - Neutral, because a node with effects is still no repaint boundary: its layers live in the
   enclosing boundary's content (ADR-0253).
 
@@ -1515,20 +1514,19 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   identity:
   `with_opacity_records_an_isolated_scope` and
   `with_opacity_records_a_dst_in_scope_at_full_alpha` (`flui-rendering`),
-  `an_isolated_group_opens_a_target` and `an_isolated_group_of_disjoint_draws_is_not_elided`
-  (`flui-engine`, over `GpuWork`),
-  `a_partial_frame_inside_an_isolated_group_matches_a_full_frame` (the scissor decision of
-  `save_layer_impl`), and `a_child_drawn_in_a_dst_in_scope_is_presented_at_zero`. The audit:
-  `text_inside_an_isolated_group_at_full_alpha_is_resolved`,
-  `text_under_a_multiply_group_is_unresolved` and `text_in_a_masks_content_is_unresolved`.
+  `an_isolated_group_opens_a_target`, whose draws are disjoint and would be elided without the isolation
+  (`flui-engine`, by the render passes of the two frames),
+  `a_partial_frame_inside_an_isolated_group_matches_a_full_frame`, and `a_child_drawn_in_a_dst_in_scope_is_presented_at_zero`. The audit:
+  the rows of `a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends` for a text in an
+  isolated group, in and under one that multiplies, beside one, and in a mask's content.
   In `flui-layer`:
   `a_composite_is_the_identity_only_at_full_alpha_source_over_and_not_isolated`,
   `an_isolated_composite_at_full_alpha_draws_as_recorded`,
   `an_opacity_layers_inspection_prints_its_isolation` and
   `an_alpha_that_is_not_a_number_hides`. Readbacks:
   `a_blend_group_blends_as_a_whole_with_what_is_behind_it`,
-  `a_half_transparent_blend_group_composites_once_against_the_page`, which also records one
-  offscreen group, `children_of_a_blend_group_do_not_blend_with_the_backdrop`,
+  `a_half_transparent_blend_group_composites_once_against_the_page`, in the passes the group takes at
+  alpha 1 (one group is recorded for it: §7's first test), `children_of_a_blend_group_do_not_blend_with_the_backdrop`,
   `a_blend_group_inside_a_faded_parent_blends_with_the_parents_group`,
   `a_dst_in_group_at_alpha_zero_erases_what_is_under_it` and
   `a_blend_mode_change_does_not_repaint_the_child`.
@@ -1536,6 +1534,7 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `a_mask_at_a_fractional_offset_leaves_no_edge`, `an_empty_mask_hides_its_content` and
   `a_mask_clips_to_its_box`; in `flui-objects`' harness
   `a_masked_subtree_is_hit_where_its_content_is`, `a_mask_child_is_not_hit_or_published` and
+  `mask_shows_its_first_child_inside_its_box`; in `flui-rendering`
   `a_masked_row_outside_a_clip_is_left_out`.
 - **§5**, in `flui-painting`: `device_sigma` against a table of maps (an even scale, an
   uneven one, a quarter turn, a turn with one sigma, a turn with two, a shear, an uneven scale
@@ -1619,13 +1618,11 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame`, the rewritten
   `a_change_in_a_shrunk_blurs_halo_matches_a_full_frame`, and
   `a_scale_change_above_a_blurred_boundary_damages_the_new_halo`.
-- **§7**: `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint`,
-  `a_blurs_output_region_holds_its_halo` (a blurred box whose halo ends inside the clip in force: the
-  pixels of the region are those of an output over the whole clip),
-  `a_group_over_a_moving_translation_keeps_the_pixel_it_carries` and
-  `a_destructive_group_keeps_the_clip_as_its_region` (`flui-engine`, over the frame graph's
-  targets), the `effect_groups` rows of the `offscreen_resource_cache` bench, and the blend
-  group's perf scenario under `flui_testing::perf::Baselines`.
+- **§7**: `a_group_takes_the_footprint_of_its_content_and_a_destructive_one_its_clip` and
+  `fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region` (`flui-engine`, over
+  the regions of the recorded groups), `a_clip_outside_a_blur_cuts_the_halo` for a filter's output, which
+  holds the halo up to the clip, the `effect_groups` rows of the `offscreen_resource_cache` bench, and
+  `blend_group_frame` under `flui_testing::perf::Baselines`.
 - **§8**, in `flui-painting`: `a_filter_parameter_that_is_not_finite_is_refused`, a table
   with a row for NaN, `+∞` and `−∞` into `FilterLength::try_new`, `FilterAmount::try_new`,
   `UnitAmount::try_new` and a cell of `ColorMatrix::try_new` and a row for `try_multiply` of two

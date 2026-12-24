@@ -11,10 +11,10 @@ use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
     ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
-    FollowerLayer, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode, LeaderClip,
-    LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region, SceneNodeId, SceneOp,
-    SceneOwner, SceneVersion, ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey,
-    TransformLayer, close_over, resolve_follower_transform,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
+    LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region,
+    SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer, StampedNode, StampedTree,
+    SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
@@ -1662,12 +1662,16 @@ pub(crate) fn effect(rng: &mut Rng) -> Effect {
     }
 }
 
-/// A foreground filter that draws all its clip allows, a tint that colours transparent pixels or a
-/// blur that smears or tiles its content, or one that keeps to its content's pixels. Not one that
+/// An effect that draws all its clip allows, a tint that colours transparent pixels, a blur that
+/// smears or tiles its content or a group that erases, or a filter that keeps to its content's pixels. Not one that
 /// spreads its content by a kernel: the diff places what is under one anywhere in its clips, which
 /// bounds no patch.
 fn foreground_filter(rng: &mut Rng) -> Effect {
-    match rng.below(3) {
+    match rng.below(4) {
+        3 => Effect::from(OpacityLayer::group(
+            GroupComposite::new([0.0, 1.0][rng.below(2)], BlendMode::DstIn),
+            Offset::ZERO,
+        )),
         0 => Effect::from(ColorFilterLayer::new(ColorFilter::Mode {
             color: Color::BLUE,
             blend_mode: [BlendMode::Src, BlendMode::SrcIn][rng.below(2)],

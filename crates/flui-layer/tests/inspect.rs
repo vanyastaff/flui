@@ -11,8 +11,8 @@ use flui_foundation::inspect::{
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk,
     ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect,
-    FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer,
-    PictureLayer, SceneOp, SceneOwner, SurfaceKey,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
+    OpacityLayer, PictureLayer, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
@@ -122,8 +122,8 @@ fn layers_that_differ_only_in_their_effect_diff_apart() {
     let pairs: [(&str, Layer, Layer); 7] = [
         (
             "Opacity",
-            OpacityLayer::with_blend(0.5, Offset::ZERO, BlendMode::SrcOver).into(),
-            OpacityLayer::with_blend(0.5, Offset::ZERO, BlendMode::Src).into(),
+            OpacityLayer::group(GroupComposite::new(0.5, BlendMode::SrcOver), Offset::ZERO).into(),
+            OpacityLayer::group(GroupComposite::new(0.5, BlendMode::Src), Offset::ZERO).into(),
         ),
         ("Picture", filled(Color::RED), filled(Color::BLUE)),
         (
@@ -417,4 +417,16 @@ fn the_walkers_read_every_opacity_in_pre_order_and_count_every_picture() {
 
     assert_eq!(opacity_alphas(&tree), vec![0.5, 0.25, 0.75]);
     assert_eq!(picture_count(&tree), 3);
+}
+
+/// A group in a target of its own and one that may be drawn in place read apart.
+///
+/// Fails when an opacity layer reports its alpha and mode alone.
+#[test]
+fn an_opacity_layers_inspection_prints_its_isolation() {
+    let multiply = GroupComposite::new(0.5, BlendMode::Multiply);
+    for (composite, isolated) in [(multiply, false), (multiply.isolated(), true)] {
+        let root = one(OpacityLayer::group(composite, Offset::ZERO).into());
+        assert_eq!(root.get::<bool>("isolated"), Ok(isolated));
+    }
 }

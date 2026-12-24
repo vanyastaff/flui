@@ -594,6 +594,13 @@ note = "A solid anti-aliased fill of a path in an absorbing blend mode is cut on
 evidence = "`crates/flui-engine/src/tests/path_tiles_readback.rs`, `stroke_tiles_readback.rs`, `gradient_tiles_readback.rs`, `record::path_tiles::tests`, `record::path_cache::tests`, `tests/perf.rs::mixed_list_frame` and `path_heavy_frame` on lavapipe."
 
 [[group.section.row]]
+id = "a-subtree-is-filtered-blended-and-masked-as-a-group"
+feature = "A subtree is filtered, blended and masked as one group"
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = "`ColorFiltered`, `ImageFiltered`, `BlendGroup` and `Mask` draw a subtree into an offscreen group cut to what it holds and composite it once (ADR-0447). Run on lavapipe only. Owed: `blend_group_readback.rs` and `subtree_filter_readback.rs` on Direct3D 12, on Metal, on a mobile Vulkan driver and on WebGL2 in a browser, and the GPU time of one group and of one mask on a desktop GPU and on a tiling mobile GPU."
+evidence = "`crates/flui-engine/src/tests/blend_group_readback.rs`, `subtree_filter_readback.rs` and `filter_damage_readback.rs` on lavapipe."
+
+[[group.section.row]]
 id = "text-in-the-stripes-of-the-display"
 feature = "Text in the stripes of the display"
 status = { windows = "partial", macos = "na", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }

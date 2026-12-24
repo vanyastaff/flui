@@ -388,7 +388,7 @@ end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 [ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md):
 `RasterBackend::render` takes the time a scene's tracks are sampled at, which the painter holds
 for the frame (`FramePainter::sample_tracks_at`); `open_transform_layer` lowers
-`TransformLayer::sample` and an opacity layer `alpha_at` at it. A reader that names no time (the
+`TransformLayer::sample` and an opacity layer `composite_at` at it. A reader that names no time (the
 headless renderer, a lent scene) samples at `TrackTime::REST`.
 
 A frame with a cadence and a track is drawn at its own time in an owner's own turn, and in a raster
@@ -1385,7 +1385,7 @@ and a glyph run is a primitive family of the segment.
   `a_removed_destination_affecting_layer_leaves_nothing_behind`,
   `a_change_beside_a_viewport_compositing_layer_matches_a_full_frame`.
 - **A layer that changes nothing splices.** A layer `layers::compositor::composites` reads as
-  inert (opacity 1, no tint, `SrcOver`, no filter or clip, no inherited coverage) splices its
+  inert (opacity 1, `SrcOver`, not isolated, no tint, filter or clip, no inherited coverage) splices its
   children into the parent under the scissor in force, so a partial frame makes no offscreen a
   full frame does not (`a_backdrop_filter_in_a_clipped_layer_reads_only_inside_the_clip`). Any
   other layer leaves its children unscissored and cuts its composite.
