@@ -186,13 +186,19 @@ fn recorded(root: &tempfile::TempDir, keep_text: bool) -> (Trace, String) {
     (trace, rows)
 }
 
-/// A trace holds none of what was given: not in the call, nor in the form, nor in a refusal that quotes it, be
+/// A trace holds none of what was given: not in a call, a form, a kept tree or a refusal that quotes it, be
 /// it a number or a text. So neither a replay nor a test can give it again, and both say so.
 #[test]
 fn a_trace_holds_no_value_of_an_argument() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let (trace, rows) = recorded(&root, false);
+    // The trees kept beside the rows hold the form too, with what it is filled with.
+    let trees = std::fs::read_dir(trace_dir(&root, "redacted").join("evidence")).expect("trees");
+    let trees = trees.map(|tree| std::fs::read_to_string(tree.expect("a file").path()));
+    let trees: String = trees.map(|tree| tree.expect("a tree")).collect();
+    assert!(trees.contains("\"forms\""), "a form is in a kept tree");
     for value in ["hunter2", "47116", "90061", "90062", "40961", "guest-code"] {
+        assert!(!trees.contains(value), "{value} is in a kept tree");
         // The locator of the test is the caller's own and stays: it quotes what the safe shows.
         let quoted = rows
             .lines()
