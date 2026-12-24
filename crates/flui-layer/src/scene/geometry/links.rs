@@ -450,16 +450,18 @@ mod tests {
             for &follows in answers {
                 let mut links = Links::new();
                 layer_links(&layer, None, follows, Moment::Any, &mut links);
-                let widest = links.steps().iter().map(|link| class(link)).fold(
-                    EffectReach::Ink,
-                    |widest, class| {
-                        if width(class) > width(widest) {
-                            class
-                        } else {
-                            widest
-                        }
-                    },
-                );
+                let widest =
+                    links
+                        .steps()
+                        .iter()
+                        .map(class)
+                        .fold(EffectReach::Ink, |widest, class| {
+                            if width(class) > width(widest) {
+                                class
+                            } else {
+                                widest
+                            }
+                        });
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }

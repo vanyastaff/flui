@@ -214,7 +214,7 @@ mod tests {
         let mut frame = FrameProtocol::new();
         frame.settle_owed();
         frame.apply_damage(DamageRegion::Region(region));
-        frame.complete_damage(
+        frame.include_backdrop_dependencies(
             &Scene::from_version(version.clone()),
             (size, size),
             flui_layer::TrackTime::REST,

@@ -176,9 +176,9 @@ impl ExecutorSlot {
         self.tracked.take().map(|tracked| tracked.frame)
     }
 
-    /// The window's picture stands for a draw, at `at`, of a scene that is drawn on `cadence` and rests from
-    /// `settles` on. Answers the ticks nobody saw since the draw of a moving scene it showed
-    /// before. Where the rate changed between the two the slower one counts: the first draw at
+    /// The window's picture stands for a draw, at `at`, of a scene that is drawn on `cadence` and
+    /// rests from `settles` on. Answers the ticks nobody saw since the draw of a moving scene it
+    /// showed before. Where the rate changed between the two the slower one counts: the first draw at
     /// the new rate comes as late as the old one or the new one has it.
     pub(super) fn shows_tracks(
         &mut self,

@@ -1620,7 +1620,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 0
             }
             // A scene with no track has no time on their timeline.
-            (FrameStatus::Presented, ..) => {
+            (FrameStatus::Presented | FrameStatus::NoPresent, ..) => {
                 slot.tracks_seen = None;
                 0
             }

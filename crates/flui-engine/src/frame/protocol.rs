@@ -538,7 +538,7 @@ impl FrameProtocol {
     /// the frame repaints in full.
     ///
     /// [`Region::MAX`]: flui_layer::Region::MAX
-    fn include_backdrop_dependencies(
+    pub(super) fn include_backdrop_dependencies(
         &mut self,
         scene: &flui_layer::Scene,
         size: (u32, u32),

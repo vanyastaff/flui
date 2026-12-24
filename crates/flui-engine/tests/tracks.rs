@@ -434,6 +434,16 @@ fn a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one() {
     assert_eq!(rig.counted(), (1, 0), "every refresh had its tick");
     assert_eq!(draw(&mut rig, 9), (1, 1));
     assert_eq!(rig.counted(), (2, 2), "two were missed in view");
+
+    // The layer leaves its scene out of sight, and another moves much later.
+    let rest = Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY));
+    rig.backend.script_render(unchanged());
+    let sent = rig.send_in(Ticks::None, Scene::new(LayerTree::new(rest)), None);
+    assert_eq!(sent, FrameStatus::NoPresent);
+    let cadence = TrackCadence::try_new(frame_at(20), INTERVAL).expect("a cadence");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::Presented);
+    assert_eq!(rig.counted(), (2, 2), "nothing moved in between");
 }
 
 /// A frame is drawn at rest and asks for no tick unless it carries both a track and a cadence,
