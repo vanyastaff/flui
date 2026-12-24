@@ -24,6 +24,11 @@ const POINTER_ARRIVES_WITHIN: Duration = Duration::from_millis(100);
 /// How long between two reads of a pointer that has yet to arrive.
 const POINTER_READ_EVERY: Duration = Duration::from_millis(1);
 
+/// How many times a pointer that has yet to arrive is read, however long that takes: the thread
+/// that waits may be held for all of [`POINTER_ARRIVES_WITHIN`] between two reads, and the desktop
+/// had no time in it.
+const POINTER_READS_AT_LEAST: u32 = 10;
+
 /// How many times a press is aimed before the pointer counts as held elsewhere: an app that warps
 /// it once as it is hovered lets the second aim stand.
 const AIMS: u32 = 3;
@@ -144,12 +149,14 @@ pub fn aim_release<D: Desktop>(
 /// show.
 pub fn arrives(at: DevicePoint, mut read: impl FnMut() -> Option<DevicePoint>) -> Result<()> {
     let deadline = Instant::now() + POINTER_ARRIVES_WITHIN;
+    let mut reads = 0;
     loop {
         let now = read();
+        reads += 1;
         if now == Some(at) {
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        if reads >= POINTER_READS_AT_LEAST && Instant::now() >= deadline {
             let elsewhere =
                 now.map_or_else(|| "cannot be read".to_owned(), |now| format!("is at {now}"));
             return Err(Error::outside_target(format!(

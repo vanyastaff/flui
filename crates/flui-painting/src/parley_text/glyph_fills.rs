@@ -112,6 +112,15 @@ impl GlyphFills {
         }
     }
 
+    /// The gradients the spans set, in the order the text first shows them.
+    pub(super) fn gradients(&self) -> impl Iterator<Item = &Arc<Gradient>> + Clone {
+        let set = self.0.iter().flat_map(|own| &own.set);
+        set.filter_map(|fill| match fill {
+            SpanFill::Gradient { gradient, .. } => Some(gradient),
+            SpanFill::Color(_) => None,
+        })
+    }
+
     /// The fills over the lines of `layout`, a layout of the same text.
     pub(crate) fn placed(&self, layout: &ParagraphLayout) -> PlacedFills {
         let set = self.0.iter().flat_map(|own| &own.set);
