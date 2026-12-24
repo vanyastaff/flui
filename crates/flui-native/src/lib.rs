@@ -565,6 +565,21 @@ fn headless_requested(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty() && value != "0")
 }
 
+/// What [`CurrentHost::start_single`] does with a launch that finds the application running.
+#[cfg(feature = "single-instance")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a launch either is the running instance's to take or runs"
+)]
+pub enum WhenRunning {
+    /// Hands it what it opens, and ends: a person's launch.
+    HandOn,
+    /// Leaves the running instance alone and runs beside it, without the name: the launch of a
+    /// program that needs this very process, as a test's driver does.
+    RunBeside,
+}
+
 /// What [`CurrentHost::start_single`] found: this process is the application's one instance and
 /// its host started, or another process is and took this launch.
 #[cfg(feature = "single-instance")]
@@ -636,6 +651,14 @@ impl CurrentHost {
         self.launch(executor, None, app_id)
     }
 
+    /// What this process was launched with under `key`, for what is decided before the host starts.
+    /// The started host answers the same ([`Platform::launch_value`]).
+    #[cfg(all(feature = "single-instance", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn launch_value(self, key: flui_platform::LaunchKey) -> Option<String> {
+        host::environment_launch_value(key)
+    }
+
     /// Starts this host, as [`start_with`](Self::start_with) does with `app_id`, for an
     /// application that runs as one instance per user session, named by `app_id`.
     ///
@@ -644,7 +667,8 @@ impl CurrentHost {
     /// serves a named pipe, both named by `app_id` and the session and granted to the current
     /// user alone. A later launch hands it what it opens, as
     /// [`Launch::Running`](flui_platform::Launch::Running), with its launcher's activation token
-    /// (Linux) or its right to the foreground (Windows), and ends ([`HostStart::Forwarded`]). A
+    /// (Linux) or its right to the foreground (Windows), and ends ([`HostStart::Forwarded`]), or,
+    /// where `when_running` says so, leaves it alone and starts beside it. A
     /// session that cannot keep one instance is warned about and the host starts as an instance
     /// of its own, so the launch is never lost. macOS, iOS and Android keep one instance
     /// themselves, and each page on the Web is an application of its own: there the host starts
@@ -658,6 +682,7 @@ impl CurrentHost {
         self,
         executor: NativeExecutor,
         app_id: &AppId,
+        when_running: WhenRunning,
     ) -> Result<HostStart, PlatformError> {
         let identified = Some(app_id);
         #[cfg(linux_host)]
@@ -666,14 +691,19 @@ impl CurrentHost {
 
             // An application id is a D-Bus well-known name as it is.
             let bus_name = app_id.as_str();
-            let launch = Forwarded::of_launch(
-                owner::launch_arguments::launched_by(owner::launch_arguments::process_arguments()),
-                single_instance::launch_token(
-                    std::env::var_os("XDG_ACTIVATION_TOKEN"),
-                    std::env::var_os("DESKTOP_STARTUP_ID"),
-                ),
-            );
-            if !launch.fits() {
+            let hands_on = when_running == WhenRunning::HandOn;
+            let launch = hands_on.then(|| {
+                Forwarded::of_launch(
+                    owner::launch_arguments::launched_by(
+                        owner::launch_arguments::process_arguments(),
+                    ),
+                    single_instance::launch_token(
+                        std::env::var_os("XDG_ACTIVATION_TOKEN"),
+                        std::env::var_os("DESKTOP_STARTUP_ID"),
+                    ),
+                )
+            });
+            if launch.as_ref().is_some_and(|launch| !launch.fits()) {
                 tracing::warn!(
                     bus_name,
                     "a path this launch opens is too long to hand over: it runs on its own"
@@ -682,13 +712,15 @@ impl CurrentHost {
                     .launch(executor, None, identified)
                     .map(HostStart::Started);
             }
-            return match single_instance::claim(&executor, None, bus_name, launch) {
-                Ok(Claim::First(instance)) => self
-                    .launch(executor, Some(instance), identified)
-                    .map(HostStart::Started),
+            let instance = match single_instance::claim(&executor, None, bus_name, launch) {
+                Ok(Claim::First(instance)) => Some(instance),
                 Ok(Claim::Forwarded) => {
                     tracing::info!(bus_name, "another instance took this launch");
-                    Ok(HostStart::Forwarded)
+                    return Ok(HostStart::Forwarded);
+                }
+                Ok(Claim::Held) => {
+                    tracing::info!(bus_name, "another instance runs: this one runs beside it");
+                    None
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -696,10 +728,12 @@ impl CurrentHost {
                         bus_name,
                         "the session bus cannot keep one instance: this one runs on its own"
                     );
-                    self.launch(executor, None, identified)
-                        .map(HostStart::Started)
+                    None
                 }
             };
+            return self
+                .launch(executor, instance, identified)
+                .map(HostStart::Started);
         }
         #[cfg(windows)]
         if self == Self::Windows {
@@ -707,10 +741,16 @@ impl CurrentHost {
 
             // An application id holds no character a mutex or pipe name reserves.
             let name = app_id.as_str();
-            let launch = Forwarded::of_launch(owner::launch_arguments::launched_by(
-                owner::launch_arguments::process_arguments(),
-            ));
-            if launch.encode().is_none() {
+            let hands_on = when_running == WhenRunning::HandOn;
+            let launch = hands_on.then(|| {
+                Forwarded::of_launch(owner::launch_arguments::launched_by(
+                    owner::launch_arguments::process_arguments(),
+                ))
+            });
+            if launch
+                .as_ref()
+                .is_some_and(|launch| launch.encode().is_none())
+            {
                 tracing::warn!(
                     name,
                     "what this launch opens is too long to hand over: it runs on its own"
@@ -719,13 +759,15 @@ impl CurrentHost {
                     .launch(executor, None, identified)
                     .map(HostStart::Started);
             }
-            return match single_instance::claim(&executor, name, &launch) {
-                Ok(Claim::First(instance)) => self
-                    .launch(executor, Some(instance), identified)
-                    .map(HostStart::Started),
+            let instance = match single_instance::claim(&executor, name, launch.as_ref()) {
+                Ok(Claim::First(instance)) => Some(instance),
                 Ok(Claim::Forwarded) => {
                     tracing::info!(name, "another instance took this launch");
-                    Ok(HostStart::Forwarded)
+                    return Ok(HostStart::Forwarded);
+                }
+                Ok(Claim::Held) => {
+                    tracing::info!(name, "another instance runs: this one runs beside it");
+                    None
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -733,11 +775,14 @@ impl CurrentHost {
                         name,
                         "the session cannot keep one instance: this one runs on its own"
                     );
-                    self.launch(executor, None, identified)
-                        .map(HostStart::Started)
+                    None
                 }
             };
+            return self
+                .launch(executor, instance, identified)
+                .map(HostStart::Started);
         }
+        let _ = when_running;
         self.launch(executor, None, identified)
             .map(HostStart::Started)
     }

@@ -228,6 +228,27 @@ pub(crate) fn install_from_launch(
     None
 }
 
+/// Whether a driver started this process for itself: it is launched with an endpoint to serve and
+/// ends when the driver goes. Such a process is no person's launch, to be handed to an instance
+/// that runs already.
+#[cfg(all(
+    feature = "single-instance",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+pub(crate) fn is_a_drivers_process(
+    value: impl Fn(flui_platform::LaunchKey) -> Option<String>,
+) -> bool {
+    #[cfg(driver_agent)]
+    {
+        served::Launch::ends_with_its_driver(value)
+    }
+    #[cfg(not(driver_agent))]
+    {
+        let _ = value;
+        false
+    }
+}
+
 /// A build without the driver agent: one without debug assertions or the
 /// `driver` feature, which CI's `test-without-agent` job compiles.
 #[cfg(all(test, not(driver_agent)))]

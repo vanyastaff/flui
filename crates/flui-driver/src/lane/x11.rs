@@ -12,7 +12,9 @@
 //!   (`input.inject`).
 //! - **One path for keys.** A key event and typed text alike become keystrokes planned against
 //!   the keymap and what the lane holds ([`held::HeldInput`]): the shell-shortcut rule reads those
-//!   strokes before a sequence, and the lane sends them, reading the server again before each.
+//!   strokes before a sequence, and the lane sends them, reading the server again before each. A
+//!   server drops a second press of a key that is down, and repeats the key pressed last by itself:
+//!   the lane waits for that repeat, and refuses the press where none comes.
 //! - **Safety.** Before every event, and every keystroke, the rules of [`safety`] are read again:
 //!   the window is the app's and mapped, it has the keyboard focus, nothing physical is held, and
 //!   it is under the point a move goes to. A press and each click of the wheel are aimed besides
@@ -51,6 +53,8 @@ pub use lane::X11Lane;
 
 #[cfg(target_os = "linux")]
 mod lane {
+    use std::time::Instant;
+
     use flui_protocol::input::{PointerButton, PointerDevice};
     use flui_protocol::session::{Isolation, Placement};
     use flui_protocol::tree::Tree;
@@ -65,11 +69,11 @@ mod lane {
     use crate::error::{Error, Result};
     use crate::lane::aim::{self, Desktop, WindowFrame};
     use crate::lane::atspi::client::{A11yBus, WindowTarget};
-    use crate::lane::screen;
     use crate::lane::{
         AccessibilityApi, ActivityGuard, Delivered, Lane, LaneCapabilities, PositionFidelity,
         uninterrupted,
     };
+    use crate::lane::{pacing, screen};
     use crate::steps::OsEvent;
 
     /// How far a window's device size may be from the app's logical size times its scale: the
@@ -274,10 +278,35 @@ mod lane {
                 .plan(input, &keymap)
                 .map_err(Refusal::into_error)?;
             for stroke in strokes {
-                if let Keystroke::Press(_) = stroke {
-                    self.checked(None)?;
+                match stroke {
+                    Keystroke::Press(_) => self.checked(None)?,
+                    Keystroke::Repeat(_) => self.await_repeat(&keymap)?,
+                    _ => {}
                 }
                 self.stroke(stroke, &keymap, delivered)?;
+            }
+            Ok(())
+        }
+
+        /// Wait until the server has repeated the key held since this was asked. The repeat goes to the window
+        /// that has the focus when it comes, so a loss of it seen at a look between two slices is refused, and
+        /// not made good: the repeat may have gone elsewhere.
+        fn await_repeat(&mut self, keymap: &Keymap) -> Result<()> {
+            // It may give the focus back, so only what comes after it counts.
+            self.checked(None)?;
+            let Some(due) = self.keys.repeats_by(keymap, Instant::now()) else {
+                return Ok(());
+            };
+            for slice in pacing::slices(due.saturating_duration_since(Instant::now())) {
+                std::thread::sleep(slice);
+                crate::lane::undisturbed(safety::LANE, Some(&mut self.guard))?;
+                let (window, _) = self.target()?;
+                let server = self.server()?;
+                let (focused, focus) = server.focused(window);
+                if !focused {
+                    let focus = focus.map(|window| server.describe(window));
+                    return Err(Refusal::NotFocused { focus }.into_error());
+                }
             }
             Ok(())
         }
@@ -379,6 +408,8 @@ mod lane {
     fn send_stroke(server: &Server, stroke: Keystroke, per_keycode: u8) -> Result<()> {
         match stroke {
             Keystroke::Press(key) => server.fake(Fake::KeyPress(key)),
+            // The server serves the repeats that are due before a request.
+            Keystroke::Repeat(_) => server.sync("a held key's repeat"),
             Keystroke::Release(key) => server.fake(Fake::KeyRelease(key)),
             Keystroke::Map { key, keysym } => server.map_key(key, keysym, per_keycode),
             Keystroke::Unmap(key) => server.map_key(key, NO_SYMBOL, per_keycode),

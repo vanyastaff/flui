@@ -1252,6 +1252,13 @@ fn a_key_is_sent_at_its_release_alone_or_as_a_chord() {
         Command::Chord(vec![keys::CONTROL, a]).line().as_deref(),
         Some("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
     );
+    for key in ["Enter", "Shift"] {
+        let refused = plan(&[down(key), down(key)]);
+        assert!(
+            matches!(&refused, Err(Refusal::UnsentInput { what }) if what.contains("a second press")),
+            "{key}: {refused:?}"
+        );
+    }
     // A modifier tapped alone is sent alone; one held through a chord is not sent again.
     assert_eq!(
         plan(&[down("Shift"), up("Shift")]),

@@ -271,6 +271,8 @@ mod bus {
         First(FirstInstance),
         /// Another process owns it and took this launch.
         Forwarded,
+        /// Another process owns it, and was told nothing.
+        Held,
     }
 
     /// What a call to the first instance asks of it.
@@ -580,7 +582,8 @@ mod bus {
     }
 
     /// Claim `bus_name` on the session bus (`address`, else the session's
-    /// own) for this process, or hand the instance that owns it `launch`.
+    /// own) for this process. The instance that owns it already is handed
+    /// `launch`, and is left alone ([`Claim::Held`]) where there is none.
     ///
     /// # Errors
     ///
@@ -591,7 +594,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Forwarded,
+        launch: Option<Forwarded>,
     ) -> zbus::Result<Claim> {
         claim_holding(executor, address, bus_name, launch, HOLD)
     }
@@ -601,7 +604,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Forwarded,
+        launch: Option<Forwarded>,
         hold: Duration,
     ) -> zbus::Result<Claim> {
         let host = executor.handle();
@@ -644,7 +647,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Forwarded,
+        launch: Option<Forwarded>,
         hold: Duration,
     ) -> zbus::Result<Claim> {
         let path = object_path(bus_name);
@@ -686,6 +689,9 @@ mod bus {
             Ok(RequestNameReply::Exists | RequestNameReply::InQueue)
             | Err(zbus::Error::NameTaken) => {
                 drop(calls);
+                let Some(launch) = launch else {
+                    return Ok(Claim::Held);
+                };
                 tokio::time::timeout(
                     FORWARD_TIMEOUT,
                     forward(&connection, bus_name, &path, launch),
@@ -893,7 +899,7 @@ mod bus_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{Claim, FirstInstance, Forwarded, claim};
+    use super::{Claim, FirstInstance, Forwarded};
     use crate::executor::NativeExecutor;
     use crate::owner::signal::OwnerSignal;
 
@@ -927,6 +933,16 @@ mod bus_tests {
     }
 
     const NAME: &str = "dev.flui.SingleInstanceTest";
+
+    /// The claim of a launch that hands itself on.
+    fn claim(
+        executor: &NativeExecutor,
+        address: Option<&str>,
+        name: &str,
+        launch: Forwarded,
+    ) -> zbus::Result<Claim> {
+        super::bus::claim(executor, address, name, Some(launch))
+    }
 
     fn launch(uris: &[&str], token: Option<&str>) -> Forwarded {
         Forwarded {
@@ -1040,12 +1056,34 @@ mod bus_tests {
             match claim(&executor, Some(address), NAME, launch(&[], None)) {
                 Ok(Claim::First(_)) => break,
                 // Still owned, or owned by a connection that is closing.
-                Ok(Claim::Forwarded) | Err(_) => {
+                Ok(Claim::Forwarded | Claim::Held) | Err(_) => {
                     assert!(Instant::now() < deadline, "the name stays owned");
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
         }
+    }
+
+    /// A launch that hands nothing on is told that the name is held, and the first instance hears nothing of
+    /// it. Where the name is free it takes it, as any launch does.
+    #[test]
+    fn a_launch_that_hands_nothing_on_leaves_the_first_alone() {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("skipped: no dbus-daemon");
+            return;
+        };
+        let executor = NativeExecutor::own();
+        let silent = || super::bus::claim(&executor, Some(&bus.address), NAME, None);
+        let Ok(Claim::First(first)) = silent() else {
+            panic!("the name is free");
+        };
+        assert!(matches!(silent(), Ok(Claim::Held)));
+        assert_eq!(first.waiting(), 0, "it hears nothing");
+        let person = launch(&["notes:///note/3"], None);
+        let (claimed, taken) =
+            forward_while_taking(&executor, &bus.address, &first, person.clone());
+        assert!(matches!(claimed, Ok(Claim::Forwarded)));
+        assert_eq!(taken, [person], "the next launch still reaches it");
     }
 
     /// The first instance answers every call D-Bus can send it: a peer's
@@ -1147,7 +1185,7 @@ mod bus_tests {
             &executor,
             Some(address),
             NAME,
-            launch(&[], None),
+            Some(launch(&[], None)),
             Duration::from_millis(50),
         )
         .expect("the bus answers") else {
@@ -1225,7 +1263,9 @@ mod bus_tests {
         });
         match answered {
             Ok(Claim::Forwarded) => {}
-            Ok(Claim::First(_)) => panic!("the name was owned while the launch waited"),
+            Ok(Claim::First(_) | Claim::Held) => {
+                panic!("the name was owned while the launch waited")
+            }
             Err(error) => panic!("a launch the owner took is answered as taken: {error}"),
         }
     }

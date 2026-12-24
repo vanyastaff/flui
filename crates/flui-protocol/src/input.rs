@@ -287,7 +287,8 @@ pub enum WheelAction {
 #[non_exhaustive]
 pub enum KeyAction {
     /// Press a key. Pressing a key the source already holds repeats it, as WebDriver dispatches
-    /// a second `keyDown`.
+    /// a second `keyDown`: the app hears a repeat. A lane that can send none refuses the sequence before its
+    /// first event; a second press of a modifier may be sent as a change that changes nothing.
     Down {
         /// The key.
         key: String,

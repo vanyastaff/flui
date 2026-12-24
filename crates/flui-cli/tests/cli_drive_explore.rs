@@ -451,7 +451,7 @@ fn main() {
         command
     };
 
-    for (code, of_one_instance) in [("101", false), ("0", true)] {
+    for code in ["101", "0"] {
         std::fs::write(at("code"), code).expect("the code to leave with");
         let answered = explore().output().expect("run flui");
         let said = String::from_utf8_lossy(&answered.stdout);
@@ -466,7 +466,6 @@ fn main() {
         let why = refusal["message"].as_str().unwrap_or_default();
         assert!(why.contains("the app cannot be explored"), "{why}");
         assert!(why.contains(&format!("exit code {code}")), "{why}");
-        assert_eq!(why.contains("single instance"), of_one_instance, "{why}");
     }
     let events = std::fs::read_to_string(&run.events).expect("the run's events");
     assert_eq!(events.matches("run.build.start").count(), 1, "{events}");

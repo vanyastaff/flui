@@ -459,13 +459,16 @@ impl HeldInput {
 
     fn key_down(&mut self, name: &str) -> Result<Vec<Command>, Refusal> {
         let code = resolve(name)?;
+        if self.pending == Some(code) || self.modifiers.contains(&code) {
+            return Err(Refusal::UnsentInput {
+                what: format!("a second press of {name}, which is held: `input` repeats no key"),
+            });
+        }
         if keys::is_modifier(code) {
-            if !self.modifiers.contains(&code) {
-                self.modifiers.push(code);
-            }
+            self.modifiers.push(code);
             return Ok(Vec::new());
         }
-        if self.pending.is_some_and(|pending| pending != code) {
+        if self.pending.is_some() {
             return Err(Refusal::UnsentInput {
                 what: "two keys held at once: `input` presses one key at a time".to_owned(),
             });

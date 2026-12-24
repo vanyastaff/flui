@@ -51,7 +51,7 @@ mod cases {
     use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
-        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _,
+        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _, WhenRunning,
         WindowRequest, X11Platform,
     };
     use flui_platform::{
@@ -177,6 +177,10 @@ mod cases {
         (
             "a_later_launch_while_no_window_is_shown_asks_to_reopen",
             a_later_launch_while_no_window_is_shown_asks_to_reopen,
+        ),
+        (
+            "a_launch_told_to_run_beside_leaves_the_running_one_alone",
+            a_launch_told_to_run_beside_leaves_the_running_one_alone,
         ),
         (
             "the_window_reopened_for_a_later_launch_comes_forward",
@@ -1799,7 +1803,7 @@ mod cases {
         let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
 
         let HostStart::Started(platform) = CurrentHost::X11
-            .start_single(NativeExecutor::own(), &app_id(APP_ID))
+            .start_single(NativeExecutor::own(), &app_id(APP_ID), WhenRunning::HandOn)
             .expect("the X11 platform")
         else {
             panic!("the first launch owns the application's name");
@@ -1828,7 +1832,11 @@ mod cases {
         log.bootstrap(move |owner| {
             quit_after(owner.proxy(), Duration::from_secs(10));
             std::thread::spawn(move || {
-                let started = CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID));
+                let started = CurrentHost::X11.start_single(
+                    NativeExecutor::own(),
+                    &app_id(APP_ID),
+                    WhenRunning::HandOn,
+                );
                 let _ = later.send(matches!(started, Ok(HostStart::Forwarded)));
             });
             Ok(())
@@ -1863,7 +1871,7 @@ mod cases {
             return;
         }
         let HostStart::Started(platform) = CurrentHost::X11
-            .start_single(NativeExecutor::own(), &app_id(APP_ID))
+            .start_single(NativeExecutor::own(), &app_id(APP_ID), WhenRunning::HandOn)
             .expect("the X11 platform")
         else {
             panic!("the first launch owns the application's name");
@@ -1892,7 +1900,11 @@ mod cases {
                 .try_ready()?;
             *window_slot.borrow_mut() = Some(window);
             std::thread::spawn(move || {
-                let started = CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID));
+                let started = CurrentHost::X11.start_single(
+                    NativeExecutor::own(),
+                    &app_id(APP_ID),
+                    WhenRunning::HandOn,
+                );
                 let _ = later.send(matches!(started, Ok(HostStart::Forwarded)));
             });
             Ok(())
@@ -1911,6 +1923,47 @@ mod cases {
             Some(true),
             "the hidden window stays hidden until the application shows it"
         );
+    }
+
+    /// A launch told to run beside the application's running instance starts its host and asks nothing of
+    /// that instance, which still takes the next person's launch.
+    fn a_launch_told_to_run_beside_leaves_the_running_one_alone() {
+        const APP_ID: &str = "org.flui.X11WindowCases.Beside";
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+            return;
+        }
+        let start =
+            |when| CurrentHost::X11.start_single(NativeExecutor::own(), &app_id(APP_ID), when);
+        // Alone, it holds the name as any other launch does.
+        let Ok(HostStart::Started(platform)) = start(WhenRunning::RunBeside) else {
+            panic!("the first launch starts");
+        };
+        let (later, came_to) = std::sync::mpsc::channel();
+        let log = AppLog::new();
+        log.react(|call, owner| {
+            if call == AppCall::Reopen {
+                let _ = owner.proxy().request_quit();
+            }
+        });
+        log.bootstrap(move |owner| {
+            quit_after(owner.proxy(), Duration::from_secs(10));
+            std::thread::spawn(move || {
+                let beside = matches!(start(WhenRunning::RunBeside), Ok(HostStart::Started(_)));
+                let handed_on = matches!(start(WhenRunning::HandOn), Ok(HostStart::Forwarded));
+                let _ = later.send((beside, handed_on));
+            });
+            Ok(())
+        });
+        platform
+            .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+            .expect("the loop runs");
+        assert_eq!(
+            came_to.recv_timeout(Duration::from_secs(5)),
+            Ok((true, true)),
+            "one runs beside the first, and the next is handed on to it"
+        );
+        assert_eq!(log.count(AppCall::Reopen), 1, "{:?}", log.calls());
     }
 
     /// The loop ends when its last window closes and the application lets

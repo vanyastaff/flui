@@ -773,8 +773,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - **Text with many distinct characters off the keymap.** Each character the server's keymap carries on no key takes a spare keycode of its own for the text (`lane::x11::held::HeldInput::plan`); a text with more distinct such characters than spare keys (a paragraph of CJK text on a US keymap) is refused before any event as `not_supported` naming `os_key`, not typed in pieces.
 - **SlowKeys.** Where the server's AccessX keyboard controls are on, holding Shift for eight seconds turns SlowKeys on; the lane counts the five-tap StickyKeys shortcut and masks it on the release of everything, but does not refuse or break a Shift held that long.
-- **Autorepeat.** XTEST presses go through the server's own key handling, so a key the lane holds past the autorepeat delay repeats, as a held key does on the person's keyboard, where Windows' `SendInput` does not repeat. Whether the repeats reach the guard as raw events (which would count past the lane's own and end the run) is not measured; the lane neither turns autorepeat off (a setting of the whole server) nor holds a key that long in any scenario.
-- Each closes with its behaviour modelled and a row of `x11_lane` or `x11_desktop` holding it: text typed in pieces as spare keys free up, the Shift hold refused or broken, autorepeat turned off for the lane's keys and restored.
+- **Repeats nobody asked for.** The server repeats a key the lane holds past its delay, as it does on the person's keyboard, so a `Pause` over a held key gives the app repeats, where Windows' `SendInput` gives none; and a second press, which waits for a repeat, may bring one more than it asked for.
+- Each closes with its behaviour modelled and a row of `x11_lane` or `x11_desktop` holding it: text typed in pieces as spare keys free up, the Shift hold refused or broken, and the repeats of a pause counted or held back.
 
 ### The driver's Android lane activates nothing through accessibility, holds no key and sends no touchpad gesture
 

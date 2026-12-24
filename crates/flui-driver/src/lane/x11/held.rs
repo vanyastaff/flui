@@ -13,19 +13,44 @@
 //! echo never came and a refused release are both released again by [`HeldInput::release_all`],
 //! which also gives every mapped key back its empty mapping.
 //!
+//! A second press of a key that is down is the repeat of a key held. The server drops such a press and
+//! repeats the key by itself, on a clock of its own ([`KeyRepeat`]) and the last one pressed alone, so
+//! the lane waits the next repeat out ([`Keystroke::Repeat`], [`HeldInput::repeats_by`]).
+//!
 //! A mapped key is mapped before the text's first stroke and emptied after its last, each with a
 //! pause of [`MAP_SETTLE`] between: an app reads its keymap again when the server tells it the
 //! mapping changed, and a key pressed before it has, or emptied before it has read the first
 //! change, would type nothing.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::lane::x11::keys::{self, Keysym, Modifier, NO_SYMBOL, SHIFT_L};
-use crate::lane::x11::safety::{Keycode, LANE, Refusal, ShellShortcuts};
+use crate::lane::x11::safety::{Keycode, LANE, Refusal, ShellShortcuts, press_takes};
 use crate::lane::{ActingInput, Delivered, OsInput};
 
 /// How long the lane waits after it maps or empties a key before the next stroke.
 pub const MAP_SETTLE: Duration = Duration::from_millis(50);
+
+/// How the server repeats a key held down, as its keyboard controls say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "what XKB's controls say of a repeat, whole"
+)]
+pub struct KeyRepeat {
+    /// From the press to the first repeat.
+    pub delay: Duration,
+    /// From one repeat to the next.
+    pub interval: Duration,
+    /// The keys that repeat, a bit each from keycode 0 up: a modifier does not.
+    pub keys: [u8; 32],
+}
+
+impl KeyRepeat {
+    fn repeats(&self, Keycode(code): Keycode) -> bool {
+        self.keys[usize::from(code / 8)] & (1 << (code % 8)) != 0
+    }
+}
 
 /// The server's core keymap: the keysyms on each keycode, as `GetKeyboardMapping` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +58,8 @@ pub struct Keymap {
     min_keycode: u8,
     per_keycode: u8,
     keysyms: Vec<Keysym>,
+    /// How a key held repeats; none where the server repeats none.
+    repeat: Option<KeyRepeat>,
 }
 
 impl Keymap {
@@ -44,7 +71,15 @@ impl Keymap {
             min_keycode,
             per_keycode,
             keysyms,
+            repeat: None,
         }
+    }
+
+    /// This keymap on a server that repeats a key held as `repeat` says.
+    #[must_use]
+    pub fn repeating(mut self, repeat: Option<KeyRepeat>) -> Self {
+        self.repeat = repeat;
+        self
     }
 
     /// How many keysyms each keycode carries.
@@ -59,6 +94,12 @@ impl Keymap {
             .chunks_exact(per)
             .zip(self.min_keycode..=u8::MAX)
             .map(|(syms, code)| (Keycode(code), syms))
+    }
+
+    fn repeats(&self, code: Keycode) -> bool {
+        self.repeat
+            .as_ref()
+            .is_some_and(|repeat| repeat.repeats(code))
     }
 
     /// The key typing `keysym` at the first level, or at the second (with Shift) when `true`;
@@ -112,7 +153,7 @@ impl Keymap {
 }
 
 /// The lower case of an upper-case Latin-1 letter's keysym.
-fn lower_case(keysym: Keysym) -> Option<Keysym> {
+pub(in crate::lane) fn lower_case(keysym: Keysym) -> Option<Keysym> {
     match keysym.0 {
         0x41..=0x5A | 0xC0..=0xD6 | 0xD8..=0xDE => Some(Keysym(keysym.0 + 0x20)),
         _ => None,
@@ -147,6 +188,8 @@ pub enum KeyInput {
 pub enum Keystroke {
     /// Press a key.
     Press(Keycode),
+    /// Wait for the server to repeat the key held: it drops a second press of it.
+    Repeat(Keycode),
     /// Release a key.
     Release(Keycode),
     /// Map a spare key to `keysym`, on every level.
@@ -163,11 +206,19 @@ pub enum Keystroke {
 }
 
 impl OsInput for Keystroke {
-    /// A press or a release reaches the app; a mapping, its undoing and a wait are the lane's
+    /// A press, its repeat and a release reach the app; a mapping, its undoing and a pause are the lane's
     /// housekeeping, which the app never sees as input.
     fn acts(&self) -> bool {
-        matches!(self, Self::Press(_) | Self::Release(_))
+        matches!(self, Self::Press(_) | Self::Repeat(_) | Self::Release(_))
     }
+}
+
+/// The key the server repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Repeating {
+    key: Keycode,
+    /// Read once the server took the press, so no repeat comes later than it is counted from here.
+    since: Instant,
 }
 
 /// What the lane holds: see the [module docs](self).
@@ -177,6 +228,8 @@ pub struct HeldInput {
     keys: Vec<(Keycode, Keysym)>,
     /// The spare keys mapped, with what each types.
     mapped: Vec<(Keycode, Keysym)>,
+    /// The one key the server repeats: the last pressed of those that repeat, until it is released.
+    repeating: Option<Repeating>,
     shortcuts: ShellShortcuts,
 }
 
@@ -203,6 +256,35 @@ impl HeldInput {
         self.keys.iter().any(|(held, _)| *held == code)
     }
 
+    /// How the key named `name` goes down: pressed, or repeated where the lane holds it.
+    fn press_or_repeat(&self, code: Keycode, name: &str) -> Result<Keystroke, Refusal> {
+        if !self.holds(code) {
+            return Ok(Keystroke::Press(code));
+        }
+        if self
+            .repeating
+            .is_some_and(|repeating| repeating.key == code)
+        {
+            return Ok(Keystroke::Repeat(code));
+        }
+        Err(Refusal::UnsentInput {
+            what: format!(
+                "a second press of {name}, which is held: an X server drops it, and repeats by itself \
+                 the key pressed last alone, where its repeat is on and the key is no modifier"
+            ),
+        })
+    }
+
+    /// When the server has repeated the key held at least once after `now`: past the delay, and an interval
+    /// and a half from `now`, which holds a repeat wherever the server's clock stands. The app may hear one
+    /// more. None where the server repeats nothing.
+    #[must_use]
+    pub fn repeats_by(&self, keymap: &Keymap, now: Instant) -> Option<Instant> {
+        let (repeat, repeating) = (keymap.repeat.as_ref()?, self.repeating?);
+        let first = repeating.since + repeat.delay;
+        Some(first.max(now + repeat.interval) + repeat.interval / 2)
+    }
+
     fn held_shift(&self) -> Option<Keycode> {
         self.keys
             .iter()
@@ -217,8 +299,9 @@ impl HeldInput {
     /// # Errors
     ///
     /// [`Refusal::UnknownKey`] for a named key no key carries; [`Refusal::UnsentInput`] for text
-    /// with a control character no key types; [`Refusal::NoSpareKey`] when the keymap has too few
-    /// keys free for the characters it carries on none.
+    /// with a control character no key types, and for a second press of a held key that the server
+    /// does not repeat; [`Refusal::NoSpareKey`] when the keymap has too few keys free for the
+    /// characters it carries on none, or on a key that is held.
     pub fn plan(&self, input: &KeyInput, keymap: &Keymap) -> Result<Vec<Keystroke>, Refusal> {
         let shift = keymap.place(SHIFT_L).map(|(code, _)| code);
         match input {
@@ -226,13 +309,12 @@ impl HeldInput {
                 let (code, level) = keymap
                     .place(*keysym)
                     .ok_or_else(|| Refusal::UnknownKey { name: name.clone() })?;
+                let press = self.press_or_repeat(code, name)?;
                 Ok(match (level, self.held_shift(), shift) {
-                    (true, None, Some(shift)) => vec![
-                        Keystroke::Press(shift),
-                        Keystroke::Press(code),
-                        Keystroke::Release(shift),
-                    ],
-                    _ => vec![Keystroke::Press(code)],
+                    (true, None, Some(shift)) => {
+                        vec![Keystroke::Press(shift), press, Keystroke::Release(shift)]
+                    }
+                    _ => vec![press],
                 })
             }
             // A release names the key held for this keysym, or the key the keymap puts it on when
@@ -271,13 +353,14 @@ impl HeldInput {
         let strokes = keys::text_strokes(text).map_err(|c| Refusal::UnsentInput {
             what: format!("the control character {c:?} in typed text"),
         })?;
-        // The characters no key carries, each on a spare key of its own.
+        // The characters no key carries, or one that is held, whose second press the server drops, each on a
+        // spare key of its own.
         let mut absent: Vec<Keysym> = Vec::new();
         for stroke in &strokes {
             let keysym = stroke.keysym();
             let reachable = keymap
                 .place(keysym)
-                .is_some_and(|(_, level)| !level || shift.is_some());
+                .is_some_and(|(code, level)| (!level || shift.is_some()) && !self.holds(code));
             if !reachable && !absent.contains(&keysym) {
                 absent.push(keysym);
             }
@@ -388,11 +471,27 @@ impl HeldInput {
                 if !self.holds(code) {
                     self.keys.push((code, keysym));
                 }
+                if keymap.repeats(code) {
+                    self.repeating = Some(Repeating {
+                        key: code,
+                        since: Instant::now(),
+                    });
+                }
                 completed
+            }
+            // The desktop takes a repeat as it takes a press, with the modifiers held by then.
+            Keystroke::Repeat(code) => {
+                let modifiers: Vec<Modifier> = self
+                    .keys
+                    .iter()
+                    .filter_map(|(_, held)| Modifier::of(*held))
+                    .collect();
+                press_takes(self.keysym_of(code, keymap), &modifiers)
             }
             Keystroke::Release(code) => {
                 let keysym = self.keysym_of(code, keymap);
                 self.keys.retain(|(held, _)| *held != code);
+                self.repeating.take_if(|repeating| repeating.key == code);
                 self.shortcuts.release(keysym)
             }
             Keystroke::Map { key, keysym } => {

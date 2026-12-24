@@ -51,6 +51,7 @@ mod lane {
     use crate::error::{Error, Result};
     use crate::lane::atspi::client::{A11yBus, WindowTarget};
     use crate::lane::screen;
+    use crate::lane::x11::held::lower_case;
     use crate::lane::x11::keys::{self, Keysym};
     use crate::lane::{AccessibilityApi, ActivityGuard, Lane, LaneCapabilities, PositionFidelity};
     use crate::steps::OsEvent;
@@ -95,6 +96,12 @@ mod lane {
                 .field("connected", &self.connected.is_some())
                 .finish_non_exhaustive()
         }
+    }
+
+    /// Whether one key types both: a letter in its two cases is on one.
+    fn same_key(one: Keysym, other: Keysym) -> bool {
+        let letter = |keysym| lower_case(keysym).unwrap_or(keysym);
+        letter(one) == letter(other)
     }
 
     fn unsent(what: String) -> Error {
@@ -229,6 +236,9 @@ mod lane {
         }
 
         fn key(&mut self, keysym: Keysym, pressed: bool) -> Result<()> {
+            // A key pressed for its capital may be released by its lower case: the release names the press.
+            let held = self.keys.iter().find(|held| same_key(**held, keysym));
+            let keysym = held.copied().unwrap_or(keysym);
             let session = self.session()?;
             let (text, device, _) = session.interface::<ei::Text>()?;
             text.keysym(
@@ -316,6 +326,7 @@ mod lane {
 
         fn check(&mut self, events: &[OsEvent]) -> Result<()> {
             let mut texts = false;
+            let mut held = self.keys.clone();
             for event in events {
                 match event {
                     OsEvent::PointerDown { device, .. }
@@ -329,8 +340,20 @@ mod lane {
                         mapping::button_code(*button)
                             .ok_or_else(|| unsent(format!("the mouse button {button:?}")))?;
                     }
-                    OsEvent::KeyDown(name) | OsEvent::KeyUp(name) => {
-                        Self::keysym(name)?;
+                    OsEvent::KeyDown(name) => {
+                        let keysym = Self::keysym(name)?;
+                        if held.iter().any(|key| same_key(*key, keysym)) {
+                            return Err(unsent(format!(
+                                "a second press of {name}, which is held: a compositor may drop it, and an app \
+                                 repeats a held key by itself"
+                            )));
+                        }
+                        held.push(keysym);
+                        texts = true;
+                    }
+                    OsEvent::KeyUp(name) => {
+                        let keysym = Self::keysym(name)?;
+                        held.retain(|key| !same_key(*key, keysym));
                         texts = true;
                     }
                     OsEvent::Text(_) => texts = true,

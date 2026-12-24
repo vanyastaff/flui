@@ -48,8 +48,22 @@ impl Launch {
     /// bytes.
     pub(crate) fn read(value: impl Fn(LaunchKey) -> Option<String>) -> Option<Self> {
         let address = value(ENDPOINT)?;
-        let exit = value(EXIT_ON_DISCONNECT).is_some_and(|value| exit_on_disconnect(&value));
+        let exit = Self::exits(&value);
         Self::try_new(address, value(TOKEN).unwrap_or_default(), exit)
+    }
+
+    /// Whether the driver's going ends the app, as `value` tells.
+    fn exits(value: impl Fn(LaunchKey) -> Option<String>) -> bool {
+        value(EXIT_ON_DISCONNECT).is_some_and(|value| exit_on_disconnect(&value))
+    }
+
+    /// Whether `value` reads a launch with an endpoint, of a process that ends when its driver goes.
+    #[cfg(all(
+        feature = "single-instance",
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    pub(crate) fn ends_with_its_driver(value: impl Fn(LaunchKey) -> Option<String>) -> bool {
+        value(ENDPOINT).is_some() && Self::exits(value)
     }
 
     /// A launch at `address` admitting `token`; `None`, with one warning,
