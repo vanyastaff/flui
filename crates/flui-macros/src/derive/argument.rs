@@ -4,7 +4,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt;
-use syn::{Data, DeriveInput};
+use syn::{Data, DeriveInput, Fields};
 
 use crate::hygiene::local;
 
@@ -23,7 +23,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     if let Some(variant) = data
         .variants
         .iter()
-        .find(|variant| !variant.fields.is_empty())
+        .find(|variant| !matches!(variant.fields, Fields::Unit))
     {
         return Err(refused(variant));
     }
@@ -68,30 +68,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_type_without_plain_variants_is_refused() {
-        let refused: [DeriveInput; 3] = [
-            parse_quote!(
-                struct S;
-            ),
-            parse_quote!(
-                enum E {
-                    A,
-                    B(u32),
-                }
-            ),
-            parse_quote!(
-                enum E {}
-            ),
+    fn a_variant_is_named_without_brackets() {
+        let refused: [DeriveInput; 5] = [
+            parse_quote! { enum Size { Small, Custom(u32) } },
+            parse_quote! { enum Size { Small, Custom() } },
+            parse_quote! { enum Size { Small, Custom {} } },
+            parse_quote! { enum Size {} },
+            parse_quote! { struct Size; },
         ];
         for input in refused {
-            let error = match expand(&input) {
-                Ok(_) => panic!("BUG: it expands"),
-                Err(error) => error.to_string(),
-            };
-            assert!(
-                error.contains("requires an enum of variants without fields"),
-                "{error}"
-            );
+            let error = expand(&input).expect_err("it has a value no name says");
+            assert!(error.to_string().contains("variants without fields"));
         }
     }
 }
