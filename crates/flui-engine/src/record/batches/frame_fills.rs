@@ -9,18 +9,17 @@
 //! triangles, and a frame that draws some of its fills each way pays for both.
 //! No fill can tell by itself which frame it is in.
 
-use rustc_hash::FxHashMap;
-
 use super::{DrawBatcher, for_each_segment};
 use crate::{
     pixel_space::AttachmentOrigin,
     record::{
         command_ir::{DrawItem, DrawSegment, PathFill},
+        gpu_pages::PageUploads,
         ink::PixelBox,
-        path_cache::RESIDENT_MESH_VERTICES,
+        path_cache::{MeshLives, RESIDENT_MESH_VERTICES},
         stage_geometry::tight_attachment_bounds,
     },
-    resources::{generation::Generation, memory::MemoryLedger, recency::EntryId},
+    resources::{generation::Generation, recency::EntryId},
 };
 
 /// The pixels of a four-sample pass that cost what a piece in the tiles does.
@@ -34,6 +33,11 @@ const PIXELS_A_PIECE: f64 = 20.0;
 /// The pieces the tiles of any frame may list. They take 0.2 ms on the same
 /// GPU, which the finer edge of the tiles is worth.
 const PIECES_AT_LEAST: f64 = 16_384.0;
+
+/// The vertices of all copies of a fill, met again in a later frame, from which
+/// it is drawn by instance. Below, a draw of its own costs more than writing the
+/// vertices: a wedge or a rectangle joins the draw of its neighbours instead.
+const REUSED_MESH_VERTICES: usize = 16;
 
 /// How a frame draws the fills recorded as tiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,8 +90,9 @@ impl Fills {
 }
 
 /// The copies of one fill in a frame.
-#[derive(Default)]
-struct Copies {
+#[derive(Debug)]
+pub(super) struct FillCopies {
+    fill: (EntryId, Generation),
     count: usize,
     /// Whether one of them is in a gradient.
     in_gradients: bool,
@@ -116,12 +121,11 @@ impl DrawBatcher {
         route: Option<FillRoute>,
         size: (u32, u32),
         price: PassPrice<'_>,
-        device: &wgpu::Device,
-        ledger: &mut MemoryLedger,
+        uploads: &mut PageUploads<'_>,
     ) -> (FillRoute, u64) {
         match route.unwrap_or_else(|| self.cheaper_route(items, size, price)) {
             FillRoute::Tiles => (FillRoute::Tiles, 0),
-            FillRoute::Triangles => self.draw_fills_from_triangles(items, device, ledger),
+            FillRoute::Triangles => self.draw_fills_from_triangles(items, uploads),
         }
     }
 
@@ -208,40 +212,55 @@ impl DrawBatcher {
     ///
     /// A fill whose copies come to [`RESIDENT_MESH_VERTICES`], or one in a
     /// gradient, which only an instance names, is drawn by instance from the GPU
-    /// at once. What is left is placed on the CPU in this frame, less than that
-    /// many vertices for each entry of the cache.
+    /// at once, and a fill an earlier frame cut from [`REUSED_MESH_VERTICES`] on.
+    /// What is left is placed on the CPU.
     fn draw_fills_from_triangles(
         &mut self,
         items: &mut [DrawItem],
-        device: &wgpu::Device,
-        ledger: &mut MemoryLedger,
+        uploads: &mut PageUploads<'_>,
     ) -> (FillRoute, u64) {
-        let mut copies: FxHashMap<(EntryId, Generation), Copies> = FxHashMap::default();
+        let mut fills = std::mem::take(&mut self.fill_copies);
+        fills.clear();
         for_each_segment(items, &mut |segment| {
-            for batch in segment.tile_batches() {
-                let drawn: &mut Copies = copies.entry((batch.slot, batch.generation)).or_default();
-                drawn.count += batch.instance_count as usize;
-                drawn.in_gradients |= batch.fill == PathFill::Gradient;
-            }
+            fills.extend(segment.tile_batches().map(|batch| FillCopies {
+                fill: (batch.slot, batch.generation),
+                count: batch.instance_count as usize,
+                in_gradients: batch.fill == PathFill::Gradient,
+            }));
         });
-        let mut by_instance = Vec::new();
-        for ((slot, generation), copies) in copies {
-            let Some(vertices) =
-                self.path_cache
-                    .cut_tile_mesh(slot, generation, &mut self.tessellator)
-            else {
-                return (FillRoute::Tiles, 0);
-            };
-            if copies.in_gradients
-                || vertices.saturating_mul(copies.count) >= RESIDENT_MESH_VERTICES
-            {
-                by_instance.push(slot);
+        fills.sort_unstable_by_key(|copies| copies.fill);
+        fills.dedup_by(|next, first| {
+            let is_same = next.fill == first.fill;
+            if is_same {
+                first.count += next.count;
+                first.in_gradients |= next.in_gradients;
             }
-        }
-        let Some(uploaded) = self
-            .path_cache
-            .keep_tile_meshes_on_gpu(&by_instance, device, ledger)
-        else {
+            is_same
+        });
+        // What is left in `fills` is placed on the GPU in this frame.
+        let mut all_cut = true;
+        fills.retain(|copies| {
+            let (slot, generation) = copies.fill;
+            let cut = &mut self.tessellator;
+            let Some(mesh) = self.path_cache.cut_tile_mesh(slot, generation, cut) else {
+                all_cut = false;
+                return false;
+            };
+            let kept_from = match mesh.lives {
+                MeshLives::OnGpu => return false,
+                MeshLives::InTheCache => REUSED_MESH_VERTICES,
+                MeshLives::SinceThisFrame => RESIDENT_MESH_VERTICES,
+            };
+            copies.in_gradients || mesh.vertices.saturating_mul(copies.count) >= kept_from
+        });
+        let slots = fills.iter().map(|copies| copies.fill.0);
+        let uploaded = if all_cut {
+            self.path_cache.keep_tile_meshes_on_gpu(slots, uploads)
+        } else {
+            None
+        };
+        self.fill_copies = fills;
+        let Some(uploaded) = uploaded else {
             return (FillRoute::Tiles, 0);
         };
         for_each_segment(items, &mut |segment| segment.draw_tiles_as_meshes());

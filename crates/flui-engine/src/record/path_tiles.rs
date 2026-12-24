@@ -876,8 +876,14 @@ mod tests {
         assert_eq!(1 << bits("RIGHT_SHIFT"), RIGHT);
         assert_eq!(1 << bits("BOTTOM_SHIFT"), BOTTOM);
         assert_eq!(bits("EVEN_ODD"), EVEN_ODD);
-        assert_eq!(1 << bits("SHEET_WIDTH_SHIFT"), pages::SHEET_WIDTH);
-        assert_eq!(bits("SHEET_WIDTH_MASK"), pages::SHEET_WIDTH - 1);
+        assert_eq!(
+            1 << bits("SHEET_WIDTH_SHIFT"),
+            crate::record::gpu_pages::SHEET_WIDTH
+        );
+        assert_eq!(
+            bits("SHEET_WIDTH_MASK"),
+            crate::record::gpu_pages::SHEET_WIDTH - 1
+        );
     }
     #[test]
     fn a_tile_adds_up_to_what_every_edge_of_the_path_does() {

@@ -1,0 +1,462 @@
+//! Pages of GPU memory that hold the geometry of many cached paths: a shelf of pages for each kind
+//! of element, each page lent out in spans.
+//!
+//! A page is made at one size and never grows or moves, so a path's spans
+//! stay where they were placed for as long as its cache entry lives and a
+//! recorded draw can name them. A page nothing is placed in is dropped.
+
+use std::ops::Range;
+
+use rustc_hash::FxHashMap;
+
+use super::path_tiles::{TileSegment, TileVertex};
+use crate::resources::memory::{DroppedBytes, MemoryClass, MemoryLedger};
+
+/// What makes the pages of a shelf and fills them.
+pub(crate) struct PageUploads<'a> {
+    pub(crate) device: &'a wgpu::Device,
+    pub(crate) queue: &'a wgpu::Queue,
+    /// Admits each new page.
+    pub(crate) ledger: &'a mut MemoryLedger,
+}
+
+/// The width of a page's sheet of pieces, in texels: `SHEET_WIDTH_SHIFT` and
+/// `SHEET_WIDTH_MASK` of `path_tiles.wgsl` say the same.
+pub(crate) const SHEET_WIDTH: u32 = 1024;
+
+/// How often the pages of a shelf double before they stay at one size.
+const DOUBLINGS: u32 = 7;
+
+/// The most pages a shelf may have: what a [`Span`] can name.
+const MAX_PAGES: usize = u16::MAX as usize;
+
+/// The free stretches of a page: in order, apart, no two touching.
+#[derive(Debug)]
+struct Spans {
+    free: Vec<Range<u32>>,
+    capacity: u32,
+}
+
+impl Spans {
+    fn new(capacity: u32) -> Self {
+        Self {
+            #[expect(
+                clippy::single_range_in_vec_init,
+                reason = "one free span, which is the whole page"
+            )]
+            free: vec![0..capacity],
+            capacity,
+        }
+    }
+
+    /// The start of `len` elements taken from the first stretch that has
+    /// them.
+    fn take(&mut self, len: u32) -> Option<u32> {
+        let at = self
+            .free
+            .iter()
+            .position(|free| free.end - free.start >= len)?;
+        let free = &mut self.free[at];
+        let start = free.start;
+        free.start += len;
+        if free.start == free.end {
+            self.free.remove(at);
+        }
+        Some(start)
+    }
+
+    /// Gives back a stretch [`Self::take`] lent.
+    fn give(&mut self, span: Range<u32>) {
+        if span.start == span.end {
+            return;
+        }
+        let at = self.free.partition_point(|free| free.start < span.start);
+        let before = at > 0 && self.free[at - 1].end == span.start;
+        let after = self.free.get(at).is_some_and(|free| free.start == span.end);
+        match (before, after) {
+            (true, true) => {
+                self.free[at - 1].end = self.free[at].end;
+                self.free.remove(at);
+            }
+            (true, false) => self.free[at - 1].end = span.end,
+            (false, true) => self.free[at].start = span.start,
+            (false, false) => self.free.insert(at, span),
+        }
+    }
+
+    /// Whether nothing is lent.
+    fn is_unused(&self) -> bool {
+        self.free.len() == 1 && self.free[0] == (0..self.capacity)
+    }
+}
+
+/// What the pages of one shelf hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The pieces of tiles.
+    Pieces,
+    /// The corners of tiles.
+    Vertices,
+    /// The vertices of a mesh, `[f32; 2]` each.
+    Positions,
+    Indices,
+}
+
+impl Held {
+    /// The bytes of one element.
+    pub(crate) const fn each(self) -> u32 {
+        match self {
+            Self::Pieces => size_of::<TileSegment>() as u32,
+            Self::Vertices => size_of::<TileVertex>() as u32,
+            Self::Positions => size_of::<[f32; 2]>() as u32,
+            Self::Indices => size_of::<u32>() as u32,
+        }
+    }
+
+    /// The elements of a shelf's first page: 32 to 64 kB, what a handful of
+    /// icons take.
+    pub(crate) const fn first_capacity(self) -> u32 {
+        match self {
+            Self::Pieces => 2 * SHEET_WIDTH,
+            Self::Vertices | Self::Positions => 4096,
+            Self::Indices => 8192,
+        }
+    }
+
+    /// The elements of the largest page made for more than one path.
+    const fn largest_shared(self) -> u32 {
+        self.first_capacity() << DOUBLINGS
+    }
+
+    /// The most one path may place. A sheet is as tall as a texture may be
+    /// and no taller; a buffer takes a longer path into a page of its own, of
+    /// at most 32 MiB, an eighth of what every device allows.
+    pub(crate) const fn largest_capacity(self) -> u32 {
+        match self {
+            Self::Pieces => self.largest_shared(),
+            Self::Vertices | Self::Positions | Self::Indices => (32 << 20) / self.each(),
+        }
+    }
+
+    /// The capacity of a page that holds `len` elements, made when the shelf
+    /// already has `pages`; `None` when no page may hold that many.
+    fn capacity_for(self, len: u32, pages: usize) -> Option<u32> {
+        if len > self.largest_capacity() {
+            return None;
+        }
+        let step = u32::try_from(pages).unwrap_or(u32::MAX).min(DOUBLINGS);
+        let wanted = (self.first_capacity() << step).max(len);
+        Some(match self {
+            // A sheet is whole rows.
+            Self::Pieces => wanted.next_multiple_of(SHEET_WIDTH),
+            Self::Vertices | Self::Positions | Self::Indices => wanted,
+        })
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Pieces => "Path Tile Pieces",
+            Self::Vertices => "Path Tile Vertices",
+            Self::Positions => "Path Mesh Positions",
+            Self::Indices => "Path Indices",
+        }
+    }
+}
+
+/// The GPU object of a page.
+#[derive(Debug)]
+pub(crate) enum PageGpu {
+    /// A sheet of pieces and the group that binds it.
+    Sheet {
+        texture: wgpu::Texture,
+        bound: wgpu::BindGroup,
+    },
+    Buffer(wgpu::Buffer),
+}
+
+#[derive(Debug)]
+struct Page {
+    spans: Spans,
+    /// Made by the first [`TilePages::prepare`] after the page's first
+    /// placement.
+    gpu: Option<PageGpu>,
+    /// The bytes of each span placed since the last upload, by where the span
+    /// starts. A span given back takes its bytes along, so a page that no frame
+    /// uploads holds the bytes of what is lent and no more.
+    staged: FxHashMap<u32, Box<[u8]>>,
+}
+
+impl Page {
+    fn bytes(&self, held: Held) -> u64 {
+        u64::from(self.spans.capacity) * u64::from(held.each())
+    }
+}
+
+/// A stretch of one page of a shelf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub(crate) page: u16,
+    pub(crate) start: u32,
+    pub(crate) len: u32,
+}
+
+impl Span {
+    /// The elements of the span, from the start of its page.
+    pub(crate) const fn range(self) -> Range<u32> {
+        self.start..self.start + self.len
+    }
+}
+
+/// The pages of one kind.
+#[derive(Debug)]
+pub(crate) struct Shelf {
+    held: Held,
+    pages: Vec<Option<Page>>,
+    /// The bytes staged in the pages.
+    staged: u64,
+    /// The bytes of the pages that are on the GPU.
+    on_gpu: u64,
+}
+
+impl Shelf {
+    pub(crate) const fn new(held: Held) -> Self {
+        Self {
+            held,
+            pages: Vec::new(),
+            staged: 0,
+            on_gpu: 0,
+        }
+    }
+
+    /// The bytes of the pages on the GPU, and of what waits to be uploaded.
+    pub(crate) const fn bytes(&self) -> u64 {
+        self.on_gpu + self.staged
+    }
+
+    /// The bytes of the pages the next [`Self::prepare`] makes.
+    pub(crate) fn to_make(&self) -> u64 {
+        let pages = self.pages.iter().flatten();
+        pages
+            .filter(|page| page.gpu.is_none() && !page.staged.is_empty())
+            .map(|page| page.bytes(self.held))
+            .sum()
+    }
+
+    /// Places `bytes`, whole elements and at least one, in a page with room,
+    /// or in a new one.
+    pub(crate) fn place(&mut self, bytes: &[u8]) -> Option<Span> {
+        let len = u32::try_from(bytes.len() / self.held.each() as usize).ok()?;
+        for (index, page) in self.pages.iter_mut().enumerate() {
+            if let Some(page) = page
+                && let Some(start) = page.spans.take(len)
+            {
+                let _none = page.staged.insert(start, bytes.into());
+                self.staged += bytes.len() as u64;
+                return Some(Span {
+                    page: index as u16,
+                    start,
+                    len,
+                });
+            }
+        }
+        let made = self.pages.iter().flatten().count();
+        let capacity = self.held.capacity_for(len, made)?;
+        let index = match self.pages.iter().position(Option::is_none) {
+            Some(index) => index,
+            None if self.pages.len() < MAX_PAGES => {
+                self.pages.push(None);
+                self.pages.len() - 1
+            }
+            None => return None,
+        };
+        let mut page = Page {
+            spans: Spans::new(capacity),
+            gpu: None,
+            staged: FxHashMap::default(),
+        };
+        let start = page.spans.take(len)?;
+        let _none = page.staged.insert(start, bytes.into());
+        self.staged += bytes.len() as u64;
+        self.pages[index] = Some(page);
+        Some(Span {
+            page: index as u16,
+            start,
+            len,
+        })
+    }
+
+    /// Takes `span` back, and drops its page when that was the last one
+    /// lent. The bytes of a dropped page that was on the GPU go to `dropped`.
+    pub(crate) fn release(&mut self, span: Span, dropped: &mut DroppedBytes) {
+        let Some(slot) = self.pages.get_mut(usize::from(span.page)) else {
+            return;
+        };
+        let Some(page) = slot else {
+            return;
+        };
+        page.spans.give(span.range());
+        if let Some(bytes) = page.staged.remove(&span.start) {
+            self.staged -= bytes.len() as u64;
+        }
+        if !page.spans.is_unused() {
+            return;
+        }
+        if page.gpu.is_some() {
+            let bytes = page.bytes(self.held);
+            self.on_gpu -= bytes;
+            dropped.add(MemoryClass::Cache, bytes);
+        }
+        *slot = None;
+    }
+
+    /// Makes the pages placed in since the last call, by `make` from their capacity, and uploads
+    /// what was placed, returning the bytes written.
+    ///
+    /// # Errors
+    ///
+    /// The ledger refuses `resource` when a new page would pass its hard limit. What was placed
+    /// stays staged for the next call.
+    pub(crate) fn prepare(
+        &mut self,
+        uploads: &mut PageUploads<'_>,
+        resource: &'static str,
+        make: impl Fn(&wgpu::Device, u32) -> PageGpu,
+    ) -> crate::error::Result<u64> {
+        let held = self.held;
+        let mut uploaded = 0_u64;
+        for page in self.pages.iter_mut().flatten() {
+            if page.staged.is_empty() {
+                continue;
+            }
+            if page.gpu.is_none() {
+                let bytes = page.bytes(held);
+                uploads.ledger.admit(resource, bytes)?;
+                page.gpu = Some(make(uploads.device, page.spans.capacity));
+                self.on_gpu += bytes;
+            }
+            for (start, bytes) in page.staged.drain() {
+                uploaded += bytes.len() as u64;
+                self.staged -= bytes.len() as u64;
+                match page.gpu.as_ref() {
+                    Some(PageGpu::Sheet { texture, .. }) => {
+                        write_texels(uploads.queue, texture, start, &bytes);
+                    }
+                    Some(PageGpu::Buffer(buffer)) => {
+                        let at = u64::from(start) * u64::from(held.each());
+                        uploads.queue.write_buffer(buffer, at, &bytes);
+                    }
+                    None => {}
+                }
+            }
+        }
+        Ok(uploaded)
+    }
+
+    /// The page `span` lies in; `None` until [`Self::prepare`] has made it.
+    pub(crate) fn gpu(&self, span: Span) -> Option<&PageGpu> {
+        self.pages
+            .get(usize::from(span.page))?
+            .as_ref()?
+            .gpu
+            .as_ref()
+    }
+}
+
+/// A page of buffer that holds `capacity` elements of `held`.
+pub(crate) fn buffer(device: &wgpu::Device, held: Held, capacity: u32) -> PageGpu {
+    let usage = if held == Held::Indices {
+        wgpu::BufferUsages::INDEX
+    } else {
+        wgpu::BufferUsages::VERTEX
+    };
+    PageGpu::Buffer(device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(held.label()),
+        size: u64::from(capacity) * u64::from(held.each()),
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    }))
+}
+
+/// Writes `bytes`, whole texels, into `sheet` from texel `start` on, row
+/// after row.
+fn write_texels(queue: &wgpu::Queue, sheet: &wgpu::Texture, start: u32, bytes: &[u8]) {
+    let each = Held::Pieces.each();
+    let (mut at, mut rest) = (start, bytes);
+    while !rest.is_empty() {
+        let texels = rest.len() as u32 / each;
+        let (x, y) = (at % SHEET_WIDTH, at / SHEET_WIDTH);
+        // Whole rows from the start of a row, else what is left of this row.
+        let (width, rows) = if x == 0 && texels >= SHEET_WIDTH {
+            (SHEET_WIDTH, texels / SHEET_WIDTH)
+        } else {
+            ((SHEET_WIDTH - x).min(texels), 1)
+        };
+        let (now, later) = rest.split_at((width * rows * each) as usize);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: sheet,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            now,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * each),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        at += width * rows;
+        rest = later;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_span_given_back_joins_its_neighbours() {
+        let mut spans = Spans::new(100);
+        let a = spans.take(10).unwrap();
+        let b = spans.take(20).unwrap();
+        let c = spans.take(30).unwrap();
+        assert_eq!((a, b, c), (0, 10, 30));
+        assert_eq!(spans.take(41), None, "40 are left");
+        spans.give(b..b + 20);
+        assert_eq!(spans.free, vec![10..30, 60..100]);
+        // Too long for the gap, so it comes from the end.
+        assert_eq!(spans.take(25), Some(60));
+        spans.give(a..a + 10);
+        assert_eq!(spans.free, vec![0..30, 85..100]);
+        spans.give(c..c + 30);
+        assert_eq!(spans.free, vec![0..60, 85..100]);
+        spans.give(60..85);
+        assert!(spans.is_unused());
+        spans.give(5..5);
+        assert!(spans.is_unused(), "an empty span changes nothing");
+    }
+
+    #[test]
+    fn pages_double_until_they_stay_and_hold_what_is_larger_than_their_step() {
+        let first = Held::Vertices.first_capacity();
+        assert_eq!(Held::Vertices.capacity_for(1, 0), Some(first));
+        assert_eq!(Held::Vertices.capacity_for(1, 3), Some(first << 3));
+        let largest = Held::Vertices.largest_capacity();
+        assert_eq!(Held::Vertices.capacity_for(1, 40), Some(first << DOUBLINGS));
+        assert_eq!(Held::Vertices.capacity_for(first + 1, 0), Some(first + 1));
+        assert_eq!(Held::Vertices.capacity_for(largest, 0), Some(largest));
+        assert!(largest > first << DOUBLINGS, "a long path has its own page");
+        assert_eq!(Held::Vertices.capacity_for(largest + 1, 0), None);
+        // A sheet is whole rows.
+        assert_eq!(
+            Held::Pieces.capacity_for(2 * SHEET_WIDTH + 1, 0),
+            Some(3 * SHEET_WIDTH)
+        );
+    }
+}

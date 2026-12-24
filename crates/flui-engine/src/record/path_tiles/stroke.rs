@@ -482,6 +482,30 @@ mod tests {
     }
 
     #[test]
+    fn a_path_with_any_point_out_of_range_is_refused() {
+        let on = Point::new(FARTHEST, -FARTHEST);
+        for far in [
+            Point::new(FARTHEST * 1.01, 0.0),
+            Point::new(0.0, -FARTHEST * 1.01),
+            Point::new(f64::NAN, 0.0),
+        ] {
+            for (command, taken) in [
+                (PathCommand::MoveTo(on), true),
+                (PathCommand::LineTo(far), false),
+                (PathCommand::QuadraticTo(on, on), true),
+                (PathCommand::QuadraticTo(far, on), false),
+                (PathCommand::QuadraticTo(on, far), false),
+                (PathCommand::CubicTo(on, on, on), true),
+                (PathCommand::CubicTo(far, on, on), false),
+                (PathCommand::CubicTo(on, far, on), false),
+                (PathCommand::CubicTo(on, on, far), false),
+            ] {
+                assert_eq!(within_range(command), taken, "{command:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_stroke_no_outline_can_hold_is_refused() {
         let scale = TileScale::of([1.0, 0.0, 0.0, 1.0]).unwrap();
         let path = path_through([(0.0, 0.0), (10.0, 0.0)]);
