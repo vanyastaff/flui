@@ -6,8 +6,8 @@ use std::ops::Range;
 use flui_foundation::geometry::Rect;
 use parley::{Alignment, BreakReason};
 
+use super::ParagraphLayout;
 use super::shown::{ShownLine, Shows};
-use super::{ParagraphLayout, SpanEnds};
 use crate::parley_text::line_ends::hangs;
 use crate::text_boundaries::is_line_break;
 
@@ -30,29 +30,18 @@ impl ParagraphLayout {
         (left < right).then(|| box_from(left, 0.0, right, self.lines.height))
     }
 
-    /// [`box_of_text`](Self::box_of_text) of the shaped spans `spans` alone: around what of each
-    /// kept line is theirs, an ellipsis left out, and as tall as the lines they stand on.
-    pub(crate) fn box_of_spans(&self, spans: Range<usize>) -> Option<Rect<f64>> {
-        let ends = SpanEnds::of(&self.shaping.spans);
-        let bytes = ends.start_of(spans.start)..ends.start_of(spans.end);
-        let mut sides: Option<(f32, f32)> = None;
-        let mut stands: Option<(f32, f32)> = None;
-        for line in self.shown_lines() {
-            let text = line.line.text_range();
-            if text.start >= bytes.end {
-                break;
-            }
-            if text.end <= bytes.start {
-                continue;
-            }
-            let (top, _) = stands.unwrap_or((line.top, line.bottom));
-            stands = Some((top, line.bottom));
-            let own = self.sides_of(&line, &bytes, false);
-            sides = sides.into_iter().chain(own).reduce(around);
-        }
-        sides
-            .filter(|(left, right)| left < right)
-            .zip(stands)
+    /// [`box_of_text`](Self::box_of_text) of the text's bytes `part` alone: around what of each
+    /// kept line is theirs, an ellipsis left out, and as tall as the lines that show some of it.
+    pub(crate) fn box_of_part(&self, part: &Range<usize>) -> Option<Rect<f64>> {
+        self.shown_lines()
+            .skip_while(|line| line.line.text_range().end <= part.start)
+            .take_while(|line| line.line.text_range().start < part.end)
+            .filter_map(|line| {
+                let sides = self.sides_of(&line, part, false)?;
+                Some((sides, (line.top, line.bottom)))
+            })
+            .reduce(|(sides, (top, _)), (also, (_, bottom))| (around(sides, also), (top, bottom)))
+            .filter(|((left, right), _)| left < right)
             .map(|((left, right), (top, bottom))| box_from(left, top, right, bottom))
     }
 
@@ -81,11 +70,19 @@ impl ParagraphLayout {
 
     /// Whether a kept line is measured with white space it ends with. White space before a hard
     /// break or the end of the text hangs only as far as it leaves the box (CSS Text 4 § 4.3.2).
+    ///
+    /// The text is asked first, which is read once whatever widths it is laid out at: the lines
+    /// of most stay counted and are not placed for this.
     fn counts_white_space(&self) -> bool {
-        self.shown_lines().any(|line| {
-            let text = self.shaping.text[line.line.text_range()].trim_end_matches(is_line_break);
-            line.line.break_reason() != BreakReason::Regular && text.ends_with(hangs)
-        })
+        let text = &self.shaping.text;
+        let ends_in_white_space =
+            |line: &str| line.trim_end_matches(is_line_break).ends_with(hangs);
+        let some_line_does = || text.split_inclusive(is_line_break).any(ends_in_white_space);
+        *self.shaping.hard_white_space.get_or_init(some_line_does)
+            && self.shown_lines().any(|line| {
+                line.line.break_reason() != BreakReason::Regular
+                    && ends_in_white_space(&text[line.line.text_range()])
+            })
     }
 
     /// Where a line that shows `width` starts in the paragraph's box: where Parley's alignment

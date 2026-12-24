@@ -684,11 +684,6 @@ impl SpanEnds {
         let index = self.0.partition_point(|&end| end <= byte);
         (index < self.0.len()).then_some(index)
     }
-
-    /// Where the text of span `index` starts, one past the last included.
-    fn start_of(&self, index: usize) -> usize {
-        index.checked_sub(1).map_or(0, |before| self.0[before])
-    }
 }
 
 /// What a decoration may be drawn along, as
@@ -1637,6 +1632,7 @@ impl TextContext {
             content_widths: (widths.min, widths.max),
             set_closer: sets_closer(paragraph),
             steps_back: OnceLock::new(),
+            hard_white_space: OnceLock::new(),
             one_line_box: set_one_line_box(paragraph),
             moved: OnceLock::new(),
             ends: OnceLock::new(),

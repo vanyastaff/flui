@@ -250,7 +250,7 @@ impl GradientStopRamp {
         }
     }
 
-    fn held_bytes(&self) -> u64 {
+    pub(crate) fn held_bytes(&self) -> u64 {
         let active = self.ramp.as_ref().map_or(0, |ramp| ramp_bytes(ramp.rows));
         let retired: u64 = self.retired.iter().map(|(rows, _)| ramp_bytes(*rows)).sum();
         active.saturating_add(retired)
@@ -549,6 +549,13 @@ impl GradientStopRamp {
         self.cursor_rows = 3;
         self.scratch.extend_from_slice(&[0_u8; 4096]);
         self.linear_scratch.reserve(16);
+    }
+
+    /// Whether the group of [`Self::group_with_glyphs`] is held.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn holds_glyph_pages(&self) -> bool {
+        let ramp = self.ramp.as_ref();
+        ramp.is_some_and(|ramp| ramp.with_glyphs.is_some())
     }
 
     #[cfg(all(test, feature = "testing"))]

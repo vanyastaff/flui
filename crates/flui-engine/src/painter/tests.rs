@@ -17,6 +17,7 @@ mod external_surface;
 mod frame_graph;
 mod glyph_coverage;
 mod glyph_route;
+mod gradient_text;
 mod image_boundary;
 mod image_mip_chain;
 mod image_routes;

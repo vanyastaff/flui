@@ -1159,6 +1159,11 @@ pub(crate) type AuthoredSpans = Vec<(String, Option<crate::typography::TextStyle
 /// measurements: a paragraph of a few lines fits.
 pub(crate) const SPARE_SPAN_TEXT: usize = 4096;
 
+/// The spans [`TextContext::keep_spans`] keeps room for after a longer text: what a
+/// `Vec` takes for its first, so that a long paragraph of a few spans asks the heap for
+/// their texts alone.
+pub(crate) const SPARE_SPANS: usize = 4;
+
 /// One UI runtime's text service: Parley's font and layout contexts over a clone
 /// of the app's [`FontCollection`].
 ///
@@ -1237,10 +1242,12 @@ impl TextContext {
     /// Keep `spans`, a measurement's resolved spans, for the next measurement
     /// to copy its spans' texts into. Their styles are dropped now; their texts
     /// are kept while they hold no more than [`SPARE_SPAN_TEXT`] bytes of room
-    /// between them, so one long paragraph's text does not stay held.
+    /// between them, so one long paragraph's text does not stay held. Past that
+    /// the room of [`SPARE_SPANS`] spans is kept.
     pub(crate) fn keep_spans(&mut self, mut spans: AuthoredSpans) {
         if spans.iter().map(|(text, _)| text.capacity()).sum::<usize>() > SPARE_SPAN_TEXT {
-            return;
+            spans.clear();
+            spans.shrink_to(SPARE_SPANS);
         }
         for (text, style) in &mut spans {
             text.clear();

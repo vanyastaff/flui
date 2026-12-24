@@ -44,8 +44,8 @@ pub(crate) enum SpanFill {
 #[derive(Clone, Debug, PartialEq)]
 struct SetGradient {
     gradient: Arc<Gradient>,
-    /// The shaped spans it was set for, those with a fill of their own among them.
-    spans: Range<usize>,
+    /// The bytes of the text it was set for, spans with a fill of their own among them.
+    text: Range<usize>,
 }
 
 impl GlyphFills {
@@ -72,6 +72,7 @@ impl GlyphFills {
             drawn,
             spans: SmallVec::with_capacity(spans.count),
             gradients: Vec::new(),
+            bytes: 0,
         };
         // The root's own fill is the paragraph's.
         fills.add(root, None, None);
@@ -106,7 +107,7 @@ impl GlyphFills {
         let gradients = self.0.iter().flat_map(|own| &own.gradients);
         let placed = gradients.map(|set| {
             let fill = TextFill::Gradient(Arc::clone(&set.gradient));
-            GlyphFill::placed(&fill, || layout.box_of_spans(set.spans.clone()))
+            GlyphFill::placed(&fill, || layout.box_of_part(&set.text))
         });
         PlacedFills(placed.collect::<SmallVec<[GlyphFill; 1]>>())
     }
@@ -137,7 +138,7 @@ struct Shaped {
 /// colour.
 fn shaped_under(root: &TextSpan, drawn: Option<Color>) -> Shaped {
     let mut shaped = Shaped {
-        count: usize::from(is_shaped(root)),
+        count: usize::from(shaped_text(root).is_some()),
         differ: false,
     };
     for child in &root.children {
@@ -153,9 +154,9 @@ fn shaped_under(root: &TextSpan, drawn: Option<Color>) -> Shaped {
     shaped
 }
 
-/// Whether `span` has text of its own, which is a span of the shaping.
-fn is_shaped(span: &TextSpan) -> bool {
-    span.text.as_ref().is_some_and(|text| !text.is_empty())
+/// The text of `span`'s own, a span of the shaping, where it has some.
+fn shaped_text(span: &TextSpan) -> Option<&str> {
+    span.text.as_deref().filter(|text| !text.is_empty())
 }
 
 /// The fills of a text as its spans are walked.
@@ -164,13 +165,15 @@ struct Collected {
     drawn: Option<Color>,
     spans: SmallVec<[Option<SpanFill>; 4]>,
     gradients: Vec<SetGradient>,
+    /// How much of the text the spans walked hold.
+    bytes: usize,
 }
 
 impl Collected {
     /// Adds `span` and the spans under it, `own` being the fill `span` sets and `inherited` the
     /// one it has without.
     fn add(&mut self, span: &TextSpan, own: Option<&TextFill>, inherited: Option<SpanFill>) {
-        let first = self.spans.len();
+        let start = self.bytes;
         let mut set = None;
         let fill = match own {
             None => inherited,
@@ -181,20 +184,21 @@ impl Collected {
                 let at = self.gradients.len();
                 self.gradients.push(SetGradient {
                     gradient: Arc::clone(gradient),
-                    spans: first..first,
+                    text: start..start,
                 });
                 set = Some(at);
                 Some(SpanFill::Gradient(at))
             }
         };
-        if is_shaped(span) {
+        if let Some(text) = shaped_text(span) {
             self.spans.push(fill);
+            self.bytes += text.len();
         }
         for child in &span.children {
             self.add(child, child.style.as_ref().and_then(span_fill), fill);
         }
         if let Some(at) = set {
-            self.gradients[at].spans.end = self.spans.len();
+            self.gradients[at].text.end = self.bytes;
         }
     }
 }

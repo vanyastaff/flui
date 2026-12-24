@@ -547,7 +547,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
 #[cfg(test)]
 const BLEND_MATH: &str = wgsl_source!("blend_math.wgsl");
 
-/// `glyph_coverage` of both glyph shaders under a compute entry point that
+/// `glyph_coverage` of the glyph shaders under a compute entry point that
 /// evaluates it for each `(coverage, r, g, b)` of `inputs`, so a test reads
 /// what the shader does with an instance's colour (`resources::glyph_coverage`).
 #[cfg(all(test, feature = "testing"))]

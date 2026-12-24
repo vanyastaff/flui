@@ -25,7 +25,7 @@
 //! with [`TextDecoration::UNDERLINE`] is, by the painter that lays the text out
 //! ([`flui_painting::TextPainter::paint_with_decorations`],
 //! [`flui_painting::LongTextPainter::paint`]): where the composing text's font
-//! puts an underline, in its glyphs' colour.
+//! puts an underline, in its glyphs' fill.
 //! [`RenderEditable::rect_for_composing_range`] reports the composing text's
 //! selection boxes as a bounding rect for the IME cursor-area loop
 //! (ADR-0030), with a caret-rect fallback.
@@ -1153,7 +1153,7 @@ impl RenderEditable {
         self.paint_selection(ctx);
 
         // The composing region is underlined as a span would be: where its
-        // font puts an underline, in its glyphs' colour (ADR-0310 §5).
+        // font puts an underline, in its glyphs' fill (ADR-0310 §5).
         let composing = self
             .composing_range
             .clone()

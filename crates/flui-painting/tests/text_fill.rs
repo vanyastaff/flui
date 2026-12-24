@@ -273,6 +273,49 @@ pub(crate) fn a_gradient_is_laid_over_the_text_it_was_set_for() {
             },
         ),
         (
+            "blank lines, which are lines of the text",
+            painter(TextSpan::styled("\nAurora\n", filled())),
+            2000.0,
+            |painter| {
+                let text = around(painter, 0..usize::MAX);
+                assert_eq!(painter.line_metrics().len(), 3);
+                vec![Rect::from_ltrb(
+                    text.left(),
+                    0.0,
+                    text.right(),
+                    painter.height(),
+                )]
+            },
+        ),
+        (
+            "blank lines a span begins and ends with, which show none of it",
+            painter(
+                TextSpan::styled("sea", style()).with_child(TextSpan::styled(
+                    "\n\nAurora\n\n",
+                    TextStyle::new().with_gradient(red_to_blue()),
+                )),
+            ),
+            2000.0,
+            |painter| {
+                assert_eq!(painter.line_metrics().len(), 5);
+                vec![around(painter, 3..13)]
+            },
+        ),
+        (
+            "a span whose line break is the white space it begins with",
+            painter(
+                TextSpan::styled("Aurora", style()).with_child(TextSpan::styled(
+                    " borealis",
+                    TextStyle::new().with_gradient(red_to_blue()),
+                )),
+            ),
+            100.0,
+            |painter| {
+                assert_eq!(painter.line_metrics().len(), 2);
+                vec![around(painter, 7..15)]
+            },
+        ),
+        (
             "two words and their parent, each with the same gradient",
             painter(
                 TextSpan::styled("", filled())
@@ -421,6 +464,21 @@ pub(crate) fn a_decoration_takes_the_gradient_of_its_glyphs() {
     let (_, paints) =
         lines(TextDecoration::new(TextDecorationLines::UNDERLINE).with_color(Color::GREEN));
     assert_eq!((paints[0].color, &paints[0].shader), (Color::GREEN, &None));
+
+    // No line runs under the white space a text ends with, so none leaves the box sideways.
+    let underlined = style()
+        .with_gradient(red_to_blue())
+        .with_decoration(TextDecoration::UNDERLINE);
+    let text = TextSpan::styled("Aurora   ", underlined);
+    let painter = laid_out(self::painter(text), &mut context, 400.0);
+    let bounds = gradients(&painter)[0].bounds();
+    let list: DisplayList = record(|canvas| painter.paint(canvas, Offset::ZERO));
+    let line = list.iter().find_map(|command| match &command.op {
+        DrawOp::Rect { rect, .. } => Some(*rect),
+        _ => None,
+    });
+    let line = line.expect("the text is underlined");
+    assert_eq!((line.left(), line.right()), (bounds.left(), bounds.right()));
 }
 
 /// A gradient that cannot be drawn over its text is drawn as its most opaque colour, the first
@@ -432,35 +490,64 @@ pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
         ..LinearGradient::horizontal(colors)
     };
     let two = || vec![Color::RED, Color::BLUE];
+    let sweep = |start_angle, end_angle| SweepGradient {
+        start_angle,
+        end_angle,
+        ..SweepGradient::centered(two())
+    };
     let endless = LinearGradient {
         end: flui_painting::Alignment::new(f64::INFINITY, 0.0),
         ..red_to_blue()
     };
-    let rows = [
-        ("no finite geometry", endless, Color::RED),
+    let rows: Vec<(&str, Gradient, Color)> = vec![
+        ("no finite geometry", endless.into(), Color::RED),
         (
             "no colour",
-            LinearGradient::horizontal(vec![]),
+            LinearGradient::horizontal(vec![]).into(),
             Color::BLACK,
         ),
         (
             "stops out of order",
-            with_stops(two(), vec![0.8, 0.2]),
+            with_stops(two(), vec![0.8, 0.2]).into(),
             Color::RED,
         ),
         (
             "a stop that is no number",
-            with_stops(two(), vec![0.0, f64::NAN]),
+            with_stops(two(), vec![0.0, f64::NAN]).into(),
             Color::RED,
         ),
         (
             "more stops than a draw takes",
-            LinearGradient::horizontal(vec![Color::GREEN; 4097]),
+            LinearGradient::horizontal(vec![Color::GREEN; 4097]).into(),
             Color::GREEN,
         ),
         (
+            "a sweep to no angle",
+            sweep(0.0, f64::NAN).into(),
+            Color::RED,
+        ),
+        (
+            "a sweep of more turns than the renderer counts",
+            sweep(0.0, 1e39).into(),
+            Color::RED,
+        ),
+        (
+            "a sweep the renderer rounds to none",
+            sweep(1.0, 1.0 + 1e-15).into(),
+            Color::RED,
+        ),
+        (
+            "a circle whose radius is no number",
+            RadialGradient {
+                radius: f64::NAN,
+                ..RadialGradient::centered(1.0, two())
+            }
+            .into(),
+            Color::RED,
+        ),
+        (
             "a clear first stop",
-            with_stops(vec![clear, Color::BLUE, Color::RED], vec![0.8, 0.5, 0.2]),
+            with_stops(vec![clear, Color::BLUE, Color::RED], vec![0.8, 0.5, 0.2]).into(),
             Color::BLUE,
         ),
     ];
@@ -575,13 +662,13 @@ pub(crate) fn a_long_text_is_one_box() {
     let text = lines.join("\n");
     let filled = style().with_gradient(red_to_blue());
     let mut context = TextContext::new(&FontCollection::new());
-    let mut lay_out = |painter: &mut LongTextPainter| {
+    let mut lay_out = |painter: &mut LongTextPainter, width: f64| {
         let sizing = TextSizing::fixed();
         painter
             .layout(
                 &mut TextMeasurement::new(&mut context, &sizing),
-                300.0,
-                300.0,
+                width,
+                width,
             )
             .expect("lays out");
     };
@@ -606,9 +693,9 @@ pub(crate) fn a_long_text_is_one_box() {
     };
 
     let mut painter = LongTextPainter::new(&text, filled.clone(), TextDirection::Ltr);
-    lay_out(&mut painter);
+    lay_out(&mut painter, 300.0);
     let one = laid_out(
-        self::painter(TextSpan::styled(&text, filled)),
+        self::painter(TextSpan::styled(&text, filled.clone())),
         &mut TextContext::new(&FontCollection::new()),
         300.0,
     );
@@ -622,8 +709,81 @@ pub(crate) fn a_long_text_is_one_box() {
     let line = painter.size().height / 400.0;
     let longer = format!("{text}\nand one more");
     let _ = painter.set_text(&longer);
-    lay_out(&mut painter);
+    lay_out(&mut painter, 300.0);
     let (_, taller) = box_shown(&painter, 0.0..300.0);
     let grown = Rect::from_ltrb(all.left(), all.top(), all.right(), all.bottom() + line);
     assert!(close(taller, grown), "{taller:?}, {grown:?}");
+
+    // Lines cut elsewhere and lines moved in their box are boxed anew.
+    let end = TextAlign::End;
+    for (width, align) in [
+        (90.0, TextAlign::Start),
+        (300.0, end),
+        (400.0, end),
+        (90.0, end),
+    ] {
+        let _ = painter.set_text_align(align);
+        lay_out(&mut painter, width);
+        let text = TextSpan::styled(&longer, filled.clone());
+        let one = laid_out(
+            self::painter(text).with_text_align(align),
+            &mut TextContext::new(&FontCollection::new()),
+            width,
+        );
+        let whole = around(&one, 0..longer.len());
+        let (_, shown) = box_shown(&painter, 1000.0..1300.0);
+        assert!(
+            close(shown, whole),
+            "{align:?} in {width}: {shown:?}, {whole:?}"
+        );
+    }
+}
+
+/// Far down a text, where a block's glyphs are drawn from a place of its own, the gradient
+/// still begins at the top of the text and ends at its bottom.
+pub(crate) fn a_long_text_is_filled_from_its_top_however_far_down() {
+    let lines: Vec<String> = (0..400).map(|line| format!("line {line}")).collect();
+    let filled = style()
+        .with_font_size(400.0)
+        .with_gradient(LinearGradient::vertical(vec![Color::RED, Color::BLUE]));
+    let mut painter = LongTextPainter::new(lines.join("\n"), filled, TextDirection::Ltr);
+    let mut context = TextContext::new(&FontCollection::new());
+    let sizing = TextSizing::fixed();
+    painter
+        .layout(
+            &mut TextMeasurement::new(&mut context, &sizing),
+            10_000.0,
+            10_000.0,
+        )
+        .expect("lays out");
+    let height = painter.size().height;
+    assert!(height > 150_000.0, "{height}");
+    let at = Offset::new(30.0, 40.0);
+    for shown in [0.0..2_000.0, height - 2_000.0..height] {
+        let list = record(|canvas| {
+            painter.paint(canvas, at, shown.clone(), &[]);
+        });
+        let mut blocks = 0;
+        for command in &list {
+            let DrawOp::Paragraph { offset, fill, .. } = &command.op else {
+                continue;
+            };
+            let GlyphFill::Gradient(placed) = fill else {
+                panic!("a block in {fill:?}");
+            };
+            let Shader::LinearGradient { from, to, .. } = placed.shader() else {
+                panic!("{:?}", placed.shader());
+            };
+            let bounds = placed.bounds();
+            assert_eq!((from.dy, to.dy), (bounds.top(), bounds.bottom()));
+            let (top, bottom) = (offset.dy + from.dy, offset.dy + to.dy);
+            assert!(
+                (top - at.dy).abs() < 0.1 && (bottom - at.dy - height).abs() < 0.1,
+                "from {top} to {bottom} in {shown:?} of {height}"
+            );
+            assert_eq!(offset.dy == at.dy, shown.start == 0.0, "{offset:?}");
+            blocks += 1;
+        }
+        assert!(blocks > 0, "{shown:?} shows a block");
+    }
 }

@@ -636,11 +636,16 @@ impl DrawSegment {
                 Some(instance)
             },
         )?;
-        let glyphs = rebased(
-            None,
-            glyph_batch.instances.get(mark.glyphs..)?,
-            |glyph: &GlyphInstance| glyph.with_stops_from(stops_mark),
-        )?;
+        let stops = current_gradient_stops.get(mark.stops..)?;
+        let glyphs = glyph_batch.instances.get(mark.glyphs..)?;
+        // A glyph drawn in a gradient names a header its own chunk added.
+        let glyphs = if stops.is_empty() {
+            glyphs.to_vec()
+        } else {
+            rebased(None, glyphs, |glyph: &GlyphInstance| {
+                glyph.with_stops_from(stops_mark)
+            })?
+        };
         let mesh_indices = rebased(
             None,
             gradient_mesh_indices.get(mark.mesh_indices..)?,
@@ -764,7 +769,7 @@ impl DrawSegment {
             radial_gradients,
             sweep_gradients,
             glyphs,
-            stops: current_gradient_stops.get(mark.stops..)?.to_vec(),
+            stops: stops.to_vec(),
             mesh_vertices: gradient_mesh_vertices.get(mark.mesh_vertices..)?.to_vec(),
             mesh_indices,
             vertices: vertices.get(mark.vertices..)?.to_vec(),

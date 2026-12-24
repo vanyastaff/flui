@@ -4,7 +4,7 @@
 use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{GpuWork, TextDirection};
 use flui_layer::SceneBuilder;
-use flui_painting::paint::{Paint, TileMode};
+use flui_painting::paint::{BlendMode, Paint, TileMode};
 use flui_painting::styling::{Color, Gradient, LinearGradient, RadialGradient, SweepGradient};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui_painting::{Canvas, DrawOp, FontCollection, GlyphFill, TextContext, TextPainter};
@@ -90,23 +90,19 @@ fn spectrum() -> Vec<Color> {
 /// At each pixel a glyph covers whole, the text shows what its gradient drawn as a box shows
 /// there: each kind, in both routes a glyph is drawn by.
 fn each_place_shows_the_gradient_under_it(renderer: &HeadlessRenderer) {
-    let kinds: [(&str, Gradient); 4] = [
+    let across = |tile_mode| {
+        let (from, to) = (
+            flui_painting::Alignment::TOP_LEFT,
+            flui_painting::Alignment::CENTER,
+        );
+        let stops = Some(vec![0.0, 0.3, 1.0]);
+        Gradient::from(LinearGradient::new(from, to, spectrum(), stops, tile_mode))
+    };
+    let kinds: [(&str, Gradient); 6] = [
         ("linear", LinearGradient::horizontal(spectrum()).into()),
-        (
-            "linear, down and across, repeated",
-            LinearGradient {
-                end: flui_painting::Alignment::CENTER,
-                tile_mode: TileMode::Mirror,
-                ..LinearGradient::new(
-                    flui_painting::Alignment::TOP_LEFT,
-                    flui_painting::Alignment::CENTER,
-                    spectrum(),
-                    Some(vec![0.0, 0.3, 1.0]),
-                    TileMode::Mirror,
-                )
-            }
-            .into(),
-        ),
+        ("down and across, mirrored", across(TileMode::Mirror)),
+        ("down and across, repeated", across(TileMode::Repeat)),
+        ("down and across, once", across(TileMode::Decal)),
         ("radial", RadialGradient::centered(1.5, spectrum()).into()),
         ("sweep", SweepGradient::centered(spectrum()).into()),
     ];
@@ -224,21 +220,27 @@ fn ink_past_the_box_takes_its_nearest_colour(renderer: &HeadlessRenderer) {
     }
 }
 
-/// A group's opacity fades the text as a whole.
+/// A group's opacity fades the text as a whole, by the alpha of its letters where they stand
+/// apart: in no pass of its own.
 fn a_gradient_text_fades_with_its_group(renderer: &HeadlessRenderer) {
     let fonts = FontCollection::new();
-    let filled = heavy(48.0).with_gradient(LinearGradient::horizontal(spectrum()));
+    let apart = heavy(48.0).with_letter_spacing(12.0);
+    let filled = apart
+        .clone()
+        .with_gradient(LinearGradient::horizontal(spectrum()));
     let painter = laid_out(&fonts, TextSpan::styled("HMEW", filled));
-    let black = laid_out(&fonts, TextSpan::styled("HMEW", heavy(48.0)));
+    let black = laid_out(&fonts, TextSpan::styled("HMEW", apart));
     let place: Place = |canvas| canvas.translate(12.0, 10.0);
     let [ink, full, half] =
         [(&black, 1.0), (&painter, 1.0), (&painter, 0.5)].map(|(painter, opacity)| {
-            drawn(renderer, place, opacity, |canvas| {
+            let shown = drawn(renderer, place, opacity, |canvas| {
                 painter.paint(canvas, Offset::ZERO);
-            })
+            });
+            (shown, renderer.last_counters().gpu.render_passes)
         });
+    assert_eq!(half.1, full.1, "the letters are faded, not a layer of them");
     let mut whole = 0;
-    for ((ink, full), half) in ink.iter().zip(full).zip(half) {
+    for ((ink, full), half) in ink.0.iter().zip(full.0).zip(half.0) {
         if *ink == [0, 0, 0, 255] {
             whole += 1;
             let faded = full.map(|channel| 255 - (255 - channel) / 2);
@@ -295,6 +297,137 @@ fn a_colour_glyph_keeps_its_colours(renderer: &HeadlessRenderer) {
     );
 }
 
+/// A colour glyph whose paint reads the colour of the text reads the gradient's most opaque
+/// one, over the whole of it.
+fn a_glyph_that_reads_the_texts_colour_reads_one(renderer: &HeadlessRenderer) {
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(flui_painting::testing::colrv1_foreground_font())
+        .expect("the generated COLR font registers");
+    let style = || {
+        TextStyle::new()
+            .with_font_size(48.0)
+            .with_font_family("ColrForeground")
+    };
+    let gradient = LinearGradient::horizontal(vec![Color::rgba(255, 0, 0, 128), Color::BLUE]);
+    let filled = laid_out(
+        &fonts,
+        TextSpan::styled("A", style().with_gradient(gradient)),
+    );
+    let blue = laid_out(
+        &fonts,
+        TextSpan::styled("A", style().with_color(Color::BLUE)),
+    );
+    let places: [(&str, Place); 2] = [
+        ("at rest", |canvas| canvas.translate(12.0, 10.0)),
+        ("turned", |canvas| {
+            canvas.translate(40.0, 12.0);
+            canvas.rotate(0.35);
+        }),
+    ];
+    for (at, place) in places {
+        let [filled, blue] = [&filled, &blue].map(|painter| {
+            drawn(renderer, place, 1.0, |canvas| {
+                painter.paint(canvas, Offset::ZERO);
+            })
+        });
+        let ink = blue.iter().filter(|pixel| **pixel == [0, 0, 255, 255]);
+        assert!(ink.count() > 500, "{at}: the glyph is drawn");
+        assert!(filled == blue, "{at}: the glyph is in one colour");
+    }
+}
+
+/// Texts in gradients on either side of a draw that the frame is cut at, each in a segment of
+/// its own whose stops stand after those of the one before, show what they show alone.
+fn texts_in_two_segments_read_the_stops_of_their_own(renderer: &HeadlessRenderer) {
+    let fonts = FontCollection::new();
+    let text = |colors: Vec<Color>| {
+        let style = heavy(48.0).with_gradient(LinearGradient::horizontal(colors));
+        laid_out(&fonts, TextSpan::styled("HMEW", style))
+    };
+    let above = text(vec![Color::RED, Color::GREEN]);
+    let below = text(vec![Color::BLUE, Color::WHITE, Color::BLACK]);
+    let place: Place = |canvas| canvas.translate(12.0, 10.0);
+    let show = |texts: &[(&TextPainter, f64)], cut: bool| {
+        drawn(renderer, place, 1.0, |canvas| {
+            for (at, (painter, down)) in texts.iter().enumerate() {
+                if at > 0 && cut {
+                    // A blend that reads what is under it ends the segment.
+                    let paint = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Difference);
+                    canvas.draw_rect(Rect::from_xywh(200.0, 60.0, 20.0, 20.0), &paint);
+                }
+                painter.paint(canvas, Offset::new(0.0, *down));
+            }
+        })
+    };
+    let both = show(&[(&above, 0.0), (&below, 100.0)], true);
+    let passes = renderer.last_counters().gpu.render_passes;
+    let [first, second] = [
+        show(&[(&above, 0.0)], false),
+        show(&[(&below, 100.0)], false),
+    ];
+    assert!(
+        passes > renderer.last_counters().gpu.render_passes,
+        "the frame is cut between the texts"
+    );
+    let mut inked = [0, 0];
+    for (at, shown) in both.iter().enumerate() {
+        let (across, down) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
+        if across >= 200 {
+            continue;
+        }
+        let text = usize::from(down > 90);
+        let alone = [&first, &second][text][at];
+        inked[text] += usize::from(alone != [255; 4]);
+        assert!(
+            near(*shown, alone),
+            "{shown:?} at {across}, {down}: {alone:?} alone"
+        );
+    }
+    assert!(inked.iter().all(|inked| *inked > 1500), "{inked:?}");
+}
+
+/// Prices in gradients among the labels of a list are drawn with them: as many draws as with
+/// prices in a colour, and the pixels of the colour where the gradient is of one.
+fn a_list_with_prices_in_gradients_is_drawn_as_one_in_colours(renderer: &HeadlessRenderer) {
+    let fonts = FontCollection::new();
+    let label = laid_out(&fonts, TextSpan::styled("Item", heavy(20.0)));
+    let price = |fill: TextStyle| laid_out(&fonts, TextSpan::styled("12.50", fill));
+    let plain = price(heavy(20.0).with_color(Color::RED));
+    let one = price(heavy(20.0).with_gradient(LinearGradient::horizontal(vec![Color::RED; 2])));
+    let list = |price: &TextPainter| {
+        let place: Place = |canvas| canvas.translate(4.0, 4.0);
+        let mut shown = Vec::new();
+        // Twice: the first frame of a text makes the textures and groups it is drawn with.
+        for _ in 0..2 {
+            shown = drawn(renderer, place, 1.0, |canvas| {
+                for row in 0..6 {
+                    let top = f64::from(row) * 38.0;
+                    let card = Rect::from_xywh(0.0, top, 340.0, 34.0);
+                    canvas.draw_rect(card, &Paint::fill(Color::rgb(230, 240, 250)));
+                    label.paint(canvas, Offset::new(8.0, top + 4.0));
+                    price.paint(canvas, Offset::new(240.0, top + 4.0));
+                }
+            });
+        }
+        (shown, renderer.last_counters().gpu)
+    };
+    let (in_colours, plain) = list(&plain);
+    let (in_gradients, filled) = list(&one);
+    assert_eq!(filled.draws, plain.draws, "{filled:?}, {plain:?}");
+    assert_eq!(filled.render_passes, plain.render_passes, "{filled:?}");
+    let red = in_colours
+        .iter()
+        .filter(|[red, green, _, _]| *red > 200 && *green < 60);
+    assert!(red.count() > 600, "the prices show");
+    for (at, (colour, gradient)) in in_colours.iter().zip(&in_gradients).enumerate() {
+        assert!(
+            near(*colour, *gradient),
+            "{gradient:?} at {at}, {colour:?} in a colour"
+        );
+    }
+}
+
 /// A text of three gradients takes the render passes and the draws a plain one does.
 fn a_gradient_text_adds_no_pass_and_no_draw(renderer: &HeadlessRenderer) {
     let fonts = FontCollection::new();
@@ -345,7 +478,7 @@ fn gradient_text_reads_back() {
         return;
     };
     type Row = (&'static str, fn(&HeadlessRenderer));
-    let rows: [Row; 5] = [
+    let rows: [Row; 8] = [
         (
             "each_place_shows_the_gradient_under_it",
             each_place_shows_the_gradient_under_it,
@@ -365,6 +498,18 @@ fn gradient_text_reads_back() {
         (
             "a_gradient_text_adds_no_pass_and_no_draw",
             a_gradient_text_adds_no_pass_and_no_draw,
+        ),
+        (
+            "a_glyph_that_reads_the_texts_colour_reads_one",
+            a_glyph_that_reads_the_texts_colour_reads_one,
+        ),
+        (
+            "texts_in_two_segments_read_the_stops_of_their_own",
+            texts_in_two_segments_read_the_stops_of_their_own,
+        ),
+        (
+            "a_list_with_prices_in_gradients_is_drawn_as_one_in_colours",
+            a_list_with_prices_in_gradients_is_drawn_as_one_in_colours,
         ),
     ];
     let failed: Vec<&str> = rows

@@ -1138,7 +1138,9 @@ and a glyph run is a primitive family of the segment.
   gradient stops after the ones it names. A paragraph with a gradient in it is one
   `DrawRun::GradientGlyph`, its plain runs included, drawn in the order and the pass of the others through
   a deferred pipeline that reads the atlas and the stops in one bind group (`gradient_text_reads_back`).
-  A segment with such a run takes no early depth pass, as one with a radial gradient takes none.
+  In the order of the runs it is a glyph run like a plain one, and the two join, so a list with prices in
+  gradients among its labels is one draw. A segment with such a run takes no early depth pass, as one with
+  a radial gradient takes none.
 - **Two routes**
   ([ADR-0430](../../docs/adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md),
   `record/batches/text/route.rs`). Under a `Direct` grid with equal scales, a run of at most
@@ -1174,8 +1176,9 @@ and a glyph run is a primitive family of the segment.
   Skia's correcting table (`resources/glyph_coverage.rs`, `CoverageTable`) as an `R8Unorm` 256 by
   8 texture at binding 3 of its bind group; `glyph_coverage` (`shaders/include/glyph_coverage.wgsl`)
   picks the row from the clamped luma of the instance's encoded colour and corrects a mask's and
-  a distance field's coverage in both glyph pipelines
+  a distance field's coverage in every glyph pipeline
   (`text_ink_gap_between_light_and_dark_narrows`, `both_glyph_pipelines_apply_one_correction`,
+  `a_gradient_of_one_colour_is_corrected_as_the_colour_is`,
   `coverage_table_matches_skia_at_sampled_points`). A colour glyph's texels and a shadow's
   silhouette, whose `GlyphPage` (`record/instancing.rs`) marks its coverage uncorrected, are not
   corrected (`a_text_shadow_silhouette_is_not_corrected`,

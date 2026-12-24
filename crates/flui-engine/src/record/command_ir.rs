@@ -599,6 +599,19 @@ impl DrawRun {
         }
     }
 
+    /// This run and `next`, one of its kind whose range begins where its own ends, as one
+    /// run. Glyphs in colours and in gradients come to a run in gradients, whose pipeline
+    /// draws both.
+    pub(crate) fn joined_by(&self, next: &Self) -> Self {
+        let (own, next_range) = (self.range(), next.range());
+        debug_assert_eq!(own.end, next_range.start, "BUG: joined runs are contiguous");
+        let kind = match next {
+            Self::GradientGlyph(_) => next,
+            _ => self,
+        };
+        kind.with_range(own.start..next_range.end)
+    }
+
     /// A run of the same kind over `range`.
     pub(crate) fn with_range(&self, range: std::ops::Range<usize>) -> Self {
         match self {

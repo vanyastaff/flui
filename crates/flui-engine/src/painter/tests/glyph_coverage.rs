@@ -1,6 +1,6 @@
 //! ADR-0471 §1: a mask or distance-field glyph's coverage goes through
-//! Skia's correcting table for the blend in sRGB encoding, in both glyph
-//! pipelines, and a text shadow's silhouette does not.
+//! Skia's correcting table for the blend in sRGB encoding, in every glyph
+//! pipeline, and a text shadow's silhouette does not.
 //!
 //! Each case draws once with the table and once with
 //! [`CoverageTable::linear`], which draws coverage as the atlas holds it.
@@ -9,7 +9,7 @@ use super::*;
 use flui_foundation::geometry::{Matrix4, Point};
 use flui_layer::TransformLayer;
 use flui_painting::paint::Paint;
-use flui_painting::styling::Color;
+use flui_painting::styling::{Color, LinearGradient};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{BlurSigma, FontCollection, ShapedParagraph};
 
@@ -208,6 +208,49 @@ fn both_glyph_pipelines_apply_one_correction() {
             compact.0, compact_linear.0,
             "{colour:?}: the compact shader reads the table"
         );
+    }
+}
+
+/// A text in a gradient of one colour is corrected as the text in that colour is, on either
+/// route, and over an opaque rectangle too, where it is not the compact shader that draws it
+/// (ADR-0509 §5).
+#[test]
+fn a_gradient_of_one_colour_is_corrected_as_the_colour_is() {
+    let plain = paragraph();
+    let full = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
+    for (colour, backdrop) in [(Color::BLACK, Color::WHITE), (Color::WHITE, Color::BLACK)] {
+        let gradient = LinearGradient::horizontal(vec![colour; 2]);
+        let filled = shaped_paragraph(
+            &FontCollection::new(),
+            TextSpan::styled("", TextStyle::new().with_font_size(16.0)).with_child(
+                TextSpan::styled("Hamburgefonstiv", TextStyle::new().with_gradient(gradient)),
+            ),
+        );
+        for placement in [Placement::Grid, Placement::Rotated] {
+            let shown = |table| {
+                render(table, Color::TRANSPARENT, |painter| {
+                    painter.draw_rect(full, &Paint::fill(backdrop));
+                    painter.save();
+                    stand(painter, placement);
+                    painter.draw_paragraph(&filled, POSITION, Color::RED);
+                })
+            };
+            let (shown_corrected, compact) = shown(Table::Skia);
+            assert!(!compact, "{colour:?}, {placement:?}: no compact shader");
+            let expected = text(Table::Skia, placement, &plain, colour, backdrop);
+            let differences = expected.iter().zip(&shown_corrected);
+            let largest = differences.map(|(a, b)| a.abs_diff(*b)).max();
+            // One code for the blend and one for the dither.
+            assert!(
+                largest.is_some_and(|difference| difference <= 2),
+                "{colour:?}, {placement:?}: they differ by {largest:?} codes"
+            );
+            assert_ne!(
+                shown_corrected,
+                shown(Table::Linear).0,
+                "{colour:?}, {placement:?}: the table is read"
+            );
+        }
     }
 }
 

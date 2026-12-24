@@ -1,6 +1,6 @@
 # ADR-0509: A text is filled with a colour or a gradient, and the glyph pipeline draws both
 
-- **Status:** Accepted (2026-12-23)
+- **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-23
 - **Supersedes:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) §1's clause that a
   `TextStyle` paints its glyphs with `color`,
@@ -79,6 +79,7 @@ sees; and a glyph that looks its colour up is as cheap as one that carries it, b
 ```rust
 /// What the glyphs of a text are painted with.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum TextFill {
     Color(Color),
     /// Laid over the box of the text it was set for.
@@ -101,16 +102,19 @@ stop with the most opacity, the first of equals. A highlight that runs from clea
 and not invisible, as its first stop would make it.
 
 Two fills are interpolated as fills: two colours as colours, two gradients as `Gradient::lerp` does, and a colour
-and a gradient as that gradient with every stop in the colour, so a heading fades into its gradient without a
-step. Two gradients of different kinds, which `Gradient::lerp` refuses, change over at the half.
-
+and a gradient as that gradient with every stop in the colour. So a heading fades into its gradient without a step
+where the gradient covers its box; one that ends inside it under `Decal` begins there as a colour over the part it
+covers. Two gradients that `Gradient::lerp` refuses, of different kinds or with stops it cannot sample, change over
+at the half.
 ### §2 The box is that of the text it was set for
 
 A span that sets a gradient sets it for itself and its descendants. The gradient is laid over the box around all
-of that text as it is laid out: from the left of its leftmost line to the right of its rightmost, from the top of
-its first line box to the bottom of its last. White space a line ends with is outside it, a line `max_lines`
-drops is, and an ellipsis is inside the box of the paragraph's root, whose fill it takes. Text of white space alone
-has no box and no ink.
+of that text as it is laid out: from the left of its leftmost line to the right of its rightmost, and as tall as its
+lines. Those of a paragraph's root are all the lines it shows, blank ones too; those of a span run from the first
+line that shows some of its text to the last. White space a line ends with is outside the box, so a
+span that begins with the space its line breaks at begins on the next one; a line `max_lines` drops is outside, and
+so is text an ellipsis stands for, which is itself inside the box of the paragraph's root, whose fill it takes. Text
+of white space alone has no box and no ink.
 
 - A gradient of the root (a `Text`'s own style, or one from a `DefaultTextStyle`) runs over the text's own lines,
   not over the width the paragraph was given: the last colour is reached at the last letter, centred or not.
@@ -119,22 +123,24 @@ has no box and no ink.
   comes from the span tree, never from comparing gradients.
 - A long text (`LongTextPainter`) paints the blocks in view, each from the gradient of the whole text: its height
   is the sum of its blocks', and none is an estimate
-  ([ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md) §3).
+  ([ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md) §3). How far
+  each block's lines reach sideways is kept with them, so a paint walks no line out of view.
 
 Ink may leave the box: a swash, a slanted last letter, a mark over the first line. It takes the colour of the
 nearest place in the box, whatever the gradient's tile mode, which says how the gradient goes on inside the box. A
 `Decal` would cut such a stroke and a `Repeat` would tip it with the colour of the far end.
 
 A gradient is placed where its box is known, by `PlacedGradient::try_new`, and one that cannot be drawn there is
-refused there: its geometry is not finite in the box (`valid_bounds`, the check a decoration's gradient passes),
-its stops break `Shader::check_stops` or one is not finite, or it has more stops than a draw may (4096). The text
-paints in its `flat()` colour then, and one without any colour as a text without a fill. So the engine is given no
-gradient it refuses, and a fill is never a recording error (ADR-0309 §4).
+refused there: its geometry is not finite in the box or its sweep has no span an `f32` holds (`valid_bounds`, the
+check a decoration's gradient passes), its stops break `Shader::check_stops` or one is not finite, or it has more
+stops than a draw may (4096). The text paints in its `flat()` colour then, and one without any colour as a text
+without a fill. So the engine is given no gradient it refuses, and a fill is never a recording error (ADR-0309 §4).
 
 ### §3 What takes the fill
 
-The glyphs do, and a decoration without a colour of its own, laid over the same box; a line of it that leaves the
-box, under white space the text ends with, goes on as the gradient's tile mode says. A colour glyph keeps its
+The glyphs do, and a decoration without a colour of its own, laid over the same box. No line runs under the white
+space a text ends with, so none leaves the box sideways; one thicker than its line goes on above or below it as the
+gradient's tile mode says. A colour glyph keeps its
 colours and its own opacity: the gradient's alpha is not its own. One whose paint reads the text's foreground reads
 `flat()`, since its image is kept per colour. A shadow keeps its own colour and `background_color` stays a colour.
 
@@ -165,10 +171,11 @@ impl ShapedRun<'_> {
 `PlacedGradient` is the gradient's `Shader` in the paragraph's coordinates and the box it was laid over, valid by
 construction. `Canvas::draw_paragraph` takes an `impl Into<GlyphFill>`, so a colour is given as it was.
 
-No fill is in a shaping or a layout (ADR-0065). What the painter keeps beside a layout is one entry per span that
-sets a fill: the fill, and the spans it covers. That entry is what tells two trees apart: a parent's gradient over
-two words and the same gradient set on each are different entries over one shaping, so neither takes the painting
-the shape cache kept for the other. A run ends where the entry changes.
+No fill is in a shaping or a layout (ADR-0065). What the painter keeps beside a layout is what each shaped span is
+painted with, where that is not the paragraph's fill: a colour, or one of the text's gradients, which are kept in the
+order of the text with the bytes each was set for. That tells two trees apart: a parent's gradient over two words is
+one, and the same gradient set on each of them is two, so over one shaping neither takes the painting the shape cache
+kept for the other. A run ends where the fill changes.
 
 - A gradient of the root that moves (a highlight that runs over a loading text) changes the command alone: each
   frame places the gradient and draws the glyphs it had, which are the same `Arc`.
@@ -188,8 +195,9 @@ the shape cache kept for the other. A run ends where the entry changes.
   the size of the box, the kind, tile mode and colour space, the number of stops and how far before it they start,
   and the kind's geometry as the box gradients pack it. It names its stops by distance, so where a segment's stops
   move in the frame's texture the index of the header moves and nothing else, as `stop_offset` does. A run
-  takes the header an earlier one of the paragraph left for its gradient and its size, and adds one with its stops
-  where there is none; a segment without room for them is sealed before that run.
+  takes the header one of the last 8 held by its paragraph has for its gradient and its size. Where there is none it
+  adds one, after the stops of the gradient where the segment holds them for another size and after its own where it
+  does not. A segment without room for them is sealed before that run.
 - The vertex stage reads the header once per corner and hands on the place in the box. The fragment stage moves the
   place into the box (§2), takes the coverage as `glyph_instanced.wgsl` does and the colour as `gradients/*.wgsl` do,
   corrects the coverage for that colour, and dithers. What both need of a gradient (the tile modes, the parameter
@@ -198,11 +206,14 @@ the shape cache kept for the other. A run ends where the entry changes.
   its two pages: a layout of its own, read by the vertex stage too, since a fourth group is all WebGL2 has and the
   source filters use it. The group is kept beside the stops texture it reads and is dropped with the atlas's pages.
 - A paragraph with a gradient in it is drawn whole through that pipeline, its plain runs too: the bit tells the two
-  readings of the colour lanes apart, and one text is one draw.
+  readings of the colour lanes apart, and one text is one draw, or one in each segment where it was sealed between
+  its runs.
 - A recording spliced moved by whole pixels moves its quads. Their places in the box are their own, so neither they
   nor the header change.
-- Gradient glyphs are a kind of run, drawn in order in the pass of the others through a pipeline that is built with
-  the deferred ones or by the first frame that draws one. The plain glyph's pipelines are as they were.
+- Gradient glyphs are drawn through a pipeline that is built with the deferred ones or by the first frame that draws
+  one. The plain glyph's pipelines are as they were. In the order of the runs both are one kind, glyphs, and where
+  nothing between them holds them apart their runs join, through the gradient's pipeline: a list with prices in
+  gradients among its labels is one draw, as it is with prices in colours.
 
 ### Consequences
 
@@ -212,7 +223,8 @@ the shape cache kept for the other. A run ends where the entry changes.
   measured offset for.
 - Good, because a text under a rotation, a zoom, a clip or an opacity is filled right by the machinery it has.
 - Good, because a moving highlight over a whole text collects no glyph.
-- Bad, because `TextStyle::color` goes: a literal that set it sets `fill`, and a reader asks `TextFill::flat`.
+- Bad, because `TextStyle::color` goes: a literal that set it sets `fill`, a reader asks `TextFill::flat`, and a
+  serialized style that names `color` is read without a fill.
 - Bad, because a segment with a gradient text is drawn in painter's order without the early depth pass, as one with
   a radial gradient is (ADR-0427 §3).
 - Neutral, because a text with an outline is not decided here: the distance field of ADR-0430 holds four texels
@@ -225,23 +237,28 @@ the shape cache kept for the other. A run ends where the entry changes.
   `size_of::<GlyphInstance>()` is asserted.
 - `flui-painting`, the rows of `text_fill_contract`: `a_gradient_is_laid_over_the_text_it_was_set_for` (table: one
   line, wrapped, centred, at the far edge, right to left, justified, wider than its box, white space at an end, white
-  space alone, dropped lines, an ellipsis, a coloured child in the middle, a span over two lines, two words with equal
-  gradients beside a parent with the same one), `a_new_gradient_shapes_and_lays_out_nothing` (a gradient of the root
-  draws the very glyphs), `two_trees_over_one_shaping_keep_their_gradients`,
-  `a_decoration_takes_the_gradient_of_its_glyphs`, `fills_are_interpolated`,
-  `a_gradient_that_cannot_be_drawn_paints_its_flat_colour` (table: no finite geometry, no colour, stops out of
-  order, a stop that is no number, 4097 stops, a clear first stop), `a_long_text_is_one_box` (an edit that adds a
-  line included).
+  space alone, dropped lines, an ellipsis, a coloured child in the middle, a span over two lines, one whose line breaks
+  at its first space, two words with equal gradients beside a parent with the same one),
+  `a_new_gradient_shapes_and_lays_out_nothing` (a gradient of the root draws the very glyphs),
+  `two_trees_over_one_shaping_keep_their_gradients`, `a_decoration_takes_the_gradient_of_its_glyphs`,
+  `fills_are_interpolated`, `a_gradient_that_cannot_be_drawn_paints_its_flat_colour` (table: no finite geometry, no
+  colour, stops out of order, a stop that is no number, 4097 stops, sweeps without a span, a radius that is no number,
+  a clear first stop), `a_long_text_is_one_box` (an edit that adds a line, a new width and a new alignment included),
+  `a_long_text_is_filled_from_its_top_however_far_down`.
 - `flui-rendering`: two rows of `a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it`, the contrast
   audit's table.
-- `flui-engine`, the rows of `gradient_text_reads_back`: `each_place_shows_the_gradient_under_it` (linear, radial and
-  sweep, on both routes, against the gradient drawn as a box), `ink_past_the_box_takes_its_nearest_colour` (each tile
-  mode), `a_gradient_text_fades_with_its_group`, `a_colour_glyph_keeps_its_colours`,
-  `a_gradient_text_adds_no_pass_and_no_draw`. A spliced and a moved recording are rows of
-  `a_recording_spliced_after_another_prefix_equals_one_recorded_there` and
+- `flui-engine`, the rows of `gradient_text_reads_back`: `each_place_shows_the_gradient_under_it` (linear in each tile
+  mode, radial and sweep, on both routes, against the gradient drawn as a box),
+  `ink_past_the_box_takes_its_nearest_colour` (each tile mode), `a_gradient_text_fades_with_its_group` (in no pass of
+  its own), `a_colour_glyph_keeps_its_colours`, `a_glyph_that_reads_the_texts_colour_reads_one`,
+  `a_gradient_text_adds_no_pass_and_no_draw`, `a_list_with_prices_in_gradients_is_drawn_as_one_in_colours`,
+  `texts_in_two_segments_read_the_stops_of_their_own`. Beside them,
+  `a_paragraph_goes_on_in_the_next_segment_where_its_stops_find_no_room`,
+  `the_group_over_the_glyph_pages_goes_when_they_do` and `a_gradient_of_one_colour_is_corrected_as_the_colour_is`.
+  A spliced and a moved recording are rows of `a_recording_spliced_after_another_prefix_equals_one_recorded_there` and
   `a_chunk_moved_by_whole_pixels_hits_the_recording_cache`, and the run kind is one of `sample_pass_readback`'s.
-- A perf scenario of a heading with a moving gradient over a list holds what it costs a frame; the others keep
-  their counts, since none draws a gradient text.
+- `perf_a_moving_gradient_repaints_its_heading_alone` holds what a heading with a moving gradient over a list costs a
+  frame; the other scenarios keep their counts, since none draws a gradient text.
 
 ## Pros and cons of the options
 

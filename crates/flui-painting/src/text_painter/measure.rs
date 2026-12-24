@@ -532,10 +532,15 @@ mod tests {
         );
         let long: InlineSpan = TextSpan::new("a".repeat(limit + 1)).into();
         ctx.keep_spans(collect_authored_spans(&long, AuthoredSpans::new()));
-        assert!(
-            ctx.spare_spans().is_empty(),
-            "a long text's room is not kept"
-        );
+        let kept = ctx.spare_spans();
+        assert!(kept.is_empty(), "a long text's room is not kept");
+        assert_eq!(kept.capacity(), 4, "the room of its spans is");
+        let mut many = TextSpan::new("a".repeat(limit));
+        for _ in 0..8 {
+            many = many.with_child(TextSpan::new("b"));
+        }
+        ctx.keep_spans(collect_authored_spans(&many.into(), AuthoredSpans::new()));
+        assert_eq!(ctx.spare_spans().capacity(), 4, "of a few, not of many");
     }
 
     /// A reclaim drops the spare spans with the rest of the scratch buffers.
@@ -544,7 +549,7 @@ mod tests {
         let mut ctx = TextContext::new(&FontCollection::new());
         ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
         ctx.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
-        assert!(ctx.spare_spans().is_empty());
+        assert!(ctx.spare_spans().is_empty(), "a reclaim keeps none");
     }
 
     /// A dry size is at least the minimum width it is asked at, as a layout's.

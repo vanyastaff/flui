@@ -457,6 +457,10 @@ fn text_fill_contract() {
             ),
             ("fills_are_interpolated", tf::fills_are_interpolated),
             ("a_long_text_is_one_box", tf::a_long_text_is_one_box),
+            (
+                "a_long_text_is_filled_from_its_top_however_far_down",
+                tf::a_long_text_is_filled_from_its_top_however_far_down,
+            ),
         ],
     );
 }

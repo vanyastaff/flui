@@ -12,7 +12,7 @@
 //! Both colours come from the frame's scene, read in paint order, in the logical pixels the
 //! frame was laid out in:
 //!
-//! - the text's colour is its run's span colour, or the paragraph command's, composited over
+//! - the text's colour is its run's own fill, or the paragraph command's, composited over
 //!   what is behind it when it is translucent;
 //! - what is behind it is the last solid fill painted before it that covers the whole visible
 //!   box of the text (the line boxes its glyphs are set in, inside every clip and save layer's
@@ -36,6 +36,8 @@
 //!   [`ContrastUnknown::PaintedOver`];
 //! - bold and regular spans mixed at a size where only bold text is large (from 18.66 px to
 //!   under 24 px), when its runs do not say which is which: [`ContrastUnknown::MixedWeight`];
+//! - a run filled with a gradient, whose lowest contrast may lie between two stops that both
+//!   pass: [`ContrastUnknown::GradientFill`];
 //! - a run whose font size, as painted, is not a finite positive number:
 //!   [`ContrastUnknown::NonFinite`].
 //!

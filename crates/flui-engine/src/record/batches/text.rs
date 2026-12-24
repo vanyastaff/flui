@@ -330,10 +330,10 @@ fn field_ratio(font_size: f32) -> f32 {
     font_size / GlyphContent::MSDF_CANONICAL_SIZE
 }
 
-/// How a paragraph's glyphs take colour: see [`DrawBatcher::draw_paragraph`].
+/// What a paragraph's glyphs are drawn in: see [`DrawBatcher::draw_paragraph`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GlyphInk {
-    /// Span colours over the paragraph colour, colour glyphs as drawn.
+    /// The fills of its runs over the fill of the paragraph, colour glyphs as drawn.
     Text,
     /// Every glyph's coverage in the paragraph colour: a text shadow.
     Silhouette,

@@ -116,6 +116,9 @@ pub(super) struct Shaping {
     pub(super) set_closer: bool,
     /// Whether a cluster moves the pen back, once something has asked.
     pub(super) steps_back: OnceLock<bool>,
+    /// Whether white space stands before a hard break or ends the text, once something has
+    /// asked.
+    pub(super) hard_white_space: OnceLock<bool>,
     /// Whether no span gives the line it is on a box of its own but by the font of its
     /// glyphs, which the layout tells ([`LineEnds::read`]).
     pub(super) one_line_box: bool,
@@ -429,15 +432,28 @@ fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
         + style.shadows.as_ref().map_or(0, |shadows| {
             shadows.len() * size_of::<crate::styling::Shadow>()
         })
-        + match &style.fill {
-            // Once here and once in the painting kept, laid over the text.
-            Some(TextFill::Gradient(gradient)) => {
-                2 * (size_of::<Gradient>()
-                    + size_of_val(gradient.colors())
-                    + gradient.stops().map_or(0, size_of_val))
-            }
-            Some(TextFill::Color(_)) | None => 0,
-        }
+}
+
+/// The heap of the gradients `spec`'s styles are filled with: in the key each once, which the
+/// spans after one another share, and in the painting kept one laid over the text for each span
+/// that sets it. `spec` does not say whether a span sets its gradient or has it of the one it
+/// is in, so each is counted as set: never less than is held.
+fn gradient_bytes(spec: &ParagraphSpec<'_>) -> usize {
+    let styles = spec.spans.iter().map(|(_, style)| style.as_ref());
+    let mut before: Option<&Arc<Gradient>> = None;
+    let mut bytes = 0;
+    for style in std::iter::once(spec.default_style).chain(styles) {
+        let Some(TextFill::Gradient(gradient)) = style.and_then(|style| style.fill.as_ref()) else {
+            continue;
+        };
+        let one = size_of::<Gradient>()
+            + size_of_val(gradient.colors())
+            + gradient.stops().map_or(0, size_of_val);
+        let is_shared = before.is_some_and(|before| Arc::ptr_eq(before, gradient));
+        bytes += if is_shared { one } else { 2 * one };
+        before = Some(gradient);
+    }
+    bytes
 }
 
 /// The bytes the key [`ShapeKey::of`] makes from `spec` holds, counted before it is
@@ -451,6 +467,7 @@ fn key_bytes(spec: &ParagraphSpec<'_>) -> usize {
     };
     size_of::<ShapeKey>()
         + spilled
+        + gradient_bytes(spec)
         + style_heap_bytes(spec.default_style)
         + spans
             .iter()
@@ -922,15 +939,24 @@ mod tests {
             stops: Some(vec![0.0, 0.5, 1.0]),
             ..LinearGradient::horizontal(vec![Color::RED, Color::GREEN, Color::BLUE])
         };
-        let filled = vec![(
-            "Some words".to_owned(),
-            Some(TextStyle::new().with_gradient(gradient)),
-        )];
+        let one = size_of::<Gradient>() + 3 * size_of::<Color>() + 3 * size_of::<f64>();
+        let style = TextStyle::new().with_gradient(gradient);
+        let filled = vec![("Some words".to_owned(), Some(style.clone()))];
         assert_eq!(
             key_bytes(&self::spec(&filled)),
-            size_of::<ShapeKey>()
-                + 2 * (size_of::<Gradient>() + 3 * size_of::<Color>() + 3 * size_of::<f64>()),
+            size_of::<ShapeKey>() + 2 * one,
             "a gradient is the key's and, laid over the text, the kept painting's"
+        );
+        let words = ["Some ", "more ", "words"];
+        let sharing = words.map(|word| (word.to_owned(), Some(style.clone())));
+        let spec = ParagraphSpec {
+            default_style: Some(&style),
+            ..self::spec(&sharing)
+        };
+        assert_eq!(
+            key_bytes(&spec),
+            size_of::<ShapeKey>() + 3 * size_of::<(usize, Option<TextStyle>)>() + (1 + 4) * one,
+            "the key holds one for the spans that share it, the painting one for each"
         );
     }
 

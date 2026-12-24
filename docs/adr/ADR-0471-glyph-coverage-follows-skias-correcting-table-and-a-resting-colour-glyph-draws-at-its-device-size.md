@@ -13,6 +13,8 @@
 - **Revised:** 2026-12-18: accepted with its code; the record states the row lookup, the typed
   page, the pre-raster cull by the image's own box, the size an oversized image is drawn at and
   the counter as built.
+- **Revised:** 2026-12-24: the glyph pipeline of ADR-0509, which draws a text in a gradient, applies the
+  correction to the gradient's colour, and the page lane has a bit for its quads.
 
 ## Context and problem statement
 
@@ -88,9 +90,10 @@ does, with Skia's contrast scaled by that background's linear luminance. No row 
 since text and background luminance never meet at a row; rows 3 and 4, either side of mid-grey,
 lie closest to it. Every row maps 0 to 0 and 255 to 255.
 
-`glyph_coverage(coverage, color)` in `shaders/include/glyph_coverage.wgsl`, prepended to both
-`glyph_instanced.wgsl` and `glyph_compact_z.wgsl`, picks the row from the Rec. 709 luma of the
-instance's encoded colour as recorded, clamped to `0.0..=1.0` afterwards, as Skia's `preBlend`
+`glyph_coverage(coverage, color)` in `shaders/include/glyph_coverage.wgsl`, prepended to every
+glyph shader (`glyph_instanced.wgsl`, `glyph_compact_z.wgsl` and the `glyph_gradient.wgsl` of
+ADR-0509), picks the row from the Rec. 709 luma of the instance's encoded colour as recorded, or
+of the gradient's under the fragment, clamped to `0.0..=1.0` afterwards, as Skia's `preBlend`
 takes its top three bits of a byte. A colour ADR-0470 lets lie outside `0.0..=1.0` keeps the row
 its channels give: clamping each channel first would pick another row (a Display P3 green reads
 row 4, not 5). Skia clamps the channels, since its `SkColor` holds bytes; FLUI keeps the
@@ -98,14 +101,15 @@ extended value the blend uses. Between two entries the shader interpolates linea
 with `textureLoad`: a distance field's ramp and a resampled mask lie between the bytes, and a
 load takes no derivative.
 
-Both routes apply it, in both pipelines: a mask's coverage, and a distance field's coverage after
-its ramp. It does not apply to a colour glyph's texels, or to a silhouette drawn for a text
+Both routes apply it, in every glyph pipeline: a mask's coverage, and a distance field's coverage
+after its ramp. It does not apply to a colour glyph's texels, or to a silhouette drawn for a text
 shadow, whose blur and colour come later. The instance's page is a `GlyphPage`, a kind (mask,
 colour, colour silhouette, distance field) and whether its coverage is drawn uncorrected, written
-to its lane as the kind in bits 0 and 1 and bit 2 for uncorrected; `GlyphPage::silhouette` sets
-that bit, and the shaders read `page & 3u` and `page & 4u`. The luminance is the instance's
-recorded colour; a colour filter or mask above the text changes the final colour after the
-correction, and the correction does not follow it.
+to its lane as the kind in bits 0 and 1 and bit 2 for uncorrected (bit 3 says that the quad is in
+a gradient, ADR-0509 §5); `GlyphPage::silhouette` sets the uncorrected bit, and the shaders read
+`page & 3u` and `page & 4u`. The luminance is that of the recorded colour, the instance's or the
+gradient's; a colour filter or mask above the text changes the final colour after the correction,
+and the correction does not follow it.
 
 ### §2. A colour glyph at rest draws at its device size, up to 256 px
 
@@ -169,6 +173,8 @@ paint or `SVG ` glyph reads it (ADR-0476 §1), and none for a shadow.
   than half the uncorrected gap.
 - `both_glyph_pipelines_apply_one_correction`: one string through the instanced and the
   compact-Z pipelines reads within one code, and the compact one reads the table.
+- `a_gradient_of_one_colour_is_corrected_as_the_colour_is`: the gradient pipeline, on the grid and
+  under a rotation, reads within two codes of the plain one, and reads the table.
 - `a_text_shadow_silhouette_is_not_corrected`: on the grid and under a rotation.
 - `a_text_shadow_over_an_opaque_rectangle_is_the_instanced_shadow`: the compact-Z shader's
   shadow is the instanced shader's within one code and reads no table.

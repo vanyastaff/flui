@@ -37,6 +37,7 @@
   holds the sampled one, and the walked `SrcOver` composites head the deferred list.
   2026-12-23: the worker builds with several threads and stops between two builds (§5, §6, option 3,
   Consequences), and option 11 is weighed.
+- **Revised:** 2026-12-24: the counts hold the pipeline of a text in a gradient (ADR-0509 §5).
 - **Sources:** `crates/flui-engine/src/pipelines.rs`,
   `crates/flui-engine/src/replay/pipeline_deferred.rs`,
   `crates/flui-engine/src/replay/pipeline_warmup.rs`,

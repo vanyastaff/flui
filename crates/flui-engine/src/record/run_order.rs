@@ -9,7 +9,10 @@
 //!
 //! A run joins only the last run of its kind. The kind's instances therefore
 //! keep the order they were recorded in: joining moves no instance, and every
-//! range and offset into an arena stays as it was.
+//! range and offset into an arena stays as it was. Glyphs in a colour and glyphs in
+//! a gradient lie in one arena and are one kind here: the pipeline that draws the
+//! second draws the first too, so labels with a gradient text among them stay one
+//! draw (ADR-0509 §5).
 
 use crate::{
     device::samples::SingleCoverage,
@@ -29,7 +32,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 14;
+const KINDS: usize = 13;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -97,9 +100,9 @@ impl RunOrder {
                     && self.apart_since(*last, ink)
             });
             let place = if let Some(last) = joined {
-                let (end, steps) = (run.kind.range().end, run.single_coverage_steps);
+                let (joining, steps) = (run.kind.clone(), run.single_coverage_steps);
                 let first = &mut segment.runs[last.place];
-                first.kind = first.kind.with_range(first.kind.range().start..end);
+                first.kind = first.kind.joined_by(&joining);
                 first.single_coverage_steps += steps;
                 first.reach_further(Some(ink));
                 last.place
@@ -178,8 +181,7 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::ResidentMesh(_) => 9,
         DrawRun::CachedImage(_) => 10,
         DrawRun::ExternalImage(_) => 11,
-        DrawRun::Glyph(_) => 12,
-        DrawRun::GradientGlyph(_) => 13,
+        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 12,
     }
 }
 

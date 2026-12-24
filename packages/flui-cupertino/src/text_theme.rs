@@ -46,7 +46,7 @@ use crate::colors::{ColorResolver, CupertinoColor, CupertinoColors};
 /// The default roles take the label colour (the general and title roles), the
 /// inactive gray (the tab label) or the primary colour (the three action
 /// roles), each resolved for the context's brightness and contrast. A set
-/// role keeps its own colour: FLUI's `TextStyle::color` is a concrete
+/// role keeps its own colour: the fill of FLUI's `TextStyle` holds a concrete
 /// [`Color`], so it was already resolved when it was written (Flutter's
 /// `resolveFrom` also resolves a dynamic colour inside a set style, which a
 /// FLUI style cannot hold).

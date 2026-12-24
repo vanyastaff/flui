@@ -22,6 +22,9 @@ pub(super) struct LaidBlock {
     pub(super) layout: ParagraphLayout,
     glyphs: RefCell<Option<Glyphs>>,
     decor: OnceLock<Option<Box<SpanDecor>>>,
+    /// The left and the right side of the box around its text, once a gradient over the
+    /// whole text has asked.
+    sides: OnceLock<Option<(f64, f64)>>,
 }
 
 /// A block's glyphs with its first line `lead` below their top.
@@ -37,11 +40,30 @@ impl LaidBlock {
             layout,
             glyphs: RefCell::new(None),
             decor: OnceLock::new(),
+            sides: OnceLock::new(),
         }
     }
 
+    /// Forgets what is painted of the lines, which end or stand elsewhere now.
+    fn lines_moved(&mut self) {
+        self.glyphs = RefCell::new(None);
+        self.sides = OnceLock::new();
+        if let Some(Some(decor)) = self.decor.get_mut() {
+            decor.lines_moved();
+        }
+    }
+
+    /// The left and the right side of the box around its text; `None` where it shows
+    /// nothing.
+    fn sides(&self) -> Option<(f64, f64)> {
+        let of_text = |text: Rect<f64>| (text.left(), text.right());
+        *self
+            .sides
+            .get_or_init(|| self.layout.box_of_text().map(of_text))
+    }
+
     /// The block's glyphs with its first line `lead` below their top, built again
-    /// only for another `lead`. They take the colour they are drawn in.
+    /// only for another `lead`. They take the fill they are drawn in.
     ///
     /// The cell is free while they are built: collecting glyphs reports through
     /// `tracing`, whose subscriber may paint the same text.
@@ -146,10 +168,7 @@ impl Block {
         };
         let moved = laid.layout.move_to_box(least, most, None);
         if moved == Moved::Lines {
-            laid.glyphs = RefCell::new(None);
-            if let Some(Some(decor)) = laid.decor.get_mut() {
-                decor.lines_moved();
-            }
+            laid.lines_moved();
             laid.layout.leave_last_line_out(!last);
             if !laid.layout.is_placed_in_box() {
                 laid.layout.place_read_lines();
@@ -284,7 +303,7 @@ impl Blocks {
             && let Some(laid) = &mut last.laid
             && laid.layout.leave_last_line_out(false)
         {
-            laid.glyphs = RefCell::new(None);
+            laid.lines_moved();
             last.lines = laid.layout.kept();
             last.height = laid.layout.metrics().height;
         }
@@ -345,11 +364,11 @@ impl Blocks {
     /// leftmost line to the right of its rightmost, and as tall as all of them. `None` where it
     /// shows nothing.
     pub(super) fn box_of_text(&self) -> Option<Rect<f64>> {
-        let boxes = self.0.iter().filter_map(|block| {
-            let text = block.laid.as_ref()?.layout.box_of_text()?;
-            Some((text.left(), text.right()))
-        });
-        let (left, right) = boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        let sides = self
+            .0
+            .iter()
+            .filter_map(|block| block.laid.as_ref()?.sides());
+        let (left, right) = sides.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
         let bottom = self.0.last().map_or(0.0, Block::bottom);
         Some(Rect::from_ltrb(left, 0.0, right, bottom))
     }

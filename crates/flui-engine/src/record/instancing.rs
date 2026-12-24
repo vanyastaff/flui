@@ -833,13 +833,13 @@ pub(crate) struct GlyphPage {
 /// The texels a glyph quad samples: bits 0 and 1 of its [`GlyphPage`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GlyphPageKind {
-    /// A coverage mask, tinted by the instance colour.
+    /// A coverage mask, drawn in what its [`GlyphPageInk`] says.
     Mask,
     /// A colour image, drawn as the atlas holds it.
     Color,
     /// A colour image's alpha, tinted by the instance colour.
     ColorSilhouette,
-    /// A 3-channel distance field, tinted by the instance colour.
+    /// A 3-channel distance field, drawn as a mask is.
     Msdf,
 }
 
@@ -907,6 +907,9 @@ impl GlyphPage {
         }
     }
 
+    /// The highest bit of the lane, `GLYPH_GRADIENT` of the shaders.
+    const GRADIENT_BIT: u8 = 8;
+
     /// The bits the shaders read.
     const fn bits(self) -> u8 {
         let kind = match self.kind {
@@ -918,7 +921,7 @@ impl GlyphPage {
         let ink = match self.ink {
             GlyphPageInk::Text => 0,
             GlyphPageInk::Shadow => 4,
-            GlyphPageInk::Gradient => 8,
+            GlyphPageInk::Gradient => Self::GRADIENT_BIT,
         };
         kind | ink
     }
@@ -927,6 +930,12 @@ impl GlyphPage {
     #[must_use]
     pub(crate) fn lane(self) -> f32 {
         f32::from(self.bits())
+    }
+
+    /// Whether `lane` is one of a page drawn in a gradient. One comparison: a moved recording asks
+    /// it of every glyph.
+    const fn lane_is_gradient(lane: f32) -> bool {
+        lane >= Self::GRADIENT_BIT as f32
     }
 
     /// The page `lane` holds; `None` for a value [`Self::lane`] never writes.
@@ -1061,9 +1070,7 @@ impl GlyphInstance {
     /// `None` for a quad in a colour.
     #[must_use]
     pub(crate) fn gradient_header(&self) -> Option<u32> {
-        self.page()
-            .is_some_and(|page| page.ink == GlyphPageInk::Gradient)
-            .then_some(self.color[2] as u32)
+        GlyphPage::lane_is_gradient(self.atlas[2]).then_some(self.color[2] as u32)
     }
 
     /// The quad where the stops its header stands among come after `base` others.
