@@ -2647,6 +2647,9 @@ impl RedrawRequester for IOSRedraw {
             if let Some(view) = view.get(marker).load() {
                 view.run_link_if_wanted();
             }
+            // A link that does not tick (a scene the system covered) serves no
+            // request, so the loop asks when the owner's turn does.
+            crate::owner::apple::ios::after_delivery();
         };
         match MainThreadMarker::new() {
             Some(marker) => resume(marker),

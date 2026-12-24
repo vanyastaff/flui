@@ -153,6 +153,9 @@ vocabulary! {
         /// Open the element's context menu, as a secondary click or a long press would:
         /// AccessKit's `ShowContextMenu`, which a FLUI node offers for its long press.
         ShowContextMenu => "show_context_menu",
+        /// Do one of the element's commands, named in `command`. An element lists those it offers as its
+        /// `commands`, not this among its actions.
+        Command => "command",
     }
 }
 
@@ -254,6 +257,7 @@ mod tests {
                 "collapse",
                 "scroll_into_view",
                 "show_context_menu",
+                "command",
             ],
         );
     }

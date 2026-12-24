@@ -837,8 +837,8 @@ impl ScenePlugin {
     /// `Some` when the plugin's scene was shown: the caller runs no widget
     /// frame this wake and hands the answer to [`PluginFrame::finish`]. `None`
     /// with no hook installed (one `Option` check), with one that draws no
-    /// scenes, while the presentation's frames are off (its window cannot be
-    /// seen, so nothing is drawn), and when the hook drew nothing, refused the
+    /// scenes, while no frame runs (its window cannot be seen, or is given
+    /// none, so nothing is drawn), and when the hook drew nothing, refused the
     /// scene or panicked: the widget frame runs as without a hook.
     pub(crate) fn own_frame(
         &self,
@@ -846,7 +846,7 @@ impl ScenePlugin {
         raster: &RasterSlot,
     ) -> Option<PluginFrame> {
         let reload = self.0.as_ref()?;
-        if !reload.draws_scenes() || !ui_runtime.scheduler().frames_enabled() {
+        if !reload.draws_scenes() || !ui_runtime.scheduler().frames_run() {
             return None;
         }
         let (width, height) = raster.size;

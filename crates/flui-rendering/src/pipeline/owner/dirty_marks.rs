@@ -105,9 +105,7 @@ impl PipelineOwner {
 
     /// Marks a live node as needing semantics when semantics are enabled.
     ///
-    /// Semantics dirtiness is currently queue-authoritative: the legacy
-    /// `NEEDS_SEMANTICS` render-state flag is not set by this method because
-    /// the semantics pass does not consume or clear it. Disabled semantics and
+    /// The queue is the one record of what semantics owes. Disabled semantics and
     /// stale IDs are no-ops.
     pub fn mark_needs_semantics(&mut self, node_id: RenderId) {
         if self.commit_needs_semantics(node_id) {

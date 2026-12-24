@@ -9,7 +9,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::lane::macos::screen::WindowInfo;
 
 /// How long the app is waited for.
@@ -100,8 +100,8 @@ pub trait Desktop {
     ///
     /// # Errors
     ///
-    /// [`Error::InterruptedByUser`](crate::Error::InterruptedByUser) where a person has used the desktop, whose the
-    /// front is then; [`Error::AskedToEnd`](crate::Error::AskedToEnd) where the driver's process was asked to end.
+    /// [`Error::InterruptedByUser`] where a person has used the desktop, whose the
+    /// front is then; [`Error::AskedToEnd`] where the driver's process was asked to end.
     fn undisturbed(&mut self) -> Result<()>;
 
     /// Ask the system to bring the app to the front.
@@ -136,5 +136,39 @@ pub fn come(desktop: &mut impl Desktop) -> Result<Front> {
             asks_at = desktop.waited() + AGAIN_AFTER;
         }
         desktop.rest();
+    }
+}
+
+/// How long a window is at one place before it counts as standing there: several refreshes of any screen.
+pub const STILL_FOR: Duration = Duration::from_millis(100);
+
+/// Where a window stands, by `place`, once it is at one place for [`STILL_FOR`]. An app that comes to the front from
+/// another space brings its space along, and its window is listed all the way as the space slides in: a point computed
+/// from such a frame is beside the window a moment later. `rest` lets a moment pass and answers how long the wait has
+/// lasted.
+///
+/// # Errors
+///
+/// The first of `place` and `rest`; [`Error::Busy`] for a window still moving after [`WITHIN`].
+pub fn standing<P: PartialEq>(
+    mut place: impl FnMut() -> Result<P>,
+    mut rest: impl FnMut() -> Result<Duration>,
+) -> Result<P> {
+    let mut last = place()?;
+    let mut since = Duration::ZERO;
+    loop {
+        let waited = rest()?;
+        let now = place()?;
+        if now != last {
+            last = now;
+            since = waited;
+        } else if waited.saturating_sub(since) >= STILL_FOR {
+            return Ok(last);
+        }
+        if waited >= WITHIN {
+            return Err(Error::busy(
+                "the app's window does not stand still: no point in it can be aimed at",
+            ));
+        }
     }
 }

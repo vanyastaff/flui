@@ -168,10 +168,10 @@ struct Queue {
     threads: usize,
     /// The owner has let the warm-up go.
     stopped: bool,
-    /// Pipelines built since the driver's cache was last saved.
+    /// Pipelines built since the last save of what is kept.
     unsaved: usize,
-    /// Whether anything was ordered or built since then: a pipeline a frame built is in the
-    /// driver's cache too, and reaches the storage with the next save.
+    /// Whether anything was ordered or built since then: what a frame built is kept too, and
+    /// reaches the storage with the next save.
     owes_a_save: bool,
     /// The likely entries have run out with some unsaved: a run that ends after its first
     /// frames still spares the next one those.
@@ -186,7 +186,7 @@ struct Queue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
     Build(Entry),
-    /// Save the driver's pipeline cache.
+    /// Save what is kept between runs.
     Save,
     /// Nothing until an entry under way ends.
     Wait,
@@ -194,15 +194,15 @@ enum Next {
     End,
 }
 
-/// How many pipelines are built between two saves of the driver's cache.
+/// How many pipelines are built between two saves of what is kept.
 const SAVE_EVERY: usize = 64;
 
 impl Queue {
     /// Takes the next thing to do for one of the threads `limits` allows.
     ///
-    /// Direct3D 12 compiles a shader for the first pipeline that asks and hands the result to
-    /// the rest (`wgpu-hal`), so two that ask at once each compile it, up to a second each: an
-    /// entry waits while another compiles its shaders.
+    /// An entry waits while another compiles its shaders, up to a second each. On Direct3D 12
+    /// wgpu compiles a shader twice for two pipelines that ask at once; where the engine keeps
+    /// the bytecode, one thread would stand and wait for the other.
     fn next(&mut self, limits: ThreadLimits) -> Next {
         if self.stopped {
             return Next::End;
@@ -388,7 +388,7 @@ impl Shared {
         built != Some(0)
     }
 
-    /// Saves the driver's pipeline cache, which [`Queue::next`] asked for.
+    /// Saves what is kept between runs, which [`Queue::next`] asked for.
     fn save(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         PipelineStore::save_contained(&self.domain, self.store.as_ref());
@@ -438,7 +438,7 @@ impl Shared {
     }
 }
 
-/// Reports, at debug level, that every entry ordered so far is built and the driver's cache
+/// Reports, at debug level, that every entry ordered so far is built and what is kept
 /// saved. A subscriber is an application's code: its panic costs the report alone.
 #[cfg(not(target_arch = "wasm32"))]
 fn report_idle() {
@@ -470,8 +470,8 @@ pub(crate) struct PipelineWarmup {
 }
 
 impl PipelineWarmup {
-    /// A warm-up of `domain`'s device that creates through `source`, saves to `store` the
-    /// driver's cache `source` creates through, and starts with nothing to do.
+    /// A warm-up of `domain`'s device that creates through `source`, saves to `store` what is
+    /// kept of the pipelines, and starts with nothing to do.
     pub(crate) fn new(
         domain: Arc<DeviceDomain>,
         source: PipelineSource,

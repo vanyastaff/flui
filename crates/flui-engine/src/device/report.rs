@@ -243,6 +243,7 @@ mod tests {
         ];
         for (name, features, limits, expected, texture) in rows {
             let negotiated = negotiated_limits(&GpuCapabilities {
+                backend: wgpu::Backend::Noop,
                 features,
                 limits: limits.clone(),
             });
@@ -270,6 +271,7 @@ mod tests {
             panic!("Linux tries Vulkan, then GL");
         };
         let lowered = GpuCapabilities {
+            backend: wgpu::Backend::Noop,
             features: wgpu::Features::empty(),
             limits: wgpu::Limits {
                 max_inter_stage_shader_variables: 15,

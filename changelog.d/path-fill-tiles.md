@@ -13,7 +13,7 @@
   Such a fill is cut once for its shape and scale: moved, turned or zoomed inside a scale of two it
   uploads 40 bytes, and copies of one shape at different places are one draw. Two such fills that
   share an edge now show a line of the background along it unless their paint sets
-  `Paint::shares_edges`. Drawn as before: strokes, gradients and images over a path, masked fills,
+  `Paint::shares_edges`. Drawn as before: gradients and images over a path, masked fills,
   fills in the modes outside `SrcOver`, `DstOver`, `SrcAtop`, `DstOut` and `Xor`, fills under a
   shear past 0.58, and all the fills of a frame that draws so many edges that a four-sample pass is
   cheaper, such as text drawn as paths in hundreds of letters. Copies of a few shapes drawn in turn,

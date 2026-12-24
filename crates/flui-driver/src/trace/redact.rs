@@ -10,8 +10,8 @@
 //! caret's offset says how long the text beside it is, and a view's number is what the app shows.
 //! What the protocol does not describe (a field another version's app sent, a caller's mistake) is
 //! replaced with the name it stood under, since nothing says what it is. A command's [`TextMatch`]
-//! (where the schema has one) is the caller's own selector or expectation, as written in the
-//! test, and is kept, so a replay re-resolves it.
+//! (where the schema has one) and the label of the command it asks for are the caller's own, as
+//! written in the test, and are kept, so a replay re-resolves them.
 //!
 //! [`TextMatch`]: flui_protocol::locator::TextMatch
 
@@ -34,6 +34,7 @@ pub const TEXT_FIELDS: &[&str] = &[
     "body",
     "candidates",
     "character",
+    "commands",
     "commit",
     "covered_by",
     "description",

@@ -776,11 +776,7 @@ impl DesktopFrameDriver {
             return false;
         }
 
-        // A window whose frames are off cannot be seen: its slot is not
-        // drawn, and draws in full when frames come back (ADR-0305).
-        if action != WakeAction::Skip {
-            self.raster.show(ui_runtime, action == WakeAction::Render);
-        }
+        self.raster.show_for(ui_runtime, action);
         match action {
             WakeAction::Skip => {
                 // What the wake's settlements left of a GPU panic of a frame

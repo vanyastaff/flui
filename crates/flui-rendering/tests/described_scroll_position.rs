@@ -291,3 +291,84 @@ fn listeners_hear_of_a_write_whose_mark_failed_to_wake_the_host() {
     assert!(failure.is_err(), "the host's panic is the caller's");
     assert_eq!(heard.get(), [1, 1]);
 }
+
+/// The viewport that reported its extents has laid out under them, so the flush after the frame
+/// tells the listeners of the position and not the viewport, which would lay out again for
+/// nothing. A viewport that told its own length and held its content's extent back, as one over
+/// a builder still being built does, is owed the layout that tells the rest.
+#[test]
+fn a_viewport_is_told_of_its_extents_only_while_it_owes_the_contents() {
+    let mut position = ScrollPosition::fixed(0.0);
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    position.set_flush_handle(PostFrameHandle::new(&scheduler));
+    let heard = Rc::new(Cell::new((0, 0)));
+    let listener = Rc::clone(&heard);
+    let _listening = position.listenable().listen(Rc::new(move || {
+        let (listeners, viewports) = listener.get();
+        listener.set((listeners + 1, viewports));
+    }));
+    let viewport = Rc::clone(&heard);
+    ViewportOffset::add_listener(
+        &position,
+        Rc::new(move || {
+            let (listeners, viewports) = viewport.get();
+            viewport.set((listeners, viewports + 1));
+        }),
+    );
+
+    type Layout = fn(&mut ScrollPosition);
+    let steps: [(&str, Layout, (i32, i32)); 5] = [
+        (
+            "a whole layout",
+            |position| {
+                let mut layout = position.begin_layout();
+                layout.apply_viewport_dimension(50.0);
+                layout.apply_content_dimensions(0.0, 100.0);
+                position.accept_layout(layout).expect("nothing wrote it");
+            },
+            (1, 0),
+        ),
+        (
+            "a resize that holds the content back",
+            |position| {
+                let mut layout = position.begin_layout();
+                layout.apply_viewport_dimension(60.0);
+                position.accept_layout(layout).expect("nothing wrote it");
+            },
+            (2, 1),
+        ),
+        (
+            "the layout it owed, over the same content",
+            |position| {
+                let mut layout = position.begin_layout();
+                layout.apply_viewport_dimension(60.0);
+                layout.apply_content_dimensions(0.0, 100.0);
+                position.accept_layout(layout).expect("nothing wrote it");
+            },
+            (2, 1),
+        ),
+        (
+            "a content that grew",
+            |position| {
+                position.apply_content_dimensions(0.0, 200.0);
+            },
+            (3, 1),
+        ),
+        (
+            "a content that shrank under the offset",
+            |position| {
+                position.correct_by(150.0);
+                position.apply_content_dimensions(0.0, 100.0);
+            },
+            (4, 1),
+        ),
+    ];
+    for (name, layout, expected) in steps {
+        layout(&mut position);
+        frame
+            .drive_frame(flui_scheduler::Instant::now(), || {}, || {})
+            .expect("live owner frame");
+        assert_eq!(heard.get(), expected, "{name}: (listeners, viewports)");
+    }
+}

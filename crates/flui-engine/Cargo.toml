@@ -129,6 +129,8 @@ static_assertions = { workspace = true }
 # `dx12`, `webgpu`, `gles`) remain available to enable additional backends.
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["dx12"] }
+# The key bytecode is kept under: a hash of its HLSL (ADR-0519). `svgtypes` has it in the graph.
+siphasher = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["metal"] }
@@ -177,6 +179,9 @@ regex = { workspace = true }
 wesl = { workspace = true }
 
 [dev-dependencies]
+# HLSL and its keys are tested on every system; naga is the one wgpu re-exports.
+naga = { workspace = true, features = ["hlsl-out"] }
+siphasher = { workspace = true }
 flui-objects = { workspace = true }
 # `testing::heap::CountingAllocator`, the global allocator of the allocation tests.
 flui-foundation = { workspace = true, features = ["testing"] }
@@ -206,6 +211,10 @@ proc-macro2 = { workspace = true }
 # Checkout-only: versionless, so Cargo drops it from the published manifest.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 flui-testing = { path = "../flui-testing" }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+# `gpu_context/bytecode_tests.rs` hears the HLSL wgpu compiles, which it logs.
+log = "0.4"
 
 # Executes the device-rebuild backoff test in the wasm VM, where its clock is
 # `performance.now()` (`executor::device_health`). Pinned

@@ -824,6 +824,33 @@ impl<C: Connection> Tester<C> {
             .map(|()| self.returned(&step, ()))
     }
 
+    /// Ask the one element `find` names to do the command it offers under `label`, as assistive technology
+    /// does: the row that a swipe archives offers `Archive Alice`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_command`] fails.
+    #[track_caller]
+    pub fn command(&mut self, find: &Find<One>, label: &str) {
+        if let Err(error) = self.try_command(find, label) {
+            self.raise(error);
+        }
+    }
+
+    /// Ask the one element `find` names to do the command it offers under `label`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_semantics_action`]; [`TestError::Agent`] also where no command of the element has that
+    /// label.
+    #[track_caller]
+    pub fn try_command(&mut self, find: &Find<One>, label: &str) -> Result<(), TestError> {
+        let step = self.step("command", Location::caller());
+        let params = ActParams::command(find.locator().clone(), label);
+        self.act::<ElementPerformAction>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
     /// Ask the one element `find` names to take `value`, as assistive technology sets a field's
     /// text or a slider's value: the element's `set_value` action with its argument.
     ///

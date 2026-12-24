@@ -108,7 +108,7 @@ impl GammaPipeline {
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Gamma Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout)],
-                wgsl: crate::shaders::GAMMA,
+                shader: crate::shaders::GAMMA,
                 surface_format,
                 constants: &[],
             },

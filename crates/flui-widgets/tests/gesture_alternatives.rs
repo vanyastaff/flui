@@ -873,7 +873,6 @@ pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
                 direction,
                 alternatives.child(
                     Semantics::new()
-                        .container(true)
                         .label("Alice")
                         .child(SizedBox::new(300.0, 50.0)),
                 ),
@@ -1207,6 +1206,43 @@ pub(crate) fn controls_follow_the_reading_direction() {
             control_first,
             "{direction:?} / {placement:?}: control at {control_x}, content at {content_x}"
         );
+    }
+}
+
+/// The commands of a row are offered on a group, and a group is not named by
+/// what is in it: the row's target names it, unless the content does.
+pub(crate) fn a_row_is_named_by_its_target_unless_its_content_names_it() {
+    let silent = || SizedBox::new(300.0, 50.0).boxed();
+    let named = || {
+        Semantics::new()
+            .label("Alice Smith")
+            .child(silent())
+            .boxed()
+    };
+    for (target, content, name) in [
+        (Some("Alice"), silent(), Some("Alice")),
+        (Some("Alice"), named(), Some("Alice Smith")),
+        (Some(""), silent(), None),
+        (None, silent(), None),
+    ] {
+        let alternatives = GestureAlternatives::try_new(Alternative::ContextMenu(MenuSpec::new(
+            GestureCommand::new("Delete Alice", Delete("Alice")),
+            |_ctx, _request| {},
+        )))
+        .expect("one labelled command");
+        let alternatives = match target {
+            Some(target) => alternatives.target(target),
+            None => alternatives,
+        };
+        let mut laid = lay_out(alternatives.child(content), tight(400.0, 300.0));
+        laid.enable_semantics();
+        laid.pump();
+        let tree = laid.a11y_tree().expect("semantics enabled");
+        let row = tree
+            .nodes()
+            .find(|node| !node.raw().custom_actions().is_empty())
+            .expect("the row offers its command");
+        assert_eq!(row.label(), name, "target {target:?}");
     }
 }
 

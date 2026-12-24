@@ -277,7 +277,7 @@ fn is_seen(tree: &SemanticsTree, id: SemanticsId, node: &SemanticsNode) -> bool 
 
 /// Whether the filter leaves `node` out and its children in, unless it is the root.
 fn looks_through(node: &SemanticsNode) -> bool {
-    !node.config().is_focused() && is_transparent_to_readers(node.config().attributes())
+    !node.config().is_focused() && is_transparent_to_readers(node.config())
 }
 
 /// Whether the filter leaves `node` out with all below it, wherever it lies.

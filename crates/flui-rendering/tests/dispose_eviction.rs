@@ -315,7 +315,6 @@ pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
 
     let mut tree = RenderTree::new();
     let root = raw_tree::insert_box(&mut tree, Box::new(RenderPadding::all(1.0)));
-    raw_tree::set_root(&mut tree, Some(root));
     let child =
         raw_tree::insert_box_child(&mut tree, root, panics_when_dropped("child destructor"))
             .expect("the child attaches");
@@ -329,7 +328,6 @@ pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
     );
     flui_foundation::panic::discard_payload(payload);
 
-    assert_eq!(tree.root(), None, "the root is reset before the drop");
     assert!(tree.is_empty(), "every node left the tree before the drop");
     let fresh = raw_tree::insert_box(&mut tree, Box::new(RenderColoredBox::red(1.0, 1.0)));
     assert_ne!(fresh, root, "a fresh node never takes an old id");

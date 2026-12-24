@@ -1544,6 +1544,7 @@ impl FramePainter {
     pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
         std::mem::take(&mut self.pending_reports.dashed_strokes_drawn_solid)
             .saturating_add(self.batcher.tessellator.take_dashed_strokes_drawn_solid())
+            .saturating_add(self.batcher.path_cache.take_dashed_strokes_drawn_solid())
     }
 
     /// The 3D viewports and card surfaces recorded above the size limit
@@ -1631,13 +1632,15 @@ impl FramePainter {
 
     /// How many rounded boxes the open segment holds: those with circular
     /// corners (`RectInstance`), those with elliptical ones
-    /// (`EllipticalRectInstance`), and the tessellated vertices beside them.
+    /// (`EllipticalRectInstance`), and what the paths beside them left: tessellated
+    /// vertices, or a copy of tiles.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn current_rounded_box_counts(&self) -> (usize, usize, usize) {
         (
             self.current_segment.rect_batch.len(),
             self.current_segment.elliptical_rect_batch.len(),
-            self.current_segment.vertices.len(),
+            self.current_segment.vertices.len()
+                + self.current_segment.resident_mesh_instances.len(),
         )
     }
 

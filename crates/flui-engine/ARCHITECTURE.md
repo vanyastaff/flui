@@ -81,11 +81,11 @@ the same row do not import each other.
 
 | Row | Modules | What lives there |
 |---|---|---|
-| 0 | `error`, `pixel_space`, `pulse` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces, the signs of life a thread gives an owner that waits for it |
-| 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `PipelineTable` and `ShaderModules` (ADR-0513), readback helpers, slot/request ids |
+| 0 | `error`, `pixel_space`, `pulse`, `shaders` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces, the signs of life a thread gives an owner that waits for it. `shaders`: WGSL shader sources (`ShaderText`) and `PipelineKey` / geometry constants |
+| 1 | `device` | Adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `PipelineTable`, `Shaders` and the kept bytecode (`Bytecode`; ADR-0513, ADR-0519), readback helpers, slot/request ids |
 | 2 | `resources` | `GpuResources`, `MemoryLedger`, texture/buffer/uniform pools, image `TextureCache`, KTX2 uploads, external textures and imported surfaces, glyph atlas, `SampleAttachments` |
 | 3 | `record` | Command IR (`DrawItem`, `DrawSegment`, `StageId`), `DrawBatcher`, `GpuStateStack` and `Ctm`, clip chains, `RecordingCache`, `PathCache`, `LayerCompositor`, backdrop and blur/shadow stage geometry, `IsolatedSurface` / `SpatialOp` |
-| 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, stored pipeline cache, fragment programs and the table of the registered ones (`ProgramTable`), external YUV pipelines |
+| 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, what is kept of them between runs (`PipelineStore`), fragment programs and the table of the registered ones (`ProgramTable`), external YUV pipelines |
 | 5 | `graph` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429) |
 | 6 | `filters` | Blur, morphology, resample, colour matrices, `LutCache`, destination-reading blends, fragment-program filter passes |
 | 7 | `replay` | `GpuReplay` (Command IR to wgpu encoding), `ReplayResources` (owning `FrameGraph`, `LutCache`, `Scene3dResources` and `SceneImageHolder`), `PipelineSet`, `PipelineLibrary`, the list of what a warm-up builds (`DeferredPipeline`, ADR-0513), `RenderTargetPass`, filter/layer/backdrop/path-shadow replay, 3D scene replay (`replay/scene3d/`, ADR-0432, ADR-0434, ADR-0435, ADR-0473) |
@@ -106,8 +106,12 @@ One text of each shader serves every backend, so each is written for the narrowe
 and WebGL2: no query of a texture's level count (the instance or the uniform carries it) and uniform
 blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
 several targets gives them all one blend state and write mask for the same reason, which
-`PipelineDevice::create` asserts in a debug build on every backend. The
+`PipelineRequest::create` asserts in a debug build on every backend. The
 second-source texts are apart: only a device with dual-source blending builds them.
+
+Every application links the text of every shader, so what several shaders share is linked once: a
+`ShaderText` of several files names them, and `Shader::wgsl` joins them where a device compiles the
+module (`a_piece_of_a_shader_is_linked_once`).
 
 ## The frame path
 
@@ -138,8 +142,8 @@ present                           the pre-present hook runs only for a frame tha
 
 - **A frame is synchronous.** A slot's frame runs on the executor's one mutator; `async` appears
   only at acquisition (`GpuContext::bootstrap`, `DeviceProbe::probe`, a device rebuild,
-  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are, and where a
-  stored pipeline cache is read (`GpuContext::load_pipeline_cache`).
+  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are, and where
+  what an earlier run kept is read (`GpuContext::load_pipeline_cache`).
 - **The walk is iterative.** Window slots and `HeadlessRenderer` share the explicit-stack
   traversal of `layers/walk.rs` over a `SceneVisitor` (`enter` answers `Descend` or
   `SkipSubtree`, `exit` cleans up), since a stack overflow aborts the process
@@ -218,15 +222,17 @@ end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 | `GpuContext::requested` | `Option<DeviceWorker<…>>` over an `mpsc::Receiver` | The worker hands its device, or its panic, over once and is not joined, so a hung driver holds no owner; dropping the request leaves the worker to drop a device nobody takes |
 | `GpuContext::warmup` | `Option<PipelineWarmup>` over an `Arc` of its queue (`CrossThreadMutex`, `CrossThreadCondvar`) | The context orders what a slot's frames can ask for, at its attach and with each frame, and the threads take one entry at a time and ask a `PipelineSet` of their own for it, which leaves the pipeline in the device's table: nothing is handed over. The queue's lock is held for a look at the lists, never while a pipeline is built. A dropped warm-up empties the queue and joins its threads, so no build outlives the device and none starts for a context that has gone. A panic in a build costs that entry. Where the system refused every thread, and on wasm32, `GpuContext::step_warmup` takes entries of the same queue on the caller's thread, in budgeted calls (ADR-0456 §4) |
 | `GpuContext::programs` | `ProgramTable`: an `Arc` over a `CrossThreadMutex` of the list, at most `MAX_REGISTERED_PROGRAMS`, and what the device built of it, with an atomic version | One table for the context, the painter's sets and the warm-up's threads. A pipeline is found by the target's format and the program's key; a set keeps the handles it found and drops them when the version moved. A key the list no longer asks for goes at once, the rest stay through a trim; a rebuilt device starts with the same list and nothing built (ADR-0513 §5) |
-| `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves the cache after the likely pipelines, after each 64 and when nothing is left; a rebuild reseeds the new device's cache from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
-| `DeviceDomain::pipeline_table` | `PipelineTable`: shader modules by source text, bind group layouts by entries, pipeline layouts by groups and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
+| `GpuContext::pipeline_store` | `Option<PipelineStore>` | What is kept between runs: the driver's cache on Vulkan, the bytecode of the shaders on Direct3D 12 (ADR-0519), nothing elsewhere. Every pipeline is created with it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves it after the likely pipelines, after each 64 and when nothing is left. A rebuilt device keeps the bytecode as it is, and has its driver's cache reseeded from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation. `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
+| `DeviceDomain::pipeline_table` | `PipelineTable`: shaders by source text, bind group layouts by entries, pipeline layouts by groups and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
-- **Five production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
+- **Seven production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
   `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
   envelope, which names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a
   torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
-  on as an `unsafe fn`); `surface::layers::surface_on` (Windows) makes a surface from the
+  on as an `unsafe fn`); `device::bytecode` (Windows) calls the system's shader compiler
+  (`bytecode::fxc`) and hands wgpu what it answered, in this run or, from the same envelope, in an
+  earlier one (`Stages::modules`, ADR-0519); `surface::layers::surface_on` (Windows) makes a surface from the
   composition handle a `LayerSurface` owns, which the surface is dropped before (ADR-0500);
   `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
   statistics through `Surface::as_hal`, and `surface::swap_chain::dxgi_room` duplicates the swap
@@ -671,7 +677,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
   (`RectInstance::rect`, `RectInstance::rounded_rect_corners`). A carrier that draws between
   pixels takes the `NotSnapped` that sent it there: off the grid, an axis thinner than a pixel by
   more than `THIN_SLACK`, or a shape with no axis-parallel edge. One that serves both takes the
-  `Result` (`ImageQuad::try_new`, `Tessellator::tessellate_drrect`). `Paint::anti_alias` selects
+  `Result` (`ImageQuad::try_new`, `ring_path`). `Paint::anti_alias` selects
   only the aliased flag.
 - **A ring fits both edges** through `fit_ring`; a side whose two edges land on one boundary
   takes one pixel inward. `fit_hairline` gives an axis-parallel hairline the row or column that
@@ -850,12 +856,10 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   drawn one pixel wide about its centre line and scaled by its width (`bandCoverage`); each side
   so drawn reaches a pixel either way, so `bands.rs` (`band_sides_stay_apart`) keeps an instance
   only where the box is at least `2 + width` device pixels across, and sends a narrower one to the
-  tessellated route. That route draws the band a pixel wide at the alpha of its width
-  (ADR-0454 §5), and where the widened stroke folds over itself its triangles blend more than
-  once: its sums miss by up to 29% with the phase. Readbacks against the exact area in each
-  pixel are in `tests/thin_shape_coverage.rs`
+  tiles of its contour, which cover the area at any width (ADR-0520). Readbacks against the exact
+  area in each pixel are in `tests/thin_shape_coverage.rs`
   (`a_rectangle_thinner_than_a_pixel_covers_its_area`, `a_band_thinner_than_a_pixel_covers_its_area`,
-  `a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route`,
+  `a_band_whose_sides_meet_covers_its_area`,
   `a_circle_or_oval_thinner_than_a_pixel_covers_its_area`,
   `a_shape_one_to_two_pixels_across_covers_its_area`,
   `a_shaded_fill_thinner_than_a_pixel_covers_its_area`); the route:
@@ -893,9 +897,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   by its type; `gradient_rule` (valid radial circles and sweep angles) passes before any route draws it
   ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md);
   `gradient_rrect_keeps_per_corner_radii`). A shader on a path, and on every closed form the
-  rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`),
-  tessellates in local space and draws one instance over the mesh
-  (`DrawBatcher::draw_shaded_tessellation`, `GradientRun::mesh`); the `path_*` and `shape_*` rows
+  rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`), is
+  tessellated in local space as a path and draws one instance over the mesh
+  (`DrawBatcher::draw_shaded_path`, `GradientRun::mesh`); the `path_*` and `shape_*` rows
   of `gradients_read_back_as_specified` read each.
 - **The blend mode chooses the pipeline.** `GradientPipelines` caches one pipeline per
   `(GradientKind, BlendKey, Samples)`, and the shape's `PipelineVariants` one per
@@ -971,18 +975,18 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`elliptical_corners_are_ellipse_quarters_under_any_affine`). `draw_rrect` takes every finite
   rounded rectangle this way, and `draw_path` every path made as one and a superellipse path
   whose corners are circular and at most half the shorter side (`is_direct_circular_box`). A
-  solid `SrcOver` stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a
+  solid `SrcOver` stroke of a rectangle or a rounded one, or `draw_drrect` ring, is one instance too: a
   concentric band on circular corners a `RectInstance` (`bands.rs`), any other stroke on corners
   all rounded or under a round join, and any other ring whose inner shape nests in the outer one,
   an `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
   (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Another solid fill is tiles of its
-  contour (below); other strokes and paints keep tessellation
+  contour and another solid stroke tiles of its outline (below); other paints keep tessellation
   (`rounded_rect_route_quality`,
   `a_path_of_radii_past_its_sides_draws_the_fitted_shape`).
 - **A solid fill of a path is tiles of its contour, covered by area at one sample**
   ([ADR-0512](../../docs/adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
   `DrawBatcher::draw_path` gives an anti-aliased solid fill in a mode `PipelineKey::for_tiles` has
-  a key for to `FillTiler` (`record/path_tiles.rs`), unless its paint sets `Paint::shares_edges`.
+  a key for to `PathTiler` (`record/path_tiles.rs`), unless its paint sets `Paint::shares_edges`.
   The fill is cut once for its fill rule, its scale of two and its commands from the start of its
   first contour (`ShapeFrom`, `record/path_cache.rs`): a tile of four units lists the pieces of
   the contour within its reach and the winding of the reach's corner, and the fragment stage of
@@ -992,13 +996,25 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   each other under one scissor and one clip are one draw. A fill with no area, past a grid's
   bounds or a sheet's, or under a transform that leans its axes past 30 degrees is drawn from
   triangles (`path_tiles_readback.rs`; `a_shape_has_one_set_of_tiles_wherever_it_starts`).
-- **The fills of a frame are tiles while their pieces cost less than a four-sample pass**
+- **A solid stroke is the tiles of its outline**
+  ([ADR-0520](../../docs/adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
+  `StrokeOutliner` (`record/path_tiles/stroke.rs`) cuts the dashes and makes the outline in tile space, from the start of the path's first
+  contour. The outline (`path_tiles/stroke/expand.rs`) winds the same way round every part of the
+  stroke, by the crossings of the contour's normals where it turns tighter than half the width, and is
+  filled by the non-zero rule: a crossing, a join and overlapping caps cover once with no depth step,
+  and a circle stroked wider than itself has no hole. A stroke keeps its true width below a pixel. A ring no instance draws is a path whose hole
+  runs against its box (`rings.rs`). A stroked circle, oval or arc, and a dashed,
+  bevelled or blended stroke of a rectangle, is `DrawBatcher::draw_path` of the shape's path. A
+  stroke that is shaded, aliased, shares its edges or blends in another mode is still `lyon`'s, with
+  ADR-0454 §5 and ADR-0481 (`stroke_tiles_readback.rs`, `single_coverage_stroke_readback.rs`).
+- **The fills and strokes of a frame are tiles while their pieces cost less than a four-sample pass**
   ([ADR-0515](../../docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)).
   `DrawBatcher::settle_fills` (`record/batches/frame_fills.rs`) adds up the pieces of the recorded
   frame's tiles before its runs are joined, and past a piece for each twenty pixels of the
   passes the fills would open (`EdgePolicy::price`) makes each run of tiles a run of the triangles their
   cache entries hold beside them (`PathCache::cut_tile_mesh`). A recording kept between frames holds
-  the tiles, and each frame decides (`frame_fills_readback.rs`).
+  the tiles, and each frame decides. One stroke that may be thinner than half a pixel keeps its frame
+  tiles, since four samples would lose it (`frame_fills_readback.rs`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
   batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment
@@ -1042,8 +1058,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`a_scene_larger_than_the_cache_keeps_hitting_on_what_it_holds`,
   `a_new_scene_takes_the_entries_the_old_one_left`). Draws of several windows each advance the
   tick, so windows that overflow the cache only together still evict each other's paths.
-- **Dashes follow contours.** `DashCut::cut` splits curves at the dash's ends so lyon strokes the
-  curve itself at the stroke's tolerance in one call: a closed contour includes its closing edge,
+- **Dashes follow contours.** `DashCut::cut` splits curves at the dash's ends, so the outline of a
+  dash, or lyon in one call, follows the curve itself at the stroke's tolerance: a closed contour
+  includes its closing edge,
   each contour restarts the pattern at `phase`, a zero-length dash draws a dot under a round or
   square cap, a zero-length gap keeps the subpath continuous, and a dash spanning or meeting a
   closed contour's start is joined, not capped (`dashed_closed_contour_has_its_closing_edge`,

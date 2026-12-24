@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-08-10)
 - **Date:** 2026-08-10
+- **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for §2 only, what computes the impact: the comparison a derive writes, in place of setters
 - **Amended:** 2026-11-03 (the value carries a fifth effect, `COMPOSITED_LAYER_UPDATE` (bit `1 << 4`, no paint bit), applied after paint and refused when paint is requested; the application order has five steps; and the same value travels through `LocalRenderInvalidationHandle::request_update` ([ADR-0190](ADR-0190-owner-local-render-invalidation.md)). The decision is unchanged: setters return the impact and the owner applies it once)
 - **Revised:** 2026-12-23 (§4: the first build creates the render object and runs no update, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md); an update of an element that owns none is a no-op)
 - **Issue:** [#534 — Make render-view updates return explicit invalidation impact](https://github.com/vanyastaff/flui/issues/534)
@@ -235,12 +237,9 @@ the parent). All owner-side compositing requests, including
 `mark_needs_semantics` is the canonical semantics entry point. It owns the
 semantics-enabled check, live depth lookup, and queue insertion. Raw semantics
 queue insertion remains an owner-private implementation detail and does not
-own those policies. The existing
-`NEEDS_SEMANTICS` storage flag is not the current dirty truth: the semantics
-pass consumes the queue and does not clear that flag. The migration must not
-set it. Remove the legacy/future flag and its accessors in this migration if a
-mechanical call-site audit proves that safe; otherwise leave them explicitly
-unused by the canonical path.
+own those policies. The queue is the only record of owed semantics: a node carries
+no `NEEDS_SEMANTICS` storage flag, since the semantics pass consumes the queue and
+nothing would clear one.
 
 Direct mark/apply calls with an absent/stale ID schedule no work, matching the
 existing public dirty-mark APIs. The framework update path does not rely on
@@ -377,7 +376,7 @@ does not change the public runtime contract or any crate layer.
 | Put `RenderUpdateImpact` in `flui-view` | Rendering phases and implication rules are owned by `flui-rendering`. Placing the type above that owner would invert responsibility and prevent lower-layer setters from returning the canonical value without an upward dependency. |
 | Keep a private `flui-view` applicator | It would duplicate `PipelineOwner`'s compositing ancestor walk, semantics-enabled/depth policy, and dirty-queue sequencing in a higher crate. The public owner methods are the necessary cross-crate seam and keep dirty application cohesive. |
 | Apply compositing with `add_node_needing_compositing_bits_update(id, depth)` | This is a raw queue primitive, not Flutter's `markNeedsCompositingBitsUpdate`: targeting only the changed node skips the necessary ancestor propagation and can queue the wrong responsible root. |
-| Set `NEEDS_SEMANTICS` before queueing semantics | The current semantics pass consumes queue entries and does not clear that flag, so setting it would create a second, permanently-stale source of dirty truth. The canonical method is queue-only until the flag participates in a complete set/consume/clear protocol. |
+| Set a `NEEDS_SEMANTICS` storage flag before queueing semantics | The semantics pass consumes queue entries and clears no flag, so setting one would create a second, permanently stale source of dirty truth. A node has no such flag; the queue is the record. |
 | Expose raw bits or a raw constructor | Callers could create reserved or nonsensical combinations and couple themselves to the byte layout. Named constants plus union cover every supported state. |
 | Return `Result<RenderUpdateImpact, _>` | The value reports scheduling effects, not a recoverable operation. Missing owner/ID/node/type states in Active `RenderBehavior` updates are framework bugs, while stale direct-owner IDs already have defined no-op behavior. A result would make every implementor handle an error that cannot originate from its configuration mutation. |
 | Give `RenderView::update_render_object` a default returning `NONE` | Existing implementors would compile while silently losing required invalidation. The flag-day trait break is valuable because it forces every implementation to classify its effects. |

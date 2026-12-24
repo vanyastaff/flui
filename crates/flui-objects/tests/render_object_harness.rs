@@ -10204,6 +10204,80 @@ fn harness_ignore_pointer_lets_hits_pass_to_sibling_below() {
     assert_eq!(run.hit_first(20.0, 20.0), Some(run.id("below")));
 }
 
+/// A subtree the pointer cannot reach is announced and offers no action to an assistive
+/// technology either; it offers them again once the pointer reaches it.
+fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
+    use flui_semantics::SemanticsAction;
+    let button = || {
+        let mut config = labelled("Button");
+        config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+        box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+            .child(box_node(RenderColoredBox::red(40.0, 20.0)))
+    };
+    let offers_click = |run: &FrameRun| {
+        let owner = run.owner().semantics_owner().expect("semantics enabled");
+        let (_, node) = owner
+            .tree()
+            .iter()
+            .find(|(_, node)| node.label() == Some("Button"))
+            .expect("the subtree stays announced");
+        node.config().effective_actions_as_bits() & SemanticsAction::Click.value() != 0
+    };
+    type Block = fn(&mut FrameRun, bool);
+    let cases: [(&str, TreeNode, Block); 3] = [
+        (
+            "absorb",
+            box_node(RenderAbsorbPointer::new(true)).child(button()),
+            |run, blocks| {
+                let id = run.id("blocker");
+                update_render_object::<RenderAbsorbPointer>(run.owner_mut(), id, |object| {
+                    object.set_absorbing(blocks)
+                });
+            },
+        ),
+        (
+            "ignore",
+            box_node(RenderIgnorePointer::new(true)).child(button()),
+            |run, blocks| {
+                let id = run.id("blocker");
+                update_render_object::<RenderIgnorePointer>(run.owner_mut(), id, |object| {
+                    object.set_ignoring(blocks)
+                });
+            },
+        ),
+        (
+            "sliver ignore",
+            sliver_node(RenderSliverIgnorePointer::new(true))
+                .child(sliver_node(RenderSliverToBoxAdapter::new()).child(button())),
+            |run, blocks| {
+                let id = run.id("blocker");
+                update_render_object::<RenderSliverIgnorePointer>(run.owner_mut(), id, |object| {
+                    object.set_ignoring(blocks)
+                });
+            },
+        ),
+    ];
+    for (name, blocker, set) in cases {
+        let blocker = blocker.label("blocker");
+        let root = if name == "sliver ignore" {
+            viewport(blocker)
+        } else {
+            blocker
+        };
+        let mut run = RenderTester::mount(root)
+            .with_size(Size::new(300.0, 100.0))
+            .with_semantics_enabled()
+            .run_frame();
+        assert!(!offers_click(&run), "{name}: blocked");
+        set(&mut run, false);
+        run.pump();
+        assert!(offers_click(&run), "{name}: reached again");
+        set(&mut run, true);
+        run.pump();
+        assert!(!offers_click(&run), "{name}: blocked again");
+    }
+}
+
 /// A circle's bounding-box corners are not part of it: a hit there falls
 /// through to what is painted below, while the centre reaches the child.
 fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
@@ -11466,6 +11540,43 @@ fn harness_sliver_list_anchor_correction_emits_in_both_scroll_directions() {
          item 0 (layout_offset=0) must have dy=0-96=-96; got {:?}",
         run.offset(item0_id).dy,
     );
+}
+
+/// The caller's estimate starts the list and nothing more: once the band has measured, the list
+/// estimates from its own rows, so a changed configuration neither moves a row nor asks for a
+/// layout, also when it names the very extent the list has adapted to.
+fn harness_sliver_list_keeps_its_own_estimate_once_it_has_measured() {
+    for estimate in [60.0, 200.0] {
+        let row = |label, index| {
+            box_node(RenderColoredBox::red(300.0, 60.0))
+                .label(label)
+                .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
+                    SliverMultiBoxAdaptorParentData::new(index),
+                ))
+        };
+        let mut run = RenderTester::mount(viewport(
+            sliver_node(RenderSliverList::new(10, 48.0))
+                .label("list")
+                .child(row("item0", 0))
+                .child(row("item1", 1)),
+        ))
+        .with_size(Size::new(300.0, 400.0))
+        .run_layout();
+        let list = run.id("list");
+        update_render_object::<RenderSliverList>(run.owner_mut(), list, |list| {
+            assert_eq!(list.item_offset(9), Some(540.0), "adapted to 60 a row");
+            let impact = list.set_default_extent_estimate(estimate);
+            assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
+            assert_eq!(list.item_offset(9), Some(540.0), "given {estimate}");
+            impact
+        });
+    }
+    let mut unmeasured = RenderSliverList::new(10, 48.0);
+    assert_eq!(
+        unmeasured.set_default_extent_estimate(60.0),
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    );
+    assert_eq!(unmeasured.item_offset(9), Some(540.0));
 }
 
 // ─── Placement (FLIP) on the lazy list and grid ──────────────────────────────
@@ -18085,6 +18196,10 @@ fn family_pointer() {
                 harness_absorb_pointer_blocks_child_hits,
             ),
             (
+                "pointer_blockers_withhold_the_actions_of_their_subtree",
+                harness_pointer_blockers_withhold_the_actions_of_their_subtree,
+            ),
+            (
                 "ignore_pointer_lets_hits_pass_to_sibling_below",
                 harness_ignore_pointer_lets_hits_pass_to_sibling_below,
             ),
@@ -18291,6 +18406,7 @@ fn family_layout_geometry() {
             ("constraints_transform_box_drops_the_free_axes", layout_geometry::harness_constraints_transform_box_drops_the_free_axes),
             ("constrained_box_enforces_its_constraints_within_the_parents", layout_geometry::harness_constrained_box_enforces_its_constraints_within_the_parents),
             ("limited_box_caps_only_its_unbounded_axes", layout_geometry::harness_limited_box_caps_only_its_unbounded_axes),
+            ("limited_box_predicts_the_baseline_it_lays_out", layout_geometry::harness_limited_box_predicts_the_baseline_it_lays_out),
             ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
             ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
             ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
@@ -18413,6 +18529,10 @@ fn family_shown() {
             (
                 "toolbar_items_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "toolbar_pages_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_toolbar_pages_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "sliver_list_hits_and_publishes_a_child_only_where_it_paints",
@@ -18646,6 +18766,14 @@ fn family_child_sized_header() {
             (
                 "floating_header_returns_under_a_preceding_pinned_sliver",
                 child_sized_header::harness_floating_header_returns_under_a_preceding_pinned_sliver,
+            ),
+            (
+                "persistent_floating_headers_return_under_a_preceding_pinned_sliver",
+                child_sized_header::harness_persistent_floating_headers_return_under_a_preceding_pinned_sliver,
+            ),
+            (
+                "pinned_persistent_header_paints_the_room_it_takes_over_a_short_child",
+                child_sized_header::harness_pinned_persistent_header_paints_the_room_it_takes_over_a_short_child,
             ),
             (
                 "floating_header_snaps_open_when_released_past_half",
@@ -19470,6 +19598,7 @@ fn family_sliver_lists() {
         ("lazy_slivers_keep_a_pinned_child_out_of_band", harness_lazy_slivers_keep_a_pinned_child_out_of_band),
         ("lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past", harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past),
         ("sliver_list_anchor_correction_emits_in_both_scroll_directions", harness_sliver_list_anchor_correction_emits_in_both_scroll_directions),
+        ("sliver_list_keeps_its_own_estimate_once_it_has_measured", harness_sliver_list_keeps_its_own_estimate_once_it_has_measured),
         ("sliver_list_placement_slides_moved_children_into_place", harness_sliver_list_placement_slides_moved_children_into_place),
         ("sliver_grid_placement_slides_tiles_between_cells", harness_sliver_grid_placement_slides_tiles_between_cells),
         ("sliver_list_placement_displace_slides_an_item_home", harness_sliver_list_placement_displace_slides_an_item_home),

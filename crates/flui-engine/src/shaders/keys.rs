@@ -3,6 +3,8 @@
 
 use flui_painting::paint::{BlendMode, Paint};
 
+use crate::shaders::ShaderText;
+
 /// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
 /// `shaders/gradients/stops.wgsl`. Its 16 KiB rows are a multiple of the 256
 /// bytes a texture copy's row needs.
@@ -129,38 +131,22 @@ pub(crate) fn folded_mode_number(mode: BlendMode) -> u32 {
     }
 }
 
-/// All three WGSL assemblies of a coverage-correct shader: folded (works on
-/// every device), second-source (needs `DUAL_SOURCE_BLENDING`) and isolation
-/// (two unblended attachments for destination-reading Porter-Duff modes).
+/// The four WGSL assemblies of a coverage-correct shader: folded (works on
+/// every device), second-source and folded-modes (need `DUAL_SOURCE_BLENDING`)
+/// and isolation (two unblended attachments for destination-reading Porter-Duff
+/// modes).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CoverageShaderSources {
     /// Coverage folded into the source alpha. Compiles on every device.
-    pub folded: &'static str,
+    pub folded: ShaderText,
     /// Coverage emitted as `@blend_src(1)`. Requires
     /// [`wgpu::Features::DUAL_SOURCE_BLENDING`] on the device that compiles it.
-    pub second_source: &'static str,
+    pub second_source: ShaderText,
+    /// The two blend sources of every mode of [`FOLDED_MODES`], chosen by the
+    /// draw's mode (ADR-0456 §2). Requires what [`Self::second_source`] does.
+    pub folded_modes: ShaderText,
     /// Source and coverage on independent unblended attachments.
-    pub isolation: &'static str,
-    /// The `foldedBlendMode` function the folded-modes assembly reads the
-    /// draw's mode with ([`CoverageShaderSources::folded_modes`]).
-    pub folded_mode_reader: &'static str,
-}
-
-impl CoverageShaderSources {
-    /// The assembly of the two blend sources of every mode of [`FOLDED_MODES`],
-    /// chosen by the draw's mode (ADR-0456 §2).
-    pub(crate) fn folded_modes(&self) -> String {
-        let shared = self
-            .second_source
-            .strip_suffix(crate::shaders::FRAGMENT_SECOND_SOURCE)
-            .expect("BUG: a second-source assembly ends with its entry point");
-        [
-            shared,
-            self.folded_mode_reader,
-            crate::shaders::FRAGMENT_FOLDED_MODES,
-        ]
-        .concat()
-    }
+    pub isolation: ShaderText,
 }
 
 /// Geometry input layout for a shader fill: a quad over bounds, a tessellated

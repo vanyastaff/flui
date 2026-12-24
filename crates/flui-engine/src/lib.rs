@@ -5,7 +5,7 @@
         reason = "test code catches a panic to assert on it (ADR-0303 §5)"
     )
 )]
-// No hand-written production `unsafe` in this crate but five: surfaces come from wgpu's safe
+// No hand-written production `unsafe` in this crate but seven: surfaces come from wgpu's safe
 // `create_surface` over an owned `WindowTarget` (ADR-0063), and every GPU
 // handle is a wgpu value type. The exceptions are a surface on a layer of a Win32
 // window (`surface::layers::surface_on`, ADR-0500), which wgpu makes from a raw
@@ -15,6 +15,8 @@
 // from stored data (`pipelines::store::create_cache`), which wgpu offers only as
 // an `unsafe fn`, and whose contract only the storage's writer can keep, so
 // `GpuContext::load_pipeline_cache` passes it on as an `unsafe fn` of its own,
+// the call of Windows' shader compiler (`device::bytecode::fxc`) and the modules
+// made from its bytecode (`device::bytecode::Stages::modules`, ADR-0519),
 // and the import of a producer's memory as a texture
 // (`resources::external_textures::import`, ADR-0444), which wgpu offers only
 // through its hal; each carries its own `expect`. `deny` rather than `forbid` because

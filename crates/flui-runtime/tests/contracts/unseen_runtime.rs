@@ -214,3 +214,28 @@ fn a_runtime_at_rest_asks_for_one_frame_as_it_is_seen_again() {
     host.seen(true);
     assert_eq!(host.asked().0, 1);
 }
+
+/// What waits for a frame's end waits on while the frames do not come. A turn
+/// without one asks for none, or each would bring the next, and the first frame
+/// given again asks for the one that ends the wait.
+///
+/// Red-check: ask again for whoever waits while the frames are withheld; or ask
+/// for nothing as one is given.
+#[test]
+fn a_wait_for_a_frame_asks_for_no_turns_while_none_comes() {
+    let mut host = Hosted::new();
+    let mut ended = std::pin::pin!(host.runtime.scheduler().end_of_frame());
+    let mut poll = |cx: &mut std::task::Context<'_>| ended.as_mut().poll(cx).is_ready();
+    let mut cx = std::task::Context::from_waker(Waker::noop());
+    assert!(!poll(&mut cx));
+    host.runtime.scheduler().withhold_frames();
+    host.runtime.pump_background();
+    host.asked();
+    host.runtime.pump_background();
+    assert_eq!(host.asked(), (0, 0));
+
+    host.runtime.scheduler().frame_given();
+    assert_eq!(host.asked().0, 1);
+    host.frame();
+    assert!(poll(&mut cx));
+}

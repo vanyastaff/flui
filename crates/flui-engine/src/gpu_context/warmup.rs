@@ -1,5 +1,5 @@
-//! What a context orders from its pipeline warm-up, and when; the driver's
-//! pipeline cache it keeps between runs; and the checkout of the shared
+//! What a context orders from its pipeline warm-up, and when; what it keeps
+//! of its pipelines between runs; and the checkout of the shared
 //! [`FramePainter`] (ADR-0456 §6, ADR-0513 §4, ADR-0305 §7).
 
 use std::sync::Arc;
@@ -25,23 +25,24 @@ use crate::{
 };
 
 impl GpuContext {
-    /// Create the driver's pipeline cache from the data `storage` kept for
-    /// this adapter, and save the cache's data there as the warm-up
-    /// builds (ADR-0513 §4), off the frame path. A driver without a disk
-    /// cache of its own (Android's Vulkan drivers) then compiles a pipeline
-    /// once, not at every launch.
+    /// Takes up what an earlier run kept of its pipelines in `storage`, and
+    /// has the warm-up save there what this one adds (ADR-0513 §4), off the
+    /// frame path: the driver's pipeline cache on Vulkan, whose drivers do not
+    /// all have one on disk (Android's), and the bytecode of the shaders on
+    /// Direct3D 12 (ADR-0519). A shader is then compiled once, not at every
+    /// launch.
     ///
     /// Call it once, after [`Self::bootstrap`] and before the first slot
-    /// attaches: a pipeline built before it is not in the cache. It does
-    /// nothing where the device has no pipeline cache (every backend but
-    /// Vulkan). It never fails: a value that cannot be read starts the cache
-    /// cold, and one that is not this adapter's cache is emptied as well, so
-    /// it is not read again.
+    /// attaches: a pipeline built before it is not saved. It does nothing on
+    /// another backend, which has nothing to keep. It never fails: with a value
+    /// that cannot be read the run starts cold, and one that is another
+    /// adapter's or another compiler's is emptied as well, so it is not read
+    /// again.
     ///
     /// # Safety
     ///
     /// Nothing but this engine writes [`PIPELINE_CACHE`](crate::PIPELINE_CACHE)
-    /// in `storage`. The driver trusts the cache data it is handed, and the
+    /// in `storage`. The driver trusts the cache data or the bytecode it is handed, and the
     /// stored envelope's digest proves the data unaltered by accident, not
     /// unforged: a value another writer put there with a matching digest
     /// reaches the driver as it is. Where `storage` is files in the
@@ -51,36 +52,36 @@ impl GpuContext {
     #[cfg(not(target_arch = "wasm32"))]
     #[expect(
         unsafe_code,
-        reason = "the driver trusts the stored cache data, which only the storage's writers can keep honest"
+        reason = "the driver trusts the stored data, which only the storage's writers can keep honest"
     )]
     pub async unsafe fn load_pipeline_cache(&mut self, storage: Arc<dyn flui_platform::Storage>) {
         let adapter = self.adapter.get_info();
         // SAFETY: this function's contract is `PipelineStore::load`'s: only
         // the engine's `save` writes the name, so an envelope for this
-        // adapter carries the bytes a cache's `get_data` returned for it.
+        // adapter, or for this compiler, carries what `save` put in it.
         self.pipeline_store =
             unsafe { PipelineStore::load(self.domain.device(), &adapter, storage) }.await;
     }
 
-    /// A cold pipeline cache saved to `storage`, for a context whose stored
-    /// data could not be read in time: this run compiles every pipeline, and
-    /// its warm-up still saves them for the next. Nothing where the device has
-    /// no pipeline cache.
+    /// Nothing kept yet, and what this run compiles saved to `storage`, for a
+    /// context whose stored data could not be read in time: this run compiles
+    /// every pipeline, and its warm-up still saves them for the next. Nothing
+    /// on a backend that has nothing to keep.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_pipeline_cache_cold(&mut self, storage: Arc<dyn flui_platform::Storage>) {
         let adapter = self.adapter.get_info();
         self.pipeline_store = PipelineStore::cold(self.domain.device(), &adapter, storage);
     }
 
-    /// Where the context's pipelines are found: its driver's pipeline cache,
-    /// where the device has one, and the device's table of what is built.
+    /// Where the context's pipelines are found: the code kept between runs,
+    /// where the device keeps any, and the device's table of what is built.
     pub(super) fn pipeline_source(&self) -> PipelineSource {
         #[cfg(not(target_arch = "wasm32"))]
-        let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
-        // WebGPU has no pipeline cache.
+        let kept = self.pipeline_store.as_ref().map(PipelineStore::code);
+        // The browser keeps what WebGPU compiles.
         #[cfg(target_arch = "wasm32")]
-        let cache = None;
-        PipelineSource::new(cache, self.domain.pipeline_table())
+        let kept = None;
+        PipelineSource::new(kept, self.domain.pipeline_table())
     }
 
     fn new_warmup(&self) -> PipelineWarmup {
@@ -97,7 +98,7 @@ impl GpuContext {
     /// Queues `orders` for the warm-up, which the device's first order makes
     /// (ADR-0513 §4); nothing while the device is lost or being replaced.
     pub(super) fn order(&mut self, orders: impl IntoIterator<Item = Order>) {
-        // A warm-up keeps the driver's cache it was made with, which may be
+        // A warm-up keeps the code it was made with (`KeptCode`), which may be
         // loaded after a program is registered: with nothing to order there
         // is none yet.
         let mut orders = orders.into_iter().peekable();

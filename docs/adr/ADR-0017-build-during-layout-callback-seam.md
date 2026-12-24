@@ -8,7 +8,9 @@
   created, and not in `on_mount`)
 - **Amended:** 2026-09-30 — the R1/R2 landing conditions no longer ask for `## Mapping decisions` entries; FLUI records no divergence from Flutter as such ([`AGENTS.md`](../../AGENTS.md) Design stance). The decision is unchanged.
 - **Superseded-by:** [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md)
-  for §7 only (the convergence bound and its debug panic) and the §8 sentence on the `BUG:` bound
+  for §7 only (the convergence bound and its debug panic) and the §8 sentence on the `BUG:` bound;
+  [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for §1 and §5, how a layout hands its constraints to a builder (the cell it publishes to)
 - **Related:** ADR-0003 (lazy slivers use the same fixpoint)
 
 ## Context

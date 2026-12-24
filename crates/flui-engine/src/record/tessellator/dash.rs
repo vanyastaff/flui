@@ -32,7 +32,7 @@ pub(super) const MAX_DASH_INTERVAL_TRANSITIONS: usize = MAX_DASH_SEGMENTS * 4;
 
 /// Why a dashed stroke drew solid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SolidDash {
+pub(crate) enum SolidDash {
     /// The pattern is not valid ([`DashPattern::is_valid`]).
     InvalidPattern,
     /// The path cut into more than [`MAX_DASH_SEGMENTS`] dashes.
@@ -43,7 +43,7 @@ pub(super) enum SolidDash {
 
 /// What [`DashCut::cut`] produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Cut {
+pub(crate) enum Cut {
     /// [`DashCut::events`] holds the dashes.
     Dashes,
     /// The stroke draws solid, for this reason.
@@ -86,7 +86,7 @@ struct PatternState {
 
 /// Reusable storage for the dashes of one stroke at a time.
 #[derive(Default)]
-pub(super) struct DashCut {
+pub(crate) struct DashCut {
     /// The pattern's intervals, an odd count repeated to an even one.
     intervals: Vec<f64>,
     /// Every dash cut so far, each `Begin`, its segments and `End`.
@@ -136,7 +136,7 @@ struct Walk<'a> {
 
 impl DashCut {
     /// The dashes the last [`Self::cut`] that returned [`Cut::Dashes`] wrote.
-    pub(super) fn events(&self) -> &[PathEvent] {
+    pub(crate) fn events(&self) -> &[PathEvent] {
         &self.events
     }
 
@@ -147,7 +147,7 @@ impl DashCut {
     ///
     /// A non-finite segment length, and an interval or phase that does not
     /// move the walk at `f64` precision (a stall that would never end).
-    pub(super) fn cut(
+    pub(crate) fn cut(
         &mut self,
         events: impl Iterator<Item = PathEvent>,
         pattern: &DashPattern,

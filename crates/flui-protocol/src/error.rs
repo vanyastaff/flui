@@ -49,7 +49,8 @@ vocabulary! {
         /// The server or the application is shutting down.
         ShuttingDown => "shutting_down",
         /// A strict locator matched more than one element; `candidates` lists the first ten
-        /// (ADR-0238 §3).
+        /// (ADR-0238 §3). Or the one element asked for a command offers two of that label, and there
+        /// are no candidates.
         Ambiguous => "ambiguous",
         /// An actionability check never held within the timeout; `failed` names it and
         /// `covered_by` what the hit-test reached instead.
@@ -222,7 +223,7 @@ pub struct ErrorFields {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub exit: Option<i32>,
-    /// For `ambiguous`, the first ten matches as outline lines; for `not_found`, the nearest
+    /// For `ambiguous`, the first ten elements matched as outline lines; for `not_found`, the nearest
     /// elements by role, name and identifier.
     #[cfg_attr(
         feature = "serde",

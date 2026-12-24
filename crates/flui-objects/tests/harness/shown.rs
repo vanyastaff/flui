@@ -54,8 +54,9 @@ use flui_objects::{
     RenderSingleChildViewport, RenderSizedBox, RenderSliverCarousel, RenderSliverClip,
     RenderSliverClipRRect, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
     RenderSliverResizingHeader, RenderSliverToBoxAdapter, RenderSliverVariedExtentList,
-    RenderStack, RenderToolbarItems, RenderTreeSliver, RenderViewport, RenderWrap, SizeMotion,
-    SizeMotionHandle, ToolbarItemsSplit, TrackSize, TreeIndentation,
+    RenderStack, RenderToolbarItems, RenderToolbarPages, RenderTreeSliver, RenderViewport,
+    RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit, ToolbarPagesReport, TrackSize,
+    TreeIndentation,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
@@ -937,6 +938,68 @@ pub(super) fn harness_toolbar_items_hits_and_publishes_a_child_only_where_it_pai
     hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarItems>(
         ToolbarItemsKeeper,
         toolbar_items,
+    );
+}
+
+/// `RenderToolbarPages` as the shared row drives it: a middle page in a 100x100 tight box, whose
+/// back button (60 wide) and next button `target` (60 wide) alone pass the width, so `target`
+/// lies at `(60, 0)..(120, 100)` and is clipped to `BOX`.
+#[derive(Clone, Copy)]
+struct ToolbarPagesKeeper;
+
+const PAGES_CHILDREN: [&str; 6] = ["back", "item0", "item1", "item2", "item3", "next"];
+
+impl Keeper for ToolbarPagesKeeper {
+    fn name(self) -> &'static str {
+        "toolbar_pages"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        let run = mount(host, subject);
+        let size = run.box_geometry(run.id("box"));
+        assert_eq!(size, BOX.size(), "toolbar_pages {host:?}: the box's size");
+        run
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderToolbarPages>(id)
+            .expect("the keeper is a toolbar pages layout")
+            .describe_approximate_paint_clip(5, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        Some(BOX)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        for label in PAGES_CHILDREN {
+            let id = run.id(label);
+            assert!(run.owner_mut().remove_render_object(id) > 0);
+        }
+    }
+}
+
+fn toolbar_pages() -> TreeNode {
+    let wide = |width: f64| leaf_of(Rect::from_ltrb(0.0, 0.0, width, 20.0));
+    let [back, item0, item1, item2, item3, next] = PAGES_CHILDREN;
+    let mut toolbar = box_node(RenderToolbarPages::new(ToolbarPagesReport::new()).with_page(1))
+        .child(wide(60.0).label(back));
+    for item in [item0, item1, item2, item3] {
+        toolbar = toolbar.child(wide(50.0).label(item));
+    }
+    tight_box(toolbar.child(seen_child("target", wide(60.0)).label(next)))
+}
+
+pub(super) fn harness_toolbar_pages_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarPages>(
+        ToolbarPagesKeeper,
+        toolbar_pages,
     );
 }
 

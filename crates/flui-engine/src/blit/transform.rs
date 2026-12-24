@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::{PreparedCost, SurfaceBlitter};
 use crate::device::color::{OutputParams, OutputTransform};
+use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::pipeline_table::GroupLayout;
 use crate::error::Result;
@@ -159,38 +160,29 @@ pub(super) fn transform_pipeline(
         "Present Transform Pipeline Layout",
         &[Some(&bind_group_layout)],
     );
-    let module = gpu.shader_module(
+    let module = gpu.shader(
         "Present Transform Shader",
         crate::shaders::PRESENT_TRANSFORM,
     );
     let pipeline = gpu.render_pipeline(
         &layout,
-        &wgpu::RenderPipelineDescriptor {
-            label: Some("Present Transform Pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
+        &PipelineDescriptor {
+            label: "Present Transform Pipeline",
+            vertex: Stage::new(&module, "vs_main"),
+            buffers: &[],
+            fragment: Some((
+                Stage::new(&module, "fs_main"),
+                &[Some(wgpu::ColorTargetState {
                     format,
                     // Replace, as the identity blit: every surface texel
                     // is the converted working texel.
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
+            )),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
         },
     );
     (pipeline, bind_group_layout)

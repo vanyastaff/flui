@@ -1,6 +1,6 @@
 // Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
 //
-// Prepended in `shaders.rs` to each clip prelude (`clip_prelude!`) and to
+// Prepended in `shaders.rs` to each clip (`CLIP_CARRIED` and its siblings) and to
 // `circle_compact_z.wgsl`, which takes none, so every shape and shadow
 // pipeline evaluates one canonical definition.
 
@@ -373,8 +373,8 @@ fn roundedBoxArea(half: vec2<f32>, r: vec4<f32>, superellipse: bool) -> f32 {
 /// at every phase, so it covers its area. Each side of a ring so drawn reaches
 /// one device pixel either side of its centre line, and `d` measures only the
 /// nearer side, so the ring's two sides stay apart only in a box at least
-/// `2 + width` device pixels across: the recorder sends a smaller one to the
-/// tessellated route (`band_sides_stay_apart`, `record/batches/bands.rs`). A
+/// `2 + width` device pixels across: the recorder sends a smaller one to its
+/// path (`band_sides_stay_apart`, `record/batches/bands.rs`). A
 /// band at least one device pixel wide is the `concentricBand` of `d`.
 /// `derivatives` are those of the position `d` is measured at.
 fn bandCoverage(d: f32, width: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {

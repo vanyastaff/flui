@@ -8,10 +8,10 @@
 //! 2. it is the frontmost window and its app is the one keys go to ([`front`](super::front));
 //! 3. the point a move, a wheel or a press lands on is inside it, as the window server stacks
 //!    windows: being in front does not make the app the window under the point
-//!    (a floating panel, the Dock or the menu bar takes the press). A release is posted to the app
-//!    whatever covers the point;
+//!    (a floating panel, the Dock or the menu bar takes the press). A release goes to the window
+//!    that took the press, whatever covers the point;
 //! 4. no physical input is held: a mouse button, modifier or key someone holds would join the
-//!    lane's gesture or chord. The lane posts its events to the app's process from a private
+//!    lane's gesture or chord. The lane posts its events past the hardware, from a private
 //!    event source, so nothing it sends shows in the hardware state these rules read, and
 //!    anything held there is someone else's.
 //!

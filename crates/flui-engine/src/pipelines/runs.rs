@@ -4,9 +4,8 @@
 //! A pass draws at four samples when its runs hold tessellated geometry, and
 //! every run kind in such a pass binds a pipeline of that count (ADR-0454 §1).
 
-use std::borrow::Cow;
-
 use crate::device::{
+    pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::PipelineDevice,
     pipeline_table::{GroupLayout, PipelineLayout},
     samples::{PassDepth, Samples, StrokeDepth},
@@ -129,7 +128,7 @@ impl RunPipeline {
         samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> wgpu::RenderPipeline {
-        let (layout, label, source, instance_layout) = match self {
+        let (layout, label, shader_source, instance_layout) = match self {
             Self::Rect => (
                 &layouts.shape_clipped,
                 "Instanced Rect Pipeline",
@@ -198,7 +197,7 @@ impl RunPipeline {
             QuadPipelineSpec {
                 shader_label: label,
                 pipeline_label: label,
-                shader_source: Cow::Borrowed(source),
+                shader_source,
                 vertex_entry: "vs_main",
                 instance_layout,
                 constants: &[],
@@ -236,7 +235,7 @@ impl EarlyZPipeline {
     ) -> wgpu::RenderPipeline {
         use wgpu::BlendState;
 
-        let (layout, label, source, instance_layout, blend) = match self {
+        let (layout, label, shader_source, instance_layout, blend) = match self {
             Self::OpaqueRect => (
                 &layouts.shape,
                 "Instanced Rect Opaque Early-Z Pipeline",
@@ -306,7 +305,7 @@ impl EarlyZPipeline {
             QuadPipelineSpec {
                 shader_label: label,
                 pipeline_label: label,
-                shader_source: Cow::Borrowed(source),
+                shader_source,
                 vertex_entry: "vs_main",
                 instance_layout,
                 constants: &[],
@@ -353,28 +352,21 @@ impl SampleSeed {
             }],
         );
         let pipeline_layout = gpu.pipeline_layout("Sample Seed Pipeline Layout", &[Some(&layout)]);
-        let shader = gpu.shader_module("Sample Seed Shader", crate::shaders::SAMPLE_SEED);
+        let shader = gpu.shader("Sample Seed Shader", crate::shaders::SAMPLE_SEED);
         let pipeline = gpu.render_pipeline(
             &pipeline_layout,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("Sample Seed Pipeline"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+            &PipelineDescriptor {
+                label: "Sample Seed Pipeline",
+                vertex: Stage::new(&shader, "vs_main"),
+                buffers: &[],
+                fragment: Some((
+                    Stage::new(&shader, "fs_main"),
+                    &[Some(wgpu::ColorTargetState {
                         format: surface_format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                }),
+                )),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: depth.state(),
                 multisample: wgpu::MultisampleState {
@@ -382,32 +374,23 @@ impl SampleSeed {
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
-                multiview_mask: None,
-                cache: None,
             },
         );
         let empty_layout = gpu.pipeline_layout("Sample Empty Draw Pipeline Layout", &[]);
         let empty_draw = gpu.render_pipeline(
             &empty_layout,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("Sample Empty Draw Pipeline"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_empty"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_empty"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+            &PipelineDescriptor {
+                label: "Sample Empty Draw Pipeline",
+                vertex: Stage::new(&shader, "vs_empty"),
+                buffers: &[],
+                fragment: Some((
+                    Stage::new(&shader, "fs_empty"),
+                    &[Some(wgpu::ColorTargetState {
                         format: surface_format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::empty(),
                     })],
-                }),
+                )),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: depth.state(),
                 multisample: wgpu::MultisampleState {
@@ -415,8 +398,6 @@ impl SampleSeed {
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
-                multiview_mask: None,
-                cache: None,
             },
         );
         Self {

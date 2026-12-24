@@ -198,7 +198,7 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
             "`{name}` is laid out or owed, and only one"
         );
     }
-    for owed in ["needs_layout", "needs_paint", "needs_semantics"] {
+    for owed in ["needs_layout", "needs_paint"] {
         assert!(
             reported.contains(owed),
             "`{owed}` is a fact the tree reports"
@@ -935,7 +935,8 @@ fn the_semantics_record_says_what_a_node_announces() {
     let expected = [
         concat!(
             "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false",
-            "  role=none  label=none  value=none  hint=none  tooltip=none  placeholder=none",
+            "  role=none  label=none  value=none  hint=none  tooltip=none",
+            "  fallback_label=none  placeholder=none",
             "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
             "  read_only=none  focusable=none  focused=none  hidden=none  modal=none",
             "  required=none  busy=none  invalid=none  current=none  has_popup=none",
@@ -950,7 +951,7 @@ fn the_semantics_record_says_what_a_node_announces() {
         concat!(
             "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false",
             "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
-            "  tooltip=\"Save the draft\"  placeholder=\"untitled\"  heading_level=none",
+            "  tooltip=\"Save the draft\"  fallback_label=none  placeholder=\"untitled\"  heading_level=none",
             "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
             "  focusable=none  focused=none  hidden=none  modal=none  required=none",
             "  busy=none  invalid=Grammar  current=Page  has_popup=Menu  auto_complete=List",
@@ -966,7 +967,7 @@ fn the_semantics_record_says_what_a_node_announces() {
         concat!(
             "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false",
             "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
-            "  placeholder=none  heading_level=none  toggled=none  selected=none",
+            "  fallback_label=none  placeholder=none  heading_level=none  toggled=none  selected=none",
             "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",
             "  hidden=none  modal=none  required=none  busy=none  invalid=none",
             "  current=none  has_popup=none  auto_complete=none  orientation=none",

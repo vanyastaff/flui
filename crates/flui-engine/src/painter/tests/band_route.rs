@@ -73,7 +73,7 @@ fn recorded_bands(placement: Placement, band: Band) -> Vec<f32> {
 /// wide about its centre line, reaching a pixel either side of it, so a band
 /// is one instance only where its box keeps opposite centre lines two device
 /// pixels apart on both axes, measured across the edges under any rotation,
-/// scale or skew. Elsewhere it keeps the tessellated route.
+/// scale or skew. Elsewhere it is drawn as a path.
 #[test]
 fn a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart() {
     let box_across = |across: f64, along: f64| {
