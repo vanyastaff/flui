@@ -48,9 +48,9 @@ neighbours, and by how many pipelines?
 
 | Target | Bar | Held by |
 |---|---|---|
-| Passes a page of shapes of one kind takes under a mode drawn in place: a rectangle, a rounded or turned one, a path, a gradient | 1, with no copy or texture, and of one sample where the shape's coverage reaches the blender (§4) | `a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours` |
+| Passes a page of shapes of one kind takes under a mode drawn in place: a rectangle, a rounded or turned one, a path, and a gradient but under `Plus` | 1, with no copy or texture, and of one sample where the shape's coverage reaches the blender (§4) | `a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours` |
 | What a sheet under `Screen`, `Plus` or `SrcAtop` costs beside one under `SrcOver`, on an RTX 3070 Ti and a UHD 770 | under 1.5 times | a run on both cards (Confirmation) |
-| Pipelines for those modes of a shape and of each gradient kind, a sample count, on a device with two blend sources | 7 (8 for fourteen modes before) | `the_modes_of_a_source_factor_share_a_pipeline` |
+| Pipelines for those modes, a sample count, on a device with two blend sources | 7 of a shape and 6 of each gradient kind (8 and 7 for fourteen modes before) | `the_modes_of_a_source_factor_share_a_pipeline` |
 | Ten operations of every kind and mode at random over each other, on a device with two sources and on one with one | what `Color::blend` gives one after another, within six levels of 255: half a level an operation, and one more | `operations_of_every_mode_in_any_order_leave_what_color_blend_does` |
 | Pixels at coverage 0, a fringe and 1, translucent source and destination, on both devices | within 2 of 255 levels | `coverage_blend_reads_back_as_specified`, `gradients_read_back_as_specified` |
 
@@ -77,7 +77,8 @@ Chosen: option 4.
 
 ### §1. A mode that is a factor and a weight is drawn in place
 
-Sixteen modes give `source term * factor + d * weight`, where the weight reads the source alone and lies between 0 and 1:
+Sixteen modes give `source term * factor + d * weight`, where the weight reads the source alone. It lies between 0 and 1 for
+a colour of sRGB; of a brighter channel on a float target it is what the formula gives, but under `Screen` (§3):
 
 | Source factor | Modes, with the weight of the destination |
 |---|---|
@@ -112,8 +113,9 @@ The second source costs a pixel up to three times what one does (Confirmation), 
   draws them, and pipelines of its own cost each mode some 2 MiB of a window's memory.
 
 `SrcOver`, `SrcAtop`, `Screen` and `Plus` have a pipeline each, of their state of one source (`BlendKey::Fixed`), on every
-device. The coverage of the first three folds into the source exactly. `Plus` under a partial coverage of its own or of its
-clip keeps the portable compositor on every device: no factor undoes its clamp.
+device. The coverage of the first three folds into the source exactly. `Plus` under a partial coverage keeps the portable
+compositor on every device, since no factor undoes its clamp: a gradient, whose shader covers its own edge, always, and a
+shape under a clip that cuts it smoothly.
 
 ### §3. One blend source: a state a mode, and the portable compositor for coverage
 
@@ -148,15 +150,16 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 ### Consequences
 
 - Good, because a `Screen` or `Multiply` shape draws in the pass of its neighbours: no copy, no texture, no pass.
-- Good, because `Screen`, `Plus` and `SrcAtop` cost a pixel what `SrcOver` does.
-- Good, because a shape and each gradient kind take seven blended pipelines a sample count where they took eight, and draw
-  two modes more with them.
+- Good, because a shape under `Screen`, `Plus` or `SrcAtop` costs a pixel no more than one under `SrcOver`.
+- Good, because a shape takes seven blended pipelines a sample count and a gradient kind six, where they took eight and
+  seven, and both draw two modes more with them.
 - Good, because `Screen` draws into a target that is only a view, which no copy could be taken of, and the damage of a chunk
   that draws it is its own: it reads nothing outside it.
 - Good, because a path under `Multiply` or a Porter-Duff mode is covered by area at one sample on a device with two sources.
 - Bad, because `DstOver` and `Xor`, which had a state of one source, run a fragment stage that chooses by the mode and a
   blender with two sources.
 - Bad, because an image under `Multiply` keeps the copy until the image shaders have the second source.
+- Bad, because a gradient under `Plus`, whose edge always has a coverage of its own, still takes passes of its own.
 - Bad, because a device with one source builds 35 pipelines a format more, those of `Screen`.
 - Bad, because a segment with a rectangle, a shape or a gradient under another mode than `SrcOver` has no early depth pass
   (`DrawSegment::early_z_has_a_pipeline_for_all`): what such a draw used to cut into two segments, each with a depth pass
@@ -180,7 +183,23 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
   `edge_rects_give_the_pixels_of_a_whole_target_pass`,
   `screen_over_a_highlight_keeps_what_is_above_one` and `screen_of_two_highlights_is_white` hold §3, §4 and the
   Consequences; the tests of the targets above hold the rest.
-@@PC@@
+- Measured on Windows 11, Direct3D 12, 1920x1080, in microseconds of the graphics processor a frame: the median of six
+  processes on the RTX 3070 Ti, the fastest on the UHD 770, where a short run varies by up to two times.
+
+  | Scene | RTX: before, after | UHD: before, after | Passes: before, after |
+  |---|---|---|---|
+  | 24 boxes, `Screen` | 571, 52 | 4895, 1004 | 49, 1 |
+  | 24 boxes, `Multiply` | 563, 66 | 4750, 1506 | 49, 1 |
+  | 24 gradients, `SrcAtop` | 96, 96 | 2518, 2245 | 1, 1 |
+  | 24 paths, `SrcAtop` | 234, 79 | 2542, 1817 | 24, 1 |
+  | 192 rows, `Screen` | 5097, 64 | 27197, 2091 | 576, 1 |
+  | 8 sheets of the whole window, `SrcAtop` | 772, 140 | 12981, 2946 | 8, 1 |
+  | 8 sheets, `Screen` | 932, 140 | 16610, 2945 | 17, 1 |
+  | 8 sheets, `Multiply` | 920, 263 | 16691, 8237 | 17, 1 |
+
+  A sheet under `Screen` costs 0.53 and 0.56 times one under `SrcOver` (265 and 5259), which the shader of rounded boxes
+  draws. Two blend sources cost a sheet 1.9 times what one does on the RTX and 2.8 times on the UHD. By option 3 the sheets
+  under `Screen` took 264 and 8196, and the gradients under `SrcAtop` 2732 on the UHD where they had taken 1832 in the same run.
 
 ## Pros and cons of the options
 
@@ -211,6 +230,7 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - Good, because the rare ones cost no pipeline.
 - Bad, because which modes are frequent is a judgement. A pipeline of its own for each mode one source draws exactly would
   be eleven a sample count.
+
 ### 5. Two draws for `Multiply`
 
 - Good, because it needs no second source: `d * (1 - (sa - s))` with the alpha masked, then `s * (1 - da)` added.

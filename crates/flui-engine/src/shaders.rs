@@ -157,6 +157,15 @@ const GLYPH_PAGE: ShaderText = assembly![
     wgsl_source!("include/glyph_page.wgsl")
 ];
 
+/// What opens a shader whose fragments write a second blend source.
+const DUAL_SOURCE: ShaderText = ShaderText::Piece("enable dual_source_blending;\n");
+
+/// The entry point of glyphs in one coverage.
+const FRAGMENT_GLYPH: ShaderText = wgsl_source!("include/fragment_glyph.wgsl");
+
+/// The entry point of glyphs some of which take the stripes of the display (ADR-0528 §3).
+const FRAGMENT_STRIPES: ShaderText = wgsl_source!("include/fragment_stripes.wgsl");
+
 /// Shared `Image` range bindings (`binding(3)` gain map and `binding(4)` 6x1
 /// parameters texture in `$group`) plus `include/image_sample.wgsl` (ADR-0477 §2).
 macro_rules! image_sample_in_group {
@@ -319,7 +328,7 @@ macro_rules! coverage_correct_shader {
             folded: assembly![$clip, $shaded, FRAGMENT_FOLDED],
             isolation: coverage_correct_shader!(@isolation $shaded, $vertex),
             weighted: assembly![
-                ShaderText::Piece("enable dual_source_blending;\n"),
+                DUAL_SOURCE,
                 $clip,
                 $shaded,
                 ShaderText::Piece($mode_reader),
@@ -481,13 +490,15 @@ shader_texts! {
         CLIP_CARRIED,
         CLIP_TABLE,
         GLYPH_PAGE,
-        wgsl_source!("glyph_instanced.wgsl")
+        wgsl_source!("glyph_instanced.wgsl"),
+        FRAGMENT_GLYPH
     ];
     /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
     GLYPH_INSTANCED_UNCLIPPED = assembly![
         CLIP_NONE,
         GLYPH_PAGE,
-        wgsl_source!("glyph_instanced.wgsl")
+        wgsl_source!("glyph_instanced.wgsl"),
+        FRAGMENT_GLYPH
     ];
     /// The glyphs of a text with a gradient, those in a colour of their own among them
     /// (ADR-0509 §5).
@@ -497,7 +508,8 @@ shader_texts! {
         GLYPH_PAGE,
         gradient_lookup!(1, 4),
         GRADIENT_HEADER,
-        wgsl_source!("glyph_gradient.wgsl")
+        wgsl_source!("glyph_gradient.wgsl"),
+        FRAGMENT_GLYPH
     ];
     /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
     /// segment with no clip table.
@@ -505,7 +517,8 @@ shader_texts! {
         CLIP_NONE,
         TEXEL_SCISSOR,
         GLYPH_PAGE,
-        wgsl_source!("glyph_compact_z.wgsl")
+        wgsl_source!("glyph_compact_z.wgsl"),
+        FRAGMENT_GLYPH
     ];
     /// [`GLYPH_COMPACT_Z`] reading the segment's clip table (ADR-0427 §3).
     GLYPH_COMPACT_Z_CLIPPED = assembly![
@@ -513,7 +526,55 @@ shader_texts! {
         CLIP_TABLE,
         TEXEL_SCISSOR,
         GLYPH_PAGE,
-        wgsl_source!("glyph_compact_z.wgsl")
+        wgsl_source!("glyph_compact_z.wgsl"),
+        FRAGMENT_GLYPH
+    ];
+    /// [`GLYPH_INSTANCED`] in a window whose display has stripes.
+    GLYPH_INSTANCED_STRIPES = assembly![
+        DUAL_SOURCE,
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_instanced.wgsl"),
+        FRAGMENT_STRIPES
+    ];
+    /// [`GLYPH_INSTANCED_UNCLIPPED`] in a window whose display has stripes.
+    GLYPH_INSTANCED_UNCLIPPED_STRIPES = assembly![
+        DUAL_SOURCE,
+        CLIP_NONE,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_instanced.wgsl"),
+        FRAGMENT_STRIPES
+    ];
+    /// [`GLYPH_GRADIENT`] in a window whose display has stripes.
+    GLYPH_GRADIENT_STRIPES = assembly![
+        DUAL_SOURCE,
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        GLYPH_PAGE,
+        gradient_lookup!(1, 4),
+        GRADIENT_HEADER,
+        wgsl_source!("glyph_gradient.wgsl"),
+        FRAGMENT_STRIPES
+    ];
+    /// [`GLYPH_COMPACT_Z`] in a window whose display has stripes.
+    GLYPH_COMPACT_Z_STRIPES = assembly![
+        DUAL_SOURCE,
+        CLIP_NONE,
+        TEXEL_SCISSOR,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_compact_z.wgsl"),
+        FRAGMENT_STRIPES
+    ];
+    /// [`GLYPH_COMPACT_Z_CLIPPED`] in a window whose display has stripes.
+    GLYPH_COMPACT_Z_CLIPPED_STRIPES = assembly![
+        DUAL_SOURCE,
+        CLIP_CARRIED_ONLY,
+        CLIP_TABLE,
+        TEXEL_SCISSOR,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_compact_z.wgsl"),
+        FRAGMENT_STRIPES
     ];
     /// Unclipped folded linear gradient shader for Early-Z pass.
     LINEAR_GRADIENT_UNCLIPPED = assembly![
@@ -611,7 +672,7 @@ pub(crate) const GLYPH_COVERAGE_PROBE: ShaderText = assembly![
         "@compute @workgroup_size(64) fn probe(@builtin(global_invocation_id) id: vec3<u32>) {\n"
     ),
     ShaderText::Piece(
-        "if (id.x < arrayLength(&inputs)) { let p = inputs[id.x]; outputs[id.x] = glyph_coverage(p.x, p.yzw); }\n"
+        "if (id.x < arrayLength(&inputs)) { let p = inputs[id.x]; outputs[id.x] = glyph_coverage(p.x, luma(p.yzw)); }\n"
     ),
     ShaderText::Piece("}\n"),
 ];
@@ -884,6 +945,12 @@ mod tests {
         }
     }
 
+    /// Whether only a device with `DUAL_SOURCE_BLENDING` compiles `text`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_second_source(text: &str) -> bool {
+        text.starts_with("enable dual_source_blending;")
+    }
+
     /// Stripping removes nothing a shader needs: each text still parses, on a
     /// host with no GPU to compile it.
     /// The texts are the same on every target, and naga's WGSL front is not in a wasm32
@@ -898,7 +965,7 @@ mod tests {
                 Ok(module) => module,
                 Err(error) => panic!("{name} does not parse:\n{}", error.emit_to_string(&text)),
             };
-            let capabilities = if name.ends_with(".weighted") {
+            let capabilities = if has_second_source(&text) {
                 Capabilities::DUAL_SOURCE_BLENDING
             } else {
                 Capabilities::empty()
@@ -936,7 +1003,7 @@ mod tests {
         for (name, text) in compiled_texts() {
             // Texts with a second blend source are for pipelines that only a device with
             // `DUAL_SOURCE_BLENDING` builds.
-            if name.ends_with(".weighted") {
+            if has_second_source(&text) {
                 continue;
             }
             let module = wgpu::naga::front::wgsl::parse_str(&text).expect("every text parses");

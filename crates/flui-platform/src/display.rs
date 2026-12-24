@@ -760,6 +760,21 @@ impl Headroom {
 /// A [`Headroom`] holds no NaN, so its equality is total.
 impl Eq for Headroom {}
 
+/// How the red, green and blue stripes of a display's pixel stand, from left to right as the user
+/// sees the screen (ADR-0528 §4). Text of a window that has an order is drawn with a coverage of
+/// its own for each stripe.
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "stripes across a pixel stand in two orders, and a renderer matches both"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SubpixelOrder {
+    /// Red on the left.
+    Rgb,
+    /// Blue on the left.
+    Bgr,
+}
+
 /// A display's colour profile in the contract's terms: the gamut it shows
 /// surfaces in, its dynamic range, and how far above SDR white it can go.
 ///

@@ -603,6 +603,9 @@ pub(crate) struct DrawSegment {
     /// Indices into [`Self::textured_mesh_vertices`], absolute within the segment.
     pub(crate) textured_mesh_indices: crate::record::budget::BudgetVec<u32>,
 
+    /// Whether a glyph takes the stripes of the display, so that all of the segment are drawn by
+    /// the pipelines that know them: told once the frame is recorded (ADR-0528 §3).
+    pub(crate) takes_stripes: bool,
     /// Actual attachment samples map back to immutable root/device clip coordinates.
     pub(crate) attachment_to_root: [f64; 6],
     /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
@@ -660,6 +663,17 @@ impl SealedSegment {
         order.uncut_held_draws(&mut self.0);
         order.join(&mut self.0);
         order.gather_copies(&mut self.0);
+    }
+
+    /// [`DrawSegment::settle_text`], once nothing is recorded into the segment any more.
+    pub(crate) fn settle_text(
+        &mut self,
+        order: flui_platform::SubpixelOrder,
+        target: PixelBox,
+        place: &mut crate::record::opaque_place::OpaquePlace,
+        mixed: &[PixelBox],
+    ) {
+        self.0.settle_text(order, target, place, mixed);
     }
 
     /// Has the segment's tiles drawn from the triangles of the same fills,
@@ -1029,6 +1043,7 @@ impl DrawSegment {
             textured_mesh_indices: crate::record::budget::BudgetVec::new(),
             glyph_batch: InstanceBatch::new(0),
             glyph_scissors: crate::record::budget::BudgetVec::new(),
+            takes_stripes: false,
             attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
@@ -1039,6 +1054,7 @@ impl DrawSegment {
     /// new frame or sibling budget.
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
+        self.takes_stripes = false;
         self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         self.clip_table.clear();
         self.record_error = None;
@@ -1079,6 +1095,7 @@ impl DrawSegment {
     /// Reset this segment for a fresh frame, keeping its heap arenas and
     /// charging their retained capacities against a fresh default frame budget.
     pub(crate) fn clear_for_new_frame(&mut self) {
+        self.takes_stripes = false;
         self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         self.clip_table.clear();
         self.record_error = None;

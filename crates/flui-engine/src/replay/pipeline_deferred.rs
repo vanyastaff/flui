@@ -132,6 +132,33 @@ impl DeferredPipeline {
         ]
     };
 
+    /// How many of [`Self::stripes`] a page of text may ask for in its first frame.
+    pub(crate) const STRIPES_LIKELY: usize = 4;
+
+    /// What draws the glyphs of a window whose display has stripes, those of a page of text
+    /// first; none where `device` has no second blend source (ADR-0528 §3).
+    pub(crate) fn stripes(device: &wgpu::Device) -> Vec<Self> {
+        if BlendSources::of(device) == BlendSources::One {
+            return Vec::new();
+        }
+        let early = [
+            EarlyZPipeline::GlyphStripes,
+            EarlyZPipeline::GlyphClippedStripes,
+        ];
+        let runs = [
+            RunPipeline::GlyphUnclippedStripes,
+            RunPipeline::GlyphStripes,
+            RunPipeline::GlyphGradientStripes,
+        ];
+        early
+            .into_iter()
+            .map(Self::EarlyZ)
+            .chain(PASSES.into_iter().flat_map(|(samples, stroke_depth)| {
+                runs.map(|kind| Self::Run(kind, samples, stroke_depth))
+            }))
+            .collect()
+    }
+
     const fn composite(
         mode: BlendMode,
         route: TexelRoute,
@@ -407,7 +434,7 @@ fn four_sample_twins(stroke_depth: StrokeDepth) -> impl Iterator<Item = Deferred
     });
     let runs = RunPipeline::ALL
         .into_iter()
-        .filter(|kind| *kind != RunPipeline::GlyphGradient)
+        .filter(|kind| *kind != RunPipeline::GlyphGradient && !kind.takes_stripes())
         .map(move |kind| DeferredPipeline::Run(kind, Samples::Four, stroke_depth));
     let gradients = GradientKind::ALL.into_iter().flat_map(move |kind| {
         depths.iter().map(move |depth| {
@@ -490,8 +517,8 @@ mod tests {
         },
         filters::pass_set::FilterKind,
         pipelines::{
-            effects::GradientKind, registered::ProgramTable, textures::TextureCompositeKey,
-            variants::ShapeGeometry,
+            effects::GradientKind, registered::ProgramTable, runs::RunPipeline,
+            textures::TextureCompositeKey, variants::ShapeGeometry,
         },
         replay::pipeline_set::PipelineSet,
         resources::texture_cache::TexelRoute,
@@ -531,16 +558,17 @@ mod tests {
         set.take_pipeline_builds()
     }
 
-    /// A device that blends from two sources draws the shape and each gradient kind under every
-    /// mode with a blend state with seven pipelines at a sample count: one each for `SrcOver`,
-    /// `SrcAtop`, `Plus` and `Screen`, and one a source factor for the others (ADR-0527 §2). A
-    /// device with one source builds one a mode.
+    /// A device that blends from two sources draws the shape under every mode with a blend state
+    /// by seven pipelines at a sample count: one each for `SrcOver`, `SrcAtop`, `Plus` and
+    /// `Screen`, and one a source factor for the others (ADR-0527 §2). A gradient has the same
+    /// but `Plus`, under which the portable compositor mixes its edge. A device with one source
+    /// builds one a mode, and a gradient's are the seven modes that absorb its coverage.
     ///
     /// Red-check: answer `BlendKey::Fixed` from `BlendKey::of_mode`
     /// for every mode and the two-source device builds fifteen as well.
     #[test]
     fn the_modes_of_a_source_factor_share_a_pipeline() {
-        for (features, per_family) in DEVICES.into_iter().zip([7, 15]) {
+        for (features, (of_shape, of_gradient)) in DEVICES.into_iter().zip([(7, 6), (15, 7)]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let mut set = support::pipeline_set(&device, FORMAT);
             let modes = COEFFICIENT_MODES.map(PipelineKey::with_blend);
@@ -550,7 +578,9 @@ mod tests {
                         set.shape_pipeline(&device, geometry, key, Samples::One, PassDepth::None);
                 }
             }
-            for mode in COEFFICIENT_MODES {
+            let drawn =
+                |mode: &BlendMode| !crate::pipelines::variants::needs_portable(&device, *mode);
+            for mode in COEFFICIENT_MODES.into_iter().filter(drawn) {
                 for kind in GradientKind::ALL {
                     let _ = set.gradient(&device, kind, mode, Samples::One, PassDepth::None);
                 }
@@ -558,12 +588,12 @@ mod tests {
             for geometry in MESHES {
                 assert_eq!(
                     set.shapes[geometry as usize].built(),
-                    per_family + 1,
+                    of_shape + 1,
                     "{geometry:?}: the modes and the opaque pipeline"
                 );
             }
             for kind in GradientKind::ALL {
-                assert_eq!(set.gradients.built(kind), per_family, "{kind:?}");
+                assert_eq!(set.gradients.built(kind), of_gradient, "{kind:?}");
             }
         }
     }
@@ -593,8 +623,8 @@ mod tests {
 
     /// The list a one-source device that isolates and filters builds beside the likely ones
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
-    /// source factor sharing one: its only ones more are the shape's four-sample `SingleCoverage` pipelines of
-    /// `Clear` and `Src`, which a device with one source isolates.
+    /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
+    /// pipeline of `Clear` and `Src`, which a device with one source isolates.
     const UNLIKELY_ENTRIES: usize = 446;
     const UNLIKELY_PIPELINES: u32 = 464;
 
@@ -661,6 +691,34 @@ mod tests {
             .position(is_walked)
             .expect("the rarer images read texel by texel are listed");
         assert!(unlikely[shadow + rarest..].iter().all(is_walked));
+    }
+
+    /// The glyph pipelines of a window whose display has stripes (ADR-0528 §3): one for each
+    /// glyph pipeline of each pass, the ones a page of text draws with first. None of them is
+    /// among what any other window is built, and a device with one source has none.
+    #[test]
+    fn a_format_without_stripes_builds_no_twin() {
+        for (features, twins) in DEVICES.into_iter().zip([11, 0]) {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
+            let mut set = support::pipeline_set(&device, FORMAT);
+            find_all(&mut set, &device, every_entry(&device));
+            let stripes = DeferredPipeline::stripes(&device);
+            assert_eq!(stripes.len(), twins, "{features:?}");
+            assert_eq!(
+                find_all(&mut set, &device, stripes.iter().copied()) as usize,
+                twins,
+                "{features:?}: each is a pipeline of its own"
+            );
+            let one_sample = |which: &DeferredPipeline| match which {
+                DeferredPipeline::EarlyZ(_) => true,
+                DeferredPipeline::Run(kind, samples, _) => {
+                    *samples == Samples::One && *kind != RunPipeline::GlyphGradientStripes
+                }
+                _ => false,
+            };
+            let first = stripes.iter().take(DeferredPipeline::STRIPES_LIKELY);
+            assert!(first.clone().all(one_sample), "{first:?}");
+        }
     }
 
     /// Two entries that say they draw with different shaders compile none in common. A warm-up

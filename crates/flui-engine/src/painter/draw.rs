@@ -343,7 +343,7 @@ impl super::FramePainter {
             ?fill,
             "FramePainter::draw_paragraph"
         );
-        let cull = self.glyph_cull();
+        let how = self.glyph_draw(crate::record::batches::GlyphInk::Text);
         let super::RecordBorrows {
             mut target,
             state,
@@ -357,8 +357,7 @@ impl super::FramePainter {
             paragraph,
             position,
             &fill,
-            crate::record::batches::GlyphInk::Text,
-            cull,
+            how,
         );
     }
 
@@ -390,7 +389,7 @@ impl super::FramePainter {
         if let Some(spec) = blur.clone() {
             self.save_layer_with_image_filter(spec);
         }
-        let cull = self.glyph_cull();
+        let how = self.glyph_draw(crate::record::batches::GlyphInk::Silhouette);
         let super::RecordBorrows {
             mut target,
             state,
@@ -404,8 +403,7 @@ impl super::FramePainter {
             paragraph,
             position,
             &flui_painting::GlyphFill::Color(color),
-            crate::record::batches::GlyphInk::Silhouette,
-            cull,
+            how,
         );
         if blur.is_some() {
             self.restore_layer();

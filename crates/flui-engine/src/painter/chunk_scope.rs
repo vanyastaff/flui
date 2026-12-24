@@ -178,7 +178,7 @@ impl FramePainter {
         let key = RecordingKey {
             content: chunk.version(),
             raster,
-            ambient: AmbientKey::new(self.size),
+            ambient: AmbientKey::new(self.size, self.stripes.is_some()),
             epoch,
         };
         if let Some(recording) = self.recording_cache.get(&key) {

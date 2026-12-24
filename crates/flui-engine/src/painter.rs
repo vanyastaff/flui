@@ -13,12 +13,17 @@ use std::sync::Arc;
 use crate::{
     device::pipeline_device::PipelineSource,
     pipelines::registered::ProgramTable,
-    record::batches::{DrawBatcher, FillRoute, RecordTarget, SegmentPool},
+    record::batches::{
+        DrawBatcher, FillRoute, GlyphCull, GlyphDraw, GlyphInk, RecordTarget, SegmentPool,
+    },
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
+    record::frame_text::{FramePart, StripedText},
     record::gpu_pages::PageUploads,
+    record::ink::PixelBox,
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
+    replay::items::PartialRectRun,
     replay::pipeline_library::PipelineLibrary,
     resources::GpuResources,
     resources::glyph_atlas::{FontSource, GlyphAtlas, TextAtlas},
@@ -137,6 +142,10 @@ pub struct FramePainter {
     /// transform and opacity layer is opened at its value then. `TrackTime::REST`, every
     /// track at rest, until the frame names one.
     track_time: flui_layer::TrackTime,
+
+    /// The order of the stripes the frame's display has, for its text to take (ADR-0528);
+    /// `None` for one without, and for every frame no display shows.
+    stripes: Option<flui_platform::SubpixelOrder>,
 
     /// Whether the memory pass waits for the end of the executor's turn
     /// rather than running at each frame's end (ADR-0461).
@@ -323,6 +332,14 @@ impl FramePainter {
         } else {
             1.0
         };
+    }
+
+    /// Records the text of what is drawn from here on for a display whose stripes stand in
+    /// `order` (ADR-0528 §4); in grays where the device cannot blend a channel by a coverage of
+    /// its own. Every frame that takes the painter starts with none and a window frame sets its
+    /// window's.
+    pub(crate) fn draw_text_for(&mut self, order: Option<flui_platform::SubpixelOrder>) {
+        self.stripes = order.filter(|_| self.blends == crate::shaders::keys::BlendSources::Two);
     }
 
     /// The headroom the frame's images are sampled for.
@@ -610,6 +627,7 @@ impl FramePainter {
             suppressed_layer_depth: 0,
             region_pass: 0,
             track_time: flui_layer::TrackTime::REST,
+            stripes: None,
             memory_pass_deferred: false,
             draw_memory_closed: false,
             current_segment: Box::new(DrawSegment::new()),
@@ -896,9 +914,22 @@ impl FramePainter {
         );
         encoder.count_uploaded_bytes(triangles_uploaded);
         self.fills_drawn = follow.unwrap_or(fills);
+        let partial_rects = std::mem::take(&mut self.partial_rects);
+        if let Some(order) = self.stripes {
+            if partial_rects.is_empty() {
+                let whole = FramePart {
+                    items: 0..items.len(),
+                    pixels: PixelBox::of_size(self.size),
+                    starts_opaque: matches!(initial_load, wgpu::LoadOp::Clear(c) if c.a >= 1.0),
+                };
+                StripedText::settle(order, &mut items, [whole]);
+            } else {
+                let parts = partial_rects.iter().map(PartialRectRun::part);
+                StripedText::settle(order, &mut items, parts);
+            }
+        }
         self.segment_pool.join_runs(&mut items);
 
-        let partial_rects = std::mem::take(&mut self.partial_rects);
         let resident_uploaded = self
             .batcher
             .path_cache
@@ -1391,14 +1422,18 @@ impl FramePainter {
 
 // ===== Recording cache =====
 impl FramePainter {
-    /// Whether a paragraph recorded now leaves out the glyphs outside the
-    /// active scissor: not while a chunk is captured, whose recording holds
-    /// every glyph and is culled at each splice (ADR-0306 §2).
-    pub(crate) fn glyph_cull(&self) -> crate::record::batches::GlyphCull {
-        if self.capturing {
-            crate::record::batches::GlyphCull::None
-        } else {
-            crate::record::batches::GlyphCull::Scissor
+    /// How a paragraph recorded now records its glyphs in `ink`. It leaves out those outside
+    /// the active scissor unless a chunk is captured, whose recording holds every glyph and is
+    /// culled at each splice (ADR-0306 §2).
+    fn glyph_draw(&self, ink: GlyphInk) -> GlyphDraw {
+        GlyphDraw {
+            ink,
+            cull: if self.capturing {
+                GlyphCull::None
+            } else {
+                GlyphCull::Scissor
+            },
+            stripes: self.stripes.is_some(),
         }
     }
 

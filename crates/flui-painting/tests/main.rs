@@ -179,10 +179,17 @@ mod glyph_key;
 mod glyph_mask;
 
 /// Every non-colour glyph mask the rasterizer draws has one channel
-/// (`GlyphContent::Mask`, `data.len() == width * height`, ADR-0475).
+/// (`GlyphContent::Mask`, `data.len() == width * height`) without stripes, and is
+/// the middle one of three with them (ADR-0528 §1).
 #[test]
 fn glyph_masks_are_one_channel() {
     glyph_mask::glyph_masks_are_one_channel();
+}
+
+/// Red is the coverage of the left stripe of an LCD pixel, blue of the right one (ADR-0528 §1).
+#[test]
+fn the_left_stripe_covers_what_lies_left() {
+    glyph_mask::the_left_stripe_covers_what_lies_left();
 }
 
 /// What a glyph key holds and how the rasterizer draws it: a key's size

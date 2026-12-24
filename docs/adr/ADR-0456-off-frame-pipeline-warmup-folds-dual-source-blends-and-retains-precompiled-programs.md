@@ -494,8 +494,8 @@ Failure paths:
   a draw through the isolated path could stand in for a blend mode not yet built (option 5).
 - Bad, because the first frame of a format waits for every pipeline of its first set, where
   Impeller's waits for the ones it draws with (option 10), and that wait is in no counter.
-- Bad, because the fragment stage of a pipeline of several modes switches on the mode, and the per-fragment cost
-  of that switch is not measured.
+- Bad, because the fragment stage of a pipeline of several modes switches on the mode and gives the blender two sources,
+  which over a whole window costs 1.9 to 2.8 times what a pipeline of one mode and one source does (ADR-0527).
 - Bad, because a registration that races an order already sent is served only by waiting for
   that order's answer.
 - Good, because a first frame waits for about its longest shaders and not for the sum of them, wherever the
@@ -676,7 +676,7 @@ With `Features::DUAL_SOURCE_BLENDING` a fragment shader hands the blend unit a s
 under one state a mode the stage selects covers every mode whose result is `S + D·W` with `S` and
 `W` computed from the source and the coverage alone.
 
-- Good, because it removes pipelines instead of building them earlier: eleven of the fifteen modes
+- Good, because it removes pipelines instead of building them earlier: eight of the fifteen that modes of one source take
   of the shape's and of each gradient's cache at each sample count.
 - Good, because a mode change between two draws stops being a pipeline change, so runs of mixed
   modes batch.
@@ -689,8 +689,8 @@ under one state a mode the stage selects covers every mode whose result is `S + 
 - Bad, because the fragment stage branches on the draw's mode, and the mode travels with the draw
   (the shape's batch uniform, a gradient's instance flags).
 
-Chosen (§2), with `SrcOver` kept fixed-function, for the shape and the gradients. The texture
-composite and the filtered image composite, whose shaders have no second-source assembly, keep a
+Chosen for the shape and the gradients, with a state of one source for `SrcOver`, `SrcAtop`, `Plus` and `Screen` (§2,
+ADR-0527). The texture composite and the filtered image composite, whose shaders have no second-source assembly, keep a
 pipeline per mode.
 
 ### 8. Compile into the driver's cache and let the pipeline objects go

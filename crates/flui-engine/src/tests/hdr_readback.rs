@@ -516,17 +516,19 @@ fn screen_over_a_highlight_keeps_what_is_above_one() {
 }
 
 /// A source above 1.0 under `Screen` is taken as 1.0: over a highlight it leaves white, where its
-/// weight below nothing would leave a dark spot. Every route a source brighter than 1.0 takes is
-/// held to it before the clip's coverage scales it, so a pixel the clip covers by `c` is
-/// `1.0 * c + 1.5 * (1 - c)`.
+/// weight below nothing would leave a dark spot. Every route that can bring one is held to 1.0
+/// before the clip's coverage scales it, so a pixel the clip covers by `c` is
+/// `1.0 * c + 1.5 * (1 - c)`. An image with a colour filter brings none, as each filter answers
+/// at most 1.0.
 ///
 /// Red-check: draw `Screen` by `fs_main` over a float target, or hold the source to 1.0 after its
 /// coverage has scaled it.
 #[test]
 fn screen_of_two_highlights_is_white() {
-    use flui_painting::paint::{ColorFilter, Image, ImagePixels, ImageShader, TileMode};
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{Image, ImagePixels, ImageShader, Path, TileMode};
 
-    const COLUMNS: [&str; 4] = ["image", "filtered image", "image shader", "layer"];
+    const COLUMNS: [&str; 6] = ["image", "image shader", "layer", "box", "path", "gradient"];
     const SIDE: u32 = 16;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -540,6 +542,8 @@ fn screen_of_two_highlights_is_white() {
         Image::try_from_pixels(8, 8, data, ImagePixels::Rgba16Float).expect("finite half floats");
     let size = (SIDE * COLUMNS.len() as u32, SIDE);
     let whole = Rect::from_xywh(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+    // Its red is 1.09.
+    let wide = |blue| Color::display_p3(1.0, 0.0, blue, 1.0);
     // Two sums to 1.5.
     let highlight = |canvas: &mut Canvas, area| {
         for level in [255, 128] {
@@ -571,14 +575,28 @@ fn screen_of_two_highlights_is_white() {
             match name {
                 _ if !screens => canvas.draw_rect(area, &Paint::fill(Color::WHITE)),
                 "image" => canvas.draw_image(bright.clone(), area, Some(&paint)),
-                "filtered image" => {
-                    let filter = ColorFilter::LinearToSrgbGamma;
-                    canvas.draw_image_filtered(bright.clone(), area, filter, Some(&paint));
-                }
                 "image shader" => {
                     let shader =
                         ImageShader::from_image(bright.clone(), TileMode::Repeat, TileMode::Repeat);
                     canvas.draw_rect(area, &paint.with_shader(Shader::image(shader)));
+                }
+                "box" => canvas.draw_rect(area, &paint.with_color(wide(0.0))),
+                "path" => {
+                    let mut roof = Path::new();
+                    roof.move_to(Point::new(left - 40.0, -8.0));
+                    roof.line_to(Point::new(left + 56.0, -8.0));
+                    roof.line_to(Point::new(left + 8.0, 100.0));
+                    roof.close();
+                    canvas.draw_path(&roof, &paint.with_color(wide(0.0)));
+                }
+                "gradient" => {
+                    let ramp = Shader::linear_gradient(
+                        Offset::new(left, 0.0),
+                        Offset::new(left + f64::from(SIDE), 0.0),
+                        ColorRamp::from([wide(0.0), wide(0.2)]),
+                        TileMode::Clamp,
+                    );
+                    canvas.draw_rect(area.inflate(8.0, 8.0), &paint.with_shader(ramp));
                 }
                 _ => {
                     canvas.save_layer(Some(area), &paint);

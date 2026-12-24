@@ -18,8 +18,8 @@
 //! then sits under the entry's scissor and clip alone.
 //!
 //! What the IR bakes from outside the chunk is in its key: the device
-//! transform (`RasterKey`), the size of the target (`AmbientKey`) and the
-//! painter's resources as a whole (`ResourceEpoch`), one for each font
+//! transform (`RasterKey`), the size of the target and whether its text has
+//! stripes (`AmbientKey`) and the painter's resources as a whole (`ResourceEpoch`), one for each font
 //! source, which a reset of its fonts or a raster panic replaces. A glyph
 //! texel or an image's atlas rectangle is valid only while what holds it is
 //! the one the recording drew: the recording keeps the [`Generation`] of
@@ -880,7 +880,7 @@ mod tests {
             raster: RasterKey::from_ctm(&at_rest(ctm))
                 .expect("a translation is kept")
                 .0,
-            ambient: AmbientKey::new((64, 64)),
+            ambient: AmbientKey::new((64, 64), false),
             epoch: cache.epoch().expect("a fresh cache has an epoch"),
         }
     }
@@ -1020,13 +1020,25 @@ mod tests {
         }
     }
 
-    /// The ambient key holds the target's size and nothing else: the splice
-    /// applies the entry's scissor and clip (ADR-0306 §2), and a layer's
+    /// The ambient key holds the target's size, whether its text has stripes
+    /// (ADR-0528 §2), and nothing else: the splice applies the entry's scissor and clip (ADR-0306 §2), and a layer's
     /// composite its opacity.
     #[test]
-    fn an_ambient_key_holds_the_target_size() {
-        assert_eq!(AmbientKey::new((64, 64)), AmbientKey::new((64, 64)));
-        assert_ne!(AmbientKey::new((64, 64)), AmbientKey::new((32, 64)), "size");
+    fn an_ambient_key_holds_the_target_size_and_its_stripes() {
+        assert_eq!(
+            AmbientKey::new((64, 64), false),
+            AmbientKey::new((64, 64), false)
+        );
+        assert_ne!(
+            AmbientKey::new((64, 64), false),
+            AmbientKey::new((32, 64), false),
+            "size"
+        );
+        assert_ne!(
+            AmbientKey::new((64, 64), false),
+            AmbientKey::new((64, 64), true),
+            "stripes"
+        );
     }
 
     /// The ledger a test's cache is charged to, and its draws.

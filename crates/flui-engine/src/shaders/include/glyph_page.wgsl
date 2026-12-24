@@ -1,13 +1,20 @@
 // The pages of the glyph atlas and how each kind of glyph is read off them, included by
 // every glyph shader. A quad's page lane (`GlyphPage`, `record/instancing.rs`) names the
 // kind in its two low bits: a coverage mask `0`, a colour image `1`, a colour image's
-// alpha `2`, a distance field `3`; and the colour its coverage is drawn in above them:
-// GLYPH_SHADOW for a text shadow's, whose coverage is not corrected, since its blur and
-// its colour come later than the blend the correction is for, and GLYPH_GRADIENT for a
-// gradient's (`glyph_gradient.wgsl`).
+// alpha `2`, a distance field `3`. GLYPH_STRIPES beside a `0` says that the mask is the
+// green of the colour page, between the coverages of a pixel's left and right stripe, and
+// GLYPH_RGB or GLYPH_BGR above it that the glyph is drawn in the three of them, on a display
+// whose stripes stand in that order (`include/fragment_stripes.wgsl`, ADR-0528).
+//
+// The colour the coverage is drawn in is told by two more: GLYPH_SHADOW for a text shadow's,
+// whose coverage is not corrected, since its blur and its colour come later than the blend
+// the correction is for, and GLYPH_GRADIENT for a gradient's (`glyph_gradient.wgsl`).
 
 const GLYPH_SHADOW: u32 = 4u;
-const GLYPH_GRADIENT: u32 = 8u;
+const GLYPH_STRIPES: u32 = 8u;
+const GLYPH_RGB: u32 = 16u;
+const GLYPH_BGR: u32 = 32u;
+const GLYPH_GRADIENT: u32 = 64u;
 
 // The distance range, in texels, every MSDF slot is generated with:
 // `GlyphContent::MSDF_PX_RANGE` (`msdf_px_range_matches_the_atlas`).
@@ -26,7 +33,7 @@ var atlas_sampler: sampler;
 // normalised against it at the draw, so an atlas that grew after the instance was recorded
 // still samples the right texels: allocations keep their place on a grow.
 fn glyphPageSize(page: u32) -> vec2<f32> {
-    if ((page & 3u) == 0u) {
+    if ((page & (3u | GLYPH_STRIPES)) == 0u) {
         return vec2<f32>(textureDimensions(mask_page));
     }
     return vec2<f32>(textureDimensions(color_page));
@@ -37,10 +44,14 @@ fn glyphPageSize(page: u32) -> vec2<f32> {
 // texels.
 fn glyphCoverage(page: u32, uv: vec2<f32>, uv_fwidth: vec2<f32>, edge_bias: f32) -> f32 {
     let kind = page & 3u;
-    if (kind == 0u) {
+    let is_striped = (page & GLYPH_STRIPES) != 0u;
+    if (kind == 0u && !is_striped) {
         return textureSampleLevel(mask_page, atlas_sampler, uv, 0.0).r;
     }
     let texel = textureSampleLevel(color_page, atlas_sampler, uv, 0.0);
+    if (is_striped) {
+        return texel.g;
+    }
     if (kind != 3u) {
         return texel.a;
     }
@@ -90,24 +101,32 @@ fn sampleColorGlyph(uv: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(rgb, pm.a);
 }
 
-// The glyph of `page` at `uv` in `color`, straight alpha both: a colour image keeps its
-// colours and takes the alpha, and every other kind's coverage is drawn in the colour,
-// corrected for it (`glyph_coverage`, ADR-0471 §1) unless it is a shadow's or an image's.
-fn glyphInColor(
+// A fragment of a glyph, as its shader's `glyphFragment` hands it to the entry point.
+struct GlyphFragment {
     page: u32,
+    // Where on its page, and the derivatives of it over the screen.
     uv: vec2<f32>,
     uv_fwidth: vec2<f32>,
+    // Texels a distance field's outline grows by on each side.
     edge_bias: f32,
+    // Straight alpha.
     color: vec4<f32>,
-) -> vec4<f32> {
-    let kind = page & 3u;
+    clip_alpha: f32,
+}
+
+// The glyph in its colour, straight alpha both: a colour image keeps its colours and takes
+// the alpha, and every other kind's coverage is drawn in the colour, corrected for it
+// (`glyph_coverage`, ADR-0471 §1) unless it is a shadow's or an image's.
+fn glyphInColor(glyph: GlyphFragment) -> vec4<f32> {
+    let kind = glyph.page & 3u;
+    let alpha = glyph.color.a * glyph.clip_alpha;
     if (kind == 1u) {
-        let texel = sampleColorGlyph(uv);
-        return vec4<f32>(texel.rgb, texel.a * color.a);
+        let texel = sampleColorGlyph(glyph.uv);
+        return vec4<f32>(texel.rgb, texel.a * alpha);
     }
-    var coverage = glyphCoverage(page, uv, uv_fwidth, edge_bias);
-    if (kind != 2u && (page & GLYPH_SHADOW) == 0u) {
-        coverage = glyph_coverage(coverage, color.rgb);
+    var coverage = glyphCoverage(glyph.page, glyph.uv, glyph.uv_fwidth, glyph.edge_bias);
+    if (kind != 2u && (glyph.page & GLYPH_SHADOW) == 0u) {
+        coverage = glyph_coverage(coverage, luma(glyph.color.rgb));
     }
-    return vec4<f32>(color.rgb, color.a * coverage);
+    return vec4<f32>(glyph.color.rgb, coverage * alpha);
 }

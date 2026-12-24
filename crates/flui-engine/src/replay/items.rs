@@ -14,6 +14,8 @@ use crate::{
     record::{
         batches::SegmentPool,
         command_ir::{DrawItem, DrawSegment},
+        frame_text::FramePart,
+        ink::PixelBox,
     },
     replay::scene3d::ScenesAhead,
     replay::{GpuReplay, ReplayContext},
@@ -26,6 +28,24 @@ pub(crate) struct PartialRectRun {
     pub(crate) rect: flui_layer::DamageRect,
     pub(crate) clear: crate::device::clear::ClearColor,
     pub(crate) items: std::ops::Range<usize>,
+}
+
+impl PartialRectRun {
+    /// The rect as a part of its frame whose text is settled by itself: it is cleared and
+    /// drawn anew.
+    pub(crate) fn part(&self) -> FramePart {
+        let [.., alpha] = self.clear.rgba();
+        FramePart {
+            items: self.items.clone(),
+            pixels: PixelBox {
+                left: self.rect.left() as f32,
+                top: self.rect.top() as f32,
+                right: self.rect.right() as f32,
+                bottom: self.rect.bottom() as f32,
+            },
+            starts_opaque: alpha >= 1.0,
+        }
+    }
 }
 
 /// Mutable replay state for one damage rect of a partial frame.

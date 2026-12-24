@@ -218,6 +218,7 @@ pub struct GlyphKey {
     x_bin: SubpixelBin,
     hinted: bool,
     msdf: bool,
+    subpixels: bool,
     synthesis: Synthesis,
     foreground: Option<[u8; 4]>,
 }
@@ -270,6 +271,7 @@ impl GlyphKey {
             x_bin,
             hinted: true,
             msdf: false,
+            subpixels: false,
             synthesis: Synthesis {
                 embolden_weight: 0,
                 skew_degrees: 0,
@@ -299,7 +301,19 @@ impl GlyphKey {
         self.msdf = msdf;
         if msdf {
             self.x_bin = SubpixelBin::Zero;
+            self.subpixels = false;
         }
+        self
+    }
+
+    /// Requests a coverage mask of the three stripes of an LCD pixel
+    /// ([`GlyphContent::Subpixel`]) in place of one of the whole pixel. A
+    /// distance field has none, and a colour glyph draws as it would.
+    ///
+    /// [`GlyphContent::Subpixel`]: super::GlyphContent::Subpixel
+    #[must_use]
+    pub const fn with_subpixels(mut self, subpixels: bool) -> Self {
+        self.subpixels = subpixels && !self.msdf;
         self
     }
 
@@ -360,6 +374,12 @@ impl GlyphKey {
     #[must_use]
     pub const fn msdf(self) -> bool {
         self.msdf
+    }
+
+    /// Whether the key requests the coverage of a pixel's three stripes.
+    #[must_use]
+    pub const fn subpixels(self) -> bool {
+        self.subpixels
     }
 
     /// The synthetic styling.
