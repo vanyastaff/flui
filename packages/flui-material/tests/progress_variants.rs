@@ -307,7 +307,8 @@ pub fn linear_states_its_bound() {
     }
     // One of no width draws nothing, its stop included, and any other draws its bar.
     for (width, draws) in [(0.0, false), (0.5, true)] {
-        let mut t = mount(bar(0.25), width, 4.0, TextDirection::Ltr);
+        let narrow = Constrain::tight(Size::new(width, 4.0)).child(bar(0.25));
+        let mut t = mount(narrow, WIDTH, 4.0, TextDirection::Ltr);
         assert_eq!(!drawn(&mut t).is_empty(), draws, "{width} px wide");
         t.finish();
     }
