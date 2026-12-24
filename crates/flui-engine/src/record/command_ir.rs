@@ -29,7 +29,7 @@ use crate::{
 mod clip_slots;
 mod filter;
 mod shader_fills;
-mod shared_scissors;
+pub(crate) mod shared_scissors;
 
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,

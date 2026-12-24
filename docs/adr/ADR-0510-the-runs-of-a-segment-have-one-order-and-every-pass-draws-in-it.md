@@ -106,11 +106,11 @@ one up to 16 us. The opaque rectangles of the early-Z pass are in neither.
 
 A clip gives each draw under it a scissor of its own, and a scissor is state of the pass, so 192 pictures in a circle each
 were 192 calls of one run. Most such scissors cut nothing: the clip was made to the bounds of what it cuts, and the slot
-the draw names does the cutting. When the runs are joined, `DrawSegment::share_scissors`
-(`record/command_ir/shared_scissors.rs`) goes over the draws of a kind in their order and gives neighbours one scissor
-where each keeps the pixels its own left it: the scissor of either, or, where neither is cut, the smallest around both. The
-pixels a draw may change are those the join has already asked for (`record/ink.rs`). Kept recordings hold the scissors
-their draws were recorded under, for the sharing comes after the splice.
+(`record/command_ir/shared_scissors.rs`) goes over each run that holds more than one scissor and gives neighbours one
+where each keeps the pixels its own left it: the scissor of either, or, where neither is cut, the smallest around both. It
+measures the draws of such a run once more (`record/ink.rs`). Draws of two runs keep their scissors, for no call draws
+both, and a mask is made to those of its run. Kept recordings hold the scissors their draws were recorded under: the
+sharing comes after the splice.
 
 An indexed table of scissors in the shader would join the draws that are cut too. It costs every pixel a comparison, and
 the draws left are few. Paths, fills of a shader and textures of the application keep a scissor each.
@@ -150,7 +150,7 @@ the draws left are few. Paths, fills of a shader and textures of the application
   (`src/painter/tests/rounded_clip.rs`) counts the pipelines of both passes.
 - `draws_that_share_a_scissor_look_as_under_their_own` (`src/painter/tests/held_draws.rs`) compares random frames of every
   kind of draw pixel by pixel, with the sharing and without, and `draws_that_fill_a_clip_each_take_one_call` counts the
-  calls of eleven kinds.
+  calls of seven kinds. `a_draw_under_a_mask_keeps_its_scissor` holds that runs share none.
 - `RunOrder::join` asserts in debug builds that every draw recorded under a chain of the form `Slot`
   carries one.
 

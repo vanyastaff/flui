@@ -5,7 +5,9 @@
 //! was made to its bounds. Such a scissor may be any larger one, so neighbours take one around
 //! both.
 
-use super::{DrawRun, DrawSegment, GradientRun, ScissorRect, ScissorRegion};
+use std::ops::Range;
+
+use super::{DrawRun, DrawSegment, GradientRun, InstanceSpan, ScissorRect, ScissorRegion};
 use crate::{
     device::samples::SingleCoverage,
     pixel_space::RootRect,
@@ -104,50 +106,63 @@ impl Scissored for GradientRun {
     }
 }
 
-/// Joins each of `spans` with the one before where one call can draw both. `inks` are what they
-/// change.
+/// What [`join_spans`] knows of a span.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpanShare {
+    /// The run that holds the span whole, by its place; `None` where the span keeps its scissor.
+    run: Option<usize>,
+    /// The pixels its draws change under no scissor.
+    ink: PixelBox,
+}
+
+/// Joins each of `spans` with the one before where one call can draw both.
 fn join_spans<T: Scissored>(
     budget: &mut RecordingBudget,
     spans: &mut BudgetVec<T>,
-    inks: &[PixelBox],
+    shares: &[SpanShare],
 ) {
     let mut kept = 0;
-    let mut last: Option<SharedScissor> = None;
-    for at in 0..spans.len() {
-        let own = SharedScissor::of(*spans[at].scissor(), inks[at]);
-        let shared = last
-            .filter(|_| spans[kept - 1].draws_with(&spans[at]))
-            .and_then(|last| last.with(own));
-        if let Some(shared) = shared {
+    let mut last: Option<(usize, SharedScissor)> = None;
+    for (at, share) in shares.iter().enumerate() {
+        let own = (share.run).map(|run| (run, SharedScissor::of(*spans[at].scissor(), share.ink)));
+        let shared = last.zip(own).and_then(|((run, last), (next_run, own))| {
+            let one_call = run == next_run && spans[kept - 1].draws_with(&spans[at]);
+            one_call.then(|| last.with(own)).flatten()
+        });
+        if let (Some(shared), Some((run, _))) = (shared, own) {
             let count = *spans[at].count();
             let first = &mut spans[kept - 1];
             *first.count() += count;
             *first.scissor() = shared.scissor;
-            last = Some(shared);
+            last = Some((run, shared));
         } else {
             spans.swap(kept, at);
             kept += 1;
-            last = Some(own);
+            last = own;
         }
     }
     spans.truncate(budget, kept);
 }
 
 impl DrawSegment {
-    /// Gives draws in a row one scissor where that leaves each the pixels its own did, so that
-    /// one call draws them.
+    /// Gives neighbours of a run one scissor where that leaves each the pixels its own did, so
+    /// that one call draws them.
     ///
-    /// Paths, fills of a shader and textures of the application keep theirs.
-    pub(crate) fn share_scissors(&mut self, inks: &mut Vec<PixelBox>) {
+    /// Draws of two runs keep theirs: no call draws both, and a mask is made to the scissors of
+    /// its run (`MaskFootprint::from_run`), which is under one chain and so has one. Paths,
+    /// fills of a shader and textures of the application keep theirs as well.
+    pub(crate) fn share_scissors(&mut self, shares: &mut Vec<SpanShare>) {
         macro_rules! share {
-            ($($spans:ident: $kind:ident),+) => {$(
+            ($($spans:ident: $($kind:ident)|+),+) => {$(
                 if self.$spans.len() > 1 {
-                    inks.clear();
-                    for span in &self.$spans {
-                        let drawn = super::InstanceSpan::instances(span);
-                        inks.push(self.ink_under_no_scissor(&DrawRun::$kind(drawn)));
+                    shares.clear();
+                    shares.resize(self.$spans.len(), SpanShare { run: None, ink: PixelBox::EMPTY });
+                    for (place, run) in self.runs.iter().enumerate() {
+                        if let $(DrawRun::$kind(range))|+ = &run.kind {
+                            self.measure_spans(&self.$spans, (place, range), shares);
+                        }
                     }
-                    join_spans(&mut self.budget, &mut self.$spans, inks);
+                    join_spans(&mut self.budget, &mut self.$spans, shares);
                 }
             )+};
         }
@@ -157,21 +172,50 @@ impl DrawSegment {
             circle_scissors: Circle,
             arc_scissors: Arc,
             shadow_scissors: Shadow,
-            glyph_scissors: Glyph,
+            glyph_scissors: Glyph | GradientGlyph,
             linear_gradient_runs: LinearGradient,
             radial_gradient_runs: RadialGradient,
             sweep_gradient_runs: SweepGradient
         );
+        for place in 0..self.runs.len() {
+            if let DrawRun::CachedImage(range) = &self.runs[place].kind {
+                let range = range.clone();
+                let mut scissors =
+                    (self.cached_images[range.clone()].iter()).map(|draw| draw.scissor);
+                let first = scissors.next();
+                if scissors.any(|scissor| Some(scissor) != first) {
+                    self.share_image_scissors(range);
+                }
+            }
+        }
+    }
 
-        let Some(first) = self.cached_images.first().map(|draw| draw.scissor) else {
-            return;
-        };
-        if self.cached_images.iter().all(|draw| draw.scissor == first) {
+    /// Measures the `spans` that the run at `place`, of the draws `range`, holds whole, where it
+    /// holds more than one.
+    fn measure_spans<T: InstanceSpan>(
+        &self,
+        spans: &[T],
+        (place, range): (usize, &Range<usize>),
+        shares: &mut [SpanShare],
+    ) {
+        let first = spans.partition_point(|span| span.instances().start < range.start);
+        let end = spans.partition_point(|span| span.instances().end <= range.end);
+        if end <= first + 1 {
             return;
         }
-        let mut start = 0;
+        for at in first..end {
+            let drawn = self.runs[place].kind.with_range(spans[at].instances());
+            shares[at] = SpanShare {
+                run: Some(place),
+                ink: self.ink_under_no_scissor(&drawn),
+            };
+        }
+    }
+
+    fn share_image_scissors(&mut self, range: Range<usize>) {
+        let mut start = range.start;
         let mut last: Option<SharedScissor> = None;
-        for at in 0..self.cached_images.len() {
+        for at in range.clone() {
             let ink = self.ink_under_no_scissor(&DrawRun::CachedImage(at..at + 1));
             let own = SharedScissor::of(self.cached_images[at].scissor, ink);
             let shared = last.and_then(|last| last.with(own));
@@ -181,10 +225,10 @@ impl DrawSegment {
             }
             last = shared.or(Some(own));
         }
-        self.set_image_scissors(start..self.cached_images.len(), last);
+        self.set_image_scissors(start..range.end, last);
     }
 
-    fn set_image_scissors(&mut self, draws: std::ops::Range<usize>, to: Option<SharedScissor>) {
+    fn set_image_scissors(&mut self, draws: Range<usize>, to: Option<SharedScissor>) {
         let Some(shared) = to else { return };
         for draw in &mut self.cached_images[draws] {
             draw.scissor = shared.scissor;

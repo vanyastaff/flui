@@ -25,7 +25,7 @@ use crate::{
     device::samples::SingleCoverage,
     record::{
         clip_chain::ClipForm,
-        command_ir::{DrawRun, DrawSegment, RecordedRun},
+        command_ir::{DrawRun, DrawSegment, RecordedRun, shared_scissors::SpanShare},
         ink::PixelBox,
     },
 };
@@ -131,6 +131,8 @@ pub(crate) struct RunOrder {
     copies: copies::CopyOrder,
     /// The boxes of one run's draws.
     drawn: Vec<PixelBox>,
+    /// What the spans of one arena share.
+    shares: Vec<SpanShare>,
     /// Leaves [`Self::uncut_held_draws`] out.
     #[cfg(test)]
     pub(crate) keeps_every_slot: bool,
@@ -244,14 +246,14 @@ impl RunOrder {
         self.copies.gather(segment);
     }
 
-    /// Has neighbours of `segment` share a scissor where it cuts neither
+    /// Has neighbours of `segment` share a scissor that leaves each what its own did
     /// ([`DrawSegment::share_scissors`]).
     pub(crate) fn share_scissors(&mut self, segment: &mut DrawSegment) {
         #[cfg(test)]
         if self.keeps_every_scissor {
             return;
         }
-        segment.share_scissors(&mut self.drawn);
+        segment.share_scissors(&mut self.shares);
     }
 
     /// Frees the scratch.
