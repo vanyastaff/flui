@@ -1,28 +1,29 @@
-//! One timestamp ring per slot (ADR-0459 §1): every GPU time the engine
-//! publishes, the frame's own and its passes', is written, resolved and read
-//! back through it.
+//! One timestamp ring per slot (ADR-0459, ADR-0516): every GPU time the
+//! engine publishes, the frame's own and its passes', is written, resolved and
+//! read back through it.
 //!
-//! A frame claims an entry of the ring, writes its first timestamp before its
-//! clear and its last after its final pass. Pass scopes, while armed, write a
-//! pair around each frame-graph pass that asks for one. The frame's encoder
-//! writes timestamps only: [`GpuTimestamps::resolve_and_copy`] resolves them in a second
-//! command buffer and copies them to the readback in a third, all three in
-//! the frame's one submission. The second buffer starts after the frame's
-//! passes, where a resolve reads the stamps on Metal (gfx-rs/wgpu#11237), and
-//! the copy is apart from the resolve, which on Vulkan reads zeros otherwise
+//! A frame claims an entry of the ring and lends its encoder the entry's
+//! queries ([`PassStamps`]): each render pass of the frame takes a pair and
+//! stamps its own begin and end. The frame's time runs from the earliest begin
+//! to the latest end, so it holds where passes run side by side, as on a
+//! tile-based GPU. The frame's encoder writes timestamps only:
+//! [`GpuTimestamps::resolve_and_copy`] resolves them in a second command buffer
+//! and copies them to the readback in a third, all three in the frame's one
+//! submission. The second buffer starts after the frame's passes, where a
+//! resolve reads the stamps on Metal (gfx-rs/wgpu#11237), and the copy is apart
+//! from the resolve, which on Vulkan reads zeros otherwise
 //! (gfx-rs/wgpu#6406). A later frame of the slot reads the entry back and
-//! publishes what passes the discard: nothing waits for the GPU, and a frame
-//! that finds every entry in flight goes untimed.
+//! publishes a time only where every stamp it rests on was written: nothing
+//! waits for the GPU, and a frame that finds every entry in flight goes
+//! untimed.
 //!
 //! Only `Features::TIMESTAMP_QUERY` is needed: every stamp is a pass
 //! timestamp. A device without it gets no ring, so it creates no query set
-//! and times nothing. On a tile-based GPU (Apple, Mali) the passes between two
-//! stamps are not guaranteed to run between them in order, so a time there is
-//! approximate.
+//! and times nothing.
 
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicU8, AtomicU64, Ordering},
 };
 
 use flui_foundation::FrameEpoch;
@@ -34,16 +35,16 @@ use flui_foundation::GpuFrameTime;
 /// the earliest: past it a frame goes untimed.
 pub(crate) const RING: usize = 3;
 
-/// How many passes of one frame are timed: a pass past it is not, and the
-/// slot says so once.
-pub(crate) const PASS_SCOPES: usize = 64;
+/// How many passes of one frame carry stamps. A frame with more has no time,
+/// since a pass without stamps may be the one that ends last, and the slot
+/// says so once.
+pub(crate) const PASS_PAIRS: usize = 128;
 
-/// The frame's own pair: its first and last timestamp.
-const FRAME_QUERIES: u32 = 2;
-/// One entry's queries: the frame's pair, then a pair per pass scope.
-const ENTRY_QUERIES: u32 = FRAME_QUERIES + 2 * PASS_SCOPES as u32;
+/// One entry's queries: a begin and an end for each pass.
+const ENTRY_QUERIES: u32 = 2 * PASS_PAIRS as u32;
 /// Every entry's queries in one query set: one `MTLCounterSampleBuffer` per
-/// slot on Metal, where a process loses its device past 32 of them.
+/// slot on Metal, where a process loses its device past 32 of them. wgpu
+/// allows a set 4096 queries.
 const RING_QUERIES: u32 = RING as u32 * ENTRY_QUERIES;
 const QUERY_BYTES: wgpu::BufferAddress = wgpu::QUERY_SIZE as wgpu::BufferAddress;
 /// One entry's resolve and readback buffers.
@@ -97,7 +98,8 @@ fn query_base(index: usize) -> u32 {
 /// stamp left 0 (never written, or a counter that reads zeros), or an `end`
 /// not after `begin` (a counter that wrapped or reset between them, or a
 /// host whose stamps are quantized coarser than the work, which reads
-/// `end == begin`). A discarded pair publishes nothing anywhere.
+/// `end == begin`). A pass of such a pair has no time of its own; the
+/// frame's rests on its earliest begin and latest end.
 pub(crate) fn kept_pair(begin: u64, end: u64) -> Option<u64> {
     if begin == 0 || end == 0 {
         return None;
@@ -128,6 +130,48 @@ fn stamp(resolved: &[u8], index: usize) -> Option<u64> {
     Some(u64::from_le_bytes(word))
 }
 
+/// The stamp at `index` of a resolved entry when the GPU wrote it for this
+/// frame. 0 is a query never written, `u64::MAX` is Metal's
+/// `MTLCounterErrorValue`, and the value `previous` holds is the one an
+/// earlier frame left: Metal resets no query, so one its driver skips keeps
+/// what it had.
+fn written(resolved: &[u8], previous: &[u64], index: usize) -> Option<u64> {
+    let value = stamp(resolved, index)?;
+    (value != 0 && value != u64::MAX && previous.get(index) != Some(&value)).then_some(value)
+}
+
+/// What each query of an entry held when it was last read back, as far as
+/// anyone read it: the values a frame's own stamps are told from.
+struct LastStamps {
+    values: Box<[u64]>,
+    /// The queries whose values are known, counted from the first.
+    known: usize,
+}
+
+impl LastStamps {
+    /// The queries of a new set, which hold nothing.
+    fn unwritten() -> Self {
+        Self {
+            values: vec![0; ENTRY_QUERIES as usize].into_boxed_slice(),
+            known: ENTRY_QUERIES as usize,
+        }
+    }
+
+    /// A frame wrote queries nobody read: an old stamp now looks like a new
+    /// one.
+    fn forget(&mut self) {
+        self.known = 0;
+    }
+
+    /// Keeps what the first `queries` queries hold now.
+    fn keep(&mut self, resolved: &[u8], queries: usize) {
+        for (at, value) in self.values.iter_mut().enumerate().take(queries) {
+            *value = stamp(resolved, at).unwrap_or(0);
+        }
+        self.known = self.known.max(queries);
+    }
+}
+
 /// What one encoded or submitted frame of an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamped {
@@ -135,8 +179,13 @@ struct Stamped {
     /// The arm generation the frame was encoded under: its pass scopes are
     /// read back only while the ring is still under it.
     generation: u64,
-    /// The pass scopes the frame wrote, at most [`PASS_SCOPES`].
+    /// The passes of the frame that carry stamps, at most [`PASS_PAIRS`].
     passes: u32,
+    /// The frame had more passes than [`PASS_PAIRS`], so it has no time.
+    overflowed: bool,
+    /// The frame's stamps and its readback were handed to a submission, which
+    /// the queue may have taken even where the frame then unwound.
+    offered: bool,
     /// The order the frames were submitted in, which is the order they are
     /// read back in.
     sequence: u64,
@@ -165,12 +214,14 @@ struct Entry {
     readback: wgpu::Buffer,
     mapped: Arc<AtomicU8>,
     in_use: Use,
-    /// The label of each pass scope the frame wrote.
+    drawn: Arc<Drawn>,
+    last: LastStamps,
+    /// The label of each pass of the frame, empty for a pass nobody named.
     #[cfg(any(
         feature = "testing",
         all(feature = "tracy", not(target_arch = "wasm32"))
     ))]
-    labels: [&'static str; PASS_SCOPES],
+    labels: Vec<&'static str>,
 }
 
 impl Entry {
@@ -185,19 +236,23 @@ impl Entry {
             readback: readback_buffer(device),
             mapped: Arc::new(AtomicU8::new(MAP_PENDING)),
             in_use: Use::Free,
+            drawn: Arc::default(),
+            last: LastStamps::unwritten(),
             #[cfg(any(
                 feature = "testing",
                 all(feature = "tracy", not(target_arch = "wasm32"))
             ))]
-            labels: [""; PASS_SCOPES],
+            labels: Vec::with_capacity(PASS_PAIRS),
         }
     }
 
     /// Frees the entry with a readback no mapping can still reach: the old
     /// one may be mapped or about to be, by a callback wgpu kept or dropped.
+    /// A pass of the frame still being recorded marks the old [`Drawn`].
     fn reclaim(&mut self, device: &wgpu::Device) {
         self.readback = readback_buffer(device);
         self.mapped = Arc::new(AtomicU8::new(MAP_PENDING));
+        self.drawn = Arc::default();
         self.in_use = Use::Free;
     }
 }
@@ -207,29 +262,55 @@ impl Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TimedFrame(usize);
 
-/// The pass scopes of one frame's entry, lent to the painter for the frame's
-/// content: each pass that asks for a scope gets the next pair of the entry's
-/// queries, until [`PASS_SCOPES`] are taken.
-pub(crate) struct PassScopes {
+/// Which passes of a frame issued a draw, by pair. A pass sets its bit as it
+/// ends, on whichever thread recorded it.
+#[derive(Debug, Default)]
+struct Drawn([AtomicU64; PASS_PAIRS.div_ceil(64)]);
+
+impl Drawn {
+    fn mark(&self, pair: usize) {
+        if let Some(word) = self.0.get(pair / 64) {
+            word.fetch_or(1 << (pair % 64), Ordering::Relaxed);
+        }
+    }
+
+    fn has(&self, pair: usize) -> bool {
+        self.0
+            .get(pair / 64)
+            .is_some_and(|word| word.load(Ordering::Relaxed) & (1 << (pair % 64)) != 0)
+    }
+
+    fn clear(&self) {
+        for word in &self.0 {
+            word.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The stamps of one frame's passes, lent to the frame's encoder until its
+/// last pass: each pass takes the next pair of the entry's queries.
+#[derive(Debug)]
+pub(crate) struct PassStamps {
     queries: wgpu::QuerySet,
-    /// The query of the first pass scope's begin.
+    /// The query of the first pass's begin.
     first: u32,
     used: u32,
-    /// A pass asked for a scope past [`PASS_SCOPES`].
     overflowed: bool,
+    drawn: Arc<Drawn>,
     #[cfg(any(
         feature = "testing",
         all(feature = "tracy", not(target_arch = "wasm32"))
     ))]
-    labels: [&'static str; PASS_SCOPES],
+    labels: Vec<&'static str>,
 }
 
-impl PassScopes {
-    /// The timestamp writes of the next pass, labelled `label`; `None` past
-    /// [`PASS_SCOPES`].
-    fn writes(&mut self, label: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        let index = usize::try_from(self.used).expect("BUG: a scope count fits in usize");
-        if index >= PASS_SCOPES {
+impl PassStamps {
+    /// The stamp of the next pass, named `label` for the reader of pass
+    /// scopes when it is not empty. `None` past [`PASS_PAIRS`], which leaves
+    /// the whole frame without a time.
+    pub(crate) fn next(&mut self, label: &'static str) -> Option<PassStamp> {
+        let pair = usize::try_from(self.used).expect("BUG: a pass count fits in usize");
+        if pair >= PASS_PAIRS {
             self.overflowed = true;
             return None;
         }
@@ -237,9 +318,7 @@ impl PassScopes {
             feature = "testing",
             all(feature = "tracy", not(target_arch = "wasm32"))
         ))]
-        {
-            self.labels[index] = label;
-        }
+        self.labels.push(label);
         #[cfg(not(any(
             feature = "testing",
             all(feature = "tracy", not(target_arch = "wasm32"))
@@ -247,38 +326,37 @@ impl PassScopes {
         let _ = label;
         let begin = self.first + 2 * self.used;
         self.used += 1;
-        Some(wgpu::RenderPassTimestampWrites {
-            query_set: &self.queries,
-            beginning_of_pass_write_index: Some(begin),
-            end_of_pass_write_index: Some(begin + 1),
+        Some(PassStamp {
+            queries: self.queries.clone(),
+            begin,
+            pair,
+            drawn: Arc::clone(&self.drawn),
         })
     }
 }
 
-/// The painter's seat for the pass scopes a slot's ring lends one frame:
-/// empty unless the ring is armed, and emptied when the frame finishes,
-/// whatever became of it.
-#[derive(Default)]
-pub(crate) struct PassScopeSeat(Option<PassScopes>);
+/// One pass's pair of queries, taken on the frame's thread in the frame's
+/// order; the pass itself may be recorded on another.
+#[derive(Debug, Clone)]
+pub(crate) struct PassStamp {
+    queries: wgpu::QuerySet,
+    begin: u32,
+    pair: usize,
+    drawn: Arc<Drawn>,
+}
 
-impl PassScopeSeat {
-    /// The timestamp writes of the pass `label` names, when the frame's
-    /// passes are timed.
-    pub(crate) fn pass_writes(
-        &mut self,
-        label: &'static str,
-    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        self.0.as_mut()?.writes(label)
+impl PassStamp {
+    pub(crate) fn writes(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(self.begin),
+            end_of_pass_write_index: Some(self.begin + 1),
+        }
     }
 
-    /// Seats `scopes` for the frame's content.
-    pub(crate) fn lend(&mut self, scopes: Option<PassScopes>) {
-        self.0 = scopes;
-    }
-
-    /// The scopes seated, given back.
-    pub(crate) fn take(&mut self) -> Option<PassScopes> {
-        self.0.take()
+    /// The pass issued a draw, so the GPU owes both of its stamps.
+    pub(crate) fn mark_drawn(&self) {
+        self.drawn.mark(self.pair);
     }
 }
 
@@ -297,7 +375,7 @@ pub struct PassTime {
 #[cfg(feature = "testing")]
 struct PassTimes {
     epoch: Option<FrameEpoch>,
-    times: [Option<PassTime>; PASS_SCOPES],
+    times: Vec<PassTime>,
 }
 
 /// Where [`GpuTimestamps::end`] put the frame's resolve and copy, by command
@@ -305,10 +383,12 @@ struct PassTimes {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Placement {
-    /// The frame's last command buffer, which holds its closing stamp.
+    /// The frame's last command buffer, which holds its last stamp.
     pub(crate) frame: usize,
     pub(crate) resolve: usize,
     pub(crate) copy: usize,
+    /// How many passes of the frame carry a pair.
+    pub(crate) passes: u32,
 }
 
 /// One slot's timestamp ring, built for a device that has
@@ -329,13 +409,13 @@ pub(crate) struct GpuTimestamps {
     sequence: u64,
     /// Bumped by every arm and disarm of the pass scopes.
     generation: u64,
-    /// Whether the next frames write pass scopes.
+    /// Whether a readback delivers the passes that have a name.
     armed: bool,
     /// Whether the `testing` kit armed the pass scopes.
     #[cfg(feature = "testing")]
     armed_by_kit: bool,
     /// Whether the slot already said that a frame had more passes than
-    /// [`PASS_SCOPES`].
+    /// [`PASS_PAIRS`].
     overflow_reported: bool,
     #[cfg(feature = "testing")]
     passes: PassTimes,
@@ -376,7 +456,7 @@ impl GpuTimestamps {
             #[cfg(feature = "testing")]
             passes: PassTimes {
                 epoch: None,
-                times: [None; PASS_SCOPES],
+                times: Vec::with_capacity(PASS_PAIRS),
             },
             #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
             zones: super::tracy::SlotZones::new(device, period_ns),
@@ -401,7 +481,7 @@ impl GpuTimestamps {
         self.rearm();
     }
 
-    /// Whether the next frame writes pass scopes, starting a generation when
+    /// Whether the next frame's named passes are read, starting a generation when
     /// that changed since the last frame and dropping any pass times collected
     /// under the previous arm.
     fn rearm(&mut self) {
@@ -420,7 +500,7 @@ impl GpuTimestamps {
             #[cfg(feature = "testing")]
             {
                 self.passes.epoch = None;
-                self.passes.times = [None; PASS_SCOPES];
+                self.passes.times.clear();
             }
         }
     }
@@ -434,6 +514,9 @@ impl GpuTimestamps {
                 // was dropped with the mapping, but a panic after the queue
                 // took it leaves the mapping live: a new readback and flag
                 // leave whatever that mapping does to the old ones.
+                if matches!(entry.in_use, Use::Encoded(stamped) if stamped.offered) {
+                    entry.last.forget();
+                }
                 entry.reclaim(&self.device);
             }
         }
@@ -445,6 +528,8 @@ impl GpuTimestamps {
             epoch,
             generation: self.generation,
             passes: 0,
+            overflowed: false,
+            offered: false,
             sequence: 0,
             faulted: false,
             #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
@@ -453,77 +538,95 @@ impl GpuTimestamps {
         Some(index)
     }
 
-    /// Starts timing the frame of `epoch`, first in `encoder`, and answers
-    /// the pass scopes the frame's content writes while armed; `None` while
-    /// every entry is in flight.
+    /// Starts timing the frame of `epoch`: every render pass `encoder` begins
+    /// from here to [`Self::close_frame`] stamps its begin and its end.
+    /// `None` while every entry is in flight.
     pub(crate) fn begin(
         &mut self,
         encoder: &mut FrameEncoder,
         epoch: FrameEpoch,
-    ) -> Option<(TimedFrame, Option<PassScopes>)> {
+    ) -> Option<TimedFrame> {
         self.rearm();
         let index = self.claim(epoch)?;
-        let base = query_base(index);
-        timestamp_pass(encoder.untallied(), &self.queries, base);
-        let scopes = self.armed.then(|| PassScopes {
+        let entry = &mut self.entries[index];
+        entry.drawn.clear();
+        #[cfg(any(
+            feature = "testing",
+            all(feature = "tracy", not(target_arch = "wasm32"))
+        ))]
+        let labels = {
+            let mut labels = std::mem::take(&mut entry.labels);
+            labels.clear();
+            labels.reserve(PASS_PAIRS);
+            labels
+        };
+        encoder.stamp_passes(PassStamps {
             queries: self.queries.clone(),
-            first: base + FRAME_QUERIES,
+            first: query_base(index),
             used: 0,
             overflowed: false,
+            drawn: Arc::clone(&entry.drawn),
             #[cfg(any(
                 feature = "testing",
                 all(feature = "tracy", not(target_arch = "wasm32"))
             ))]
-            labels: [""; PASS_SCOPES],
+            labels,
         });
-        Some((TimedFrame(index), scopes))
+        Some(TimedFrame(index))
     }
 
-    /// Keeps what the frame's pass scopes wrote with its entry; answers how
-    /// many they were.
-    fn keep_scopes(&mut self, index: usize, scopes: &PassScopes) -> u32 {
-        if scopes.overflowed && !self.overflow_reported {
-            self.overflow_reported = true;
-            tracing::warn!(
-                target: "flui.gpu",
-                limit = PASS_SCOPES,
-                "a frame has more passes than the slot's timestamp ring times; the rest are not timed"
-            );
-        }
-        let entry = &mut self.entries[index];
+    /// Ends the stamps of the frame `timed` names, before any untallied
+    /// post-composition overlay pass begins (ADR-0459 §4). `None` when the
+    /// frame began no pass: it has no time, and its entry is free again.
+    pub(crate) fn close_frame(
+        &mut self,
+        encoder: &mut FrameEncoder,
+        timed: TimedFrame,
+    ) -> Option<TimedFrame> {
+        let stamps = encoder.take_stamps();
+        let entry = &mut self.entries[timed.0];
+        let Some(stamps) = stamps else {
+            entry.in_use = Use::Free;
+            return None;
+        };
         #[cfg(any(
             feature = "testing",
             all(feature = "tracy", not(target_arch = "wasm32"))
         ))]
         {
-            entry.labels = scopes.labels;
+            entry.labels = stamps.labels;
+        }
+        if stamps.used == 0 {
+            entry.in_use = Use::Free;
+            return None;
         }
         if let Use::Encoded(stamped) = &mut entry.in_use {
-            stamped.passes = scopes.used;
+            stamped.passes = stamps.used;
+            stamped.overflowed = stamps.overflowed;
         }
-        scopes.used
-    }
-
-    /// Writes the closing timestamp of the frame `timed` names into `encoder`,
-    /// before any untallied post-composition overlay pass runs (ADR-0459 §4).
-    pub(crate) fn close_frame(&self, encoder: &mut FrameEncoder, timed: TimedFrame) {
-        let base = query_base(timed.0);
-        timestamp_pass(encoder.untallied(), &self.queries, base + 1);
+        if stamps.overflowed && !self.overflow_reported {
+            self.overflow_reported = true;
+            tracing::warn!(
+                target: "flui.gpu",
+                limit = PASS_PAIRS,
+                "a frame has more passes than the slot's timestamp ring stamps; such a frame has no GPU time"
+            );
+        }
+        Some(timed)
     }
 
     /// Appends the resolve command buffer and the readback copy command buffer
     /// for `timed` after the frame's command buffer has finished its passes.
-    pub(crate) fn resolve_and_copy(
-        &mut self,
-        encoder: &mut FrameEncoder,
-        timed: TimedFrame,
-        scopes: Option<&PassScopes>,
-    ) {
+    pub(crate) fn resolve_and_copy(&mut self, encoder: &mut FrameEncoder, timed: TimedFrame) {
         let index = timed.0;
         let base = query_base(index);
-        let passes = scopes.map_or(0, |scopes| self.keep_scopes(index, scopes));
-        let count = FRAME_QUERIES + 2 * passes;
         let entry = &mut self.entries[index];
+        let Use::Encoded(stamped) = &mut entry.in_use else {
+            unreachable!("BUG: a closed frame's entry stays encoded until its submission");
+        };
+        stamped.offered = true;
+        let passes = stamped.passes;
+        let count = 2 * passes;
         // Not in the frame's own buffer (gfx-rs/wgpu#11237).
         let resolve = encoder.split();
         #[cfg(test)]
@@ -556,24 +659,22 @@ impl GpuTimestamps {
                 frame,
                 resolve,
                 copy,
+                passes,
             });
         }
         #[cfg(not(test))]
         let _ = (resolve, copy);
     }
 
-    /// Ends the frame `timed` names in `encoder`: its closing stamp last in
-    /// the frame's work, then the resolve in a command buffer of its own and
-    /// the copy to the readback, mapped once submitted, in another.
+    /// Ends the frame `timed` names in `encoder`: its stamps, then the
+    /// resolve in a command buffer of its own and the copy to the readback,
+    /// mapped once submitted, in another.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn end(
-        &mut self,
-        encoder: &mut FrameEncoder,
-        timed: TimedFrame,
-        scopes: Option<&PassScopes>,
-    ) {
-        self.close_frame(encoder, timed);
-        self.resolve_and_copy(encoder, timed, scopes);
+    pub(crate) fn end(&mut self, encoder: &mut FrameEncoder, timed: TimedFrame) {
+        let timed = self
+            .close_frame(encoder, timed)
+            .expect("the frame began a pass");
+        self.resolve_and_copy(encoder, timed);
     }
 
     /// The queue admitted the submission holding `timed`: the one point its
@@ -653,92 +754,137 @@ impl GpuTimestamps {
                     entry.in_use = Use::Free;
                     if copied.is_some() {
                         self.read(index, stamped, &resolved);
+                    } else {
+                        self.entries[index].last.forget();
                     }
                 }
-                MAP_FAILED => entry.in_use = Use::Free,
+                MAP_FAILED => {
+                    entry.last.forget();
+                    entry.in_use = Use::Free;
+                }
                 // wgpu may leave the buffer mapped when it drops the
                 // callback, so the entry takes a new readback.
-                MAP_DROPPED => entry.reclaim(&self.device),
+                MAP_DROPPED => {
+                    entry.last.forget();
+                    entry.reclaim(&self.device);
+                }
                 _ => return,
             }
         }
     }
 
-    /// Publishes what the resolved stamps of `stamped`'s frame hold: its GPU
-    /// time, and its pass scopes when it was encoded under the current arm.
+    /// Takes a readback of the entry `index`: publishes what `stamped`'s
+    /// frame has to tell, and keeps the values it read for the entry's next
+    /// frames to tell their stamps from. A frame that wrote a query whose
+    /// last value is not known publishes nothing.
     fn read(&mut self, index: usize, stamped: Stamped, resolved: &[u8]) {
-        if stamped.faulted {
-            return;
+        let queries = 2 * stamped.passes as usize;
+        let last = &mut self.entries[index].last;
+        if !stamped.faulted && queries <= last.known {
+            let values = std::mem::take(&mut last.values);
+            self.publish_stamps(index, stamped, resolved, &values);
+            self.entries[index].last.values = values;
         }
-        let frame = stamp(resolved, 0)
-            .zip(stamp(resolved, 1))
-            .and_then(|(begin, end)| Some((begin, end, kept_pair(begin, end)?)));
-        if let Some((_, _, ticks)) = frame
-            && let Some(gpu) = duration_of(ticks, self.period_ns)
+        self.entries[index].last.keep(resolved, queries);
+    }
+
+    /// The earliest begin and the latest end of `stamped`'s passes, or `None`
+    /// when a stamp the time rests on is missing. Every pass writes its
+    /// begin; only one that drew nothing may lack its end (on an Apple M1 a
+    /// pass that only clears does). A frame timed without the stamp of a pass
+    /// that drew could come out short.
+    fn span(
+        &self,
+        index: usize,
+        stamped: Stamped,
+        resolved: &[u8],
+        previous: &[u64],
+    ) -> Option<(u64, u64)> {
+        if stamped.overflowed {
+            return None;
+        }
+        let (mut first, mut last) = (u64::MAX, 0);
+        for pair in 0..stamped.passes as usize {
+            let begin = written(resolved, previous, 2 * pair)?;
+            first = first.min(begin);
+            match written(resolved, previous, 2 * pair + 1) {
+                Some(end) if end >= begin => last = last.max(end),
+                None if !self.entries[index].drawn.has(pair) => {}
+                _ => return None,
+            }
+        }
+        kept_pair(first, last).map(|_| (first, last))
+    }
+
+    /// Publishes what the resolved stamps of `stamped`'s frame hold: its GPU
+    /// time, and the times of its named passes when it was encoded under the
+    /// current arm.
+    fn publish_stamps(
+        &mut self,
+        index: usize,
+        stamped: Stamped,
+        resolved: &[u8],
+        previous: &[u64],
+    ) {
+        let frame = self.span(index, stamped, resolved, previous);
+        if let Some((begin, end)) = frame
+            && let Some(gpu) = duration_of(end - begin, self.period_ns)
         {
             self.publish(GpuFrameTime::new(stamped.epoch, gpu));
         }
-        let scopes_current = self.armed && stamped.generation == self.generation;
-        #[cfg(feature = "testing")]
-        if scopes_current {
-            self.passes.epoch = Some(stamped.epoch);
-            self.passes.times = [None; PASS_SCOPES];
-            let mut ordered = [(0_u64, 0_u64, ""); PASS_SCOPES];
-            let mut count = 0_usize;
-            for (pass, &label) in self.entries[index]
-                .labels
-                .iter()
-                .enumerate()
-                .take(stamped.passes as usize)
-            {
-                let at = FRAME_QUERIES as usize + 2 * pass;
-                if let (Some(begin), Some(end)) = (stamp(resolved, at), stamp(resolved, at + 1))
-                    && let Some(ticks) = kept_pair(begin, end)
-                {
-                    ordered[count] = (begin, ticks, label);
-                    count += 1;
-                }
-            }
-            ordered[..count].sort_unstable_by_key(|&(begin, ..)| begin);
-            let passes = ordered[..count].iter().filter_map(|&(_, ticks, label)| {
-                Some(PassTime {
-                    label,
-                    gpu: duration_of(ticks, self.period_ns)?,
-                })
-            });
-            for (slot, time) in self.passes.times.iter_mut().zip(passes) {
-                *slot = Some(time);
-            }
-        }
-        #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
-        if let Some((begin, end, _)) = frame {
-            let entry = &self.entries[index];
-            let passes = if scopes_current { stamped.passes } else { 0 };
-            self.zones.frame(
-                super::tracy::FrameStamps {
-                    begin,
-                    end,
-                    submitted_at: stamped.submitted_at,
-                },
-                (0..passes as usize).filter_map(|pass| {
-                    let at = FRAME_QUERIES as usize + 2 * pass;
-                    Some((
-                        entry.labels[pass],
-                        stamp(resolved, at)?,
-                        stamp(resolved, at + 1)?,
-                    ))
-                }),
-            );
-        }
-        #[cfg(not(any(
+        #[cfg(any(
             feature = "testing",
             all(feature = "tracy", not(target_arch = "wasm32"))
-        )))]
-        let _ = (index, scopes_current);
+        ))]
+        {
+            let scopes_current = self.armed && stamped.generation == self.generation;
+            let passes = if scopes_current { stamped.passes } else { 0 };
+            let named = self.entries[index]
+                .labels
+                .iter()
+                .take(passes as usize)
+                .enumerate()
+                .filter(|(_, label)| !label.is_empty())
+                .filter_map(|(pair, &label)| {
+                    let begin = written(resolved, previous, 2 * pair)?;
+                    let end = written(resolved, previous, 2 * pair + 1)?;
+                    Some((label, begin, end))
+                });
+            #[cfg(feature = "testing")]
+            if scopes_current {
+                self.passes.epoch = Some(stamped.epoch);
+                self.passes.times.clear();
+                let mut ordered = [("", 0_u64, 0_u64); PASS_PAIRS];
+                let mut count = 0_usize;
+                for (label, begin, end) in named.clone() {
+                    if let Some(ticks) = kept_pair(begin, end) {
+                        ordered[count] = (label, begin, ticks);
+                        count += 1;
+                    }
+                }
+                ordered[..count].sort_unstable_by_key(|&(_, begin, _)| begin);
+                for &(label, _, ticks) in &ordered[..count] {
+                    if let Some(gpu) = duration_of(ticks, self.period_ns) {
+                        self.passes.times.push(PassTime { label, gpu });
+                    }
+                }
+            }
+            #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+            if let Some((begin, end)) = frame {
+                self.zones.frame(
+                    super::tracy::FrameStamps {
+                        begin,
+                        end,
+                        submitted_at: stamped.submitted_at,
+                    },
+                    named,
+                );
+            }
+        }
     }
 
     /// Warms the ring's own bookkeeping of a frame read back with `passes`
-    /// pass scopes, under pass scopes `armed` or not, and hands `measure` a
+    /// passes, their scopes `armed` or not, and hands `measure` a
     /// step that runs it once more: the arm check, the readback of a mapped
     /// entry's stamps, the publication of the frame's time and its take. The
     /// encoding and the mapping are wgpu's, and the step leaves them out.
@@ -751,26 +897,32 @@ impl GpuTimestamps {
     ) -> R {
         self.arm_pass_scopes(armed);
         let mut resolved = [0_u8; ENTRY_BYTES as usize];
-        let pairs =
-            (0..=passes as usize).map(|pair| (1_000 * pair as u64 + 1, 1_000 * pair as u64 + 500));
-        for (at, (begin, end)) in pairs.enumerate() {
-            resolved[at * 16..at * 16 + 8].copy_from_slice(&begin.to_le_bytes());
-            resolved[at * 16 + 8..at * 16 + 16].copy_from_slice(&end.to_le_bytes());
-        }
+        let labels = &mut self.entries[0].labels;
+        labels.clear();
+        labels.resize(passes as usize, "measured pass");
         let mut epoch = FrameEpoch::ZERO;
         let mut step = || {
             self.rearm();
             epoch = epoch.next();
+            // Later in each frame, as the GPU's clock is.
+            let frame = 1_000_000 * epoch.get();
+            for pair in 0..passes as usize {
+                let begin = frame + 1_000 * pair as u64;
+                resolved[pair * 16..pair * 16 + 8].copy_from_slice(&begin.to_le_bytes());
+                resolved[pair * 16 + 8..pair * 16 + 16]
+                    .copy_from_slice(&(begin + 500).to_le_bytes());
+            }
             let stamped = Stamped {
                 epoch,
                 generation: self.generation,
                 passes,
+                overflowed: false,
+                offered: true,
                 sequence: self.sequence,
                 faulted: false,
                 #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
                 submitted_at: None,
             };
-            self.entries[0].labels[..passes as usize].fill("measured pass");
             self.read(0, stamped, &resolved);
             assert_eq!(
                 self.take().map(|time| time.epoch),
@@ -797,16 +949,13 @@ impl GpuTimestamps {
         self.rearm();
         if !self.armed {
             self.passes.epoch = None;
-            self.passes.times = [None; PASS_SCOPES];
+            self.passes.times.clear();
             return (None, Vec::new());
         }
         let epoch = self.passes.epoch.take();
-        let times = self
-            .passes
-            .times
-            .iter_mut()
-            .filter_map(Option::take)
-            .collect::<Vec<PassTime>>();
+        // A copy, so that the ring keeps the room for the next frame.
+        let times = self.passes.times.clone();
+        self.passes.times.clear();
         (epoch, times)
     }
 
@@ -838,19 +987,6 @@ fn readback_buffer(device: &wgpu::Device) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
-}
-
-/// An empty compute pass that writes timestamp `index` of `queries` at its
-/// start: a pass timestamp, which needs no `TIMESTAMP_QUERY_INSIDE_ENCODERS`.
-fn timestamp_pass(encoder: &mut wgpu::CommandEncoder, queries: &wgpu::QuerySet, index: u32) {
-    let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("FLUI GPU Timestamp"),
-        timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-            query_set: queries,
-            beginning_of_pass_write_index: Some(index),
-            end_of_pass_write_index: None,
-        }),
-    });
 }
 
 #[cfg(test)]

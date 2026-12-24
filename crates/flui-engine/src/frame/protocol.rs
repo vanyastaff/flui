@@ -786,9 +786,9 @@ type FrameWork = (
 );
 
 /// [`FrameProtocol::run`]'s work, up to its last submit: the target it picks,
-/// the content, the blit of a retained frame and the submission, bracketed
-/// by the slot's timestamp ring when it has one, with debug overlays encoded
-/// untallied after the closing timestamp (ADR-0459 §4).
+/// the content, the blit of a retained frame and the submission, its passes
+/// stamped through the slot's timestamp ring when it has one, with debug
+/// overlays encoded untallied and unstamped after them (ADR-0459 §4).
 fn draw_frame(
     retained: &mut RetainedTarget,
     plan: FramePlan,
@@ -809,13 +809,9 @@ fn draw_frame(
         domain.device(),
         Some("FLUI Complete Frame Encoder"),
     );
-    // The frame's first timestamp precedes its clear, so the time covers
-    // every pass of the frame (ADR-0388).
+    // From the clear on, every pass of the frame carries its stamps.
     let timed = match measure.timestamps.as_mut() {
-        Some((ring, epoch)) => ring.begin(&mut encoder, *epoch).map(|(timed, scopes)| {
-            steps.painter().lend_pass_scopes(scopes);
-            timed
-        }),
+        Some((ring, epoch)) => ring.begin(&mut encoder, *epoch),
         None => None,
     };
     // An overlay-only frame (`!had_scene_damage`) recorded no content of the
@@ -850,10 +846,10 @@ fn draw_frame(
             return Err(error);
         }
     };
-    let scopes = steps.painter().take_pass_scopes();
-    if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
-        ring.close_frame(&mut encoder, timed);
-    }
+    let timed = match (measure.timestamps.as_mut(), timed) {
+        (Some((ring, _)), Some(timed)) => ring.close_frame(&mut encoder, timed),
+        _ => None,
+    };
     let gpu = encoder.work();
 
     let (drawn_overlay, drew_recorded) = if overlays.is_empty() {
@@ -901,7 +897,7 @@ fn draw_frame(
     let submit = Phase::Submit.span().entered();
     let submit_started = web_time::Instant::now();
     if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
-        ring.resolve_and_copy(&mut encoder, timed, scopes.as_ref());
+        ring.resolve_and_copy(&mut encoder, timed);
     }
     // Clear `valid` right before submission so any fault, panic between submit
     // and verdict, or late async error leaves the retained image invalid until

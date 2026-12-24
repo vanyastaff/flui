@@ -111,7 +111,6 @@ impl Kernel {
 pub(crate) struct BlurEncoder<'a> {
     pub(crate) pipeline: &'a BlurPipeline,
     pub(crate) uniform_pool: &'a mut UniformPool,
-    pub(crate) profiler: &'a mut crate::device::timestamps::PassScopeSeat,
     pub(crate) device: &'a wgpu::Device,
     pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
 }
@@ -132,7 +131,6 @@ pub(crate) fn apply_blur(
     let BlurEncoder {
         pipeline,
         uniform_pool,
-        profiler,
         device,
         encoder,
     } = gpu;
@@ -210,7 +208,6 @@ pub(crate) fn apply_blur(
                 uniform_bytes: cast_slice(&[uniform]),
                 source: read,
                 target,
-                timestamp_writes: profiler.pass_writes(label),
             },
             uniform_pool,
             device,

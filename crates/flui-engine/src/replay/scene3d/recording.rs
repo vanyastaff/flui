@@ -4,7 +4,7 @@
 //! The replaying thread prepares everything that needs the painter's state
 //! (the scene's graph compiled, meshes resident, instances batched and
 //! written into the frame buffer, bind groups taken from the cache,
-//! attachments sized, timestamp slots taken) and fills a
+//! attachments sized, timestamps reserved) and fills a
 //! [`Scene3dRecording`] with clones of the handles. [`Scene3dRecording::record`]
 //! then encodes the passes in the order the scene's compiled schedule gave,
 //! creating nothing and reading nothing else: each batch is one
@@ -15,6 +15,7 @@ use std::ops::Range;
 use crate::device::{
     encode_worker::SideRecording,
     encoder::{CountedPass, FrameEncoder},
+    timestamps::PassStamp,
 };
 
 use super::uniforms::MESH_INSTANCE_SIZE;
@@ -41,31 +42,6 @@ pub(super) struct MeshBatch {
     pub(super) double_sided: bool,
     /// Positions in the scene's instance array.
     pub(super) instances: Range<u32>,
-}
-
-/// The timestamp slots the pass scopes gave a pass.
-pub(super) struct TimestampSlots {
-    pub(super) query_set: wgpu::QuerySet,
-    pub(super) beginning: Option<u32>,
-    pub(super) end: Option<u32>,
-}
-
-impl TimestampSlots {
-    pub(super) fn from_writes(writes: Option<wgpu::RenderPassTimestampWrites<'_>>) -> Option<Self> {
-        writes.map(|writes| Self {
-            query_set: writes.query_set.clone(),
-            beginning: writes.beginning_of_pass_write_index,
-            end: writes.end_of_pass_write_index,
-        })
-    }
-
-    fn writes(&self) -> wgpu::RenderPassTimestampWrites<'_> {
-        wgpu::RenderPassTimestampWrites {
-            query_set: &self.query_set,
-            beginning_of_pass_write_index: self.beginning,
-            end_of_pass_write_index: self.end,
-        }
-    }
 }
 
 /// A colour attachment: the MSAA target when `resolve` is set, the
@@ -108,7 +84,7 @@ pub(super) struct ShadowPass {
     pub(super) label: &'static str,
     pub(super) depth: DepthTarget,
     pub(super) pipeline: wgpu::RenderPipeline,
-    pub(super) timestamps: Option<TimestampSlots>,
+    pub(super) stamp: Option<PassStamp>,
 }
 
 /// The lit colour pass of the opaque batches.
@@ -118,7 +94,7 @@ pub(super) struct PbrPass {
     pub(super) depth: DepthTarget,
     pub(super) cull: wgpu::RenderPipeline,
     pub(super) twosided: wgpu::RenderPipeline,
-    pub(super) timestamps: Option<TimestampSlots>,
+    pub(super) stamp: Option<PassStamp>,
 }
 
 /// The translucent batches into the WBOIT accumulation and weight
@@ -129,7 +105,7 @@ pub(super) struct WboitAccumPass {
     pub(super) weight: ColorTarget,
     pub(super) depth: DepthTarget,
     pub(super) pipeline: wgpu::RenderPipeline,
-    pub(super) timestamps: Option<TimestampSlots>,
+    pub(super) stamp: Option<PassStamp>,
 }
 
 /// The WBOIT targets composited over the resolved colour.
@@ -138,7 +114,7 @@ pub(super) struct WboitResolvePass {
     pub(super) color: ColorTarget,
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(super) group: wgpu::BindGroup,
-    pub(super) timestamps: Option<TimestampSlots>,
+    pub(super) stamp: Option<PassStamp>,
 }
 
 /// A scene pass, in the order of the scene's compiled schedule.
@@ -186,14 +162,17 @@ impl Scene3dRecording {
     }
 
     fn record_shadow(&self, pass: &ShadowPass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(pass.label),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(pass.depth.attachment()),
-            timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut render = encoder.begin_reserved_pass(
+            pass.stamp.clone(),
+            &wgpu::RenderPassDescriptor {
+                label: Some(pass.label),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(pass.depth.attachment()),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
         render.set_pipeline(&pass.pipeline);
         let (Some(buffer), Some(group)) = (&self.frame_buffer, &self.shadow_group) else {
             return;
@@ -205,14 +184,17 @@ impl Scene3dRecording {
     }
 
     fn record_pbr(&self, pass: &PbrPass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(pass.label),
-            color_attachments: &[Some(pass.color.attachment())],
-            depth_stencil_attachment: Some(pass.depth.attachment()),
-            timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut render = encoder.begin_reserved_pass(
+            pass.stamp.clone(),
+            &wgpu::RenderPassDescriptor {
+                label: Some(pass.label),
+                color_attachments: &[Some(pass.color.attachment())],
+                depth_stencil_attachment: Some(pass.depth.attachment()),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
         self.draw_batches(&mut render, &self.opaque_batches, |batch| {
             if batch.double_sided {
                 &pass.twosided
@@ -223,29 +205,35 @@ impl Scene3dRecording {
     }
 
     fn record_wboit_accum(&self, pass: &WboitAccumPass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(pass.label),
-            color_attachments: &[
-                Some(pass.accum.attachment()),
-                Some(pass.weight.attachment()),
-            ],
-            depth_stencil_attachment: Some(pass.depth.attachment()),
-            timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut render = encoder.begin_reserved_pass(
+            pass.stamp.clone(),
+            &wgpu::RenderPassDescriptor {
+                label: Some(pass.label),
+                color_attachments: &[
+                    Some(pass.accum.attachment()),
+                    Some(pass.weight.attachment()),
+                ],
+                depth_stencil_attachment: Some(pass.depth.attachment()),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
         self.draw_batches(&mut render, &self.translucent_batches, |_| &pass.pipeline);
     }
 
     fn record_wboit_resolve(pass: &WboitResolvePass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(pass.label),
-            color_attachments: &[Some(pass.color.attachment())],
-            depth_stencil_attachment: None,
-            timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut render = encoder.begin_reserved_pass(
+            pass.stamp.clone(),
+            &wgpu::RenderPassDescriptor {
+                label: Some(pass.label),
+                color_attachments: &[Some(pass.color.attachment())],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
         render.set_pipeline(&pass.pipeline);
         render.set_bind_group(0, &pass.group, &[]);
         render.draw(0..3, 0..1);

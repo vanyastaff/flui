@@ -3,7 +3,9 @@
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Supersedes:** [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md)
-  items 2 to 7 and 9 (its mechanism); its items 1, 8 and 10 stand
+  items 2 to 7 and 9 (its mechanism)
+- **Superseded-by:** [ADR-0516](ADR-0516-a-frames-gpu-time-is-the-span-of-its-own-passes.md) for §1's layout, stamps and discard only: a frame's
+  time is the span of its own passes
 - **Related:** [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) (span names and targets),
   [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md) (no
   allocation on an idle frame), [ADR-0395](ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md)
@@ -196,13 +198,13 @@ describe the frame itself, so they stay out of it.
   `a_submission_the_domain_refuses_returns_its_entry`;
   `a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own` (the frame's last command
   buffer, then the resolve's, then the copy's); `the_ticks_are_the_second_stamp_less_the_first`
-  and `a_readback_with_an_unwritten_first_stamp_publishes_nothing` (the discard);
+  (the span and its discard are ADR-0516's);
   `a_readback_of_an_earlier_arm_delivers_no_pass_scopes`;
   `two_armed_slots_each_read_only_their_own_passes`;
   `a_renderer_armed_before_its_first_frame_times_that_frame`.
 - **Allocation.** `a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own`
   (`tests/warm_frame_allocations.rs`) holds 0 allocations of the ring's own per frame read back,
-  disarmed and with 64 pass scopes armed; the encoding and the mapping are wgpu's, which ADR-0388
+  disarmed and with a full entry of pass scopes armed; the encoding and the mapping are wgpu's, which ADR-0388
   item 7 counted as a constant per frame. `a_device_without_timestamp_queries_builds_no_ring`
   holds that such a device creates no query set.
 - **Phases.** `a_window_frame_reports_the_phases_it_ran` holds that a window frame sets every

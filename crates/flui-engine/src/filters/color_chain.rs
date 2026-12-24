@@ -195,7 +195,6 @@ pub(crate) fn apply_color_chain(
             uniform_bytes: bytes_of(&uniforms),
             source,
             target,
-            timestamp_writes: None,
         },
         uniform_pool,
         device,

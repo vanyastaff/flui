@@ -320,17 +320,21 @@ format's pipelines ahead of the frames (ADR-0456 §6), one asks for a lost devic
   unshown re-present and a lent scene report nothing. A painter an unwound frame tears down hands
   its counts over first, and a rebuild starts the record again. A re-present after a suboptimal
   present is a second pass of the same frame (`FrameProtocol::begin_frame`).
-- **GPU time.** Where the device has `TIMESTAMP_QUERY`, a slot's `GpuTimestamps` brackets each
-  frame with two empty timestamp passes from a ring of three entries, resolves them in a command
-  buffer after the frame's and copies them in another of the same submission, reads them back at
-  the slot's next frame and hands the time over by `RasterSender::drain_gpu_times` (ADR-0388,
+- **GPU time.** Where the device has `TIMESTAMP_QUERY`, a slot's `GpuTimestamps` lends each
+  frame's encoder an entry of a ring of three, and every render pass the encoder begins stamps its
+  begin and its end. The frame's time runs from the earliest begin to the latest end, and is absent
+  when a stamp it rests on is missing (ADR-0516; `every_pass_of_a_timed_frame_carries_a_pair`,
+  `a_frames_time_is_the_span_of_its_stamps`). The stamps are resolved in a command
+  buffer after the frame's and copied in another of the same submission, read back at
+  the slot's next frame and handed over by `RasterSender::drain_gpu_times` (ADR-0388,
   ADR-0459 §1; `a_slot_frame_is_timed_on_the_gpu_under_its_epoch`,
   `a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own`). An entry is free,
   encoded or submitted, and only an admitted submission makes it submitted: a frame that never
   submits returns it (`frames_that_never_submit_give_their_entries_back`,
-  `a_submission_the_domain_refuses_returns_its_entry`). The same entry holds 64 pass scopes,
-  written only while the `testing` kit (`arm_pass_scopes`) or a Tracy viewer arms them, and a
-  readback delivers them only under the arm it was encoded in
+  `a_submission_the_domain_refuses_returns_its_entry`). A pass begun by
+  `FrameEncoder::begin_named_pass` is a pass scope: while the `testing` kit (`arm_pass_scopes`) or a
+  Tracy viewer arms them, a readback delivers the times of the frame's named passes,
+  only under the arm it was encoded in
   (`a_readback_of_an_earlier_arm_delivers_no_pass_scopes`).
 - **Phases.** `GpuContext::draw_slot` makes a `PhaseClock` for each draw, the frame's steps add
   to it (`plan`, `record`, `lower`, `replay`, `blit`, `overlay`, `submit`, `present`), and the delivered
@@ -352,7 +356,7 @@ format's pipelines ahead of the frames (ADR-0456 §6), one asks for a lost devic
   (`owed_overlay_rectangles_persist_across_not_shown_and_expand_past_region_max`).
 - **GPU work is counted at one seam.** Every render pass, bind, draw, copy and clip mask is
   tallied into `GpuWork` through `FrameEncoder` and `CountedPass`; `begin_render_pass` and
-  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timestamp ring's passes
+  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timestamp ring's resolve
   and post-composition debug overlays go through `FrameEncoder::untallied` and
   `FrameEncoder::encode_isolated_untallied_pass`. A pass that resolves a four-sample attachment ends with
   its scissor over the whole attachment (`CountedPass`'s `Drop`): wgpu's GLES backend resolves
