@@ -16,6 +16,7 @@ pub(crate) mod doctor;
 pub(crate) mod drive;
 pub(crate) mod emulators;
 pub(crate) mod format;
+pub(crate) mod inspect;
 pub(crate) mod mcp;
 pub(crate) mod perf;
 pub(crate) mod platform;

@@ -51,6 +51,11 @@ pub(crate) struct PendingLayerRead {
 }
 
 impl PendingLayerRead {
+    /// Whether anyone can still take the reading.
+    fn is_awaited(&self) -> bool {
+        self.reply.is_awaited()
+    }
+
     pub(crate) fn abandon(self) {
         send_reply(&self.reply, None, Err(AgentError::PresentationGone));
     }
@@ -79,7 +84,7 @@ pub(super) fn inspect(
     params: &InspectParams,
 ) -> Result<InspectReading, AgentError> {
     let query = query_of(params, target)?;
-    match target {
+    let mut reading = match target {
         InspectTarget::Widgets => {
             reading_from(state.widgets().inspect_elements(query), &Places::default())
         }
@@ -94,7 +99,9 @@ pub(super) fn inspect(
         InspectTarget::Layers => Err(AgentError::InvalidArgument {
             reason: "this tree is not read at the owner's turn",
         }),
-    }
+    }?;
+    reading.frame = Some(state.last_frame_number());
+    Ok(reading)
 }
 
 /// Where the window shows each render object its last frame drew.
@@ -149,6 +156,12 @@ impl UiRuntime {
                 return;
             }
         };
+        // Reads nobody takes any more hold no place against the limit: a window that is covered
+        // shows no scene to answer them with, however often it is asked.
+        state
+            .agent_layer_reads
+            .borrow_mut()
+            .retain(PendingLayerRead::is_awaited);
         // Reads staged with a frame whose settlement has not arrived still owe a reply.
         let parked = state.agent_layer_reads.borrow().len();
         if parked + state.staged_agent_layer_read_count() >= MAX_PARKED_LAYER_READS {
@@ -215,6 +228,7 @@ impl PresentationState {
         let parked = std::mem::take(&mut *self.agent_layer_reads.borrow_mut());
         parked
             .into_iter()
+            .filter(PendingLayerRead::is_awaited)
             .map(|read| {
                 let reading = reading_from(snapshot(scene, read.query), &Places::default());
                 StagedLayerRead { read, reading }
@@ -222,20 +236,25 @@ impl PresentationState {
             .collect()
     }
 
-    /// The frame `staged` was read from settled. A scene the window showed (or already showed)
-    /// answers them; a scene it did not show returns them to the parked list, for the next one.
-    /// Returns the first panic of a reply's delivery, after every reply was attempted.
+    /// The frame `staged` was read from settled. A scene the window shows answers them, with the
+    /// number of the frame `shown` it is in; a scene it did not show returns them to the parked
+    /// list, for the next one. Returns the first panic of a reply's delivery, after every reply was
+    /// attempted.
     pub(crate) fn settle_agent_layer_reads(
         &self,
         staged: Vec<StagedLayerRead>,
-        shown: bool,
+        shown: Option<u64>,
     ) -> FirstPanic {
-        if !shown {
+        if shown.is_none() {
             self.repark_staged_agent_layer_reads(staged);
             return FirstPanic::new();
         }
         deliver_each(staged, |staged| {
-            send_reply(&staged.read.reply, None, staged.reading);
+            let reading = staged.reading.map(|mut reading| {
+                reading.frame = shown;
+                reading
+            });
+            send_reply(&staged.read.reply, None, reading);
         })
     }
 

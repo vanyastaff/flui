@@ -187,7 +187,7 @@ fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &Atomi
 /// `app.reloaded` events, each of which goes to `heard`.
 fn subscribe(credentials: &Credentials, heard: mpsc::Sender<ReloadEvent>) -> Result<Driver, Error> {
     let mut app = Driver::observe_events(
-        &credentials.endpoint.clone().into(),
+        &credentials.endpoint,
         &credentials.token,
         CONNECT_WAIT,
         move |event| {

@@ -39,6 +39,7 @@ mod cli_drive_session;
 mod cli_drive_trace;
 #[path = "cli_errors.rs"]
 mod cli_errors;
+mod cli_inspect;
 #[path = "cli_live_agent.rs"]
 mod cli_live_agent;
 #[path = "cli_live_device.rs"]

@@ -288,6 +288,18 @@ enum Commands {
     /// it answers does not hold.
     Drive(commands::drive::DriveArgs),
 
+    /// Look into a running app in a window of its own
+    ///
+    /// Shows the app's widget, render, layer and semantics trees beside its
+    /// picture: click the picture to select what is there, select a node to
+    /// read its properties and where its widget was made, and go to another
+    /// tree to see the node that belongs to it there. It only reads, so a
+    /// person or an agent goes on using the app, and an app that is started
+    /// again is looked into again. Start the app with `flui run --agent`. The
+    /// first call builds the inspector from the FLUI sources the project
+    /// depends on.
+    Inspect(commands::inspect::InspectArgs),
+
     /// Record a running app's input to a file
     ///
     /// Writes what the app's UI runtime applies (its input, gesture
@@ -1080,6 +1092,8 @@ fn main() {
         Commands::Mcp(args) => commands::mcp::execute(args),
 
         Commands::Drive(args) => commands::drive::execute(args),
+
+        Commands::Inspect(args) => commands::inspect::execute(&args),
 
         Commands::Record {
             output,

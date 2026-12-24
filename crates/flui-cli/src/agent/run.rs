@@ -51,7 +51,7 @@ pub(crate) fn connect(
     session: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<Driver, Box<ErrorObject>> {
-    let mut credentials = Credentials::find(session).map_err(no_app)?;
+    let mut credentials = Credentials::find(session).map_err(|error| no_app(error.to_string()))?;
     let Some(run) = credentials.run.take() else {
         return Err(Box::new(ErrorObject::new(
             ErrorCode::NotSupported,

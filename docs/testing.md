@@ -1604,6 +1604,18 @@ root, and its diagnosis names the directory (`StepCapture`).
 3. A value that was never right has no passing commit. Its capture is read against the test's
    expectation, from `Build` down.
 
+**An app that runs and looks wrong.** `flui inspect` beside `flui run --agent` shows which widget
+drew a place, which render object laid it out, the layer it is painted in and what each says about
+itself. The inspector is drawn by FLUI, so a defect of FLUI can break it as well. These read the same
+with none of FLUI's drawing:
+
+| In the inspector | Without it |
+|------------------|------------|
+| The semantics tree | `flui drive window snapshot` |
+| The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
+| The picture | `flui drive window screenshot -o shot.png` |
+| A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
+
 **A frame whose scene is right and whose pixels are not.** The engine computes a frame in two
 steps around the Command IR, and keeps recordings and an image between frames (ADR-0406 §5):
 
