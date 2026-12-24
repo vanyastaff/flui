@@ -73,10 +73,10 @@ period to know.
    The frame a new size asks for runs at once too, inside the view's `layoutSubviews`, whatever the
    link does, and is presented in the transaction of that layout pass
    (`CAMetalLayer.presentsWithTransaction`, set for this frame alone), the one a rotation animates. A
-   frame whose text waits for the system's sizes draws nothing and asks for another, so it runs again
-   there until the layer has a drawable of the new size, at most eight times. In the first rotation
-   after a launch those runs, left to the link's ticks, showed the new size up to half a second late,
-   and the old frame stretched meanwhile.
+   frame whose text waits for the system's sizes is drawn inside the same delivery once they are
+   answered (ADR-0183), so one delivery shows the new size. Left to the link's ticks, the first
+   rotation after a launch showed the new size up to half a second late, and the old frame stretched
+   meanwhile.
 2. **Android.** A delivered frame posts one more choreographer callback, so a choreographer with
    none posted passed a whole frame with nothing asked for. A turn that handed the window input
    (`process_input_events` answers whether it did) and finds none posted delivers the frame the

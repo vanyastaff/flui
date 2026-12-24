@@ -196,43 +196,13 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// success, or a typed [`RenderError`] on contract violation.
     ///
     /// **Users don't implement this directly.** Protocol traits like
-    /// `RenderBox` provide blanket implementations that reconstruct a
-    /// typed `RawBoxLayoutContext<Self::Arity, Self::ParentData>` from the
-    /// erased context (via the in-crate `RawBoxLayoutContext::from_erased`
-    /// ctor) and call the typed [`RenderBox::perform_layout`] method.
-    ///
-    /// # Signature evolution
-    ///
-    /// 1. **Originally** — `fn perform_layout_raw(&mut self, constraints:
-    ///    P::Constraints) -> P::Geometry`. Blanket impl
-    ///    shipped as a no-op returning `*self.size()` because the trait
-    ///    surface didn't carry children.
-    ///
-    /// 2. **Next revision** — signature changed to
-    ///    `fn perform_layout_raw(&mut self, ctx: &mut <P as Protocol>::ErasedLayoutContext<'_>) -> P::Geometry`
-    ///    so the blanket impl can construct a typed [`RawBoxLayoutContext`]
-    ///    with children access. Contract-violation signalling went
-    ///    through `std::panic::panic_any(RenderError::ContractViolation)`
-    ///    caught by `catch_unwind` in `RenderEntry::layout_leaf_only` —
-    ///    `panic_any` was a niche escape hatch with hidden control flow.
-    ///
-    ///    That shape was flagged as unsound API design — using panic
-    ///    primitives for an error condition the caller can structurally
-    ///    handle.
-    ///
-    /// 3. **Current shape** — signature returns
-    ///    `RenderResult<P::Geometry>` so contract violations
-    ///    propagate as typed `Err(RenderError::...)` directly through
-    ///    `?`. `panic_any` removed; `catch_unwind` in
-    ///    `RenderEntry::layout_leaf_only` retained only to wrap genuine
-    ///    runtime panics from third-party user widget code into
-    ///    [`RenderError::Poisoned`].
+    /// `RenderBox` provide blanket implementations that wrap the erased context in the typed
+    /// one of the object's arity and parent data and call [`RenderBox::perform_layout`].
     ///
     /// The [`Protocol::ErasedLayoutContext`] GAT resolves to the
     /// per-protocol trait-object form: `dyn ErasedBoxLayoutContext` for
     /// `BoxProtocol`, `dyn ErasedSliverLayoutContext` for `SliverProtocol`.
     ///
-    /// [`RawBoxLayoutContext`]: crate::protocol::RawBoxLayoutContext
     /// [`RenderBox::perform_layout`]: crate::traits::RenderBox::perform_layout
     /// [`Protocol::ErasedLayoutContext`]: crate::protocol::Protocol::ErasedLayoutContext
     /// [`RenderError`]: crate::error::RenderError
@@ -259,7 +229,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// `size` is the node's laid-out paint size in local pixels — for
     /// the box protocol it is `RenderState::geometry` (the box's
     /// `Size`); for the sliver protocol it is the absolute paint size
-    /// (`absolute_size(paint_extent)`). The pipeline resolves it
+    /// (`RenderState::absolute_paint_size`). The pipeline resolves it
     /// from [`RenderState`](crate::storage::RenderState) — the **sole**
     /// owner of geometry — and hands it in, so paint code reads
     /// `ctx.size()` instead of a per-object `size` field (2B field
@@ -289,15 +259,12 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// child. Hit entries are recorded by the driver, leaf-first.
     ///
     /// The third argument is the FORWARD (paint-direction) transform the
-    /// object's own ctx-level transform stack accumulated before this
-    /// child call (`None` when nothing was pushed) — the driver pushes
+    /// object's own hit-test context holds open around this child call
+    /// (`None` where no scope is open): the driver pushes
     /// its inverse onto the shared `HitTestResult` for the duration of
     /// the recursive call, exactly like [`hit_test_transform`]'s own
     /// forward-then-invert handling, so `HitTestEntry.transform` composes
-    /// correctly. Only the box protocol's ctx (`RawBoxHitTestContext`) ever
-    /// produces `Some` here today; the sliver protocol keeps a no-op
-    /// transform stack (main-axis position covers its needs) and always
-    /// passes `None`.
+    /// correctly. Only a box opens such scopes; a sliver always passes `None`.
     ///
     /// **Users don't implement this directly.** Protocol traits provide
     /// blanket implementations that create typed contexts and call the
@@ -480,26 +447,6 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ///
     /// [`PaintContext::paint_anchor`]: crate::context::PaintContext::paint_anchor
     fn is_paint_anchor(&self) -> bool {
-        false
-    }
-
-    /// Returns whether this is a relayout boundary.
-    ///
-    /// Relayout boundaries prevent layout changes from propagating upward.
-    /// Use for widgets with fixed sizes or `sized_by_parent = true`.
-    ///
-    /// Default: `false` (layout can propagate)
-    fn is_relayout_boundary(&self) -> bool {
-        false
-    }
-
-    /// Returns whether size depends only on constraints (not on children).
-    ///
-    /// When true, `perform_resize()` is called instead of `perform_layout()`
-    /// when only constraints change, improving performance.
-    ///
-    /// Default: `false` (size depends on children)
-    fn sized_by_parent(&self) -> bool {
         false
     }
 
@@ -1031,21 +978,6 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     fn detach(&mut self) {}
 
     // ========================================================================
-    // Children Access (consumed by the pipeline walks in pipeline/owner/)
-    // ========================================================================
-
-    /// Returns the number of children for painting.
-    ///
-    /// Note: This is separate from tree children. Render objects may have
-    /// different numbers of logical vs tree children (e.g.,
-    /// MultiChildRenderObjectWidget).
-    ///
-    /// Default: 0 (leaf nodes)
-    fn child_count(&self) -> usize {
-        0
-    }
-
-    // ========================================================================
     // Diagnostics
     // ========================================================================
 
@@ -1054,7 +986,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ///
     /// Used by the element-tree parent-data attach seam to reject
     /// `ParentDataView` misuse (e.g. `Expanded` under a `Stack`) before
-    /// layout constructs a typed `RawBoxLayoutContext`. The `RenderBox` /
+    /// layout builds a typed `BoxLayoutContext`. The `RenderBox` /
     /// `RenderSliver` blankets override this to
     /// `TypeId::of::<Self::ParentData>()`; direct `RenderObject`
     /// implementors keep the box-protocol default.

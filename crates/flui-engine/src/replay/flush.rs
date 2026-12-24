@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use super::{GpuReplay, ReplayContext};
+use super::{GpuReplay, ReplayContext, quad};
 use crate::{
     device::{domain::PreparedCost, encoder::CountedPass},
     filters::program::ProgramTexturesKey,
@@ -226,7 +226,7 @@ pub(super) struct PreparedCachedImages {
 
 /// A mesh arena of a segment, uploaded once per flush. A run of gradients
 /// that draws its triangles (`GradientRun::mesh`) binds the segment's in place
-/// of the unit quad, whose layout its vertices share; a fill of a shader binds
+/// of a box, whose layout its vertices share; a fill of a shader binds
 /// the same, or that of the textured meshes (`ShaderFillGeometry`).
 struct MeshBuffers {
     vertex_buffer: wgpu::Buffer,
@@ -491,7 +491,7 @@ impl GpuReplay {
                     render_pass.set_scissor(rect);
                     active_scissor = Some(rect);
                 }
-                render_pass.draw_indexed(0..6, 0, idx as u32..end as u32);
+                render_pass.draw_indexed(quad::QUAD, 0, idx as u32..end as u32);
             }
             idx = end;
         }
@@ -826,7 +826,7 @@ impl GpuReplay {
                     render_pass.set_scissor(rect);
                     active_scissor = Some(rect);
                 }
-                render_pass.draw_indexed(0..6, 0, idx as u32..end as u32);
+                render_pass.draw_indexed(quad::QUAD, 0, idx as u32..end as u32);
             }
             idx = end;
         }
@@ -966,12 +966,8 @@ impl GpuReplay {
         if let Some(binding) = filter_binding {
             render_pass.set_bind_group(3, binding, &[]);
         }
-        render_pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+        self.quads.bind(&mut render_pass);
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-        render_pass.set_index_buffer(
-            self.unit_quad_index_buffer.slice(..),
-            wgpu::IndexFormat::Uint16,
-        );
 
         if set_clamped_scissor(
             &mut render_pass,
@@ -979,7 +975,7 @@ impl GpuReplay {
             viewport_size,
             self.attachment_origin,
         ) {
-            render_pass.draw_indexed(0..6, 0, 0..self.texture_batch.len() as u32);
+            render_pass.draw_indexed(quad::QUAD, 0, 0..self.texture_batch.len() as u32);
         }
         drop(render_pass);
         self.texture_batch.clear();

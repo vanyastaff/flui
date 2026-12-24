@@ -23,8 +23,10 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::compositing::CompositingManager;
 use super::normal_place::NormalPlace;
 use super::present_events::{Completed, PresentEvents, initialize_present};
+use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
 use super::{NativeWindow, Record, WindowAtoms, X11Window};
+use crate::executor::NativeExecutor;
 use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
@@ -39,11 +41,13 @@ use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
 use crate::owner::window_roster::WindowRoster;
 use crate::window::linux::class::AppClass;
+use crate::window::linux::desktop_idle::BusyDesktop;
 use crate::window::linux::x11::client_process::{ClientProcess, NameEncoding};
 use crate::window::linux::x11::hints::wm_hints;
 use crate::window::linux::x11::placement::device_extent;
 use crate::window::linux::x11::support::{WindowManager, WindowManagerSupport, capabilities};
 use crate::window::plan::{FrameInset, OpenPlan};
+use crate::window::screen_on::ScreenOn;
 use crate::window::state::WindowStateCell;
 
 /// The platform's X11 windows: what they open with and share, and the roster
@@ -71,6 +75,10 @@ pub struct X11Windows {
     /// The server has the Present extension, initialised on the connection:
     /// each window hears when its frames are shown.
     hears_presents: bool,
+    /// The server has a screen saver it suspends for a client.
+    suspends_saver: bool,
+    /// Where the desktop's session is asked for what the server does not do.
+    executor: NativeExecutor,
     /// A window reported when a frame was shown, so the driver's completions
     /// name frames (`WindowManagerSupport::names_presents`).
     names_presents: Cell<bool>,
@@ -118,17 +126,19 @@ impl X11Windows {
     /// The windows of the connection of `peers`, the table of peers' windows
     /// the platform's features share, each handing out what `positions` make,
     /// with the atoms interned on it, and each carrying `class`, the machine
-    /// `uname` names and the process (`ClientProcess`). Hears the root window's property changes from
-    /// here on (the window manager's support and the active window) and the
-    /// messages sent to its structure (a window manager announcing itself,
-    /// ICCCM §2.8), initialises the SYNC extension where the server has it,
-    /// and reads what the window manager supports.
+    /// `uname` names and the process (`ClientProcess`); `executor` serves what
+    /// they ask of the desktop's session. Hears the root window's property
+    /// changes from here on (the window manager's support and the active
+    /// window) and the messages sent to its structure (a window manager
+    /// announcing itself, ICCCM §2.8), initialises the extensions the server
+    /// has, and reads what the window manager supports.
     pub(crate) fn new(
         positions: WindowPositions<WindowRef>,
         peers: Rc<PeerWindows>,
         driver: Arc<DriverConnection>,
         atoms: WindowAtoms,
         class: AppClass,
+        executor: NativeExecutor,
     ) -> Self {
         let connection = Arc::clone(peers.connection());
         // The root window's mask is this connection's: a feature that needs
@@ -161,6 +171,8 @@ impl X11Windows {
             ),
             synchronises: initialize_sync(connection.xcb()),
             hears_presents: initialize_present(connection.xcb()),
+            suspends_saver: initialize_screen_saver(connection.xcb()),
+            executor,
             names_presents: Cell::new(false),
             compositing,
             roster: WindowRoster::default(),
@@ -182,6 +194,15 @@ impl X11Windows {
         };
         windows.read_support();
         windows
+    }
+
+    /// Ask for the screen to stay on, for one window.
+    pub(super) fn light_screen(&self) -> LitScreen {
+        LitScreen::of(
+            &self.connection,
+            self.suspends_saver,
+            BusyDesktop::ask(&self.executor, self.class.name()),
+        )
     }
 
     /// Read which window manager runs and what it supports: its supporting
@@ -519,6 +540,7 @@ impl X11Windows {
             }),
             unread: Cell::new(false),
             unannounced: Cell::new(false),
+            screen_on: ScreenOn::default(),
             closed: Cell::new(false),
             chrome: RefCell::default(),
             counters: self

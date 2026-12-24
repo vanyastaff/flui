@@ -48,7 +48,7 @@ fn bench_flat_run_paint(c: &mut Criterion) {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
                         owner.layout_pass().into_paint().run_paint(writer)
                     });
-                    painted.expect("run_paint must succeed on a freshly composited flat tree");
+                    painted.expect("run_paint must succeed on a laid-out flat tree");
                     black_box((owner, scene))
                 },
                 criterion::BatchSize::SmallInput,
@@ -72,7 +72,7 @@ fn bench_deep_run_paint(c: &mut Criterion) {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
                         owner.layout_pass().into_paint().run_paint(writer)
                     });
-                    painted.expect("run_paint must succeed on a freshly composited deep chain");
+                    painted.expect("run_paint must succeed on a laid-out deep chain");
                     black_box((owner, scene))
                 },
                 criterion::BatchSize::SmallInput,

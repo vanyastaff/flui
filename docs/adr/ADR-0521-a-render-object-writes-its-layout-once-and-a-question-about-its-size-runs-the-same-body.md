@@ -301,7 +301,7 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: `None`, `Child`, `First`, `Highest` or `Own(fn)`; by default the child's for `One` and `Through`, none for `Many` |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same |
-| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `hit_test_behavior`, `joins_hits_below`, `blocks_hit_slop`, `hit_slop_area` |
+| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`, `blocks_hit_slop`, `hit_slop_area` |
 | `targets` | `pointer_target`, `scroll_target`, `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation`, `metadata` |
 | `regions` | `describe_input_regions`, `REPORTS_INPUT_REGIONS` |
 | `effects` | `paint_effects` |
@@ -318,8 +318,8 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `track` | `track_settled`: the motion the raster may draw alone |
 | `reassemble` | `reassemble`: what a development reload clears in the memory |
 
-The rest have no hook. `Arity`, `ParentData` and the sliver's `child_*_position`, `child_scroll_offset`
-and `calculate_*_offset` follow from the kind of children, the placements and `SliverConstraints`.
+The rest have no hook. `Arity`, `ParentData` and the sliver's
+`calculate_*_offset` follow from the kind of children, the placements and `SliverConstraints`.
 
 `present` gives the matrix and the opacity each child is seen through, and whether hits follow it. It
 runs after a commit and when a field that affects `paint` or `layer` changed, without a layout, so a

@@ -5,6 +5,7 @@
 // one folds `clipAlphaFromTable` to 1.
 
 struct VertexInput {
+    /// The name of a corner (`include/box_parts.wgsl`).
     @location(0) position: vec2<f32>,
 }
 
@@ -26,7 +27,8 @@ struct VertexOutput {
     @location(3) @interpolate(flat) corner_radii: vec4<f32>,
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) stroke_width: f32,
-    @location(6) @interpolate(flat) clip_id: u32,
+    // The slot of the clip table, and `BOX_FLAG_MIDDLE` or none.
+    @location(6) @interpolate(flat) clip_and_flags: vec2<u32>,
     @location(7) clip_place: vec2<f32>,
 }
 
@@ -41,12 +43,23 @@ var<uniform> viewport: Viewport;
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
-    let fringe_device = 1.5;
-    let size_safe = max(instance.bounds.zw, vec2<f32>(1e-6, 1e-6));
-    let expand = vec2<f32>(fringe_device) / size_safe;
-    let exp_pos = vertex.position * (1.0 + 2.0 * expand) - expand;
+    let radii = instance.corner_radii;
+    let width = instance.stroke_width;
+    var middle = roundMiddle(radii, width, BOX_FRINGE);
+    // The scissor clamps each corner by itself, which moves a cut corner of the octagon past
+    // the arc.
+    if !texelScissorHolds(instance.bounds, instance.scissor, viewport.root_origin) {
+        middle = squareMiddle(vec4<f32>(width), radii, radii, BOX_FRINGE);
+    }
+    let corner = boxCorner(
+        vertex.position,
+        instance.bounds.zw,
+        vec4<f32>(1.0, 0.0, 0.0, 1.0),
+        middle,
+        width > 0.0,
+    );
     let device_pos = clampToTexelScissor(
-        exp_pos * instance.bounds.zw + instance.bounds.xy,
+        corner.uv * instance.bounds.zw + instance.bounds.xy,
         instance.scissor,
         viewport.root_origin,
     );
@@ -58,13 +71,13 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.color = instance.color;
     // Recomputed from the clamped position, so the clamp moves no texel's
     // place on the shape.
-    out.uv = (device_pos - instance.bounds.xy) / size_safe;
+    out.uv = (device_pos - instance.bounds.xy) / max(instance.bounds.zw, vec2<f32>(1e-6));
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     out.world_pos = device_pos;
     out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.stroke_width = instance.stroke_width;
-    out.clip_id = instance.clip_id;
+    out.clip_and_flags = vec2<u32>(instance.clip_id, corner.flags);
     return out;
 }
 
@@ -76,6 +89,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // stay apart and keeps its size.
     let band = in.stroke_width > 0.0;
     let derivatives = screenDerivatives(p);
+    let clip_alpha =
+        clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_and_flags.x, in.clip_place);
+    if (in.clip_and_flags.y & BOX_FLAG_MIDDLE) != 0u {
+        return vec4<f32>(in.color.rgb, in.color.a * clip_alpha);
+    }
     let shape = subpixelShape(
         p,
         derivatives,
@@ -88,6 +106,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let normal = sdRoundedBoxNormal(p, half, in.corner_radii);
     let coverage = bandCoverage(dist, in.stroke_width, derivatives, normal);
     let alpha = select(subpixelCoverage(shape, coverage), coverage, band);
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }

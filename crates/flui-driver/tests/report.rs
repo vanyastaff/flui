@@ -254,3 +254,57 @@ fn an_error_reads_into_its_code_with_the_retry_and_effect_it_carries() {
         assert_eq!(error.is_cannot_verify(), cannot_verify, "{row}");
     }
 }
+
+/// A scenario passes for what its checks covered: with none of them verified its own row says so.
+#[test]
+fn a_scenario_with_no_verified_check_is_not_passed() {
+    type Row = (&'static str, Vec<Check>, Verdict, Option<&'static str>);
+    let rows: Vec<Row> = vec![
+        ("no check", vec![], Verdict::CannotVerify, None),
+        (
+            "every check lacks one capability",
+            vec![unsupported("a", "os_input"), unsupported("b", "os_input")],
+            Verdict::CannotVerify,
+            Some("os_input"),
+        ),
+        (
+            "the checks lack different ones",
+            vec![unsupported("a", "os_input"), unsupported("b", "os_capture")],
+            Verdict::CannotVerify,
+            None,
+        ),
+        (
+            "the last check was verified",
+            vec![
+                unsupported("a", "os_input"),
+                unsupported("b", "os_capture"),
+                passed("c"),
+            ],
+            Verdict::Pass,
+            None,
+        ),
+        (
+            "the first check was verified",
+            vec![passed("a"), unsupported("b", "os_input")],
+            Verdict::Pass,
+            None,
+        ),
+    ];
+    for (row, checks, verdict, lacked) in rows {
+        let mut report = Report::new();
+        report.push(passed("another scenario's check"));
+        report.run("scenario", |report| -> Result<(), Error> {
+            for check in checks {
+                report.push(check);
+            }
+            Ok(())
+        });
+        let own = report.checks().last().expect("the scenario's row");
+        assert_eq!(own.outcome.verdict(), verdict, "{row}");
+        let capability = match &own.outcome {
+            Outcome::CannotVerify { capability, .. } => capability.as_deref(),
+            _ => None,
+        };
+        assert_eq!(capability, lacked, "{row}");
+    }
+}

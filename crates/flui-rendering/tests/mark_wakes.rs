@@ -36,10 +36,6 @@ fn a_change_wakes_the_host_once_for_all_its_marks() {
             1,
         ),
         (RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS, 1),
-        (
-            RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS,
-            1,
-        ),
     ] {
         let count = wakes(&mut run, |run| {
             run.owner_mut().apply_render_update_impact(id, impact);

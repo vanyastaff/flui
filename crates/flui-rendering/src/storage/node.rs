@@ -481,19 +481,8 @@ impl RenderNode {
 
     /// Returns true if this node is a relayout boundary.
     ///
-    /// Reads the per-instance `IS_RELAYOUT_BOUNDARY`
-    /// storage flag (set by [`RenderState::compute_relayout_boundary`] during
-    /// layout: `!parent_uses_size || sized_by_parent || constraints.is_tight() || !has_parent`).
-    /// Prior behaviour returned the hardcoded `RenderObject::is_relayout_boundary()`
-    /// trait answer; that value was never consulted in production (zero
-    /// callers via grep) and reflected the type-level default rather than
-    /// runtime layout context.
-    ///
-    /// The trait-level static answer is still available via
-    /// `entry.render_object().is_relayout_boundary()` for the rare callers
-    /// that genuinely want the type-default.
-    ///
-    /// [`RenderState::compute_relayout_boundary`]: crate::storage::RenderState::compute_relayout_boundary
+    /// The node's last layout recorded it
+    /// ([`RenderState::compute_relayout_boundary`](crate::storage::RenderState::compute_relayout_boundary)).
     #[inline]
     pub fn is_relayout_boundary(&self) -> bool {
         with_entry!(self, entry => entry.state().is_relayout_boundary())

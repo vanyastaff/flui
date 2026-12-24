@@ -366,6 +366,8 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
         WindowCommand::RequestAttention(None),
         WindowCommand::ExcludeFromCapture(true),
         WindowCommand::ExcludeFromCapture(false),
+        WindowCommand::KeepScreenOn(true),
+        WindowCommand::KeepScreenOn(false),
     ];
     commands.splice(1..1, position);
     commands

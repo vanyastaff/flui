@@ -108,6 +108,9 @@ pub(crate) struct ChunkRecording {
     pub(super) runs: Vec<CapturedRun>,
     /// The SDF clip every instance and batch was recorded under.
     pub(super) clip: ClipSlot,
+    /// Whether the clip the chunk was recorded under leaves parts of pixels, where a draw was
+    /// recorded by that answer: a stroke takes a depth step where it does (ADR-0481 §1).
+    pub(super) cut: Option<bool>,
     /// The whole device pixels the chunk was recorded at, which every device
     /// position it holds is relative to.
     pub(super) origin: PixelOrigin,
@@ -153,6 +156,13 @@ impl ChunkRecording {
             Some(_) => return None,
         };
         Some(moved.within(scissor))
+    }
+
+    /// Whether the recording under `chain` would hold the same draws: none was recorded by how the
+    /// clip cuts pixels, or `chain` cuts them alike.
+    pub(crate) fn stands_under(&self, chain: &crate::record::clip_chain::ClipChain) -> bool {
+        self.cut
+            .is_none_or(|is_cut| is_cut == chain.has_antialias())
     }
 
     /// The tiles the recording's glyphs lie on, each at its generation.
@@ -572,14 +582,16 @@ impl DrawSegment {
         }
     }
 
-    /// What was appended since `mark`, recorded under `clip` at `origin` and
-    /// placing `glyph_placements`; `None` when it cannot be replayed alone: an
-    /// arena below its mark (the segment was replaced) or an external image
-    /// (its allocation is leased at recording).
+    /// What was appended since `mark`, recorded under `clip` at `origin` and placing
+    /// `glyph_placements`, with `cut` where a draw was recorded by how the clip cuts pixels
+    /// ([`Self::stands_under`](ChunkRecording::stands_under)). `None` when it cannot be replayed
+    /// alone: an arena below its mark (the segment was replaced) or an external image (its
+    /// allocation is leased at recording).
     pub(crate) fn capture_since(
         &self,
         mark: &SegmentMark,
         clip: ClipSlot,
+        cut: Option<bool>,
         origin: PixelOrigin,
         glyph_placements: GlyphPlacements,
     ) -> Option<ChunkRecording> {
@@ -870,6 +882,7 @@ impl DrawSegment {
             textured_mesh_indices: textured_indices,
             runs: captured_runs,
             clip,
+            cut,
             origin,
             farthest: 0.0,
             glyph_placements,
@@ -959,6 +972,7 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         textured_mesh_indices: _,
         runs: _,
         clip: _,
+        cut: _,
         origin: _,
         farthest: _,
         glyph_placements: _,
@@ -1048,6 +1062,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         textured_mesh_indices,
         runs,
         clip: _,
+        cut: _,
         origin: _,
         farthest: _,
         glyph_placements,
@@ -1132,6 +1147,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         textured_mesh_indices,
         runs,
         clip: _,
+        cut: _,
         origin: _,
         farthest: _,
         glyph_placements: _,

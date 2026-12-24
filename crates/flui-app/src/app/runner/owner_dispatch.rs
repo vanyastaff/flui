@@ -934,6 +934,10 @@ fn deliver_owner_turn(turn: OwnerTurn) -> Result<flui_runtime::owner::Delivery, 
         .logical()
         .begin_callback(host.effects())
         .map_err(DispatchError::from)?;
+    if matches!(turn, OwnerTurn::Presentation(_, RuntimeTask::Frame(..))) {
+        host.native()
+            .refresh_stale_text_sizing(host.logical(), host.effects());
+    }
     let result = match turn {
         OwnerTurn::Runtime(dispatcher, operation) => {
             let target = host

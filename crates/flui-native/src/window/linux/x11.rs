@@ -688,6 +688,8 @@ pub(crate) mod support {
         // `UrgencyHint` is of the ICCCM, which any window manager speaks. The
         // protocol keeps no window out of what a client reads of the root.
         capabilities.requests_attention = from_the_window_manager(support.managed());
+        // The server's saver suspended, and the desktop's session asked.
+        capabilities.keeps_screen_on = WindowCapability::Emulated;
         // A Render picture made into a cursor.
         capabilities.cursor_image = Availability::Native;
         capabilities.into_capabilities()
@@ -982,6 +984,7 @@ pub(crate) mod support {
                     sets_icon: Native,
                     requests_attention: Native,
                     excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
+                    keeps_screen_on: WindowCapability::Emulated,
                     reports_presentation: WindowCapability::Absent(
                         CapabilityAbsence::NOT_ON_THIS_DEVICE
                     ),

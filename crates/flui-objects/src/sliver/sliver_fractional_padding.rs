@@ -11,10 +11,7 @@
 //! The layout is [`RenderSliverPadding`]'s for the resolved insets: each
 //! pass resolves them from its constraints and runs that object's layout, so
 //! the two cannot disagree on the geometry. A hit reaches the child at the
-//! paint offset that layout placed it at. The child-position hooks
-//! (`child_main_axis_position`, `child_cross_axis_position`,
-//! `child_scroll_offset`) keep the trait's defaults: nothing in the
-//! repository calls them, positions come from the layout and the hit test.
+//! paint offset that layout placed it at.
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{Axis, EdgeInsets};

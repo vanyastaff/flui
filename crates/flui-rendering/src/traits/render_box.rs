@@ -10,7 +10,7 @@ use crate::{
     protocol::BoxProtocol,
     traits::{HitTestOutcome, PaintEffects, RenderObject},
 };
-use flui_interaction::pointer::{CursorRequest, HitTestBehavior, MouseTrackerAnnotation};
+use flui_interaction::pointer::{CursorRequest, MouseTrackerAnnotation};
 
 // ============================================================================
 // RenderBox Trait with Arity and ParentData
@@ -159,11 +159,6 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     // Hit Testing
     // ========================================================================
 
-    /// Returns the hit test behavior for this render object.
-    fn hit_test_behavior(&self) -> HitTestBehavior {
-        HitTestBehavior::Opaque
-    }
-
     /// Hit tests this render object.
     ///
     /// The default depends on the arity: a leaf is hit inside its own size;
@@ -182,7 +177,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// - Bounds checking via `ctx.is_within_size(w, h)`
     /// - Child testing via `ctx.hit_test_child()`, `ctx.hit_test_child_at_layout_offset()`
     /// - Registering this node as hit via `ctx.register_self_hit_entry()`
-    /// - Transform stack via `ctx.push_offset()`, `ctx.push_transform()`
+    /// - A transform around a child call via `ctx.with_transform()`, `ctx.with_offset()`
     ///
     /// # Default behavior
     ///
@@ -238,19 +233,6 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         (0..ctx.child_count())
             .rev()
             .any(|index| ctx.hit_test_child_at_layout_offset(index))
-    }
-
-    // ========================================================================
-    // Parent Data
-    // ========================================================================
-
-    /// Creates default parent data for a child.
-    ///
-    /// Called when a child is adopted. Override if you need custom
-    /// initialization.
-    #[must_use]
-    fn create_default_parent_data() -> Self::ParentData {
-        Self::ParentData::default()
     }
 
     // ========================================================================
@@ -783,27 +765,14 @@ pub use flui_painting::typography::TextBaseline;
 /// This blanket impl bridges the typed RenderBox API (with Arity/ParentData)
 /// and the protocol-specific `RenderObject<P>` trait needed for storage.
 ///
-/// # Architecture Note
+/// `perform_layout_raw` wraps the walk's erased answers
+/// ([`ErasedBoxLayoutContext`](crate::protocol::ErasedBoxLayoutContext)) in the typed
+/// `BoxLayoutContext<T::Arity, T::ParentData>` and calls [`RenderBox::perform_layout`]. Its
+/// result passes directly to the pipeline; an error supplies no geometry for this request.
 ///
-/// The `perform_layout_raw` body **is** the real bridge — it receives a
-/// protocol-erased `&mut dyn ErasedBoxLayoutContext`, reconstructs a typed
-/// `RawBoxLayoutContext<T::Arity, T::ParentData>` via the in-crate
-/// `RawBoxLayoutContext::from_erased` ctor (`pub(crate)` — see
-/// [`crate::protocol::RawBoxLayoutContext`]), wraps it in a `BoxLayoutContext`
-/// (the rich ergonomic wrapper), and calls
-/// [`RenderBox::perform_layout`]. Its result passes directly to the pipeline;
-/// an error supplies no geometry for this request.
-///
-/// This method used to return `*self.size()` as a no-op placeholder,
-/// which demonstrably returned `Size::ZERO` for fresh boxes. The real
-/// bridge is now live.
-///
-/// `hit_test_raw` is a live bridge too: it wraps the driver's child
-/// recursion in a typed `BoxHitTestContext` and calls `RenderBox::hit_test`
-/// — see its own doc for the ctx-level transform-stack handoff to the
-/// driver. `paint_raw` is the live paint bridge: it wraps the pipeline's
-/// `FragmentRecorder` in the typed `PaintContext<T::Arity>` and calls
-/// `RenderBox::paint`.
+/// `hit_test_raw` wraps the driver's child recursion in a typed `BoxHitTestContext` and
+/// calls `RenderBox::hit_test`; `paint_raw` wraps the pipeline's `FragmentRecorder` in the
+/// typed `PaintContext<T::Arity>` and calls `RenderBox::paint`.
 ///
 /// Note: This requires T to also implement Inspect since `RenderObject<P>`
 /// requires it.
@@ -815,26 +784,8 @@ where
         &mut self,
         ctx: &mut <BoxProtocol as crate::protocol::Protocol>::ErasedLayoutContext<'_>,
     ) -> crate::error::RenderResult<Size> {
-        // The real bridge.
-        //
-        // The pipeline / `RenderEntry::layout_leaf_only` hands us a
-        // `&mut dyn ErasedBoxLayoutContext` (the GAT for `BoxProtocol`
-        // resolves to exactly this). We reconstruct a typed
-        // `RawBoxLayoutContext<T::Arity, T::ParentData>` via the `from_erased`
-        // ctor (Proxy storage that delegates child ops back through the
-        // erased trait), wrap it in the ergonomic `BoxLayoutContext` so
-        // user widgets get nice helpers, and call `T::perform_layout`.
-        //
-        // `T::perform_layout` returns `RenderResult<Size>` — a missing
-        // completion is a compile error, not a runtime `ContractViolation`.
-        //
-        // `catch_unwind` in `RenderEntry::layout_leaf_only` is retained
-        // only for genuine third-party panics (panic! / unwrap in user
-        // widget code) which still surface as `RenderError::Poisoned`.
-        let typed_inner =
-            crate::protocol::RawBoxLayoutContext::<T::Arity, T::ParentData>::from_erased(ctx);
         let mut layout_ctx =
-            crate::context::BoxLayoutContext::<T::Arity, T::ParentData>::new(typed_inner);
+            crate::context::BoxLayoutContext::<T::Arity, T::ParentData>::from_erased(ctx);
         T::perform_layout(self, &mut layout_ctx)
     }
 
@@ -903,34 +854,13 @@ where
             Option<flui_foundation::geometry::Matrix4>,
         ) -> bool,
     ) -> HitTestOutcome {
-        // The hit-test bridge: wrap the driver's child recursion in
-        // the typed, arity-gated BoxHitTestContext and call the user's
-        // RenderBox::hit_test. Same shape as the paint bridge — no GAT
-        // erasure needed, the position/callback types are concrete.
-        // `size` is the node's committed `RenderState` geometry, threaded
-        // by the driver so the default bounds gate reads
-        // `ctx.is_within_own_size()` (2B field dedup).
-        //
-        // `hit_child`'s third parameter is the ctx-level transform stack's
-        // accumulated forward transform at call time (`RawBoxHitTestContext::
-        // local_transform_for_driver`) — `ctx.push_offset`/`push_transform`/
-        // `with_transform` push onto that stack, and the driver folds it
-        // into `HitTestEntry.transform` for exactly the scoped recursive
-        // call (see `RenderObject::hit_test_raw`'s doc and
-        // `crate::context::HitTestContext`'s "Ctx-level pushes ARE
-        // forwarded to the driver" doc). `RawBoxHitTestContext` itself never talks
-        // to the driver directly; it only accumulates the stack and hands
-        // the top-of-scope composition to `hit_child` on every call.
-        //
-        // `child_rects` reaches the typed context, whose
-        // `hit_test_children_in_sequence` searches it (ADR-0440).
-        let inner =
-            crate::protocol::RawBoxHitTestContext::<T::Arity, T::ParentData>::with_child_callback(
-                position, hit_child,
-            )
-            .with_child_rects(child_rects);
-        let mut ctx =
-            crate::context::BoxHitTestContext::new(inner, size).with_child_count(child_count);
+        let mut ctx = crate::context::BoxHitTestContext::<T::Arity, T::ParentData>::new(
+            position,
+            size,
+            child_count,
+            child_rects,
+            hit_child,
+        );
         let blocks_below = T::hit_test(self, &mut ctx);
         HitTestOutcome {
             pointer_target: ctx.self_hit_pointer_target(),

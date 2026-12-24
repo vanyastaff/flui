@@ -32,6 +32,7 @@ mod frame_partitions;
 mod gesture_alternatives;
 mod gesture_settings;
 mod interactive_viewer;
+mod keep_screen_on;
 mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;

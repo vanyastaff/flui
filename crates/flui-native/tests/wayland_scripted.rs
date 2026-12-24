@@ -10,7 +10,8 @@
 //! Its own harness: the cursor theme the host draws from is the harness's own
 //! (one written into a private directory and named in the process's
 //! environment before any thread starts), so a case knows the size of every
-//! image the theme gives. Nothing else is needed: the compositor is a thread
+//! image the theme gives. The session bus it names is private too (none
+//! without a `dbus-daemon`). Nothing else is needed: the compositor is a thread
 //! of the case, and libwayland-client and libxkbcommon are loaded as the host
 //! loads them.
 
@@ -18,6 +19,14 @@ fn main() {
     #[cfg(target_os = "linux")]
     cases::main();
 }
+
+// The session bus the host's services are asked over.
+#[cfg(target_os = "linux")]
+#[path = "support/desktop_session.rs"]
+mod desktop_session;
+#[cfg(target_os = "linux")]
+#[path = "support/private_bus.rs"]
+mod private_bus;
 
 #[cfg(target_os = "linux")]
 mod cases {
@@ -45,10 +54,13 @@ mod cases {
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
         Attention, Availability, FrameRequest, IconImage, PlatformInput, SettledFrames,
-        SwapChainStatistics, WindowCommand, WindowIcon, WindowOptions,
+        SwapChainStatistics, WindowCapability, WindowCommand, WindowIcon, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
+
+    use crate::desktop_session::SessionSaver;
+    use crate::private_bus::PrivateBus;
 
     /// The cursor theme the harness writes and names.
     const THEME: &str = "flui-scripted";
@@ -59,7 +71,8 @@ mod cases {
     pub(super) fn main() {
         let theme = tempfile::tempdir().expect("a directory for the cursor theme");
         write_theme(theme.path());
-        name_theme(theme.path());
+        let bus = PrivateBus::start();
+        name_session(theme.path(), bus.as_ref());
         let arguments = libtest_mimic::Arguments::from_args();
         let trials = [
             (
@@ -193,6 +206,10 @@ mod cases {
                 "a_window_asks_for_attention_with_a_token_that_names_no_input",
                 a_window_asks_for_attention_with_a_token_that_names_no_input,
             ),
+            (
+                "a_window_keeps_its_output_from_idling",
+                a_window_keeps_its_output_from_idling,
+            ),
         ]
         .into_iter()
         .map(|(name, case)| {
@@ -203,23 +220,27 @@ mod cases {
         })
         .collect();
         let conclusion = libtest_mimic::run(&arguments, trials);
-        drop(theme);
+        drop((theme, bus));
         conclusion.exit();
     }
 
-    /// Name `directory`'s theme for the process: its path, its name and its
-    /// size at scale one.
+    /// Name `directory`'s theme for the process, its path, its name and its
+    /// size at scale one, and its session `bus`.
     #[expect(
         unsafe_code,
-        reason = "the harness names its cursor theme in the environment before any thread starts"
+        reason = "the harness names its theme and its bus in the environment before any thread starts"
     )]
-    fn name_theme(directory: &std::path::Path) {
+    fn name_session(directory: &std::path::Path, bus: Option<&PrivateBus>) {
         // SAFETY: `main` calls this first, before the process starts any
         // thread, so nothing reads or writes the environment meanwhile.
         unsafe {
             std::env::set_var("XCURSOR_PATH", directory);
             std::env::set_var("XCURSOR_THEME", THEME);
             std::env::set_var("XCURSOR_SIZE", "24");
+            match bus {
+                Some(bus) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus.address()),
+                None => std::env::remove_var("DBUS_SESSION_BUS_ADDRESS"),
+            }
         }
     }
 
@@ -653,6 +674,65 @@ mod cases {
         hears("the activation alone", &[false, false, true]);
         ask(WindowCommand::Activate);
         hears("nothing between the two", &[false, false, true, true]);
+    }
+
+    /// A window keeps its screen on by one inhibitor on its surface, however
+    /// often it is told to, and the inhibitor goes at the window's word or
+    /// with the window. A compositor without the protocol leaves the screen to
+    /// the desktop's session, which the window says.
+    ///
+    /// Red-check: keep the inhibitor past the close.
+    fn a_window_keeps_its_output_from_idling() {
+        let lit = |session: &Session| session.window.state().capabilities.keeps_screen_on();
+        let session = Session::open(
+            Offer::default().idle_inhibit(),
+            WindowOptions::default().title("a film"),
+        );
+        assert_eq!(lit(&session), WindowCapability::Native);
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let keep = |on| {
+            session
+                .window
+                .admit_and_apply(WindowCommand::KeepScreenOn(on))
+                .expect("the compositor inhibits idling");
+            let expected = u32::from(on);
+            session.heard_until("the inhibitor", |heard| heard.inhibitors == expected);
+        };
+        for on in [true, true, false, true] {
+            keep(on);
+        }
+        session
+            .window
+            .admit_and_apply(WindowCommand::Close)
+            .expect("the window closes");
+        session.heard_until("no inhibitor of a closed window", |heard| {
+            heard.inhibitors == 0
+        });
+        assert_eq!(session.compositor.heard().errors, []);
+        drop(session);
+
+        // A compositor that inhibits nothing leaves it to the desktop's session.
+        let without = Session::open(Offer::default(), WindowOptions::default().title("a film"));
+        assert_eq!(lit(&without), WindowCapability::Emulated);
+        let Some(desktop) = SessionSaver::serve() else {
+            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+            return;
+        };
+        for (command, heard) in [
+            (WindowCommand::KeepScreenOn(true), 1),
+            (WindowCommand::Close, 2),
+        ] {
+            without
+                .window
+                .admit_and_apply(command)
+                .expect("the session is asked");
+            without.turn_until("the desktop's session to hear of it", |_| {
+                desktop.heard().len() == heard
+            });
+        }
+        assert_eq!(desktop.heard()[1], "uninhibit 1");
     }
 
     /// A compositor that takes no icons (`xdg-toplevel-icon`) shows its desktop

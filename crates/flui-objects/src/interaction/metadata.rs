@@ -181,10 +181,6 @@ impl RenderBox for RenderMetadata {
 
     // paint: default pass-through (splices the child in order).
 
-    fn hit_test_behavior(&self) -> HitTestBehavior {
-        self.behavior
-    }
-
     /// Hand the payload to every hit that lands here.
     ///
     /// This is what makes the node findable: the searcher walks a hit path it

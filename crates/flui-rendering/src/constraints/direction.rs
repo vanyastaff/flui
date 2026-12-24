@@ -82,16 +82,6 @@ impl GrowthDirection {
         }
     }
 
-    /// Applies growth direction to an integer value.
-    #[inline]
-    #[must_use]
-    pub const fn apply_to_i32(self, value: i32) -> i32 {
-        match self {
-            GrowthDirection::Forward => value,
-            GrowthDirection::Reverse => -value,
-        }
-    }
-
     /// Applies growth direction to an axis direction.
     ///
     /// Forward growth keeps the axis direction, while reverse growth uses its
@@ -114,16 +104,6 @@ impl GrowthDirection {
         match self {
             GrowthDirection::Forward => 1.0,
             GrowthDirection::Reverse => -1.0,
-        }
-    }
-
-    /// Returns the directional multiplier as an integer.
-    #[inline]
-    #[must_use]
-    pub const fn multiplier_i32(self) -> i32 {
-        match self {
-            GrowthDirection::Forward => 1,
-            GrowthDirection::Reverse => -1,
         }
     }
 }

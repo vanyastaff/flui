@@ -1236,8 +1236,8 @@ marks nothing but itself is published in its frame.
 
 ### The hit-test path is driver-owned; the protocol carries no result accumulator
 
-**Choice:** `Protocol::HitResult` and `Protocol::HitEntry` are vocabulary only. There is no
-`ctx.result()`, `result_mut()`, `add_hit(entry)` or `add_self(id)`: the driver
+**Choice:** a hit-test context lends no result to write into: no `ctx.result()`, `result_mut()`,
+`add_hit(entry)` or `add_self(id)`. The driver
 (`PipelineOwner`'s hit-test walk) owns the path and builds each entry from the node's own
 `RenderId`. A render object says it was hit by returning `true`, or calls
 `ctx.register_self_hit_entry()` to appear in the path without blocking what is behind it.
@@ -2044,7 +2044,7 @@ control, checking published extents and the cached items' committed geometry.
 
 **Rule:** the pipeline lays a node out through one of two entries, chosen by whether the object can have children.
 
-**Choice:** [`PipelineOwner::layout_dirty_root`](src/pipeline/owner/layout.rs) is the pipeline's dispatcher for a node that can have children: it enters each node through `SubtreeArena` ([`layout_subtree_borrowed`](src/pipeline/owner/subtree_arena.rs)), builds a typed `RawBoxLayoutContext` with the children and the child-layout callback, and calls `perform_layout_raw` through the erased view. `RenderEntry::layout_leaf_only` ([`src/storage/entry.rs`](src/storage/entry.rs)) lays out a leaf from its constraints, the text context and `has_parent`; the pipeline uses it for pure-leaf objects and the test harness drives it directly. `RenderEntry` has no `clear_needs_*` forwarders: a caller clears a dirty flag through `entry.state().clear_needs_*()`, so `RenderState` is the one surface that writes the flags.
+**Choice:** [`PipelineOwner::layout_dirty_root`](src/pipeline/owner/layout.rs) is the pipeline's dispatcher for a node that can have children: it enters each node through `SubtreeArena` ([`layout_subtree_borrowed`](src/pipeline/owner/subtree_arena.rs)), hands `perform_layout_raw` the walk's answers as `ErasedBoxLayoutContext`: the children, their parent data and the child-layout callback. `RenderEntry::layout_leaf_only` ([`src/storage/entry.rs`](src/storage/entry.rs)) lays out a leaf from its constraints, the text context and `has_parent`; the pipeline uses it for pure-leaf objects and the test harness drives it directly. `RenderEntry` has no `clear_needs_*` forwarders: a caller clears a dirty flag through `entry.state().clear_needs_*()`, so `RenderState` is the one surface that writes the flags.
 
 ### `PipelineOwner::counters` are monotonic totals; a frame driver differences them
 

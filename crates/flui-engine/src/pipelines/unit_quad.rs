@@ -1,8 +1,10 @@
-//! Shared unit-quad instanced pipeline constructors and Early-Z depth states.
+//! Shared constructors of the instanced pipelines that draw a quad or a box, and Early-Z depth
+//! states.
 //!
-//! Every instanced 2D primitive pipeline (rectangles, circles, arcs, textures,
-//! glyphs, gradients, analytical shadows) shares the unit-quad vertex buffer
-//! in slot 0 and binds its per-primitive instance layout in slot 1.
+//! Every instanced 2D primitive pipeline (rectangles, circles, arcs, textures, glyphs, gradients,
+//! analytical shadows) reads corners from the vertex buffer in slot 0 and its per-primitive
+//! instance layout in slot 1. A draw chooses by its indices between the unit square and the two
+//! parts of a box (`replay/quad.rs`).
 
 use crate::device::{
     pipeline_descriptor::{PipelineDescriptor, Stage},
@@ -72,7 +74,7 @@ pub(crate) struct QuadPipelineSpec<'a> {
     pub(crate) shader_label: &'a str,
     pub(crate) pipeline_label: &'a str,
     /// WGSL source with `vertex_entry` and `fragment_entry` over the shared
-    /// unit-quad vertex layout (slot 0) and one instance buffer (slot 1).
+    /// corner layout (slot 0) and one instance buffer (slot 1).
     pub(crate) shader_source: ShaderText,
     pub(crate) vertex_entry: &'static str,
     pub(crate) fragment_entry: &'static str,

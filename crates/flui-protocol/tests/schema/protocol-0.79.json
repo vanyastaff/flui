@@ -2357,9 +2357,6 @@
           "format": "double",
           "type": "number"
         },
-        "stripes": {
-          "$ref": "#/$defs/DisplayStripes"
-        },
         "usable": {
           "items": {
             "format": "double",
@@ -2449,38 +2446,6 @@
           },
           "required": [
             "failed"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "DisplayStripes": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "side_by_side": {
-              "$ref": "#/$defs/StripeOrder"
-            }
-          },
-          "required": [
-            "side_by_side"
-          ],
-          "type": "object"
-        },
-        {
-          "const": "not_side_by_side",
-          "type": "string"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "absent": {
-              "$ref": "#/$defs/Absence"
-            }
-          },
-          "required": [
-            "absent"
           ],
           "type": "object"
         }
@@ -7100,6 +7065,9 @@
         "keeps_on_top": {
           "$ref": "#/$defs/Capability"
         },
+        "keeps_screen_on": {
+          "$ref": "#/$defs/Capability"
+        },
         "locks_cursor": {
           "$ref": "#/$defs/Capability"
         },
@@ -7514,16 +7482,6 @@
           "type": [
             "number",
             "null"
-          ]
-        },
-        "text_smoothing": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TextSmoothing"
-            },
-            {
-              "type": "null"
-            }
           ]
         },
         "text_weight": {
@@ -9791,16 +9749,6 @@
           "type": [
             "number",
             "null"
-          ]
-        },
-        "text_smoothing": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TextSmoothing"
-            },
-            {
-              "type": "null"
-            }
           ]
         },
         "text_weight": {
@@ -12700,18 +12648,6 @@
         }
       ]
     },
-    "StripeOrder": {
-      "oneOf": [
-        {
-          "const": "rgb",
-          "type": "string"
-        },
-        {
-          "const": "bgr",
-          "type": "string"
-        }
-      ]
-    },
     "SubscribeParams": {
       "properties": {
         "events": {
@@ -13091,38 +13027,6 @@
           },
           "required": [
             "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "TextSmoothing": {
-      "oneOf": [
-        {
-          "const": "grayscale",
-          "type": "string"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "subpixel": {
-              "properties": {
-                "order": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/StripeOrder"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "type": "object"
-            }
-          },
-          "required": [
-            "subpixel"
           ],
           "type": "object"
         }

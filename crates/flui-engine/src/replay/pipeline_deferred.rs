@@ -523,7 +523,7 @@ mod tests {
         replay::pipeline_set::PipelineSet,
         resources::texture_cache::TexelRoute,
         shaders::ShaderText,
-        shaders::keys::{COEFFICIENT_MODES, PipelineKey},
+        shaders::keys::{BlendSources, PipelineKey},
         tests::support,
     };
 
@@ -571,7 +571,12 @@ mod tests {
         for (features, (of_shape, of_gradient)) in DEVICES.into_iter().zip([(7, 6), (15, 7)]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let mut set = support::pipeline_set(&device, FORMAT);
-            let modes = COEFFICIENT_MODES.map(PipelineKey::with_blend);
+            let sources = BlendSources::of(&device);
+            let in_place = || {
+                let modes = flui_painting::testing::EVERY_BLEND_MODE.iter().copied();
+                modes.filter(|mode| sources.draws_in_place(*mode))
+            };
+            let modes = in_place().map(PipelineKey::with_blend);
             for key in std::iter::once(PipelineKey::opaque()).chain(modes) {
                 for geometry in MESHES {
                     let _ =
@@ -580,7 +585,7 @@ mod tests {
             }
             let drawn =
                 |mode: &BlendMode| !crate::pipelines::variants::needs_portable(&device, *mode);
-            for mode in COEFFICIENT_MODES.into_iter().filter(drawn) {
+            for mode in in_place().filter(drawn) {
                 for kind in GradientKind::ALL {
                     let _ = set.gradient(&device, kind, mode, Samples::One, PassDepth::None);
                 }

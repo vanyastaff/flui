@@ -116,6 +116,12 @@ a frame; until a frame publishes the value, the presentation owes it
 frame that paints nothing still publishes (`owes_publication`). The scene differ damages the whole
 frame when the background changes, since the retained image holds the old one.
 
+A host that shows a part of the window no frame reaches gives it the same colour. The one that does
+is iOS: while a screen turns, the view's layer is animated from the old size and the layer the
+frames draw into already has the new one, and the `UIWindow` shows around the view. The composition
+root passes the colour of the frame just shown (`HostWindow::set_uncovered_color`); before the first
+frame the window keeps the launch screen's.
+
 ### §2. Every clear reads the frame's value
 
 `frame::protocol::BACKGROUND` and `background_clear_value` go. The full clear, the offscreen and

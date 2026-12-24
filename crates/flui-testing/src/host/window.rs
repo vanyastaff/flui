@@ -168,6 +168,7 @@ pub(super) struct KitChrome {
     frame: flui_platform::WindowFrame,
     mode: flui_platform::WindowMode,
     pub(super) close_requests: usize,
+    screen_kept_on: bool,
     /// Whether the state changed since the host last told the UI runtime.
     pub(super) unobserved: bool,
     /// The instant the window was asked for a frame at and the host has not
@@ -183,9 +184,9 @@ impl HeadlessWindow {
         self.capabilities
     }
 
-    /// The commands a window honours: its frame and its mode, which have no
-    /// window system to refuse them, and every cursor, an application's image
-    /// included, as a desktop window shows it; published, as a host's first
+    /// The commands a window honours: its frame, its mode and a screen that
+    /// stays on, which have no window system to refuse them, and every cursor,
+    /// an application's image included, as a desktop window shows it; published, as a host's first
     /// snapshot is. The reports a test asks for are added by its builders,
     /// and [`without_cursor_images`](Self::without_cursor_images) takes the
     /// images away.
@@ -196,6 +197,7 @@ impl HeadlessWindow {
         capabilities.app_title_bar = Native;
         capabilities.minimizes = Native;
         capabilities.maximizes = Native;
+        capabilities.keeps_screen_on = Native;
         capabilities.cursor_image = flui_platform::Availability::Native;
         Self::publish(capabilities)
     }
@@ -223,6 +225,11 @@ impl HeadlessWindow {
         match command {
             flui_platform::WindowCommand::SetFrame(frame) => chrome.frame = frame,
             flui_platform::WindowCommand::SetMode(mode) => chrome.mode = mode,
+            // No fact of the snapshot, so the window is where it was.
+            flui_platform::WindowCommand::KeepScreenOn(on) => {
+                chrome.screen_kept_on = on;
+                return Ok(());
+            }
             other => {
                 return Err(flui_platform::ApplyError::failed(format!(
                     "the headless window does not carry out {other:?}"
@@ -258,6 +265,13 @@ impl HeadlessWindow {
     #[must_use]
     pub fn close_requests(&self) -> usize {
         self.chrome.borrow().close_requests
+    }
+
+    /// Whether the window keeps its screen on, as its widgets last asked
+    /// ([`WindowHandle::keep_screen_on`](flui_view::WindowHandle::keep_screen_on)).
+    #[must_use]
+    pub fn keeps_screen_on(&self) -> bool {
+        self.chrome.borrow().screen_kept_on
     }
 
     /// Every timed frame request the window took

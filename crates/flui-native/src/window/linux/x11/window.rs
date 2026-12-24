@@ -105,6 +105,7 @@ mod platform_window;
 mod present_events;
 mod resize;
 mod room;
+mod screen;
 mod surface;
 mod sync;
 mod windows;
@@ -135,6 +136,7 @@ use x11rb::protocol::xproto::{
 
 use self::normal_place::{NormalPlace, resized};
 use self::present_events::PresentEvents;
+use self::screen::LitScreen;
 use self::sync::SyncCounters;
 use super::mode::{
     LevelAtoms, NetWmState, NetWmStateAtoms, WmState, level_of, mode_flags, with_mode,
@@ -158,6 +160,7 @@ use crate::owner::linux::x11::{
 };
 use crate::owner::window_delivery::{NativeFate, Publication, WindowDelivery};
 use crate::window::desktop::DisplayFrame;
+use crate::window::screen_on::ScreenOn;
 use crate::window::state::{
     Published, ReportedFacts, Sample, SampledGeometry, WindowStateCell, mode_of, not_carried_out,
 };
@@ -527,6 +530,9 @@ pub struct X11Window {
     /// it was half way through changing, where no handler may run. The next
     /// read that may announce tells the handler.
     unannounced: Cell<bool>,
+    /// What keeps the window's screen on; `None` in it where the platform is
+    /// gone.
+    screen_on: ScreenOn<Option<LitScreen>>,
     closed: Cell<bool>,
     /// Where the X window is in its end.
     native: Cell<NativeWindow>,
@@ -1531,6 +1537,7 @@ impl X11Window {
             NativeWindow::Live => true,
             NativeWindow::DestroyedByServer => false,
         };
+        self.screen_on.let_go();
         let connection = Arc::clone(&self.connection);
         let xid = self.xid;
         // The counters are this connection's, which the server keeps until it

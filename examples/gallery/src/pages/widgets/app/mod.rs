@@ -1,0 +1,13 @@
+//! Widgets that speak for the application to the system around it.
+
+use crate::page::{Family, Page};
+
+mod keep_screen_on;
+
+/// The family's heading on the home and its pages, in the order the home lists them.
+pub(super) const FAMILY: Family = Family {
+    title: "Application",
+    pages: PAGES,
+};
+
+const PAGES: &[&Page] = &[&keep_screen_on::PAGE];

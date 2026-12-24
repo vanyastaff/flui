@@ -188,6 +188,8 @@ mod owner_sampling;
 mod quit_consultation;
 #[path = "contracts/recovered_panic_context.rs"]
 mod recovered_panic_context;
+#[path = "contracts/resumed_text_frame.rs"]
+mod resumed_text_frame;
 #[path = "contracts/session_end_report.rs"]
 mod session_end_report;
 #[path = "contracts/session_end_steps.rs"]

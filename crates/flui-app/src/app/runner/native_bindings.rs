@@ -318,6 +318,25 @@ impl NativeBindings {
         }
     }
 
+    /// Before a frame: `NativeTextSizing::refresh_stale` of each window that has one.
+    pub(super) fn refresh_stale_text_sizing(
+        &self,
+        logical: &flui_runtime::owner::OwnerHost,
+        effects: &dyn flui_runtime::owner::OwnerEffects,
+    ) {
+        if self.0.text_sizing.borrow().is_empty() {
+            return;
+        }
+        let entries = self.0.text_sizing.borrow().clone();
+        for entry in entries {
+            if let Ok(dispatcher) = logical.presentation_dispatcher(entry.address()) {
+                entry.refresh_stale(&dispatcher, effects, || {
+                    self.contains_address(entry.address())
+                });
+            }
+        }
+    }
+
     pub(super) fn resolve_text_sizing(
         &self,
         frontier: flui_runtime::owner::TextSizingFrontier,

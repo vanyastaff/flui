@@ -379,13 +379,12 @@ impl PipelineOwner {
                     return false;
                 }
                 // `local_transform` is the object's own FORWARD (paint-direction)
-                // transform, accumulated by its ctx-level `push_transform`/
-                // `push_offset` calls (`RawBoxHitTestContext::composed_transform`).
+                // transform, composed of the scopes (`with_transform`, `with_offset`) its
+                // `BoxHitTestContext` holds open around this child call.
                 // `with_paint_transform` pushes its INVERSE onto the shared
                 // `HitTestResult`, matching every other forward-transform push
-                // in this walk (`hit_test_transform` above, the follower offset).
-                // Scoped to exactly this one child recursion — the ctx that accumulated it already
-                // scoped the push/pop to the same call.
+                // in this walk (`hit_test_transform` above, the follower offset),
+                // for exactly this one child recursion.
                 let mut dispatch_child =
                     |result: &mut flui_interaction::pointer::HitTestResult| -> bool {
                         if child_node.as_sliver().is_some() {
@@ -761,11 +760,9 @@ impl PipelineOwner {
         let entries_before = result.len();
         let mut hit_child = |index: usize,
                              override_pos: Option<MainAxisPosition>,
-                             // The sliver protocol's ctx-level transform stack is a
-                             // permanent no-op (`RawSliverHitTestContext::push_transform`) —
-                             // this is threaded only for signature uniformity with
-                             // the shared `RenderObject::hit_test_raw` trait method
-                             // and is always `None`.
+                             // A sliver places its children along the main axis and
+                             // opens no transform of its own, so this is always `None`:
+                             // the shared `RenderObject::hit_test_raw` carries it for boxes.
                              _local_transform: Option<Matrix4>|
          -> bool {
             if hole {

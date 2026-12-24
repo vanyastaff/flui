@@ -639,10 +639,7 @@ impl DirtyTracker {
     /// Drains the mid-phase side queue into the active `dirty` set.
     ///
     /// Called by [`Self::exit_phase`] at the end of every phase (success and
-    /// error paths alike). Also available for external callers that need to
-    /// drain mid-marks between phase invocations without going through the full
-    /// phase-exit flow (e.g., the `PipelineOwner::drain_mid_layout_marks` API
-    /// used by `flui-app` and integration tests).
+    /// error paths alike).
     ///
     /// Returns the total entries moved across every set (informational).
     ///

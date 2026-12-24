@@ -181,23 +181,6 @@ impl SliverConstraints {
         }
     }
 
-    /// Checks if constraints are already rounded for caching.
-    ///
-    /// More efficient than comparing with `round_for_cache()` as it checks
-    /// each field individually without allocation.
-    #[inline]
-    #[must_use]
-    pub fn is_rounded_for_cache(&self) -> bool {
-        is_normalized(self.scroll_offset)
-            && is_normalized(self.preceding_scroll_extent)
-            && is_normalized(self.overlap)
-            && is_normalized(self.remaining_paint_extent)
-            && is_normalized(self.cross_axis_extent)
-            && is_normalized(self.viewport_main_axis_extent)
-            && is_normalized(self.remaining_cache_extent)
-            && is_normalized(self.cache_origin)
-    }
-
     // ============================================================================
     // VIEWPORT QUERIES
     // ============================================================================
@@ -306,16 +289,6 @@ fn round_to_hundredths_runtime(value: f64) -> f64 {
         (value * 100.0).round() / 100.0
     } else {
         value
-    }
-}
-
-/// Checks if value is already normalized to hundredths precision.
-#[inline]
-fn is_normalized(value: f64) -> bool {
-    if value.is_finite() {
-        value == round_to_hundredths_runtime(value)
-    } else {
-        true // Infinity/NaN are "normalized"
     }
 }
 

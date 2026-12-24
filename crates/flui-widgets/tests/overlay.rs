@@ -86,7 +86,12 @@ fn stack_element(harness: &mut Harness, overlay_element: ElementId) -> ElementId
 fn layer_elements(harness: &mut Harness) -> Vec<ElementId> {
     let root = harness.root();
     let stack = stack_element(harness, root);
-    harness.children_of(stack)
+    // Each stands in a scope that says whether an opaque one covers it.
+    let scopes = harness.children_of(stack);
+    scopes
+        .into_iter()
+        .map(|scope| harness.only_child(scope))
+        .collect()
 }
 
 fn layer_count(harness: &mut Harness) -> usize {
