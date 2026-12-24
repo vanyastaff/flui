@@ -30,13 +30,14 @@ fn write_trace(dir: &Path, rows: &[Value]) {
     std::fs::create_dir_all(trace.join("evidence")).expect("a directory");
     let tree = |nodes: Vec<Value>| json!({ "truncated": false, "nodes": nodes }).to_string();
     let window = || node(0, "e1", "window", json!({ "window": "w1" }));
-    let buy = |actions: Value| {
-        let more = json!({ "name": "Buy", "actions": actions });
+    let buy = |actions: Value, x: i32| {
+        let rect = json!({ "x": x, "y": 0, "width": 9, "height": 9 });
+        let more = json!({ "name": "Buy", "actions": actions, "rect": rect });
         node(1, "e4", "button", more)
     };
     let before = tree(vec![
         window(),
-        buy(json!(["invoke", "focus"])),
+        buy(json!(["invoke", "focus"]), 0),
         node(1, "e5", "label", json!({ "name": "Count: 0" })),
         node(1, "e6", "label", json!({ "name": "Sale\u{202e}" })),
         node(
@@ -48,7 +49,7 @@ fn write_trace(dir: &Path, rows: &[Value]) {
     ]);
     let after = tree(vec![
         window(),
-        buy(json!(["invoke"])),
+        buy(json!(["invoke"]), 1),
         node(1, "e5", "label", json!({ "name": "Count: 1" })),
         node(
             1,

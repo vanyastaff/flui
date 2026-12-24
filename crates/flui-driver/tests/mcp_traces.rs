@@ -15,7 +15,6 @@ use flui_driver::protocol::session::ClientRole;
 use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot};
 use flui_driver::testing::{AfterLines, Reply, ScriptedAgent};
 use flui_driver::trace::{CodegenOptions, Trace, TraceOptions, TraceSummary, codegen};
-use flui_foundation::sync::CrossThreadMutex;
 use serde_json::{Value, json};
 
 use crate::mcp::{Client, app, cancelled, is_another_run, process_by, run, tap_by_name};
@@ -501,13 +500,7 @@ fn a_trace_that_fails_is_told_at_once_and_ends_no_call() {
         ..Grant::default()
     };
     let mut shade = 0;
-    let looks = Arc::new(CrossThreadMutex::new(0));
-    let looked = Arc::clone(&looks);
     let app = app(move |name, params| match name {
-        "window.snapshot" => {
-            *looked.lock() += 1;
-            answer(name, params)
-        }
         "window.screenshot" => {
             // The trace writes no picture that it holds already.
             shade += 1;
@@ -534,11 +527,8 @@ fn a_trace_that_fails_is_told_at_once_and_ends_no_call() {
     assert!(why.contains("mcp-1.flui-trace"), "{why}");
     assert!(opening(&shot["result"]).contains(why.as_str()), "{shot}");
 
-    let looks_until_then = *looks.lock();
-    assert_eq!(looks_until_then, 2, "before the first tap and after it");
     let tapped = client.call("element_tap", tap());
     assert_eq!(tapped["isError"], false, "{tapped}");
-    assert_eq!(*looks.lock(), looks_until_then, "a look nobody keeps");
     let kept = Arc::clone(&client.kept);
     drop(client);
     assert_eq!(kept.lock().len(), 1, "it is told once");

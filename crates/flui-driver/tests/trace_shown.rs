@@ -9,6 +9,7 @@ use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::method::{self, Method as _};
+use flui_driver::protocol::report::Report;
 use flui_driver::protocol::snapshot::SNAPSHOT_NODES;
 use flui_driver::protocol::window::{Pixels, Screenshot};
 use flui_driver::testing::{Reply, ScriptedAgent};
@@ -367,6 +368,64 @@ fn a_look_the_app_refuses_is_not_taken_for_the_last_one() {
     }
     let gaps = trace.rows().iter().any(|row| matches!(row, Row::Gap(_)));
     assert!(!gaps, "the trace lost nothing it was given");
+
+    // Nor is another window shown for it.
+    let dir = trace_dir(&root, "refused-of-two");
+    let mut app = App::new();
+    (app.lock().windows, app.lock().is_busy) = (vec!["w1", "w2"], true);
+    let trace = record(&mut app.driver, &dir, TraceOptions::new(&dir), |driver| {
+        driver.call_value("clock.set", json!({ "window": "w2" }))?;
+        Ok(())
+    });
+    let before = trace.steps()[0].before.expect("the window it was");
+    assert_eq!(before.window.to_string(), "w2");
+}
+
+/// An act on a window that has closed is shown in the trace's own, each time it is tried: what the
+/// window showed while it was open is not what the act met.
+#[test]
+fn an_act_on_a_closed_window_is_shown_in_the_one_that_is_there() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "gone");
+    let mut app = App::new();
+    app.lock().windows = vec!["w1", "w2"];
+    let screen = Arc::clone(&app.screen);
+    let trace = record(&mut app.driver, &dir, TraceOptions::new(&dir), |driver| {
+        let act = json!({ "window": "w2" });
+        driver.call_value("clock.set", act.clone())?;
+        screen.lock().windows.pop();
+        for _ in 0..2 {
+            let refused = driver.call_value("clock.set", act.clone());
+            assert!(matches!(refused, Err(Error::Gone { .. })), "{refused:?}");
+        }
+        Ok(())
+    });
+    let before = trace.steps().into_iter().map(|step| {
+        let shown = step.before.expect("a look");
+        (shown.window.to_string(), shown.tree.is_some())
+    });
+    let expected = ["w2", "w1", "w1"].map(|window| (window.to_owned(), true));
+    assert_eq!(before.collect::<Vec<_>>(), expected);
+}
+
+/// A trace that can hold nothing more does not have the app looked at: the acts go on as without it.
+#[test]
+fn a_trace_that_failed_looks_no_more() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "failed");
+    let mut app = App::new();
+    let act = || json!({ "window": "w1" });
+    let (options, screen) = (TraceOptions::new(&dir), Arc::clone(&app.screen));
+    app.driver.start_trace(options).expect("the trace starts");
+    std::fs::write(dir.join("evidence"), "a file").expect("something in its place");
+    let acted = app.driver.call_value("clock.set", act());
+    acted.expect("the app acts");
+    let until_then = screen.lock().looks;
+    let acted = app.driver.call_value("clock.set", act());
+    acted.expect("the app acts");
+    assert_eq!((until_then, screen.lock().looks), (1, 1));
+    let finished = app.driver.finish_trace(&mut Report::new());
+    assert!(finished.is_err(), "{finished:?}");
 }
 
 /// An app that leaves a command unanswered is not asked what it shows: it would leave that so too. What

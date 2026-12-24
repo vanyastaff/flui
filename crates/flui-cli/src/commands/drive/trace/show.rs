@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flui_driver::trace::{GapRow, Privacy, Row, Shown, Step, Trace, TraceError};
 use flui_protocol::method;
-use flui_protocol::snapshot::{ChangedField, SnapshotDelta, TreeSnapshot};
+use flui_protocol::snapshot::{SnapshotDelta, TreeSnapshot};
 use flui_protocol::tree::{ElementId, Node, TextLimit, Tree, element_line, outline};
 use serde_json::{Value, json};
 
@@ -348,16 +348,22 @@ impl<'a> Difference<'a> {
                 let _ = writeln!(text, "- {}", of(gone));
             }
         }
-        let (offer, differ): (Vec<_>, Vec<_>) = elements
-            .changed
-            .iter()
-            .partition(|now| now.changed == [ChangedField::Actions]);
-        for now in differ {
-            let was = was.get(&now.node.id).map(|was| of(was));
-            let now = of(&now.node);
+        let of_no_actions = |node: &Node| {
+            let mut node = node.clone();
+            node.actions.clear();
+            of(&node)
+        };
+        let mut offer = String::new();
+        for now in &elements.changed {
+            let Some(was) = was.get(&now.node.id) else {
+                continue;
+            };
+            let now = &now.node;
             // A line does not say all that a comparison sees, as whether focus may move to it.
-            if let Some(was) = was.filter(|was| *was != now) {
-                let _ = writeln!(text, "- {was}\n+ {now}");
+            if of_no_actions(was) != of_no_actions(now) {
+                let _ = writeln!(text, "- {}\n+ {}", of(was), of(now));
+            } else if of(was) != of(now) {
+                let _ = writeln!(offer, "~ {}", of(now));
             }
         }
         for node in &elements.appeared {
@@ -367,9 +373,7 @@ impl<'a> Difference<'a> {
             }
             let _ = writeln!(text, "+ {}", of(node));
         }
-        for now in offer {
-            let _ = writeln!(text, "~ {}", of(&now.node));
-        }
+        text.push_str(&offer);
         if text.is_empty() {
             let is_same = before.shown.tree == after.shown.tree;
             let same = match (is_same, self.is_redrawn()) {
