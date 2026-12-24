@@ -318,6 +318,7 @@ impl fmt::Debug for GestureCommand {
             .field("label", &self.label)
             .field("intent", &self.intent_name)
             .field("keys", &self.keys)
+            .field("arguments", &self.arguments)
             .finish()
     }
 }

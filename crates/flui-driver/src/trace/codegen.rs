@@ -864,11 +864,11 @@ fn command(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<S
         return Some(format!("command({label:?})"));
     }
     uses.name("CommandCall");
-    let given: String = arguments
-        .iter()
-        .map(|(name, value)| format!(".with({name:?}, {})", argument(value)))
-        .collect();
-    Some(format!("command(CommandCall::new({label:?}){given})"))
+    let mut call = format!("CommandCall::new({label:?})");
+    for (name, value) in arguments.iter() {
+        let _ = write!(call, ".with({name:?}, {})", argument(value));
+    }
+    Some(format!("command({call})"))
 }
 
 /// The value of an argument as an expression that becomes it.

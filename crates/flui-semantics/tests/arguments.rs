@@ -3,6 +3,7 @@
 //! nothing.
 
 use std::cell::{Cell, RefCell};
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use flui_protocol::act::ActionRequest;
@@ -78,7 +79,7 @@ fn offered(owner: &SemanticsOwner, id: ElementId) -> Vec<String> {
             ..
         } in arguments
         {
-            line += &format!(" {name}: {kind} = {default}");
+            write!(line, " {name}: {kind} = {default}").expect("a text takes every write");
         }
         line
     };

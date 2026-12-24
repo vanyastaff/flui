@@ -740,10 +740,8 @@ impl<'a> ArgumentReader<'a> {
         // An intent written by hand may refuse or read a name it tells nothing of, or tell of one it does not
         // read: neither is an argument it has.
         wrong.append(&mut out_of_bounds);
-        let is_open = |name: &str| {
-            self.names.iter().any(|open| *open == name)
-                && forms.iter().any(|form| form.name == name)
-        };
+        let is_open =
+            |name: &str| self.names.contains(&name) && forms.iter().any(|form| form.name == name);
         let unknown = self.given.iter().filter(|(name, _)| {
             !is_open(name) && !wrong.iter().any(|told: &WrongArgument| told.name == *name)
         });

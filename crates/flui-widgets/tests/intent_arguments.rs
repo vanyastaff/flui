@@ -513,8 +513,16 @@ fn a_number_is_judged_as_its_field_holds_it() {
             "high takes 0..=18446744073709551615, not -1",
         ),
         ("share", 0.11.into(), "share takes ..=0.1, not 0.11"),
-        ("share", 1e39.into(), "share takes ..=0.1, not 1e39"),
-        ("share", (-1e39).into(), "share takes ..=0.1, not -1e39"),
+        (
+            "share",
+            1e39.into(),
+            "share takes ..=0.1, not 1e39 (\"too large for a 32-bit number\")",
+        ),
+        (
+            "share",
+            (-1e39).into(),
+            "share takes ..=0.1, not -1e39 (\"too large for a 32-bit number\")",
+        ),
         ("nothing", 1.into(), "nothing takes 2..=1, not 1"),
         ("nothing", 2.into(), "nothing takes 2..=1, not 2"),
     ];
