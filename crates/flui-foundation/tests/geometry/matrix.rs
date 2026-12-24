@@ -403,3 +403,24 @@ fn a_pixel_reaches_as_far_as_its_corners_do_through_the_inverse() {
         assert_eq!(matrix.pixel_reach(), None, "{name}");
     }
 }
+
+/// A quarter turn is exact: a reader asking `m00 == 0.0` for a turned grid finds it, and it turns
+/// the way `rotation_z` does.
+#[test]
+fn a_quarter_turn_has_only_zeros_and_ones() {
+    for turns in -5..=8 {
+        let exact = Matrix4::quarter_turns(turns);
+        let near = Matrix4::rotation_z(std::f64::consts::FRAC_PI_2 * f64::from(turns));
+        for (exact, near) in exact
+            .to_col_major_array()
+            .iter()
+            .zip(near.to_col_major_array())
+        {
+            assert!([-1.0, 0.0, 1.0].contains(exact), "{turns} turns: {exact}");
+            assert!(
+                (exact - near).abs() < 1e-12,
+                "{turns} turns: {exact} for {near}"
+            );
+        }
+    }
+}

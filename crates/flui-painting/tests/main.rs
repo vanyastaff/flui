@@ -239,6 +239,10 @@ fn svg_glyph_contract() {
                 sg::an_svg_glyph_matches_its_reference,
             ),
             (
+                "an_arc_in_an_svg_glyph_draws_its_circle",
+                sg::an_arc_in_an_svg_glyph_draws_its_circle,
+            ),
+            (
                 "each_branch_of_the_subset_draws_what_svg_specifies",
                 svg_glyph_paint::each_branch_of_the_subset_draws_what_svg_specifies,
             ),
@@ -787,6 +791,67 @@ fn path_geometry_contract() {
             (
                 "boolean_union_of_dense_comb_keeps_its_crossings_and_gaps",
                 path_geometry::boolean_union_of_dense_comb_keeps_its_crossings_and_gaps,
+            ),
+        ],
+    );
+}
+
+#[path = "path_svg.rs"]
+mod path_svg;
+
+/// SVG path data becomes the curves it draws, and curves become data that reads back as them.
+#[test]
+fn path_svg_contract() {
+    run_cases(
+        "path_svg",
+        &[
+            (
+                "each_command_reads_as_its_segment",
+                path_svg::each_command_reads_as_its_segment,
+            ),
+            (
+                "a_smooth_curve_reflects_a_curve_of_its_own_kind",
+                path_svg::a_smooth_curve_reflects_a_curve_of_its_own_kind,
+            ),
+            (
+                "a_close_returns_to_the_start_of_its_contour",
+                path_svg::a_close_returns_to_the_start_of_its_contour,
+            ),
+            (
+                "an_arc_is_the_one_its_flags_choose",
+                path_svg::an_arc_is_the_one_its_flags_choose,
+            ),
+            (
+                "an_arc_follows_its_ellipse_as_it_is_turned",
+                path_svg::an_arc_follows_its_ellipse_as_it_is_turned,
+            ),
+            (
+                "an_arc_its_radii_do_not_fit_is_still_drawn",
+                path_svg::an_arc_its_radii_do_not_fit_is_still_drawn,
+            ),
+            (
+                "an_arc_is_turned_by_what_is_left_of_its_half_turns",
+                path_svg::an_arc_is_turned_by_what_is_left_of_its_half_turns,
+            ),
+            (
+                "a_half_circle_is_two_curves_in_every_direction",
+                path_svg::a_half_circle_is_two_curves_in_every_direction,
+            ),
+            (
+                "an_all_but_straight_arc_stays_on_its_chord",
+                path_svg::an_all_but_straight_arc_stays_on_its_chord,
+            ),
+            (
+                "extreme_numbers_give_a_finite_path_or_an_error",
+                path_svg::extreme_numbers_give_a_finite_path_or_an_error,
+            ),
+            (
+                "malformed_data_is_refused",
+                path_svg::malformed_data_is_refused,
+            ),
+            (
+                "a_path_reads_back_as_it_was_written",
+                path_svg::a_path_reads_back_as_it_was_written,
             ),
         ],
     );
@@ -1936,6 +2001,14 @@ fn image_decode_contract() {
                 image_decode::each_format_decodes_to_its_pixels,
             ),
             (
+                "a_jpeg_decodes_to_its_pixels_at_any_width",
+                image_decode::a_jpeg_decodes_to_its_pixels_at_any_width,
+            ),
+            (
+                "a_jpeg_cut_short_stays_opaque",
+                image_decode::a_jpeg_cut_short_stays_opaque,
+            ),
+            (
                 "each_png_form_decodes_to_its_pixels",
                 image_decode::each_png_form_decodes_to_its_pixels,
             ),
@@ -2009,6 +2082,14 @@ fn image_profile_contract() {
             (
                 "an_icc_tagged_png_converts_at_decode",
                 image_profile::an_icc_tagged_png_converts_at_decode,
+            ),
+            (
+                "a_large_tagged_image_converts_as_a_small_one",
+                image_profile::a_large_tagged_image_converts_as_a_small_one,
+            ),
+            (
+                "a_lone_wide_colour_keeps_an_image_wide",
+                image_profile::a_lone_wide_colour_keeps_an_image_wide,
             ),
             (
                 "a_refused_profile_decodes_as_srgb",

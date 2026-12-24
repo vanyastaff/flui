@@ -89,12 +89,6 @@
         "action": {
           "$ref": "#/$defs/ActionName"
         },
-        "command": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "snapshot": {
           "$ref": "#/$defs/Snapshot"
         },
@@ -370,10 +364,6 @@
         },
         {
           "const": "show_context_menu",
-          "type": "string"
-        },
-        {
-          "const": "command",
           "type": "string"
         }
       ]
@@ -4122,6 +4112,14 @@
           "properties": {
             "frame": {
               "properties": {
+                "interval_ns": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
                 "presented": {
                   "anyOf": [
                     {
@@ -7062,6 +7060,12 @@
             "null"
           ]
         },
+        "energy_saver": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "gestures": {
           "$ref": "#/$defs/Gestures",
           "default": {}
@@ -7898,12 +7902,6 @@
             "null"
           ]
         },
-        "commands": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "description": {
           "type": [
             "string",
@@ -8066,12 +8064,6 @@
             "string",
             "null"
           ]
-        },
-        "commands": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "depth": {
           "format": "uint32",
@@ -9293,6 +9285,12 @@
           "minItems": 4,
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "energy_saver": {
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -14670,10 +14668,6 @@
           {
             "const": "show_context_menu",
             "type": "string"
-          },
-          {
-            "const": "command",
-            "type": "string"
           }
         ]
       },
@@ -14686,12 +14680,6 @@
     "properties": {
       "action": {
         "$ref": "#/$defs/ActionName"
-      },
-      "command": {
-        "type": [
-          "string",
-          "null"
-        ]
       },
       "element": {
         "$ref": "#/$defs/ElementId"
@@ -14923,10 +14911,6 @@
           },
           {
             "const": "show_context_menu",
-            "type": "string"
-          },
-          {
-            "const": "command",
             "type": "string"
           }
         ]
@@ -15184,12 +15168,6 @@
           "null"
         ]
       },
-      "commands": {
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
       "description": {
         "type": [
           "string",
@@ -15399,10 +15377,6 @@
           {
             "const": "show_context_menu",
             "type": "string"
-          },
-          {
-            "const": "command",
-            "type": "string"
           }
         ]
       },
@@ -15452,12 +15426,6 @@
               "string",
               "null"
             ]
-          },
-          "commands": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           },
           "depth": {
             "format": "uint32",

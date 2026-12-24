@@ -67,6 +67,22 @@ pub(crate) fn keep_own_stdio_private() {
     }
 }
 
+/// Runs `command` in the place of this process, which ends as it does.
+pub(crate) fn run_in_place(mut command: Command) -> ! {
+    use std::io::Write as _;
+
+    #[cfg(unix)]
+    let error = std::os::unix::process::CommandExt::exec(&mut command);
+    #[cfg(not(unix))]
+    let error = match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(101)),
+        Err(error) => error,
+    };
+    let program = command.get_program().display();
+    let _ = writeln!(io::stderr(), "error: could not run {program}: {error}");
+    std::process::exit(101)
+}
+
 /// The budget for a quick version/list probe of a well-behaved tool.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 

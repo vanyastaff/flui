@@ -16,9 +16,12 @@ use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius, Rec
 
 mod measure;
 mod ops;
+mod svg;
 
 pub use measure::{ContourMeasure, PathMeasure};
 pub use ops::PathOp;
+pub use svg::SvgPathError;
+pub(crate) use svg::read_curves;
 
 /// How close the curves built for an oval or an arc stay to the true ellipse, in logical
 /// pixels. Tight enough that at an 8x device scale the error is still a hundredth of a

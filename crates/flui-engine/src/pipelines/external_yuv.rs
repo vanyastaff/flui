@@ -7,6 +7,7 @@ use flui_painting::paint::BlendMode;
 use super::textures::create_instanced_texture_pipeline;
 use crate::device::{
     pipeline_device::PipelineDevice,
+    pipeline_table::GroupLayout,
     samples::{PassDepth, Samples, StrokeDepth},
 };
 
@@ -14,94 +15,63 @@ use crate::device::{
 /// primaries rows, and one `[luminance_r, luminance_g, luminance_b, mode]` row.
 const CONVERSION_BYTES: u64 = 112;
 
-/// One format's Y'CbCr pipeline and the layout of the bind group a draw binds
-/// at group 1: the sampler, the luma plane, the chroma plane and the
-/// conversion rows.
-#[derive(Clone)]
-pub(crate) struct ExternalYuvPipeline {
-    pipeline: wgpu::RenderPipeline,
-    planes_layout: wgpu::BindGroupLayout,
+/// The layout of what a draw binds at group 1: the sampler, the luma plane,
+/// the chroma plane and the conversion rows.
+pub(crate) fn planes_bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: None,
+    };
+    let plane = wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
+    gpu.bind_group_layout(
+        "External YUV Planes Layout",
+        &[
+            entry(
+                0,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+            entry(1, plane),
+            entry(2, plane),
+            entry(
+                3,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(CONVERSION_BYTES),
+                },
+            ),
+        ],
+    )
 }
 
-impl ExternalYuvPipeline {
-    /// The pipeline drawing into `surface_format` in a pass at `samples`,
-    /// between `viewport_layout`
-    /// at group 0 and `clip_table_layout` at group 2, as the instanced
-    /// texture pipeline sits.
-    pub(crate) fn new(
-        gpu: PipelineDevice<'_>,
-        surface_format: wgpu::TextureFormat,
-        viewport_layout: &wgpu::BindGroupLayout,
-        clip_table_layout: &wgpu::BindGroupLayout,
-        samples: Samples,
-        stroke_depth: StrokeDepth,
-    ) -> Self {
-        let device = gpu.device();
-        let plane = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let planes_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("External YUV Planes Layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                plane(1),
-                plane(2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(CONVERSION_BYTES),
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("External YUV Pipeline Layout"),
-            bind_group_layouts: &[
-                Some(viewport_layout),
-                Some(&planes_layout),
-                Some(clip_table_layout),
-            ],
-            immediate_size: 0,
-        });
-        let pipeline = create_instanced_texture_pipeline(
-            gpu,
-            surface_format,
-            &layout,
-            crate::shaders::TEXTURE_YUV,
-            "External YUV Pipeline",
-            BlendMode::SrcOver,
-            samples,
-            PassDepth::passthrough(stroke_depth),
-        );
-        Self {
-            pipeline,
-            planes_layout,
-        }
-    }
-
-    pub(crate) fn pipeline(&self) -> &wgpu::RenderPipeline {
-        &self.pipeline
-    }
-
-    pub(crate) fn planes_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.planes_layout
-    }
+/// The Y'CbCr pipeline drawing into `surface_format` in a pass at `samples`
+/// and `stroke_depth`: `groups` are the viewport's, the planes'
+/// ([`planes_bind_group_layout`]) and the clip table's, as the instanced
+/// texture pipeline has its own.
+pub(crate) fn create_pipeline(
+    gpu: PipelineDevice<'_>,
+    surface_format: wgpu::TextureFormat,
+    groups: [&GroupLayout; 3],
+    samples: Samples,
+    stroke_depth: StrokeDepth,
+) -> wgpu::RenderPipeline {
+    let layout = gpu.pipeline_layout("External YUV Pipeline Layout", &groups.map(Some));
+    create_instanced_texture_pipeline(
+        gpu,
+        surface_format,
+        &layout,
+        crate::shaders::TEXTURE_YUV,
+        "External YUV Pipeline",
+        BlendMode::SrcOver,
+        samples,
+        PassDepth::passthrough(stroke_depth),
+    )
 }
 
 pub(crate) use crate::resources::external_textures::YuvConversionKey;

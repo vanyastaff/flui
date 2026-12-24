@@ -32,13 +32,12 @@ pub(crate) fn package(files: &[(&str, &str)]) -> TempDir {
 #[derive(Debug)]
 pub(crate) struct Run {
     events: Vec<Value>,
-    #[expect(dead_code, reason = "a failed assertion prints it")]
-    stderr: String,
+    pub(crate) stderr: String,
     pub(crate) code: Option<i32>,
 }
 
 impl Run {
-    fn events(&self, kind: &str) -> Vec<&Value> {
+    pub(crate) fn events(&self, kind: &str) -> Vec<&Value> {
         self.events
             .iter()
             .filter(|event| event["event"] == kind)
@@ -46,7 +45,7 @@ impl Run {
     }
 
     /// The one event of `kind`.
-    fn only(&self, kind: &str) -> &Value {
+    pub(crate) fn only(&self, kind: &str) -> &Value {
         let [event] = self.events(kind)[..] else {
             panic!("one {kind}: {self:#?}");
         };
@@ -54,7 +53,7 @@ impl Run {
     }
 
     /// Each test's name and end, in the order they ended.
-    fn cases(&self) -> Vec<(&str, &str)> {
+    pub(crate) fn cases(&self) -> Vec<(&str, &str)> {
         self.events("test.case")
             .into_iter()
             .map(|case| (text(&case["name"]), text(&case["outcome"])))
@@ -80,7 +79,7 @@ pub(crate) fn text(value: &Value) -> &str {
 }
 
 /// `flui --json test` with `args` in `package`, with the variables `envs`.
-fn run_with(package: &Path, args: &[&str], envs: &[(&str, &str)]) -> Run {
+pub(crate) fn run_with(package: &Path, args: &[&str], envs: &[(&str, &str)]) -> Run {
     let output = cargo_bin_cmd!("flui")
         .current_dir(package)
         .args(["--json", "test"])

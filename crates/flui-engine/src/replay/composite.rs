@@ -123,14 +123,13 @@ impl GpuReplay {
                     src_uv_max: [uv[2], uv[3]],
                     foreground_is_coverage,
                 };
-                ctx.pipelines.ensure_filters(ctx.device);
                 flush_advanced_layer(
                     op,
                     destination,
                     target,
                     ctx.surface_format,
                     ctx.viewport_size,
-                    &ctx.pipelines.filters().advanced_blend,
+                    ctx.pipelines.filters(ctx.device).advanced_blend(),
                     ctx.resources,
                     ctx.device,
                     ctx.encoder,

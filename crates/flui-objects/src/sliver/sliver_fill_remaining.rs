@@ -78,6 +78,7 @@ impl RenderSliver for RenderSliverFillRemaining {
         let painted_child_size = self.calculate_paint_offset(&constraints, 0.0, extent);
         let cache_extent = self.calculate_cache_offset(&constraints, 0.0, extent);
         let geometry = SliverGeometry::new(extent, painted_child_size, 0.0)
+            .with_max_paint_extent(extent)
             .with_cache_extent(cache_extent)
             .with_visual_overflow(
                 extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
@@ -256,6 +257,7 @@ impl RenderSliver for RenderSliverFillRemainingWithScrollable {
             painted_child_size,
             0.0,
         )
+        .with_max_paint_extent(extent)
         .with_cache_extent(cache_extent)
         .with_visual_overflow(
             extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,

@@ -322,10 +322,10 @@ pub fn offscreen_gpu_context_for_testing() -> Result<crate::GpuContext> {
     pollster::block_on(crate::GpuContext::offscreen(wgpu::Features::empty()))
 }
 
-/// Builds a [`GpuContext`](crate::GpuContext) on wgpu's no-op backend with no
-/// background warm-up worker and an initial `Rgba8Unorm` pipeline library, so
-/// allocation tests can measure [`GpuContext::step_warmup`](crate::GpuContext::step_warmup)
-/// directly.
+/// Builds a [`GpuContext`](crate::GpuContext) on wgpu's no-op backend whose
+/// warm-up starts no thread and has the pipelines of an `Rgba8Unorm` window
+/// to build, so allocation tests can measure
+/// [`GpuContext::step_warmup`](crate::GpuContext::step_warmup) directly.
 ///
 /// # Panics
 /// Panics if the built-in no-op backend fails to provide an adapter or device.
@@ -348,21 +348,14 @@ pub fn noop_context_for_step_warmup() -> crate::GpuContext {
         queue,
         crate::device::recipe::DeviceRecipe::Offscreen(wgpu::Features::empty()),
     );
-    context.seed_unwarmed_library(wgpu::TextureFormat::Rgba8Unorm);
+    context.order_frames_on_no_thread(wgpu::TextureFormat::Rgba8Unorm);
     context
 }
 
-/// Selects `format` on `context`'s held pipeline library so allocation tests
-/// can verify [`GpuContext::step_warmup`](crate::GpuContext::step_warmup)
-/// wakes up for a newly added target format.
-pub fn select_context_format(context: &mut crate::GpuContext, format: wgpu::TextureFormat) {
-    context.select_library_format(format);
-}
-
-/// Drains on-frame pipeline builds recorded on `context`'s held pipeline library.
-#[must_use]
-pub fn take_context_pipeline_builds(context: &mut crate::GpuContext) -> u32 {
-    context.take_library_pipeline_builds()
+/// Orders the pipelines of a window drawing in `format` from `context`'s
+/// warm-up, as a slot of another format does.
+pub fn order_context_format(context: &mut crate::GpuContext, format: wgpu::TextureFormat) {
+    context.order_frames_on_no_thread(format);
 }
 
 /// Invokes `measure` with a step that opens the error window of a frame on

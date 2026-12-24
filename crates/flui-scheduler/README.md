@@ -123,8 +123,9 @@ match event {
 ## Frame telemetry
 
 `UpdateScheduler` makes no frame-rate assumption and does not skip work by how
-long a frame took. The runtime labels frames with the refresh period of the
-display they are produced for (`UpdateScheduler::set_display_period`); the
+long a frame took. The runtime labels frames with the time from one to the next,
+the refresh period of the display they are produced for or several of them
+(`UpdateScheduler::set_frame_interval`); the
 `frame` span carries it as `period_us`, and a profiler judges a frame late
 against it. Per-phase durations of each frame come from the `FrameSnapshot`s
 `FrameClock::frames_since` returns.

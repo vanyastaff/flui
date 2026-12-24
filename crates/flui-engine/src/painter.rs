@@ -11,7 +11,9 @@
 use std::sync::Arc;
 
 use crate::{
-    record::batches::{DrawBatcher, RecordTarget, SegmentPool},
+    device::pipeline_device::PipelineSource,
+    pipelines::registered::ProgramTable,
+    record::batches::{DrawBatcher, FillRoute, RecordTarget, SegmentPool},
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
     record::state_stack::GpuStateStack,
@@ -155,6 +157,12 @@ pub struct FramePainter {
     /// clear colour and the slice of `draw_order` items recorded for it
     /// (ADR-0454 §3, ADR-0464 §4).
     partial_rects: Vec<crate::replay::items::PartialRectRun>,
+
+    /// How the frame being recorded has to draw its fills: as the image it
+    /// redraws a part of. `None` for a frame that draws its whole target.
+    fills_to_follow: Option<FillRoute>,
+    /// How the last frame drew its fills.
+    fills_drawn: FillRoute,
 
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
     /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
@@ -322,6 +330,17 @@ impl FramePainter {
     /// pass took holds the previous frame's pixels where this one draws.
     pub(crate) fn begin_region_pass(&mut self, pass: u32) {
         self.region_pass = pass;
+    }
+
+    /// Has the next frame draw its fills by `route`, or, for `None`, by what
+    /// they cost (ADR-0515).
+    pub(crate) fn follow_fills(&mut self, route: Option<FillRoute>) {
+        self.fills_to_follow = route;
+    }
+
+    /// How the last frame drew its fills.
+    pub(crate) fn fills_drawn(&self) -> FillRoute {
+        self.fills_drawn
     }
 
     /// Closes the current partial-frame region pass, sealing its segment so
@@ -513,42 +532,29 @@ impl FramePainter {
     ) -> Self {
         // A painter of its own keeps no pipeline cache: only a `GpuContext`
         // saves one between runs.
-        let source =
-            crate::device::pipeline_device::PipelineSource::new(None, domain.shader_modules());
-        #[cfg(test)]
-        let pipelines =
-            crate::tests::support::first_library(domain.device(), surface_format, &source);
-        #[cfg(not(test))]
-        let pipelines = PipelineLibrary::new(source.ahead(domain.device()), surface_format);
-        Self::with_pipelines(domain, &mut Some(pipelines), size)
+        let source = PipelineSource::new(None, domain.pipeline_table());
+        Self::with_source(
+            domain,
+            source,
+            ProgramTable::default(),
+            surface_format,
+            size,
+        )
     }
 
-    /// A painter over the library in `pipelines`, one an earlier painter on
-    /// the same device built, drawing into targets of the library's selected
-    /// format. Everything else (the glyph atlas, the image and path caches,
-    /// the scratch pools) starts empty, the atlas serving
-    /// [`FontSource::Ordinary`]
-    /// until [`Self::select_font_source`] names another.
-    ///
-    /// The library is taken out of `pipelines` only once everything that can
-    /// fail is built, so a panic here (a tracing subscriber, wgpu's error
-    /// handler) leaves it there for the next painter. A library is never
-    /// torn: an entry is inserted only once its pipeline is built, so one
-    /// taken from a painter whose frame unwound is whole.
-    ///
-    /// # Panics
-    /// When `pipelines` holds no library.
-    pub(crate) fn with_pipelines(
+    /// A painter drawing into targets of `surface_format`, which finds its
+    /// pipelines through `source`, and those of the application's programs
+    /// in `programs`. Its glyph atlas serves [`FontSource::Ordinary`] until
+    /// [`Self::select_font_source`] names another.
+    pub(crate) fn with_source(
         domain: Arc<crate::device::domain::DeviceDomain>,
-        pipelines: &mut Option<PipelineLibrary>,
+        source: PipelineSource,
+        programs: ProgramTable,
+        surface_format: wgpu::TextureFormat,
         size: (u32, u32),
     ) -> Self {
         let device = Arc::clone(domain.device());
         let queue = Arc::clone(domain.queue());
-        let library = pipelines
-            .as_ref()
-            .expect("BUG: a painter is built over a library its caller holds");
-        let surface_format = library.current_format();
         #[cfg(debug_assertions)]
         tracing::trace!(
             "FramePainter::new: format={:?}, size=({}, {})",
@@ -556,12 +562,12 @@ impl FramePainter {
             size.0,
             size.1
         );
+        let pipelines = PipelineLibrary::new(&device, source.clone(), programs, surface_format);
 
         // ===== Replay / GPU plumbing (viewport buffer/bind-group, unit quad, sampler) =====
-        // `GpuReplay::new` builds the viewport bind group against the selected
-        // set's layout; the library's other sets have layouts with the same
-        // entries, so it binds under their pipelines too (group equivalence).
-        let replay = GpuReplay::new(&device, library.current(), size.0, size.1);
+        // The viewport bind group is made against the selected set's layout,
+        // which every set of the device shares.
+        let replay = GpuReplay::new(&device, pipelines.current(), size.0, size.1);
 
         // Glyph bitmaps come from `FontRasterizer` over the faces each paragraph's
         // runs carry (ADR-0416 §5): the atlas owns its rasterizer and the
@@ -569,16 +575,13 @@ impl FramePainter {
         let glyph_atlas = GlyphAtlas::new(
             Arc::clone(&device),
             Arc::clone(&queue),
-            &library.current().glyph_atlas_bind_group_layout,
+            &pipelines.current().glyph_atlas_bind_group_layout,
             FontSource::Ordinary.rasterizer(),
         );
 
         // ===== Resource managers =====
-        let resources = GpuResources::with_mipmaps(Arc::clone(&domain), library.mipmaps().clone());
+        let resources = GpuResources::with_source(Arc::clone(&domain), source);
         let replay_resources = crate::replay::ReplayResources::new(&device);
-        let pipelines = pipelines
-            .take()
-            .expect("BUG: the library was checked above and nothing took it");
 
         Self {
             domain,
@@ -604,6 +607,8 @@ impl FramePainter {
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             partial_rects: Vec::new(),
+            fills_to_follow: None,
+            fills_drawn: FillRoute::default(),
             segment_pool: SegmentPool::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
@@ -649,11 +654,10 @@ impl FramePainter {
 
     /// Draw the next frames into targets of `format`.
     ///
-    /// The pipelines for a format are built the first time it is selected and
-    /// kept, so a painter serving targets of several formats in turn builds
-    /// each format's pipelines once; the glyph atlas, the image and path
-    /// caches and the pooled buffers are format-free and stay as they are.
-    /// Call between frames.
+    /// The pipelines the painter found for a format stay with it, so a painter
+    /// that serves targets of several formats in turn asks the device's table
+    /// once for each; the glyph atlas, the image and path caches and the pooled
+    /// buffers are format-free and stay as they are. Call between frames.
     pub(crate) fn retarget(&mut self, format: wgpu::TextureFormat) {
         if format == self.surface_format {
             return;
@@ -665,34 +669,10 @@ impl FramePainter {
         // the recordings stay.
     }
 
-    /// The painter's pipeline library, for a painter built after this one
-    /// on the same device; the rest of the painter is dropped.
-    pub(crate) fn into_pipelines(self) -> PipelineLibrary {
-        self.pipelines
-    }
-
-    /// The painter's library, to take what the context's warm-up built
-    /// ahead of the frames (ADR-0456 §6) and the programs it registered
-    /// (ADR-0456 §1).
+    /// The painter's library, whose sets let go of what the registered
+    /// programs ask for no more (ADR-0513 §5).
     pub(crate) fn pipelines_mut(&mut self) -> &mut PipelineLibrary {
         &mut self.pipelines
-    }
-
-    /// Adopts `other`, a library built by the warm-up worker, with its mipmap generator,
-    /// which the worker goes on building: the painter's library and texture cache share it
-    /// from now on, with what a frame built in the painter's own.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn adopt_library(&mut self, other: PipelineLibrary) {
-        self.pipelines.adopt_library(other);
-        self.resources
-            .texture_cache_mut()
-            .replace_mipmaps(self.pipelines.mipmaps().clone());
-    }
-
-    /// How many pipeline sets this painter has built, one per target format.
-    #[cfg(test)]
-    pub(crate) fn pipeline_sets_built(&self) -> usize {
-        self.pipelines.sets_built()
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -879,6 +859,28 @@ impl FramePainter {
         self.finish_current_segment();
         encoder.count_work(self.send_glyphs()?);
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        let follow = self.fills_to_follow.take();
+        // Triangles have no smooth edge where a pass has no four samples.
+        let four_samples = crate::replay::sample_pass::serves_four_samples(
+            self.surface_format,
+            self.device.features(),
+        );
+        let route = if four_samples {
+            follow
+        } else {
+            Some(FillRoute::Tiles)
+        };
+        let policy = self.replay.edge_policy();
+        let (fills, triangles_uploaded) = self.batcher.settle_fills(
+            &mut items,
+            route,
+            self.size,
+            &|reached, size| policy.price(reached, size),
+            &self.device,
+            &mut self.resources.memory,
+        );
+        encoder.count_uploaded_bytes(triangles_uploaded);
+        self.fills_drawn = follow.unwrap_or(fills);
         self.segment_pool.join_runs(&mut items);
 
         self.resources.uniform_pool_mut().begin_batch();
@@ -888,13 +890,18 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&self.device, &mut self.resources.memory);
         encoder.count_uploaded_bytes(resident_uploaded);
-        // The pages of the fills recorded as tiles (ADR-0512). The ledger
-        // may refuse a new page, and with it the frame.
-        let tiles_uploaded = self.batcher.path_cache.prepare_tiles(
-            &self.device,
-            &self.queue,
-            &mut self.resources.memory,
-        );
+        // The pages of the fills drawn as tiles (ADR-0512). The ledger may
+        // refuse a new page, and with it the frame; a frame that draws no tiles
+        // asks for none.
+        let tiles_uploaded = match fills {
+            FillRoute::Tiles => self.batcher.path_cache.prepare_tiles(
+                &self.device,
+                &self.queue,
+                self.pipelines.current().path_tile_sheet_layout(),
+                &mut self.resources.memory,
+            ),
+            FillRoute::Triangles => Ok(0),
+        };
         let result = tiles_uploaded.and_then(|uploaded| {
             encoder.count_uploaded_bytes(uploaded);
             encoder.with_debug_group("FLUI Frame", |encoder| {

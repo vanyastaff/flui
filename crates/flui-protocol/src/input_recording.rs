@@ -290,6 +290,13 @@ pub enum HostInput {
             serde(default, skip_serializing_if = "Option::is_none")
         )]
         target_present: Option<u64>,
+        /// The time to the window's next frame where its host shows one for more than a refresh,
+        /// in nanoseconds.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        interval_ns: Option<u64>,
         /// The earlier frame that reached the screen, when reported.
         #[cfg_attr(
             feature = "serde",

@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
+#[cfg(any(windows, linux_host, test))]
+use flui_platform::RefreshPeriod;
 use flui_platform::{EventTime, FramePresented, FrameRequest};
 
 #[cfg(any(windows, linux_host, test))]
-use super::frame_lead::Start;
+use super::{frame_hold::Begun, frame_lead::Start};
 
 /// A frame request for a backend whose platform reports no frame timestamp: the vsync is this
 /// reading of the event clock, and the target present time is unknown (ADR-0347).
@@ -37,11 +39,28 @@ pub fn frame_request_timed(
     frame_request_at(EventTime::now().as_nanos(), age, until_present)
 }
 
+/// The request of a frame that starts now as `begun` says, or `otherwise` where that knows no
+/// refresh; with the interval of the window's frames where each is shown for several refreshes.
+#[cfg(any(windows, linux_host, test))]
+pub(crate) fn frame_request_of(
+    begun: Begun,
+    otherwise: impl FnOnce() -> FrameRequest,
+) -> FrameRequest {
+    let request = begun
+        .start
+        .and_then(frame_request_for)
+        .unwrap_or_else(otherwise);
+    let several = (begun.pace).filter(|pace| pace.shown_for().get() > 1);
+    match several.and_then(|pace| RefreshPeriod::try_from(pace.interval()).ok()) {
+        Some(interval) => request.interval(interval),
+        None => request,
+    }
+}
+
 /// The request of a frame that starts now as `start` says: at the refresh its animations
 /// follow, to be shown at the one it is for. `None` where neither is known, or that is past.
 #[cfg(any(windows, linux_host, test))]
-pub(crate) fn frame_request_of(start: Option<Start>) -> Option<FrameRequest> {
-    let start = start?;
+fn frame_request_for(start: Start) -> Option<FrameRequest> {
     let (follows, due) = (start.follows?, start.due?);
     let now = web_time::Instant::now();
     let until = due.checked_duration_since(now)?;
@@ -244,6 +263,7 @@ impl PresentationReports {
 #[cfg(test)]
 mod tests {
 
+    use super::super::frame_pace::FramePace;
     use super::*;
 
     /// A platform stamp lands as far from the event reading as it lies from the platform's own
@@ -278,7 +298,7 @@ mod tests {
             planned: Some(now),
             follows: Some(now),
         };
-        let request = frame_request_of(Some(start)).expect("its refresh is known");
+        let request = frame_request_for(start).expect("its refresh is known");
         let shown = request.target_present.expect("a refresh it is for");
         let between = shown.saturating_duration_since(request.vsync);
         assert!(between.abs_diff(ms(9_000)) < ms(1), "{between:?}");
@@ -292,9 +312,29 @@ mod tests {
             follows: None,
             ..start
         };
-        for start in [Some(passed), Some(unknown), None] {
-            assert_eq!(frame_request_of(start), None);
+        for start in [passed, unknown] {
+            assert_eq!(frame_request_for(start), None);
         }
+    }
+
+    /// A window whose frames are shown for several refreshes each says when the next one
+    /// follows; one with a frame a refresh leaves that to its display.
+    #[test]
+    fn a_frame_shown_for_several_refreshes_says_when_the_next_one_follows() {
+        let refresh = std::time::Duration::from_nanos(6_944_444);
+        let requested = |pace: Option<FramePace>| {
+            let begun = Begun {
+                overrun: false,
+                start: None,
+                pace,
+            };
+            let told = frame_request_of(begun, frame_request_now).interval;
+            told.map(RefreshPeriod::get)
+        };
+        let saving = FramePace::of(refresh, true);
+        assert_eq!(requested(Some(saving)), Some(refresh * 2));
+        assert_eq!(requested(Some(FramePace::of(refresh, false))), None);
+        assert_eq!(requested(None), None);
     }
 
     /// Frame `epoch` of presentation `presentation`.

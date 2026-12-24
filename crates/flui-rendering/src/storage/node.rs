@@ -741,6 +741,16 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().offset())
     }
 
+    /// The offset `parent`'s layout starts this child from, see
+    /// `RenderState::offset_placed_by`.
+    #[inline]
+    pub(crate) fn offset_placed_by(
+        &self,
+        parent: flui_foundation::RenderId,
+    ) -> flui_foundation::geometry::Offset {
+        with_entry!(self, entry => entry.state().offset_placed_by(parent))
+    }
+
     /// Sets this node's parent-relative offset.
     #[inline]
     pub(crate) fn set_offset(&self, offset: flui_foundation::geometry::Offset) {

@@ -200,6 +200,7 @@ pub fn host_input(
             input: HostInput::Frame {
                 vsync: event_time(tick_start)?,
                 target_present: None,
+                interval: None,
                 presented: None,
             },
         });

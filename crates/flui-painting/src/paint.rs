@@ -9,6 +9,8 @@ mod effects;
 pub(crate) mod half_float;
 mod image;
 #[cfg(feature = "decode")]
+mod image_channels;
+#[cfg(feature = "decode")]
 mod image_decode;
 #[cfg(feature = "decode")]
 mod image_downscale;
@@ -16,6 +18,8 @@ mod image_downscale;
 mod image_gain_map;
 #[cfg(feature = "decode")]
 mod image_hdr;
+#[cfg(feature = "decode")]
+mod image_jpeg;
 #[cfg(feature = "decode")]
 mod image_orientation;
 #[cfg(feature = "decode")]
@@ -56,7 +60,8 @@ pub use ktx2::{
     KTX2_MAGIC, Ktx2DecodeError, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel,
     MAX_KTX2_DIMENSION, MAX_KTX2_UNCOMPRESSED_BYTES,
 };
-pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp};
+pub(crate) use path::read_curves;
+pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp, SvgPathError};
 pub use shader::{
     FragmentProgram, FragmentShader, FragmentShaderError, ImageShader, ImageSlot,
     MAX_FRAGMENT_IMAGE_SLOTS, MAX_FRAGMENT_UNIFORM_BYTES, Shader,

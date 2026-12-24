@@ -8,8 +8,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use web_time::Instant;
 
 use crate::owner::frame_asked::FrameAsked;
-use crate::owner::frame_hold::FrameHold;
-use crate::owner::frame_lead::Start;
+use crate::owner::frame_hold::{Begun, FrameHold};
 use crate::owner::linux::wayland::OutputName;
 use crate::window::linux::wayland::activation::Tokens;
 use crate::window::linux::wayland::commits::{Callback, Commits};
@@ -134,10 +133,11 @@ impl ToplevelRecord {
         self.commits.lock().hold(shows, wanted, now)
     }
 
-    /// The window starts the frame it was asked for at `now`.
-    pub(super) fn frame_starts(&self, now: Instant) -> Option<Start> {
+    /// The window starts the frame it was asked for at `now`, on a machine that `saves` energy
+    /// or not.
+    pub(super) fn frame_starts(&self, saves: bool, now: Instant) -> Begun {
         self.asked.take();
-        self.commits.lock().frame_starts(now)
+        self.commits.lock().frame_starts(saves, now)
     }
 
     /// The compositor answered the frame `callback` of a commit: it has shown the window.

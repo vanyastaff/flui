@@ -23,8 +23,6 @@
 //!   change (odd ↔ even) forces layout. See `set_quarter_turns`'s own doc
 //!   for the exact split and the premise it rests on.
 
-use std::f64::consts::FRAC_PI_2;
-
 use flui_foundation::Single;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
 
@@ -155,9 +153,8 @@ impl RenderRotatedBox {
     /// coordinates.  The pipeline applies it during paint; `hit_test` inverts
     /// it to recover the child-local position from the incoming pointer.
     fn build_paint_matrix(parent_size: Size, child_size: Size, quarter_turns: i32) -> Matrix4 {
-        let angle = FRAC_PI_2 * (quarter_turns.rem_euclid(4) as f64);
         Matrix4::translation(parent_size.width / 2.0, parent_size.height / 2.0, 0.0)
-            * Matrix4::rotation_z(angle)
+            * Matrix4::quarter_turns(quarter_turns)
             * Matrix4::translation(-child_size.width / 2.0, -child_size.height / 2.0, 0.0)
     }
 }

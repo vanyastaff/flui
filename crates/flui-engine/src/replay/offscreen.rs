@@ -294,9 +294,6 @@ impl GpuReplay {
                 ))?;
         }
 
-        if !layer.filters.is_empty() {
-            ctx.pipelines.ensure_filters(ctx.device);
-        }
         let offscreen = fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
 
         let att_rect = flui_foundation::geometry::Rect::from_xywh(
@@ -382,7 +379,7 @@ fn fold_layer_filter_chain(
                 chunk,
                 &acc.view,
                 &next,
-                &pipelines.filters().color_chain,
+                pipelines.filters(device).color_chain(),
                 resources.uniform_pool_mut(),
                 device,
                 encoder,
@@ -399,7 +396,7 @@ fn fold_layer_filter_chain(
                 *matrix_values,
                 &acc.view,
                 &next,
-                &pipelines.filters().color_matrix,
+                pipelines.filters(device).color_matrix(),
                 resources.uniform_pool_mut(),
                 device,
                 encoder,
@@ -409,7 +406,7 @@ fn fold_layer_filter_chain(
                 *blend_mode,
                 &acc.view,
                 &next,
-                &pipelines.filters().mode,
+                pipelines.filters(device).mode(),
                 resources.uniform_pool_mut(),
                 device,
                 encoder,
@@ -418,7 +415,7 @@ fn fold_layer_filter_chain(
                 *direction,
                 &acc.view,
                 &next,
-                &pipelines.filters().gamma,
+                pipelines.filters(device).gamma(),
                 resources.uniform_pool_mut(),
                 device,
                 encoder,

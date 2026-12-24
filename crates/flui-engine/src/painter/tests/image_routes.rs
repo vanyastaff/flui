@@ -172,7 +172,8 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
     let cache_with = |features| {
         let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
         let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
-            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
+            &device,
+            crate::device::pipeline_device::PipelineSource::default(),
         );
         TextureCache::new(device, queue, mipmaps)
     };

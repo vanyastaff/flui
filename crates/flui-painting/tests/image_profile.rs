@@ -198,6 +198,177 @@ pub(crate) fn an_icc_tagged_png_converts_at_decode() {
     }
 }
 
+/// The colour channels of every pixel, in the working encoding.
+fn channels(image: &Image) -> Vec<[f32; 3]> {
+    match image.pixels() {
+        ImagePixels::Rgba16Float => (0..bytes(image).len() / 8)
+            .map(|index| {
+                let [red, green, blue, _] = float_pixel(image, index);
+                [red, green, blue]
+            })
+            .collect(),
+        ImagePixels::Rgba8 => bytes(image)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[red, green, blue, _]| [red, green, blue].map(|byte| f32::from(byte) / 255.0))
+            .collect(),
+        other => panic!("a decode gives no {other:?}"),
+    }
+}
+
+/// A profile whose table over the three channels no curve a channel can stand for: each
+/// corner of its cube is as the sum of the channels has it, but white, which is dark.
+fn interacting_profile() -> Vec<u8> {
+    let identity = [0, u16::MAX];
+    let clut = (0..8_u16)
+        .flat_map(|corner| {
+            let [red, green, blue] = [corner >> 2 & 1, corner >> 1 & 1, corner & 1];
+            let lightness = if corner == 7 {
+                9_000
+            } else {
+                21_000 * red + 26_000 * green + 13_000 * blue
+            };
+            [
+                lightness,
+                32_896 + 9_000 * red - 9_000 * green,
+                32_896 + 9_000 * green - 9_000 * blue,
+            ]
+        })
+        .collect();
+    let mut profile = moxcms::ColorProfile::new_display_p3();
+    profile.pcs = moxcms::DataColorSpace::Lab;
+    profile.cicp = None;
+    profile.lut_a_to_b_perceptual = Some(moxcms::LutWarehouse::Lut(moxcms::LutDataType {
+        num_input_channels: 3,
+        num_output_channels: 3,
+        num_clut_grid_points: 2,
+        matrix: moxcms::Matrix3d::IDENTITY,
+        num_input_table_entries: 2,
+        num_output_table_entries: 2,
+        input_table: moxcms::LutStore::Store16(identity.repeat(3)),
+        clut_table: moxcms::LutStore::Store16(clut),
+        output_table: moxcms::LutStore::Store16(identity.repeat(3)),
+        lut_type: moxcms::LutType::Lut16,
+    }));
+    profile.encode().expect("moxcms encodes a table profile")
+}
+
+/// A profile whose channels give light at code zero.
+fn raised_black_profile() -> Vec<u8> {
+    let mut profile = moxcms::ColorProfile::new_display_p3();
+    profile.cicp = None;
+    let curve = moxcms::ToneReprCurve::Lut(vec![3_000, 9_000, 24_000, u16::MAX]);
+    profile.red_trc = Some(curve.clone());
+    profile.green_trc = Some(curve.clone());
+    profile.blue_trc = Some(curve);
+    profile.encode().expect("moxcms encodes a table curve")
+}
+
+/// A large image reads its colours from tables where a small one converts each pixel
+/// (`WorkingConversion::curves`): both give a colour the same channels, at either depth,
+/// for a matrix profile of each transfer and for one whose channels act on each other,
+/// which has no such tables.
+pub(crate) fn a_large_tagged_image_converts_as_a_small_one() {
+    /// Pixels of a small image, below any table.
+    const PIECE: u32 = 250;
+    let encode = |profile: moxcms::ColorProfile| profile.encode().expect("moxcms encodes it");
+    // A colour for each pixel, over the whole cube or around its middle.
+    let colour = |index: u32, muted: bool| -> [u16; 3] {
+        [40_503_u32, 24_593, 58_111].map(|step| {
+            let code = index.wrapping_mul(step).wrapping_add(index >> 3) & 0xFFFF;
+            let code = if muted { 26_000 + code / 6 } else { code };
+            u16::try_from(code).expect("sixteen bits")
+        })
+    };
+    for (name, profile) in [
+        ("Display P3", display_p3_profile()),
+        ("Adobe RGB", encode(moxcms::ColorProfile::new_adobe_rgb())),
+        (
+            "ProPhoto",
+            encode(moxcms::ColorProfile::new_pro_photo_rgb()),
+        ),
+        ("a raised black", raised_black_profile()),
+        ("a table over three channels", interacting_profile()),
+    ] {
+        for (deep, muted) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("{name}, deep: {deep}, muted: {muted}");
+            let decode = |width: u32, height: u32, first: u32| {
+                let pixel = |x: u32, y: u32| {
+                    let [red, green, blue] = colour(first + y * width + x, muted);
+                    [red, green, blue, u16::MAX]
+                };
+                let png = if deep {
+                    let pixels =
+                        image::ImageBuffer::from_fn(width, height, |x, y| image::Rgba(pixel(x, y)));
+                    png16_tagged(&pixels, Some(profile.clone()))
+                } else {
+                    let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
+                        image::Rgba(pixel(x, y).map(|word| word.to_be_bytes()[0]))
+                    });
+                    png_tagged(&pixels, profile.clone())
+                };
+                let (warnings, decoded) = warnings_during(|| Image::decode(&png));
+                assert!(warnings.is_empty(), "{what}: {warnings:?}");
+                decoded.expect("the PNG decodes")
+            };
+            // A 16-bit table pays from 196 608 pixels on, an 8-bit one from 768.
+            let height = if deep { 800 } else { 40 };
+            let large = decode(PIECE, height, 0);
+            let large_channels = channels(&large);
+            for row in (0..height).step_by(if deep { 90 } else { 3 }) {
+                let small = decode(PIECE, 1, row * PIECE);
+                let at = (row * PIECE) as usize;
+                // An image within sRGB stores bytes, so one may differ by a code.
+                let step: f32 = if [&small, &large]
+                    .iter()
+                    .any(|image| image.pixels() == ImagePixels::Rgba8)
+                {
+                    1.01 / 255.0
+                } else {
+                    0.0
+                };
+                for (index, (got, want)) in large_channels[at..]
+                    .iter()
+                    .zip(channels(&small))
+                    .enumerate()
+                {
+                    for (got, want) in got.iter().zip(want) {
+                        assert!(
+                            (got - want).abs() <= step.max(6e-4 * want.abs().max(0.5)),
+                            "{what}, pixel {}: {got} against {want}",
+                            at + index
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One colour outside sRGB makes the whole image `Rgba16Float` wherever it stands: in a
+/// block the first look over the image passes by, or in the short last one.
+pub(crate) fn a_lone_wide_colour_keeps_an_image_wide() {
+    for (width, height, at) in [(256, 12, 256 * 5 + 77), (100, 31, 3099), (3, 2, 5)] {
+        let mut pixels =
+            image::RgbaImage::from_pixel(width, height, image::Rgba([90, 90, 90, 255]));
+        pixels.put_pixel(at % width, at / width, image::Rgba([0, 255, 0, 255]));
+        let decoded =
+            Image::decode(&png_tagged(&pixels, display_p3_profile())).expect("the PNG decodes");
+        assert_eq!(
+            decoded.pixels(),
+            ImagePixels::Rgba16Float,
+            "{width}x{height}"
+        );
+        let green = float_pixel(&decoded, at as usize);
+        assert!(green[0] < -0.3 && green[1] > 1.0, "{green:?}");
+        let grey = float_pixel(&decoded, at as usize - 1);
+        for channel in &grey[..3] {
+            assert!((channel - 90.0 / 255.0).abs() < 1e-3, "{grey:?}");
+        }
+    }
+}
+
 /// A profile converts at the size `decode_at` reduces to: a Display P3 red image, 8-bit
 /// or 16-bit, reduced to half its size still holds the extended red as `Rgba16Float`.
 pub(crate) fn a_reduced_icc_tagged_png_converts_at_its_size() {
@@ -436,6 +607,16 @@ pub(crate) fn a_float_image_refuses_a_channel_that_is_not_finite() {
             image_of(&[wide, bad]).map(|image| image.pixels()),
             Err(ImageDataError::ChannelOutOfRange { pixel: 1 }),
             "{what}"
+        );
+    }
+    // The first bad pixel is named wherever it stands in a long image.
+    for at in [255, 256, 1023, 1024, 2999] {
+        let mut pixels = vec![wide; 3000];
+        pixels[at] = [0, 0xFC00, 0, 0x3C00];
+        pixels[2999] = [0, 0, 0, 0x3C01];
+        assert_eq!(
+            image_of(&pixels).map(|image| image.pixels()),
+            Err(ImageDataError::ChannelOutOfRange { pixel: at })
         );
     }
     assert_eq!(

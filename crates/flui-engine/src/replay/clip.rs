@@ -1073,19 +1073,16 @@ mod clip_state_tests {
 
     use crate::{
         device::domain::DeviceDomain,
-        device::pipeline_device::PipelineSource,
         pixel_space::AttachmentOrigin,
-        replay::{GpuReplay, pipeline_set::PipelineSet},
+        replay::GpuReplay,
         resources::{GpuResources, texture_pool::TexturePool},
     };
 
     #[test]
     fn clip_replay_state_caches_32_unclipped_bindings_and_reclaims_its_scratch() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let pipelines = PipelineSet::new(
-            PipelineSource::default().ahead(&device),
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-        );
+        let pipelines =
+            crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
         let domain = DeviceDomain::new(Arc::clone(&device), queue);
         let mut resources = GpuResources::new(domain);
         let mut pool = TexturePool::with_capacity(Arc::clone(&device), 8);

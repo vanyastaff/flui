@@ -875,6 +875,40 @@ fn a_command_is_read_and_done_by_its_label() {
     assert_eq!(done.borrow().len(), 2, "nothing else was done");
 }
 
+/// What a request lacks or holds too much of is told before the element is looked at, so the answer
+/// does not change with what the tree shows.
+#[test]
+fn a_request_of_the_wrong_shape_is_told_so_whatever_the_element_is() {
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    f.add(Some(root), 2, |c| {
+        c.set_label("Send");
+        c.set_enabled(Some(false));
+        c.add_action(SemanticsAction::Click, noop());
+    });
+    let value = Some("now".to_owned());
+    let command = Some("Archive Alice".to_owned());
+    for element in [e(1), e(2), e(40)] {
+        for (action, value, command) in [
+            (ActionName::Invoke, None, command.clone()),
+            (ActionName::Invoke, value.clone(), None),
+            (ActionName::SetValue, None, None),
+            (ActionName::SetValue, value.clone(), command.clone()),
+            (ActionName::Command, None, None),
+            (ActionName::Command, value.clone(), command.clone()),
+        ] {
+            let mut request = ActionRequest::new(element, action);
+            request.value = value;
+            request.command = command;
+            let answer = f.owner.resolve_wire_action(&request);
+            assert!(
+                matches!(answer, Err(WireActionError::InvalidArgument { .. })),
+                "{request:?}: {answer:?}"
+            );
+        }
+    }
+}
+
 /// The root of a window is the window whatever it offers, and offers it as any element does.
 #[test]
 fn a_root_with_commands_is_the_window_still() {

@@ -18,8 +18,9 @@ use web_time::Instant;
 
 use super::frame::Callbacks;
 use super::presented::CommitFeedbacks;
-use crate::owner::frame_hold::{FrameHold, HOLD_GRACE};
-use crate::owner::frame_lead::{Asked, ChainState, FrameLead, Start};
+use crate::owner::frame_hold::{Begun, FrameHold, HOLD_GRACE};
+use crate::owner::frame_lead::{Asked, ChainState, FrameLead};
+use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_turns::{FrameTurns, Turn};
 
 /// The commits of one window's surface, and the frames they show. The renderer's thread makes
@@ -224,12 +225,17 @@ impl Commits {
 
     /// The window starts the frame it asked for at `now`: a callback out past its grace is
     /// given up, so the next one waits longer ([`Callbacks::deliver`]).
-    pub(crate) fn frame_starts(&mut self, now: Instant) -> Option<Start> {
+    pub(crate) fn frame_starts(&mut self, saves: bool, now: Instant) -> Begun {
         let overrun = self.callbacks.deliver(now);
         let period = self.display.and_then(|display| display.period);
-        let start = self.lead.starts(overrun, period);
+        let pace = period.map(|period| FramePace::of(period, saves));
+        let start = self.lead.starts(overrun, pace);
         self.turns.frame_starts(start, now);
-        start
+        Begun {
+            overrun,
+            start,
+            pace,
+        }
     }
 
     /// Whether the renderer may commit at `now` what it draws of its own, one tick of an
@@ -337,7 +343,7 @@ mod tests {
         /// refresh it started.
         fn draws(&mut self, work: Duration) -> Duration {
             let starts = self.starts();
-            self.commits.frame_starts(starts);
+            self.commits.frame_starts(false, starts);
             self.epoch += 1;
             self.commits.turns.sent(frame(self.epoch));
             self.commits_at(starts + work);
@@ -480,7 +486,7 @@ mod tests {
                         hold => {
                             assert_eq!(hold, FrameHold::Free);
                             assert_eq!(draws, None, "the renderer has a frame: {self:?}");
-                            let start = commits.frame_starts(at(now));
+                            let start = commits.frame_starts(false, at(now)).start;
                             epoch += 1;
                             builds = Some((now, start.and_then(|start| start.due)));
                         }
@@ -600,7 +606,7 @@ mod tests {
         let now = start + HOLD_GRACE;
         assert_eq!(commits.hold(false, wanted, now), FrameHold::Compositor);
         assert_eq!(commits.hold(true, wanted, now), FrameHold::Free, "given up");
-        commits.frame_starts(now);
+        commits.frame_starts(false, now);
         let second = commits.presents(Some(frame(2)), true, now);
         let hold = commits.hold(true, wanted, now);
         assert_eq!(hold, FrameHold::Until(now + grace(1)));
@@ -619,7 +625,7 @@ mod tests {
     fn a_frame_waits_for_one_that_is_not_committed_for_a_grace() {
         let start = Instant::now();
         let mut commits = Commits::default();
-        commits.frame_starts(start);
+        commits.frame_starts(false, start);
         commits.turns.sent(frame(1));
         for wanted in [Some(start), None] {
             let hold = commits.hold(true, wanted, start);
@@ -709,7 +715,7 @@ mod tests {
             }
             window.now += REFRESH * 5;
             let starts = window.starts();
-            window.commits.frame_starts(starts);
+            window.commits.frame_starts(false, starts);
             let has_room = window.commits.tick_has_room(starts + ms(asks), REFRESH);
             assert_eq!(has_room, ticks, "{work} ms, after {asks} ms");
         }
@@ -754,7 +760,7 @@ mod tests {
                 window.draws(ms(3));
             }
             let starts = window.starts();
-            window.commits.frame_starts(starts);
+            window.commits.frame_starts(false, starts);
             window.epoch += 1;
             let frame = frame(window.epoch);
             window.commits.turns.sent(frame);
@@ -770,6 +776,20 @@ mod tests {
         }
         let leads = [(); 4].map(|()| window.draws(ms(3)));
         assert!(leads[3] < usual + REFRESH / 8, "{leads:?}, not {usual:?}");
+    }
+
+    /// A window's frames follow one another as the pace of its display and of the machine has
+    /// them, which each frame starts with.
+    #[test]
+    fn a_frame_starts_with_the_pace_of_a_machine_that_saves_energy() {
+        let period = REFRESH / 2;
+        for saves in [false, true] {
+            let mut window = Shown::after(1, ms(1), ms(2), Some(period));
+            let seen = window.seen;
+            window.hears(seen);
+            let begun = window.commits.frame_starts(saves, seen);
+            assert_eq!(begun.pace, Some(FramePace::of(period, saves)));
+        }
     }
 
     /// The renderer's ticks after a frame tell nothing of when that was seen: the frames after

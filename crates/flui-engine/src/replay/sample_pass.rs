@@ -458,13 +458,12 @@ impl RenderTargetPass for RenderTarget<'_> {
         } else {
             None
         };
-        pipelines.ensure_four_sample_for(device, stroke_depth);
-        let four = pipelines.four_sample_for(stroke_depth);
+        let sample_seed = pipelines.sample_seed(device, stroke_depth);
         let seed = seed_scratch.map(|scratch| {
             encoder.count_bind_group_creations(1);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Partial Sample Seed"),
-                layout: &four.seed.layout,
+                layout: &sample_seed.layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::TextureView(scratch.view()),
@@ -472,7 +471,7 @@ impl RenderTargetPass for RenderTarget<'_> {
             });
             (
                 Seed {
-                    pipeline: four.seed.pipeline.clone(),
+                    pipeline: sample_seed.pipeline.clone(),
                     bind_group,
                 },
                 scratch,
@@ -484,7 +483,7 @@ impl RenderTargetPass for RenderTarget<'_> {
             stroke_depth,
             resolve_scratch,
             seed,
-            empty_draw: four.seed.empty_draw.clone(),
+            empty_draw: sample_seed.empty_draw.clone(),
             rect,
             att_size,
             load,
@@ -613,8 +612,7 @@ fn four_sample_attachment(
     if let Some(source) = seed_source {
         resources.admit_seed_scratch(source.width(), source.height(), source.format())?;
     }
-    pipelines.ensure_four_sample_for(device, stroke_depth);
-    let four = pipelines.four_sample_for(stroke_depth);
+    let sample_seed = pipelines.sample_seed(device, stroke_depth);
     let seed = seed_source.map(|source| {
         let scratch = resources.layer_texture_pool_mut().acquire(
             source.width(),
@@ -633,14 +631,14 @@ fn four_sample_attachment(
         encoder.count_bind_group_creations(1);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("FLUI Sample Seed"),
-            layout: &four.seed.layout,
+            layout: &sample_seed.layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(scratch.view()),
             }],
         });
         let seed = Seed {
-            pipeline: four.seed.pipeline.clone(),
+            pipeline: sample_seed.pipeline.clone(),
             bind_group,
         };
         // The copy and the seeding draw are encoded before any later pass
@@ -653,7 +651,7 @@ fn four_sample_attachment(
         depth_attachment,
         stroke_depth,
         seed,
-        empty_draw: four.seed.empty_draw.clone(),
+        empty_draw: sample_seed.empty_draw.clone(),
     }))
 }
 

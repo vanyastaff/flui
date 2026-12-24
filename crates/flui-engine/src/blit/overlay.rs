@@ -15,9 +15,10 @@ use flui_foundation::DebugOverlays;
 use flui_foundation::geometry::Rect;
 use flui_layer::DamageRect;
 
-use super::{Asked, PreparedCost, SurfaceBlitter};
+use super::{PreparedCost, SurfaceBlitter};
 use crate::device::color::OutputEncoding;
 use crate::device::encoder::FrameEncoder;
+use crate::device::pipeline_device::PipelineDevice;
 use crate::error::{Error, Result};
 pub(crate) use crate::painter::overlay_marks::{
     OverlayCover, OverlayDamage, OverlayEncoded, OverlayPass,
@@ -71,11 +72,6 @@ pub(super) struct OverlayQuad {
 
 const _: () = assert!(std::mem::size_of::<OverlayQuad>() == 48);
 
-/// Cached render pipeline for one output texture format.
-pub(super) struct OverlayPipeline {
-    pipeline: wgpu::RenderPipeline,
-}
-
 /// Shared post-composition overlay lowering over a frame's painter, blitter,
 /// output colour encoding and target surface.
 pub(crate) fn encode_frame_overlays(
@@ -107,13 +103,6 @@ pub(crate) fn encode_frame_overlays(
 }
 
 impl SurfaceBlitter {
-    /// Prebuilds the debug-overlay pipeline for `format` outside any frame so
-    /// enabling overlays on a slot does not count as an on-frame pipeline build.
-    pub(crate) fn warm_overlay_format(&mut self, format: wgpu::TextureFormat) {
-        let domain = Arc::clone(&self.domain);
-        let _ = scoped_gpu_step(&domain, || self.try_overlay_pipeline(format, Asked::Ahead));
-    }
-
     /// Evicts cached overlay pipelines and arms a one-shot GPU validation
     /// failure on the next debug-overlay draw so a test can prove the frame's
     /// error scope and commit survive (ADR-0459 §4, ADR-0460 §1).
@@ -279,13 +268,7 @@ impl SurfaceBlitter {
                     0,
                     bytemuck::cast_slice(&self.overlay_scratch),
                 );
-                // `Asked::Ahead` keeps any fallback overlay pipeline build after a
-                // critical memory trim out of `RasterCounters::pipeline_builds`
-                // (ADR-0459 §4 non-perturbation).
-                let pipeline = self
-                    .try_overlay_pipeline(surface_format, Asked::Ahead)?
-                    .pipeline
-                    .clone();
+                let pipeline = self.try_overlay_pipeline(surface_format)?;
 
                 Ok(encoder.encode_isolated_untallied_pass(
                     "Debug Overlay Encoder",
@@ -373,8 +356,7 @@ impl SurfaceBlitter {
     fn try_overlay_pipeline(
         &mut self,
         format: wgpu::TextureFormat,
-        asked: Asked,
-    ) -> Result<&mut OverlayPipeline> {
+    ) -> Result<wgpu::RenderPipeline> {
         #[cfg(feature = "testing")]
         if std::mem::take(&mut self.refuse_next_overlay) {
             let _faulty = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -388,29 +370,23 @@ impl SurfaceBlitter {
             });
         }
 
-        if !self.overlay_pipelines.contains_key(&format) {
-            let device = &self.device;
-            let gpu = super::creator(device, &self.source, &self.demanded, asked);
-            let built = build_overlay_pipeline(device, &gpu, format);
-            self.overlay_pipelines.insert(format, built);
-        }
+        let (source, device) = (&self.source, &self.device);
+        // Ahead of a frame: the marks add nothing to the frame's
+        // `RasterCounters::pipeline_builds` (ADR-0459 §4).
         Ok(self
             .overlay_pipelines
-            .get_mut(&format)
-            .expect("BUG: overlay pipeline inserted above"))
+            .entry(format)
+            .or_insert_with(|| overlay_pipeline(source.ahead(device), format))
+            .clone())
     }
 }
 
-fn build_overlay_pipeline(
-    device: &wgpu::Device,
-    gpu: &crate::device::pipeline_device::PipelineDevice<'_>,
+/// The pipeline that draws the debug marks on a target of `format`.
+pub(super) fn overlay_pipeline(
+    gpu: PipelineDevice<'_>,
     format: wgpu::TextureFormat,
-) -> OverlayPipeline {
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("Debug Overlay Pipeline Layout"),
-        bind_group_layouts: &[],
-        immediate_size: 0,
-    });
+) -> wgpu::RenderPipeline {
+    let layout = gpu.pipeline_layout("Debug Overlay Pipeline Layout", &[]);
     let module = gpu.shader_module("Debug Overlay Shader", crate::shaders::DEBUG_OVERLAY);
     let attributes = [
         wgpu::VertexAttribute {
@@ -429,76 +405,60 @@ fn build_overlay_pipeline(
             shader_location: 2,
         },
     ];
-    let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Debug Overlay Pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<OverlayQuad>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &attributes,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+    gpu.render_pipeline(
+        &layout,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some("Debug Overlay Pipeline"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<OverlayQuad>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &attributes,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
         },
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-    OverlayPipeline { pipeline }
+    )
 }
 
 /// Isolates every GPU call of an overlay draw (buffer allocation, `write_buffer`,
 /// pipeline build and isolated command-buffer encoding) from the enclosing
-/// frame's [`FrameSubmissionScope`](crate::device::domain::FrameSubmissionScope)
-/// across both native (`push_error_scope` for all three `ErrorFilter`s plus
-/// [`FrameErrors::divert`](crate::device::frame_errors::FrameErrors::divert))
-/// and `wasm32` WebGL2 (`FrameErrors::divert`).
+/// frame's [`FrameSubmissionScope`](crate::device::domain::FrameSubmissionScope):
+/// what the device's error handler hears on this thread meanwhile goes to
+/// [`FrameErrors::divert`](crate::device::frame_errors::FrameErrors::divert)
+/// and not to the frame's window.
+///
+/// A scope of wgpu's own would take the error before the handler hears it, and
+/// a pipeline the device refused would stay in the device's table (ADR-0513,
+/// Failure paths).
 fn scoped_gpu_step<R>(
     domain: &crate::device::domain::DeviceDomain,
     call: impl FnOnce() -> R,
 ) -> (R, Option<&'static str>) {
     let diverted = domain.frame_errors().divert();
-    #[cfg(not(target_arch = "wasm32"))]
-    let scoped = {
-        let device = domain.device();
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let out = call();
-        let internal_err = pollster::block_on(internal.pop());
-        let oom_err = pollster::block_on(oom.pop());
-        let val_err = pollster::block_on(validation.pop());
-        let reason = oom_err
-            .or(val_err)
-            .or(internal_err)
-            .map(|error| match error {
-                wgpu::Error::OutOfMemory { .. } => "debug overlay GPU out of memory",
-                wgpu::Error::Validation { .. } => "debug overlay GPU validation failed",
-                wgpu::Error::Internal { .. } => "debug overlay GPU internal error",
-            });
-        (out, reason)
-    };
-    #[cfg(target_arch = "wasm32")]
-    let scoped = (call(), None);
-
-    let diverted_reason = diverted.close().map(|captured| match captured.fault {
+    let out = call();
+    let reason = diverted.close().map(|captured| match captured.fault {
         flui_foundation::GpuFault::OutOfMemory => "debug overlay GPU out of memory",
         flui_foundation::GpuFault::Validation => "debug overlay GPU validation failed",
         _ => "debug overlay GPU internal error",
     });
-    (scoped.0, scoped.1.or(diverted_reason))
+    (out, reason)
 }

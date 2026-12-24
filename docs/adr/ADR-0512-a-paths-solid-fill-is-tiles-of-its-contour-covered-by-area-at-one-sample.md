@@ -2,10 +2,14 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4).
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §4 only, and only for the fills §4 below draws as tiles: that such a fill is tessellated and
   draws in a four-sample pass, and that two of them drawn in one pass leave no seam. Every other
   path, a fill the tiles refuse among them, keeps ADR-0454 §4.
+- **Superseded-by:** [ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)
+  for §4 only, and only for two of its rules: the refusal of a crowded fill, and that a fill the
+  tiles take is drawn as tiles whatever else its frame draws
 - **Related:** [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the batch, the instance and the cache entry a fill's tiles reuse),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
@@ -167,8 +171,9 @@ worst found); farther from the contour it is whole or empty.
 Batches of one entry that follow each other in a run under one scissor and one clip are one draw of
 their instances (`ResidentMeshBatch::runs_on_into`). The pipelines are those of
 `ShapeGeometry::Tiles`, built from the folded, dual-source and isolation assemblies every coverage
-shader has, with the sheet at group 3. `SrcOver`'s are built with the four-sample set, the other
-modes' are entries of the deferred list (`DeferredPipeline::PathTiles`).
+shader has, with the sheet at group 3. The one-sample `SrcOver` pipeline is among the likely ones a
+window's first frame draws with, the others are in the rest of the warm-up's list
+(`DeferredPipeline::Shape(ShapeGeometry::Tiles, …)`, ADR-0513 §4).
 
 ### §5 A fill that shares an edge says so
 
@@ -218,7 +223,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   entries, the draws and the uploaded bytes; `a_shape_has_one_set_of_tiles_wherever_it_starts`
   and `fills_a_stretch_tells_apart_have_tiles_of_their_own` (`record/path_cache.rs`) hold the key.
 - `a_fill_is_tiles_under_the_modes_its_coverage_folds_into`,
-  `a_stroke_and_a_crowded_fill_are_drawn_from_triangles` and
+  `a_stroke_and_a_fill_past_a_sheet_are_drawn_from_triangles` and
   `a_shape_that_shares_its_edges_is_drawn_from_triangles` hold §4's route, and
   `every_blend_mode_covers_a_path_edge` (`src/tests/path_coverage_readback.rs`) the pixels of each
   mode. `a_path_no_tile_can_hold_is_refused` (`record/path_tiles.rs`) and
@@ -242,7 +247,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   `a_tile_adds_up_to_what_every_edge_of_the_path_does` and
   `the_area_of_a_pixel_is_the_mean_winding_of_its_points` (`record/path_tiles.rs`) hold §2 on the
   CPU, the last two against the shader's arithmetic written in Rust.
-- `a_fills_tiles_are_deferred_under_each_mode_its_coverage_folds_into`
+- `a_fills_tiles_are_listed_under_each_mode_their_coverage_folds_into`
   (`replay/pipeline_deferred.rs`) counts the pipelines, and the warm-up tests build no pipeline in a
   warmed frame.
 

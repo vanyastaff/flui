@@ -40,7 +40,8 @@ mod tests {
 }
 ```
 
-The `flui` dev-dependency needs the `testing` feature. Run the tests with `flui test`.
+The `flui` dev-dependency needs the `testing` feature. Run the tests with `flui test`;
+`flui test --coverage` names the lines no test ran.
 
 ## Finding
 

@@ -479,11 +479,11 @@ impl UiRuntime {
     }
 
     /// Make `presentation`, whose frame was just dropped and reported, wait
-    /// before its next attempt: its display's refresh period doubled once per
+    /// before its next attempt: the interval of its frames doubled once per
     /// earlier failure in the streak, up to
     /// [`FAILURE_RETRY_CAP`](crate::frame_failure::FAILURE_RETRY_CAP).
     pub(super) fn arm_failure_retry(presentation: &PresentationState) {
-        let period = super::display::interval_of(presentation.window_display.get());
+        let period = super::display::interval_of(presentation);
         let delay =
             crate::frame_failure::failure_retry_delay(period, presentation.frame_failure_streak());
         let now = presentation.clock().now();

@@ -6,6 +6,7 @@
 
 pub(crate) mod adapter;
 pub(crate) mod backend;
+pub(crate) mod built_once;
 pub(crate) mod clear;
 pub(crate) mod color;
 pub(crate) mod debug_group;
@@ -16,6 +17,7 @@ pub(crate) mod error_scopes;
 pub(crate) mod frame_errors;
 pub(crate) mod phases;
 pub(crate) mod pipeline_device;
+pub(crate) mod pipeline_table;
 pub(crate) mod readback;
 pub(crate) mod recipe;
 pub(crate) mod render_target;

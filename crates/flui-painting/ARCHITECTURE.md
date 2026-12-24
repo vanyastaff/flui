@@ -25,7 +25,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Parley shaping | `parley_text/{shape,shape_cache,line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
-| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
+| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,radiance,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3, Proposed, whose first step this is) |
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
@@ -1627,8 +1627,11 @@ one's (`each_orientation_shows_its_pixels_in_place`,
 where its texture coordinates address it (`a_models_texture_stays_as_it_is_stored`).
 
 A PNG decodes through `png` (`paint/image_png.rs`), which hands over its `cICP` code points; its
-`iCCP` profile is inflated here, bounded at 1 MiB as it inflates. JPEG and GIF decode through
-`image`, which reads a JPEG's APP2 profile. The `cICP` chunk names the colour first, then the
+`iCCP` profile is inflated here, bounded at 1 MiB as it inflates. A JPEG decodes through
+`zune-jpeg` straight into RGBA (`paint/image_jpeg.rs`), which hands over its APP2 profile; a file
+cut short keeps an opaque grey where its rows are missing (`a_jpeg_cut_short_stays_opaque`). GIF
+decodes through `image`, and so does a JPEG of four components, since `zune-jpeg` 0.5 writes those
+into RGBA rows at the RGB stride. The `cICP` chunk names the colour first, then the
 profile's own `cicp` tag, read with the matrix and range it states, then the profile's curves. PQ
 and HLG over full-range RGB decode scene-referred (`paint/image_hdr.rs`, ADR-0477 §1): linear
 light over 203-nit white, the HLG OOTF applied on the scene luminance for a 1000-nit peak, stored
@@ -1651,6 +1654,17 @@ refuses, decodes as sRGB and logs `image_profile_refused` at `warn` on `flui.pai
 (`an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
 `a_float_image_is_bounded_at_its_stored_depth`, `a_reduced_icc_tagged_png_converts_at_its_size`,
 `a_grey_profile_converts_at_decode`).
+
+Every conversion runs in blocks of 256 pixels, a plane a channel, and calls no power function a
+pixel (`paint/image_channels.rs`). A matrix or grey profile over a large enough image, and PQ, read
+each channel's light from a table over the source's codes and mix the three by a matrix; HLG reads
+its scene light so and applies its OOTF to it. A profile's tables are read off `moxcms`' own
+transform, one ramp a channel, and used only where they answer a lattice of colours as that transform
+does within `1e-5` of light: a profile with a table over the three channels keeps the transform,
+block by block (`a_large_tagged_image_converts_as_a_small_one`). The sRGB byte of a light is a look
+and a comparison, the byte that rounding the transfer gives (`a_byte_is_the_encoding_rounded`); its
+float is a line per 1/128 of an octave, within `1e-5` of the transfer
+(`a_curve_follows_the_encoding`).
 
 `ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
 or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.

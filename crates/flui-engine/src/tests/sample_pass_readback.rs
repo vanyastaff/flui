@@ -677,10 +677,7 @@ fn opener(label: &str) -> Option<Opener> {
 impl Opener {
     /// The pipelines of `format` and fresh resources on `device`.
     fn on(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, format: wgpu::TextureFormat) -> Self {
-        let pipelines = crate::replay::pipeline_set::PipelineSet::new(
-            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
-            format,
-        );
+        let pipelines = crate::tests::support::pipeline_set(&device, format);
         let resources = crate::resources::GpuResources::new(
             crate::device::domain::DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue)),
         );

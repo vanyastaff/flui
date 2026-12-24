@@ -322,7 +322,10 @@ mod synthetic_op_tests {
     use wgpu::util::DeviceExt as _;
 
     use super::{AdvancedBlendOp, AdvancedBlendPipeline, flush_advanced_layer};
-    use crate::{resources::GpuResources, resources::texture_pool::TexturePool};
+    use crate::{
+        device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
+        resources::{GpuResources, texture_pool::TexturePool},
+    };
 
     // ── GPU test harness ──────────────────────────────────────────────────────
 
@@ -474,7 +477,7 @@ mod synthetic_op_tests {
         [r_pm, g_pm, b_pm, a_u8]
     }
 
-    fn clip_fixture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    fn clip_fixture_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -485,9 +488,9 @@ mod synthetic_op_tests {
                 min_binding_size: None,
             },
         };
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Composite clip fixture"),
-            entries: &[
+        gpu.bind_group_layout(
+            "Composite clip fixture",
+            &[
                 uniform(0, wgpu::ShaderStages::VERTEX),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
@@ -501,13 +504,13 @@ mod synthetic_op_tests {
                 },
                 uniform(2, wgpu::ShaderStages::FRAGMENT),
             ],
-        })
+        )
     }
 
     fn clip_fixture(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
+        layout: &GroupLayout,
         coverage: Option<u8>,
     ) -> wgpu::BindGroup {
         let viewport = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -642,12 +645,13 @@ mod synthetic_op_tests {
             BlendMode::Modulate,
         ];
 
-        let mask_layout = clip_fixture_layout(&device);
+        let source = crate::device::pipeline_device::PipelineSource::default();
+        let mask_layout = clip_fixture_layout(source.ahead(&device));
         let disabled_mask = clip_fixture(&device, &queue, &mask_layout, None);
         let half_mask = clip_fixture(&device, &queue, &mask_layout, Some(128));
         let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = AdvancedBlendPipeline::new(
-            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
+            source.ahead(&device),
             TEST_FORMAT,
             &mask_layout,
             &filter_samplers,

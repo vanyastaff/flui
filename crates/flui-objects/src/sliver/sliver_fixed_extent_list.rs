@@ -406,6 +406,32 @@ impl Inspect for RenderSliverFixedExtentList {
 }
 
 impl RenderSliverFixedExtentList {
+    /// Where the pinned row `index` goes: its own place in the list, or nowhere past the end.
+    fn pinned_place(
+        &self,
+        index: usize,
+        constraints: &SliverConstraints,
+        geometry: &SliverGeometry,
+    ) -> Option<PinnedPlace> {
+        (index < self.item_count).then(|| {
+            let layout_offset = self.index_to_layout_offset(index);
+            PinnedPlace {
+                constraints: constraints.as_box_constraints(
+                    self.item_extent,
+                    self.item_extent,
+                    None,
+                ),
+                layout_offset,
+                paint_offset: child_paint_offset(
+                    constraints,
+                    geometry,
+                    layout_offset,
+                    self.item_extent,
+                ),
+            }
+        })
+    }
+
     /// Lays the window out, shows every child it positions and announces the
     /// pinned residents it lays out outside the window.
     fn lay_out(
@@ -430,13 +456,18 @@ impl RenderSliverFixedExtentList {
                 self.item_count,
                 &constraints,
             ));
-            let first = finite_leading_cache_edge(&constraints)
-                .map_or(0, |start| self.min_child_index_for_scroll_offset(start));
+            let start = finite_leading_cache_edge(&constraints);
+            let first = start.map_or(0, |start| self.min_child_index_for_scroll_offset(start));
             ctx.emit_retain_band(first, first);
-            return Ok((
-                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent),
-                pass,
-            ));
+            let geometry =
+                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent);
+            // A pinned row stays laid out at its own place, however far the list is behind.
+            if start.is_some() {
+                self.pinned.lay_out(first..first, ctx, &mut pass, |index| {
+                    self.pinned_place(index, &constraints, &geometry)
+                })?;
+            }
+            return Ok((geometry, pass));
         };
 
         self.logical_to_slot.clear();
@@ -524,23 +555,9 @@ impl RenderSliverFixedExtentList {
         }
         pass.order_by_slot();
 
-        let item_count = self.item_count;
-        let item_extent = self.item_extent;
         self.pinned
             .lay_out(first..last + 1, ctx, &mut pass, |index| {
-                (index < item_count).then(|| {
-                    let layout_offset = item_extent * index as f64;
-                    PinnedPlace {
-                        constraints: child_constraints,
-                        layout_offset,
-                        paint_offset: child_paint_offset(
-                            &constraints,
-                            &geometry,
-                            layout_offset,
-                            item_extent,
-                        ),
-                    }
-                })
+                self.pinned_place(index, &constraints, &geometry)
             })?;
 
         Ok((geometry, pass))

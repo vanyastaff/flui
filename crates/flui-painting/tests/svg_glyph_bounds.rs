@@ -272,9 +272,10 @@ pub(crate) fn each_bound_draws_at_its_limit_and_refuses_past_it() {
 /// or an attribute for each of 4 million `=`; 100 000 nested groups are
 /// past the node bound and 10 000 inside it, past the depth bound, which a
 /// walk without it would overflow the stack on; a fan-out of references
-/// draws nothing the operations count.
+/// draws nothing the operations count. A path whose curves were laid down whole before one was
+/// looked at would hold 84 MB of 1 500 000 segments.
 pub(crate) fn svg_bounds_refuse_before_their_work() {
-    let rows: [(&str, SvgDocument); 14] = [
+    let rows: [(&str, SvgDocument); 16] = [
         (
             "4 million attribute marks inflated from gzip",
             SvgDocument::gzip(1..=1, &marked('=', 4_000_000)),
@@ -319,6 +320,20 @@ pub(crate) fn svg_bounds_refuse_before_their_work() {
         (
             "a coordinate past f32",
             SvgDocument::plain(1..=1, &glyph(r#"<path d="M0 0 L1e39 0 L0 -100 Z"/>"#)),
+        ),
+        (
+            "a path of 1 500 000 segments from a point out of range",
+            SvgDocument::gzip(
+                1..=1,
+                &glyph(&format!(r#"<path d="M99999 0{}"/>"#, "zh1".repeat(500_000))),
+            ),
+        ),
+        (
+            "a path of 1 500 000 segments",
+            SvgDocument::gzip(
+                1..=1,
+                &glyph(&format!(r#"<path d="M0 0{}"/>"#, "zh1".repeat(500_000))),
+            ),
         ),
         (
             "a filter",

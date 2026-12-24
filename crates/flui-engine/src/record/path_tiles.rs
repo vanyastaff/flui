@@ -207,19 +207,11 @@ pub(crate) enum TileRefusal {
     /// A tile would list more pieces, or a corner wind more often, than a
     /// vertex can say.
     TooDense,
-    /// The fill lists more than [`CROWDED`] pieces for each tile of its box:
-    /// a small shape of many curves, whose every pixel would add up a long
-    /// list.
-    Crowded,
+    /// The fill lists more than the largest sheet of [`pages`] holds.
+    TooManyPieces,
     /// The fill covers nothing.
     Empty,
 }
-
-/// The most pieces a fill may list for each tile of area its box has. Past
-/// it a pixel adds up more pieces than four samples of a triangle cost: at
-/// 20 (letters of 10 to 14 pixels) tiles took 2.5 to 4.4 times the GPU time
-/// of the four-sample mesh, at 7 (a 24-pixel icon) as much or less.
-const CROWDED: f64 = 8.0;
 
 /// The tiles of one path at one scale octave.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -244,14 +236,6 @@ impl PathTiles {
     /// Whether the fill covers nothing.
     pub(crate) fn is_empty(&self) -> bool {
         self.indices.is_empty()
-    }
-
-    /// The most pieces the fill may list: [`CROWDED`] for each tile of its
-    /// box, and what the largest sheet of [`pages`] holds.
-    fn most_pieces(&self) -> usize {
-        let [left, top, right, bottom] = self.bounds.map(f64::from);
-        let tiles = (right - left) * (bottom - top) / (TILE * TILE);
-        ((CROWDED * tiles) as usize).min(pages::LARGEST_SHEET)
     }
 }
 
@@ -376,11 +360,10 @@ impl TileBinner {
         self.listed.clear();
         // A fill that lists more is refused, so the listing stops there: the
         // edges of one path may cross the cells of its grid 2^38 times.
-        let most = tiles.most_pieces();
         for edge in edges {
             self.list(edge.from - self.origin, edge.to - self.origin);
-            if self.listed.len() > most {
-                return Err(TileRefusal::Crowded);
+            if self.listed.len() > pages::LARGEST_SHEET {
+                return Err(TileRefusal::TooManyPieces);
             }
         }
         self.sort_into(tiles)?;
@@ -1100,19 +1083,18 @@ mod tests {
         );
         assert!(tiles.is_empty());
         // A contour of many edges in a small box: the listing stops at what a
-        // fill of that box may list, and one edge more.
-        let dense: Vec<DVec2> = (0..70_000)
-            .map(|step| dvec2(f64::from(step % 2) * 8.0, f64::from(step) * 1e-4))
+        // sheet holds, and one edge more.
+        let dense: Vec<DVec2> = (0..200_000)
+            .map(|step| dvec2(f64::from(step % 2) * 8.0, f64::from(step) * 3e-5))
             .collect();
         assert_eq!(
             binner.bin(&closed(&dense), false, &mut tiles),
-            Err(TileRefusal::Crowded)
+            Err(TileRefusal::TooManyPieces)
         );
         assert!(
-            binner.listed.len() <= tiles.most_pieces() + 8,
-            "{} pieces were listed for a fill that may list {}",
-            binner.listed.len(),
-            tiles.most_pieces()
+            binner.listed.len() <= pages::LARGEST_SHEET + 8,
+            "{} pieces were listed",
+            binner.listed.len()
         );
         // A contour that runs through one tile of a large fill more often
         // than a vertex counts.

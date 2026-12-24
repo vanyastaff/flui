@@ -14,7 +14,10 @@
 //! directly without opening a one-sample clear pass (ADR-0454 §3).
 
 use crate::{
-    device::{RenderTarget, samples::Samples},
+    device::{
+        RenderTarget, pipeline_device::PipelineDevice, pipeline_table::GroupLayout,
+        samples::Samples,
+    },
     pixel_space::AttachmentOrigin,
     replay::ReplayContext,
     resources::uniform_pool::RingBlock,
@@ -24,20 +27,16 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct BackgroundClearPipeline {
     pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+    layout: GroupLayout,
 }
 
 impl BackgroundClearPipeline {
     /// Builds the pipeline that writes into a content target of `format`, at
     /// one sample.
-    pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
-        format: wgpu::TextureFormat,
-    ) -> Self {
-        let device = gpu.device();
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Background Clear Bind Group Layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
+    pub(crate) fn new(gpu: PipelineDevice<'_>, format: wgpu::TextureFormat) -> Self {
+        let layout = gpu.bind_group_layout(
+            "Background Clear Bind Group Layout",
+            &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
@@ -47,43 +46,43 @@ impl BackgroundClearPipeline {
                 },
                 count: None,
             }],
-        });
+        );
         let shader = gpu.shader_module("Background Clear Shader", crate::shaders::BACKGROUND_CLEAR);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Background Clear Pipeline Layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Background Clear Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+        let pipeline_layout =
+            gpu.pipeline_layout("Background Clear Pipeline Layout", &[Some(&layout)]);
+        let pipeline = gpu.render_pipeline(
+            &pipeline_layout,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("Background Clear Pipeline"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        // Blending off: the clear replaces, it never composites.
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: Samples::One.count(),
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    // Blending off: the clear replaces, it never composites.
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: Samples::One.count(),
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+        );
         Self { pipeline, layout }
     }
 }
