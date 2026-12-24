@@ -3,9 +3,9 @@
 //! Strictly opaque, pixel-aligned axis-aligned rectangles, each cut by its
 //! scissor, get monotonically decreasing depths in `(0.0, 1.0)` and draw front
 //! to back in one compact 36-byte instanced draw, so hardware Hi-Z rejects what
-//! they hide. Every other run then draws depth-tested, in the order the segment
-//! holds its runs in: recording has joined those of a kind (`record::run_order`),
-//! so a page comes to about one draw a kind.
+//! they hide. Every other draw then tests that depth, in the order of its run in
+//! the segment. Recording has joined the runs of a kind (`record::run_order`),
+//! so a page comes to about one draw a kind (ADR-0510).
 //!
 //! A run under a clip is admitted when its draws carry the clip and no
 //! coverage mask is read for it (`run_clip`): their scissor holds the
@@ -594,7 +594,7 @@ impl GpuReplay {
             return Ok(false);
         };
         let clip_of = |run: &RecordedRun| run_clip(ctx.device, segment, run);
-        if !segment.early_z_has_a_batch_for_all()
+        if !segment.early_z_has_a_pipeline_for_all()
             || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
             || !segment
                 .runs

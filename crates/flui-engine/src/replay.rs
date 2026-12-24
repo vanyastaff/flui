@@ -7,11 +7,11 @@
 //! (`items`), and opacity-layer recursion. Record and replay
 //! ownership stay separate: the IR crosses between them and nothing else.
 //!
-//! ## Recorded order invariant
+//! ## Order invariant
 //!
-//! Each sealed segment replays its typed ranges in insertion order. Contiguous
-//! geometry runs share a render pass; textures and destination reads remain barriers.
-//! Uploading arenas once does not regroup or reorder their recorded ranges.
+//! A pass draws the runs of a segment in the order the segment holds them, which recording settled
+//! (`record::run_order`). Contiguous geometry runs share a render pass; textures and destination
+//! reads remain barriers. Uploading arenas once does not regroup or reorder their ranges.
 //!
 //! ## Viewport bind-group layout
 //!

@@ -1,11 +1,13 @@
 //! The runs of a recorded segment, joined past the runs they do not meet
-//! (ADR-0488).
+//! (ADR-0488), the one order every pass draws them in (ADR-0510).
 //!
 //! Recording starts a run wherever the kind of draw changes, so a list whose
 //! rows each draw a card, a picture and a title records three runs a row. Two
 //! draws that share no pixel give the same image in either order, so a run
 //! that meets none of the runs drawn since the last one of its kind is drawn
-//! with that one, and the list comes to three runs.
+//! with that one, and the list comes to three runs. Where it does meet one, the
+//! last of its kind is drawn with it instead, if that one meets none of them:
+//! the title of a page, recorded before its cards, draws with the titles on them.
 //!
 //! A run joins only the last run of its kind. The kind's instances therefore
 //! keep the order they were recorded in: joining moves no instance, and every
@@ -72,9 +74,9 @@ pub(crate) struct RunOrder {
 }
 
 impl RunOrder {
-    /// Joins each run of `segment` to the last run of its kind when it meets
-    /// none of the runs drawn after that one, so the segment draws the same
-    /// pixels in fewer runs.
+    /// Joins each run of `segment` with the last run of its kind where one of
+    /// the two meets none of the runs drawn between them, so the segment draws
+    /// the same pixels in fewer runs.
     pub(crate) fn join(&mut self, segment: &mut DrawSegment) {
         debug_assert!(
             segment

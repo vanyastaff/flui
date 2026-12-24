@@ -555,9 +555,9 @@ pub(crate) enum DrawRun {
 }
 
 impl DrawRun {
-    /// Whether an early-Z pass has a batch for this kind of run
+    /// Whether an early-Z pass has a pipeline for this kind of run
     /// (ADR-0427 §3).
-    pub(crate) fn has_early_z_batch(&self) -> bool {
+    pub(crate) fn has_early_z_pipeline(&self) -> bool {
         match self {
             Self::Rect(_)
             | Self::Circle(_)
@@ -625,12 +625,12 @@ pub(crate) struct CachedImageCheckpoint {
 
 impl DrawSegment {
     /// Whether what the segment holds lets an early-Z pass draw it: a
-    /// rectangle to test depth against, a batch for every kind of run, and no
-    /// gradient that blends or takes a mesh. The pass may still refuse it for
-    /// its clips, its transforms or the order its runs overlap in.
-    pub(crate) fn early_z_has_a_batch_for_all(&self) -> bool {
+    /// rectangle to test depth against, a pipeline for every kind of run, and
+    /// no gradient that blends or takes a mesh. The pass may still refuse it
+    /// for its clips or its transforms.
+    pub(crate) fn early_z_has_a_pipeline_for_all(&self) -> bool {
         !self.rect_batch.is_empty()
-            && self.runs.iter().all(|run| run.kind.has_early_z_batch())
+            && self.runs.iter().all(|run| run.kind.has_early_z_pipeline())
             && self
                 .linear_gradient_runs
                 .iter()

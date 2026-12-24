@@ -825,15 +825,15 @@ struct PassRuns {
     load: wgpu::LoadOp<wgpu::Color>,
 }
 
-/// The label of every pass that draws a segment's runs in recorded order.
+/// The label of every pass that draws a segment's runs in their order.
 const PASS_LABEL: &str = "Ordered Geometry Runs";
 
 // Ordered replay over immutable typed arena slices.
 impl GpuReplay {
     /// Draws `segment` onto `target`, an attachment of `ctx.viewport_size`,
-    /// in the early-Z pass when it serves every run and else run by run in
-    /// recorded order. `initial_load` is the load of the first pass; a damage
-    /// rect of a partial frame takes its own (`ctx.partial_rect`).
+    /// in the early-Z pass when it serves every run and else in the ordered
+    /// one. `initial_load` is the load of the first pass; a damage rect of a
+    /// partial frame takes its own (`ctx.partial_rect`).
     pub(crate) fn flush_segment(
         &mut self,
         segment: &DrawSegment,
