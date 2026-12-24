@@ -1,6 +1,10 @@
 # ADR-0447: A subtree's filter and its group blend are paint effects
 
 - **Status:** Accepted (2026-12-24)
+- **Revised:** 2026-12-24: §5 says what a zoom does to a kernel. §6 states what the code does
+  under a projection, where nothing drawn has a bound,
+  and of a filter no length bounds, whose stored bound is `Unbounded` and not a finite rect under an infinite
+  kernel; `LocalReach` says its magnification. One readback holds §5's kernel rule for both filters.
 - **Date:** 2026-12-14
 - **Supersedes:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 for the kernel a filter adds and §6 for the closures of a filter only;
@@ -166,8 +170,8 @@ A group's alpha is not one of these parameters: it keeps the mapping it has on `
 | A repaint inside a mask | damage inside the mask's box, and the pixels of a full frame | `a_repaint_inside_a_mask_damages_the_masks_box_alone`, `a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame` |
 | A partial frame beside a clipped tint that colours transparent pixels | stays partial, and presents the pixels of a full frame | `damage_beside_a_clipped_tint_stays_partial`, `a_partial_frame_beside_a_tint_matches_a_full_frame` |
 | A partial frame beside a clipped blur whose tile mode is not `Decal`, and an icon that moves under one | stays partial; the pixels of a full frame | `damage_beside_a_clipped_tiled_blur_stays_partial`, `a_moved_icon_under_a_clamp_blur_leaves_no_smear` |
-| A blur of sigma 4 at device pixel ratio 2 | the pixels of a blur of sigma 8 over the same scene authored at twice the size at ratio 1 | `a_blur_keeps_its_logical_radius_at_any_pixel_ratio` |
-| A blur with two sigmas under a turn, and a blur under a shear | a frame is presented, drawn with the device sigmas of §5, and 1 diagnostic for the layer over any number of frames | `a_blur_under_a_shear_is_drawn_by_the_kernel_that_bounds_it`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
+| A blur of sigma 4 at device pixel ratio 2 | the pixels of a blur of sigma 8 over the same scene authored at twice the size at ratio 1 | `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it` |
+| A blur with two sigmas under a turn, and a blur under a shear | a frame is presented, drawn with the device sigmas of §5, and 1 diagnostic for the layer over any number of frames | `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
 | A filtered row whose halo reaches into a clip its ink misses | painted | `a_blurred_child_outside_a_clip_is_painted_for_its_halo` |
 | A column of 500 rows, each under a blur of its own, in a clip that shows 20 | the rows whose reach, grown by the step of its margin, meets the clip are painted and no other; a second paint walks 0 clean rows | `a_blurred_row_far_from_its_clip_is_left_out` |
 | A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint` |
@@ -530,6 +534,23 @@ impl ImageFilter {
 - **No filter is refused for its kernel under a transform.** Before this record a `Compose` chain on a
   layer and any backdrop filter were left out of the frame for a kernel a `Transform` step or the
   backdrop's transform moves off the device axes (ADR-0468 §1). That refusal is deleted.
+- **A zoom refuses no kernel for its length.** A sigma that scales with its content passes, under a zoom,
+  any size a texture has: a blur of 40 at a zoom of 20 is one of 800 device pixels. It is drawn at the
+  greatest a pass draws, 540 (`BlurAxis::MAX_SIGMA`, ADR-0506 §1). A chain of kernels can still read more
+  of its content than any texture holds, which refused the whole frame. Along an axis where it does, and
+  along no other, the frame of the passes is cut to the texels a texture holds around what the viewport
+  shows of them, and a kernel reads past the cut what it reads past its content
+  (`painter::filter_demand`, `content_that_fits_a_texture_is_not_cut`,
+  `a_subtrees_blur_past_what_a_texture_holds_is_drawn`). Under a texture of 8192 the cut leaves 2176
+  pixels on each side of a viewport of 3840, four of the greatest sigma. The nearer the viewport comes to
+  the greatest texture the less is left: a wide blur of content that runs past the viewport then fades
+  towards its edge, a morphology or a program can miss a texel past the cut, and a blur that repeats its
+  input repeats what the frame holds of it. Neither the content nor a clip nor the damage
+  moves the cut (`a_part_of_the_viewport_is_cut_where_all_of_it_is`); a partial frame that reads little
+  enough is drawn without one. What the transform steps show of the whole viewport is no kernel's reach:
+  the cut never enters it (`a_cut_leaves_what_a_transform_shows`), and where it alone is more than a
+  texture holds the frame is refused (`a_shrink_of_more_than_a_texture_is_refused`). What a chain costs is
+  bounded as before, by the frame's sampling budget.
 - **The bound covers the drawn kernel with no rule for a turn.** `√(p² + q²) ≤ |p| + |q|`, so
   the device sigma along x is at most `|a|·σx + |b|·σy`, the half side of the box around the
   mapped rectangle of the local sigmas, and the same holds along y. §6's stored bound grows a
@@ -557,10 +578,9 @@ impl ImageFilter {
   (ADR-0463 §2), and is no rule of this record.
 - **Three callers, no other formula.** The engine's `push_image_filter` and the backdrop's
   `filter_chain::lower` take their device kernel from it, with the map the painter holds. The scene's
-  `kernel_reach` (`closure.rs`), which its backdrop closure, its footprint and its stored kernel
-  call, takes the reach of a filter under a chain as `BlurAxis::reach` of it. The reach of a sigma
-  read both in the layer's own space and in device pixels goes with the change that maps a layer
-  filter's lengths.
+  `kernel_reach` (`closure.rs`), which its backdrop closure and its footprint call, takes the reach of
+  a filter under a chain as `BlurAxis::reach` of it. The backdrop closure takes the larger of the two
+  axes for both.
 - **Nothing stores a device length.** The engine reads the live map on each frame, and the
   scene reads the chain it is mapping through. §6 says what a stored bound holds instead.
 
@@ -587,16 +607,18 @@ at three precisions, and each is answered from the layer.
 bound the walk and the scene grow by, beside `BlurAxis::reach`:
 
 ```rust
-// crates/flui-painting/src/paint/effects.rs
+// crates/flui-painting/src/paint/local_reach.rs
 /// How far a filter draws past its input.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LocalReach { /* the two lengths, the pixels: private */ }
+pub struct LocalReach { /* the two lengths, the pixels, the magnification: private */ }
 
 impl LocalReach {
     /// The length along x and along y, in the filter's own space.
     pub const fn lengths(self) -> [f64; 2];
     /// The device pixels its stages add past those lengths, which no map above it scales.
     pub const fn pixels(self) -> f64;
+    /// The factor its magnifiers scale what they take by, the reach the input already has included.
+    pub const fn magnification(self) -> f64;
     /// The step the reach is on.
     pub fn step(self) -> ReachStep;
 }
@@ -653,7 +675,7 @@ the engine takes the whole region asked of the filter as its output (`queue_imag
 clips, and a `Repeat` or `Mirror` one tiles its input across them. `main`'s scene gives such a
 blur an infinite growth (`kernel_reach`, `crates/flui-layer/src/damage/closure.rs`),
 while `ImageFilter::modifies_transparent_black` answers false for every blur. So a tiled blur
-has no local reach, and its class below is `Everywhere`.
+has no local reach. One whose input is transparent draws nothing, so its class below is `Moved`.
 
 **The paint walk's cull (ADR-0490).** The walk leaves out a child whose kept reach its clips
 hide, and it knows a node's effects only by what a composited-layer update cannot change. An
@@ -669,8 +691,8 @@ pub enum EffectReach {
     /// Shows it within this reach of the box around it, and any of it may tell in any pixel
     /// there.
     Near(LocalReach),
-    /// Shows it where this function does not bound: where a map puts it, or over the device box
-    /// around it.
+    /// Shows it where this function does not bound: where a map puts it, over the device box
+    /// around it, or across all its clips show.
     Moved,
     /// Changes every pixel the clips above it allow, with or without ink.
     Everywhere,
@@ -688,8 +710,8 @@ filter's is the widest of its stages', a `Near` one with the filter's `local_rea
 |---|---|
 | A clip. An opacity group whose composite does not reach past its content. A colour filter that keeps transparent black. A `Matrix`, `ColorAdjust` or `ColorLut` stage that keeps it. A leader, an annotated region | `Ink` |
 | A `Blur` stage with `TileMode::Decal`. A `Dilate` or `Erode` stage | `Near` |
-| A transform, at rest or on a track. A follower. Any layer with an offset of its own. A `Transform` stage. A `Program` stage, which reads its input from up to 256 units away and fills the device box around all of it | `Moved` |
-| A colour filter, or a `Matrix`, `ColorAdjust` or `ColorLut` stage, that colours transparent black. A `Blur` stage with `Clamp`, `Repeat` or `Mirror`. An opacity group whose composite reaches past its content. A shader mask, a backdrop filter, a mesh surface | `Everywhere` |
+| A transform, at rest or on a track. A follower. Any layer with an offset of its own. A `Transform` stage. A `Blur` stage with `Clamp`, `Repeat` or `Mirror`. A `Program` stage, which reads its input from up to 256 units away and fills the device box around all of it | `Moved` |
+| A colour filter, or a `Matrix`, `ColorAdjust` or `ColorLut` stage, that colours transparent black. An opacity group whose composite reaches past its content. A shader mask, a backdrop filter, a mesh surface | `Everywhere` |
 
 It is the coarse form of the links the scene builds for the same layer
 (`Geometry::effect_links`). Every kind of link has its class, and a layer's class is the
@@ -698,13 +720,13 @@ widest among its links:
 | Link | Built for | Class |
 |---|---|---|
 | None, or `Clip` alone | A layer that adds no map and no reach, a clip | `Ink` |
-| `Filter`, of a filter with no transform stage and no program | An image filter | `Near` where it has a kernel, else `Ink` |
+| `Filter`, of a filter with no transform stage, no program and no tiled blur | An image filter | `Near` where it has a kernel, else `Ink` |
 | `Translate` | A layer's own offset | `Moved` |
 | `Matrix`, `Resolved` | A transform, a follower that resolves | `Moved` |
 | `Hidden` | A follower that resolves to nothing | `Moved`, the layer's class for its other answer: a hidden follower shows nothing, which every class covers |
-| `Filter`, of a filter with a transform stage or a program | An image filter | `Moved` |
+| `Filter`, of a filter with a transform stage, a program or a tiled blur | An image filter | `Moved` |
 | `Everywhere` | A transform on a track | `Moved`: the link says that nothing bounds where the ink goes, and a transform of no ink shows nothing |
-| `Everywhere` | A filter that colours transparent black or holds a tiled blur, a composite that reaches past its content, a shader mask or backdrop filter with no bounds | `Everywhere` |
+| `Everywhere` | A filter that colours transparent black, a composite that reaches past its content, a shader mask or backdrop filter with no bounds | `Everywhere` |
 | `Extent` | A shader mask or backdrop filter with bounds | `Everywhere`: the effect changes its rect with or without ink, and the function keeps no rect |
 | `Clip` and `Extent` of one viewport | A mesh surface | `Everywhere`: it writes its whole viewport |
 
@@ -817,9 +839,10 @@ no measure, or the step is past what an `f64` holds, the reach is `Unbounded`.
   once, at the surface (ADR-0098 §6). No layer is drawn through an integral transform that its
   bounds were not computed with.
 - **A filter's links.** `effect_links` pushes `Link::Filter` for an image filter, and
-  `Link::Everywhere` after it when the filter's class is `Everywhere`: it colours transparent
-  black, as on `main`, or it holds a blur whose tile mode is not `Decal`, which `main` leaves
-  to an infinite kernel. A tiled blur's footprint is what its clips allow.
+  `Link::Everywhere` after it when the filter colours transparent black, as on `main`. A blur whose
+  tile mode is not `Decal`, which `main` leaves to an infinite kernel, needs none: a filter no length
+  bounds makes what it takes unbounded, so its footprint is what its clips allow, and nothing where it
+  takes nothing.
 - **A filter under a chain that ends on the surface** grows what it takes by
   `BlurAxis::reach` of §5's device kernel under the map at that link, on each axis
   (`map_out_spread`, and the chain above a node). The footprint never covers less than the
@@ -839,14 +862,13 @@ no measure, or the step is past what an `f64` holds, the reach is `Unbounded`.
   sigma is device pixels. Once it is the node's, that fold leaves out the scale above the node:
   a blur of 8 and a magnifier of 1.5 at pixel ratio 2 reach 107 device pixels, where it says 53.
   `local_reach` folds the lengths, so the map above scales them.
-- **Any other transform stage has an infinite kernel**, as on `main`: its stored bound is the
-  nearest clip above it (ADR-0304 §4: "a transform filter that is not a uniform scale has no
-  kernel bound inside its boundary").
-- **Under a projection** the grown rect is projected with the content's own (`mapped`), which
-  is where the engine's flat target puts the halo (§5, ADR-0437 §2). The device pixel of a
-  kernel stage passes a projection unscaled, as the kernel's other members do on `main`
-  (`Scope::through`, `map_out_spread`). A kernel scaled through a projection that magnifies is
-  not decided by this record.
+- **A filter no length bounds has no bound of its own**: one with a transform stage that is not a uniform
+  scale, one that holds a tiled blur, and one whose magnifiers leave the range of an `f64`. Its stored
+  bound is `Unbounded`, which the nearest clip above it cuts (ADR-0304 §4: "a transform filter that is
+  not a uniform scale has no kernel bound inside its boundary").
+- **Under a projection** nothing drawn has a bound, a filter as any other content, as on `main`
+  (`DamageExtent::transformed`, `Reach::mapped`): the footprint is what the clips above the projection
+  allow, and no kernel is scaled through one.
 - **What the linear bound costs.** A stored bound over-reports a small blur: 20 logical pixels
   and one device pixel for a sigma of 4, where the renderer draws 15 device pixels at a pixel
   ratio of 1 and 33 at a ratio of 2 (`BlurAxis::reach`). A stored bound decides the cull of a
@@ -903,9 +925,10 @@ where a pixel of the output reads the input at another pixel:
   the arm for an opacity layer whose composite reaches past its content, and the two for a
   filter that colours transparent pixels. Each keeps `clipped`, so each places the region its
   clips allow, which is what the scene's links give and what the engine composites. The two
-  filter arms push no `Closure::Unbounded`. An arm for a tiled blur places the same region and
-  pushes the bounded closure. With them `patch_damage_covers_diff_damage` holds over scenes
-  with a `DstIn` group, a tint and a tiled blur under a clip.
+  filter arms push no `Closure::Unbounded`. A tiled blur has no arm of its own: what is drawn
+  under an image filter already reaches all its clips allow, and a tiled blur that takes an input
+  pushes the bounded closure of that region. With them `patch_damage_covers_diff_damage` holds over
+  scenes with a tint and a tiled blur under a clip and, with the blend group, a `DstIn` group.
 
 ### §7 A group's region and cost, and who may avoid it
 
@@ -927,8 +950,8 @@ footprint of its scope:
   such pixel on `main`, which costs a foreground filter the edge of an input that a moving
   translation inside it shifts.
 - A scope with no bound keeps the clip in force, and so does a group whose composite reaches
-  past its content and a filter whose class is `Everywhere` (§6), a tint that colours
-  transparent pixels and a tiled blur among them: each writes every pixel its clips allow.
+  past its content, a tint that colours transparent pixels and a tiled blur: each writes every pixel its
+  clips allow.
 - The region is read from the scene on each frame, so nothing is kept beside the layer.
 
 **Measured.** `FLUI_REQUIRE_GPU=1 cargo heli bench -p flui-engine --features testing --bench
@@ -1260,7 +1283,7 @@ This record supersedes these clauses:
 
 | Record | Clause | What it becomes |
 |---|---|---|
-| ADR-0304 §4 | "the renderer takes a blur or morphology kernel in physical pixels whatever the transform, so a bound in the boundary's space, which a shrinking ancestor shrinks, cannot hold it" | The renderer scales a kernel by the map from the filter's space to the surface, on each axis (§5). A stored bound holds a filter's reach in the filter's own space, by the linear bound of §6, and the kernel holds the device pixels its stages add, beside those ADR-0425 added. A blur whose tile mode is not `Decal` has no such reach, and its links hold `Link::Everywhere` |
+| ADR-0304 §4 | "the renderer takes a blur or morphology kernel in physical pixels whatever the transform, so a bound in the boundary's space, which a shrinking ancestor shrinks, cannot hold it" | The renderer scales a kernel by the map from the filter's space to the surface, on each axis (§5). A stored bound holds a filter's reach in the filter's own space, by the linear bound of §6, and the kernel holds the device pixels its stages add, beside those ADR-0425 added. A blur whose tile mode is not `Decal` has no such reach, so what it takes is unbounded |
 | ADR-0304 §4 | "A filter adds its own kernel to the maximum of its children's" and "inside a boundary a filter moves what it takes and leaves its spread to the kernel" | A filter with a local reach, a uniform magnifier among its stages, grows its scope's bound by its lengths and adds its pixels to the kernel (§6). Any other transform stage keeps the rule the section gives it |
 | ADR-0304 §6 | A filter that colours transparent pixels has `Closure::Unbounded` (`read_closure`) | A filter whose stages each read one pixel has `Closure::None`, whatever it writes. One with a kernel keeps the closure of its content's footprint. One that holds a tiled blur has the bounded closure of its scope's reach, and `Unbounded` only where no clip bounds it (§6) |
 | ADR-0304 §6 | "for a blur, the kernel's reach as the renderer implements it, under the norm of the CTM" | Under the device kernel of §5, on each axis |
@@ -1356,11 +1379,11 @@ Four changes build this record, the filter first.
   lengths stay device pixels, since the bound a scene stores for one holds no larger kernel before
   §6.
 - **The reach** builds the rest of §5, a layer filter's lengths as its node's and the report of a
-  kernel that is not exact, with the readbacks that compare the two filters under a scale, a turn and a
+  kernel that is not exact, with the readback that draws the two filters under a scale, a turn and a
   shear, and the scene's half of §6: `local_reach` with the stored bound, the
   closures and the differ's filter arms.
 - **The filter field** builds §1, §2, the walk's half of §6, §7's region and §8's rule for an
-  animation step: `EffectReach` in the walk and in the patch arm, the field and its lowering, the two
+  animation step: `EffectReach` and `ReachStep` in the walk and in the patch arm, the field and its lowering, the two
   producers and their widgets, `is_identity` and the engine's guard. No node states a filter before
   it, so nothing asks the walk for the class of one.
 - **The blend group** builds §3, §4 and the rest of §8: `GroupComposite` and every reader of
@@ -1512,25 +1535,23 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   the last three, and `device_radius` over the same maps.
   `the_drawn_kernel_bounds_the_stated_one` holds, over random maps and sigmas, that each
   device sigma is the root of the covariance's diagonal and at most the half side of the box
-  around the mapped local sigmas. As engine readbacks, each comparing two scenes that must
-  draw the same pixels and that differ on `main`:
-  `a_blur_keeps_its_logical_radius_at_any_pixel_ratio` (sigma 4 at ratio 2 against sigma 8
-  over the scene at twice the size at ratio 1), `a_blur_under_an_uneven_scale_scales_each_axis`
-  (sigma 4 under `scale(3, 1)` against a blur of `(12, 4)` over the scaled scene) and
-  `an_even_blur_under_a_turn_keeps_its_sigma`, for a subtree blur and a backdrop blur. The
-  backdrop's rows of all three pass on `main` (ADR-0468) and pin that the shared function keeps
-  them.
-  `a_blur_under_a_shear_is_drawn_by_the_kernel_that_bounds_it` presents a frame for a blur
-  with two sigmas under a turn and for a blur under a shear, for both filters, and reads the
-  pixels of a blur of the device sigmas §5 gives over the mapped scene.
-  `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` counts the events over frames
-  of a blur that stays under a shear, then is drawn exactly, then is sheared again: one, none
-  and one. In `flui-objects`' harness:
+  around the mapped local sigmas. As an engine readback,
+  `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it`: for a subtree's filter and for a
+  backdrop's, a filter under a map draws the pixels of one under no map, over the same mapped content,
+  whose lengths are worked out by hand. Its rows are a blur and an erosion at a pixel ratio of 2 and a
+  blur under an uneven scale (three that differ on `main` for a subtree's filter; the backdrop's pass
+  there, ADR-0468, and pin that the shared function keeps them), an even blur, a morphology and a blur
+  of two sigmas under a turn, a blur under a shear, and a blur of two sigmas and a dilation under a
+  quarter turn.
+  `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` counts the events over frames of a
+  blur under a shear, then under none, then under the shear again, then taken out of the scene and
+  put back: one, none, one, none and one, for both filters. In `flui-objects`' harness:
   `a_filter_about_the_box_centre_follows_the_size_and_not_the_offset`.
-- **§6**, in `flui-painting`: `the_linear_bound_covers_the_renderer_reach_at_every_sigma` (a
-  `Decal` blur's `local_reach` against `BlurAxis::reach` over the sigmas the renderer
-  takes, and `None` for `Clamp`, `Repeat` and `Mirror`, so a tiled blur given a length fails
-  it), `a_composition_folds_the_reach_of_its_stages` (a blur and a magnifier in both orders, whose
+- **§6**, in `flui-painting`: `the_linear_bound_covers_the_renderer_reach_at_every_sigma` (the linear
+  bound of a sigma against `BlurAxis::reach` over the sigmas the renderer takes),
+  `a_filter_no_length_bounds_has_no_reach` (a blur of `Clamp`, `Repeat` and `Mirror` among them, so a
+  tiled blur given a length fails it), `a_composition_folds_the_reach_of_its_stages` (a blur and a
+  magnifier in both orders, whose
   reaches differ), and
   `the_margin_covers_the_drawn_kernel_under_any_turn` (over random turns, even scales and
   sigmas, the device box of `device_sigma` and of `device_radius`, mapped back, lies inside
@@ -1567,23 +1588,25 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `an_empty_erasing_group_stays_in_the_content`. In `flui-layer`'s tests:
   `effect_reach_is_the_coarse_form_of_each_layers_links` (over every layer kind, every stage
   of an image filter and each of the four tile modes, against `effect_links`: the class is
-  the widest of the links' classes by §6's table, and a blur of `Clamp`, `Repeat` or
-  `Mirror` is `Everywhere` with `Link::Everywhere` among its links),
-  `a_stored_bound_covers_a_blur_under_any_map_above_it` (the footprint of a placed node
-  against the exact one, for a blur and for a blur and a magnifier composed, under scales of a
-  quarter, one and four, an uneven one, a turn, a shear and a turned uneven scale), with a row for a
-  program whose input's box a clip in its own content misses and whose drawn box it does not, under a
-  turn in a node above that content,
+  the widest of the links' classes by §6's table, and a blur of `Clamp`, `Repeat` or `Mirror` is
+  `Moved`),
+  `a_stored_bound_covers_a_blur_under_any_map_above_it` (a walk of the rects at the edge of what the
+  filter draws comes to the boundary by the bound it stores, and past that bound steps over it: for a
+  blur, a dilation and a blur and a magnifier composed in both orders, under scales of a
+  quarter, one and four, an uneven one, a turn, a shear and a turned uneven scale),
+  `a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_turn` (a program whose input's
+  box a clip in its own content misses and whose drawn box it does not, under a turn in a node above
+  that content),
   `a_tiled_blurs_footprint_is_what_its_clips_allow`,
   `a_repaint_inside_a_mask_damages_the_masks_box_alone`,
   `damage_beside_a_clipped_tint_stays_partial`,
   `damage_beside_a_clipped_tiled_blur_stays_partial`,
   `damage_that_meets_a_tiled_blur_takes_its_clips`, and `patch_damage_covers_diff_damage`
-  over random scenes that now hold a `DstIn` group, a tint that colours transparent pixels
-  and a tiled blur, each under a clip. In `flui-engine`:
+  over random scenes that now hold a tint that colours transparent pixels and a tiled blur, each
+  under a clip, and with the blend group a `DstIn` group. In `flui-engine`:
   `a_blurs_reach_stays_inside_its_read_closure` over maps that scale,
-  `a_partial_frame_beside_a_tint_matches_a_full_frame` (damage inside and beside a clipped
-  tint that colours transparent pixels, the pair option 16 rests on),
+  `a_partial_frame_beside_a_tint_matches_a_full_frame` (damage beside a clipped filter that writes
+  every pixel its clip shows, and damage that cuts through it, the pair option 16 rests on),
   `a_moved_icon_under_a_clamp_blur_leaves_no_smear` (a partial frame against a full one),
   `a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame`, the rewritten
   `a_change_in_a_shrunk_blurs_halo_matches_a_full_frame`, and

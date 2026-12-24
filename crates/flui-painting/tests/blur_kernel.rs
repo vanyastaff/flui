@@ -73,7 +73,7 @@ pub fn a_sigma_outside_the_drawn_range_is_none_or_the_largest() {
         );
     }
     let largest = BlurAxis::of(BlurAxis::MAX_SIGMA);
-    for sigma in [1601.0, 1e6, f64::MAX, f64::INFINITY] {
+    for sigma in [BlurAxis::MAX_SIGMA + 1.0, 1e6, f64::MAX, f64::INFINITY] {
         assert_eq!(BlurAxis::of(sigma), largest, "sigma {sigma}");
     }
 }

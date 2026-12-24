@@ -14,18 +14,20 @@ use crate::{
     record::clip_chain::ClipOp,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
-    record::filter_chain,
+    record::filter_chain::{self, DrawnKernels},
 };
 
 impl FramePainter {
     /// Record a backdrop read at this position, before recording its children.
+    /// Answers how its kernels are drawn, `None` for one that shows nothing
+    /// on the target.
     pub(crate) fn record_backdrop_filter(
         &mut self,
         bounds: Rect<f64>,
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
-    ) -> Result<()> {
+    ) -> Result<Option<DrawnKernels>> {
         self.current_segment.recording_result()?;
         let result = self.record_backdrop_filter_impl(bounds, filter, blend, group);
         if let Err(error) = &result {
@@ -60,19 +62,19 @@ impl FramePainter {
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
-    ) -> Result<()> {
+    ) -> Result<Option<DrawnKernels>> {
         let matrix = self.current_transform_matrix().m;
         let affine = ValidatedAffine::try_new(glam::DMat4::from_cols_array(&matrix))?;
         let bounds = self.state.fit_rect_bounds(bounds);
         let shape = ValidatedClip::rect(bounds)?;
         let Some(output_bounds) = affine.map_bounds(bounds)? else {
-            return Ok(());
+            return Ok(None);
         };
         let domain = self
             .filter_desired_output()
             .unwrap_or_else(|_| self.viewport_bounds());
         if output_bounds.is_empty() || !output_bounds.intersects(&domain) {
-            return Ok(());
+            return Ok(None);
         }
         if !matches!(
             self.surface_format,
@@ -84,12 +86,10 @@ impl FramePainter {
                 reason: "a backdrop filter requires RGBA8/BGRA8 Unorm or Rgba16Float",
             });
         }
-        // A backdrop's lengths are its layer's, so they map to the device
-        // through the transform's linear part (ADR-0468 §1). The rect each
-        // step reads is planned at lowering and replay, against the backing.
-        let lengths = glam::DMat2::from_cols_array(&[matrix[0], matrix[1], matrix[4], matrix[5]]);
+        // The rect each step reads is planned at lowering and replay, against
+        // the backing.
         let mut steps: SmallVec<[ImageFilterPass; 1]> = SmallVec::new();
-        filter_chain::lower(filter, lengths, &matrix, &mut steps)
+        let kernels = filter_chain::lower(filter, &matrix, &mut steps)
             .map_err(filter_chain::Refusal::into_backdrop_error)?;
         for step in &steps {
             step.support_radius()?;
@@ -107,7 +107,7 @@ impl FramePainter {
             Ok(clips) => clips,
             Err(error) => {
                 self.current_segment.budget.record_error(error);
-                return self.current_segment.recording_result();
+                return self.current_segment.recording_result().map(|()| None);
             }
         };
         if !self
@@ -115,7 +115,7 @@ impl FramePainter {
             .budget
             .charge(std::mem::size_of::<BackdropOp>(), 1)
         {
-            return self.current_segment.recording_result();
+            return self.current_segment.recording_result().map(|()| None);
         }
         // Reserve the ordering slot before sealing/mutating the draw stream.
         if self.draw_order.try_reserve(2).is_err() {
@@ -142,6 +142,6 @@ impl FramePainter {
         };
         self.finish_current_segment();
         self.draw_order.push(DrawItem::Backdrop(op));
-        Ok(())
+        Ok(Some(kernels))
     }
 }

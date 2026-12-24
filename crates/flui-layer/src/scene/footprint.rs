@@ -15,7 +15,7 @@ use super::geometry::{ContentLanding, Geometry, Links, Reach, Watch};
 use super::id::NodeKey;
 use super::table::TableCost;
 use super::version::{Address, VersionInner};
-use crate::damage::closure::{Closure, Closures, close_over};
+use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
 use crate::layer::Layer;
 
@@ -827,12 +827,12 @@ fn out_of_order(
 /// `region` closed over what the entries of the attached filtered nodes of
 /// both versions read and write.
 ///
-/// A backdrop or colour filter and a chunk that reads the destination cost
-/// their chain each. A node's foreground image filters are read, all in one
-/// fold of its content, only once the region meets the node's subtree
-/// footprint, which holds all they write: a patch pays for the filtered
-/// content its damage reaches, not for every filter in the scene. One whose
-/// filter paints transparent black has no bound and is read at once.
+/// A backdrop filter, a chunk that reads the destination and an image filter
+/// that reads any of its input cost their chain each. A node's other
+/// foreground image filters are read, all in one fold of its content, only
+/// once the region meets the node's subtree footprint, which holds all they
+/// write: a patch pays for the filtered content its damage reaches, not for
+/// every filter in the scene.
 pub(crate) fn close_filtered(
     region: DamageRegion,
     versions: &[(Geometry<'_>, &VersionInner)],
@@ -875,12 +875,16 @@ pub(crate) fn close_filtered(
                 return true;
             }
             for (at, ctm, input) in geometry.filter_inputs(key, &mut cost.filter_input_reads) {
-                let Some(layer) = version
+                let Some(layer @ Layer::ImageFilter(filter)) = version
                     .record(key)
                     .and_then(|record| record.content().effect_layer(at.entry))
                 else {
                     continue;
                 };
+                // The others have none, or were read at once.
+                if FilterReads::of(filter.filter()) != FilterReads::Near {
+                    continue;
+                }
                 match input {
                     Reach::Rect(content) => closures.push_effect(layer, &ctm, content),
                     Reach::Nothing => {}
@@ -897,9 +901,11 @@ pub(crate) fn close_filtered(
 }
 
 /// Pushes the closures of `key`'s entries that cost their chain alone: its
-/// backdrop and colour filters, the chunks that read the destination, and
-/// the foreground image filters that paint transparent black. Whether it
-/// holds other foreground image filters, read once the damage reaches it.
+/// backdrop filters, and the chunks that read the destination and the
+/// foreground image filters that read any of their input
+/// ([`FilterReads::Any`]), each the whole of what the clips above it let it
+/// draw. Whether it holds foreground image filters that read near, read once
+/// the damage reaches it.
 ///
 /// Visits only the content's closure entries, each counted in `reads`: a
 /// node's ordinary chunks cost nothing here however many it holds.
@@ -916,39 +922,40 @@ fn direct_closures(
         let Some(entry) = content.entries().get(index.get()) else {
             continue;
         };
-        let at = Address {
-            node: key,
-            entry: index,
-        };
-        match entry {
+        let whole = match entry {
             Entry::Effect { .. } => match content
                 .effect_layer(index)
                 .expect("BUG: an effect entry has a layer")
             {
-                layer @ (Layer::BackdropFilter(_) | Layer::ColorFilter(_)) => {
+                layer @ Layer::BackdropFilter(_) => {
+                    let at = Address {
+                        node: key,
+                        entry: index,
+                    };
                     if let Some(ctm) = geometry.effect_ctm(at) {
                         out.push_effect(layer, &ctm, Rect::ZERO);
                     }
+                    false
                 }
-                Layer::ImageFilter(filter) if filter.filter().modifies_transparent_black() => {
-                    if geometry.effect_ctm(at).is_some() {
-                        out.push(Closure::Unbounded);
-                    }
+                Layer::ImageFilter(filter) => {
+                    let reads = FilterReads::of(filter.filter());
+                    foreground |= reads == FilterReads::Near;
+                    reads == FilterReads::Any
                 }
-                Layer::ImageFilter(_) => foreground = true,
-                _ => {}
+                _ => false,
             },
-            Entry::Chunk { chunk, .. } if chunk.reads_destination() => {
-                match geometry.entry_reach(key, at.entry) {
-                    Reach::Rect(bounds) => out.push(Closure::Bounded {
-                        reads: bounds,
-                        writes: bounds,
-                    }),
-                    Reach::Nothing => {}
-                    Reach::Unbounded | Reach::NonFinite => out.push(Closure::Unbounded),
-                }
+            Entry::Chunk { chunk, .. } => chunk.reads_destination(),
+            Entry::Slot { .. } => false,
+        };
+        if whole {
+            match geometry.entry_reach(key, index) {
+                Reach::Rect(bounds) => out.push(Closure::Bounded {
+                    reads: bounds,
+                    writes: bounds,
+                }),
+                Reach::Nothing => {}
+                Reach::Unbounded | Reach::NonFinite => out.push(Closure::Unbounded),
             }
-            Entry::Chunk { .. } | Entry::Slot { .. } => {}
         }
     }
     foreground

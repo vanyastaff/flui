@@ -20,8 +20,8 @@
 //! The engine records backdrop sampling in the ordered command stream and
 //! runs any image filter chain a layer filter runs over one copy of the
 //! backdrop (ADR-0468). What the host cannot draw, a target format outside
-//! RGBA8, BGRA8 and Rgba16Float, a length that is not finite, or a kernel a
-//! rotation or shear moves off the device axes, produces the typed
+//! RGBA8, BGRA8 and Rgba16Float or a chain with more stages than one pass
+//! list holds, produces the typed
 //! `flui_engine::Error::UnsupportedBackdropFilter` rather than silently
 //! painting only the child.
 

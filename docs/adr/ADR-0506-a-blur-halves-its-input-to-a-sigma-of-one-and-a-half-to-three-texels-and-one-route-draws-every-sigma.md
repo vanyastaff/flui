@@ -10,7 +10,8 @@
   [ADR-0468](ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md)
   (a backdrop's chain is planned backwards from its output)
 - **Revised:** 2026-12-24: "Failure paths" draws a sigma past the greatest a pass draws as that greatest and names
-  no other refusal, since a filter's lengths are finite and not negative by their type (ADR-0447 §8)
+  no other refusal, since a filter's lengths are finite and not negative by their type (ADR-0447 §8). The greatest
+  sigma is 540 and was 1600, and a layer's blurs that read more than a texture holds are cut around the viewport (§3)
 - **Sources:** `google/skia@a6d4367a961e`, `flutter/flutter@5aa48fd726ce` (`engine/src/flutter/impeller`),
   `linebender/vello@b14c41d4efb5`; Bjørge, "Bandwidth-Efficient Rendering" (SIGGRAPH 2015); Nehab, Maximo, Lima
   and Hoppe, "GPU-Efficient Recursive Filtering and Summed-Area Tables" (SIGGRAPH Asia 2011); Sigg and Hadwiger,
@@ -70,9 +71,10 @@ sigma, a kernel whose variance is exact, and passes that write only what the nex
 - An axis takes a further level while that leaves a sigma of 1.5 texels or more. The first level comes at a sigma
   of 3.24 device pixels, and the sigma left is under 3.24 at every level, so the Gaussian reads at most
   `BlurAxis::MAX_RADIUS` = 10 texels on each side.
-- A sigma past `BlurAxis::MAX_SIGMA` = 1600 is drawn as that one, as `MAX_MORPHOLOGY_RADIUS` bounds a morphology:
-  `MAX_HALVINGS` = 9 levels hold the kernel inside 10 texels up to it. A sigma under a sixteenth of a pixel shows
-  nothing and is no blur.
+- A sigma past `BlurAxis::MAX_SIGMA` = 540 is drawn as that one, as `MAX_MORPHOLOGY_RADIUS` bounds a morphology:
+  `MAX_HALVINGS` = 8 levels hold the kernel inside 10 texels up to it. It reads 2301 pixels to each side, so what one
+  blur reads over a window of 3500 pixels fits a texture of 8192. Skia stops at 532 and Impeller at 500
+  (`kMaxSigma` of both). A sigma under a sixteenth of a pixel shows nothing and is no blur.
 
 The axes are independent: a blur of `(100, 10)` halves one five times and the other twice, and the tile mode
 chooses nothing. The sigma is rounded to `f32`, the engine's own, before it is weighed, so the damage closure and
@@ -113,6 +115,9 @@ reads. `Span` holds them by level and place, counted from the root's origin:
 A backdrop's blur writes a frame of its own like any other step that moves pixels, cut to what the steps after it
 show, up to the next blur. A frame that another blur reads is cut to the device's texture limit around what that blur
 draws, which then draws as if the backdrop ended there; any other past the limit is refused (`record::backdrop_plan`).
+A layer's blurs share the frame their input is drawn in, up to the next transform step. One longer than a texture is
+cut around what the viewport shows of it (`painter::filter_demand`, ADR-0447 §5), and a blur draws as if its content
+ended there.
 
 ### 4. The reach is the passes' own
 
@@ -124,9 +129,10 @@ times its sigma.
 ### Failure paths
 
 - *A pass past the device's texture limit*, which an output near the limit asks for when its extension is as wide as
-  the blur's reach, keeps the middle of its texels, and its clamped edge stands for the rest. An output or an input
-  past the limit is refused before a blur is planned: `RecordError::Limit` for a layer and
-  `Error::PreparedResourceLimit` for a backdrop (ADR-0463 §2).
+  the blur's reach, keeps the middle of its texels, and its clamped edge stands for the rest. What a blur reads past the
+  limit is cut (§3). An output past the limit is refused before a blur is planned, and so is a frame a transform step
+  reads more of than the limit: `RecordError::Limit` for a layer and `Error::PreparedResourceLimit` for a backdrop
+  (ADR-0463 §2).
 - *A sigma past the greatest a pass draws* is drawn as that greatest (`BlurAxis::MAX_SIGMA`, ADR-0468 §1), and
   `BlurAxis::of` takes one that is not positive as no blur along that axis.
 
