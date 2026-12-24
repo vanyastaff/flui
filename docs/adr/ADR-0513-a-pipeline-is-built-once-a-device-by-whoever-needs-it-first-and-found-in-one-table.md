@@ -3,7 +3,8 @@
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
 - **Revised:** 2026-12-24: §1 names a pipeline's shaders and not their modules, which are compiled where a pipeline
-  is created from the text, and §4 what is saved on Direct3D 12 as well (ADR-0519)
+  is created from the text, and §4 what is saved on Direct3D 12 as well (ADR-0519); §1 makes a pipeline layout with
+  the first pipeline over it
 - **Supersedes:**
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   §1 for who builds a registered program's pipelines, and when, only; §3 in full (the first set);
@@ -103,7 +104,8 @@ pub(crate) struct PipelineTable { /* Arc: shaders, group layouts, pipeline layou
 /// Layouts the table made: nothing else can make one. Where the engine compiles the shaders
 /// itself (ADR-0519), each also holds what it binds, which wgpu does not tell.
 pub(crate) struct GroupLayout { handle: wgpu::BindGroupLayout, /* … */ }
-pub(crate) struct PipelineLayout { handle: wgpu::PipelineLayout, /* … */ }
+/// A pipeline layout is a name for its groups until a pipeline is created over it.
+pub(crate) struct PipelineLayout(Arc<LaidOut>);
 
 // crates/flui-engine/src/device/pipeline_device.rs
 impl PipelineDevice<'_> {
@@ -132,6 +134,10 @@ impl PipelineDevice<'_> {
   by its bits), the vertex buffers, and the primitive, depth, multisample and target states. A handle in the key can be
   equal only where the object is the same one, so shaders are interned first, by their text, and layouts by their
   entries.
+- wgpu's pipeline layout is made with the first pipeline over it, by the thread that builds that one. Asked for, a
+  layout is a name for its groups. Intel's Direct3D 12 driver takes 160 to 250 ms for each it has never seen, and a set
+  asks for ten as it is made (§2): made there, eight or nine stood one after another on one thread before the
+  frame's first pipeline.
 - An entry is a place (`BuiltOnce`): empty, being built, or holding the pipeline. The first asker marks it,
   builds on its own thread with no lock held, and leaves it filled. Another that asks meanwhile waits on the
   place's condition variable for that build and for no other. Where the build unwinds, or the device
@@ -260,7 +266,8 @@ are not walked, and an empty queue answers without an allocation.
   own. The caller gets the invalid object, the error goes to that thread's frame as before (`FrameErrors`),
   or to the log where no frame is open, and the table keeps nothing: whoever waited builds it for itself
   and has a refusal of its own. The key goes too, since each try to make a refused layout or module leaves
-  another handle for the next keys to name. The frame's painter goes with it, and the presentation blitter,
+  another handle for the next keys to name; a pipeline layout has a key before it is made, and loses it as the first
+  pipeline over it finds it refused. The frame's painter goes with it, and the presentation blitter,
   and on a warm-up's thread the sets it asked, so nothing keeps a handle of the invalid object.
 - *A browser answers late.* There the errors of a frame are read from scopes after it (ADR-0460 §1), so a
   refused object may be in the table by then. Such a fault lets the warm-up go, empties the table and the

@@ -35,7 +35,7 @@ pub(crate) fn gradient_bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout
         "Gradient Stops Bind Group Layout",
         &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2,
@@ -205,7 +205,10 @@ impl GradientPipelines {
                     QuadPipelineSpec {
                         shader_label: "Gradient isolation shader",
                         pipeline_label: "Gradient isolation pipeline",
-                        shader_source: kind.shader_sources().isolation,
+                        shader_source: kind
+                            .shader_sources()
+                            .isolation
+                            .expect("BUG: a gradient box has an isolation assembly"),
                         vertex_entry: "vs_isolation",
                         instance_layout: kind.instance_layout(),
                         constants: &[],

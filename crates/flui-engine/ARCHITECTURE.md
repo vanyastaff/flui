@@ -223,7 +223,7 @@ end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 | `GpuContext::warmup` | `Option<PipelineWarmup>` over an `Arc` of its queue (`CrossThreadMutex`, `CrossThreadCondvar`) | The context orders what a slot's frames can ask for, at its attach and with each frame, and the threads take one entry at a time and ask a `PipelineSet` of their own for it, which leaves the pipeline in the device's table: nothing is handed over. The queue's lock is held for a look at the lists, never while a pipeline is built. A dropped warm-up empties the queue and joins its threads, so no build outlives the device and none starts for a context that has gone. A panic in a build costs that entry. Where the system refused every thread, and on wasm32, `GpuContext::step_warmup` takes entries of the same queue on the caller's thread, in budgeted calls (ADR-0456 §4) |
 | `GpuContext::programs` | `ProgramTable`: an `Arc` over a `CrossThreadMutex` of the list, at most `MAX_REGISTERED_PROGRAMS`, and what the device built of it, with an atomic version | One table for the context, the painter's sets and the warm-up's threads. A pipeline is found by the target's format and the program's key; a set keeps the handles it found and drops them when the version moved. A key the list no longer asks for goes at once, the rest stay through a trim; a rebuilt device starts with the same list and nothing built (ADR-0513 §5) |
 | `GpuContext::pipeline_store` | `Option<PipelineStore>` | What is kept between runs: the driver's cache on Vulkan, the bytecode of the shaders on Direct3D 12 (ADR-0519), nothing elsewhere. Every pipeline is created with it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves it after the likely pipelines, after each 64 and when nothing is left. A rebuilt device keeps the bytecode as it is, and has its driver's cache reseeded from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation. `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
-| `DeviceDomain::pipeline_table` | `PipelineTable`: shaders by source text, bind group layouts by entries, pipeline layouts by groups and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
+| `DeviceDomain::pipeline_table` | `PipelineTable`: shaders by source text, bind group layouts by entries, pipeline layouts by groups, each made with the first pipeline over it, and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
 - **Seven production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
@@ -896,10 +896,14 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `Shader::Solid` keeps its own RGBA). A gradient's stops are a `ColorRamp`, in order and one or more
   by its type; `gradient_rule` (valid radial circles and sweep angles) passes before any route draws it
   ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md);
-  `gradient_rrect_keeps_per_corner_radii`). A shader on a path, and on every closed form the
-  rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`), is
-  tessellated in local space as a path and draws one instance over the mesh
-  (`DrawBatcher::draw_shaded_path`, `GradientRun::mesh`); the `path_*` and `shape_*` rows
+  `gradient_rrect_keeps_per_corner_radii`). A shader on a closed form the rounded box cannot express
+  (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`) is one on a path. A gradient under
+  `SrcOver` there colours the path's tiles
+  ([ADR-0522](../../docs/adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)):
+  the instance names a `GradientHeader` among the segment's stops, as a glyph's does
+  (`TileInk`, `record/batches/paths.rs`; `gradient_tiles_readback.rs`). Any other, an image and a path the
+  tiles refuse are tessellated in local space and draw one instance over the mesh
+  (`DrawBatcher::draw_shaded_path`, `GradientRun::mesh`). The `path_*` and `shape_*` rows
   of `gradients_read_back_as_specified` read each.
 - **The blend mode chooses the pipeline.** `GradientPipelines` caches one pipeline per
   `(GradientKind, BlendKey, Samples)`, and the shape's `PipelineVariants` one per
@@ -985,7 +989,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `a_path_of_radii_past_its_sides_draws_the_fitted_shape`).
 - **A solid fill of a path is tiles of its contour, covered by area at one sample**
   ([ADR-0512](../../docs/adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
-  `DrawBatcher::draw_path` gives an anti-aliased solid fill in a mode `PipelineKey::for_tiles` has
+  `DrawBatcher::draw_path` gives an anti-aliased fill in a colour or a gradient, in a mode `PipelineKey::for_tiles` has
   a key for to `PathTiler` (`record/path_tiles.rs`), unless its paint sets `Paint::shares_edges`.
   The fill is cut once for its fill rule, its scale of two and its commands from the start of its
   first contour (`ShapeFrom`, `record/path_cache.rs`): a tile of four units lists the pieces of
@@ -1005,7 +1009,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   and a circle stroked wider than itself has no hole. A stroke keeps its true width below a pixel. A ring no instance draws is a path whose hole
   runs against its box (`rings.rs`). A stroked circle, oval or arc, and a dashed,
   bevelled or blended stroke of a rectangle, is `DrawBatcher::draw_path` of the shape's path. A
-  stroke that is shaded, aliased, shares its edges or blends in another mode is still `lyon`'s, with
+  stroke with an image, aliased, one that shares its edges or blends in another mode is still `lyon`'s, with
   ADR-0454 §5 and ADR-0481 (`stroke_tiles_readback.rs`, `single_coverage_stroke_readback.rs`).
 - **The fills and strokes of a frame are tiles while their pieces cost less than a four-sample pass**
   ([ADR-0515](../../docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)).

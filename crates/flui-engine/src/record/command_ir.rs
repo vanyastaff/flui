@@ -179,7 +179,7 @@ pub(crate) struct ResidentMeshDraw {
     /// `y' = m01*x + m11*y + ty`.
     pub(crate) affine: [f32; 6],
     /// Straight RGBA colour `[r, g, b, a]` (premultiplied in the fragment
-    /// stage).
+    /// stage), or what [`Self::in_gradient`] puts there.
     pub(crate) color: [f32; 4],
 }
 
@@ -193,6 +193,43 @@ const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 impl ResidentMeshDraw {
+    /// What stands for the alpha of a draw in a gradient, whose stops hold its own.
+    const GRADIENT: f32 = -1.0;
+
+    /// A draw in the gradient whose header stands at `header` of the segment's stops
+    /// ([`GradientHeader`](crate::record::effects::gradient_header::GradientHeader)), the
+    /// origin of the mesh's space at `place` in the gradient's box.
+    pub(crate) const fn in_gradient(affine: [f32; 6], header: u32, place: [f32; 2]) -> Self {
+        Self {
+            affine,
+            color: [place[0], place[1], header as f32, Self::GRADIENT],
+        }
+    }
+
+    /// Where the header of the gradient it is drawn in stands among the segment's stops;
+    /// `None` for a draw in a colour.
+    pub(crate) fn gradient_header(&self) -> Option<u32> {
+        (self.color[3] < 0.0).then_some(self.color[2] as u32)
+    }
+
+    /// The draw where the stops its header stands among come after `base` others.
+    #[must_use]
+    pub(crate) fn with_stops_after(mut self, base: u32) -> Self {
+        if let Some(header) = self.gradient_header() {
+            self.color[2] = (header + base) as f32;
+        }
+        self
+    }
+
+    /// The draw with its header counted from the stop at `base`; `None` for a header before it.
+    #[must_use]
+    pub(crate) fn with_stops_from(mut self, base: u32) -> Option<Self> {
+        if let Some(header) = self.gradient_header() {
+            self.color[2] = header.checked_sub(base)? as f32;
+        }
+        Some(self)
+    }
+
     /// Where the transform puts a local mesh position, in device pixels.
     pub(crate) fn place(&self, [x, y]: [f32; 2]) -> [f32; 2] {
         let [m00, m01, m10, m11, tx, ty] = self.affine;
@@ -259,6 +296,16 @@ impl PathGeometry {
     }
 }
 
+/// What a batch of [`DrawSegment::resident_mesh_batches`] fills its shape with, and so the
+/// shader it draws with and what its instances hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathFill {
+    /// One colour an instance.
+    Color,
+    /// A gradient an instance ([`ResidentMeshDraw::in_gradient`]).
+    Gradient,
+}
+
 /// One recorded draw (or consecutive instanced range) of a GPU-resident path
 /// mesh (ADR-0466 §2).
 #[derive(Debug, Clone)]
@@ -269,6 +316,8 @@ pub(crate) struct ResidentMeshBatch {
     pub(crate) generation: Generation,
     /// Whether the entry is drawn as a mesh or as tiles.
     pub(crate) geometry: PathGeometry,
+    /// Whether its instances are in a colour or in a gradient.
+    pub(crate) fill: PathFill,
     /// The box of the mesh's positions, `[left, top, right, bottom]`, in the
     /// space each instance's transform maps from.
     pub(crate) mesh_bounds: [f32; 4],
@@ -310,13 +359,14 @@ impl ResidentMeshBatch {
     }
 
     /// Whether `next` draws with what a draw of this batch binds beside its
-    /// geometry: the pipeline, the scissor and the clip, and no single-coverage
-    /// step.
+    /// geometry: the pipeline, the fill, the scissor and the clip, and no
+    /// single-coverage step.
     pub(crate) fn draws_in_state_of(&self, next: &Self) -> bool {
         use crate::device::samples::SingleCoverage;
         self.single_coverage == SingleCoverage::NotNeeded
             && next.single_coverage == SingleCoverage::NotNeeded
             && self.pipeline_key == next.pipeline_key
+            && self.fill == next.fill
             && self.scissor == next.scissor
             && self.clip == next.clip
     }
@@ -1272,31 +1322,20 @@ impl DrawSegment {
         chain: &crate::record::clip_chain::ClipChain,
         ink: Option<PixelBox>,
     ) {
-        use crate::device::samples::SingleCoverage;
         let batch_index = self.resident_mesh_batches.len();
         let geometry = batch.geometry;
-        let adjacent = batch.single_coverage == SingleCoverage::NotNeeded
-            && self.runs.last().is_some_and(|run| {
-                &run.clip == chain
-                    && run.kind.path_geometry() == Some(geometry)
-                    && run.kind.range().end == batch_index
-            });
+        let adjacent = self.runs.last().is_some_and(|run| {
+            &run.clip == chain
+                && run.kind.path_geometry() == Some(geometry)
+                && run.kind.range().end == batch_index
+        });
         let merged = adjacent
             && self.resident_mesh_batches.last_mut().is_some_and(|last| {
-                if last.single_coverage == SingleCoverage::NotNeeded
-                    && last.slot == batch.slot
-                    && last.generation == batch.generation
-                    && last.pipeline_key == batch.pipeline_key
-                    && last.scissor == batch.scissor
-                    && last.clip == batch.clip
-                    && last.instance_start.checked_add(last.instance_count)
-                        == Some(batch.instance_start)
-                    && let Some(count) = last.instance_count.checked_add(batch.instance_count)
-                {
-                    last.instance_count = count;
-                    return true;
+                let runs_on = last.runs_on_into(&batch);
+                if runs_on {
+                    last.instance_count += batch.instance_count;
                 }
-                false
+                runs_on
             });
         if !merged {
             self.resident_mesh_batches.push(&mut self.budget, batch);

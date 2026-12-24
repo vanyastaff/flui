@@ -292,24 +292,22 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         multisampled: false,
     };
     let sampler = BindingType::Sampler(SamplerBindingType::Filtering);
-    let groups: Vec<Group> = vec![
-        // Out of order, as a layout may name them.
-        Some(Arc::new([
-            entry(3, uniform(false)),
-            entry(0, uniform(true)),
-            entry(1, texture),
-            entry(2, sampler),
-        ])),
-        None,
-        Some(Arc::new([
-            entry(0, texture),
-            entry(1, uniform(false)),
-            entry(2, sampler),
-            entry(3, shadow),
-            entry(4, sampler),
-            entry(5, BindingType::Sampler(SamplerBindingType::Comparison)),
-        ])),
+    // Out of order, as a layout may name them.
+    let first = [
+        entry(3, uniform(false)),
+        entry(0, uniform(true)),
+        entry(1, texture),
+        entry(2, sampler),
     ];
+    let third = [
+        entry(0, texture),
+        entry(1, uniform(false)),
+        entry(2, sampler),
+        entry(3, shadow),
+        entry(4, sampler),
+        entry(5, BindingType::Sampler(SamplerBindingType::Comparison)),
+    ];
+    let groups: Vec<Group<'_>> = vec![Some(&first), None, Some(&third)];
     let shader = Shader::of_program(
         "registers",
         "
@@ -372,14 +370,15 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
 
     let without_the_last = &groups[..1];
     assert!(hlsl::fragment(without_the_last, fragment, false).is_err());
-    let mut unknown = groups.clone();
-    unknown.push(Some(Arc::new([entry(
+    let storage = [entry(
         0,
         BindingType::StorageTexture {
             access: wgpu::StorageTextureAccess::WriteOnly,
             format: wgpu::TextureFormat::Rgba8Unorm,
             view_dimension: wgpu::TextureViewDimension::D2,
         },
-    )])));
+    )];
+    let mut unknown = groups.clone();
+    unknown.push(Some(&storage));
     assert!(hlsl::fragment(&unknown, fragment, false).is_err());
 }

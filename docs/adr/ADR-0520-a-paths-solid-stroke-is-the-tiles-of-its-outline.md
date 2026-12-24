@@ -116,6 +116,10 @@ tiles whatever its pieces cost (`PathCache::cut_tile_mesh`).
 
 ### Consequences
 
+- Good, because a frame of strokes under the bound of ADR-0515 costs the GPU 0.35 to 0.85 of the four-sample
+  frame of the same strokes. At 1920 by 1080 in Direct3D 12, tiles against triangles, on a UHD 770 and an
+  RTX 3070 Ti: a progress ring of 48 px 707 against 1985 and 42 against 101 microseconds, a line chart 899
+  against 2009 and 50 against 106, forty dashed shapes of 200 px 1741 against 2104 and 88 against 116.
 - Good, because a frame of fills, strokes and dashes opens no four-sample pass: the heavy frame of
   `perf.rs`, 450 paths and a backdrop blur, has none, where it had one.
 - Good, because a stroke has the 256 levels of a fill, and one thinner than a pixel keeps its place

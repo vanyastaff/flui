@@ -15,7 +15,7 @@ use super::{DrawBatcher, for_each_segment};
 use crate::{
     pixel_space::AttachmentOrigin,
     record::{
-        command_ir::{DrawItem, DrawSegment},
+        command_ir::{DrawItem, DrawSegment, PathFill},
         ink::PixelBox,
         path_cache::RESIDENT_MESH_VERTICES,
         stage_geometry::tight_attachment_bounds,
@@ -83,6 +83,14 @@ impl Fills {
             .offset(-self.origin.x as f32, -self.origin.y as f32);
         price(reached, self.size) / PIXELS_A_PIECE
     }
+}
+
+/// The copies of one fill in a frame.
+#[derive(Default)]
+struct Copies {
+    count: usize,
+    /// Whether one of them is in a gradient.
+    in_gradients: bool,
 }
 
 /// What the fills of a frame cost each way, in pieces.
@@ -198,20 +206,22 @@ impl DrawBatcher {
     /// one of them has none or the ledger has no room for them: a frame draws
     /// its fills one way. Answers the way, and the bytes uploaded.
     ///
-    /// A fill whose copies come to [`RESIDENT_MESH_VERTICES`] is drawn by
-    /// instance from the GPU at once. What is left is placed on the CPU in this
-    /// frame, less than that many vertices for each entry of the cache.
+    /// A fill whose copies come to [`RESIDENT_MESH_VERTICES`], or one in a
+    /// gradient, which only an instance names, is drawn by instance from the GPU
+    /// at once. What is left is placed on the CPU in this frame, less than that
+    /// many vertices for each entry of the cache.
     fn draw_fills_from_triangles(
         &mut self,
         items: &mut [DrawItem],
         device: &wgpu::Device,
         ledger: &mut MemoryLedger,
     ) -> (FillRoute, u64) {
-        let mut copies: FxHashMap<(EntryId, Generation), usize> = FxHashMap::default();
+        let mut copies: FxHashMap<(EntryId, Generation), Copies> = FxHashMap::default();
         for_each_segment(items, &mut |segment| {
             for batch in segment.tile_batches() {
-                *copies.entry((batch.slot, batch.generation)).or_default() +=
-                    batch.instance_count as usize;
+                let drawn: &mut Copies = copies.entry((batch.slot, batch.generation)).or_default();
+                drawn.count += batch.instance_count as usize;
+                drawn.in_gradients |= batch.fill == PathFill::Gradient;
             }
         });
         let mut by_instance = Vec::new();
@@ -222,7 +232,9 @@ impl DrawBatcher {
             else {
                 return (FillRoute::Tiles, 0);
             };
-            if vertices.saturating_mul(copies) >= RESIDENT_MESH_VERTICES {
+            if copies.in_gradients
+                || vertices.saturating_mul(copies.count) >= RESIDENT_MESH_VERTICES
+            {
                 by_instance.push(slot);
             }
         }

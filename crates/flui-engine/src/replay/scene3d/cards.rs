@@ -7,6 +7,7 @@ use flui_painting::scene3d::{CardScene3d, SurfaceContent};
 use smallvec::SmallVec;
 
 use crate::{
+    device::domain::PreparedCost,
     error::Result,
     graph::{CompiledPass, PassKind, TransientTextureDesc},
     replay::{GpuReplay, ReplayContext},
@@ -30,6 +31,10 @@ impl GpuReplay {
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<PooledTexture> {
+        // Its uniform and its group of five.
+        ctx.resources
+            .reserve_prepared(PreparedCost::objects(2 * group.cards().len()))?;
+
         let (vp_w, vp_h) = viewport.px;
         let logical_size = viewport.logical;
         let aspect = if logical_size.1 > 1e-4 {

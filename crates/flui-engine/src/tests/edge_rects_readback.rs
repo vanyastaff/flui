@@ -143,8 +143,12 @@ fn pinned(shape: EdgeShape) -> EdgePolicy {
     }
 }
 
+/// A path in `shader` drawn from triangles: one that says its edges are shared
+/// is not drawn as tiles.
 fn shaded(shader: Shader) -> Paint {
-    Paint::fill(Color::BLACK).with_shader(shader)
+    Paint::fill(Color::BLACK)
+        .with_shader(shader)
+        .with_shared_edges(true)
 }
 
 /// Translucent analytic shapes under and over the whole page, so a rect that
@@ -235,7 +239,7 @@ const CASES: [Case; 13] = [
         page(painter);
         painter.draw_path(
             &wedge(Rect::from_xywh(300.0, 60.0, 90.0, 70.0)),
-            &Paint::fill(Color::BLACK).with_shader(Shader::linear_gradient(
+            &shaded(Shader::linear_gradient(
                 Offset::new(300.0, 60.0),
                 Offset::new(390.0, 130.0),
                 [Color::RED, Color::BLUE],

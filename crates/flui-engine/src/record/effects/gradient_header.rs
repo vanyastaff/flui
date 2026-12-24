@@ -1,22 +1,23 @@
-//! The header of a gradient that fills glyphs, held among the gradient stops (ADR-0509 §5).
+//! The header of a gradient that fills glyphs or a path, held among the gradient stops
+//! (ADR-0509 §5).
 
 use bytemuck::{Pod, Zeroable};
 
 use super::GradientStop;
 
-/// The bit a gradient's kind starts at in [`GlyphGradient::flags`], above what
+/// The bit a gradient's kind starts at in [`GradientHeader::flags`], above what
 /// [`pack_gradient_flags`](super::gradient::pack_gradient_flags) packs.
-pub(crate) const GLYPH_GRADIENT_KIND_SHIFT: u32 = 5;
+pub(crate) const GRADIENT_KIND_SHIFT: u32 = 5;
 
-/// What `glyph_gradient.wgsl` reads of a gradient beside its stops, once per corner of a
-/// quad: as long as two stops, it stands in their table, after the stops it names.
+/// What `gradients/header.wgsl` reads of a gradient beside its stops, once per vertex: as
+/// long as two stops, it stands in their table, after the stops it names.
 ///
 /// Its numbers are whole where they count or flag, and small enough for `f32` to hold each
 /// exactly.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub(crate) struct GlyphGradient {
-    /// How far one unit of the space the quads are placed in goes in the gradient's box.
+pub(crate) struct GradientHeader {
+    /// How far one unit of the space the vertices are placed in goes in the gradient's box.
     pub scale: f32,
     /// The size of the box the gradient is laid over.
     pub box_size: [f32; 2],
@@ -37,11 +38,11 @@ pub(crate) struct GlyphGradient {
 }
 
 static_assertions::const_assert_eq!(
-    std::mem::size_of::<GlyphGradient>(),
-    GlyphGradient::STOPS * std::mem::size_of::<GradientStop>()
+    std::mem::size_of::<GradientHeader>(),
+    GradientHeader::STOPS * std::mem::size_of::<GradientStop>()
 );
 
-impl GlyphGradient {
+impl GradientHeader {
     /// How many stops long a header is.
     pub(crate) const STOPS: usize = 2;
 

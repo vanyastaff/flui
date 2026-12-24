@@ -1,14 +1,16 @@
 //! The layouts, shaders and render pipelines of one device, each created once
 //! (ADR-0513 §1).
 
-use std::ops::Deref;
-#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-use std::sync::Arc;
+use std::{
+    hash::{Hash, Hasher},
+    ops::Deref,
+    sync::Arc,
+};
 
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::bytecode::hlsl::Group;
 use crate::device::{
-    built_once::{Found, Interned},
+    built_once::{BuiltOnce, Found, Interned},
     pipeline_descriptor::{PipelineDescriptor, Stage},
     shader::{Shader, Shaders},
 };
@@ -49,28 +51,74 @@ impl Deref for GroupLayout {
     }
 }
 
-/// The layout of a pipeline, one object a device for equal groups:
-/// `PipelineDevice::pipeline_layout` makes it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PipelineLayout {
-    handle: wgpu::PipelineLayout,
-    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-    groups: Arc<[Group]>,
+/// The layout of a pipeline, one a device for equal groups: `PipelineDevice::pipeline_layout`
+/// names it, and wgpu makes it with the first pipeline over it.
+///
+/// A clone names the same layout, and a layout is equal to itself alone.
+#[derive(Clone, Debug)]
+pub(crate) struct PipelineLayout(Arc<LaidOut>);
+
+#[derive(Debug)]
+struct LaidOut {
+    label: Box<str>,
+    groups: Box<[Option<GroupLayout>]>,
+    /// A driver may take a fifth of a second for each it has not seen before, so the thread that
+    /// lays out what a window may draw with does not make them, one after another: each is made
+    /// by whichever thread builds a pipeline over it.
+    made: BuiltOnce<wgpu::PipelineLayout>,
+}
+
+impl PartialEq for PipelineLayout {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PipelineLayout {}
+
+impl Hash for PipelineLayout {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
 }
 
 impl PipelineLayout {
     /// What each group binds.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-    pub(super) fn groups(&self) -> &[Group] {
-        &self.groups
+    pub(super) fn groups(&self) -> Vec<Group<'_>> {
+        let groups = self.0.groups.iter();
+        groups
+            .map(|group| group.as_ref().map(|group| &*group.entries))
+            .collect()
     }
-}
 
-impl Deref for PipelineLayout {
-    type Target = wgpu::PipelineLayout;
+    /// Whether wgpu's object is there.
+    #[cfg(all(test, feature = "testing"))]
+    pub(super) fn is_made(&self) -> bool {
+        self.0.made.get().is_some()
+    }
 
-    fn deref(&self) -> &Self::Target {
-        &self.handle
+    /// wgpu's object on `device`, the one the layout is of, made the first time any thread asks;
+    /// and whether the device refused it, so that the next that asks makes it again.
+    fn make(&self, device: &wgpu::Device) -> (wgpu::PipelineLayout, bool) {
+        let LaidOut {
+            label,
+            groups,
+            made,
+        } = &*self.0;
+        let (object, found) = made.get_or_build(|| {
+            let groups: Vec<_> = groups.iter().map(|group| group.as_deref()).collect();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0513 §1: the one site that creates a pipeline layout"
+            )]
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            })
+        });
+        (object, found == Found::Built && made.is_empty())
     }
 }
 
@@ -106,32 +154,35 @@ impl PipelineTable {
 
     pub(super) fn pipeline_layout(
         &self,
-        device: &wgpu::Device,
         label: &str,
         groups: &[Option<&GroupLayout>],
     ) -> PipelineLayout {
-        let key = groups.iter().map(|group| group.cloned()).collect();
-        let (layout, _) = self.pipeline_layouts.get_or_build(key, || {
-            let handles: Vec<_> = groups.iter().map(|group| group.map(Deref::deref)).collect();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0513 §1: the one site that creates a pipeline layout"
-            )]
-            let handle = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &handles,
-                immediate_size: 0,
-            });
-            PipelineLayout {
-                handle,
-                #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-                groups: groups
-                    .iter()
-                    .map(|group| group.map(|group| Arc::clone(&group.entries)))
-                    .collect(),
-            }
+        let groups: Box<[_]> = groups.iter().map(|group| group.cloned()).collect();
+        let (layout, _) = self.pipeline_layouts.get_or_build(groups.clone(), || {
+            PipelineLayout(Arc::new(LaidOut {
+                label: label.into(),
+                groups,
+                made: BuiltOnce::default(),
+            }))
         });
         layout
+    }
+
+    /// wgpu's object of `layout` on `device`, made the first time any thread asks.
+    ///
+    /// A layout the device refused leaves the table: a group of it may be what was refused, and
+    /// each try makes another group.
+    pub(super) fn made(
+        &self,
+        layout: &PipelineLayout,
+        device: &wgpu::Device,
+    ) -> wgpu::PipelineLayout {
+        let (made, refused) = layout.make(device);
+        if refused {
+            self.pipeline_layouts
+                .let_go(&layout.0.groups, |held| held == layout);
+        }
+        made
     }
 
     /// The pipeline `descriptor` describes over `layout`, created by `create` where the table
@@ -153,6 +204,19 @@ impl PipelineTable {
         self.group_layouts.forget();
         self.pipeline_layouts.forget();
         self.pipelines.forget();
+    }
+
+    /// How many of the pipeline layouts asked for are made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn layouts_made(&self) -> usize {
+        let layouts = self.pipeline_layouts.built().into_iter();
+        layouts.filter(|(_, layout)| layout.is_made()).count()
+    }
+
+    /// How many pipeline layouts the table holds, made or not.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn layouts(&self) -> usize {
+        self.pipeline_layouts.keys().len()
     }
 
     /// How many pipelines the table holds.
@@ -496,21 +560,18 @@ mod tests {
         let group = table.group_layout(&device, "one", &[entry]);
         assert_eq!(group, table.group_layout(&device, "again", &[entry]));
         assert_ne!(group, table.group_layout(&device, "empty", &[]));
-        let layout = table.pipeline_layout(&device, "one", &[Some(&group)]);
-        let again = table.pipeline_layout(&device, "again", &[Some(&group)]);
+        let layout = table.pipeline_layout("one", &[Some(&group)]);
+        let again = table.pipeline_layout("again", &[Some(&group)]);
         assert_eq!(layout, again);
         assert_ne!(
             layout,
-            table.pipeline_layout(&device, "twice", &[Some(&group), Some(&group)])
+            table.pipeline_layout("twice", &[Some(&group), Some(&group)])
         );
 
         table.forget();
         // The driver's side of wgpu hands an equal group layout out again while one lives; a
         // pipeline layout it makes anew.
         let group = table.group_layout(&device, "one", &[entry]);
-        assert_ne!(
-            layout,
-            table.pipeline_layout(&device, "one", &[Some(&group)])
-        );
+        assert_ne!(layout, table.pipeline_layout("one", &[Some(&group)]));
     }
 }

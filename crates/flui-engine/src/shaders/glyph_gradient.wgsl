@@ -5,7 +5,7 @@
 // its own, or an emoji, stands among the glyphs a gradient fills and in one draw with them.
 // A quad with that bit carries, where its colour stands, the place of its corner in the box
 // the gradient is laid over, the index of the gradient's header among the stops
-// (`GlyphGradient`, `record/effects/glyph_gradient.rs`) and an alpha.
+// (`GradientHeader`, `record/effects/gradient_header.rs`) and an alpha.
 
 struct VertexInput {
     @location(0) position: vec2<f32>,  // Unit quad corner [0, 1]
@@ -70,48 +70,15 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.edge_bias = instance.atlas.w;
 
     if ((page & GLYPH_GRADIENT) != 0u) {
-        // Two stops of the table: [scale, box width, box height, flags],
-        // [stop count, stops back, 0, 0], the kind's geometry, a radial's focal circle.
-        let header = u32(instance.color.z);
-        let first = gradientStopTexel(header * 2u);
-        let second = gradientStopTexel(header * 2u + 1u);
-        out.place = instance.color.xy + vertex.position * size * first.x;
-        out.box_size = first.yz;
-        out.ramp = vec3<u32>(u32(first.w), u32(second.x), header - u32(second.y));
-        out.geometry = gradientStopTexel(header * 2u + 2u);
-        out.focal = gradientStopTexel(header * 2u + 3u);
+        let gradient = gradientHeader(u32(instance.color.z));
+        out.place = instance.color.xy + vertex.position * size * gradient.scale;
+        out.box_size = gradient.box_size;
+        out.ramp = gradient.ramp;
+        out.geometry = gradient.geometry;
+        out.focal = gradient.focal;
     }
 
     return out;
-}
-
-// The colour the gradient has at `place` in its box, straight alpha.
-//
-// Ink outside the box takes the colour of the nearest place in it. That place is kept off
-// the box's edges by a share of its size, since a box's far edge is where a gradient that
-// repeats begins again and one that is cut off ends.
-fn gradientColorAt(in: VertexOutput) -> vec4<f32> {
-    let edge = in.box_size * 0.00006103515625;
-    let place = clamp(in.place, edge, in.box_size - edge);
-    let flags = in.ramp.x;
-    let kind = (flags >> 5u) & 3u;
-    var along = vec2<f32>(0.0, 1.0);
-    if (kind == 0u) {
-        along.x = linearParameter(place, in.geometry.xyz);
-    } else if (kind == 1u) {
-        along = radialParameter(place, in.geometry.xy, in.geometry.z, in.focal);
-    } else {
-        along.x = sweepParameter(place - in.geometry.xy, in.geometry.zw);
-    }
-    let parameter = tiledParameter(along.x, along.y, flags & 3u);
-    let color = interpolateGradientInSpace(
-        parameter.x,
-        in.ramp.y,
-        in.ramp.z,
-        gradientEncoding(flags),
-        in.position.xy,
-    );
-    return vec4<f32>(color.rgb, color.a * parameter.y);
 }
 
 @fragment
@@ -120,7 +87,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     var color = in.color;
     if ((in.page & GLYPH_GRADIENT) != 0u) {
-        color = gradientColorAt(in);
+        let gradient = GradientHeader(1.0, in.box_size, in.ramp, in.geometry, in.focal);
+        color = gradientColorAt(gradient, in.place, in.position.xy);
         color.a = color.a * in.color.a;
     }
     let ink = glyphInColor(in.page, in.uv, uv_fwidth, in.edge_bias, color);

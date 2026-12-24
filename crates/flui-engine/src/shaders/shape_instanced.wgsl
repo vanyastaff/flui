@@ -2,7 +2,8 @@
 //
 // Vertex slot 0 holds untransformed local positions (`[f32; 2]`, 8 bytes);
 // vertex slot 1 holds 40-byte `ResidentMeshDraw` instances stepped per
-// instance (`[m00, m01, m10, m11, tx, ty]` affine + straight RGBA colour).
+// instance (`[m00, m01, m10, m11, tx, ty]` affine + straight RGBA colour, or the
+// place in a gradient that `path_fill_gradient.wgsl` reads).
 // Fragment shading and per-batch SDF clip evaluation match `shape.wgsl`.
 
 struct Viewport {
@@ -26,12 +27,6 @@ struct InstanceInput {
     @location(3) color: vec4<f32>,
 }
 
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) world_pos: vec2<f32>,
-}
-
 fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     var output: VertexOutput;
 
@@ -48,7 +43,7 @@ fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     let clip_y = 1.0 - ((world.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
     output.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
-    output.color = instance.color;
+    fillVertex(&output, input.position, instance.color);
     output.world_pos = world;
 
     return output;
@@ -56,7 +51,7 @@ fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
 
 fn shadeFragment(input: VertexOutput) -> ShadedFragment {
     var shaded: ShadedFragment;
-    shaded.color = input.color;
+    shaded.color = fillColor(input);
     shaded.coverage = clipAlpha(input.clip_position.xy, input.world_pos, clip);
     return shaded;
 }

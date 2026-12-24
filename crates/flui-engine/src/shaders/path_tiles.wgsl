@@ -1,9 +1,10 @@
-// A path's fill drawn as tiles (ADR-0512).
+// A path drawn as tiles (ADR-0512), after the piece that says what fills it.
 //
 // Vertex slot 0 holds the 16-byte `TileVertex` corners of the path's tiles in
 // tile space, the path's own space times a power of two. Vertex slot 1 holds
 // the 40-byte `ResidentMeshDraw` stepped per instance: the transform from
-// tile space to device pixels and a straight colour.
+// tile space to device pixels and what fills it, a straight colour or a place in
+// a gradient.
 //
 // A tile no contour passes has no pieces and is covered whole. Any other adds
 // up, for the pixel, the area each of its pieces leaves to its right in the
@@ -65,17 +66,6 @@ struct InstanceInput {
     @location(3) color: vec4<f32>,
 }
 
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) world_pos: vec2<f32>,
-    @location(2) in_reach: vec2<f32>,
-    @location(3) @interpolate(flat) half_box: vec2<f32>,
-    // As `VertexInput.pieces`. The corners of a tile differ only in the
-    // corner bits, which the fragment stage does not read.
-    @location(4) @interpolate(flat) pieces: vec2<u32>,
-}
-
 fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     var output: VertexOutput;
 
@@ -99,7 +89,7 @@ fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     );
 
     output.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
-    output.color = instance.color;
+    fillVertex(&output, input.position, instance.color);
     output.world_pos = world;
     output.in_reach = vec2<f32>(REACH) + TILE * corner;
     output.half_box = min(0.5 * reach, vec2<f32>(MAX_HALF_BOX));
@@ -134,7 +124,7 @@ fn segmentArea(start: vec2<f32>, end: vec2<f32>) -> f32 {
 
 fn shadeFragment(input: VertexOutput) -> ShadedFragment {
     var shaded: ShadedFragment;
-    shaded.color = input.color;
+    shaded.color = fillColor(input);
     let clipped = clipAlpha(input.clip_position.xy, input.world_pos, clip);
 
     let count = input.pieces.y & 0xffffu;
