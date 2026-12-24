@@ -490,7 +490,7 @@ impl RasterBackend for StandInBackend {
     }
 
     /// The headless window waits on no frame: nothing to tell.
-    fn frame_not_presented(&mut self, _slot: SlotId, _frame: FrameStamp) {}
+    fn frame_not_presented(&mut self, _slot: SlotId, _settled: flui_platform::SettledFrames) {}
 
     fn tick_has_room(&mut self, _slot: SlotId, _interval: Duration) -> bool {
         true

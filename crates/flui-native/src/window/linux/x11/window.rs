@@ -109,7 +109,6 @@ mod surface;
 mod sync;
 mod windows;
 
-pub(crate) use surface::X11Display;
 use surface::{X11Redraw, X11Surface};
 pub use windows::X11Windows;
 
@@ -154,7 +153,8 @@ use crate::input::regions::presses::{
 use crate::owner::frame_asked::FrameAsked;
 use crate::owner::frame_hold::RoomWait;
 use crate::owner::linux::x11::{
-    Doorbell, HostDisplays, LoopDrag, LoopInput, LoopText, WindowRef, WindowScale, X11Connection,
+    Doorbell, DriverConnection, HostDisplays, LoopDrag, LoopInput, LoopText, WindowRef,
+    WindowScale, X11Connection,
 };
 use crate::owner::window_delivery::{NativeFate, Publication, WindowDelivery};
 use crate::window::desktop::DisplayFrame;
@@ -225,9 +225,6 @@ pub(crate) struct WindowAtoms {
     net_wm_sync_request: xproto::Atom,
     /// The property naming the counters a synchronised resize waits on.
     net_wm_sync_request_counter: xproto::Atom,
-    /// What a window manager that synchronises frames lists in
-    /// `_NET_SUPPORTED`.
-    net_wm_frame_drawn: xproto::Atom,
 }
 
 impl WindowAtoms {
@@ -238,7 +235,7 @@ impl WindowAtoms {
     /// [`PlatformError::Init`](crate::PlatformError::Init) when the server
     /// does not answer.
     pub(crate) fn intern(connection: &X11Connection) -> Result<Self, crate::PlatformError> {
-        const NAMES: [&[u8]; 30] = [
+        const NAMES: [&[u8]; 29] = [
             b"WM_PROTOCOLS",
             b"WM_DELETE_WINDOW",
             b"WM_STATE",
@@ -268,7 +265,6 @@ impl WindowAtoms {
             b"_NET_WM_PING",
             b"_NET_WM_SYNC_REQUEST",
             b"_NET_WM_SYNC_REQUEST_COUNTER",
-            b"_NET_WM_FRAME_DRAWN",
         ];
         let failed = |error: &dyn std::fmt::Display| crate::PlatformError::Init {
             message: format!("cannot intern the X11 window atoms: {error}"),
@@ -323,7 +319,6 @@ impl WindowAtoms {
             net_wm_ping,
             net_wm_sync_request,
             net_wm_sync_request_counter,
-            net_wm_frame_drawn,
         ] = atoms;
         Ok(Self {
             wm_protocols,
@@ -358,7 +353,6 @@ impl WindowAtoms {
             net_wm_ping,
             net_wm_sync_request,
             net_wm_sync_request_counter,
-            net_wm_frame_drawn,
         })
     }
 
@@ -371,7 +365,6 @@ impl WindowAtoms {
             moveresize: self.net_wm_moveresize,
             above: self.levels.above,
             below: self.levels.below,
-            frame_drawn: self.net_wm_frame_drawn,
         }
     }
 
@@ -482,6 +475,8 @@ pub struct X11Window {
     id: WindowId,
     xid: xproto::Window,
     connection: Arc<X11Connection>,
+    /// What a renderer presents the window on.
+    driver: Arc<DriverConnection>,
     atoms: WindowAtoms,
     /// The platform's windows, which hold this one until it closes.
     windows: Weak<X11Windows>,
@@ -515,9 +510,8 @@ pub struct X11Window {
     /// The counters a synchronised resize waits on, where the server has the
     /// SYNC extension.
     counters: Option<SyncCounters>,
-    /// What the server says of the presents the renderer makes, where it has
-    /// the Present extension.
-    presents: Option<PresentEvents>,
+    /// The presents the renderer makes, and what the server says of them.
+    presents: PresentEvents,
     /// The server has the window mapped, as of the last event read: a present it
     /// takes while it has not puts nothing on the screen.
     mapped: Cell<bool>,
@@ -576,11 +570,7 @@ impl X11Window {
             Some(windows) => windows.support(),
             None => self.record.borrow().support,
         };
-        let may_name = self
-            .presents
-            .as_ref()
-            .is_some_and(PresentEvents::may_name_frames);
-        support.with_presents(support.names_presents && may_name)
+        support.with_presents(support.names_presents && self.presents.may_name_frames())
     }
 
     /// The colour scheme the system applies, as the platform last heard it.

@@ -11,7 +11,7 @@ use web_time::Instant;
 
 use super::frame_hold::Begun;
 use super::frame_lead::ChainState;
-use super::frame_turns::{Awaits, FrameTurns, Turn};
+use super::frame_turns::{Awaits, FrameTurns};
 
 /// The room of a swap chain whose signal counts, as DXGI's does: a wait on it
 /// takes room for one present, and the chain gives it back as a present leaves
@@ -87,13 +87,11 @@ impl CountedRoom {
         holds: u32,
         mut take: impl FnMut() -> bool,
     ) -> bool {
-        let needed = match self.turns.next(now, interval, Duration::ZERO) {
-            Turn::Window => return false,
-            Turn::TickOnceShown if self.held(holds, &mut take) > 0 => return false,
-            Turn::Tick | Turn::TickOnceShown => 1,
-            Turn::TickBeforeFrame => 2,
+        let turn = self.turns.next(now, interval, Duration::ZERO);
+        let Some(needed) = turn.tick_needs(|| self.held(holds, &mut take) <= 0) else {
+            return false;
         };
-        while self.taken < needed {
+        while self.taken < needed.into() {
             if !take() {
                 return false;
             }
@@ -614,7 +612,7 @@ mod tests {
             room: false,
         };
         assert_eq!(room.state_for_frame(2, take), full);
-        room.turns.frame_waits(None, Instant::now());
+        asks(&mut room, false, Instant::now());
         assert!(!room.settled(Some(frame(4))), "it ended long ago");
         assert!(
             room.settled(Some(frame(5))),
@@ -824,12 +822,14 @@ mod tests {
                     matches!(asked.chain, ChainState::Holds { room: true, .. }).then_some(BEGUN)
                 }
             };
-            if begun.is_none() {
-                let due = self.wait.as_ref().and_then(RoomWait::due);
-                self.room.turns.frame_waits(due, now);
-            }
+            let hold = if begun.is_some() {
+                FrameHold::Free
+            } else {
+                FrameHold::Until(now)
+            };
+            let due = self.wait.as_ref().and_then(RoomWait::due);
+            self.room.turns.frame_asked(hold, due, now);
             if let Some(begun) = begun {
-                self.room.turns.frame_may_start(now);
                 self.due = begun.start.and_then(|start| start.due).map(|due| {
                     let since = (due - self.started).as_millis();
                     u64::try_from(since).unwrap() / Self::REFRESH
@@ -936,6 +936,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The window's next frame asked at `now`, and starts then or waits for room.
+    fn asks(room: &mut CountedRoom, starts: bool, now: Instant) {
+        let hold = if starts {
+            FrameHold::Free
+        } else {
+            FrameHold::Until(now + Duration::from_secs(1))
+        };
+        room.turns.frame_asked(hold, None, now);
     }
 
     /// Take one of `signal`, without a wait.
@@ -1132,7 +1142,7 @@ mod tests {
         let take = || takes(&signal);
         let start = Instant::now();
         let mut room = CountedRoom::default();
-        room.turns.frame_may_start(start);
+        asks(&mut room, true, start);
         room.sent(frame(1));
         assert!(
             !room.tick_has_room(start, INTERVAL, 2, take),
@@ -1145,7 +1155,7 @@ mod tests {
 
         // A frame waits, and its window's thread is away for long.
         let almost = Duration::from_millis(15);
-        room.turns.frame_waits(None, start);
+        asks(&mut room, false, start);
         assert!(
             !room.tick_has_room(start + INTERVAL + almost, INTERVAL, 2, take),
             "one waits"
@@ -1160,9 +1170,9 @@ mod tests {
         // It asks again, and starts.
         signal.set(1);
         assert!(room.has_room(take));
-        room.turns.frame_may_start(start);
+        asks(&mut room, true, start);
         // The loop asks for a paint, then the window's procedure does.
-        room.turns.frame_may_start(start + INTERVAL / 2);
+        asks(&mut room, true, start + INTERVAL / 2);
         assert!(
             !room.tick_has_room(start + almost, INTERVAL, 2, take),
             "one is drawn"
@@ -1194,7 +1204,7 @@ mod tests {
         let mut room = CountedRoom::default();
         assert!(room.tick_has_room(start, INTERVAL, 2, take));
         assert!(!room.has_room(take), "the tick has it");
-        room.turns.frame_waits(None, start);
+        asks(&mut room, false, start);
         assert!(room.tick_settled(), "the waiting frame has room by that");
         assert!(room.has_room(take));
 
@@ -1221,7 +1231,7 @@ mod tests {
         // One whose end nobody told of holds nothing from the next one's ask.
         room.turns.window_rests();
         assert!(room.tick_has_room(start, INTERVAL, 2, take));
-        room.turns.frame_waits(None, start);
+        asks(&mut room, false, start);
         assert!(!room.tick_has_room(start, INTERVAL, 2, take));
         assert!(room.has_room(take));
     }
@@ -1237,14 +1247,14 @@ mod tests {
         let asked = Instant::now();
         let started = asked + 6 * INTERVAL;
         let mut room = CountedRoom::default();
-        room.turns.frame_waits(None, asked);
+        asks(&mut room, false, asked);
         room.frame_starts(BEGUN_WITHOUT_ROOM, started);
         assert!(!room.tick_has_room(started, INTERVAL, 2, take));
         assert!(room.tick_has_room(started + INTERVAL, INTERVAL, 2, take));
 
         // Its handler panicked, so nothing said that it is over.
         let next = started + 10 * INTERVAL;
-        room.turns.frame_may_start(next);
+        asks(&mut room, true, next);
         room.frame_starts(BEGUN, next);
         assert!(
             !room.tick_has_room(next, INTERVAL, 2, take),

@@ -135,7 +135,7 @@ impl RoomWait {
 
     /// The refresh the frame held back is to be seen at, where that is known
     /// ([`FrameLead::due`]).
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, x11_host, test))]
     pub(crate) fn due(&self) -> Option<Instant> {
         self.lead.due()
     }

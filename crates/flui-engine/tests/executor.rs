@@ -33,6 +33,7 @@ use flui_layer::{
     AnnotatedRegionLayer, DamageRect, DamageRegion, FullReason, Layer, LayerTree, Region,
     ResyncReason, Scene, SceneSnapshot,
 };
+use flui_platform::SettledFrames;
 
 /// An executor over the testing backend, its sender, a clone of the backend
 /// and the count of host wakes.
@@ -1012,7 +1013,8 @@ fn trims_coalesce_to_the_strongest_level_and_apply_before_the_frame() {
 /// Each answer of the backend settles the frame by its own verdict, a failed
 /// or unshown frame makes the next one repaint in full, and a lost surface or
 /// a rebuilt device mints the generation the owner restamps with. A frame that settles
-/// without a present tells the backend (`RasterBackend::frame_not_presented`).
+/// without a present tells the backend (`RasterBackend::frame_not_presented`), and whether
+/// what it drew is on the screen already.
 #[test]
 fn every_render_outcome_settles_its_frame() {
     struct Case {
@@ -1114,15 +1116,22 @@ fn every_render_outcome_settles_its_frame() {
             "{:?}",
             case.verdict
         );
-        let told = rig
-            .backend
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, SlotCall::NotPresented(slot, epoch) if *slot == at.slot && epoch.get() == 2))
-            .count();
+        let told: Vec<SettledFrames> = (rig.backend.calls().iter())
+            .filter_map(|call| match call {
+                SlotCall::NotPresented(slot, settled) if *slot == at.slot => Some(*settled),
+                _ => None,
+            })
+            .filter(|settled| settled.frame().is_some_and(|frame| frame.epoch.get() == 2))
+            .collect();
+        let frame = snapshot(at, 2, small, scene()).stamp;
+        let expected = match case.verdict {
+            FrameStatus::Presented => None,
+            FrameStatus::NoPresent => Some(SettledFrames::Unchanged(frame)),
+            _ => Some(SettledFrames::Undrawn(frame)),
+        };
         assert_eq!(
             told,
-            usize::from(case.verdict != FrameStatus::Presented),
+            Vec::from_iter(expected),
             "{:?}: a frame that settles without a present, and only one, tells its window",
             case.verdict
         );
@@ -2449,7 +2458,12 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
         true
     }
 
-    fn frame_not_presented(&mut self, _slot: flui_engine::executor::SlotId, _frame: FrameStamp) {}
+    fn frame_not_presented(
+        &mut self,
+        _slot: flui_engine::executor::SlotId,
+        _settled: SettledFrames,
+    ) {
+    }
 
     fn tick_has_room(&mut self, _slot: flui_engine::executor::SlotId, _interval: Duration) -> bool {
         true

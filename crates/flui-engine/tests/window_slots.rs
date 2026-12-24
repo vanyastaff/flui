@@ -21,7 +21,7 @@ use flui_foundation::{
     geometry::DeviceSize,
 };
 use flui_layer::{DamageRegion, FullReason, Scene, SceneSnapshot};
-use flui_platform::{ColorGamut, DisplayColor, DisplayConnection};
+use flui_platform::{ColorGamut, DisplayColor, DisplayConnection, SettledFrames};
 
 struct Rig {
     executor: RasterExecutor<ScriptedSlots>,
@@ -202,11 +202,13 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
         .position(|call| *call == SlotCall::Restore(slot))
         .expect("the restore reached the backend");
     assert!(release < restore, "in the order sent: {calls:?}");
+    let stale = FrameStamp::new(address(), FrameEpoch::ZERO.next(), before);
+    let stale = SettledFrames::Undrawn(stale);
     assert_eq!(
         calls[restore + 1..],
         [
             // The frame stamped before the restore settles stale, unshown.
-            SlotCall::NotPresented(slot, FrameEpoch::ZERO.next()),
+            SlotCall::NotPresented(slot, stale),
             SlotCall::Render(
                 slot,
                 DamageRegion::Full(FullReason::Resync(flui_layer::ResyncReason::RasterReset))
@@ -581,8 +583,8 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
         self.inner.can_request_devices()
     }
 
-    fn frame_not_presented(&mut self, slot: flui_engine::executor::SlotId, frame: FrameStamp) {
-        self.inner.frame_not_presented(slot, frame);
+    fn frame_not_presented(&mut self, slot: flui_engine::executor::SlotId, settled: SettledFrames) {
+        self.inner.frame_not_presented(slot, settled);
     }
 
     fn tick_has_room(

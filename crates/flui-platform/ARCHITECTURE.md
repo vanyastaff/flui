@@ -424,7 +424,10 @@ this one path (ADR-0151 §9).
   window's thread as a frame goes to a raster thread, then `pre_present_notify`
   as it presents or `frames_settled_notify` where it does not, each with the
   frame's stamp, so a host counts the room of its swap chain for frames on
-  their way too (ADR-0495 §2). `tick_has_room` asks it before the thread draws
+  their way too (ADR-0495 §2). `SettledFrames` says whether the frame changed
+  nothing, so that the one before it is what it would show, or was not drawn: a
+  resize the window manager waits for is answered by the first and left to a
+  later frame by the second. `tick_has_room` asks it before the thread draws
   a tick of an animation with no frame of the window's, and
   `tick_settled_notify` tells of one that had room and presents nothing.
 

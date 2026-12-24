@@ -177,11 +177,7 @@ impl Commits {
             Some(starts) if starts > now => FrameHold::Until(starts),
             _ => FrameHold::Free,
         };
-        if hold == FrameHold::Free {
-            self.turns.frame_may_start(now);
-        } else {
-            self.turns.frame_waits(self.lead.due(), now);
-        }
+        self.turns.frame_asked(hold, self.lead.due(), now);
         hold
     }
 

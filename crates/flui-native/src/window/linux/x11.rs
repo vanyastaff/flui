@@ -19,6 +19,8 @@
 //!   logical numbers as the 16-bit coordinates and extents X11 takes;
 //! - [`presented`]: which frame each present the server completes showed, and
 //!   when;
+//! - [`window_presents`]: the frames and presents of a window on their way, by
+//!   which its next frame starts and a resize is answered;
 //! - [`resize_sync`]: when a window sets the XSync counters a synchronised
 //!   resize waits on (`_NET_WM_SYNC_REQUEST`).
 //!
@@ -33,6 +35,7 @@ pub(crate) mod presented;
 pub(crate) mod resize_sync;
 #[cfg(x11_host)]
 mod window;
+pub(crate) mod window_presents;
 
 #[cfg(x11_host)]
 pub(crate) use window::WindowAtoms;
@@ -493,7 +496,6 @@ pub(crate) mod support {
         pub moveresize: u32,
         pub above: u32,
         pub below: u32,
-        pub frame_drawn: u32,
     }
 
     /// Which window manager runs on the screen.
@@ -530,10 +532,6 @@ pub(crate) mod support {
         pub above: bool,
         /// It keeps a window below the others (`_NET_WM_STATE_BELOW`).
         pub below: bool,
-        /// It synchronises the frames a window draws with what it composites
-        /// (`_NET_WM_FRAME_DRAWN`), reading the window's extended XSync
-        /// counter: odd while a frame draws, even once it is drawn.
-        pub paces_frames: bool,
         /// A compositing manager owns the screen's `_NET_WM_CM_S<n>`
         /// selection (EWMH): it redirects the windows, and the server reads
         /// every redirected window unobscured, so a covering is not told.
@@ -580,7 +578,6 @@ pub(crate) mod support {
                 moves_and_resizes: lists(atoms.moveresize),
                 above: lists(atoms.above),
                 below: lists(atoms.below),
-                paces_frames: lists(atoms.frame_drawn),
                 composited: false,
                 names_presents: false,
             }
@@ -713,7 +710,6 @@ pub(crate) mod support {
             moveresize: 305,
             above: 306,
             below: 307,
-            frame_drawn: 308,
         };
 
         /// What a window manager lists decides what a window honours: with no
@@ -774,17 +770,13 @@ pub(crate) mod support {
                 (
                     "everything",
                     Extended,
-                    &[302, 303, 304, 305, 306, 307, 308, 999],
+                    &[302, 303, 304, 305, 306, 307, 999],
                     [Native, Native, Native, Native],
                 ),
             ];
             for (case, manager, supported, [minimizes, maximizes, fullscreen, observes]) in table {
                 let support = WindowManagerSupport::read(*manager, supported, &ATOMS);
-                assert_eq!(
-                    support.paces_frames,
-                    *manager == Extended && supported.contains(&ATOMS.frame_drawn),
-                    "{case}: frame synchronisation"
-                );
+
                 let honoured = capabilities(support);
                 assert_eq!(
                     honoured.minimizes().availability(),

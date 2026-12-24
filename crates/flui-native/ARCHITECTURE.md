@@ -3913,7 +3913,7 @@ signal that takes room as it is waited for.
 A frame on its way to a raster thread's present keeps the room it started with, by its `FrameStamp`:
 the thread also presents what ends no frame, a tick of an animation it draws alone and a second
 present of one frame. It asks before a tick (`SurfaceTarget::tick_has_room`), which then holds room as
-a frame on its way does. `CountedRoom::tick_has_room` refuses it while a frame of the window comes, which
+a frame on its way does. `owner::frame_turns::FrameTurns` says whose the next refresh is: not a tick's while a frame of the window comes, which
 shows the animation too, until that frame is late for its refresh, or two ticks after it last asked in vain:
 the window's thread is busy then, and the ticks go on with the room. It refuses it too while the last frame
 that presented is in the chain, until the refresh that shows it. A frame drawn for longer than a refresh leaves the
@@ -3932,8 +3932,9 @@ What no measure holds, as the compositor's own work or a GPU that tells no time,
 though they fitted their time.
 
 - **X11** counts the presents of the chain `SurfaceTarget::swap_chain_notify` named that the server has
-  not completed (`presented::PresentsInFlight::chain_state`). The redraw flag stays set, and the
-  completion wakes the loop, which looks again.
+  not completed, with those on their way to it (`window_presents::WindowPresents`). The redraw flag stays
+  set, and the completion wakes the loop, which looks again; what ends without a present rings the loop's
+  doorbell where a frame waits for its room.
 - **Win32** waits on DXGI's waitable object (`owner::windows::room::SwapChainRoom`). What the window has
   to paint stays the system's to keep, as its invalid region, where every loop on the thread finds it.
   The main loop hides a paint without room (`HeldPaints`) while it asks for its next message and while
@@ -5009,9 +5010,12 @@ it, tablet tools included. A keymap past 8 MiB is refused.
 
 `X11Platform` (`hosts/linux.rs`) is built on one libxcb connection
 (`owner::linux::x11::X11Connection`, x11rb's `XCBConnection`, libxcb loaded at
-run time): the windows send their requests on it, the loop reads every event
-off it, and a window's surface target names it as the window's display, so a
-renderer's surface lives on the connection its window lives on. The platform
+run time): the windows send their requests on it and the loop reads every event
+off it. A window's surface target names another one as the window's display
+(`DriverConnection`), which the graphics driver reads: Mesa keeps a thread per
+swap chain that sleeps on the connection it presents on, and what such a read
+takes off the socket beside the driver's own events waits in libxcb's queue,
+where the loop's `poll` does not see it. The platform
 belongs to the thread that builds it: its window table, input, input method and
 clipboard are `Rc`/`RefCell` state of that thread (ADR-0327 §5), and `run` on
 another thread is refused with `PlatformError::EventLoop`.
@@ -5127,30 +5131,40 @@ lists `_NET_WM_SYNC_REQUEST` and names two XSync counters, the basic one and
 the extended one. `resize_sync::ResizeSync` decides when they are set: a request
 waits for the configure after it, and then for the next frame the loop delivers
 (`X11Window::deliver_frame`) to be shown; at the window's read a configure that
-asked no frame waits for the frame on its way to the screen, if one is, since an
-earlier read may have met its size. A frame handed to the GPU is presented at a
+asked no frame is answered by the last frame drawn, since an earlier read may have
+met its size: once that is shown, or, where it failed, by the one that follows. A
+frame handed to the GPU is presented at a
 later refresh by a FIFO swap chain, so an answer at the hand-over lets a window
 manager that composites (mutter, KWin), which shows the window as it was until
 the answer, draw the new size around content of the old one; the server's
 completion of the present (`presented`) is when the content is on the screen, or
 in the picture a compositor reads. xfwm4 and openbox resize the window without
 waiting and only take their next step at the answer, so one stale frame a step
-stays theirs. Where nothing will tell (the frame made no present, on every exit
-of its handler, a panic included, or the driver numbers its presents its own
-way) it is answered as the frame ends. A present the server does not complete
-within 100 ms holds the answer no longer, and the frames after it wait for none
-until the server completes one again, so a window manager never comes near its
-own limit (250 ms in KWin on X11, 500 in xfwm4, a second in mutter). Under a
-window manager that lists `_NET_WM_FRAME_DRAWN` the extended counter is odd while
-each frame draws, and stays below a request until its answer; one that waits on
-that counter without listing it hears the answer alone, since xfwm4 takes any
-change of the counter for it. The counter never rests above `i64::MAX - 1`. Each
-write is flushed at once, since the GPU driver may present on a connection of its
-own (`a_request_is_answered_once_its_frame_is_shown`,
+stays theirs. The renderer presents on the raster thread, after the frame's
+handler returned, so the request waits for that frame and then for its present
+(`window_presents::WindowPresents::became_of`). The renderer says how a frame that
+presents nothing ended (`flui_platform::SettledFrames`). One that was not drawn, since
+the raster thread had two from before the resize or failed at this one, leaves the
+request to the next one (`WindowPresents::drawn_since`): those before it are of the
+old size, and so is what a wake finds that has nothing to draw while the renderer
+waits to try again. One that changed nothing, and one with nothing to draw after which
+the window asks for none, a handler that panicked included, is answered as those
+before it are shown. A driver that numbers its presents its own way tells of none, and
+the request is answered as the frame is presented. Whatever was drawn or shown, the
+answer comes within 100 ms of the end of a request's first frame, one that a newer
+request follows meanwhile included, so a window manager never comes near its own
+limit (250 ms in KWin on X11, 500 in xfwm4, a second in mutter); where the server had
+the present for half of that, the frames after it wait for none until the server
+completes one again. The extended
+counter tells the answer alone. EWMH lets a window make it odd while it draws a
+frame, for a toolkit that paints into its window in parts; a frame of the GPU's
+reaches the window as one present, so the two changes would tell nothing and cost
+each frame two requests, two alarms in mutter and two messages back, and xfwm4
+takes any change of the counter for the answer. The counter never rests above
+`i64::MAX - 1` (`a_request_is_answered_once_its_frame_is_shown`,
 `a_resize_is_answered_once_its_frame_is_shown`,
 `a_synchronised_resize_is_answered_after_its_frame`,
-`a_window_manager_that_paces_no_frames_hears_the_answer_alone`,
-`a_window_manager_that_paces_frames_sees_each_one_drawn`,
+`the_extended_counter_tells_the_answer_alone`,
 `openbox_paces_an_interactive_resize_by_the_windows_counter`).
 
 A window's identity is the `WindowId` the platform issues from its `WindowIdMint`;

@@ -10,22 +10,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_foundation::FrameLatency;
+use flui_foundation::{FrameLatency, FrameStamp};
 use flui_native::testing::app::with_log;
 use flui_native::testing::x11::run_for;
 use flui_native::{HostWindow, Platform as _, PlatformProxy, X11Platform};
 use flui_platform::{
-    CapabilityAbsence, EventTime, FramePresented, NewSwapChain, SwapChainStatistics,
+    CapabilityAbsence, EventTime, FramePresented, NewSwapChain, SettledFrames, SwapChainStatistics,
     WindowCapability, WindowCommand, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::fixture_frame;
 use flui_testing::window_handler::RecordingWindowHandler;
+use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::present::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, Pixmap, WindowClass};
 use x11rb::rust_connection::RustConnection;
+use x11rb::xcb_ffi::XCBConnection;
 
 use crate::cases::{
     X11Fixture, atom, counter_reader, counter_value, resize_counters, send_sync_request,
@@ -48,6 +50,14 @@ pub(crate) const CASES: &[(&str, fn())] = &[
     (
         "a_resize_is_answered_once_its_frame_is_shown",
         a_resize_is_answered_once_its_frame_is_shown,
+    ),
+    (
+        "a_resize_waits_past_the_frames_from_before_it",
+        a_resize_waits_past_the_frames_from_before_it,
+    ),
+    (
+        "a_driver_takes_no_event_of_the_window",
+        a_driver_takes_no_event_of_the_window,
     ),
     (
         "a_frame_starts_once_the_swap_chain_has_room_for_it",
@@ -340,14 +350,168 @@ fn a_frame_of_a_window_not_on_the_screen_is_not_reported() {
     assert_eq!(reports.frames(), [1, 3]);
 }
 
+/// A graphics driver reads the connection it is given on threads of its own, whenever it waits
+/// for the server, and what it reads there of the window's is lost to the loop asleep on the
+/// socket. So a driver that reads all the time comes by none of the window's events.
+///
+/// Red-check: name the loop's own connection as the target's display.
+fn a_driver_takes_no_event_of_the_window() {
+    let fixture = X11Fixture::open_with("read by a driver", RecordingWindowHandler::new());
+    let target = fixture.window.surface_target();
+    let display = target.display_handle().expect("an open window's display");
+    let RawDisplayHandle::Xcb(display) = display.as_raw() else {
+        panic!("an X11 window hands out an XCB display");
+    };
+    let connection = display.connection.expect("a live connection").as_ptr();
+    #[expect(
+        unsafe_code,
+        reason = "a driver is handed the connection as a pointer, and reads it as one"
+    )]
+    // SAFETY: the target keeps the connection open until the end of this case, and the driver's
+    // end, which `false` says does not own it, is joined before.
+    let driver = unsafe { XCBConnection::from_raw_xcb_connection(connection, false) }
+        .expect("the connection the target names is open");
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| {
+            let mut taken = Vec::new();
+            while !done.load(Ordering::SeqCst) {
+                match driver.poll_for_event().expect("the server answers") {
+                    Some(event) => taken.push(event),
+                    None => std::thread::yield_now(),
+                }
+            }
+            taken
+        });
+        for width in 300..320 {
+            fixture
+                .server
+                .configure_window(fixture.xid, &ConfigureWindowAux::new().width(width))
+                .expect("request");
+            fixture.server.flush().expect("flush");
+            run_for(&fixture.platform, Duration::from_millis(10)).expect("the loop turns");
+        }
+        done.store(true, Ordering::SeqCst);
+        let taken = read.join().expect("the driver reads");
+        let of_window =
+            |event: &Event| matches!(event, Event::ConfigureNotify(_) | Event::Expose(_));
+        assert!(!taken.iter().any(of_window), "{taken:?}");
+    });
+}
+
 /// How long a window waits for the server to show the frame of a resize
 /// before it answers its window manager all the same.
 const SHOWN_LIMIT: Duration = Duration::from_millis(100);
 
+/// The window manager asks for `value` and gives the window the width returned.
+fn ask_to_resize(fixture: &X11Fixture, value: i64) -> f64 {
+    let width = 400 + u16::try_from(value).expect("a small number");
+    send_sync_request(&fixture.server, fixture.xid, value, false);
+    fixture
+        .server
+        .configure_window(
+            fixture.xid,
+            &ConfigureWindowAux::new().width(u32::from(width)),
+        )
+        .expect("request");
+    fixture.server.flush().expect("flush");
+    f64::from(width)
+}
+
+/// Frames the raster thread had before a resize do not answer it: where it takes no more,
+/// the window draws nothing at the new size yet, and the frame that follows is the answer.
+///
+/// Red-check: count what is on its way after such a frame as its own, and the window manager
+/// goes on with a frame of the old size on the screen.
+fn a_resize_waits_past_the_frames_from_before_it() {
+    let handler = RecordingWindowHandler::new();
+    let fixture = X11Fixture::open_with("resized", Rc::clone(&handler));
+    let driver = StandInDriver::new(fixture.xid);
+    let target = fixture.window.surface_target();
+    let [basic, _] = resize_counters(&fixture.server, fixture.xid);
+    let reader = counter_reader();
+
+    target.pre_present_notify(Some(fixture_frame(1)), SwapChainStatistics::Presents(0));
+    driver.present(1);
+    turn_until(&fixture, "the driver's first completion", || {
+        reports_presentation(fixture.window.as_ref()) == WindowCapability::Native
+    });
+
+    // Whether the raster thread takes no frame, and the frame a handler at the width asked
+    // for sends once it does.
+    let is_full = Rc::new(Cell::new(false));
+    let width = Rc::new(Cell::new(0.0_f64));
+    let next = Rc::new(Cell::new(None));
+    let refused = Rc::new(Cell::new(false));
+    handler.react_to_frame({
+        let (window, target) = (Rc::downgrade(&fixture.window), Arc::clone(&target));
+        let (is_full, width) = (Rc::clone(&is_full), Rc::clone(&width));
+        let (next, refused) = (Rc::clone(&next), Rc::clone(&refused));
+        move |_| {
+            let drawn = window
+                .upgrade()
+                .map(|window| window.state().content_size.get().width);
+            if drawn != Some(width.get()) {
+                return;
+            }
+            if is_full.get() {
+                refused.set(true);
+            } else if let Some(frame) = next.take() {
+                target.frame_sent_notify(frame);
+            }
+        }
+    });
+    let presented_elsewhere = |frame: FrameStamp, before: u64| {
+        let (target, redraw) = (Arc::clone(&target), fixture.window.redraw_requester());
+        std::thread::spawn(move || {
+            target.pre_present_notify(Some(frame), SwapChainStatistics::Presents(before));
+            // As the runner does once a frame settled.
+            redraw.request_redraw();
+        })
+        .join()
+        .expect("the raster thread presents");
+        driver.present(u32::try_from(before + 1).expect("a small number"));
+    };
+
+    // A machine too busy to look within the limit looks again.
+    let mut presents = 1;
+    let told = (1..=10).any(|value| {
+        let (before, after) = (fixture_frame(presents + 1), fixture_frame(presents + 2));
+        target.frame_sent_notify(before);
+        is_full.set(true);
+        refused.set(false);
+        next.set(Some(after));
+        width.set(ask_to_resize(&fixture, value));
+        let asked = Instant::now();
+        turn_until(&fixture, "a frame at the new size", || refused.get());
+        let unanswered = |when: &str| {
+            run_for(&fixture.platform, Duration::from_millis(10)).expect("the loop turns");
+            let answered = counter_value(&reader, basic) == value;
+            assert!(!answered || asked.elapsed() >= SHOWN_LIMIT, "{when}");
+        };
+        unanswered("the raster thread was full");
+
+        is_full.set(false);
+        presented_elsewhere(before, presents);
+        turn_until(&fixture, "the frame drawn for the resize", || {
+            next.get().is_none()
+        });
+        unanswered("the frame from before is shown, the one after it is not");
+        presented_elsewhere(after, presents + 1);
+        presents += 2;
+        turn_until(&fixture, "the resize's answer", || {
+            counter_value(&reader, basic) == value
+        });
+        asked.elapsed() < SHOWN_LIMIT
+    });
+    assert!(told, "the frame drawn for it answers it, before the limit");
+}
+
 /// A window whose driver's presents the server names answers a synchronised
 /// resize once the frame at the new size is shown, not once it is handed to
 /// the driver: a window manager told at the hand-over draws the new size
-/// around content of the old one. A frame the driver never presents holds the
+/// around content of the old one. One the raster thread has yet to present is
+/// waited for the same way. A frame the driver never presents holds the
 /// answer for [`SHOWN_LIMIT`] and no longer, though the loop has nothing else
 /// to wake for.
 fn a_resize_is_answered_once_its_frame_is_shown() {
@@ -369,14 +533,20 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
     let made = Rc::new(Cell::new(1));
     let width = Rc::new(Cell::new(0.0_f64));
     let handed_over = Rc::new(Cell::new(None));
-    // The newest present a frame request reported.
+    // The epoch of the newest frame, which not every present follows.
+    let newest = Rc::new(Cell::new(1));
+    // Whether that frame is sent to another thread, which presents it later.
+    let sends = Rc::new(Cell::new(false));
+    // The newest frame whose present a frame request reported.
     let reported = Rc::new(Cell::new(1));
     handler.react_to_frame({
-        let window = Rc::downgrade(&fixture.window);
-        let (made, width, handed_over, reported) = (
+        let (window, target) = (Rc::downgrade(&fixture.window), Arc::clone(&target));
+        let (made, width, handed_over, newest, sends, reported) = (
             Rc::clone(&made),
             Rc::clone(&width),
             Rc::clone(&handed_over),
+            Rc::clone(&newest),
+            Rc::clone(&sends),
             Rc::clone(&reported),
         );
         move |request| {
@@ -387,10 +557,16 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
                 .upgrade()
                 .map(|window| window.state().content_size.get().width);
             if handed_over.get().is_none() && drawn == Some(width.get()) {
-                target.pre_present_notify(
-                    Some(fixture_frame(made.get() + 1)),
-                    SwapChainStatistics::Presents(made.replace(made.get() + 1)),
-                );
+                newest.set(newest.get() + 1);
+                let frame = fixture_frame(newest.get());
+                if sends.get() {
+                    target.frame_sent_notify(frame);
+                } else {
+                    target.pre_present_notify(
+                        Some(frame),
+                        SwapChainStatistics::Presents(made.replace(made.get() + 1)),
+                    );
+                }
                 handed_over.set(Some(Instant::now()));
             }
         }
@@ -398,18 +574,8 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
     // The window manager asks for `value` and resizes the window; when the
     // frame for it was handed over.
     let resize = |value: i64| {
-        let asked = 400 + u16::try_from(value).expect("a small number");
-        width.set(f64::from(asked));
         handed_over.set(None);
-        send_sync_request(&fixture.server, fixture.xid, value, false);
-        fixture
-            .server
-            .configure_window(
-                fixture.xid,
-                &ConfigureWindowAux::new().width(u32::from(asked)),
-            )
-            .expect("request");
-        fixture.server.flush().expect("flush");
+        width.set(ask_to_resize(&fixture, value));
         turn_until(&fixture, "the frame at the new size", || {
             handed_over.get().is_some()
         });
@@ -433,7 +599,7 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
         // until the window hears of a present again.
         turn_until(&fixture, "the report of the present", || {
             fixture.window.request_redraw();
-            reported.get() == made.get()
+            reported.get() == newest.get()
         });
         told
     });
@@ -442,9 +608,67 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
         "the showing answers the resize, before the limit does"
     );
 
+    // A frame that another thread presents after its handler returned: the resize waits for
+    // that present too, for nothing where nothing in the frame had changed, and for the next
+    // frame where that one was not drawn.
+    let mut values = 11..;
+    for end in [FrameEnd::Presented, FrameEnd::Unchanged, FrameEnd::Undrawn] {
+        let told = values.by_ref().take(10).any(|value| {
+            sends.set(true);
+            let drawn = resize(value);
+            sends.set(false);
+            let unanswered = |when: &str| {
+                let answered = counter_value(&reader, basic) == value;
+                assert!(!answered || drawn.elapsed() >= SHOWN_LIMIT, "{when}");
+            };
+            unanswered("not presented yet");
+            let frame = fixture_frame(newest.get());
+            let raster = Arc::clone(&target);
+            let redraw = fixture.window.redraw_requester();
+            let presents = made.get();
+            std::thread::spawn(move || {
+                match end {
+                    FrameEnd::Presented => raster
+                        .pre_present_notify(Some(frame), SwapChainStatistics::Presents(presents)),
+                    FrameEnd::Unchanged => {
+                        raster.frames_settled_notify(SettledFrames::Unchanged(frame));
+                    }
+                    FrameEnd::Undrawn => {
+                        raster.frames_settled_notify(SettledFrames::Undrawn(frame));
+                    }
+                }
+                // As the runner does once a frame settled.
+                redraw.request_redraw();
+            })
+            .join()
+            .expect("the raster thread tells");
+            if end != FrameEnd::Unchanged {
+                run_for(&fixture.platform, Duration::from_millis(20)).expect("the loop turns");
+                unanswered("the driver's, and not shown yet, or not drawn");
+                if end == FrameEnd::Presented {
+                    made.set(presents + 1);
+                } else {
+                    // The renderer's next try, drawn on the window's thread.
+                    handed_over.set(None);
+                    fixture.window.request_redraw();
+                    turn_until(&fixture, "the frame drawn again", || {
+                        handed_over.get().is_some()
+                    });
+                    unanswered("drawn now, and not shown yet");
+                }
+                driver.present(u32::try_from(made.get()).expect("a small number"));
+            }
+            turn_until(&fixture, "the resize's answer", || {
+                counter_value(&reader, basic) == value
+            });
+            drawn.elapsed() < SHOWN_LIMIT
+        });
+        assert!(told, "answered before the limit: {end:?}");
+    }
+
     // Read from another thread: this one is in the loop, which must wake for
     // the limit by itself.
-    let value = 20;
+    let value = values.next().expect("a number");
     let answered = std::thread::spawn(move || {
         let reader = counter_reader();
         let given_up = Instant::now() + Duration::from_secs(10);
@@ -461,6 +685,14 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
         (SHOWN_LIMIT..Duration::from_secs(1)).contains(&waited),
         "a frame that is never shown held the answer for {waited:?}"
     );
+}
+
+/// What comes of a frame that another thread was to present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameEnd {
+    Presented,
+    Unchanged,
+    Undrawn,
 }
 
 /// How long a frame waits for a server that completes none of its window's
@@ -611,8 +843,42 @@ fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
         );
     }
 
+    // A frame the raster thread has keeps its room, and the next one is told of it as that
+    // ends without a present: the loop wakes though no completion comes.
+    let woken = |_| {
+        driver.settle();
+        turn(100);
+        target.swap_chain_notify(Some(NewSwapChain::new(FrameLatency::Low)));
+        let ended = fixture_frame(stamps.get() + 1);
+        target.frame_sent_notify(ended);
+        let drawn = window.frames();
+        let asked = Instant::now();
+        fixture.window.request_redraw();
+        let raster = Arc::clone(&target);
+        let raster = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let ends = Instant::now();
+            raster.frames_settled_notify(SettledFrames::Undrawn(ended));
+            ends
+        });
+        // Asleep until the frame before it ended, or until the grace did.
+        turn(1_200);
+        let ends = raster.join().expect("the raster thread tells");
+        assert_eq!(window.frames(), drawn + 1, "one frame was asked for");
+        let started = window.last.get().expect("a frame was drawn");
+        let in_time = started - asked < HOLD_GRACE;
+        assert!(started > ends || !in_time, "it has no room of its own");
+        in_time
+    };
+    assert!(
+        (0..5).any(woken),
+        "the end of the frame before it starts it"
+    );
+
     // One present that is never made: the frame waits its grace out, and the
     // loop wakes for it with nothing else to wake for.
+    hand_over(0);
+    driver.present(1);
     driver.settle();
     turn(100);
     hand_over(1);

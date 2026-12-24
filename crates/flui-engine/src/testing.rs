@@ -528,8 +528,8 @@ pub enum SlotCall {
     /// `render_immediate`, with its font reset policy; answered from the same script
     /// as `render`.
     Immediate(SlotId, FontReset),
-    /// `frame_not_presented`: the frame of that epoch settled without a present.
-    NotPresented(SlotId, flui_foundation::FrameEpoch),
+    /// `frame_not_presented`: a frame settled without a present.
+    NotPresented(SlotId, flui_platform::SettledFrames),
     /// `tick_not_presented`.
     TickNotPresented(SlotId),
     /// `detach`.
@@ -1698,8 +1698,8 @@ impl RasterBackend for ScriptedSlots {
         refusals
     }
 
-    fn frame_not_presented(&mut self, slot: SlotId, frame: flui_foundation::FrameStamp) {
-        let _none = self.answer(SlotCall::NotPresented(slot, frame.epoch));
+    fn frame_not_presented(&mut self, slot: SlotId, settled: flui_platform::SettledFrames) {
+        let _none = self.answer(SlotCall::NotPresented(slot, settled));
     }
 
     fn tick_has_room(&mut self, _slot: SlotId, interval: std::time::Duration) -> bool {
@@ -2170,8 +2170,7 @@ pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
     frames_sent: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::FrameStamp>>,
-    frames_settled:
-        flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
+    frames_settled: flui_foundation::sync::CrossThreadMutex<Vec<flui_platform::SettledFrames>>,
     gpu_times: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::GpuFrameTime>>,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedPresent>>,
     about_to_show: flui_foundation::sync::CrossThreadMutex<Vec<usize>>,
@@ -2253,10 +2252,9 @@ impl FakeWindow {
         self.frames_sent.lock().clone()
     }
 
-    /// The frames the window was told ended without a present, in order, with
-    /// `None` each time it was told that none is on its way.
+    /// What the window was told of frames that ended without a present, in order.
     #[must_use]
-    pub fn frames_settled(&self) -> Vec<Option<flui_foundation::FrameStamp>> {
+    pub fn frames_settled(&self) -> Vec<flui_platform::SettledFrames> {
         self.frames_settled.lock().clone()
     }
 
@@ -2395,8 +2393,8 @@ impl flui_platform::SurfaceTarget for FakeWindow {
         self.frames_sent.lock().push(frame);
     }
 
-    fn frames_settled_notify(&self, frame: Option<flui_foundation::FrameStamp>) {
-        self.frames_settled.lock().push(frame);
+    fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
+        self.frames_settled.lock().push(settled);
     }
 
     fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {

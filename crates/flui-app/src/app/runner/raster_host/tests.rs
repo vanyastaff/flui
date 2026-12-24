@@ -2115,7 +2115,10 @@ fn a_frame_the_raster_thread_refuses_is_over_with_its_wake() {
         renderer_dead: false,
     };
     slot.notify_if_settled();
-    assert_eq!(window.frames_settled().last(), Some(&None));
+    assert_eq!(
+        window.frames_settled().last(),
+        Some(&flui_platform::SettledFrames::All)
+    );
 }
 
 /// A frame waiting in the slot's inbox behind one the thread renders is
@@ -2151,7 +2154,10 @@ fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
         .collect();
     assert_eq!(sent, [first, second, third].map(|epoch| (address(), epoch)));
     let ended = window.frames_sent()[1];
-    assert_eq!(window.frames_settled(), [Some(ended)]);
+    assert_eq!(
+        window.frames_settled(),
+        [flui_platform::SettledFrames::Undrawn(ended)]
+    );
     held.release();
     let epochs: Vec<_> = settle_threaded(&shared, 2)
         .into_iter()
@@ -2460,8 +2466,8 @@ fn a_frame_drawn_after_a_panicked_upload_does_not_move_the_base() {
     assert_eq!(shown, None, "the base is forgotten");
 }
 
-/// The desktop loop turns its executor on a raster thread on the Wayland and
-/// Win32 hosts, and inline on the X11, AppKit and headless hosts (ADR-0305 §10).
+/// The desktop loop turns its executor on a raster thread on the Wayland, X11 and
+/// Win32 hosts, and inline on the AppKit and headless hosts (ADR-0305 §10).
 /// It turns inline on every one of them for an application whose development hook
 /// draws scenes, which are lent for one call (ADR-0391 §2).
 #[test]
@@ -2475,7 +2481,7 @@ fn the_host_places_the_desktop_executor() {
     #[cfg(target_os = "linux")]
     hosts.extend([
         (CurrentHost::Wayland, RasterPlacement::Threaded),
-        (CurrentHost::X11, RasterPlacement::Inline),
+        (CurrentHost::X11, RasterPlacement::Threaded),
     ]);
     #[cfg(windows)]
     hosts.push((CurrentHost::Windows, RasterPlacement::Threaded));

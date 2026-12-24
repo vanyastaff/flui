@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread)
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -284,9 +284,12 @@ pub struct GpuInit {
   built from its window's target today; shared, an instance built that way would panic on the
   next window's surface once its first window had closed, because a retired target answers
   `Unavailable` from then on (`crates/flui-engine/src/surface/target.rs:63-69`). Each host hands
-  out one `DisplayConnection` for its life: the X11 and Wayland connections, winit's
-  `OwnedDisplayHandle`, and on hosts without a connection a constant handle. A host's connection
-  answers the same `RawDisplayHandle` as its targets.
+  out one `DisplayConnection` for its life: the Wayland connection, on X11 one beside the loop's,
+  winit's `OwnedDisplayHandle`, and on hosts without a connection a constant handle. A host's
+  connection answers the same `RawDisplayHandle` as its targets. The X11 loop hands its own to no
+  driver: Mesa's Vulkan swap chain keeps a thread that sleeps on the connection it presents on
+  (`x11_manage_event_queue`), and an event of the window that such a read takes off the socket waits
+  in libxcb's queue, where the loop's `poll` does not see it.
 - **The factory is owner-local.** `SurfaceFactory` is `!Send` and `!Sync`, so code that makes a
   surface on the raster thread does not compile; that is where the Apple and Android targets
   answer `Unavailable` (`surface_target.rs:18-25`). It probes the target before creating, as
@@ -718,13 +721,14 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   the thread (`ExecutorHandle::detach`) once the host's borrow is released, or at once through the
   host's link to the thread when it meets the host busy, since the window goes when the detach
   returns.
-- The desktop loop places its executor on its raster thread on the Wayland and Win32 hosts, in every
-  build (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the runs the
-  Confirmation records. X11 stays inline until a run on a real X server meets the budget: Xvfb
-  has no vsync, so its pacing could not be judged. macOS stays inline until a run on it meets the
+- The desktop loop places its executor on its raster thread on the Wayland, X11 and Win32 hosts, in
+  every build (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the runs
+  the Confirmation records. macOS stays inline until a run on it meets the
   budget; the headless host and every run of `flui_app::testing` stay inline, and so does an
   application whose development hook draws scenes (ADR-0391 §2). No other switch chooses the
-  placement. On Win32 a step of a live resize returns once its frame is drawn (ADR-0523).
+  placement. On Win32 a step of a live resize returns once its frame is drawn (ADR-0523). On X11 the
+  manager's request to resize is answered once the server has completed the present of a frame drawn
+  for it, whichever thread made it, or after 100 ms.
 - `render_immediate` serves the hot-reload plugin's scene, lent by reference for the length of one
   call (`ScenePlugin::own_frame` in `crates/flui-app/src/app/hot_reload.rs`, through
   `RasterHost::render_immediate` on every native host, ADR-0391).
@@ -886,16 +890,14 @@ the facade. Every production use of `with_backend` becomes:
   `an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it`, and `gpu_context/tests.rs`'s
   `a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device`.
 - Runs: a platform's placement becomes threaded only with its run recorded in
-  `docs/platform-parity.md` (§10, the row `frames-drawn-on-a-raster-thread`), which holds Win32's.
+  `docs/platform-parity.md` (§10, the row `frames-drawn-on-a-raster-thread`), which holds Win32's
+  and X11's.
   Wayland is threaded on this run of two windows, one occluded, on lavapipe and on no device:
   - Wayland under Weston: threaded, a median interval of 26.6 ms (p99 29–31 ms) and none of
     1108 intervals under 5 ms; inline, a median of 26.5 ms. The compositor runs at about 26 ms.
   - The raster share: an update frame takes about 0.3 ms on the owner's thread and 0.7–4.3 ms of
     raster CPU (`crates/flui-app/benches/raster_share.rs`).
 
-  X11 under Xvfb, which has no vsync, did not judge its pacing: there the occluded window did
-  not slow the visible one (threaded 1.13/1.43/11.0 ms median/p90/max, inline
-  1.71/2.08/24.1 ms), and X11 stays inline until a run on a real X server.
 - The floor of §5: `crates/flui-app/src/app/runner/raster_host/tests.rs`'s
   `a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders`, and for any
   deadline on a host that holds frames back, `flui-native`'s `wayland_scripted` case

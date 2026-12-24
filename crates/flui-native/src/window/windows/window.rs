@@ -2231,8 +2231,8 @@ impl flui_platform::SurfaceTarget for Win32Surface {
     }
 
     /// The room the frame kept is the next one's.
-    fn frames_settled_notify(&self, frame: Option<flui_foundation::FrameStamp>) {
-        if self.room.settled(frame) {
+    fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
+        if self.room.settled(settled.frame()) {
             self.end_wait_for_room();
         }
     }

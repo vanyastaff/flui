@@ -189,11 +189,7 @@ impl SwapChainRoom {
         if chain == ChainState::Unawaited {
             return hold;
         }
-        if hold == FrameHold::Free {
-            kept.count.turns.frame_may_start(now);
-        } else {
-            kept.count.turns.frame_waits(wait.due(), now);
-        }
+        kept.count.turns.frame_asked(hold, wait.due(), now);
         hold
     }
 
