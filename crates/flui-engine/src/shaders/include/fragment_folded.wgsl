@@ -12,7 +12,8 @@
 // with exact fixed-function factors. Fractional saturating Plus uses isolation
 // on either device because clamping and geometric coverage do not commute.
 //
-// The module this is appended to supplies `VertexOutput` and `shadeFragment`.
+// The module this is appended to supplies `VertexOutput` and `shadeFragment`; `ShadedFragment` and
+// `premultipliedSource` are those of `include/coverage.wgsl` or its own.
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     return premultipliedSource(shadeFragment(input));

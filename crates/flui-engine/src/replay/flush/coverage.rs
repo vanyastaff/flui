@@ -1,6 +1,6 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
 use super::{
-    GpuReplay, GradientMesh, OpenPass,
+    GpuReplay, MeshBuffers, OpenPass,
     ordered::{PreparedSegment, QuadReplayState, gradient_arena, gradient_run},
     path_meshes::ResidentGeometry,
     scissor_texels,
@@ -14,7 +14,7 @@ use crate::{
     pipelines::effects::GradientKind,
     pipelines::variants::{ShapeGeometry, needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
+    record::command_ir::{DrawRun, DrawSegment, FillPass, RecordedRun, ScissorRect},
     replay::{
         ReplayContext,
         clip::MaskFootprint,
@@ -31,6 +31,8 @@ pub(super) fn image_needs_portable(mode: BlendMode) -> bool {
     crate::pipelines::variants::coverage_must_not_fold(mode)
 }
 
+/// Whether `run` is drawn in passes of its own ([`GpuReplay::flush_coverage_run`]): a draw of it
+/// keeps its coverage apart from its colour, or a fill of it asks for them.
 pub(super) fn run_needs_portable(
     device: &wgpu::Device,
     segment: &DrawSegment,
@@ -58,6 +60,7 @@ pub(super) fn run_needs_portable(
         // A fill is recorded as tiles only under a mode its coverage folds
         // into (`DrawBatcher::draw_path`).
         DrawRun::PathTiles(_) => false,
+        DrawRun::ShaderFill(_) => segment.fill_pass(&run.kind) == Some(FillPass::Own),
         // All gradient shaders apply SDF edge AA, including zero-radius
         // rectangles. Neither corner radii nor the clip chain can rule out
         // partial coverage; Paint::anti_alias is not carried by gradient
@@ -70,12 +73,12 @@ pub(super) fn run_needs_portable(
 
 // Bounds come from the geometry sent to the vertex stage, scaled by the same
 // requested viewport. Scissor is a conservative intersection, never coverage.
-struct CoverageCrop {
-    region: TexelRect,
-    scissor: TexelRect,
+pub(super) struct CoverageCrop {
+    pub(super) region: TexelRect,
+    pub(super) scissor: TexelRect,
 }
 
-fn crop(
+pub(super) fn crop(
     points: impl Iterator<Item = [f32; 2]>,
     uniform: (u32, u32),
     viewport: (u32, u32),
@@ -159,7 +162,7 @@ fn mapping_binding(
     })
 }
 
-fn isolation_pass<'a>(
+pub(super) fn isolation_pass<'a>(
     encoder: &'a mut crate::device::encoder::FrameEncoder,
     resources: &mut GpuResources,
     scratch: &'a PreparedCoverage<'a>,
@@ -377,6 +380,9 @@ impl GpuReplay {
                 )?;
             }
             return Ok(());
+        }
+        if let DrawRun::ShaderFill(range) = run {
+            return self.flush_fills_apart(inputs, range.clone(), recorded, ctx, target);
         }
         if let DrawRun::Tess(range) = run {
             let Some(tess) = inputs.tess else {
@@ -805,7 +811,7 @@ impl GpuReplay {
         &self,
         pass: &mut crate::device::encoder::CountedPass<'_>,
         run: &crate::record::command_ir::GradientRun,
-        mesh: Option<&GradientMesh>,
+        mesh: Option<&MeshBuffers>,
     ) -> std::ops::Range<u32> {
         if let Some(range) = &run.mesh {
             mesh.expect("BUG: a segment with a mesh run uploads its gradient mesh")

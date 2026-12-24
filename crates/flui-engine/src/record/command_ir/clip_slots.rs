@@ -52,6 +52,9 @@ impl DrawSegment {
             DrawRun::ExternalImage(range) => self.external_images[range.clone()]
                 .iter()
                 .all(|(_, instance, _, _)| instance.clip_and_read[0] != 0),
+            DrawRun::ShaderFill(range) => self.shader_fills[range.clone()]
+                .iter()
+                .all(|fill| holds(&fill.clip)),
         }
     }
 }

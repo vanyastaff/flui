@@ -27,7 +27,7 @@ use crate::{
     pipelines::{
         effects::{GradientKind, GradientPipelines},
         external_yuv,
-        fragment_program::{FragmentProgramPipelines, ProgramPipelineKey},
+        fragment_program::{FillOutput, FragmentProgramPipelines, ProgramPipelineKey},
         registered::ProgramTable,
         runs::{EarlyZPipeline, RunGroups, RunLayouts, RunPipeline, SampleSeed},
         textures::{TextureCompositeKey, TextureCompositePipelines, TextureLayouts},
@@ -437,12 +437,19 @@ impl PipelineSet {
     }
 
     /// Finds the pipeline a registered program asks for under `key`; nothing
-    /// where no registration asks for it, or the device binds no program.
+    /// where no registration asks for it, or the device binds no program or
+    /// cannot keep the coverage of one apart.
     pub(crate) fn find_registered_program(
         &mut self,
         device: &wgpu::Device,
         key: ProgramPipelineKey,
     ) {
+        if key.1 == FillOutput::Isolated
+            && PortableCoveragePipeline::validate_device_limits(device, self.surface_format)
+                .is_err()
+        {
+            return;
+        }
         if let Some((gpu, programs)) = self.fragment_programs_on(device) {
             let _held = programs.find_registered(gpu, key);
         }

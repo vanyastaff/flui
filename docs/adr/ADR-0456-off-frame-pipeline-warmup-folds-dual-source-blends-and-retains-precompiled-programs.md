@@ -561,7 +561,7 @@ Failure paths:
   `a_shader_is_compiled_once_for_every_pipeline_of_every_format`,
   `entries_built_side_by_side_compile_no_shader_twice`.
 - `crates/flui-engine/src/pipelines/registered.rs`:
-  `draws_ask_for_one_pipeline_per_drawn_mode_and_geometry`,
+  `draws_ask_for_one_pipeline_per_output_and_geometry`,
   `a_registration_replaces_the_programs_draws_and_stops_at_the_bound`.
 - `crates/flui-engine/src/pipelines/variants.rs`:
   `the_keyed_modes_are_every_mode_with_a_fixed_function_state`.

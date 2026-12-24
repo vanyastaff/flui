@@ -3,35 +3,55 @@
 
 use std::sync::Arc;
 
-use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlendMode, FilterQuality, FragmentShader, TileMode};
+use flui_painting::paint::{BlendMode, FilterQuality, FragmentShader};
 
 use crate::{
     device::pipeline_device::PipelineDevice,
     graph::PassTarget,
     pipelines::fragment_program::{
-        FragmentProgramHostUniforms, FragmentProgramPipelines, FragmentProgramSlot,
-        ProgramGeometry, ProgramUse,
+        FillOutput, FragmentProgramHostUniforms, FragmentProgramPipelines, FragmentProgramSlot,
+        ProgramGeometry, ProgramUse, tile_code,
     },
     record::command_ir::{FilterFrame, ProgramFilterPass},
-    resources::GpuResources,
+    resources::{
+        GpuResources, generation::Generation, texture_cache::TextureKey, uniform_pool::RingBlock,
+    },
 };
 
-/// Resolved GPU texture views and uniform metadata for the four image slots of
-/// a [`FragmentShader`].
-pub(crate) struct ResolvedProgramSlots {
-    pub(crate) uniforms: [FragmentProgramSlot; 4],
-    pub(crate) views: [Option<wgpu::TextureView>; 4],
-    pub(crate) nearest: [bool; 4],
+/// The image one slot of a [`FragmentShader`] reads, placed on the device.
+pub(crate) struct ProgramImage {
+    uniforms: FragmentProgramSlot,
+    view: wgpu::TextureView,
+    /// Whether the nearest sampler reads it.
+    nearest: bool,
+    key: TextureKey,
+    generation: Generation,
 }
 
-fn encode_tile(mode: TileMode) -> u32 {
-    match mode {
-        TileMode::Clamp => 0,
-        TileMode::Repeat => 1,
-        TileMode::Mirror => 2,
-        TileMode::Decal => 3,
+/// The images of the four slots of a [`FragmentShader`]; `None` for a slot that
+/// has none.
+#[derive(Default)]
+pub(crate) struct ProgramImages([Option<ProgramImage>; 4]);
+
+/// What tells the textures of one draw of a program from another's: for each slot
+/// its image, the placement of its texels, and whether it is read by the nearest one.
+pub(crate) type ProgramTexturesKey = [Option<(TextureKey, Generation, bool)>; 4];
+
+impl ProgramImages {
+    /// The slots as the host's uniform block holds them.
+    pub(crate) fn uniforms(&self) -> [FragmentProgramSlot; 4] {
+        self.0.each_ref().map(|slot| {
+            slot.as_ref()
+                .map_or_else(Default::default, |image| image.uniforms)
+        })
+    }
+
+    pub(crate) fn key(&self) -> ProgramTexturesKey {
+        self.0.each_ref().map(|slot| {
+            let image = slot.as_ref()?;
+            Some((image.key.clone(), image.generation, image.nearest))
+        })
     }
 }
 
@@ -45,19 +65,16 @@ fn encode_tile(mode: TileMode) -> u32 {
 pub(crate) fn resolve_program_slots(
     shader: &FragmentShader,
     resources: &mut GpuResources,
-) -> Option<ResolvedProgramSlots> {
-    let mut uniforms = [FragmentProgramSlot::default(); 4];
-    let mut views: [Option<wgpu::TextureView>; 4] = [None, None, None, None];
-    let mut nearest = [true; 4];
-
-    for (idx, slot) in shader.images().iter().enumerate() {
-        let Some(img_shader) = slot else {
+) -> Option<ProgramImages> {
+    let mut resolved = ProgramImages::default();
+    for (slot, (image_shader, held)) in shader.images().iter().zip(&mut resolved.0).enumerate() {
+        let Some(image_shader) = image_shader else {
             continue;
         };
-        let Some(image) = &img_shader.image else {
+        let Some(image) = &image_shader.image else {
             resources.record_shader_image_missing();
             tracing::warn!(
-                slot = idx,
+                slot,
                 program = shader.program().label(),
                 "fragment program slot image missing"
             );
@@ -65,138 +82,83 @@ pub(crate) fn resolve_program_slots(
         };
         // `flui_image` (`sampleTiledTextureLevel`) always samples mip level 0,
         // so requesting mipmaps would allocate unused pyramids in the cache.
-        let loaded = {
-            let (cache, ledger) = resources.texture_cache_and_memory_mut();
-            match cache.load_admitted(
-                crate::resources::texture_cache::TextureKey::as_given(image, false),
-                ledger,
-            ) {
-                Ok(entry) => {
-                    let mut flags = FragmentProgramSlot::FLAG_BOUND;
-                    if img_shader.filter_quality == Some(FilterQuality::High) {
-                        flags |= FragmentProgramSlot::FLAG_BICUBIC;
-                    }
-                    if img_shader.filter_quality == Some(FilterQuality::None) {
-                        flags |= FragmentProgramSlot::FLAG_NEAREST;
-                    }
-                    let (inv_row0, inv_row1) =
-                        crate::record::stage_geometry::invert_3x3_affine(img_shader.transform);
-                    Ok((
-                        FragmentProgramSlot {
-                            atlas_uv: entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                            inv_row0,
-                            inv_row1,
-                            meta: [
-                                encode_tile(img_shader.tile_mode_x),
-                                encode_tile(img_shader.tile_mode_y),
-                                flags,
-                                0,
-                            ],
-                        },
-                        entry.view.clone(),
-                    ))
-                }
-                Err(error) => Err(error),
-            }
-        };
-        match loaded {
-            Ok((slot_uniform, view)) => {
-                uniforms[idx] = slot_uniform;
-                views[idx] = Some(view);
-                nearest[idx] = img_shader.filter_quality == Some(FilterQuality::None);
-            }
+        let key = TextureKey::as_given(image, false);
+        let (cache, ledger) = resources.texture_cache_and_memory_mut();
+        let entry = match cache.load_admitted(key.clone(), ledger) {
+            Ok(entry) => entry,
             Err(error) => {
                 resources.record_shader_image_missing();
                 tracing::warn!(
-                    slot = idx,
+                    slot,
                     program = shader.program().label(),
                     ?error,
                     "fragment program slot image failed to load"
                 );
                 return None;
             }
+        };
+        let nearest = image_shader.filter_quality == Some(FilterQuality::None);
+        let mut flags = FragmentProgramSlot::FLAG_BOUND;
+        if image_shader.filter_quality == Some(FilterQuality::High) {
+            flags |= FragmentProgramSlot::FLAG_BICUBIC;
         }
+        if nearest {
+            flags |= FragmentProgramSlot::FLAG_NEAREST;
+        }
+        let (inv_row0, inv_row1) =
+            crate::record::stage_geometry::invert_3x3_affine(image_shader.transform);
+        *held = Some(ProgramImage {
+            uniforms: FragmentProgramSlot {
+                atlas_uv: entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                inv_row0,
+                inv_row1,
+                meta: [
+                    tile_code(image_shader.tile_mode_x),
+                    tile_code(image_shader.tile_mode_y),
+                    flags,
+                    0,
+                ],
+            },
+            view: entry.view.clone(),
+            nearest,
+            key,
+            generation: entry.generation,
+        });
     }
-
-    Some(ResolvedProgramSlots {
-        uniforms,
-        views,
-        nearest,
-    })
+    Some(resolved)
 }
 
-/// Builds the `@group(1)` bind group for a fragment program draw (`Paint`,
-/// `Filter`, or `Mask`), sharing the single host layout (ADR-0467 §1, §3).
-pub(crate) fn build_program_bind_group(
+/// The textures of a program's draw at group 1 (ADR-0467 §1, §3): `images`, and the
+/// `input` of a filter.
+pub(crate) fn program_textures(
     device: &wgpu::Device,
-    frag_pipes: &FragmentProgramPipelines,
-    uniform_resource: wgpu::BindingResource<'_>,
-    slots: &ResolvedProgramSlots,
-    input_view: Option<&wgpu::TextureView>,
+    pipelines: &FragmentProgramPipelines,
+    images: &ProgramImages,
+    input: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
-    let slot_view = |i: usize| -> &wgpu::TextureView {
-        slots.views[i]
-            .as_ref()
-            .unwrap_or(&frag_pipes.transparent_1x1_view)
-    };
-    let slot_sampler = |i: usize| -> &wgpu::Sampler {
-        if slots.nearest[i] {
-            &frag_pipes.nearest_sampler
-        } else {
-            &frag_pipes.linear_sampler
+    let input = input.unwrap_or(&pipelines.transparent_1x1_view);
+    let [first, second, third, fourth] = images.0.each_ref().map(|slot| match slot {
+        Some(image) if image.nearest => (&image.view, &pipelines.nearest_sampler),
+        Some(image) => (&image.view, &pipelines.linear_sampler),
+        None => (&pipelines.transparent_1x1_view, &pipelines.nearest_sampler),
+    });
+    let input = (input, &pipelines.linear_sampler);
+    let bound = [first, second, third, fourth, input];
+    let entries: [wgpu::BindGroupEntry<'_>; 10] = std::array::from_fn(|place| {
+        let (view, sampler) = bound[place / 2];
+        wgpu::BindGroupEntry {
+            binding: place as u32 + 1,
+            resource: if place.is_multiple_of(2) {
+                wgpu::BindingResource::TextureView(view)
+            } else {
+                wgpu::BindingResource::Sampler(sampler)
+            },
         }
-    };
-    let input_tex = input_view.unwrap_or(&frag_pipes.transparent_1x1_view);
-
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("FLUI FragmentProgram BindGroup"),
-        layout: &frag_pipes.host_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_resource,
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(slot_view(0)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(slot_sampler(0)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(slot_view(1)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::Sampler(slot_sampler(1)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::TextureView(slot_view(2)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: wgpu::BindingResource::Sampler(slot_sampler(2)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 7,
-                resource: wgpu::BindingResource::TextureView(slot_view(3)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 8,
-                resource: wgpu::BindingResource::Sampler(slot_sampler(3)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 9,
-                resource: wgpu::BindingResource::TextureView(input_tex),
-            },
-            wgpu::BindGroupEntry {
-                binding: 10,
-                resource: wgpu::BindingResource::Sampler(&frag_pipes.linear_sampler),
-            },
-        ],
+        label: Some("FLUI FragmentProgram Textures"),
+        layout: &pipelines.program_textures,
+        entries: &entries,
     })
 }
 
@@ -237,56 +199,41 @@ pub(crate) fn apply_program_filter(
     let support_min_y = (support.top() - input.origin.y as f64) as f32;
     let support_max_x = (support.right() - input.origin.x as f64) as f32;
     let support_max_y = (support.bottom() - input.origin.y as f64) as f32;
-    let mut host = FragmentProgramHostUniforms {
-        bounds: [
-            content_bounds.left() as f32,
-            content_bounds.top() as f32,
-            content_bounds.width() as f32,
-            content_bounds.height() as f32,
-        ],
-        corner_radii: [
-            input.origin.x as f32,
-            input.origin.y as f32,
-            output.origin.x as f32,
-            output.origin.y as f32,
-        ],
-        corner_radii_y: [support_min_x, support_min_y, support_max_x, support_max_y],
-        transform: [d2n[0] as f32, d2n[1] as f32, d2n[2] as f32, d2n[3] as f32],
-        transform_translate: [
-            d2n[4] as f32,
-            d2n[5] as f32,
-            output.dim.0 as f32,
-            output.dim.1 as f32,
-        ],
-        paint_meta: [pass.reach[0], pass.reach[1], 0.0, 0.0],
-        flags: [
-            0,
-            (pass.shader.uniform_bytes().len() / 16) as u32,
-            2, // use_mode = Filter
-            0,
-        ],
-        slots: slots.uniforms,
-        user_vec4s: [[0.0; 4]; 256],
-    };
-    let user_bytes = pass.shader.uniform_bytes();
-    if !user_bytes.is_empty() {
-        let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut host.user_vec4s);
-        let copy_len = user_bytes.len().min(dst_bytes.len());
-        dst_bytes[..copy_len].copy_from_slice(&user_bytes[..copy_len]);
-    }
-    let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
-    encoder.count_bind_group_creations(1);
-    let bg1 = build_program_bind_group(
-        device,
-        frag_pipes,
-        u_slice.as_binding_resource(),
-        &slots,
-        Some(source),
+    let mut host =
+        FragmentProgramHostUniforms::of(&pass.shader, FragmentProgramHostUniforms::FOR_FILTER);
+    host.bounds = [
+        content_bounds.left() as f32,
+        content_bounds.top() as f32,
+        content_bounds.width() as f32,
+        content_bounds.height() as f32,
+    ];
+    host.corner_radii = [
+        input.origin.x as f32,
+        input.origin.y as f32,
+        output.origin.x as f32,
+        output.origin.y as f32,
+    ];
+    host.corner_radii_y = [support_min_x, support_min_y, support_max_x, support_max_y];
+    host.transform = [d2n[0] as f32, d2n[1] as f32, d2n[2] as f32, d2n[3] as f32];
+    host.transform_translate = [
+        d2n[4] as f32,
+        d2n[5] as f32,
+        output.dim.0 as f32,
+        output.dim.1 as f32,
+    ];
+    host.paint_meta = [pass.reach[0], pass.reach[1], 0.0, 0.0];
+    host.slots = slots.uniforms();
+    let block = resources.uniform_pool_mut().alloc_block(
+        RingBlock::ProgramHost,
+        host.written(),
+        &frag_pipes.program_block,
     );
+    encoder.count_bind_group_creations(1);
+    let textures = program_textures(device, frag_pipes, &slots, Some(source));
     let render_pipe = match frag_pipes.fragment_program(
         gpu_dev,
         pass.shader.program(),
-        BlendMode::Src,
+        FillOutput::Folded(BlendMode::Src),
         ProgramGeometry::Quad,
         ProgramUse::Filter,
     ) {
@@ -319,7 +266,8 @@ pub(crate) fn apply_program_filter(
     });
     rpass.set_pipeline(render_pipe);
     rpass.set_bind_group(0, viewport_bind_group, &[]);
-    rpass.set_bind_group(1, &bg1, &[]);
+    rpass.set_bind_group(1, &textures, &[]);
+    block.bind(2, &mut rpass);
     rpass.draw(0..6, 0..1);
     true
 }

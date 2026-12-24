@@ -2,12 +2,14 @@
 //! warm-up asks for them ahead of the frames (ADR-0513 §4).
 
 use flui_painting::paint::BlendMode;
+use smallvec::SmallVec;
 
 use crate::{
     device::samples::{PassDepth, Samples, StrokeDepth},
     filters::pass_set::FilterKind,
     pipelines::{
         effects::GradientKind,
+        fragment_program::FillOutput,
         runs::{EarlyZPipeline, RunPipeline},
         textures::TextureCompositeKey,
         variants::{BlendKey, ShapeGeometry, folds_porter_duff},
@@ -38,10 +40,10 @@ pub(crate) enum DeferredPipeline {
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at this count and stroke
     /// depth.
     ExternalYuv(Samples, StrokeDepth),
-    /// An image shader under this blend mode, geometry and stroke depth.
+    /// An image shader over this geometry, in a pass of this stroke depth.
     ImageShader {
-        /// The blend mode of the draw.
-        mode: BlendMode,
+        /// What the draw leaves of a pixel.
+        output: FillOutput,
         /// What the draw covers: its rounded box, a mesh or a textured mesh.
         geometry: ShaderGeometryKind,
         /// Whether this draw uses single-coverage `Depth16Unorm`.
@@ -166,7 +168,7 @@ impl DeferredPipeline {
             Self::FilteredComposite(_, route) => Self::FilteredComposite(BlendMode::SrcOver, route),
             Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, StrokeDepth::Absent),
             Self::ImageShader { .. } => Self::ImageShader {
-                mode: BlendMode::SrcOver,
+                output: FillOutput::Folded(BlendMode::SrcOver),
                 geometry: ShaderGeometryKind::Quad,
                 stroke_depth: StrokeDepth::Absent,
             },
@@ -307,23 +309,27 @@ impl DeferredPipeline {
             }
         }
         if crate::replay::pipeline_set::draws_fragment_programs(device) {
-            for mode in PORTER_DUFF_MODES {
-                if crate::pipelines::variants::coverage_must_not_fold(mode) {
-                    continue;
+            for (geometry, stroke_depth) in [
+                (ShaderGeometryKind::Quad, StrokeDepth::Absent),
+                (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
+                (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
+                (ShaderGeometryKind::Mesh, StrokeDepth::Present),
+            ] {
+                let mut outputs = SmallVec::<[FillOutput; 16]>::new();
+                for output in PORTER_DUFF_MODES
+                    .into_iter()
+                    .flat_map(|mode| FillOutput::all_of(mode, geometry))
+                {
+                    let drawn = can_isolate || output != FillOutput::Isolated;
+                    if drawn && !outputs.contains(&output) {
+                        outputs.push(output);
+                    }
                 }
-                list.extend(
-                    [
-                        (ShaderGeometryKind::Quad, StrokeDepth::Absent),
-                        (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
-                        (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
-                        (ShaderGeometryKind::Mesh, StrokeDepth::Present),
-                    ]
-                    .map(|(geometry, stroke_depth)| Self::ImageShader {
-                        mode,
-                        geometry,
-                        stroke_depth,
-                    }),
-                );
+                list.extend(outputs.into_iter().map(|output| Self::ImageShader {
+                    output,
+                    geometry,
+                    stroke_depth,
+                }));
             }
         }
         list.extend(PASSES.map(|(samples, stroke_depth)| Self::ExternalYuv(samples, stroke_depth)));
@@ -436,12 +442,12 @@ impl PipelineSet {
                 _ = self.external_yuv(device, samples, stroke_depth);
             }
             DeferredPipeline::ImageShader {
-                mode,
+                output,
                 geometry,
                 stroke_depth,
             } => {
                 if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-                    _ = programs.image_shader(gpu, mode, geometry, stroke_depth);
+                    _ = programs.image_shader(gpu, output, geometry, stroke_depth);
                 }
             }
             DeferredPipeline::BackgroundClear => _ = self.background_clear(device),

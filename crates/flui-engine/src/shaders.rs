@@ -142,6 +142,9 @@ const COVERAGE: ShaderText = wgsl_source!("include/coverage.wgsl");
 /// The entry point that folds a fragment's coverage into its colour.
 const FRAGMENT_FOLDED: ShaderText = wgsl_source!("include/fragment_folded.wgsl");
 
+/// The entry point that keeps the paint of a shader fill and its coverage apart.
+const FRAGMENT_ISOLATED: ShaderText = wgsl_source!("include/fragment_isolated.wgsl");
+
 /// The weights of the cubic kernels.
 const CUBIC: ShaderText = wgsl_source!("cubic.wgsl");
 
@@ -516,12 +519,14 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     LUT_3D = wgsl_source!("effects/lut_3d.wgsl");
     /// A tiled and transformed `Shader::Image` over a box or a mesh (`pipelines::fragment_program`).
     IMAGE_SHADER = assembly![
-        CLIP_MASKED,
+        CLIP_CARRIED,
         wgsl_source!("blend_math.wgsl"),
         CUBIC,
         CUBIC_FETCH,
         image_sample_in_group!(1),
         wgsl_source!("image_shader.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
     ];
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
@@ -577,7 +582,7 @@ pub(crate) const GLYPH_COVERAGE_PROBE: ShaderText = assembly![
 
 /// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: ShaderText = assembly![
-    CLIP_MASKED,
+    CLIP_CARRIED,
     COVERAGE,
     CUBIC,
     wgsl_source!("include/tiled_image.wgsl"),
@@ -585,7 +590,8 @@ pub(crate) const FRAGMENT_PROGRAM_PREFIX: ShaderText = assembly![
 ];
 
 /// Stripped fragment entry suffix appended after a `FragmentProgram`'s WGSL body.
-pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText = FRAGMENT_FOLDED;
+pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
+    assembly![FRAGMENT_FOLDED, FRAGMENT_ISOLATED];
 
 /// The `clamp_plus` override of `ADVANCED_BLEND` and the portable coverage
 /// composite for a pipeline that writes `format`: `Plus` clamps its sum to

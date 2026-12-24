@@ -8,11 +8,15 @@ use flui_painting::{paint::Path, styling::Color};
 
 use super::{
     super::{
-        command_ir::{DrawItem, DrawSegment, GroupClip, PathShadowOp},
+        command_ir::{
+            DrawItem, DrawSegment, GroupClip, PathShadowOp, ShaderFillGeometry, ShaderFillPaint,
+            TexturedMeshVertex,
+        },
         state_stack::{GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
+    shader_fills::ShaderFillShape,
 };
 
 /// The blur, offset, style, blend mode and colour of a path shadow or mask
@@ -1525,56 +1529,41 @@ impl DrawBatcher {
             return;
         }
         let bounds = Rect::from_ltrb(left, top, right, bottom);
-        let payload = crate::record::command_ir::ShaderFillPayload::Image(image_shader.clone());
-        Self::push_shader_fill(target, state, bounds, paint, payload, |target, bounds| {
-            use crate::record::command_ir::{ShaderFillMesh, TexturedMeshVertex};
-            let bytes = vertices
-                .len()
-                .saturating_mul(std::mem::size_of::<TexturedMeshVertex>())
-                .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
-            if !target
-                .segment
-                .budget
-                .charge(bytes, vertices.len().saturating_add(indices.len()))
-            {
-                return None;
-            }
-            let (width, height) = (bounds.width(), bounds.height());
-            let mesh_vertices = vertices
-                .iter()
-                .zip(shader_points)
-                .enumerate()
-                .map(|(index, (position, shader_point))| {
-                    let color =
-                        colors
-                            .and_then(|colors| colors.get(index))
-                            .map_or([1.0; 4], |color| {
+        let fill = ShaderFillPaint::Image(image_shader.clone());
+        Self::push_shader_fill(
+            target.segment,
+            state,
+            bounds,
+            paint,
+            fill,
+            |segment, bounds| {
+                let (width, height) = (bounds.width(), bounds.height());
+                let place =
+                    |(index, (position, shader_point)): (usize, (&Point<f64>, &Point<f64>))| {
+                        let color = colors.and_then(|colors| colors.get(index));
+                        TexturedMeshVertex {
+                            unit: [
+                                ((position.x - bounds.left()) / width) as f32,
+                                ((position.y - bounds.top()) / height) as f32,
+                            ],
+                            shader_point: [
+                                (shader_point.x - bounds.left()) as f32,
+                                (shader_point.y - bounds.top()) as f32,
+                            ],
+                            color: color.map_or([1.0; 4], |color| {
                                 let [r, g, b, a] = color.to_rgba_f32_array();
                                 [r * a, g * a, b * a, a]
-                            });
-                    TexturedMeshVertex {
-                        unit: [
-                            ((position.x - bounds.left()) / width) as f32,
-                            ((position.y - bounds.top()) / height) as f32,
-                        ],
-                        shader_point: [
-                            (shader_point.x - bounds.left()) as f32,
-                            (shader_point.y - bounds.top()) as f32,
-                        ],
-                        color,
-                    }
-                })
-                .collect::<Vec<TexturedMeshVertex>>();
-            Some((
-                [0.0; 4],
-                [0.0; 4],
-                Some(ShaderFillMesh::Textured {
-                    vertices: mesh_vertices,
-                    indices: indices.to_vec(),
+                            }),
+                        }
+                    };
+                let placed = vertices.iter().zip(shader_points).enumerate().map(place);
+                let drawn = segment.append_textured_mesh(placed, indices)?;
+                Some(ShaderFillShape::mesh(ShaderFillGeometry::TexturedMesh {
+                    indices: drawn,
                     blend: colors.map(|_| blend_mode),
-                }),
-            ))
-        });
+                }))
+            },
+        );
     }
 }
 

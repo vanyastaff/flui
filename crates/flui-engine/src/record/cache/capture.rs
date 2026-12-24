@@ -4,7 +4,7 @@
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
     CachedImageDraw, DrawRun, DrawSegment, GradientRun, RecordedRun, ResidentMeshBatch,
-    ResidentMeshDraw, ScissorRect, ScissorRegion, TessellatedBatch,
+    ResidentMeshDraw, ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, TexturedMeshVertex,
 };
 use crate::record::effects::GradientStop;
 use crate::record::ink::PixelBox;
@@ -60,6 +60,9 @@ pub(crate) struct SegmentMark {
     pub(super) sweep_gradient_runs: Tail,
     pub(super) cached_images: usize,
     pub(super) external_images: usize,
+    pub(super) shader_fills: usize,
+    pub(super) textured_mesh_vertices: usize,
+    pub(super) textured_mesh_indices: usize,
     pub(super) runs: Tail,
 }
 
@@ -99,6 +102,9 @@ pub(crate) struct ChunkRecording {
     pub(super) radial_gradient_runs: Vec<GradientRun>,
     pub(super) sweep_gradient_runs: Vec<GradientRun>,
     pub(super) cached_images: Vec<CachedImageDraw>,
+    pub(super) shader_fills: Vec<ShaderFill>,
+    pub(super) textured_mesh_vertices: Vec<TexturedMeshVertex>,
+    pub(super) textured_mesh_indices: Vec<u32>,
     pub(super) runs: Vec<CapturedRun>,
     /// The SDF clip every instance and batch was recorded under.
     pub(super) clip: ClipSlot,
@@ -194,6 +200,7 @@ pub(super) struct ArenaBases {
     pub(super) resident_mesh_batches: usize,
     pub(super) cached_images: usize,
     pub(super) external_images: usize,
+    pub(super) shader_fills: usize,
     pub(super) glyphs: usize,
 }
 
@@ -213,6 +220,7 @@ impl ArenaBases {
             DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => self.resident_mesh_batches,
             DrawRun::CachedImage(_) => self.cached_images,
             DrawRun::ExternalImage(_) => self.external_images,
+            DrawRun::ShaderFill(_) => self.shader_fills,
             DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => self.glyphs,
         }
     }
@@ -393,6 +401,9 @@ impl DrawSegment {
             sweep_gradient_runs,
             cached_images,
             external_images,
+            shader_fills,
+            textured_mesh_vertices,
+            textured_mesh_indices,
             attachment_to_root: _,
             clip_table: _,
             runs,
@@ -435,6 +446,9 @@ impl DrawSegment {
             sweep_gradient_runs: gradient_tail(sweep_gradient_runs),
             cached_images: cached_images.len(),
             external_images: external_images.len(),
+            shader_fills: shader_fills.len(),
+            textured_mesh_vertices: textured_mesh_vertices.len(),
+            textured_mesh_indices: textured_mesh_indices.len(),
             runs: Tail {
                 len: runs.len(),
                 extent: runs.last().map(|run| run.kind.range().end),
@@ -479,6 +493,9 @@ impl DrawSegment {
             sweep_gradient_runs,
             cached_images,
             external_images,
+            shader_fills,
+            textured_mesh_vertices,
+            textured_mesh_indices,
             attachment_to_root: _,
             clip_table: _,
             runs,
@@ -508,6 +525,9 @@ impl DrawSegment {
         indices.truncate(budget, mark.indices);
         cached_images.truncate(budget, mark.cached_images);
         external_images.truncate(budget, mark.external_images);
+        shader_fills.truncate(budget, mark.shader_fills);
+        textured_mesh_vertices.truncate(budget, mark.textured_mesh_vertices);
+        textured_mesh_indices.truncate(budget, mark.textured_mesh_indices);
         tess_batches.truncate(budget, mark.tess_batches.len);
         if let (Some(extent), Some(last)) = (mark.tess_batches.extent, tess_batches.last_mut()) {
             last.index_count = u32::try_from(extent).expect("BUG: a batch's count was a u32");
@@ -591,6 +611,9 @@ impl DrawSegment {
             sweep_gradient_runs,
             cached_images,
             external_images,
+            shader_fills,
+            textured_mesh_vertices,
+            textured_mesh_indices,
             attachment_to_root: _,
             clip_table: _,
             runs,
@@ -602,6 +625,9 @@ impl DrawSegment {
         let stops_mark = u32::try_from(mark.stops).ok()?;
         let vertex_mark = u32::try_from(mark.vertices).ok()?;
         let mesh_vertex_mark = u32::try_from(mark.mesh_vertices).ok()?;
+        let mesh_index_mark = u32::try_from(mark.mesh_indices).ok()?;
+        let textured_vertex_mark = u32::try_from(mark.textured_mesh_vertices).ok()?;
+        let textured_index_mark = u32::try_from(mark.textured_mesh_indices).ok()?;
         let index_mark = u32::try_from(mark.indices).ok()?;
         let resident_instance_mark = u32::try_from(mark.resident_mesh_instances).ok()?;
 
@@ -650,6 +676,22 @@ impl DrawSegment {
             None,
             gradient_mesh_indices.get(mark.mesh_indices..)?,
             |index: &u32| index.checked_sub(mesh_vertex_mark),
+        )?;
+        let textured_indices = rebased(
+            None,
+            textured_mesh_indices.get(mark.textured_mesh_indices..)?,
+            |index: &u32| index.checked_sub(textured_vertex_mark),
+        )?;
+        let fills = rebased(
+            None,
+            shader_fills.get(mark.shader_fills..)?,
+            |fill: &ShaderFill| {
+                Some(ShaderFill {
+                    geometry: (fill.geometry)
+                        .rebased([mesh_index_mark, textured_index_mark], u32::checked_sub)?,
+                    ..fill.clone()
+                })
+            },
         )?;
         let new_indices = rebased(None, indices.get(mark.indices..)?, |index: &u32| {
             index.checked_sub(vertex_mark)
@@ -731,6 +773,7 @@ impl DrawSegment {
                 - usize::from(grown_resident_batch.is_some()),
             cached_images: mark.cached_images,
             external_images: mark.external_images,
+            shader_fills: mark.shader_fills,
             glyphs: mark.glyphs,
         };
         let fresh_runs = runs.get(mark.runs.len..)?;
@@ -810,6 +853,11 @@ impl DrawSegment {
                 mark.mesh_indices,
             )?,
             cached_images: cached_images.get(mark.cached_images..)?.to_vec(),
+            shader_fills: fills,
+            textured_mesh_vertices: textured_mesh_vertices
+                .get(mark.textured_mesh_vertices..)?
+                .to_vec(),
+            textured_mesh_indices: textured_indices,
             runs: captured_runs,
             clip,
             origin,
@@ -896,6 +944,9 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         radial_gradient_runs: _,
         sweep_gradient_runs: _,
         cached_images,
+        shader_fills,
+        textured_mesh_vertices: _,
+        textured_mesh_indices: _,
         runs: _,
         clip: _,
         origin: _,
@@ -917,6 +968,7 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         farthest(vertices.iter().copied()),
         farthest(resident_mesh_instances.iter().copied()),
         farthest(cached_images.iter().map(|draw| draw.instance)),
+        farthest(shader_fills.iter().map(|fill| fill.translate)),
     ]
     .into_iter()
     .fold(0.0, f32::max)
@@ -981,6 +1033,9 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         radial_gradient_runs,
         sweep_gradient_runs,
         cached_images,
+        shader_fills,
+        textured_mesh_vertices,
+        textured_mesh_indices,
         runs,
         clip: _,
         origin: _,
@@ -1017,6 +1072,10 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(radial_gradient_runs)
         + held(sweep_gradient_runs)
         + held(cached_images)
+        + held(shader_fills)
+        + (shader_fills.iter().map(ShaderFill::heap_bytes)).sum::<usize>()
+        + held(textured_mesh_vertices)
+        + held(textured_mesh_indices)
         + held(runs)
         + glyph_placements.heap_bytes()
 }
@@ -1058,6 +1117,9 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         radial_gradient_runs,
         sweep_gradient_runs,
         cached_images,
+        shader_fills,
+        textured_mesh_vertices,
+        textured_mesh_indices,
         runs,
         clip: _,
         origin: _,
@@ -1093,6 +1155,9 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     radial_gradient_runs.shrink_to_fit();
     sweep_gradient_runs.shrink_to_fit();
     cached_images.shrink_to_fit();
+    shader_fills.shrink_to_fit();
+    textured_mesh_vertices.shrink_to_fit();
+    textured_mesh_indices.shrink_to_fit();
     runs.shrink_to_fit();
 }
 
@@ -1132,6 +1197,9 @@ impl DrawSegment {
             sweep_gradient_runs,
             cached_images,
             external_images,
+            shader_fills,
+            textured_mesh_vertices,
+            textured_mesh_indices,
             attachment_to_root,
             clip_table,
             runs,
@@ -1154,6 +1222,8 @@ impl DrawSegment {
             bytemuck::cast_slice(vertices),
             bytemuck::cast_slice(indices),
             bytemuck::cast_slice(resident_mesh_instances),
+            bytemuck::cast_slice(textured_mesh_vertices),
+            bytemuck::cast_slice(textured_mesh_indices),
         ] {
             out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
             out.extend_from_slice(bytes);
@@ -1161,7 +1231,7 @@ impl DrawSegment {
         // By their elements: what a recording charged its budget follows
         // the arenas' growth, which is not the IR.
         let text = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{attachment_to_root:?}{record_error:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{attachment_to_root:?}{record_error:?}",
             &tess_batches[..],
             &resident_mesh_batches[..],
             &glyph_scissors[..],
@@ -1174,6 +1244,7 @@ impl DrawSegment {
             &radial_gradient_runs[..],
             &sweep_gradient_runs[..],
             &cached_images[..],
+            &shader_fills[..],
             external_images.len(),
         );
         out.extend_from_slice(text.as_bytes());

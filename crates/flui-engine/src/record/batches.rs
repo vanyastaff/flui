@@ -70,6 +70,7 @@ mod paths;
 #[cfg(test)]
 mod pixel_edges;
 mod rings;
+mod shader_fills;
 mod shapes;
 mod text;
 
@@ -207,7 +208,7 @@ impl SegmentPool {
                     self.recycle_draw_items(op.items);
                     self.park_segment(op.input.into_boxed());
                 }
-                DrawItem::Backdrop(_) | DrawItem::ShaderFill(_) | DrawItem::Spatial(_) => {}
+                DrawItem::Backdrop(_) | DrawItem::Spatial(_) => {}
             }
         }
     }
@@ -274,10 +275,7 @@ fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSe
                 }
             }
             // A shape on its own is one draw.
-            DrawItem::AdvancedShape(_)
-            | DrawItem::Backdrop(_)
-            | DrawItem::PathShadow(_)
-            | DrawItem::ShaderFill(_) => {}
+            DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
         }
     }
 }

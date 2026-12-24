@@ -6,7 +6,7 @@ use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
-    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ScissorRect,
+    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ScissorRect, ShaderFill,
     TessellatedBatch,
 };
 use crate::record::ink::PixelBox;
@@ -69,6 +69,9 @@ impl DrawSegment {
             sweep_gradient_runs: _,
             cached_images: _,
             external_images: _,
+            shader_fills: _,
+            textured_mesh_vertices: _,
+            textured_mesh_indices: _,
             attachment_to_root: _,
             clip_table: _,
             runs: _,
@@ -104,6 +107,9 @@ impl DrawSegment {
             radial_gradient_runs,
             sweep_gradient_runs,
             cached_images,
+            shader_fills,
+            textured_mesh_vertices,
+            textured_mesh_indices,
             runs,
             clip,
             origin,
@@ -117,7 +123,7 @@ impl DrawSegment {
         }
         // The u32 offsets an arena's elements hold, refused past u32 as a
         // recording refuses them.
-        let mut offsets = [0_u32; 6];
+        let mut offsets = [0_u32; 8];
         for (slot, (resource, base, added, limit)) in offsets.iter_mut().zip([
             (
                 "gradient stops",
@@ -155,6 +161,18 @@ impl DrawSegment {
                 resident_mesh_instances.len(),
                 u32::MAX as usize,
             ),
+            (
+                "textured mesh vertices",
+                self.textured_mesh_vertices.len(),
+                textured_mesh_vertices.len(),
+                u32::MAX as usize,
+            ),
+            (
+                "textured mesh indices",
+                self.textured_mesh_indices.len(),
+                textured_mesh_indices.len(),
+                u32::MAX as usize,
+            ),
         ]) {
             let total = base.saturating_add(added);
             // The base is at most the total, so a total within `limit`
@@ -172,6 +190,8 @@ impl DrawSegment {
             vertex_base,
             index_base,
             resident_instance_base,
+            textured_vertex_base,
+            textured_index_base,
         ] = offsets;
         let entry = ambient.clip;
         let bases = ArenaBases {
@@ -187,16 +207,30 @@ impl DrawSegment {
             resident_mesh_batches: self.resident_mesh_batches.len(),
             cached_images: self.cached_images.len(),
             external_images: self.external_images.len(),
+            shader_fills: self.shader_fills.len(),
             glyphs: self.glyph_batch.instances.len(),
         };
 
         // Every device position moves from where the chunk was recorded to
         // where it is entered; scissors and clips are the entry's already.
         let shift = origin.shift_to(ambient.origin);
-        let clip_id = self
-            .clip_table
-            .intern(entry)
-            .expect("BUG: caller ensures segment clip_table has room before splice");
+        // The rest of the draws hold their clip whole, and leave the table as it is.
+        let names_an_entry = !(rects.is_empty()
+            && elliptical_rects.is_empty()
+            && circles.is_empty()
+            && arcs.is_empty()
+            && linear_gradients.is_empty()
+            && radial_gradients.is_empty()
+            && sweep_gradients.is_empty()
+            && glyphs.is_empty()
+            && cached_images.is_empty());
+        let clip_id = if names_an_entry {
+            self.clip_table
+                .intern(entry)
+                .expect("BUG: caller ensures segment clip_table has room before splice")
+        } else {
+            0
+        };
         if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.rect_batch
                 .instances
@@ -341,6 +375,25 @@ impl DrawSegment {
                 scissor: ambient.scissor,
                 instance: moved(draw.instance, shift).with_clip_id(clip_id),
                 ..draw.clone()
+            }),
+        );
+        self.textured_mesh_vertices
+            .extend_from_slice(&mut self.budget, textured_mesh_vertices);
+        self.textured_mesh_indices.extend(
+            &mut self.budget,
+            (textured_mesh_indices.iter()).map(|&index| index + textured_vertex_base),
+        );
+        let index_bases = [mesh_index_base, textured_index_base];
+        self.shader_fills.extend(
+            &mut self.budget,
+            shader_fills.iter().map(|fill| ShaderFill {
+                scissor: ambient.scissor,
+                clip: entry,
+                translate: moved(fill.translate, shift),
+                geometry: (fill.geometry)
+                    .rebased(index_bases, u32::checked_add)
+                    .expect("BUG: the arena's total was held to u32"),
+                ..fill.clone()
             }),
         );
 
