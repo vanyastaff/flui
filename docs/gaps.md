@@ -798,6 +798,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A wait goes to the app over a connection of its own, and the call after it over another as soon as the wait is asked for (ADR-0421 §7). Nothing in the app orders the two: where the wait is parked after the call ran, it counts no event from before. A condition on the tree is not affected, since it is read when the wait arrives.
 - The cure is an answer the app gives when it parked a wait, which the protocol does not have.
 
+### A build `flui test` runs outlives a `flui` that is killed
+
+> **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Scripts that end `flui` with `SIGKILL` while it builds · **Parity:** none (a tool)
+
+- The build runs in the terminal's foreground group, where cargo may ask for a password, so nothing holds it: a `flui` that is killed leaves cargo and its compilers to finish. `SIGTERM` stops cargo alone, and the compilers it started end by themselves. Under `--watch` the build is in a group of its own and ends with `flui`, as a test does.
+- A terminal closed on a running test ends `flui` on macOS and the BSDs as a kill does (`crates/flui-cli/src/interrupt.rs`). That the test ends then is held by a test that kills `flui`; a terminal closed on macOS was not run.
+
 ### The trail of an act misses what runs without an event context
 
 > **Environments:** all · **Who it hurts:** Agents and people who ask which code of the application an input ran · **Parity:** none (a development tool)

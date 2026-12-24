@@ -13,12 +13,16 @@
 //! a signal to the group reaches nothing but the group, whether or not the child still runs. The
 //! keeper is started first, so no moment is left at which a child runs with nobody to end it. A
 //! process that leaves the group (a daemon in a session of its own, as `adb`'s server) is let go.
+//! A keeper that something else killed no longer ends the group with this process, and
+//! [`Tree::end`] still does while the child runs.
 
 use std::io;
 use std::process::{Child, Command};
 
-/// What a started process and its descendants are held by: see the [module docs](self).
+/// What a started process and its descendants are held by: see the [module docs](self). Dropped, it
+/// ends them.
 #[derive(Debug)]
+#[must_use = "a tree that is dropped ends what it holds"]
 pub struct Tree {
     #[cfg(windows)]
     job: crate::lane::windows::job::KillOnCloseJob,
@@ -28,13 +32,15 @@ pub struct Tree {
 }
 
 /// Why [`spawn`] left nothing running.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum NotStarted {
     /// The program cannot be started: it is not installed, or not on the `PATH`.
-    Program(io::Error),
+    #[error("the program could not be started: {0}")]
+    Program(#[source] io::Error),
     /// Nothing would have ended it with this process, so it was not left to run. It may have begun.
-    Kept(io::Error),
+    #[error("nothing would end the program with this process: {0}")]
+    Kept(#[source] io::Error),
 }
 
 impl From<NotStarted> for io::Error {
@@ -45,7 +51,9 @@ impl From<NotStarted> for io::Error {
     }
 }
 
-/// Start `command` in a tree of its own.
+/// Start `command` in a tree of its own, which replaces the process group (Unix) and the creation
+/// flags (Windows) `command` was given. The child is the caller's to wait for, as any other. A target
+/// that is neither Unix nor Windows has nothing to hold a tree by, and there only the child is started.
 ///
 /// # Errors
 ///
@@ -99,12 +107,26 @@ pub fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> {
 }
 
 impl Tree {
+    /// End the tree and `child`, the one it was started with, and reap `child`.
+    pub fn end(self, child: &mut Child) {
+        #[cfg(unix)]
+        self.end_group_of(child);
+        drop(self);
+        // Itself too: it may have left its group. One the process reaped by itself, as it does with
+        // `SIGCHLD` ignored, left its id for others to take, and is not killed.
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+    }
+
     /// Let what is left of the tree go on without this process: a tool that finished its work leaves
     /// what it started for the next call.
     pub fn release(self) {
         #[cfg(windows)]
-        // Refused, the tree ends as its handle closes, which is all a caller could do.
-        let _ = self.job.release();
+        if let Err(error) = self.job.release() {
+            tracing::debug!(%error, "what the command left behind ends with it");
+        }
         #[cfg(unix)]
         {
             let mut tree = self;
@@ -118,6 +140,22 @@ impl Tree {
 
 #[cfg(unix)]
 impl Tree {
+    /// End the group while `child` is in it, whether or not the keeper runs: a child that is not
+    /// reaped holds the group's id.
+    fn end_group_of(&self, child: &mut Child) {
+        use rustix::process::{Pid, Signal, getpgid, kill_process_group};
+
+        let Some(keeper) = &self.keeper else {
+            return;
+        };
+        let group = Pid::from_child(keeper);
+        if matches!(child.try_wait(), Ok(None))
+            && getpgid(Some(Pid::from_child(child))) == Ok(group)
+        {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+    }
+
     /// Whether the keeper runs. One that something else ended, or reaped, left the group's id for
     /// others to take.
     fn is_kept(&mut self) -> bool {

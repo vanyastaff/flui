@@ -10,7 +10,8 @@
 //! user may stop ([`Stop::supersedable`]) is in a group of its own even so, or what it started would
 //! outlive it.
 //!
-//! A command that ends by itself leaves what it started running, as it would in a shell.
+//! A command that ends by itself leaves what it started running, as it would in a shell. One in the
+//! foreground group runs on when `flui` is killed.
 
 use std::io::{self, ErrorKind, PipeReader, Read as _};
 use std::process::{Child, Command, ExitStatus};
@@ -183,9 +184,12 @@ impl ProcessTree {
 
     /// Ends the command and what it started.
     fn stop(&mut self) {
-        drop(self.tree.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(tree) = self.tree.take() {
+            tree.end(&mut self.child);
+        } else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         self.is_running = false;
     }
 }

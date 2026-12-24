@@ -484,25 +484,34 @@ pub(crate) fn a_vector_colour_glyph_keeps_its_subpixel_offset() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// A glyph of ten times the paths takes about ten times as long to convert, the best of seven
-/// conversions of each, taken in turn so that a busy machine slows both. The bar is a third of the way
-/// to what work quadratic in the paths would take. How long one takes is the `svg_glyph_convert` bench's
-/// to say (ADR-0476).
+/// A glyph of 1 000 paths takes about as long to convert as ten of 100, the best of seven turns of
+/// each: the two are as long, so a busy machine slows both alike. Work quadratic in the paths would
+/// take ten times as long. How long a conversion takes is the `svg_glyph_convert` bench's to say
+/// (ADR-0476).
 pub(crate) fn an_svg_glyph_converts_in_time_linear_in_its_paths() {
-    let mut few = (Arc::new(svg_paths_font(100)) as FontBytes, Duration::MAX);
-    let mut many = (Arc::new(svg_paths_font(1_000)) as FontBytes, Duration::MAX);
+    let few = Arc::new(svg_paths_font(100)) as FontBytes;
+    let many = Arc::new(svg_paths_font(1_000)) as FontBytes;
+    let mut turns = [(few, 10, Duration::MAX), (many, 1, Duration::MAX)];
     for _ in 0..7 {
-        for (font, best) in [&mut few, &mut many] {
-            let mut registry = FontRegistry::new();
-            registry
-                .register_face(FACE, Arc::clone(font))
-                .expect("the generated font is a face");
+        for (font, conversions, best) in &mut turns {
+            let mut registries: Vec<_> = (0..*conversions).map(|_| FontRegistry::new()).collect();
+            for registry in &mut registries {
+                registry
+                    .register_face(FACE, Arc::clone(font))
+                    .expect("the generated font is a face");
+            }
             let started = Instant::now();
-            let colour = registry.is_color_glyph(FACE, 1);
+            let convert = registries
+                .iter_mut()
+                .all(|registry| registry.is_color_glyph(FACE, 1));
             *best = (*best).min(started.elapsed());
-            assert!(colour, "the glyph converts");
+            assert!(convert, "the glyph converts");
         }
     }
-    let (few, many) = (few.1, many.1);
-    assert!(many < few * 33, "100 paths took {few:?}, 1 000 {many:?}");
+    let [(_, _, few), (_, _, many)] = turns;
+    eprintln!("ten of 100 paths took {few:?}, one of 1 000 {many:?}");
+    assert!(
+        many < few * 4,
+        "ten of 100 paths took {few:?}, one of 1 000 {many:?}"
+    );
 }

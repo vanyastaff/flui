@@ -28,7 +28,7 @@ use flui_protocol::error::ErrorCode;
 
 use super::LANE;
 use crate::error::{Error, Result};
-use crate::lane::tool::{self, end};
+use crate::lane::tool;
 use crate::launch::tree::{self, NotStarted, Tree};
 
 /// The most bytes one record of a stream may hold.
@@ -644,8 +644,9 @@ impl AdbStream for HostStream {
 impl Drop for HostStream {
     fn drop(&mut self) {
         drop(self.stdin.take());
-        drop(self.tree.take());
-        end(&mut self.child);
+        if let Some(tree) = self.tree.take() {
+            tree.end(&mut self.child);
+        }
         // The reader ends at the closed pipe, or at the dropped inbox once it sends. It is not
         // joined: a pipe a child of `adb` kept open would hold the drop.
         drop(self.reader.take());
