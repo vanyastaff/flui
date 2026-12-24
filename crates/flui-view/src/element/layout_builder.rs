@@ -21,7 +21,7 @@
 //!                   reconcile mounts it; cell.commit(); mark_needs_layout
 //! run_layout      → the fresh child is laid out under C
 //! service_*       → C republished == committed ⇒ clean ⇒ fixpoint converges
-//! run_frame       → compositing / paint
+//! run_frame       → paint
 //! ```
 //!
 //! The child is therefore laid out **and painted in the same frame** the

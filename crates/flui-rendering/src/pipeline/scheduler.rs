@@ -66,15 +66,9 @@ impl LayoutStamp {
 
 /// Identifies one of the three pipeline phases that set a phase
 /// flag.
-///
-/// Compositing does NOT have its own flag — mid-compositing marks route via
-/// [`PhaseKind::Layout`] (the compositing pass runs as part of the layout
-/// pipeline's passes). This enum models the cross-product
-/// without hiding it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PhaseKind {
     /// The layout phase, sets `is_laying_out`.
-    /// Also governs mid-compositing mark routing.
     Layout,
     /// The paint phase, sets `is_painting`.
     Paint,
@@ -107,10 +101,6 @@ pub(super) struct DirtyTracker {
     mid_layout_marks: DirtySets,
 
     /// True while `run_layout` is iterating `dirty.needs_layout`.
-    ///
-    /// Also gates mid-compositing mark routing (compositing runs inside the
-    /// layout pipeline; compositing roots selected by the canonical ancestor
-    /// walk are routed here while layout is active.
     is_laying_out: bool,
 
     /// True while `run_paint` is iterating `dirty.needs_paint`.
@@ -621,67 +611,6 @@ impl DirtyTracker {
         }
     }
 
-    /// Marks compositing bits dirty and schedules the node responsible for the
-    /// update, preserving repaint-boundary transition behavior.
-    ///
-    /// Established boundaries stop at themselves, introduced or removed
-    /// boundaries walk through non-boundary ancestors, and a boundary parent
-    /// leaves its child as the responsible queued root.
-    pub(super) fn mark_needs_compositing_bits_update(
-        &mut self,
-        tree: &RenderTree,
-        node_id: RenderId,
-    ) {
-        if self.commit_needs_compositing_bits_update(tree, node_id) {
-            self.notify_visual_update();
-        }
-    }
-
-    /// Commit the compositing walk and its responsible queue root before waking.
-    pub(super) fn commit_needs_compositing_bits_update(
-        &mut self,
-        tree: &RenderTree,
-        node_id: RenderId,
-    ) -> bool {
-        let mut current = node_id;
-        loop {
-            let Some(node) = tree.get(current) else {
-                return false;
-            };
-            if node.needs_compositing_bits_update() {
-                return false;
-            }
-            node.mark_needs_compositing_bits_update();
-
-            let Some(parent_id) = tree.parent(current) else {
-                return self.schedule_compositing_root(current, node.depth() as usize);
-            };
-            let Some(parent) = tree.get(parent_id) else {
-                return self.schedule_compositing_root(current, node.depth() as usize);
-            };
-            if parent.needs_compositing_bits_update() {
-                return false;
-            }
-            if (!node.was_repaint_boundary() || !node.is_repaint_boundary_flag())
-                && !parent.is_repaint_boundary_flag()
-            {
-                current = parent_id;
-                continue;
-            }
-
-            return self.schedule_compositing_root(current, node.depth() as usize);
-        }
-    }
-
-    fn schedule_compositing_root(&mut self, node_id: RenderId, depth: usize) -> bool {
-        let target = if self.is_laying_out {
-            &mut self.mid_layout_marks.needs_compositing
-        } else {
-            &mut self.dirty.needs_compositing
-        };
-        target.push(DirtyNode::new(node_id, depth))
-    }
-
     /// Adds a node to the semantics dirty list of the running phase, without
     /// waking a frame: `true` for a new entry, which the caller has to wake one
     /// for.
@@ -726,9 +655,6 @@ impl DirtyTracker {
             .needs_layout
             .append(&mut self.mid_layout_marks.needs_layout);
         self.dirty
-            .needs_compositing
-            .append(&mut self.mid_layout_marks.needs_compositing);
-        self.dirty
             .needs_paint
             .append(&mut self.mid_layout_marks.needs_paint);
         self.dirty
@@ -772,7 +698,6 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn dirty_node_count(&self) -> usize {
         self.dirty.needs_layout.len()
-            + self.dirty.needs_compositing.len()
             + self.dirty.needs_paint.len()
             + self.dirty.needs_semantics.len()
     }
@@ -781,7 +706,6 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn has_dirty_nodes(&self) -> bool {
         !self.dirty.needs_layout.is_empty()
-            || !self.dirty.needs_compositing.is_empty()
             || !self.dirty.needs_paint.is_empty()
             || !self.dirty.needs_semantics.is_empty()
     }
@@ -814,12 +738,6 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn paint_queue_len(&self) -> usize {
         self.dirty.needs_paint.len()
-    }
-
-    /// Returns the number of entries in the compositing dirty queue.
-    #[inline]
-    pub(super) fn compositing_queue_len(&self) -> usize {
-        self.dirty.needs_compositing.len()
     }
 
     /// Returns the number of entries in the semantics dirty queue.
@@ -864,12 +782,6 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn has_layout_work(&self) -> bool {
         !self.dirty.needs_layout.is_empty()
-    }
-
-    /// Returns `true` when the compositing queue has at least one entry.
-    #[inline]
-    pub(super) fn has_compositing_work(&self) -> bool {
-        !self.dirty.needs_compositing.is_empty()
     }
 
     /// Returns `true` when the paint queue has at least one entry.
@@ -966,58 +878,14 @@ impl DirtyTracker {
     }
 
     // =========================================================================
-    // Sort-in-place + slice accessors (for compositing / paint / semantics)
+    // Sort-in-place + slice accessors (for paint / semantics)
     // =========================================================================
-
-    /// Sorts the compositing queue shallow-first.
-    ///
-    /// Call before borrowing the queue as a slice via
-    /// [`Self::compositing_queue_as_slice`]. Two-step idiom because the
-    /// compositing walk iterates a shared slice while deferring mutations
-    /// — sort cannot happen mid-iteration.
-    pub(super) fn sort_compositing_shallow_first(&mut self) {
-        self.dirty.needs_compositing.sort_shallow_first();
-    }
-
-    /// Returns a shared slice of the compositing queue.
-    ///
-    /// Call after [`Self::sort_compositing_shallow_first`]. The slice is
-    /// valid until the next `&mut self` operation on this tracker.
-    #[inline]
-    pub(super) fn compositing_queue_as_slice(&self) -> &[DirtyNode] {
-        self.dirty.needs_compositing.as_slice()
-    }
-
-    /// Removes entries from the paint queue whose id is in `remove_ids`, and
-    /// withdraws any composited-layer-update classification they carried.
-    ///
-    /// Used by the compositing walk's lost-boundary branch: a node that
-    /// was a repaint boundary is removed from the paint queue (the old
-    /// boundary-targeted entry) and re-enqueued at its new depth.
-    ///
-    /// The update record has to go with it. It addresses retained output the
-    /// node no longer owns, and the re-enqueue that follows walks PAST the node
-    /// to an ancestor boundary — so `mark_needs_paint`'s own withdrawal clears
-    /// the ancestor's record, never this one. Leaving it behind puts the node
-    /// in both classifications at once, which is the state `run_paint` asserts
-    /// against and, worse, the one a failed pass turns into a lost repaint.
-    pub(super) fn retain_paint_queue(&mut self, remove_ids: &rustc_hash::FxHashSet<RenderId>) {
-        self.dirty.needs_paint.retain_not_in(remove_ids);
-    }
-
-    /// Clears the compositing queue without processing it.
-    ///
-    /// Retains the Vec's backing capacity for the next frame.
-    #[inline]
-    pub(super) fn clear_compositing_queue(&mut self) {
-        self.dirty.needs_compositing.clear();
-    }
 
     /// Sorts the paint queue deep-first.
     ///
     /// Deepest-first ordering (leaves before ancestors) means boundary
     /// children emit their layers before
-    /// ancestor compositing decisions are resolved.
+    /// their ancestors take them in.
     pub(super) fn sort_paint_deep_first(&mut self, tree: &RenderTree) {
         self.dirty
             .needs_paint
@@ -1055,13 +923,6 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn nodes_needing_paint(&self) -> &[PaintEntry] {
         self.dirty.needs_paint.as_slice()
-    }
-
-    /// Returns the nodes needing compositing bits update.
-    #[cfg(any(test, feature = "testing"))]
-    #[inline]
-    pub(super) fn nodes_needing_compositing_bits_update(&self) -> &[DirtyNode] {
-        self.dirty.needs_compositing.as_slice()
     }
 
     /// Returns the nodes needing semantics update.

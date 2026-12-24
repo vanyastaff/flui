@@ -410,9 +410,8 @@ transparent source and no filter of it colours transparent pixels (`RestoreOutco
 **The ends of the range.** The update-only path serves a change between two values at which
 the node is painted and states the field. A producer chooses what it states at an end:
 
-- `RenderOpacity` states no field at alpha 1 and is skipped at alpha 0, unless it is asked to
-  keep its layer (`always_needs_compositing`). A crossing of either end is a `PAINT`, which its
-  setter reports today (`set_opacity`). This record does not change it.
+- `RenderOpacity` states no field at alpha 1 and is skipped at alpha 0. A crossing of either end
+  is a `PAINT`, which its setter reports today (`set_opacity`). This record does not change it.
 - `RenderBlendGroup` states its composite at every alpha and mode. A change of the alpha or
   the mode is `COMPOSITED_LAYER_UPDATE`, except a change into or out of `is_hidden()`, which is
   a `PAINT`: a skipped node recorded nothing to patch.

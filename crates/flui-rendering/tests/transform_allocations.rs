@@ -42,11 +42,7 @@ fn committed_transform_queries_reuse_ancestry_storage() {
         );
         // Storage serves a query made through any phase's pass, as input
         // queries do between frames; no fresh owner or test-only seam.
-        let owner = owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .into_semantics();
+        let owner = owner.layout_pass().into_paint().into_semantics();
         let before = HeapCounts::now().allocations;
         for _ in 0..32 {
             black_box(owner.transform_to(black_box(leaf), black_box(root)));

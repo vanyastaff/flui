@@ -133,9 +133,9 @@ fn backdrop_filter_at(
 /// parent origin would apply at the layer's (0,0) instead of the node's
 /// position.
 ///
-/// Always a real layer today; lowering non-composited clips back into
-/// canvas clips inside a picture is a composer-side optimization
-/// gated on the `needs_compositing` bits — correctness is identical
+/// Always a real layer today; lowering a clip that needs no layer back into
+/// a canvas clip inside a picture is a composer-side optimization:
+/// correctness is identical
 /// either way, so the recording API does not expose the choice.
 pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
     match scope {

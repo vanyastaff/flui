@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-08-18)
 - **Date:** 2026-08-18
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Revised:** 2026-12-23 (§2 and the residuals: the first build of a render element creates its
   render object, not its mount; what fails below an error view takes the error view out; a render
   object without its parent data is created again, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md))
@@ -344,9 +345,9 @@ benchmarks showed no statistically supported regression above 5%.
 - Locks/borrows: parking_lot guards and `RefCell` borrows release during
   unwind; no poisoning, no deadlock on retry.
 - The render pipeline: a Pipeline segment that unwinds inside the frame (a
-  `tracing` subscriber, a visual-update callback, `always_needs_compositing`)
+  `tracing` subscriber, a visual-update callback)
   leaves the presentation's owner in its `PipelineCell`, each phase having
-  left its phase and kept its unfinished layout, compositing and paint work;
+  left its phase and kept its unfinished layout and paint work;
   the retry at unchanged constraints presents
   (`a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry`).
 - `WidgetsBinding`'s `debug_building_dirty_elements` flag resets via RAII on

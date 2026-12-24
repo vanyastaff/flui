@@ -466,17 +466,6 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         false
     }
 
-    /// Whether this node always needs its own compositing layer.
-    ///
-    /// Override and return `true` for nodes that apply an effect (clip,
-    /// backdrop filter, etc.) that requires a dedicated layer even when no
-    /// children need repainting.
-    ///
-    /// Default: `false`. See [`RenderObject::always_needs_compositing`].
-    fn always_needs_compositing(&self) -> bool {
-        false
-    }
-
     /// Whether this render object should suppress all child painting. Whatever
     /// changes the answer marks the node for paint.
     ///
@@ -1007,10 +996,6 @@ where
 
     fn is_paint_anchor(&self) -> bool {
         <T as RenderBox>::is_paint_anchor(self)
-    }
-
-    fn always_needs_compositing(&self) -> bool {
-        <T as RenderBox>::always_needs_compositing(self)
     }
 
     fn skip_paint(&self) -> bool {

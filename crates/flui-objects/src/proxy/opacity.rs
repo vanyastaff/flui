@@ -3,6 +3,8 @@
 use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Size};
 
+use crate::opacity_sample::OpacitySample;
+
 use flui_rendering::{
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::BoxParentData,
@@ -35,10 +37,6 @@ pub struct RenderOpacity {
     opacity: f64,
     /// Whether we have a child.
     has_child: bool,
-    /// Whether opacity is always needed for compositing.
-    /// When true, we always create an opacity layer.
-    /// When false, we skip the layer when opacity is 1.0.
-    always_needs_compositing: bool,
     /// Whether the child's semantics are published at opacity `0.0` too.
     always_include_semantics: bool,
 }
@@ -55,7 +53,6 @@ impl RenderOpacity {
         Self {
             opacity: clamped,
             has_child: false,
-            always_needs_compositing: false,
             always_include_semantics: false,
         }
     }
@@ -85,72 +82,23 @@ impl RenderOpacity {
         if self.opacity == clamped {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let old_needs_compositing = self.needs_compositing();
+        let was_layered = OpacitySample::is_layered(self.opacity);
+        let was_painted = self.opacity > 0.0;
         let old_includes_semantics = self.includes_child_semantics();
-        // Whether this node suppresses its subtree's paint entirely. Read
-        // through the trait method rather than re-deriving `alpha == 0`, so
-        // this stays correct if that predicate changes.
-        let old_skips_paint = <Self as RenderBox>::skip_paint(self);
         self.opacity = clamped;
-        // A pure alpha change lands ONLY on the `OpacityLayer` this node
-        // pushes, so the frame can rebuild that layer and replay the enclosing
-        // repaint boundary's retained output rather than repainting the
-        // subtree, hence a composited-layer update rather than a paint mark.
+        // An alpha that stays between the ends lands only on the `OpacityLayer` this node pushes,
+        // so the frame rebuilds that layer and replays the retained output of the enclosing
+        // repaint boundary.
         let mut impact = flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE;
-        if old_needs_compositing != self.needs_compositing() {
-            // Crossing the layered threshold changes which layers exist, not
-            // just their properties. `COMPOSITING_BITS` implies `PAINT`, and
-            // `apply_render_update_impact` marks paint before the layer
-            // update, so the weaker mark refuses itself and the frame repaints
-            // — which is the only way to serve a structural change.
-            impact |= flui_rendering::RenderUpdateImpact::COMPOSITING_BITS;
+        // At 0 the subtree is not painted and at 1 it is painted without a layer. A step to or
+        // from either changes what the frame holds, and there is no layer to patch on one side.
+        if was_layered != OpacitySample::is_layered(clamped) || was_painted != (clamped > 0.0) {
+            impact |= flui_rendering::RenderUpdateImpact::PAINT;
         }
         if old_includes_semantics != self.includes_child_semantics() {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
         }
-        // Starting or stopping suppressing the subtree's paint is a change to
-        // what the frame CONTAINS, not to a layer property, and it is invisible
-        // to the layer-update path: WITHOUT the always-compositing flag this
-        // node emits no `OpacityLayer` at either alpha 1 or alpha 0, so it
-        // has no effect-layer slot for an update to patch, and only a repaint
-        // can add or remove that content.
-        //
-        // The flag is exactly the case this clause must NOT fire for, and it
-        // does not: `skip_paint` is `alpha == 0 && !always_needs_compositing`,
-        // so with the flag set it is false on both sides of the crossing and
-        // nothing is added here — while `paint_effects` keeps returning an
-        // opacity effect at alpha 0, so the layer survives and the patch has
-        // a slot after all.
-        //
-        // This is the honest impact rather than the last line of defence. The
-        // paint phase refuses to graft when a node that requested an update
-        // owns no slot in the capture, so it catches this case too — verified
-        // by mutation: removing the line below leaves every behavioural test
-        // green and trips only the impact assertion in this file. Reporting it
-        // here still earns its place, because a caller that reports the truth
-        // saves the frame a queue-then-refuse round trip, and because the two
-        // guards protect a class that has already produced visible corruption
-        // once.
-        if old_skips_paint != <Self as RenderBox>::skip_paint(self) {
-            impact |= flui_rendering::RenderUpdateImpact::PAINT;
-        }
         impact
-    }
-
-    /// Sets whether this render object always needs compositing.
-    ///
-    /// When true, an opacity layer is always created even when opacity is 1.0.
-    /// This can be useful for animations where you want consistent compositing
-    /// behavior.
-    pub fn set_always_needs_compositing(
-        &mut self,
-        value: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.always_needs_compositing == value {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.always_needs_compositing = value;
-        flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
     }
 
     /// Whether the child's semantics are published at opacity `0.0` too.
@@ -166,10 +114,6 @@ impl RenderOpacity {
 
     /// Sets whether the child's semantics are published at opacity `0.0`;
     /// a change that alters what is published republishes semantics.
-    ///
-    /// The same visit gates the window's input regions, which reach the window
-    /// with a painted frame. A node that still paints at `0.0` (its layer is
-    /// forced) therefore also repaints, so the regions under it are restaged.
     pub fn set_always_include_semantics(
         &mut self,
         value: bool,
@@ -182,28 +126,13 @@ impl RenderOpacity {
         if old_includes_semantics == self.includes_child_semantics() {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        if <Self as RenderBox>::skip_paint(self) {
-            flui_rendering::RenderUpdateImpact::SEMANTICS
-        } else {
-            flui_rendering::RenderUpdateImpact::SEMANTICS
-                | flui_rendering::RenderUpdateImpact::PAINT
-        }
+        flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Whether the child's semantics are visited: at a positive opacity, or
     /// at any opacity with [`always_include_semantics`](Self::always_include_semantics).
     fn includes_child_semantics(&self) -> bool {
         self.always_include_semantics || self.opacity > 0.0
-    }
-
-    /// Returns whether compositing is needed.
-    ///
-    /// Returns `true` only when `always_needs_compositing` is set OR the alpha
-    /// is non-trivially blended (`0 < alpha < 1`). Fully-transparent
-    /// (`alpha == 0`) does not need compositing because the subtree is skipped
-    /// entirely.
-    pub fn needs_compositing(&self) -> bool {
-        self.always_needs_compositing || (self.opacity > 0.0 && self.opacity < 1.0)
     }
 }
 
@@ -222,8 +151,6 @@ impl flui_foundation::inspect::Inspect for RenderOpacity {
         out.field("opacity", &self.opacity)
             .unit(flui_foundation::inspect::Unit::Fraction)
             .default(&1.0_f64);
-        out.field("always_needs_compositing", &self.always_needs_compositing)
-            .default(&false);
         out.field("always_include_semantics", &self.always_include_semantics)
             .default(&false);
     }
@@ -260,10 +187,6 @@ impl RenderBox for RenderOpacity {
         self.includes_child_semantics()
     }
 
-    fn always_needs_compositing(&self) -> bool {
-        self.needs_compositing()
-    }
-
     // paint() uses default no-op - opacity is applied via paint_effects()
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
@@ -279,22 +202,15 @@ impl RenderBox for RenderOpacity {
         }
     }
 
-    // The whole point of RenderOpacity: the pipeline reads paint_effects
-    // through `&dyn RenderObject<BoxProtocol>`; the blanket impl forwards
-    // here.
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        // None when fully opaque (1) OR fully transparent (0) without the
-        // always-needs-compositing flag: neither requires an OpacityLayer.
-        if (self.opacity == 1.0 || self.opacity == 0.0) && !self.always_needs_compositing {
-            PaintEffects::NONE
-        } else {
+        if OpacitySample::is_layered(self.opacity) {
             PaintEffects::NONE.with_opacity(PaintOpacity::new(self.opacity))
+        } else {
+            PaintEffects::NONE
         }
     }
 
     fn skip_paint(&self) -> bool {
-        // Fully transparent without the always-compositing flag: suppress child
-        // paint entirely.
-        self.opacity == 0.0 && !self.always_needs_compositing
+        self.opacity == 0.0
     }
 }

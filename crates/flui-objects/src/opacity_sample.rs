@@ -52,7 +52,7 @@ impl OpacitySample {
             RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
         };
         if Self::is_layered(old.alpha()) != Self::is_layered(alpha.alpha()) {
-            impact |= RenderUpdateImpact::COMPOSITING_BITS;
+            impact |= RenderUpdateImpact::PAINT;
         }
         handle.request_update(impact).is_ok()
     }

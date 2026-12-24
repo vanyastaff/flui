@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-09-07)
 - **Date:** 2026-09-07
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 
 *A frame that fails partway keeps its queue and loses its flags. So anything a
 later pass must know lives in the queue entry — including WHY a boundary is
@@ -77,12 +78,12 @@ fire on the case its own message named, because in that case the flag is false.
 invalidation to O(path); with the flag still set mid-walk a mid-paint re-mark
 becomes a *silent* no-op instead of being routed to `mid_layout_marks` and
 retried. The paint-must-not-redirty assertion loses its oracle entirely. And
-`set_was_repaint_boundary` is written for the *next* compositing walk, so it
+`set_was_repaint_boundary` is written for the marks *after* this paint, so it
 must survive the current one regardless.
 
-**Putting `kind` on `DirtyNode`.** That type serves the layout, compositing and
-semantics queues too, where `PaintKind` is meaningless — it would trade one
-illegal state for three — and it is two words, which a `SmallVec` payload
+**Putting `kind` on `DirtyNode`.** That type serves the layout and
+semantics queues too, where `PaintKind` is meaningless. It would trade one
+illegal state for two, and it is two words, which a `SmallVec` payload
 breaks. **Unasserted:** no test pins this.
 
 ## Divergence from Flutter, and why it does not port
@@ -123,5 +124,5 @@ is simply the first feature to collide with it.
   diagnostic on that path.
 - Not addressed here: `is_repaint_boundary()` has two currencies of its own —
   the live trait answer that paint reads and the insert-time storage flag the
-  scheduler and compositing walk read. They cannot disagree today because no
+  scheduler reads. They cannot disagree today because no
   production render object varies its boundary status. Tracked in issue #995.

@@ -402,18 +402,9 @@ impl RenderEditable {
         if self.start_handle == start && self.end_handle == end {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let was_compositing = self.publishes_handles();
         self.start_handle = start;
         self.end_handle = end;
-        if was_compositing == self.publishes_handles() {
-            flui_rendering::RenderUpdateImpact::PAINT
-        } else {
-            flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
-        }
-    }
-
-    fn publishes_handles(&self) -> bool {
-        self.start_handle.is_some() || self.end_handle.is_some()
+        flui_rendering::RenderUpdateImpact::PAINT
     }
 
     /// Pushes a leader at each published end: the selection's two ends, or
@@ -964,11 +955,6 @@ impl RenderBox for RenderEditable {
     /// `hit_test` misses outside the size before anything else, and the type
     /// has no hit-test transform or expanded hit area (ADR-0440).
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
-
-    /// A field that publishes its selection's ends pushes leader layers.
-    fn always_needs_compositing(&self) -> bool {
-        self.publishes_handles()
-    }
 
     /// Scrolls the text the way its field does: by the least that shows the
     /// caret. A field of one line always does; a field of many lines does

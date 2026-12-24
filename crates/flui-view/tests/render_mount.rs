@@ -162,11 +162,6 @@ fn a_mounted_subtree_queues_its_root_alone() {
             assert_eq!(pipeline.render_tree().len(), nodes);
             assert_eq!(pipeline.queued_for_layout(), [root], "{nodes} nodes");
             assert_eq!(pipeline.queued_for_paint(), [root], "{nodes} nodes");
-            assert_eq!(
-                pipeline.queued_for_compositing_bits(),
-                [root],
-                "{nodes} nodes"
-            );
         });
     }
 }

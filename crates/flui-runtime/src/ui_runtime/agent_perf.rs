@@ -10,7 +10,7 @@
 //! # What a span counts
 //!
 //! A frame is one the window presented. Its frame time is the owner thread's work on it: its
-//! segment, from the start of build to the end of paint (compositing and freezing the scene
+//! segment, from the start of build to the end of paint (freezing the scene
 //! included). The submit is not part of it: the instant the telemetry takes after the submit
 //! includes the wait for the next vsync where the present blocks (a full `Fifo` swap chain whose
 //! host did not wait for room), and no instant separates that wait from the encoding and raster before

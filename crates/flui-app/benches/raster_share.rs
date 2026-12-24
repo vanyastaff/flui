@@ -40,7 +40,7 @@
 //! - **raster** is the sink's `submit` (the runtime's `flui.frame` `submit`
 //!   span): the snapshot sent, the executor's turn (walking the retained
 //!   version, encoding, submitting, presenting) and the settlement drained;
-//! - **owner** is the rest of the pump: build, layout, paint, compositing,
+//! - **owner** is the rest of the pump: build, layout, paint,
 //!   the scene patch and publish, and the frame's begin and end;
 //! - **present** is the part of raster from the window's `pre_present_notify`
 //!   (which the slot calls after its submit) to the end of the turn. On a

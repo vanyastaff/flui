@@ -17,7 +17,7 @@ impl PipelineOwner {
     ///
     /// This is phase 1 of the rendering pipeline. During layout:
     /// - Sizes and positions are calculated
-    /// - Objects may dirty paint or compositing
+    /// - Objects may dirty paint
     ///
     /// Nodes are sorted by depth (shallow first) so parents are laid out
     /// before their children.

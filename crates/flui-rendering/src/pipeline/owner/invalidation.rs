@@ -96,15 +96,10 @@ impl PipelineOwner {
             // Generation-validated replay through the SAME mark paths
             // local callers use: a stale id (the node died after the
             // producer captured its handle) falls out silently, the
-            // layout mark walks to its relayout boundary, compositing
+            // layout mark walks to its relayout boundary and
             // keeps the queue⇒flag invariant, and every path carries
             // its own dedup. The request's depth is advisory — the live
             // node's depth is authoritative.
-            //
-            // Pre-fix this pushed raw queue entries: a layout request
-            // for a non-boundary node became a bogus dirty ROOT, a
-            // compositing request skipped the canonical ancestor walk, and
-            // dead ids were replayed verbatim.
             if !self
                 .render_tree
                 .get(req.id)
@@ -129,7 +124,6 @@ impl PipelineOwner {
             }
             for kind in [
                 DirtyKind::Layout,
-                DirtyKind::Compositing,
                 DirtyKind::Paint,
                 DirtyKind::Semantics,
                 DirtyKind::CompositedLayerUpdate,
@@ -202,9 +196,6 @@ impl PipelineOwner {
                             self.layout_poison.unpoison(visited);
                         })
                 }
-                DirtyKind::Compositing => self
-                    .scheduler
-                    .commit_needs_compositing_bits_update(&self.render_tree, id),
                 DirtyKind::Paint => self.scheduler.commit_needs_paint(&self.render_tree, id),
                 DirtyKind::Semantics => {
                     self.semantics_enabled()

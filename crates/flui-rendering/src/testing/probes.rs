@@ -2,7 +2,7 @@
 //! nodes its hit tests walk and the children's rects their searches read, as totals since the
 //! owner was made.
 //!
-//! [`PipelineCounters`](crate::pipeline::PipelineCounters) counts the four phases of a frame in
+//! [`PipelineCounters`](crate::pipeline::PipelineCounters) counts the phases of a frame in
 //! every build. These totals are test support: they exist only under the `testing` feature, so a
 //! build without it carries neither the fields nor the bumps. They live in this module, which
 //! a build without `testing` never parses, so such a build records no name of theirs either:

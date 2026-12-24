@@ -176,7 +176,7 @@ impl RenderingBinding {
     // # First-frame gate
     //
     // `send_frames_to_engine` is `first_frame_sent || deferred_count == 0`.
-    // Layout/compositing-bits/paint always run; only the composite-to-engine
+    // Layout and paint always run; only the composite-to-engine
     // step is gated. The production split lives in `UiRuntime::
     // render_frame` (`crates/flui-runtime/src/ui_runtime/`): the
     // build/layout/paint pipeline always runs in `draw_frame_entered`, and

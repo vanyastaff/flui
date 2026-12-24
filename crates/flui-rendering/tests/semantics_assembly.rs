@@ -85,20 +85,14 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
     owner.set_root_constraints(Some(constraints()));
     owner.set_semantics_enabled(true);
     owner.layout_pass().run_layout().expect("layout");
-    owner.layout_pass().into_compositing().run_compositing();
     let mut scene = SceneHost::new();
     let (painted, _) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
     painted.expect("paint");
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()

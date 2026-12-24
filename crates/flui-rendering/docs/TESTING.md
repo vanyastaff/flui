@@ -68,7 +68,7 @@ read a field by type with `node.get::<f64>("width")` and a fact with
 | `with_size(size)` | `Self` | Tight root size |
 | `run_mount()` | `LayoutRun` | Mounted, not laid out (what a render object describes before its first layout) |
 | `run_layout()` | `LayoutRun` | Layout phase only (geometry / offsets) |
-| `run_frame()` | `FrameRun` | Full frame (layout → compositing → paint → semantics) |
+| `run_frame()` | `FrameRun` | Full frame (layout → paint → semantics) |
 
 ### `LayoutRun`
 
@@ -97,7 +97,7 @@ Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testi
 | `pump_frames(n)` | `n` consecutive frames, collect reports |
 | `pump_idle_frames(n)` | Skip `n` settled frames (panics if anything paints) |
 | `update::<T>(id, edit)` | Layout mutation (Box or Sliver) |
-| `update_paint::<T>(id, edit)` | Paint mutation (+ compositing bits refresh) |
+| `update_paint::<T>(id, edit)` | Paint mutation |
 | `advance_layout::<T>(id, edit)` | `update` + `pump` |
 | `advance_paint::<T>(id, edit)` | `update_paint` + `pump` |
 | `simulate(ticks, \|t, run\| …)` | Per-tick callback then auto-`pump` |
@@ -306,15 +306,14 @@ Sub-project A of render-harness 2.0 adds three integrated capabilities:
 
 ### A.1 — Phase-granular run handles
 
-`RenderTester` now has four drive verbs instead of two:
+`RenderTester` drives a frame up to the phase a test needs:
 
 | Method | Returns | Stops after |
 |--------|---------|-------------|
 | `run_layout()` | `LayoutRun` | Layout — geometry / offsets available |
-| `run_to_compositing()` | `CompositingRun` | Compositing-bits update (no layer tree) |
 | `run_to_paint()` | `PaintRun` | Paint — cheapest handle with a `LayerTree` |
-| `run_frame()` | `FrameRun` | Full frame (layout → compositing → paint → semantics) |
-| `run_to_semantics()` | `SemanticsRun` | All four phases (semantics stub; B's finders come later) |
+| `run_frame()` | `FrameRun` | Full frame (layout → paint → semantics) |
+| `run_to_semantics()` | `SemanticsRun` | All three phases (semantics stub; B's finders come later) |
 
 Each handle drives the owner's passes (`FramePass`) up to its phase and stops.
 The guarantee is **compile-time**: `LayoutRun` has no `snapshot` method — calling it is a
@@ -335,7 +334,7 @@ assert!(run.layer_tree().is_some());
 // let _ = layout.snapshot(); // error[E0599]: no method named `snapshot`
 ```
 
-`CompositingRun` exposes no layer tree; use `run_to_paint` or `run_frame` when you need
+`LayoutRun` exposes no layer tree; use `run_to_paint` or `run_frame` when you need
 painted output.
 
 ### A.2 — Structural paint snapshot

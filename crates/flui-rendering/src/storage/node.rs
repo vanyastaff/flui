@@ -441,12 +441,6 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().flags().take_paint_changed())
     }
 
-    /// Returns true if `NEEDS_COMPOSITING` is set on this node's state.
-    #[inline]
-    pub fn needs_compositing(&self) -> bool {
-        with_entry!(self, entry => entry.state().needs_compositing())
-    }
-
     /// Returns true if this is a repaint boundary.
     ///
     /// Reads the static `RenderObject::is_repaint_boundary()` trait answer.
@@ -467,11 +461,9 @@ impl RenderNode {
     /// Reads the `IS_REPAINT_BOUNDARY` storage flag.
     ///
     /// The flag is bootstrapped on insert from the trait answer via
-    /// `PipelineOwner::bootstrap_repaint_boundary_flag`. The compositing-bits
-    /// walk consults the flag (not the trait answer directly) so that future
-    /// dynamic repaint-boundary scenarios — and the
-    /// `WAS_REPAINT_BOUNDARY` paint-phase write-back — share a single
-    /// source of truth.
+    /// `PipelineOwner::bootstrap_repaint_boundary_flag`. The scheduler
+    /// reads the flag, not the trait answer, so that a mark runs no code of the
+    /// render object.
     #[inline]
     pub fn is_repaint_boundary_flag(&self) -> bool {
         with_entry!(self, entry => entry.state().flags().is_repaint_boundary())
@@ -594,7 +586,7 @@ impl RenderNode {
     /// Whether this node's render object requests that child paint be skipped.
     ///
     /// Returns `true` when the node is fully transparent (e.g. `RenderOpacity`
-    /// at alpha=0 without the `always_needs_compositing` flag). The pipeline
+    /// at alpha=0). The pipeline
     /// owner calls this before recording child fragments to avoid invisible GPU
     /// draws.
     #[inline]
@@ -917,23 +909,11 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().clear_needs_layout());
     }
 
-    /// Reads the `RenderObject::always_needs_compositing()` static trait
-    /// answer.
-    ///
-    /// Consulted by the compositing-bits walk to force `NEEDS_COMPOSITING`
-    /// regardless of subtree state — used by render objects that apply
-    /// per-frame compositor effects (e.g., shader masks, backdrop filters).
-    #[inline]
-    pub fn always_needs_compositing(&self) -> bool {
-        with_entry!(self, entry => entry.render_object().always_needs_compositing())
-    }
-
     /// Reads the `WAS_REPAINT_BOUNDARY` storage flag.
     ///
     /// Set by the paint phase after a node was painted as a repaint
-    /// boundary. The compositing-bits walk consults this to detect the
-    /// "lost-boundary-status" transition (`!is_repaint_boundary &&
-    /// was_repaint_boundary`).
+    /// boundary: with `IS_REPAINT_BOUNDARY`, it holds output of its own that a
+    /// repaint or a layer update can stop at.
     #[inline]
     pub fn was_repaint_boundary(&self) -> bool {
         with_entry!(self, entry => entry.state().flags().was_repaint_boundary())
@@ -941,49 +921,11 @@ impl RenderNode {
 
     /// Writes the `WAS_REPAINT_BOUNDARY` storage flag.
     ///
-    /// Called by the paint phase after a node is painted so subsequent
-    /// compositing-bits walks can detect boundary-status transitions.
+    /// Called by the paint phase before a node paints, so the paint marks that
+    /// follow know which boundaries hold output of their own.
     #[inline]
     pub(crate) fn set_was_repaint_boundary(&self, was_boundary: bool) {
         with_entry!(self, entry => entry.state().flags().set_was_repaint_boundary(was_boundary));
-    }
-
-    /// Sets the `NEEDS_COMPOSITING` flag.
-    ///
-    /// The per-frame compositing-bits walk (`_updateCompositingBits`) marks a
-    /// node through it.
-    #[inline]
-    pub(crate) fn mark_needs_compositing(&self) {
-        with_entry!(self, entry => entry.state().flags().mark_needs_compositing());
-    }
-
-    /// Clears the `NEEDS_COMPOSITING` flag.
-    #[inline]
-    pub(crate) fn clear_needs_compositing(&self) {
-        with_entry!(self, entry => entry.state().flags().clear_needs_compositing());
-    }
-
-    /// Reads the `NEEDS_COMPOSITING_BITS_UPDATE` flag.
-    ///
-    /// Set by `markNeedsCompositingBitsUpdate` (parent chain walks up to
-    /// the first repaint boundary or already-dirty ancestor) and consulted
-    /// by `_updateCompositingBits` to short-circuit subtrees that have
-    /// nothing to do.
-    #[inline]
-    pub fn needs_compositing_bits_update(&self) -> bool {
-        with_entry!(self, entry => entry.state().flags().needs_compositing_bits_update())
-    }
-
-    /// Sets the `NEEDS_COMPOSITING_BITS_UPDATE` flag.
-    #[inline]
-    pub(crate) fn mark_needs_compositing_bits_update(&self) {
-        with_entry!(self, entry => entry.state().flags().mark_needs_compositing_bits_update());
-    }
-
-    /// Clears the `NEEDS_COMPOSITING_BITS_UPDATE` flag.
-    #[inline]
-    pub(crate) fn clear_needs_compositing_bits_update(&self) {
-        with_entry!(self, entry => entry.state().flags().clear_needs_compositing_bits_update());
     }
 }
 

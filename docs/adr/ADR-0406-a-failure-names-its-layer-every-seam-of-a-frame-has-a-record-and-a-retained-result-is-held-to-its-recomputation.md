@@ -4,6 +4,7 @@
 - **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
   for §4 only where it names `check_predictions`
 - **Date:** 2026-11-30
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   (the tester and `Frame` this record adds reads and one verb to, and the renderer seam of its §6,
   to which §5 adds; its `Settled`, its end checks
@@ -284,7 +285,7 @@ pub struct Recomputation {
 
 The recomputation is the reassemble a hot reload runs, through the command a reload sends
 (`UiCommandSender::request_reassemble`): it renews the scene so that the next frame paints from
-the root, rebuilds every element with its state kept, and marks layout, compositing bits, paint
+the root, rebuilds every element with its state kept, and marks layout, paint
 and semantics on every render object. It is one existing path, so no layer gains a second way to
 discard what it kept.
 
@@ -308,7 +309,7 @@ frame's. Where one does not, §2's rule names the layer:
 | `Build` | a `build` that is not a function of its inputs |
 | `Configuration` | an element that did not rebuild when what it reads changed, or did not hand its render object the new value |
 | `Layout` | a layout mark not made, or a layout cache that outlived its input |
-| `Paint` | a paint or compositing-bits mark not made |
+| `Paint` | a paint mark not made |
 | `Semantics` | a semantics mark not made |
 | `Scene` | a scene node the patch left stale |
 | `Pixels` | what the engine kept (§5): a recording replayed after its content changed, or a partial frame whose damage left a changed pixel as it was |

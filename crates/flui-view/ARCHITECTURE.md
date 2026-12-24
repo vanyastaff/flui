@@ -565,7 +565,7 @@ the render tree.
   element above that owns a render object, and, where that is a lazy sliver, the slot of the
   sliver's direct child on the way. A parent is always built before its children, so the walk is as
   long as the run of composite elements between the two. `PipelineOwner::insert_child_render_object`
-  then writes both link directions, with no layout, compositing or paint queue entry of the node's
+  then writes both link directions, with no layout or paint queue entry of the node's
   own, since the work marked on its parent reaches it.
 - *Remove*: `render_custody::unmount` → `remove_render_object_from_tree`
   (the dispose cascade), with keyed soft-remove relocation tokens for
@@ -974,7 +974,7 @@ its size and alignment here (`PipelineOwner::can_rebox_render_object`); one that
 both as they were and the adopt is `Refused`, so an element and its render object always run one
 image's code. Then `PipelineOwner::rebox_render_object::<P, R>`, monomorphized in the adopting
 image, takes the box out of its `RenderEntry`, puts the same allocation back behind this image's
-vtable and marks the node for layout (which repaints it), compositing bits and semantics. No code
+vtable and marks the node for layout (which repaints it) and semantics. No code
 of the render object runs, and the pipeline's cell is borrowed only for the check and the move.
 Pinned by `an_adopted_render_views_element_moves_its_render_object`.
 

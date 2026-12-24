@@ -7,7 +7,7 @@
 ### Changed
 
 - **`flui-rendering`**: `PipelineOwner::insert_child_render_object` takes a render object of either
-  protocol and gives the new child no layout, compositing or paint queue entry of its own: the work
+  protocol and gives the new child no layout or paint queue entry of its own: the work
   it marks on the parent reaches the child. With semantics on, each parent it adds a child to is
   still queued for semantics.
 - **`flui-view`**: a render element puts its render object into the render tree under its parent in

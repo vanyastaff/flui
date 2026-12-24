@@ -83,23 +83,10 @@ impl PipelineOwner {
 
         let is_repaint_boundary = render_node.is_repaint_boundary();
 
-        // Boundary status has TWO readers and they must not disagree. Paint (here)
-        // asks the trait live; the scheduler's `owns_retained_layer`, the
-        // compositing-bits walk, and `laid_out`'s paint marking all read the
-        // cached FLAG, which is bootstrapped once at insert and never re-synced.
-        //
-        // While every production `is_repaint_boundary()` returns a literal
-        // constant they agree trivially. A dynamic one (say an opacity object
-        // whose boundary status follows whether it always needs compositing)
-        // desyncs them, and fails in two directions at once: inert on the fast
-        // path (a fade mounting at an endpoint bootstraps `false` and stays
-        // there), and CORRUPTING on relayout (paint pushes a boundary layer and
-        // stores a capture, but flag-gated `laid_out` never marks it needs-paint,
-        // so the next frame grafts a stale capture over new geometry).
-        //
-        // Avoiding this needs the flag re-synced at the same moment
-        // `mark_needs_compositing_bits_update` fires; this assert is what
-        // makes walking into the trap loud instead of silent. Issue #995.
+        // Boundary status has two readers, and they must not disagree: paint, here, asks the
+        // trait; the scheduler's marks and `laid_out`'s read the flag, set once at insert. An
+        // object whose answer varied would paint a boundary layer and store a capture that no
+        // mark reaches, and the next frame would graft it over new geometry (issue #995).
         debug_assert_eq!(
             is_repaint_boundary,
             render_node.is_repaint_boundary_flag(),
@@ -107,13 +94,11 @@ impl PipelineOwner {
              the flag is insert-time configuration and is not re-synced, so a \
              render object whose is_repaint_boundary() varies at runtime silently \
              corrupts retained layers (issue #995). Re-sync the flag where the \
-             status changes, beside mark_needs_compositing_bits_update."
+             status changes."
         );
 
-        // Written unconditionally PRE-paint:
-        // a node flipping boundary→non-boundary leaves exactly one
-        // `WAS_REPAINT_BOUNDARY=true` trail for the next compositing
-        // walk's lost-boundary branch.
+        // From here on the marks below a boundary stop at it: this paint gives it output of
+        // its own.
         render_node.set_was_repaint_boundary(is_repaint_boundary);
 
         // Read before the flags clear: a node that owes no paint work and is

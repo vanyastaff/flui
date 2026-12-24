@@ -124,7 +124,7 @@ pub enum RenderError {
     ///
     /// Phase order is a type (each `run_*` is a method of its phase's
     /// `FramePass`), but a caller may drive the passes by hand
-    /// (`layout_pass().into_compositing().into_paint()`) and skip `run_layout`
+    /// (`layout_pass().into_paint()`) and skip `run_layout`
     /// with work queued, so completeness stays a run-time check. With the
     /// queue empty that chain is allowed and returns `Ok`. The error aborts
     /// the frame and names no node.

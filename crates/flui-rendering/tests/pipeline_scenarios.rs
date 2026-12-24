@@ -1,6 +1,6 @@
 //! Render-object foundation under realistic multi-frame scenarios.
 //!
-//! Each scenario drives the REAL frame pipeline (layout → compositing →
+//! Each scenario drives the REAL frame pipeline (layout →
 //! paint) the bindings use in production, then asserts on observable
 //! outputs: committed offsets, layer-tree structure, picture bounds, hit
 //! paths, dirty-queue hygiene, and — via the typed render snapshot —

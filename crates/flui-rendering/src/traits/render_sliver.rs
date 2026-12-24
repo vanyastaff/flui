@@ -360,16 +360,13 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     }
 
     // ========================================================================
-    // Compositing / Layer Boundaries
+    // Layer Boundaries
     // ========================================================================
     //
     // Mirror the RenderBox trait methods of the same names (render_box.rs).
     // The blanket `impl<T: RenderSliver …> RenderObject<SliverProtocol> for T`
     // forwards each of these so overrides here are visible through the
-    // `&dyn RenderObject<SliverProtocol>` vtable, which is what the pipeline's
-    // compositing-bits walk (`update_subtree_compositing_bits_impl` in
-    // `pipeline/owner/compositing.rs`) and `RenderNode::kind`
-    // (`storage/node.rs`) both call.
+    // `&dyn RenderObject<SliverProtocol>` vtable, which the pipeline calls.
 
     /// Whether this node is a repaint boundary.
     ///
@@ -377,20 +374,6 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// compositing layer for this subtree. Default: `false`. See
     /// [`RenderObject::is_repaint_boundary`].
     fn is_repaint_boundary(&self) -> bool {
-        false
-    }
-
-    /// Whether this node always needs its own compositing layer.
-    ///
-    /// Override and return `true` for sliver nodes that apply an effect
-    /// requiring a dedicated layer (e.g. `RenderSliverOpacity` when alpha is
-    /// in `(0, 255)`). The pipeline compositing-bits walk at
-    /// `PipelineOwner::update_subtree_compositing_bits` reads this via the
-    /// `dyn RenderObject<SliverProtocol>` vtable, so the blanket impl must
-    /// forward the call here — concrete types override here to be visible to
-    /// the pipeline. Default: `false`. See
-    /// [`RenderObject::always_needs_compositing`].
-    fn always_needs_compositing(&self) -> bool {
         false
     }
 
@@ -684,16 +667,11 @@ where
         <T as RenderSliver>::detach(self);
     }
 
-    // Compositing / layer-boundary forwards — mirror the RenderBox blanket
-    // (render_box.rs:626-667).  UFCS calls prevent recursion: each method
-    // resolves to the `RenderSliver` trait method on `T`, not back to this
+    // The same forwards as the `RenderBox` blanket has. UFCS calls prevent recursion: each
+    // method resolves to the `RenderSliver` trait method on `T`, not back to this
     // `RenderObject<SliverProtocol>` impl.
     fn is_repaint_boundary(&self) -> bool {
         <T as RenderSliver>::is_repaint_boundary(self)
-    }
-
-    fn always_needs_compositing(&self) -> bool {
-        <T as RenderSliver>::always_needs_compositing(self)
     }
 
     fn child_parent_data_type_id(&self) -> std::any::TypeId {

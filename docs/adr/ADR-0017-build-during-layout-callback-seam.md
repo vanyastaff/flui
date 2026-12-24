@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-07-09)
 - **Date:** 2026-07-08
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Amended:** 2026-10-11 — the implemented between-pass boundary uses `PipelineCell` checkout, not the former shared pipeline lock; fixpoint semantics remain unchanged.
 - **Revised:** 2026-09-26 (a LayoutCallbackScope spike; the decision stands)
 - **Revised:** 2026-12-23 (§3: the element registers in its first build, where its render object is
@@ -123,7 +124,7 @@ private `Cell`: the owner thread publishes and reads it with no lock.
 
 The builder's output is reconciled by the standard element `update` path: same view type at the
 same slot preserves the child element and its state; a different type remounts. `mark_needs_layout`
-guarantees the replacement is laid out by the next pass, before compositing.
+guarantees the replacement is laid out by the next pass, before paint.
 
 ### 7. Guards
 
@@ -271,7 +272,7 @@ Stable node storage (boxed or chunked) is a prerequisite the spike already showe
 **A separable candidate change.** Two invalidation rules, measured alone as B against C:
 
 - **R1.** A service pass that only evicted children the band-emitting pass did not place does not
-  re-dirty the sliver's layout; it marks paint, compositing bits and semantics instead.
+  re-dirty the sliver's layout; it marks paint and semantics instead.
 - **R2.** A layout mark on a child its sliver parent did not place in its last pass stops there.
   The spike checks this in its scheduler (`scheduler.rs:240` on the branch) through
   `as_sliver()`, so it applies to every sliver parent.

@@ -6,16 +6,15 @@
 //!
 //! What each phase does with the order of its vector:
 //!
-//! - **Layout / compositing-bits** sort it shallow-first (root
+//! - **Layout** sorts it shallow-first (root
 //!   toward leaves) so ancestor layout can stamp constraints before
 //!   descendants are visited.
 //! - **Paint** sorts it deep-first so leaves emit their layers before
-//!   ancestor compositing decisions are taken.
+//!   their ancestors take them in.
 //! - **Semantics** reads it as it was marked: one walk from the root goes to
 //!   the marked nodes (ADR-0483 §2).
 
 use flui_foundation::{RenderId, SlotIndex, SlotSet};
-use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 // ============================================================================
@@ -231,7 +230,7 @@ pub enum PaintKind {
 /// One entry in the paint queue.
 ///
 /// Deliberately NOT `DirtyNode` with an extra field: that type serves the
-/// layout, compositing and semantics queues too, where `PaintKind` would be
+/// layout and semantics queues too, where `PaintKind` would be
 /// meaningless — and it is two words, which a `SmallVec` payload would break.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaintEntry {
@@ -354,11 +353,6 @@ impl PaintQueue {
         }
     }
 
-    /// Drops entries matching `remove_ids`.
-    pub fn retain_not_in(&mut self, remove_ids: &FxHashSet<RenderId>) {
-        self.retain(|e| !remove_ids.contains(&e.id));
-    }
-
     /// Gives back the room a burst of repaints grew, keeping the entries
     /// still queued (see [`DirtySet::release_room`]).
     pub fn release_room(&mut self) {
@@ -434,9 +428,6 @@ pub struct DirtySets {
     /// Nodes needing layout (sorted shallow-first during flush).
     pub needs_layout: DirtySet,
 
-    /// Nodes needing compositing-bits update (sorted shallow-first during flush).
-    pub needs_compositing: DirtySet,
-
     /// Nodes needing paint (sorted deep-first during flush), each carrying
     /// why it is queued — see [`PaintKind`].
     pub needs_paint: PaintQueue,
@@ -461,7 +452,6 @@ impl DirtySets {
     /// every removal).
     pub fn evict(&mut self, removed: &SlotSet<RenderId>) {
         self.needs_layout.evict(removed);
-        self.needs_compositing.evict(removed);
         self.needs_paint.evict(removed);
         self.needs_semantics.evict(removed);
     }
@@ -469,10 +459,7 @@ impl DirtySets {
     /// Returns the total number of dirty entries across every set.
     #[inline]
     pub fn total(&self) -> usize {
-        self.needs_layout.len()
-            + self.needs_paint.len()
-            + self.needs_compositing.len()
-            + self.needs_semantics.len()
+        self.needs_layout.len() + self.needs_paint.len() + self.needs_semantics.len()
     }
 
     /// Returns `true` when any phase has at least one dirty entry.
@@ -486,7 +473,6 @@ impl DirtySets {
     /// ([`DirtySet::release_room`]).
     pub fn release_room(&mut self) {
         self.needs_layout.release_room();
-        self.needs_compositing.release_room();
         self.needs_paint.release_room();
         self.needs_semantics.release_room();
     }
@@ -495,7 +481,6 @@ impl DirtySets {
     #[must_use]
     pub fn room_bytes(&self) -> usize {
         self.needs_layout.room_bytes()
-            + self.needs_compositing.room_bytes()
             + self.needs_paint.room_bytes()
             + self.needs_semantics.room_bytes()
     }
@@ -505,7 +490,6 @@ impl DirtySets {
     pub fn clear(&mut self) {
         self.needs_layout.clear();
         self.needs_paint.clear();
-        self.needs_compositing.clear();
         self.needs_semantics.clear();
     }
 }
@@ -570,7 +554,6 @@ mod room_tests {
     fn every_set_gives_back_its_room_and_the_sum_counts_each() {
         let mut sets = DirtySets::new();
         sets.needs_layout = grown_set(100);
-        sets.needs_compositing = grown_set(200);
         sets.needs_semantics = grown_set(300);
         for raw in 1..=500 {
             sets.needs_paint
@@ -579,7 +562,6 @@ mod room_tests {
         let each = |sets: &DirtySets| {
             [
                 sets.needs_layout.room_bytes(),
-                sets.needs_compositing.room_bytes(),
                 sets.needs_paint.room_bytes(),
                 sets.needs_semantics.room_bytes(),
             ]
@@ -587,7 +569,7 @@ mod room_tests {
         assert_eq!(sets.room_bytes(), each(&sets).iter().sum::<usize>());
         sets.clear();
         sets.release_room();
-        assert_eq!(each(&sets), [0; 4], "every set lets its room go");
+        assert_eq!(each(&sets), [0; 3], "every set lets its room go");
         assert_eq!(sets.room_bytes(), 0);
     }
 }

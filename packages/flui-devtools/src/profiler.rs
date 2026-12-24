@@ -514,10 +514,6 @@ mod tests {
                 let _paint = tracing::debug_span!(target: "flui.frame", "paint").entered();
             }
             {
-                let _compositing =
-                    tracing::debug_span!(target: "flui.frame", "compositing").entered();
-            }
-            {
                 let _semantics = tracing::debug_span!(target: "flui.frame", "semantics").entered();
             }
             {
@@ -538,7 +534,6 @@ mod tests {
                 Phase::Build,
                 Phase::Layout,
                 Phase::Paint,
-                Phase::Compositing,
                 Phase::Semantics,
                 Phase::Commit,
                 Phase::Submit,
