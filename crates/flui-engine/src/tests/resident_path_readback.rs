@@ -486,8 +486,7 @@ fn a_gradient_filled_path_stays_baked_whatever_its_size() {
     let paint = Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
         Offset::new(20.0, 20.0),
         Offset::new(108.0, 108.0),
-        vec![Color::RED, Color::BLUE],
-        None,
+        [Color::RED, Color::BLUE],
         TileMode::Clamp,
     ));
 

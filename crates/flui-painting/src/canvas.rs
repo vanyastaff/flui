@@ -24,9 +24,10 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 
 use crate::display_list::{
-    ClipBox, DisplayList, DrawOp, Paint, PaintVerdict, Payload, PayloadId, TransformRefusal,
+    ClipBox, DisplayList, DrawOp, Paint, Payload, PayloadId, TransformRefusal, paint_finite,
 };
 use crate::paint::Shader;
+use crate::styling::ColorRamp;
 
 #[cfg(debug_assertions)]
 mod bound_check;
@@ -185,11 +186,11 @@ impl PaintIndex {
         self.buckets.entry(key).or_default().push(slot);
     }
 }
-/// A paint of the canvas's pool and the list's verdict on it.
+/// A paint of the canvas's pool and whether every value of it is finite.
 #[derive(Debug)]
 pub(crate) struct InternedPaint {
     paint: Arc<Paint>,
-    verdict: PaintVerdict,
+    finite: bool,
 }
 
 impl Canvas {
@@ -213,8 +214,7 @@ impl Canvas {
         }
     }
 
-    /// Records `op` under the current transform; an op that is not finite or
-    /// whose paint's gradient breaks its stops' rule, or one under a
+    /// Records `op` under the current transform; an op that is not finite, or one under a
     /// transform that is not finite or has a perspective row, is refused by
     /// the list (ADR-0306 §4, ADR-0465 §2).
     #[inline]
@@ -226,7 +226,7 @@ impl Canvas {
             self.transform_refusal,
             &mut self.clip,
             op,
-            |paint| pooled_paint_verdict(pool, last_index, paint),
+            |paint| pooled_paint_finite(pool, last_index, paint),
         );
     }
 
@@ -245,7 +245,7 @@ impl Canvas {
             &mut self.clip,
             payload,
             op,
-            |paint| pooled_paint_verdict(pool, last_index, paint),
+            |paint| pooled_paint_finite(pool, last_index, paint),
         );
     }
 
@@ -276,7 +276,7 @@ impl Canvas {
             let arc = Arc::new(paint.clone());
             self.paint_pool.push(InternedPaint {
                 paint: Arc::clone(&arc),
-                verdict: PaintVerdict::of(paint),
+                finite: paint_finite(paint),
             });
             if let Ok(slot) = u32::try_from(index) {
                 index_table.insert(key, slot);
@@ -296,7 +296,7 @@ impl Canvas {
         let arc = Arc::new(paint.clone());
         self.paint_pool.push(InternedPaint {
             paint: Arc::clone(&arc),
-            verdict: PaintVerdict::of(paint),
+            finite: paint_finite(paint),
         });
         if index >= PAINT_INDEX_THRESHOLD {
             let mut index_table = PaintIndex::with_capacity(PAINT_INDEX_THRESHOLD * 2);
@@ -444,9 +444,8 @@ impl Canvas {
                 transform = refused.transform,
                 geometry = refused.geometry,
                 perspective = refused.perspective,
-                gradients = refused.gradients,
                 dropped_mask_filters = refused.dropped_mask_filters,
-                "Canvas refused ops for non-finite values, a gradient whose stops break their rule or a perspective row (which a Transform3d layer draws), or kept draws without their mask filter: an image, an atlas, a vertex mesh, an arc or a double rounded rectangle draws sharp"
+                "Canvas refused ops for non-finite values or a perspective row (which a Transform3d layer draws), or kept draws without their mask filter: an image, an atlas, a vertex mesh, an arc or a double rounded rectangle draws sharp"
             );
         }
 
@@ -548,25 +547,21 @@ impl AsRef<DisplayList> for Canvas {
     }
 }
 
-/// The list's verdict on `paint`: every paint an op holds came from `pool`,
-/// so the verdict taken when it was interned answers in `O(1)` at
+/// Whether every value of `paint` is finite: every paint an op holds came from `pool`,
+/// so what was answered when it was interned answers in `O(1)` at
 /// `last_index` (or by reverse pointer scan if another entry was reused); a
 /// miss is checked as it stands.
 #[inline]
-fn pooled_paint_verdict(
-    pool: &[InternedPaint],
-    last_index: usize,
-    paint: &Arc<Paint>,
-) -> PaintVerdict {
+fn pooled_paint_finite(pool: &[InternedPaint], last_index: usize, paint: &Arc<Paint>) -> bool {
     if let Some(last) = pool.get(last_index)
         && Arc::ptr_eq(&last.paint, paint)
     {
-        return last.verdict;
+        return last.finite;
     }
     pool.iter()
         .rev()
         .find(|interned| Arc::ptr_eq(&interned.paint, paint))
-        .map_or_else(|| PaintVerdict::of(paint), |interned| interned.verdict)
+        .map_or_else(|| paint_finite(paint), |interned| interned.finite)
 }
 
 #[inline]
@@ -592,45 +587,41 @@ fn hash_canonical_slice<H: Hasher>(hasher: &mut H, values: &[f64]) {
     }
 }
 
+fn hash_ramp<H: Hasher>(hasher: &mut H, ramp: &ColorRamp) {
+    hasher.write_usize(ramp.stops().len());
+    for stop in ramp.stops() {
+        hasher.write_u64(canonical_f64_bits(stop.at));
+        stop.color.hash(hasher);
+    }
+    ramp.color_space().hash(hasher);
+    ramp.alpha().hash(hasher);
+}
+
 fn hash_shader_bucket<H: Hasher>(hasher: &mut H, shader: &Shader) {
     mem::discriminant(shader).hash(hasher);
     match shader {
         Shader::LinearGradient {
             from,
             to,
-            colors,
-            stops,
+            ramp,
             tile_mode,
         } => {
             hash_canonical_offset(hasher, *from);
             hash_canonical_offset(hasher, *to);
-            colors.hash(hasher);
-            if let Some(stops) = stops {
-                hasher.write_u8(1);
-                hash_canonical_slice(hasher, stops);
-            } else {
-                hasher.write_u8(0);
-            }
+            hash_ramp(hasher, ramp);
             mem::discriminant(tile_mode).hash(hasher);
         }
         Shader::RadialGradient {
             center,
             radius,
-            colors,
-            stops,
+            ramp,
             tile_mode,
             focal,
             focal_radius,
         } => {
             hash_canonical_offset(hasher, *center);
             hasher.write_u64(canonical_f64_bits(*radius));
-            colors.hash(hasher);
-            if let Some(stops) = stops {
-                hasher.write_u8(1);
-                hash_canonical_slice(hasher, stops);
-            } else {
-                hasher.write_u8(0);
-            }
+            hash_ramp(hasher, ramp);
             mem::discriminant(tile_mode).hash(hasher);
             if let Some(focal) = focal {
                 hasher.write_u8(1);
@@ -647,33 +638,19 @@ fn hash_shader_bucket<H: Hasher>(hasher: &mut H, shader: &Shader) {
         }
         Shader::SweepGradient {
             center,
-            colors,
-            stops,
+            ramp,
             tile_mode,
             start_angle,
             end_angle,
         } => {
             hash_canonical_offset(hasher, *center);
-            colors.hash(hasher);
-            if let Some(stops) = stops {
-                hasher.write_u8(1);
-                hash_canonical_slice(hasher, stops);
-            } else {
-                hasher.write_u8(0);
-            }
+            hash_ramp(hasher, ramp);
             mem::discriminant(tile_mode).hash(hasher);
             hasher.write_u64(canonical_f64_bits(*start_angle));
             hasher.write_u64(canonical_f64_bits(*end_angle));
         }
         Shader::Solid { color } => color.hash(hasher),
         Shader::Image(img) => hash_image_shader_bucket(hasher, img),
-        Shader::InColorSpace {
-            shader,
-            color_space,
-        } => {
-            color_space.hash(hasher);
-            hash_shader_bucket(hasher, shader);
-        }
         Shader::Fragment(fragment) => {
             hasher.write_usize(fragment.program().uniform_bytes());
             fragment.program().wgsl_source().hash(hasher);
@@ -768,7 +745,7 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Canvas, InternedPaint, PAINT_INDEX_THRESHOLD, PaintIndex, PaintVerdict};
+    use super::{Canvas, InternedPaint, PAINT_INDEX_THRESHOLD, PaintIndex};
     use crate::{DrawOp, paint::Paint, styling::Color};
     use flui_foundation::geometry::Rect;
 
@@ -856,11 +833,11 @@ mod tests {
         let p2 = Paint::fill(Color::GREEN);
         let pool = [
             InternedPaint {
-                verdict: PaintVerdict::of(&p0),
+                finite: true,
                 paint: Arc::new(p0.clone()),
             },
             InternedPaint {
-                verdict: PaintVerdict::of(&p1),
+                finite: true,
                 paint: Arc::new(p1.clone()),
             },
         ];

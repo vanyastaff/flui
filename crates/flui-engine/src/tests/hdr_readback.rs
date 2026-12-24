@@ -6,7 +6,7 @@ use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
     paint::{BlendMode, Clip, ClipOp, Paint, Shader},
-    styling::{Color, LinearRgba},
+    styling::{Color, ColorRamp, LinearRgba},
 };
 
 #[test]
@@ -43,7 +43,7 @@ fn display_p3_linear_rgba_and_rgba16f_capture_preserve_precision() {
         &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
             Offset::new(0.0, 0.0),
             Offset::new(32.0, 0.0),
-            vec![Color::rgb(0, 0, 0), Color::rgb(2, 2, 2)],
+            crate::tests::support::straight_srgb([Color::rgb(0, 0, 0), Color::rgb(2, 2, 2)]),
         )),
     );
     builder.add_picture(canvas.finish());
@@ -91,7 +91,7 @@ fn a_dithered_ramp_tracks_the_exact_ramp() {
     const WIDTH: usize = 1024;
     const HEIGHT: usize = 8;
 
-    let ramp = |stops: Vec<Color>| {
+    let ramp = |ramp: ColorRamp| {
         let mut builder = SceneBuilder::new();
         let mut canvas = Canvas::new();
         canvas.draw_rect(
@@ -99,7 +99,7 @@ fn a_dithered_ramp_tracks_the_exact_ramp() {
             &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
                 Offset::new(0.0, 0.0),
                 Offset::new(WIDTH as f64, 0.0),
-                stops,
+                ramp,
             )),
         );
         builder.add_picture(canvas.finish());
@@ -108,10 +108,10 @@ fn a_dithered_ramp_tracks_the_exact_ramp() {
 
     let rgba = renderer
         .render_scene(
-            &ramp(vec![
+            &ramp(crate::tests::support::straight_srgb([
                 Color::rgb(0x20, 0x20, 0x20),
                 Color::rgb(0x24, 0x24, 0x24),
-            ]),
+            ])),
             (WIDTH as u32, HEIGHT as u32),
         )
         .expect("RGBA8 capture succeeds");
@@ -152,7 +152,10 @@ fn a_dithered_ramp_tracks_the_exact_ramp() {
     // An extended stop keeps its range: a ramp to Display P3 red on a float target.
     let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
     let wide = renderer
-        .render_scene_rgba16f(&ramp(vec![p3_red, p3_red]), (WIDTH as u32, HEIGHT as u32))
+        .render_scene_rgba16f(
+            &ramp(ColorRamp::from([p3_red, p3_red])),
+            (WIDTH as u32, HEIGHT as u32),
+        )
         .expect("Rgba16Float capture succeeds");
     let [red, green, blue, _] = p3_red.to_rgba_f32_array();
     for pixel in &wide {

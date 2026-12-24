@@ -898,8 +898,7 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
             let across = Shader::linear_gradient(
                 Offset::new(8.0, 0.0),
                 Offset::new(56.0, 0.0),
-                vec![Color::RED, Color::RED],
-                None,
+                [Color::RED, Color::RED],
                 TileMode::Clamp,
             );
             painter.draw_rect(card, &red.with_shader(across));
@@ -1161,8 +1160,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
                 let across = Shader::linear_gradient(
                     Offset::new(card.left(), card.top()),
                     Offset::new(card.right(), card.top()),
-                    vec![Color::RED, Color::RED],
-                    None,
+                    [Color::RED, Color::RED],
                     TileMode::Clamp,
                 );
                 painter.draw_rect(card, &Paint::fill(Color::RED).with_shader(across));

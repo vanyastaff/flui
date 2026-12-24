@@ -386,21 +386,7 @@ where
                 if let Some(bounded) = &endpoint.gradient {
                     // Only geometry extrapolates. Keep the saturated endpoint's
                     // ramp instead of merging disjoint stop positions again.
-                    match (&mut gradient, bounded) {
-                        (Gradient::Linear(raw), Gradient::Linear(end)) => {
-                            raw.colors.clone_from(&end.colors);
-                            raw.stops.clone_from(&end.stops);
-                        }
-                        (Gradient::Radial(raw), Gradient::Radial(end)) => {
-                            raw.colors.clone_from(&end.colors);
-                            raw.stops.clone_from(&end.stops);
-                        }
-                        (Gradient::Sweep(raw), Gradient::Sweep(end)) => {
-                            raw.colors.clone_from(&end.colors);
-                            raw.stops.clone_from(&end.stops);
-                        }
-                        _ => {}
-                    }
+                    *gradient.ramp_mut() = bounded.ramp().clone();
                     if &gradient != bounded {
                         let terminal = endpoint.terminal_gradient().unwrap_or(bounded);
                         let fallback = (gradient.clone(), terminal.clone());
@@ -542,14 +528,8 @@ where
 /// Every color's alpha scaled by `factor`.
 fn scale_gradient(gradient: &Gradient, factor: f64) -> Gradient {
     let mut scaled = gradient.clone();
-    let colors = match &mut scaled {
-        Gradient::Linear(g) => &mut g.colors,
-        Gradient::Radial(g) => &mut g.colors,
-        Gradient::Sweep(g) => &mut g.colors,
-    };
-    for color in colors {
-        *color = scale_alpha(*color, factor);
-    }
+    let ramp = scaled.ramp_mut();
+    *ramp = ramp.map_colors(|color| scale_alpha(color, factor));
     scaled
 }
 

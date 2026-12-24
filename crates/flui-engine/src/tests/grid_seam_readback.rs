@@ -91,8 +91,7 @@ fn a_gradient_fill_meets_a_fitted_fill() {
         Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
             Offset::new(0.0, 0.0),
             Offset::new(1.5, 0.0),
-            vec![Color::GREEN, Color::GREEN],
-            None,
+            [Color::GREEN, Color::GREEN],
             TileMode::Clamp,
         ))
     };

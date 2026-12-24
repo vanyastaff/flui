@@ -815,6 +815,16 @@ pub(crate) fn half_float_image(
     .expect("finite half floats")
 }
 
+/// `ramp` blended in the encoded sRGB channels with straight alpha, for an oracle
+/// that predicts that blend.
+pub(crate) fn straight_srgb(
+    ramp: impl Into<flui_painting::styling::ColorRamp>,
+) -> flui_painting::styling::ColorRamp {
+    ramp.into()
+        .in_color_space(flui_painting::styling::GradientColorSpace::Srgb)
+        .in_alpha(flui_painting::styling::GradientAlpha::Straight)
+}
+
 #[cfg(test)]
 mod adapter_gate_tests {
     use super::resolve_unavailable_gpu;

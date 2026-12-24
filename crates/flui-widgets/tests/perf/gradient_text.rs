@@ -43,7 +43,7 @@ impl ViewState<Heading> for HeadingState {
     fn build(&self, _view: &Heading, ctx: &dyn BuildContext) -> impl IntoView {
         let gradient = LinearGradient {
             begin: Alignment::new(self.begin.get(ctx), 0.0),
-            ..LinearGradient::horizontal(vec![Color::RED, Color::BLUE])
+            ..LinearGradient::horizontal([Color::RED, Color::BLUE])
         };
         let style = TextStyle::new()
             .with_font_size(32.0)

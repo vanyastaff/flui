@@ -94,7 +94,7 @@ fn gradientColorAt(in: VertexOutput) -> vec4<f32> {
     let edge = in.box_size * 0.00006103515625;
     let place = clamp(in.place, edge, in.box_size - edge);
     let flags = in.ramp.x;
-    let kind = (flags >> 4u) & 3u;
+    let kind = (flags >> 5u) & 3u;
     var along = vec2<f32>(0.0, 1.0);
     if (kind == 0u) {
         along.x = linearParameter(place, in.geometry.xyz);
@@ -108,7 +108,7 @@ fn gradientColorAt(in: VertexOutput) -> vec4<f32> {
         parameter.x,
         in.ramp.y,
         in.ramp.z,
-        (flags >> 2u) & 3u,
+        gradientEncoding(flags),
         in.position.xy,
     );
     return vec4<f32>(color.rgb, color.a * parameter.y);

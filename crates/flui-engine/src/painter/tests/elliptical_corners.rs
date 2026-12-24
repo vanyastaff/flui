@@ -5,7 +5,7 @@ use super::*;
 use flui_foundation::geometry::{Offset, Point, RRect, Radius};
 use flui_painting::{
     paint::{Paint, Path},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 
 /// The side of the square target every row draws into.
@@ -359,8 +359,7 @@ fn elliptical_shader_fills_are_ellipse_quarters_under_any_affine() {
             Shader::LinearGradient {
                 from: Offset::new(0.0, 0.0),
                 to: Offset::new(88.0, 64.0),
-                colors: vec![Color::WHITE, Color::WHITE],
-                stops: Some(vec![0.0, 1.0]),
+                ramp: ColorRamp::from([Color::WHITE, Color::WHITE]),
                 tile_mode: TileMode::Clamp,
             },
         ),
@@ -369,8 +368,7 @@ fn elliptical_shader_fills_are_ellipse_quarters_under_any_affine() {
             Shader::RadialGradient {
                 center: Offset::new(44.0, 32.0),
                 radius: 60.0,
-                colors: vec![Color::WHITE, Color::WHITE],
-                stops: Some(vec![0.0, 1.0]),
+                ramp: ColorRamp::from([Color::WHITE, Color::WHITE]),
                 tile_mode: TileMode::Clamp,
                 focal: None,
                 focal_radius: None,
@@ -380,8 +378,7 @@ fn elliptical_shader_fills_are_ellipse_quarters_under_any_affine() {
             "sweep gradient",
             Shader::SweepGradient {
                 center: Offset::new(44.0, 32.0),
-                colors: vec![Color::WHITE, Color::WHITE],
-                stops: Some(vec![0.0, 1.0]),
+                ramp: ColorRamp::from([Color::WHITE, Color::WHITE]),
                 tile_mode: TileMode::Clamp,
                 start_angle: 0.0,
                 end_angle: std::f64::consts::TAU,

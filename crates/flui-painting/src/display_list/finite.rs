@@ -1,14 +1,12 @@
 //! What a list refuses when it records it (ADR-0306 §4, ADR-0465 §2).
 //!
 //! [`DrawOp::is_finite`] checks every `f64` an op holds, its path's points and
-//! its paint's values, and [`DrawOp::every_paint`] each paint's gradient
-//! against [`Shader::check_stops`]; [`replacement`] decides, by the op's kind,
-//! what a list records in place of an op that fails a check or arrives under
-//! a transform it refuses ([`TransformRefusal`]). All three match every
+//! its paint's values; [`replacement`] decides, by the op's kind,
+//! what a list records in place of an op that fails the check or arrives under
+//! a transform it refuses ([`TransformRefusal`]). Both match every
 //! variant with no wildcard, so a new variant states its check and its
 //! refusal. [`DrawOp::drops_mask_filter`] names the ops a list keeps without
 //! their paint's mask filter (ADR-0455 §2), with no wildcard either.
-
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect};
@@ -25,9 +23,7 @@ use crate::styling::Color;
 /// draws.
 ///
 /// A refused draw is left out, a refused clip clips everything until its
-/// scope's restore, a save-layer refused for its transform or geometry opens
-/// unbounded (while one refused only for its paint's gradient keeps its finite
-/// bounds with the shader stripped), and a scope marker
+/// scope's restore, a refused save-layer opens unbounded, and a scope marker
 /// under a refused transform is kept under the identity (ADR-0306 §4,
 /// ADR-0465 §2). A draw counted in
 /// [`dropped_mask_filters`](Self::dropped_mask_filters) is not refused: it is
@@ -44,10 +40,6 @@ pub struct RefusedOps {
     /// an affine map of its plane, and a `Transform3d` layer draws a subtree
     /// under a camera (ADR-0437 §2).
     pub perspective: usize,
-    /// Ops holding a finite paint whose gradient breaks the rule
-    /// [`Shader::check_stops`] states: no colour, a stop count other than the
-    /// colour count, or a stop below the one before it.
-    pub gradients: usize,
     /// Draws the list kept whole whose paint's mask filter no engine route
     /// draws, so each draws sharp: an image, an atlas, a vertex mesh, an arc
     /// or a double rounded rectangle (ADR-0455 §2). None of them is refused. A paragraph holds no paint, so
@@ -63,7 +55,6 @@ impl RefusedOps {
         self.transform == 0
             && self.geometry == 0
             && self.perspective == 0
-            && self.gradients == 0
             && self.dropped_mask_filters == 0
     }
 
@@ -82,7 +73,6 @@ impl RefusedOps {
             transform: self.transform.saturating_add(other.transform),
             geometry: self.geometry.saturating_add(other.geometry),
             perspective: self.perspective.saturating_add(other.perspective),
-            gradients: self.gradients.saturating_add(other.gradients),
             dropped_mask_filters: self
                 .dropped_mask_filters
                 .saturating_add(other.dropped_mask_filters),
@@ -94,7 +84,6 @@ impl RefusedOps {
             RefusalReason::Transform => &mut self.transform,
             RefusalReason::Geometry => &mut self.geometry,
             RefusalReason::Perspective => &mut self.perspective,
-            RefusalReason::Gradient => &mut self.gradients,
         };
         *slot = slot.saturating_add(1);
     }
@@ -116,37 +105,6 @@ pub(crate) enum RefusalReason {
     /// The transform it was recorded under is finite and has a perspective
     /// row.
     Perspective,
-    /// Its values are finite and a paint's gradient breaks
-    /// [`Shader::check_stops`].
-    Gradient,
-}
-
-/// What a list checks of a paint, once, when a canvas interns it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PaintVerdict {
-    /// Every value of the paint is finite ([`paint_finite`]).
-    pub(crate) finite: bool,
-    /// The paint's shader, when it is a gradient, meets
-    /// [`Shader::check_stops`].
-    pub(crate) stops_hold: bool,
-}
-
-impl PaintVerdict {
-    /// The verdict on `paint` as it stands.
-    pub(crate) fn of(paint: &Paint) -> Self {
-        Self {
-            finite: paint_finite(paint),
-            stops_hold: paint
-                .shader
-                .as_ref()
-                .is_none_or(|shader| shader.check_stops().is_ok()),
-        }
-    }
-
-    /// Whether the list records an op holding this paint.
-    pub(crate) const fn admits(self) -> bool {
-        self.finite && self.stops_hold
-    }
 }
 
 /// Why a transform refuses every op recorded under it: what a canvas keeps
@@ -220,13 +178,8 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
                 paint: Arc::new(Paint::fill(Color::TRANSPARENT)),
             })
         }
-        DrawOp::SaveLayer { bounds, paint } => {
-            let bounds = if reason == RefusalReason::Gradient {
-                bounds
-            } else {
-                None
-            };
-            let paint = if PaintVerdict::of(&paint).admits() {
+        DrawOp::SaveLayer { bounds: _, paint } => {
+            let paint = if paint_finite(&paint) {
                 paint
             } else {
                 Arc::new(
@@ -235,7 +188,10 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
                         .with_anti_alias(paint.anti_alias),
                 )
             };
-            Replacement::Replaced(DrawOp::SaveLayer { bounds, paint })
+            Replacement::Replaced(DrawOp::SaveLayer {
+                bounds: None,
+                paint,
+            })
         }
         DrawOp::Save => Replacement::Marker(DrawOp::Save),
         DrawOp::Restore => Replacement::Marker(DrawOp::Restore),
@@ -354,46 +310,6 @@ impl DrawOp {
         }
     }
 
-    /// Whether `holds` answers `true` for every paint this op holds; an op
-    /// without a paint passes.
-    pub(crate) fn every_paint(&self, holds: impl Fn(&Arc<Paint>) -> bool) -> bool {
-        match self {
-            DrawOp::Line { paint, .. }
-            | DrawOp::Rect { paint, .. }
-            | DrawOp::RRect { paint, .. }
-            | DrawOp::RSuperellipse { paint, .. }
-            | DrawOp::Circle { paint, .. }
-            | DrawOp::Oval { paint, .. }
-            | DrawOp::Path { paint, .. }
-            | DrawOp::Arc { paint, .. }
-            | DrawOp::DRRect { paint, .. }
-            | DrawOp::Points { paint, .. }
-            | DrawOp::Vertices { paint, .. }
-            | DrawOp::Paint { paint }
-            | DrawOp::SaveLayer { paint, .. } => holds(paint),
-            DrawOp::Image { paint, .. }
-            | DrawOp::ImageRegion { paint, .. }
-            | DrawOp::ImageRepeat { paint, .. }
-            | DrawOp::ImageNineSlice { paint, .. }
-            | DrawOp::ImageFiltered { paint, .. }
-            | DrawOp::Atlas { paint, .. } => paint.as_ref().is_none_or(holds),
-            DrawOp::ClipRect { .. }
-            | DrawOp::ClipRRect { .. }
-            | DrawOp::ClipRSuperellipse { .. }
-            | DrawOp::ClipPath { .. }
-            | DrawOp::Paragraph { .. }
-            | DrawOp::ParagraphShadow { .. }
-            | DrawOp::Texture { .. }
-            | DrawOp::Shadow { .. }
-            | DrawOp::BoxShadow { .. }
-            | DrawOp::Color { .. }
-            | DrawOp::Spatial { .. }
-            | DrawOp::RestoreLayer
-            | DrawOp::Save
-            | DrawOp::Restore => true,
-        }
-    }
-
     /// Whether this op's paint holds a mask filter no engine route draws: an
     /// image, an atlas, a vertex mesh, an arc or a double rounded rectangle.
     /// ADR-0455 §2 blurs the other shapes, paths and lines; such an op draws
@@ -439,7 +355,7 @@ impl DrawOp {
 }
 
 /// Whether every value of `paint` is finite: stroke width, dash intervals and
-/// phase, and its shader's coordinates, radii, angles and stops.
+/// phase, and its shader's coordinates, radii and angles.
 pub(crate) fn paint_finite(paint: &Paint) -> bool {
     paint.stroke_width.is_finite()
         && paint.stroke_miter_limit.is_finite()
@@ -457,48 +373,31 @@ fn dash_finite(dash: &DashPattern) -> bool {
     dash.phase.is_finite() && dash.intervals.iter().all(|value| value.is_finite())
 }
 
-fn stops_finite(stops: Option<&Vec<f64>>) -> bool {
-    stops.is_none_or(|stops| stops.iter().all(|value| value.is_finite()))
-}
-
 fn shader_finite(shader: &Shader) -> bool {
-    match shader.unwrap_color_space().0 {
-        Shader::LinearGradient {
-            from, to, stops, ..
-        } => offset_finite(from) && offset_finite(to) && stops_finite(stops.as_ref()),
+    match shader {
+        Shader::LinearGradient { from, to, .. } => offset_finite(from) && offset_finite(to),
         Shader::RadialGradient {
             center,
             radius,
-            stops,
             focal,
             focal_radius,
             ..
         } => {
             offset_finite(center)
                 && radius.is_finite()
-                && stops_finite(stops.as_ref())
                 && focal.as_ref().is_none_or(offset_finite)
                 && focal_radius.is_none_or(f64::is_finite)
         }
         Shader::SweepGradient {
             center,
-            stops,
             start_angle,
             end_angle,
             ..
-        } => {
-            offset_finite(center)
-                && stops_finite(stops.as_ref())
-                && start_angle.is_finite()
-                && end_angle.is_finite()
-        }
+        } => offset_finite(center) && start_angle.is_finite() && end_angle.is_finite(),
         Shader::Solid { .. } => true,
         Shader::Image(ImageShader { transform, .. }) => transform
             .as_ref()
             .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite())),
-        Shader::InColorSpace { .. } => {
-            unreachable!("ColorSpaceGradient holds only a flat gradient")
-        }
         Shader::Fragment(fragment) => fragment.is_finite(),
     }
 }

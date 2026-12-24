@@ -164,8 +164,7 @@ impl Draw {
                 let shader = Shader::linear_gradient(
                     Offset::new(x, y),
                     Offset::new(x + side, y),
-                    vec![color, color],
-                    None,
+                    [color, color],
                     TileMode::Clamp,
                 );
                 canvas.draw_rect(area, &Paint::fill(color).with_shader(shader));

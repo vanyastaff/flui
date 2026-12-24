@@ -626,13 +626,12 @@ pub(crate) fn a_bound_that_holds_is_never_refused() {
     use flui_painting::paint::{BlurStyle, MaskFilter, Path, Shader, TileMode};
 
     fn fade() -> Paint {
-        let colors = vec![Color::RED, Color::TRANSPARENT];
+        let colors = [Color::RED, Color::TRANSPARENT];
         let end = Offset::new(61.0, 0.0);
         red().with_shader(Shader::linear_gradient(
             Offset::ZERO,
             end,
             colors,
-            None,
             TileMode::Clamp,
         ))
     }

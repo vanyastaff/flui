@@ -6,7 +6,7 @@ use super::GradientStop;
 
 /// The bit a gradient's kind starts at in [`GlyphGradient::flags`], above what
 /// [`pack_gradient_flags`](super::gradient::pack_gradient_flags) packs.
-pub(crate) const GLYPH_GRADIENT_KIND_SHIFT: u32 = 4;
+pub(crate) const GLYPH_GRADIENT_KIND_SHIFT: u32 = 5;
 
 /// What `glyph_gradient.wgsl` reads of a gradient beside its stops, once per corner of a
 /// quad: as long as two stops, it stands in their table, after the stops it names.
@@ -20,7 +20,7 @@ pub(crate) struct GlyphGradient {
     pub scale: f32,
     /// The size of the box the gradient is laid over.
     pub box_size: [f32; 2],
-    /// `tile_mode | (color_space << 2) | (kind << 4)`: a linear gradient is `0`, a radial `1`
+    /// `tile_mode | (encoding << 2) | (kind << 5)`: a linear gradient is `0`, a radial `1`
     /// and a sweep `2`.
     pub flags: f32,
     /// How many stops it has.

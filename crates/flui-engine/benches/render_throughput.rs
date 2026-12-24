@@ -150,7 +150,8 @@ fn build_frame(painter: &mut FramePainter, label: &std::sync::Arc<flui_painting:
     let gradient_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 500.0),
         Offset::new(800.0, 600.0),
-        GRADIENT_COLORS.to_vec(),
+        flui_painting::styling::ColorRamp::try_even(GRADIENT_COLORS.iter().copied())
+            .expect("the fixture has colours"),
     ));
     painter.draw_rect(black_box(gradient_rect), &gradient_paint);
 
@@ -830,12 +831,12 @@ fn ordered_primitives(c: &mut Criterion) {
     let linear = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(800.0, 600.0),
-        vec![Color::rgb(255, 0, 0), Color::rgb(255, 255, 0)],
+        [Color::rgb(255, 0, 0), Color::rgb(255, 255, 0)],
     ));
     let radial = Paint::fill(Color::WHITE).with_shader(Shader::simple_radial(
         Offset::new(400.0, 300.0),
         500.0,
-        vec![Color::rgb(0, 255, 0), Color::rgb(0, 255, 255)],
+        [Color::rgb(0, 255, 0), Color::rgb(0, 255, 255)],
     ));
     let mut group = c.benchmark_group("ordered_primitives");
     for count in [32_u32, 256] {

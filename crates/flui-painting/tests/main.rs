@@ -320,6 +320,8 @@ mod clipped_extent;
 mod color_blend;
 #[path = "color_property.rs"]
 mod color_property;
+#[path = "color_ramp.rs"]
+mod color_ramp;
 #[path = "compile_fail.rs"]
 mod compile_fail;
 #[path = "damage_extent.rs"]
@@ -339,8 +341,6 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 #[path = "golden_store.rs"]
 mod golden_store;
-#[path = "gradient_refusal.rs"]
-mod gradient_refusal;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
@@ -880,10 +880,6 @@ fn color_contract() {
                 color_blend::blend_over_is_source_over_alpha_blend,
             ),
             (
-                "lerp_multi_stop_brackets_and_clamps",
-                color_property::lerp_multi_stop_brackets_and_clamps,
-            ),
-            (
                 "channels_round_to_the_nearest_step",
                 color_property::channels_round_to_the_nearest_step,
             ),
@@ -1018,56 +1014,12 @@ fn value_contract() {
                 values::decoration_tween_moves_color_radius_and_shadow,
             ),
             (
-                "negative_linear_stops_are_rejected",
-                values::negative_linear_stops_are_rejected,
-            ),
-            (
-                "radial_stops_above_one_are_rejected",
-                values::radial_stops_above_one_are_rejected,
-            ),
-            (
-                "extreme_negative_sweep_stops_are_rejected",
-                values::extreme_negative_sweep_stops_are_rejected,
-            ),
-            (
-                "extreme_positive_linear_stops_are_rejected",
-                values::extreme_positive_linear_stops_are_rejected,
-            ),
-            (
-                "linear_nan_stops_are_rejected",
-                values::linear_nan_stops_are_rejected,
-            ),
-            (
-                "radial_infinite_stops_are_rejected",
-                values::radial_infinite_stops_are_rejected,
-            ),
-            (
-                "sweep_descending_stops_are_rejected",
-                values::sweep_descending_stops_are_rejected,
-            ),
-            (
-                "empty_equal_gradients_are_rejected",
-                values::empty_equal_gradients_are_rejected,
-            ),
-            (
-                "mismatched_equal_gradient_stops_are_rejected",
-                values::mismatched_equal_gradient_stops_are_rejected,
-            ),
-            (
                 "nan_gradient_interpolation_is_rejected",
                 values::nan_gradient_interpolation_is_rejected,
             ),
             (
-                "linear_interpolation_keeps_hard_transitions",
-                values::linear_interpolation_keeps_hard_transitions,
-            ),
-            (
-                "radial_interpolation_keeps_hard_transitions",
-                values::radial_interpolation_keeps_hard_transitions,
-            ),
-            (
-                "sweep_interpolation_keeps_hard_transitions",
-                values::sweep_interpolation_keeps_hard_transitions,
+                "an_interpolated_gradient_keeps_its_hard_edges",
+                values::an_interpolated_gradient_keeps_its_hard_edges,
             ),
             (
                 "a_font_weight_is_any_css_weight",
@@ -1174,36 +1126,47 @@ fn perspective_refusal_contract() {
     );
 }
 
-/// A draw whose gradient breaks its stops' rule is refused at record by its
-/// kind and counted (ADR-0306 §4).
 #[test]
-fn gradient_refusal_contract() {
-    use gradient_refusal as gr;
-    run_cases(
-        "gradient_refusal",
-        &[
-            (
-                "check_stops_states_the_gradient_rule",
-                gr::check_stops_states_the_gradient_rule,
-            ),
-            (
-                "a_draw_whose_gradient_breaks_the_rule_is_refused_and_counted",
-                gr::a_draw_whose_gradient_breaks_the_rule_is_refused_and_counted,
-            ),
-            (
-                "a_non_finite_stop_counts_under_geometry",
-                gr::a_non_finite_stop_counts_under_geometry,
-            ),
-            (
-                "a_save_layer_whose_gradient_breaks_the_rule_still_opens",
-                gr::a_save_layer_whose_gradient_breaks_the_rule_still_opens,
-            ),
-            (
-                "a_decorations_gradient_paints_over_an_opaque_paint",
-                gr::a_decorations_gradient_paints_over_an_opaque_paint,
-            ),
-        ],
-    );
+fn color_ramp_contract() {
+    use color_ramp as cr;
+    let rows: &[(&str, fn())] = &[
+        (
+            "a_ramp_puts_its_stops_in_order",
+            cr::a_ramp_puts_its_stops_in_order,
+        ),
+        (
+            "colors_with_no_places_stand_at_even_steps",
+            cr::colors_with_no_places_stand_at_even_steps,
+        ),
+        (
+            "a_ramp_has_a_color_everywhere",
+            cr::a_ramp_has_a_color_everywhere,
+        ),
+        ("a_ramp_blends_in_its_space", cr::a_ramp_blends_in_its_space),
+        (
+            "a_transparent_stop_shows_its_color_only_in_straight_alpha",
+            cr::a_transparent_stop_shows_its_color_only_in_straight_alpha,
+        ),
+        (
+            "encoded_stops_blend_to_the_ramps_color",
+            cr::encoded_stops_blend_to_the_ramps_color,
+        ),
+        (
+            "a_blend_leaves_srgb_no_further_than_its_ends",
+            cr::a_blend_leaves_srgb_no_further_than_its_ends,
+        ),
+        (
+            "a_ramp_on_its_way_to_another_changes_its_space_half_way",
+            cr::a_ramp_on_its_way_to_another_changes_its_space_half_way,
+        ),
+        (
+            "ramps_that_blend_otherwise_are_told_apart",
+            cr::ramps_that_blend_otherwise_are_told_apart,
+        ),
+        #[cfg(feature = "serde")]
+        ("a_stored_ramp_is_read_back", cr::a_stored_ramp_is_read_back),
+    ];
+    run_cases("color_ramp", rows);
 }
 
 #[test]
@@ -1653,6 +1616,10 @@ fn decoration_contract() {
             (
                 "a_decoration_stays_in_the_bounds_it_states",
                 decoration_unit::a_decoration_stays_in_the_bounds_it_states,
+            ),
+            (
+                "a_decorations_gradient_paints_over_an_opaque_paint",
+                decoration_unit::a_decorations_gradient_paints_over_an_opaque_paint,
             ),
         ],
     );

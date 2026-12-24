@@ -50,7 +50,7 @@ use super::glyph_fills::{GlyphFills, SpanFill};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
 use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
-use crate::display_list::ShapedParagraph;
+use crate::display_list::{PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
 
@@ -451,8 +451,8 @@ fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
 
 /// The heap of the gradients `spec`'s styles are filled with: in the key each once, which the
 /// spans after one another share, and in the painting kept one laid over the text for each span
-/// that sets it. `spec` does not say whether a span sets its gradient or has it of the one it
-/// is in, so each is counted as set: never less than is held.
+/// that sets it, which shares the stops of the key's. `spec` does not say whether a span sets its
+/// gradient or has it of the one it is in, so each is counted as set: never less than is held.
 fn gradient_bytes(spec: &ParagraphSpec<'_>) -> usize {
     let styles = spec.spans.iter().map(|(_, style)| style.as_ref());
     let mut before: Option<&Arc<Gradient>> = None;
@@ -461,11 +461,11 @@ fn gradient_bytes(spec: &ParagraphSpec<'_>) -> usize {
         let Some(TextFill::Gradient(gradient)) = style.and_then(|style| style.fill.as_ref()) else {
             continue;
         };
-        let one = size_of::<Gradient>()
-            + size_of_val(gradient.colors())
-            + gradient.stops().map_or(0, size_of_val);
         let is_shared = before.is_some_and(|before| Arc::ptr_eq(before, gradient));
-        bytes += if is_shared { one } else { 2 * one };
+        if !is_shared {
+            bytes += size_of::<Gradient>() + size_of_val(gradient.ramp().stops());
+        }
+        bytes += size_of::<PlacedGradient>();
         before = Some(gradient);
     }
     bytes
@@ -947,7 +947,8 @@ mod tests {
     use flui_foundation::TextDirection;
 
     use super::{ParagraphSpec, ShapeCache, ShapeCacheBounds, ShapeKey, TextKey, key_bytes};
-    use crate::styling::{Color, Gradient, LinearGradient};
+    use crate::display_list::PlacedGradient;
+    use crate::styling::{Color, ColorStop, Gradient, LinearGradient};
     use crate::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
 
     fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
@@ -1016,16 +1017,14 @@ mod tests {
             key_bytes(&spec),
             size_of::<ShapeKey>() + "Inter".len() + "Mono".len()
         );
-        let gradient = LinearGradient {
-            stops: Some(vec![0.0, 0.5, 1.0]),
-            ..LinearGradient::horizontal(vec![Color::RED, Color::GREEN, Color::BLUE])
-        };
-        let one = size_of::<Gradient>() + 3 * size_of::<Color>() + 3 * size_of::<f64>();
+        let gradient = LinearGradient::horizontal([Color::RED, Color::GREEN, Color::BLUE]);
+        let of_key = size_of::<Gradient>() + 3 * size_of::<ColorStop>();
+        let placed = size_of::<PlacedGradient>();
         let style = TextStyle::new().with_gradient(gradient);
         let filled = vec![("Some words".to_owned(), Some(style.clone()))];
         assert_eq!(
             key_bytes(&self::spec(&filled)),
-            size_of::<ShapeKey>() + 2 * one,
+            size_of::<ShapeKey>() + of_key + placed,
             "a gradient is the key's and, laid over the text, the kept painting's"
         );
         let words = ["Some ", "more ", "words"];
@@ -1036,7 +1035,10 @@ mod tests {
         };
         assert_eq!(
             key_bytes(&spec),
-            size_of::<ShapeKey>() + 3 * size_of::<(usize, Option<TextStyle>)>() + (1 + 4) * one,
+            size_of::<ShapeKey>()
+                + 3 * size_of::<(usize, Option<TextStyle>)>()
+                + of_key
+                + 4 * placed,
             "the key holds one for the spans that share it, the painting one for each"
         );
     }

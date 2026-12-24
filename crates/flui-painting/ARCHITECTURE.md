@@ -25,10 +25,10 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Parley shaping | `parley_text/{shape,shape_cache,line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
-| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
+| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,radiance,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3, Proposed, whose first step this is) |
-| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
+| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,circle_ring,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
@@ -903,6 +903,15 @@ half a code step of it in the range (`a_spring_keeps_a_display_p3_colour_wide`,
 `flui-animation`). Locked by
 `color_lerp_is_premultiplied_oklab` (`tests/main.rs`).
 
+A gradient's colours are a `ColorRamp`: one or more stops, in order by the type, with the space and
+the alpha they blend in, Oklab and premultiplied unless the ramp says otherwise
+([ADR-0098](../../docs/adr/ADR-0098-owned-f64-geometry-values.md) §7), so a gradient passes the
+colours `Color::lerp` does. `ColorRamp::encoded` is what a renderer interpolates, and `color_at`
+the same ramp on the CPU; both clip a mix as `Color::lerp` clips it, whatever space it blends in
+(`a_blend_leaves_srgb_no_further_than_its_ends`). Two ramps are interpolated stop by stop where
+either has one, and blend as the first does up to the middle and as the second from there
+(`a_ramp_on_its_way_to_another_changes_its_space_half_way`).
+
 ### 14. `TextPainter` measures through the context it is given
 
 **Rule:** every measurement names the shaping scratch it uses; there is no
@@ -1422,29 +1431,19 @@ zero-width solid borders is unchanged; it is distinct from a hidden style.
 `hidden_edges_do_not_shorten_visible_neighboring_edges`: positive hidden widths
 draw nothing, while a visible neighboring edge spans the full box height.
 
-### 22. Gradient interpolation validates its inputs and preserves discontinuities
+### 22. Gradient interpolation validates its geometry and preserves discontinuities
 
-All three gradient kinds reject empty colors, stop/color count mismatches,
-stops outside the documented closed `0..=1` range, descending stops, non-finite
-geometry or interpolation fractions, and negative input radii before the
-equal-input shortcut. Ordered repeated stops
-within the range are valid. Their left and
+A gradient's colours are a `ColorRamp`, whose stops are one or more and in order, so an
+interpolation has only its geometry to refuse: all three gradient kinds reject non-finite
+geometry or interpolation fractions, and negative input radii, before the equal-input shortcut.
+Repeated stops are a hard edge. Their left and
 right colors remain separate output stops at the same position; interpolation
 samples both limits with `slice::partition_point`, rather than approximating a
 left limit with an epsilon. Ordinary stops still merge into one ordered union.
 
-The public `value_contract` rows `linear_nan_stops_are_rejected`,
-`radial_infinite_stops_are_rejected`, `sweep_descending_stops_are_rejected`,
-`empty_equal_gradients_are_rejected`,
-`mismatched_equal_gradient_stops_are_rejected` and
-`nan_gradient_interpolation_is_rejected` cover refusal and the next valid call.
-`negative_linear_stops_are_rejected`, `radial_stops_above_one_are_rejected`,
-`extreme_negative_sweep_stops_are_rejected` and
-`extreme_positive_linear_stops_are_rejected` pin range refusal, including finite
-endpoints whose subtraction would overflow outside the admitted range.
-`linear_interpolation_keeps_hard_transitions`,
-`radial_interpolation_keeps_hard_transitions` and
-`sweep_interpolation_keeps_hard_transitions` pin both colors of a red-to-blue
+The public `value_contract` rows `gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts`
+and `nan_gradient_interpolation_is_rejected` cover refusal and the next valid call.
+`an_interpolated_gradient_keeps_its_hard_edges` pins, for each kind, both colors of a red-to-blue
 hard edge interpolated toward black.
 
 Finite gradient positions, focal points and signed sweep angles extrapolate
@@ -1456,8 +1455,8 @@ subtraction and the radial quadratic must retain their nonzero values and
 equation sign. Sweep centers are refused only when impossible even at the
 smallest nonzero packed box dimension; larger raw centers can remain valid in
 small boxes. Extrapolated sweep spans must retain their scale after phase-reduced packing.
-The engine still validates the resolved bounds, normalization and equation. Colors
-saturate through `Color::lerp`;
+The engine still validates the resolved bounds, normalization and equation. Colors blend as the ramp
+says, each channel clipped to the range the two span with `0.0..=1.0`;
 stop positions retain the sampled union rather than inventing correspondence
 between lists of different lengths. Arithmetic preserves representable results
 when endpoint subtraction overflows, and refuses non-finite output.

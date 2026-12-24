@@ -3,10 +3,10 @@
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_painting::Alignment;
-use flui_painting::paint::{Path, PathCommand, TileMode};
+use flui_painting::paint::{Path, PathCommand};
 use flui_painting::styling::{
     Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
-    Color, Gradient, LinearGradient, RadialGradient, SweepGradient,
+    Color, ColorRamp, ColorStop, Gradient, LinearGradient, RadialGradient, SweepGradient,
 };
 use flui_painting::typography::FontWeight;
 
@@ -24,61 +24,29 @@ pub(crate) fn color_matrix_checks_intermediate_overflow() {
 }
 
 fn gradient_geometry_extrapolates(through_decoration: bool) {
-    let colors = vec![Color::RED, Color::BLUE];
+    let colors = [Color::RED, Color::BLUE];
     let pairs = [
         (
             Gradient::Linear(LinearGradient::new(
                 Alignment::CENTER,
                 Alignment::CENTER_RIGHT,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
+                colors,
             )),
             Gradient::Linear(LinearGradient::new(
                 Alignment::new(1.0, 2.0),
                 Alignment::new(2.0, 2.0),
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-            )),
-        ),
-        (
-            Gradient::Radial(RadialGradient::new(
-                Alignment::CENTER,
-                0.5,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-                None,
-                None,
-            )),
-            Gradient::Radial(RadialGradient::new(
-                Alignment::new(1.0, 2.0),
-                1.0,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-                None,
-                None,
-            )),
-        ),
-        (
-            Gradient::Sweep(SweepGradient::new(
-                Alignment::CENTER,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-                0.25,
-                1.25,
-            )),
-            Gradient::Sweep(SweepGradient::new(
-                Alignment::new(1.0, 2.0),
                 colors,
-                None,
-                TileMode::Clamp,
-                1.25,
-                2.25,
             )),
+        ),
+        (
+            Gradient::Radial(RadialGradient::new(Alignment::CENTER, 0.5, colors)),
+            Gradient::Radial(RadialGradient::new(Alignment::new(1.0, 2.0), 1.0, colors)),
+        ),
+        (
+            Gradient::Sweep(SweepGradient::new(Alignment::CENTER, colors).angles(0.25, 1.25)),
+            Gradient::Sweep(
+                SweepGradient::new(Alignment::new(1.0, 2.0), colors).angles(1.25, 2.25),
+            ),
         ),
     ];
     for (a, b) in pairs {
@@ -183,8 +151,8 @@ pub(crate) fn decoration_gradient_geometry_preserves_overshoot() {
             3.0,
             1.0,
         )]));
-    let linear = Gradient::Linear(LinearGradient::horizontal(vec![Color::RED, Color::BLUE]));
-    let radial = Gradient::Radial(RadialGradient::circular(vec![Color::RED, Color::BLUE]));
+    let linear = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
+    let radial = Gradient::Radial(RadialGradient::centered(0.5, [Color::RED, Color::BLUE]));
     for (a, b) in [
         (
             populated.clone().set_gradient(Some(linear.clone())),
@@ -204,14 +172,14 @@ pub(crate) fn decoration_gradient_geometry_preserves_overshoot() {
 }
 
 pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() {
-    let colors = vec![Color::RED, Color::BLUE];
-    let mut linear = LinearGradient::horizontal(colors.clone());
+    let colors = [Color::RED, Color::BLUE];
+    let mut linear = LinearGradient::horizontal(colors);
     linear.begin.x = f64::INFINITY;
-    let mut radial = RadialGradient::circular(colors.clone());
+    let mut radial = RadialGradient::centered(0.5, colors);
     radial.radius = -1.0;
-    let mut focal = RadialGradient::circular(colors.clone());
+    let mut focal = RadialGradient::centered(0.5, colors);
     focal.focal = Some(Alignment::new(f64::INFINITY, 0.0));
-    let mut focal_radius = RadialGradient::circular(colors.clone());
+    let mut focal_radius = RadialGradient::centered(0.5, colors);
     focal_radius.focal_radius = Some(f64::INFINITY);
     let mut sweep = SweepGradient::centered(colors);
     sweep.end_angle = f64::INFINITY;
@@ -225,9 +193,9 @@ pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() 
         rejects_invalid_gradient(&bad);
     }
     for healthy in [
-        Gradient::Linear(LinearGradient::horizontal(vec![Color::RED, Color::BLUE])),
-        Gradient::Radial(RadialGradient::circular(vec![Color::RED, Color::BLUE])),
-        Gradient::Sweep(SweepGradient::centered(vec![Color::RED, Color::BLUE])),
+        Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE])),
+        Gradient::Radial(RadialGradient::centered(0.5, [Color::RED, Color::BLUE])),
+        Gradient::Sweep(SweepGradient::centered([Color::RED, Color::BLUE])),
     ] {
         for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(
@@ -240,7 +208,7 @@ pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() 
 }
 
 pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
-    let mut zero_a = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut zero_a = SweepGradient::centered([Color::RED, Color::BLUE]);
     zero_a.start_angle = 0.0;
     zero_a.end_angle = 0.5;
     let mut zero_b = zero_a.clone();
@@ -253,9 +221,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
     let large_a = LinearGradient::new(
         Alignment::CENTER,
         Alignment::CENTER_RIGHT,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     let mut large_b = large_a.clone();
     large_b.end.x = 2.0;
@@ -282,21 +248,12 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
     let linear_a = LinearGradient::new(
         Alignment::CENTER,
         Alignment::CENTER_RIGHT,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     let mut linear_b = linear_a.clone();
     linear_b.begin.x = 1.0;
     linear_b.end.x = 2.0;
-    let sweep_a = SweepGradient::new(
-        Alignment::CENTER,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
-        0.0,
-        1.0,
-    );
+    let sweep_a = SweepGradient::centered([Color::RED, Color::BLUE]).angles(0.0, 1.0);
     let mut sweep_b = sweep_a.clone();
     sweep_b.start_angle = 1.0;
     sweep_b.end_angle = 2.0;
@@ -328,7 +285,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
             "an intended zero span remains valid"
         );
     }
-    let mut sweep_from = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut sweep_from = SweepGradient::centered([Color::RED, Color::BLUE]);
     sweep_from.end_angle = 0.0;
     let mut sweep_to = sweep_from.clone();
     sweep_to.end_angle = 1.0;
@@ -360,13 +317,13 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
         invalid.end_angle = span;
         assert!(SweepGradient::lerp(&invalid, &invalid, 0.5).is_none());
     }
-    let mut linear_a = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut linear_a = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     linear_a.begin = Alignment::CENTER;
     linear_a.end = Alignment::CENTER;
     let mut linear_b = linear_a.clone();
     linear_b.begin.x = 1.0;
     linear_b.end.x = -1.0;
-    let mut sweep_a = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut sweep_a = SweepGradient::centered([Color::RED, Color::BLUE]);
     sweep_a.start_angle = 0.0;
     sweep_a.end_angle = 0.0;
     let mut sweep_b = sweep_a.clone();
@@ -400,7 +357,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
         }
         assert!(Gradient::lerp(&invalid, &invalid, 0.5).is_none());
     }
-    let colors = vec![Color::RED, Color::BLUE];
+    let colors = [Color::RED, Color::BLUE];
     let mut a = LinearGradient::horizontal(colors);
     let mut b = a.clone();
     a.begin.x = -f64::MAX;
@@ -428,12 +385,12 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
         2.0,
     );
     assert_eq!(mixed.gradient, Some(Gradient::Linear(b)));
-    let healthy = Gradient::Linear(LinearGradient::horizontal(vec![Color::RED, Color::BLUE]));
+    let healthy = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
     assert!(Gradient::lerp(&healthy, &healthy, 0.5).is_some());
 }
 
 pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
-    let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     a.radius = 1.0;
     a.focal_radius = Some(1.0);
     let mut b = a.clone();
@@ -449,7 +406,7 @@ pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
     assert_eq!(mixed.radius, 0.0);
     assert_eq!(mixed.focal_radius, Some(0.0));
 
-    let mut a = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut a = SweepGradient::centered([Color::RED, Color::BLUE]);
     a.start_angle = 0.25;
     a.end_angle = 1.25;
     let mut b = a.clone();
@@ -461,7 +418,7 @@ pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
 
 pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
     for focal_only in [false, true] {
-        let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         let mut b = a.clone();
         if focal_only {
             a.focal = Some(Alignment::CENTER);
@@ -474,7 +431,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         let end = BoxDecoration::with_gradient(Gradient::Radial(b));
         assert_eq!(BoxDecoration::lerp(&start, &end, 1e100), end);
     }
-    let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     a.radius = 1.0;
     a.focal_radius = Some(0.0);
     let mut b = a.clone();
@@ -487,12 +444,12 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         BoxDecoration::lerp(&start, &end, 9_007_199_254_740_994.0),
         end
     );
-    let mut infinite_offset = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut infinite_offset = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     infinite_offset.center.x = -f64::MAX;
     infinite_offset.focal = Some(Alignment::new(f64::MAX, 0.0));
     assert!(RadialGradient::lerp(&infinite_offset, &infinite_offset, 0.5).is_none());
     for axis in [true, false] {
-        let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         a.focal = Some(if axis {
             Alignment::CENTER_RIGHT
         } else {
@@ -514,7 +471,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         );
     }
     for focal_radius in [false, true] {
-        let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         let mut b = a.clone();
         if focal_radius {
             a.focal_radius = Some(1.0);
@@ -554,7 +511,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
             assert_eq!(*resolved_focal_radius, focal_radius.then_some(200.0));
         }
     }
-    let mut oversized = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut oversized = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     oversized.radius = 1e100;
     assert!(RadialGradient::lerp(&oversized, &oversized, 0.5).is_none());
     oversized.radius = f64::from(f32::MAX);
@@ -571,7 +528,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
     );
 
     for focal in [None, Some(Alignment::CENTER)] {
-        let mut coincident = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut coincident = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         coincident.radius = 1.0;
         coincident.focal_radius = Some(1.0);
         coincident.focal = focal;
@@ -579,7 +536,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         let gradient = Gradient::Radial(coincident);
         assert!(Gradient::lerp(&gradient, &gradient, 0.5).is_none());
     }
-    let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     a.radius = 1.0;
     a.focal_radius = Some(0.0);
     let mut b = a.clone();
@@ -595,16 +552,16 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
 }
 
 fn healthy_gradient_like(gradient: &Gradient) -> Gradient {
-    let colors = vec![Color::RED, Color::BLUE];
+    let colors = [Color::RED, Color::BLUE];
     match gradient {
         Gradient::Linear(_) => Gradient::Linear(LinearGradient::horizontal(colors)),
-        Gradient::Radial(_) => Gradient::Radial(RadialGradient::circular(colors)),
+        Gradient::Radial(_) => Gradient::Radial(RadialGradient::centered(0.5, colors)),
         Gradient::Sweep(_) => Gradient::Sweep(SweepGradient::centered(colors)),
     }
 }
 
 pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
-    let mut sweep = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
     sweep.start_angle = 0.0;
     sweep.end_angle = 1.0;
     let mut moved = sweep.clone();
@@ -645,9 +602,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
     let linear = LinearGradient::new(
         Alignment::CENTER_LEFT,
         Alignment::new(1e50, 0.0),
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     assert_eq!(
         LinearGradient::lerp(&linear, &linear, 0.5),
@@ -691,13 +646,13 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
         Some(sweep.clone())
     );
     let mut recolored = sweep.clone();
-    recolored.colors = vec![Color::GREEN, Color::BLACK];
+    recolored.ramp = ColorRamp::from([Color::GREEN, Color::BLACK]);
     assert!(
         SweepGradient::lerp(&sweep, &recolored, 2.0).is_some(),
         "unchanged angles with changed colors"
     );
 
-    let mut radial = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     radial.center = Alignment::CENTER_RIGHT;
     radial.focal = Some(Alignment::CENTER_LEFT);
     radial.focal_radius = Some(0.0);
@@ -708,7 +663,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
         RadialGradient::lerp(&radial, &other, 1.999_999_96).is_none(),
         "radial quadratic packing"
     );
-    radial = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     other = radial.clone();
     other.center.x = 1.0;
     assert!(
@@ -718,7 +673,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
 }
 
 pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
-    let mut a = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut a = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     a.begin = Alignment::CENTER;
     a.end = Alignment::new(0.0, 1.0);
     let mut b = a.clone();
@@ -747,7 +702,7 @@ pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
         };
         assert_eq!(to.dy, expected_y, "resolved gradient at height {height}");
     }
-    let mut replacement = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut replacement = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     replacement.begin = Alignment::CENTER;
     replacement.end = Alignment::new(0.0, 3.0);
     let mut direct = mixed.clone();
@@ -791,14 +746,14 @@ fn rejects_invalid_gradient(bad: &Gradient) {
     );
     let next =
         Gradient::lerp(&healthy, &healthy, 0.5).expect("valid interpolation after rejection");
-    assert_eq!(next.colors(), &[Color::RED, Color::BLUE]);
+    assert_eq!(next.ramp(), healthy.ramp());
 }
 
 pub(crate) fn decoration_gradient_centers_fall_back_after_bounds_scaling() {
-    let sweep = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
     let mut moved_sweep = sweep.clone();
     moved_sweep.center.y = 1.0;
-    let radial = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     let mut moved_radial = radial.clone();
     moved_radial.center.y = 1.0;
     for (a, b, t, height) in [
@@ -850,7 +805,7 @@ pub(crate) fn decoration_gradient_centers_fall_back_after_bounds_scaling() {
 
 pub(crate) fn decoration_silhouette_and_terminal_fallback() {
     decoration_interior_fallbacks();
-    let a = BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered(vec![
+    let a = BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered([
         Color::RED,
         Color::BLUE,
     ])));
@@ -890,11 +845,10 @@ pub(crate) fn decoration_silhouette_and_terminal_fallback() {
 }
 
 fn decoration_interior_fallbacks() {
-    let start =
-        BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered(vec![
-            Color::RED,
-            Color::BLUE,
-        ])));
+    let start = BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered([
+        Color::RED,
+        Color::BLUE,
+    ])));
     let mut end = start.clone();
     let Some(Gradient::Sweep(sweep)) = &mut end.gradient else {
         panic!("sweep endpoint");
@@ -939,7 +893,7 @@ fn decoration_interior_fallbacks() {
         );
     }
     let radial = |center, focal, focal_radius| {
-        let mut gradient = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut gradient = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         gradient.center = Alignment::new(center, center);
         gradient.focal = Some(Alignment::new(focal, focal));
         gradient.radius = 1.0;
@@ -985,17 +939,17 @@ fn decoration_interior_fallbacks() {
 }
 
 pub(crate) fn decoration_endpoint_ramp_preserves_stop_limit() {
-    let a = LinearGradient::new(
-        Alignment::CENTER_LEFT,
-        Alignment::CENTER_RIGHT,
-        vec![Color::RED; 256],
-        Some((0..256).map(|i| (f64::from(i) + 0.25) / 256.0).collect()),
-        TileMode::Clamp,
-    );
+    let ramp = |color: Color, inset: f64| {
+        ColorRamp::try_new((0..256).map(|stop| ColorStop {
+            at: (f64::from(stop) + inset) / 256.0,
+            color,
+        }))
+        .expect("256 stops")
+    };
+    let a = LinearGradient::horizontal(ramp(Color::RED, 0.25));
     let mut b = a.clone();
     b.end.x = 2.0;
-    b.colors = vec![Color::BLUE; 256];
-    b.stops = Some((0..256).map(|i| (f64::from(i) + 0.75) / 256.0).collect());
+    b.ramp = ramp(Color::BLUE, 0.75);
     let mixed = BoxDecoration::<f64>::lerp(
         &BoxDecoration::with_gradient(Gradient::Linear(a)),
         &BoxDecoration::with_gradient(Gradient::Linear(b.clone())),
@@ -1013,14 +967,10 @@ pub(crate) fn decoration_endpoint_ramp_preserves_stop_limit() {
     else {
         panic!("rect fill");
     };
-    let Some(flui_painting::paint::Shader::LinearGradient {
-        to, colors, stops, ..
-    }) = &paint.shader
-    else {
+    let Some(flui_painting::paint::Shader::LinearGradient { to, ramp, .. }) = &paint.shader else {
         panic!("linear fill");
     };
-    assert_eq!(colors, &b.colors);
-    assert_eq!(stops, &b.stops);
+    assert_eq!(ramp, &b.ramp);
     assert_eq!(to.dx, 200.0, "geometry still extrapolates");
 }
 
@@ -1028,9 +978,7 @@ pub(crate) fn decoration_linear_overshoot_resolves_in_small_box() {
     let a = LinearGradient::new(
         Alignment::CENTER_LEFT,
         Alignment::CENTER,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     let mut b = a.clone();
     b.end.x = 1.0;
@@ -1058,117 +1006,66 @@ pub(crate) fn decoration_linear_overshoot_resolves_in_small_box() {
     assert_eq!(to.dx, 1e50 * (1e-20 / 2.0) + 1e-20 / 2.0);
 }
 
-pub(crate) fn linear_nan_stops_are_rejected() {
-    let mut gradient = LinearGradient::horizontal(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, f64::NAN]);
-    rejects_invalid_gradient(&Gradient::Linear(gradient));
-}
-
-pub(crate) fn radial_infinite_stops_are_rejected() {
-    let mut gradient = RadialGradient::circular(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, f64::INFINITY]);
-    rejects_invalid_gradient(&Gradient::Radial(gradient));
-}
-
-pub(crate) fn negative_linear_stops_are_rejected() {
-    let mut gradient = LinearGradient::horizontal(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![-0.1, 1.0]);
-    rejects_invalid_gradient(&Gradient::Linear(gradient));
-}
-
-pub(crate) fn radial_stops_above_one_are_rejected() {
-    let mut gradient = RadialGradient::circular(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 1.1]);
-    rejects_invalid_gradient(&Gradient::Radial(gradient));
-}
-
-pub(crate) fn extreme_negative_sweep_stops_are_rejected() {
-    let mut gradient = SweepGradient::centered(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![-f64::MAX, 1.0]);
-    rejects_invalid_gradient(&Gradient::Sweep(gradient));
-}
-
-pub(crate) fn extreme_positive_linear_stops_are_rejected() {
-    let mut gradient = LinearGradient::horizontal(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, f64::MAX]);
-    rejects_invalid_gradient(&Gradient::Linear(gradient));
-}
-
-pub(crate) fn sweep_descending_stops_are_rejected() {
-    let mut gradient = SweepGradient::centered(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![1.0, 0.0]);
-    rejects_invalid_gradient(&Gradient::Sweep(gradient));
-}
-
-pub(crate) fn empty_equal_gradients_are_rejected() {
-    rejects_invalid_gradient(&Gradient::Linear(LinearGradient::horizontal(Vec::new())));
-}
-
-pub(crate) fn mismatched_equal_gradient_stops_are_rejected() {
-    let mut gradient = RadialGradient::circular(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0]);
-    rejects_invalid_gradient(&Gradient::Radial(gradient));
-}
-
 pub(crate) fn nan_gradient_interpolation_is_rejected() {
-    let gradient = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let gradient = SweepGradient::centered([Color::RED, Color::BLUE]);
     assert!(SweepGradient::lerp(&gradient, &gradient, f64::NAN).is_none());
     assert_eq!(
         SweepGradient::lerp(&gradient, &gradient, 0.5)
             .expect("valid interpolation after rejection")
-            .colors,
-        [Color::RED, Color::BLUE]
+            .ramp,
+        gradient.ramp
     );
 }
 
-fn keeps_hard_gradient_transition(gradient: Gradient) {
-    let black = vec![Color::BLACK, Color::BLACK];
-    let other = match &gradient {
-        Gradient::Linear(_) => Gradient::Linear(LinearGradient::horizontal(black)),
-        Gradient::Radial(_) => Gradient::Radial(RadialGradient::circular(black)),
-        Gradient::Sweep(_) => Gradient::Sweep(SweepGradient::centered(black)),
-    };
-    let mixed =
-        Gradient::lerp(&gradient, &other, 0.5).expect("valid hard-edge gradients interpolate");
-    assert_eq!(mixed.stops(), Some([0.0, 0.5, 0.5, 1.0].as_slice()));
+/// Two gradients of one kind blend into one with a stop wherever either has one, and a hard edge
+/// of either stays one.
+pub(crate) fn an_interpolated_gradient_keeps_its_hard_edges() {
+    let (red, blue, black) = (Color::RED, Color::BLUE, Color::BLACK);
+    let edge = || ColorRamp::from([(0.0, red), (0.5, red), (0.5, blue), (1.0, blue)]);
+    let mixed: [Gradient; 3] = [
+        LinearGradient::lerp(
+            &LinearGradient::horizontal(edge()),
+            &LinearGradient::horizontal([black, black]),
+            0.5,
+        )
+        .map(Gradient::from),
+        RadialGradient::lerp(
+            &RadialGradient::centered(0.5, edge()),
+            &RadialGradient::centered(0.5, [black, black]),
+            0.5,
+        )
+        .map(Gradient::from),
+        SweepGradient::lerp(
+            &SweepGradient::centered(edge()),
+            &SweepGradient::centered([black, black]),
+            0.5,
+        )
+        .map(Gradient::from),
+    ]
+    .map(|mixed| mixed.expect("gradients of one geometry interpolate"));
     // Half way to black in Oklab halves L, a and b, which scales linear light by
     // 1/8: a full channel becomes 0.125 linear. Check continuous sRGB,
     // independently of the conversion implementation or byte exports.
     let encoded = 1.055 * 0.125_f64.powf(1.0 / 2.4) - 0.055;
-    for (actual, expected) in mixed.colors().iter().zip([
-        [encoded, 0.0, 0.0, 1.0],
-        [encoded, 0.0, 0.0, 1.0],
-        [0.0, 0.0, encoded, 1.0],
-        [0.0, 0.0, encoded, 1.0],
-    ]) {
-        for (actual, expected) in actual.to_rgba_f32_array().into_iter().zip(expected) {
-            assert!(
-                (f64::from(actual) - expected).abs() < 2e-6,
-                "both sides of the discontinuity retain continuous color: {actual} vs {expected}"
-            );
+    let expected = [
+        (0.0, [encoded, 0.0, 0.0, 1.0]),
+        (0.5, [encoded, 0.0, 0.0, 1.0]),
+        (0.5, [0.0, 0.0, encoded, 1.0]),
+        (1.0, [0.0, 0.0, encoded, 1.0]),
+    ];
+    for gradient in mixed {
+        let stops = gradient.ramp().stops();
+        assert_eq!(stops.len(), expected.len(), "{stops:?}");
+        for (stop, (at, color)) in stops.iter().zip(expected) {
+            assert_eq!(stop.at, at);
+            for (actual, expected) in stop.color.to_rgba_f32_array().into_iter().zip(color) {
+                assert!(
+                    (f64::from(actual) - expected).abs() < 2e-6,
+                    "{gradient:?}: {actual} vs {expected}"
+                );
+            }
         }
     }
-}
-
-pub(crate) fn linear_interpolation_keeps_hard_transitions() {
-    let mut gradient =
-        LinearGradient::horizontal(vec![Color::RED, Color::RED, Color::BLUE, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 0.5, 0.5, 1.0]);
-    keeps_hard_gradient_transition(Gradient::Linear(gradient));
-}
-
-pub(crate) fn radial_interpolation_keeps_hard_transitions() {
-    let mut gradient =
-        RadialGradient::circular(vec![Color::RED, Color::RED, Color::BLUE, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 0.5, 0.5, 1.0]);
-    keeps_hard_gradient_transition(Gradient::Radial(gradient));
-}
-
-pub(crate) fn sweep_interpolation_keeps_hard_transitions() {
-    let mut gradient =
-        SweepGradient::centered(vec![Color::RED, Color::RED, Color::BLUE, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 0.5, 0.5, 1.0]);
-    keeps_hard_gradient_transition(Gradient::Sweep(gradient));
 }
 
 /// A weight is any CSS weight from 1 to 1000, and an animated weight passes
@@ -1205,15 +1102,10 @@ pub(crate) fn a_font_weight_is_any_css_weight() {
 }
 
 fn radial(center: Alignment, focal: Option<Alignment>) -> RadialGradient {
-    RadialGradient::new(
-        center,
-        0.5,
-        vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)],
-        None,
-        TileMode::Clamp,
+    RadialGradient {
         focal,
-        None,
-    )
+        ..RadialGradient::new(center, 0.5, [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)])
+    }
 }
 
 /// A gradient without a focal point is focused on its center, so a focal
@@ -1831,7 +1723,7 @@ pub(crate) fn a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend() 
 
     // An extrapolated gradient keeps a bounded fallback; images on both
     // endpoints add a blend beside it.
-    let mut begin = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut begin = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     begin.begin = Alignment::CENTER;
     begin.end = Alignment::new(0.0, 1.0);
     let mut end = begin.clone();
@@ -1866,7 +1758,7 @@ pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
     use flui_painting::paint::Image;
     use flui_painting::styling::DecorationImage;
 
-    let mut begin = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut begin = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     begin.begin = Alignment::CENTER;
     begin.end = Alignment::new(0.0, 1.0);
     let mut end = begin.clone();

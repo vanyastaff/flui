@@ -205,7 +205,7 @@ fn bench_clipped_replay(c: &mut Criterion) {
     let grad_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(80.0, 40.0),
-        vec![Color::rgb(240, 80, 90), Color::rgb(90, 120, 240)],
+        [Color::rgb(240, 80, 90), Color::rgb(90, 120, 240)],
     ));
 
     let mut group = c.benchmark_group("clipped_replay");
@@ -345,7 +345,7 @@ fn bench_heavy_mixed_frame(c: &mut Criterion) {
     let grad_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(120.0, 48.0),
-        vec![Color::rgb(80, 200, 140), Color::rgb(60, 120, 220)],
+        [Color::rgb(80, 200, 140), Color::rgb(60, 120, 220)],
     ));
     let stroke_paint = Paint::stroke(Color::rgb(240, 240, 240), 2.0).with_anti_alias(false);
     let mut wave = Path::new();

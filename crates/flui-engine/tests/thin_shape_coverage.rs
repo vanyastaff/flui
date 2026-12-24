@@ -753,7 +753,7 @@ fn a_shaded_fill_thinner_than_a_pixel_covers_its_area() {
     };
     // Each shader paints black or within two levels of it, so one minus red
     // reads its coverage to within 1%.
-    let ink_stops = || vec![Color::BLACK, Color::rgb(2, 2, 2)];
+    let ink_stops = || [Color::BLACK, Color::rgb(2, 2, 2)];
     let program = FragmentProgram::try_new(
         "ink",
         "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
@@ -774,7 +774,6 @@ fn a_shaded_fill_thinner_than_a_pixel_covers_its_area() {
                 Offset::new(-1.0, -1.0),
                 Offset::new(1.0, 1.0),
                 ink_stops(),
-                None,
                 TileMode::Clamp,
             ),
         ),
@@ -784,7 +783,6 @@ fn a_shaded_fill_thinner_than_a_pixel_covers_its_area() {
                 Offset::new(0.0, 0.0),
                 1.0,
                 ink_stops(),
-                None,
                 TileMode::Clamp,
                 None,
                 None,
@@ -795,7 +793,6 @@ fn a_shaded_fill_thinner_than_a_pixel_covers_its_area() {
             Shader::sweep_gradient(
                 Offset::new(0.0, 0.0),
                 ink_stops(),
-                None,
                 TileMode::Clamp,
                 0.0,
                 std::f64::consts::TAU,

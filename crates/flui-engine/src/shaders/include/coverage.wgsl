@@ -54,8 +54,8 @@ const GRADIENT_MESH_BIT: u32 = 0x80000000u;
 
 /// The first bit of a gradient instance's flags word that holds the number
 /// of its mode, which the folded-modes entry point reads
-/// (`GRADIENT_FOLDED_MODE_SHIFT`, `record/effects/gradient.rs`); bits 0..4
-/// hold the tile mode and the colour space.
+/// (`GRADIENT_FOLDED_MODE_SHIFT`, `record/effects/gradient.rs`); the bits below
+/// hold the tile mode and how the stops are encoded (`pack_gradient_flags`).
 const GRADIENT_FOLDED_MODE_SHIFT: u32 = 8u;
 
 /// The number of a gradient draw's mode, from its instance's flags word.

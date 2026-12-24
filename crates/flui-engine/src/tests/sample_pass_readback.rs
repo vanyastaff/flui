@@ -103,8 +103,7 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
                 &gradient(Shader::linear_gradient(
                     Offset::new(area.left(), area.top()),
                     Offset::new(area.right(), area.bottom()),
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                 )),
             );
@@ -116,8 +115,7 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
                 &gradient(Shader::radial_gradient(
                     Offset::new(center.x, center.y),
                     24.0,
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                     None,
                     None,
@@ -130,8 +128,7 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
                 area,
                 &gradient(Shader::sweep_gradient(
                     Offset::new(center.x, center.y),
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                     0.0,
                     std::f64::consts::TAU,
@@ -180,7 +177,7 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             let fonts = flui_painting::FontCollection::new();
             let style = flui_painting::typography::TextStyle::new()
                 .with_font_size(24.0)
-                .with_gradient(flui_painting::styling::LinearGradient::horizontal(vec![
+                .with_gradient(flui_painting::styling::LinearGradient::horizontal([
                     Color::RED,
                     Color::BLUE,
                 ]));

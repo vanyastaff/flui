@@ -12,7 +12,7 @@ use crate::styling::{Color, Gradient, LinearGradient, RadialGradient, SweepGradi
 /// use flui_painting::styling::{Color, LinearGradient};
 /// use flui_painting::typography::{TextFill, TextStyle};
 ///
-/// let sunrise = LinearGradient::horizontal(vec![Color::RED, Color::YELLOW]);
+/// let sunrise = LinearGradient::horizontal([Color::RED, Color::YELLOW]);
 /// let heading = TextStyle::new().with_gradient(sunrise);
 /// assert!(matches!(heading.fill, Some(TextFill::Gradient(_))));
 /// ```
@@ -30,13 +30,12 @@ pub enum TextFill {
 
 impl TextFill {
     /// The fill in one colour, for a reader that has room for no more: the colour of a flat
-    /// one, and of a gradient the stop with the most opacity, the first of equals. `None` for a
-    /// gradient of no colour.
+    /// one, and of a gradient the stop with the most opacity, the first of equals.
     #[must_use]
-    pub fn flat(&self) -> Option<Color> {
+    pub fn flat(&self) -> Color {
         match self {
-            Self::Color(color) => Some(*color),
-            Self::Gradient(gradient) => gradient.most_opaque_color(),
+            Self::Color(color) => *color,
+            Self::Gradient(gradient) => gradient.ramp().most_opaque_color(),
         }
     }
 }

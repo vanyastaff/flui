@@ -36,8 +36,8 @@ pub use command_ops::DamageExtent;
 pub(crate) use command_ops::{paragraph_box, paragraph_extent, paragraph_shadow_extent};
 pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
-pub(crate) use finite::{PaintVerdict, TransformRefusal};
 use finite::{RefusalReason, Replacement, payload_finite};
+pub(crate) use finite::{TransformRefusal, paint_finite};
 pub use glyph_fill::{GlyphFill, PlacedGradient};
 pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
 #[cfg(debug_assertions)]
@@ -193,7 +193,6 @@ impl Inspect for DisplayList {
             out.field("refused_transform", &self.refused.transform);
             out.field("refused_geometry", &self.refused.geometry);
             out.field("refused_perspective", &self.refused.perspective);
-            out.field("refused_gradients", &self.refused.gradients);
             out.field("dropped_mask_filters", &self.refused.dropped_mask_filters);
         }
     }
@@ -265,14 +264,11 @@ impl DisplayList {
         self.commands.capacity()
     }
 
-    /// The ops refused at record, by reason: a value that is not finite or a
-    /// gradient whose stops break [`Shader::check_stops`] (ADR-0306 §4), or a
+    /// The ops refused at record, by reason: a value that is not finite (ADR-0306 §4), or a
     /// transform with a perspective row (ADR-0465 §2); and the draws kept
     /// whole whose paint's mask filter no engine route draws: an image, an
     /// atlas, a vertex mesh, an arc or a double rounded rectangle (ADR-0455
     /// §2).
-    ///
-    /// [`Shader::check_stops`]: crate::paint::Shader::check_stops
     ///
     /// A refused draw is absent from the list, a refused clip clips
     /// everything until its scope's restore, a refused save-layer opens
@@ -389,22 +385,19 @@ impl DisplayList {
     /// Records `op` under `ctm`: the canvas's one way in.
     ///
     /// An op under a `ctm` the canvas refuses (`transform_refusal`, which it keeps
-    /// equal to [`TransformRefusal::of`] of `ctm`), holding a non-finite value,
-    /// or holding a paint whose gradient breaks [`Shader::check_stops`], is
+    /// equal to [`TransformRefusal::of`] of `ctm`), or holding a non-finite value, is
     /// refused by its kind and counted in [`Self::refused`] (ADR-0306 §4,
-    /// ADR-0465 §2); `verdict` answers for the op's paint. Nothing here runs
+    /// ADR-0465 §2); `finite` answers for the op's paint. Nothing here runs
     /// user code.
-    ///
-    /// [`Shader::check_stops`]: crate::paint::Shader::check_stops
     pub(crate) fn record(
         &mut self,
         ctm: &Matrix4,
         transform_refusal: Option<TransformRefusal>,
         clip: &mut ClipBox,
         op: DrawOp,
-        verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
+        finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        self.record_parts(ctm, transform_refusal, clip, op, None, verdict);
+        self.record_parts(ctm, transform_refusal, clip, op, None, finite);
     }
 
     /// Records the op `op` builds around `payload`'s id under `ctm`, as
@@ -418,18 +411,18 @@ impl DisplayList {
         clip: &mut ClipBox,
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
-        verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
+        finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
         let stored = payload.into_stored();
         match self.payloads.last() {
             // The stored entry passed the finite check when its op was kept.
             Some(last) if last.known_equal(&stored) => {
                 let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, transform_refusal, clip, op, None, verdict);
+                self.record_parts(ctm, transform_refusal, clip, op, None, finite);
             }
             _ => {
                 let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, transform_refusal, clip, op, Some(stored), verdict);
+                self.record_parts(ctm, transform_refusal, clip, op, Some(stored), finite);
             }
         }
     }
@@ -443,21 +436,16 @@ impl DisplayList {
         clip: &mut ClipBox,
         op: DrawOp,
         payload: Option<StoredPayload>,
-        verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
+        finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
         debug_assert_eq!(transform_refusal, TransformRefusal::of(ctm));
         // The transform is answered before the op's values, so an op under a
         // refused transform counts under the transform's reason whatever it
-        // holds, as `refuse_non_finite_draw` counts it; a non-finite value is
-        // answered before a gradient's stops.
+        // holds, as `refuse_non_finite_draw` counts it.
         let reason = if let Some(refusal) = transform_refusal {
             refusal.reason()
-        } else if !op.is_finite(|paint| verdict(paint).finite)
-            || !payload.as_ref().is_none_or(payload_finite)
-        {
+        } else if !op.is_finite(finite) || !payload.as_ref().is_none_or(payload_finite) {
             RefusalReason::Geometry
-        } else if !op.every_paint(|paint| verdict(paint).stops_hold) {
-            RefusalReason::Gradient
         } else {
             if op.drops_mask_filter() {
                 self.refused.count_dropped_mask_filter();
@@ -474,7 +462,7 @@ impl DisplayList {
         // payload, so the refused op's is dropped.
         let transform = match reason {
             RefusalReason::Transform | RefusalReason::Perspective => IDENTITY,
-            RefusalReason::Geometry | RefusalReason::Gradient => ctm,
+            RefusalReason::Geometry => ctm,
         };
         match finite::replacement(op, reason) {
             Replacement::Omitted => self.refused.count(reason),

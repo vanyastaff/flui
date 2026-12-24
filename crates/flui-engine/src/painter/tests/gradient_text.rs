@@ -29,7 +29,7 @@ const STOPS_OF_ONE: usize = 4;
 /// A word in the paragraph's colour and two in a gradient each.
 fn words() -> Arc<ShapedParagraph> {
     let word = |word: &str, colors: [Color; 2]| {
-        let gradient = LinearGradient::horizontal(colors.to_vec());
+        let gradient = LinearGradient::horizontal(colors);
         TextSpan::styled(word.to_owned(), TextStyle::new().with_gradient(gradient))
     };
     shaped_paragraph(
