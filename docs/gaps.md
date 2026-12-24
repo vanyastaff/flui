@@ -785,13 +785,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **No hover without `uinput`.** The pen goes only through the lane's `uinput` device; a device whose shell may not open `uinput` refuses the pen (`uinput_device`), and the touch screen and the mouse send no hover through `input`.
 - Each closes with a row of `android_lane` or `android_tree` holding it: an activation, and a read with a service on, through an instrumentation the lane installs, TalkBack's gestures, a read of the tree that holds still over a dump, a key held through a `uinput` keyboard, a touchpad gesture through the probed `uinput` touchpad and an `OsEvent` every other lane refuses before any event.
 
-### `flui test` measures no coverage
-
-> **Environments:** all · **Who it hurts:** Teams that follow how much of an app its tests run · **Parity:** none (a tool)
-
-- `flutter test --coverage` writes the lines the tests ran as an `lcov` file; a FLUI project takes `cargo-llvm-cov` for it, which runs the tests through `cargo test` or `cargo nextest`, and so without what `flui test` adds.
-- The check is an `lcov` file of a run whose lines are those `cargo llvm-cov` names.
-
 ### A test `flui test` runs outlives a `flui` that is killed
 
 > **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Authors who close the terminal on a running test, and scripts that end `flui` with `SIGKILL` · **Parity:** none (a tool)

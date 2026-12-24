@@ -1,9 +1,11 @@
 //! What a `cargo test` was built of, which rustc writes down beside each thing it builds.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cargo_metadata::Artifact;
 
+use super::programs::is_library;
 use crate::dep_info;
 use crate::watch::canonical_or_given;
 
@@ -18,6 +20,8 @@ pub(super) struct Artifacts {
 struct Written {
     /// The root of its package.
     package: PathBuf,
+    /// The first source of a library or a program, which is of the app and not of its tests.
+    app: Option<PathBuf>,
     files: Vec<PathBuf>,
 }
 
@@ -27,10 +31,35 @@ impl Artifacts {
             return;
         };
         let files = artifact.filenames.iter().chain(&artifact.executable);
+        let target = &artifact.target;
+        let is_the_apps = target.is_bin() || is_library(target);
         self.artifacts.push(Written {
             package: package.as_std_path().to_owned(),
+            app: is_the_apps.then(|| target.src_path.as_std_path().to_owned()),
             files: files.map(|file| file.as_std_path().to_owned()).collect(),
         });
+    }
+
+    /// The sources of the libraries and the programs of the packages at `packages`, members of
+    /// `workspace`, canonical, and whether each is the first of one.
+    pub(super) fn sources_of_the_app(
+        &self,
+        packages: &BTreeSet<&Path>,
+        workspace: &Path,
+    ) -> BTreeMap<PathBuf, bool> {
+        let mut sources = BTreeMap::new();
+        for of in &self.artifacts {
+            let Some(first) = of.app.as_ref().filter(|_| packages.contains(&*of.package)) else {
+                continue;
+            };
+            let first = canonical_or_given(first);
+            for info in of.files.iter().flat_map(|written| beside(written)) {
+                for source in dep_info::read_by_build(&info, workspace) {
+                    *sources.entry(source).or_default() |= source == first;
+                }
+            }
+        }
+        sources
     }
 
     /// Whether one of them was built of `file`, a canonical path. Rustc names the files of a package

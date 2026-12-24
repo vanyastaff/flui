@@ -456,6 +456,19 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         junit: Option<std::path::PathBuf>,
 
+        /// Tell which lines of the app the tests did not run, and write how often each ran to this
+        /// file in the format of `lcov`, else to `flui-coverage/lcov.info` in cargo's directory.
+        /// Needs the toolchain's `llvm-tools`
+        #[arg(
+            long,
+            value_name = "FILE",
+            num_args = 0..=1,
+            default_missing_value = "",
+            require_equals = true,
+            conflicts_with = "watch"
+        )]
+        coverage: Option<commands::test::CoverageReport>,
+
         /// Arguments for the test harness (after `--`), such as `--exact`, `--skip NAME`,
         /// `--ignored` or `--nocapture`; one it does not know goes to each test's process
         #[arg(last = true)]
@@ -955,6 +968,9 @@ fn main() {
         commands::run::image_compile::wrap(std::path::Path::new(&record));
     }
 
+    // `flui test --coverage` names this program the compiler of the project's own crates.
+    commands::test::stand_in_for_the_compiler();
+
     // `flui test` names this program the runner of the test programs cargo starts.
     if let Some(starts) = std::env::var_os(commands::test::COLLECT_VARIABLE) {
         commands::test::collect(std::path::Path::new(&starts));
@@ -1160,9 +1176,11 @@ fn main() {
             shard,
             watch,
             junit,
+            coverage,
         } => commands::test::execute(&commands::test::TestOptions {
             watch,
             junit,
+            coverage,
             failed,
             jobs,
             timeout_secs: timeout,

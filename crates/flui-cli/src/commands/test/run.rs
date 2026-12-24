@@ -8,15 +8,19 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::json;
 
 use super::TestOptions;
-use super::covered::Covered;
+use super::coverage::Coverage;
 use super::harness_args::HarnessArgs;
 use super::harness_report::{Case, Failure, HarnessReport, Outcome, Reported, Totals};
+use super::instrumented;
 use super::junit::JunitReport;
 use super::last_failed::{LastFailed, TestName};
 use super::narration::Narration;
 use super::output_tail::Tail;
 use super::pool::{self, Event, Job, Ran, Rules};
-use super::programs::{self, Documented, Listed, Listing, Program, Project, Scope, Unlisted};
+use super::programs::{
+    self, Build, Documented, Listed, Listing, Program, Project, Scope, Unlisted,
+};
+use super::up_to_date::UpToDate;
 use crate::error::{CliError, CliResult};
 use crate::interrupt::Stop;
 use crate::output_lines::Lines;
@@ -35,9 +39,11 @@ pub(super) struct Run<'a> {
     args: &'a HarnessArgs,
     stop: Stop,
     /// Of a run of a watch: what those before it ran, which this one leaves out.
-    covered: Option<&'a mut Covered>,
+    up_to_date: Option<&'a mut UpToDate>,
     /// It leaves programs out.
     leaves_out: bool,
+    /// What reports the lines the tests run.
+    coverage: Option<&'a Coverage<'a>>,
     /// The tests that failed in this run.
     failed: BTreeSet<TestName>,
     totals: Totals,
@@ -81,8 +87,9 @@ impl<'a> Run<'a> {
             options,
             args,
             stop: stop.clone(),
-            covered: None,
+            up_to_date: None,
             leaves_out: false,
+            coverage: None,
             failed: BTreeSet::new(),
             totals: Totals::default(),
             matched: 0,
@@ -95,9 +102,15 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Leaves out what `covered` holds, and adds to it what runs.
-    pub(super) fn after(mut self, covered: &'a mut Covered) -> Self {
-        self.covered = Some(covered);
+    /// Leaves out what `up_to_date` holds, and adds to it what runs.
+    pub(super) fn after(mut self, up_to_date: &'a mut UpToDate) -> Self {
+        self.up_to_date = Some(up_to_date);
+        self
+    }
+
+    /// Has `coverage` report the lines the tests run, of programs it had built.
+    pub(super) fn reporting_to(mut self, coverage: &'a Coverage<'a>) -> Self {
+        self.coverage = Some(coverage);
         self
     }
 
@@ -144,9 +157,9 @@ impl<'a> Run<'a> {
     }
 
     fn run(&mut self, scope: Scope, cargo: &impl Fn() -> CargoCommand) -> CliResult<()> {
-        let Some(mut programs) = self.programs(scope, cargo)? else {
-            if let Some(covered) = &mut self.covered {
-                covered.keep(&[], &[]);
+        let Some((build, mut programs)) = self.programs(scope, cargo)? else {
+            if let Some(up_to_date) = &mut self.up_to_date {
+                up_to_date.keep(&[], &[]);
             }
             return Ok(());
         };
@@ -167,12 +180,16 @@ impl<'a> Run<'a> {
         );
         self.narration.expect(planned.jobs.len());
         let ran = self.run_planned(&planned, &rules);
-        self.cover(&programs);
+        self.keep_up_to_date(&programs);
         let ran = ran.and_then(|()| self.run_examples(examples, cargo));
         self.narration
             .done(&self.totals, self.unrun.len(), self.started.elapsed());
+        let ran = match self.coverage {
+            Some(coverage) if !self.stop.is_set() => ran.and(coverage.report(&build)),
+            _ => ran,
+        };
         // A watch runs them again by itself, once a save reaches them.
-        let is_the_only_run = self.covered.is_none();
+        let is_the_only_run = self.up_to_date.is_none();
         if is_the_only_run && self.totals.failed > 0 && !self.last_failed.holds_foreign() {
             ui::info("Run them again: flui test --failed")?;
         }
@@ -190,8 +207,8 @@ impl<'a> Run<'a> {
         } else {
             Vec::new()
         };
-        if let Some(covered) = &mut self.covered {
-            covered.keep(programs, &documented);
+        if let Some(up_to_date) = &mut self.up_to_date {
+            up_to_date.keep(programs, &documented);
         }
         let mut examples: Vec<Examples> = documented
             .into_iter()
@@ -205,18 +222,18 @@ impl<'a> Run<'a> {
                 }
             })
             .collect();
-        if let Some(covered) = &mut self.covered {
+        if let Some(up_to_date) = &mut self.up_to_date {
             let built = programs.len();
-            programs.retain(|program| !covered.holds(program));
+            programs.retain(|program| !up_to_date.holds(program));
             self.leaves_out = programs.len() < built;
-            examples.retain(|of| !covered.holds_examples(&of.library.package, of.written));
+            examples.retain(|of| !up_to_date.holds_examples(&of.library.package, of.written));
         }
         examples
     }
 
     /// Keeps which of `programs` ran whole, with their tests that failed.
-    fn cover(&mut self, programs: &[Program]) {
-        let Some(covered) = &mut self.covered else {
+    fn keep_up_to_date(&mut self, programs: &[Program]) {
+        let Some(up_to_date) = &mut self.up_to_date else {
             return;
         };
         for program in programs {
@@ -225,7 +242,7 @@ impl<'a> Run<'a> {
             };
             if !self.unrun.iter().any(is_its) {
                 let failed = self.failed.iter().filter(|test| is_its(test));
-                covered.ran(program, failed.cloned().collect());
+                up_to_date.ran(program, failed.cloned().collect());
             }
         }
     }
@@ -236,7 +253,7 @@ impl<'a> Run<'a> {
         &mut self,
         scope: Scope,
         cargo: &impl Fn() -> CargoCommand,
-    ) -> CliResult<Option<Vec<Program>>> {
+    ) -> CliResult<Option<(Build, Vec<Program>)>> {
         let Some(takes) = self.project.arguments(scope) else {
             return Ok(None);
         };
@@ -246,18 +263,20 @@ impl<'a> Run<'a> {
                 .fold(cargo(), |cargo, &argument| cargo.arg(argument))
         };
         let build = self.project.build(taking(&takes))?;
-        if let Some(covered) = &mut self.covered {
-            covered.built(|file| build.artifacts.are_built_of(file, self.project.root()));
+        if let Some(up_to_date) = &mut self.up_to_date {
+            up_to_date.built(|file| build.artifacts.are_built_of(file, self.project.root()));
         }
         let built = &build.programs;
         if built.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some((build, Vec::new())));
         }
         let has_foreign = built.iter().any(|built| !built.is_native);
-        if has_foreign && (self.options.failed || self.options.shard.is_some()) {
+        let is_of_this_machine =
+            self.options.failed || self.options.shard.is_some() || self.coverage.is_some();
+        if has_foreign && is_of_this_machine {
             return Err(CliError::Usage(
-                "`--failed` and `--shard` choose among tests this machine runs itself, and the \
-                 project builds for another target, whose tests cargo's runner starts"
+                "`--failed`, `--shard` and `--coverage` are of tests this machine runs itself, and \
+                 the project builds for another target, whose tests cargo's runner starts"
                     .to_owned(),
             ));
         }
@@ -277,7 +296,8 @@ impl<'a> Run<'a> {
             self.last_failed.foreign_ran(has_foreign && has_failed);
         }
         let _is_told = ran?;
-        self.project.programs(&build, &starts).map(Some)
+        let programs = self.project.programs(&build, &starts)?;
+        Ok(Some((build, programs)))
     }
 
     /// Runs what `planned` holds.
@@ -567,7 +587,13 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let mut cargo = cargo();
-        if self.covered.is_some() {
+        if self.coverage.is_some() {
+            // Rustdoc compiles an example itself, with what it takes in of the library, and neither
+            // counts: of the lines an example runs only some would be told. A program linked so
+            // writes no counts on Linux, and does on macOS and Windows.
+            cargo = instrumented::counting_nothing(cargo);
+        }
+        if self.up_to_date.is_some() {
             for Examples { library, .. } in &examples {
                 cargo = cargo.arg("--package").arg(library.spec.as_str());
             }
@@ -609,7 +635,7 @@ impl<'a> Run<'a> {
         }
         // Whether they all ran is known where each failure is an example's, and none ended the rest.
         let has_cut = self.options.fail_fast && has_failed.values().any(|has_failed| *has_failed);
-        if let Some(covered) = &mut self.covered
+        if let Some(up_to_date) = &mut self.up_to_date
             && matches!(is_told, Ok(true))
             && !has_cut
         {
@@ -618,7 +644,7 @@ impl<'a> Run<'a> {
                     .iter()
                     .filter(|(test, has_failed)| **has_failed && is_of(test, library))
                     .map(|(test, _)| test.clone());
-                covered.ran_examples(&library.package, *written, failed.collect());
+                up_to_date.ran_examples(&library.package, *written, failed.collect());
             }
         }
         for (test, has_failed) in has_failed {
@@ -632,7 +658,10 @@ impl<'a> Run<'a> {
 
     /// The tests that still fail in what the run left out.
     pub(super) fn failed_before(&self) -> Vec<TestName> {
-        let before = self.covered.iter().flat_map(|covered| covered.failed());
+        let before = self
+            .up_to_date
+            .iter()
+            .flat_map(|up_to_date| up_to_date.failed());
         before
             .filter(|test| !self.failed.contains(test))
             .cloned()

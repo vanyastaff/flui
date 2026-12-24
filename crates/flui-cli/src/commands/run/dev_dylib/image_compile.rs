@@ -393,19 +393,7 @@ pub(crate) fn wrap(record: &Path) -> ! {
     }
     let mut command = Command::new(&program);
     command.args(&args);
-    #[cfg(unix)]
-    let error = std::os::unix::process::CommandExt::exec(&mut command);
-    #[cfg(not(unix))]
-    let error = match command.status() {
-        Ok(status) => std::process::exit(status.code().unwrap_or(101)),
-        Err(error) => error,
-    };
-    let _ = writeln!(
-        std::io::stderr(),
-        "error: could not run {}: {error}",
-        Path::new(&program).display()
-    );
-    std::process::exit(101)
+    crate::proc::run_in_place(command)
 }
 
 #[cfg(test)]
