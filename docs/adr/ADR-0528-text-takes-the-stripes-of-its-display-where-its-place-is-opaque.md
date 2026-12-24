@@ -192,7 +192,7 @@ snapshot of a window is a copy of the image it shows, stripes and all.
   under a path clip, a hole cut by `Clear`, by a gradient, an image, a path, a mesh, a blurred path, a
   backdrop and a group, text that a dilation, a blur before a colour matrix or a magnifier reads from beside
   it, a group without a background, one in `Hue`, a filtered one, a blurred one, text under a colour backdrop
-  filter and under a shape in `Hue`, a turned text. The text's channels lie in three rows of the correction.
+  filter and under a shape or an image in `Hue`, a turned text. The text's channels lie in three rows of the correction.
 - `each_glyph_shader_draws_the_stripes`: the five pipelines, each by its name, two with a clip across the glyph.
 - `a_partial_frame_draws_text_as_the_whole_frame_does`, on an opaque window and on a transparent one.
 - `the_grays_of_a_striped_window_are_those_of_any`: a turned text, a shadow, a colour glyph and a colour

@@ -78,6 +78,10 @@ impl StripedText {
         } else {
             OpaquePlace::default()
         };
+        let last_reach = last
+            .as_deref()
+            .and_then(|last| last.reach_of_mixed_channels());
+        self.mixed.extend(last_reach);
         for item in items.iter().rev() {
             if let Some(reached) = reach_of_mixed_channels(item, &self.mixed) {
                 self.mixed.push(reached);
@@ -125,6 +129,9 @@ impl StripedText {
                 DrawItem::Filter(_) | DrawItem::Spatial(_) => {}
             }
         }
+        if last_reach.is_some() {
+            self.mixed.pop();
+        }
         if let Some(last) = last {
             last.settle_text(self.order, target, &mut place, &self.mixed);
         }
@@ -164,7 +171,8 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
                 whole_pixels(read).union(whole_pixels(written))
             }))
         }
-        DrawItem::Segment(_) | DrawItem::Filter(_) | DrawItem::Spatial(_) => None,
+        DrawItem::Segment(segment) => segment.reach_of_mixed_channels(),
+        DrawItem::Filter(_) | DrawItem::Spatial(_) => None,
     }
 }
 
@@ -250,8 +258,8 @@ impl DrawSegment {
         place: &mut OpaquePlace,
         mixed: &[PixelBox],
     ) {
-        // The boxes of a turned attachment are not where its pixels are.
-        let in_the_root = self.attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let in_the_root = self.is_in_the_root();
+        let own_mixed: SmallVec<[(usize, PixelBox); 2]> = self.mixing_runs().collect();
         for index in 0..self.runs.len() {
             let recorded = &self.runs[index];
             let (kind, form) = (recorded.kind.clone(), recorded.clip.form());
@@ -289,7 +297,9 @@ impl DrawSegment {
                             else {
                                 continue;
                             };
-                            if place.holds(drawn) && !mixed.iter().any(|under| under.meets(drawn)) {
+                            let later = own_mixed.iter().filter(|(at, _)| *at > index);
+                            let mut readers = mixed.iter().chain(later.map(|(_, reached)| reached));
+                            if place.holds(drawn) && !readers.any(|under| under.meets(drawn)) {
                                 glyph.set_page(striped);
                                 self.takes_stripes = true;
                             }
@@ -306,6 +316,40 @@ impl DrawSegment {
                 _ => {}
             }
         }
+    }
+
+    /// Whether a box of the segment is where its pixels are: not in a turned attachment.
+    fn is_in_the_root(&self) -> bool {
+        self.attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    }
+
+    /// Each run that makes a channel from all three of what it is drawn on, by its place in the
+    /// segment, with the pixels it reads. Images and programs over a shape are the draws of a
+    /// segment that can: any other shape in such a mode is a [`DrawItem::AdvancedShape`].
+    fn mixing_runs(&self) -> impl Iterator<Item = (usize, PixelBox)> + '_ {
+        let in_the_root = self.is_in_the_root();
+        self.runs.iter().enumerate().filter_map(move |(at, run)| {
+            let DrawRun::ShaderFill(range) = &run.kind else {
+                return None;
+            };
+            let mixes =
+                (self.shader_fills[range.clone()].iter()).any(|fill| mixes_channels(fill.blend));
+            mixes.then(|| {
+                let reached = if in_the_root {
+                    self.ink_of(&run.kind)
+                } else {
+                    PixelBox::EVERYWHERE
+                };
+                (at, reached)
+            })
+        })
+    }
+
+    /// The pixels [`Self::mixing_runs`] read; `None` without one.
+    fn reach_of_mixed_channels(&self) -> Option<PixelBox> {
+        self.mixing_runs()
+            .map(|(_, reached)| reached)
+            .reduce(PixelBox::union)
     }
 
     /// Whether a draw of `run` can leave an opaque destination translucent.

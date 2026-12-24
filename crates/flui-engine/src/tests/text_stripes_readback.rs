@@ -20,7 +20,7 @@ use flui_painting::{
     glyphs::{FontRasterizer, GlyphRasterizer},
     paint::{
         BlendMode, BlurStyle, ColorMatrix, FilterAmount, FilterLength, Image, ImageFilter,
-        MaskFilter, Paint, Path, Shader, TileMode,
+        ImageShader, MaskFilter, Paint, Path, Shader, TileMode,
     },
     styling::{Color, LinearGradient, OpaqueColor},
     testing::colrv1_gradient_font,
@@ -351,6 +351,13 @@ fn in_mode(mode: BlendMode) -> Paint {
     Paint::fill(Color::rgb(90, 120, 60)).with_blend_mode(mode)
 }
 
+/// An image tiled over a shape in `Hue`, which stays among the draws of its segment.
+fn image_in_hue() -> Paint {
+    let image = Image::from_rgba8(2, 2, [90, 120, 60, 255].repeat(4));
+    let tiled = ImageShader::from_image(image, TileMode::Repeat, TileMode::Repeat);
+    in_mode(BlendMode::Hue).with_shader(Shader::image(tiled))
+}
+
 /// The text painted twice, a pixel apart: a group of it is not folded into its draws.
 fn doubled(canvas: &mut Canvas, text: &dyn Fn(&mut Canvas)) {
     text(canvas);
@@ -595,6 +602,12 @@ fn opaque_places() -> Vec<Case> {
         case("text over a shape in Hue", opaque(), Stripes, |page| {
             page.picture(|canvas, text| {
                 canvas.draw_rect(card(), &in_mode(BlendMode::Hue));
+                text(canvas);
+            });
+        }),
+        case("text over an image in Hue", opaque(), Stripes, |page| {
+            page.picture(|canvas, text| {
+                canvas.draw_rect(card(), &image_in_hue());
                 text(canvas);
             });
         }),
@@ -862,6 +875,41 @@ fn other_places() -> Vec<Case> {
                 canvas.draw_rect(card(), &in_mode(BlendMode::Hue));
             });
         }),
+        case("text under an image in Hue", opaque(), Grays, |page| {
+            page.picture(|canvas, text| {
+                text(canvas);
+                canvas.draw_rect(card(), &image_in_hue());
+            });
+        }),
+        case(
+            "text in a group under an image in Hue",
+            opaque(),
+            Grays,
+            |page| {
+                page.picture(|canvas, text| {
+                    canvas.save_layer_alpha(Some(card()), 200);
+                    canvas.draw_rect(card(), &paper());
+                    doubled(canvas, text);
+                    canvas.restore();
+                    canvas.draw_rect(card(), &image_in_hue());
+                });
+            },
+        ),
+        case(
+            "text in a group that an image in Hue ends",
+            opaque(),
+            Grays,
+            |page| {
+                page.picture(|canvas, text| {
+                    canvas.save_layer_alpha(Some(card()), 200);
+                    canvas.draw_rect(card(), &paper());
+                    doubled(canvas, text);
+                    canvas.draw_rect(chip(), &in_mode(BlendMode::Hue));
+                    canvas.draw_rect(card(), &image_in_hue());
+                    canvas.restore();
+                });
+            },
+        ),
         case("a turned text", opaque(), Grays, |page| {
             page.picture(|canvas, text| {
                 canvas.rotate(0.1);
