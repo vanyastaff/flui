@@ -79,10 +79,10 @@ scissor, lies inside the opaque place takes them; any other is drawn from green.
   anew, so each `PartialRectRun` is walked by itself and begins with its rectangle. A glyph is asked for by
   its part on the target, so one across the window's edge is no different;
 - gains each filled box in an opaque solid colour that stands upright, cut by its scissor. Of a box with
-  rounded corners it gains the box that touches each corner's arc at its middle, 0.293 of the radius in
-  from each side; one with elliptical corners adds nothing. A box under a rounded
-  clip its instance names (`ClipForm::Slot`) adds what the clip holds of it whole (`ClipSlot::part_held`), and
-  one under a mask (`ClipForm::Mask`, asked of the run, since the instance does not tell) nothing;
+  rounded corners it gains the box that touches each corner's arc at its middle, 0.293 of the radius in from
+  each side; one with elliptical corners adds nothing. A box under a rounded clip its instance names
+  (`ClipForm::Slot`) adds what the clip holds of it whole (`ClipSlot::part_held`), and one under a mask
+  (`ClipForm::Mask`, asked of the run, since the instance does not tell) nothing;
 - loses the reach of what may lower the destination's alpha: a draw or a group in a blend mode of the
   classes `Replacing` and `Masking`, in `DstOut` or `Xor`. A backdrop filter works on a copy and composites
   it in its own mode, so frosted glass over an opaque card leaves the card opaque. An opaque box painted over
@@ -95,11 +95,11 @@ The walk also knows how a target is shown, since it reads the frame's own list. 
 input of an image filter, a surface of a 3D scene or a mesh, a group with filters, and a group composited in
 `Hue`, `Saturation`, `Color` or `Luminosity`, which compute one channel from the three. Any other group is
 composited one to one on whole pixels and its opacity weighs all channels alike, so inside it the rule is the
-same. What a later draw of the same target reads is asked first: a glyph that meets the reach of a
-backdrop filter other than a plain blur, or of a shape in one of those four modes, is grayscale. The reach
-of a filter is what it writes and what its chain reads to write it, so a magnifier reaches the text under
-its lens and the text it shows there. A plain
-blur keeps each stripe's share of the light and spreads it over pixels, so text under it may keep its stripes.
+same. What a later draw of the same target reads is asked first: a glyph that meets the reach of a backdrop
+filter other than a plain blur, or of a shape in one of those four modes, is grayscale. The reach of a filter
+is what it writes and what its chain reads to write it, so a magnifier reaches the text under its lens and the
+text it shows there. A plain blur keeps each stripe's share of the light and spreads it over pixels, so text
+under it may keep its stripes.
 
 A kept recording holds the glyphs with stripes and no choice: each frame that splices it chooses anew.
 `AmbientKey` says whether a recording was made for stripes, so a window that moves to another kind of
@@ -110,9 +110,9 @@ display records its text once more.
 In a segment with a glyph that takes stripes, every glyph is drawn by the pipelines' striped twin, which
 writes the colour and, as the second source, the alpha times the coverage by channel; the blend stage
 multiplies the two (`Src1`, `OneMinusSrc1`), as it multiplies by the alpha without stripes, so a colour wider
-than sRGB meets a target of whole numbers in the same way. A
-grayscale glyph, a colour image and a distance field write one value three times, which is what they
-blended before. So a run is one draw, whatever its colours and places.
+than sRGB meets a target of whole numbers in the same way. A grayscale glyph, a colour image and a distance
+field write one value three times, which is what they blended before. So a run is one draw, whatever its
+colours and places.
 
 `Glyph`, `GlyphUnclipped` and `GlyphGradient` have a twin in each pass they have a pipeline in, and the two
 compact ones of the early-Z pass have one: eleven. They are built ahead of the frame (ADR-0513) once a window
@@ -177,16 +177,16 @@ snapshot of a window is a copy of the image it shows, stripes and all.
   under a rounded clip and across its curve, a card under one, a hole closed again, a group with a background,
   a filtered backdrop and a magnifier beside the text, frosted glass on a card under the text, a plain blur
   over the text, a pass of four samples, a gradient that keeps the alpha, a colour outside of sRGB, a glyph
-  across the window's edge, and of two glyphs the one that is not across the card's edge. Grays: a transparent window, a translucent
-  card, a ring, a rounded clip's corner over a card, a card under two such clips and under a path clip, a hole cut by `Clear`, by a gradient, an image,
-  a path, a mesh, a blurred path, a backdrop and a group, text that a dilation, a blur before a colour matrix
-  or a magnifier reads from beside it, a
-  group without a background, one in `Hue`, a filtered one, a blurred one, text under a colour backdrop filter
-  and under a shape in `Hue`, a turned text. The text's channels lie in three rows of the correction.
+  across the window's edge, and of two glyphs the one that is not across the card's edge. Grays: a transparent
+  window, a translucent card, a ring, a rounded clip's corner over a card, a card under two such clips and
+  under a path clip, a hole cut by `Clear`, by a gradient, an image, a path, a mesh, a blurred path, a
+  backdrop and a group, text that a dilation, a blur before a colour matrix or a magnifier reads from beside
+  it, a group without a background, one in `Hue`, a filtered one, a blurred one, text under a colour backdrop
+  filter and under a shape in `Hue`, a turned text. The text's channels lie in three rows of the correction.
 - `each_glyph_shader_draws_the_stripes`: the five pipelines, each by its name, two with a clip across the glyph.
 - `a_partial_frame_draws_text_as_the_whole_frame_does`, on an opaque window and on a transparent one.
-- `the_grays_of_a_striped_window_are_those_of_any`: a turned text, a shadow, a colour glyph and a
-  colour outside of sRGB, within one step.
+- `the_grays_of_a_striped_window_are_those_of_any`: a turned text, a shadow, a colour glyph and a colour
+  outside of sRGB, within one step.
 - `a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in`: nothing is rasterized again.
 - `a_format_without_stripes_builds_no_twin`, and `a_window_is_ordered_the_pipelines_of_its_displays_stripes`.
 - Runs on Windows, a drag of the window's edge among them, on X11 and on Wayland with a real panel: the row

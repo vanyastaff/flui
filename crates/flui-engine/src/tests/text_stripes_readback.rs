@@ -19,8 +19,8 @@ use flui_painting::{
     BlurSigma, Canvas, FontCollection, ShapedParagraph,
     glyphs::{FontRasterizer, GlyphRasterizer},
     paint::{
-        BlendMode, BlurStyle, ColorMatrix, Image, ImageFilter, MaskFilter, Paint, Path, Shader,
-        TileMode,
+        BlendMode, BlurStyle, ColorMatrix, FilterAmount, FilterLength, Image, ImageFilter,
+        MaskFilter, Paint, Path, Shader, TileMode,
     },
     styling::{Color, LinearGradient, OpaqueColor},
     testing::colrv1_gradient_font,
@@ -356,7 +356,7 @@ fn doubled(canvas: &mut Canvas, text: &dyn Fn(&mut Canvas)) {
 }
 
 fn shifted_hues() -> ImageFilter {
-    ImageFilter::matrix(ColorMatrix::hue_rotate(90.0))
+    ImageFilter::matrix(ColorMatrix::hue_rotate(FilterAmount::new(90.0)))
 }
 
 /// What a page shows of its text on a display with stripes.
@@ -394,7 +394,7 @@ fn case(name: &'static str, background: SceneBackground, shown: Shown, paint: Pa
 }
 
 fn blurred(tile_mode: TileMode) -> ImageFilter {
-    ImageFilter::blur_with_tile_mode(1.0, 1.0, tile_mode)
+    ImageFilter::blur_with_tile_mode(FilterLength::new(1.0), FilterLength::new(1.0), tile_mode)
 }
 
 /// Filters what lies in `bounds` and composites it there in `mode`.
@@ -714,12 +714,20 @@ fn other_places() -> Vec<Case> {
         case("text a dilation reads", opaque(), Grays, |page| {
             page.picture(|canvas, text| text(canvas));
             let beside = Rect::from_ltrb(50.0, 0.0, 96.0, 96.0);
-            frost(page, ImageFilter::dilate(8.0), BlendMode::SrcOver, beside);
+            frost(
+                page,
+                ImageFilter::dilate(FilterLength::new(8.0)),
+                BlendMode::SrcOver,
+                beside,
+            );
         }),
         case("text blurred and shifted in hue", opaque(), Grays, |page| {
             page.picture(|canvas, text| text(canvas));
             let beside = Rect::from_ltrb(50.0, 0.0, 96.0, 96.0);
-            let filter = ImageFilter::Compose(vec![ImageFilter::blur(4.0), shifted_hues()]);
+            let filter = ImageFilter::Compose(vec![
+                ImageFilter::blur(FilterLength::new(4.0)),
+                shifted_hues(),
+            ]);
             frost(page, filter, BlendMode::SrcOver, beside);
         }),
         case("text a magnifier reads", opaque(), Grays, |page| {
@@ -777,7 +785,9 @@ fn other_places() -> Vec<Case> {
             },
         ),
         case("a blurred group", opaque(), Grays, |page| {
-            page.open(ImageFilterLayer::new(ImageFilter::blur(1.0)));
+            page.open(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                1.0,
+            ))));
             page.picture(|canvas, text| {
                 canvas.draw_rect(card(), &paper());
                 text(canvas);

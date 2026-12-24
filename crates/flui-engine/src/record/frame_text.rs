@@ -138,7 +138,7 @@ fn reach_of_mixed_channels(item: &DrawItem) -> Option<PixelBox> {
         DrawItem::PathShadow(shadow) => of_mode(shadow.blend_mode, PixelBox::EVERYWHERE),
         DrawItem::Backdrop(op) => {
             let keeps_apart = |pass: &ImageFilterPass| match pass {
-                ImageFilterPass::Identity | ImageFilterPass::Blur { .. } => true,
+                ImageFilterPass::Blur { .. } => true,
                 ImageFilterPass::Morph { .. }
                 | ImageFilterPass::Lut(_)
                 | ImageFilterPass::ColorMatrix(_)
