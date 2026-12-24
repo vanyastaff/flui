@@ -238,8 +238,7 @@ const CASES: [Case; 13] = [
             &Paint::fill(Color::BLACK).with_shader(Shader::linear_gradient(
                 Offset::new(300.0, 60.0),
                 Offset::new(390.0, 130.0),
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
             )),
         );
@@ -251,8 +250,7 @@ const CASES: [Case; 13] = [
             &shaded(Shader::radial_gradient(
                 Offset::new(330.0, 80.0),
                 50.0,
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
                 None,
                 None,
@@ -265,8 +263,7 @@ const CASES: [Case; 13] = [
             &wedge(Rect::from_xywh(300.0, 60.0, 90.0, 70.0)),
             &shaded(Shader::sweep_gradient(
                 Offset::new(330.0, 80.0),
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
                 0.0,
                 std::f64::consts::TAU,

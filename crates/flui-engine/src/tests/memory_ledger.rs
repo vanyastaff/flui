@@ -173,7 +173,7 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     let gradient = Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(256.0, 256.0),
-        vec![Color::RED, Color::GREEN, Color::BLUE],
+        [Color::RED, Color::GREEN, Color::BLUE],
     );
     base_canvas.draw_rect(
         Rect::from_xywh(0.0, 160.0, 256.0, 128.0),

@@ -370,7 +370,7 @@ impl Color {
     }
 
     /// Admit extended-range colour channels and a normalized alpha.
-    fn from_extended_rgba(rgba: [f32; 4]) -> Self {
+    pub(super) fn from_extended_rgba(rgba: [f32; 4]) -> Self {
         let [r, g, b, a] = rgba;
         Self {
             r: extended(r),
@@ -966,12 +966,17 @@ impl Color {
         Self::from_extended_rgba([snapped(r), snapped(g), snapped(b), alpha])
     }
 
-    /// A mix of `from` and `to` converted from Oklab, each channel clipped to the range
-    /// `0.0..=1.0` and the two endpoints span together.
-    fn from_oklab_between(lab: Oklab, alpha: f32, from: Color, to: Color) -> Self {
+    /// A mix of `from` and `to` converted from Oklab and [clipped between](Self::clipped_between)
+    /// them.
+    pub(super) fn from_oklab_between(lab: Oklab, alpha: f32, from: Color, to: Color) -> Self {
         let converted = color::AlphaColor::<color::Oklab>::new([lab.l, lab.a, lab.b, alpha])
             .convert::<color::Srgb>();
-        let [r, g, b, alpha] = converted.components;
+        Self::clipped_between(converted.components, from, to)
+    }
+
+    /// The mix `[r, g, b, alpha]` of `from` and `to`, each colour channel clipped to the range
+    /// `0.0..=1.0` and the two colours span together (ADR-0470 §1).
+    pub(super) fn clipped_between([r, g, b, alpha]: [f32; 4], from: Color, to: Color) -> Self {
         let between = |channel: f32, low: f32, high: f32| {
             // NaN reads as zero, as everywhere a colour is admitted.
             let channel = if channel.is_nan() { 0.0 } else { channel };
@@ -1033,49 +1038,6 @@ impl Color {
         };
         // Direct division above avoids overflowing 1/alpha for subnormal alpha.
         Color::from_oklab_extended(lab, alpha)
-    }
-
-    /// Samples a multi-stop color ramp at position `t` (clamped to
-    /// `0.0..=1.0`), like evaluating a gradient.
-    ///
-    /// `stops` are `(color, position)` pairs sorted by ascending position.
-    /// Returns `Color::TRANSPARENT` for an empty slice, and the nearest
-    /// endpoint color when `t` falls outside the stop range.
-    #[must_use]
-    #[inline]
-    pub fn lerp_multi_stop(stops: &[(Color, f32)], t: f32) -> Color {
-        if stops.is_empty() {
-            return Color::TRANSPARENT;
-        }
-
-        if stops.len() == 1 {
-            return stops[0].0;
-        }
-
-        let t = t.clamp(0.0, 1.0);
-
-        // Binary search for the interval containing t — O(log n) vs O(n) linear scan.
-        // partition_point returns the first index where stop > t,
-        // so the bracket is [idx-1, idx].
-        let idx = stops.partition_point(|&(_, stop)| stop <= t);
-
-        if idx == 0 {
-            return stops[0].0;
-        }
-        if idx >= stops.len() {
-            return stops[stops.len() - 1].0;
-        }
-
-        let (color1, stop1) = stops[idx - 1];
-        let (color2, stop2) = stops[idx];
-
-        let range = stop2 - stop1;
-        if range.abs() < f32::EPSILON {
-            return color1;
-        }
-
-        let local_t = (t - stop1) / range;
-        Color::lerp(color1, color2, f64::from(local_t))
     }
 
     /// Composites `self` (the **source**) over `dst` (the **destination**)

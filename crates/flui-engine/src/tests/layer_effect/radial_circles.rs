@@ -1,5 +1,6 @@
 //! Two-circle witnesses use points on independently chosen circles, not a CPU quadratic solver.
 use super::*;
+use crate::tests::support::straight_srgb;
 use flui_painting::{
     Alignment,
     styling::DecorationPaintOptions,
@@ -16,8 +17,7 @@ fn radial(
     Shader::RadialGradient {
         center,
         radius,
-        colors: vec![Color::RED, Color::BLUE],
-        stops: None,
+        ramp: straight_srgb([Color::RED, Color::BLUE]),
         focal,
         focal_radius,
         tile_mode,
@@ -183,12 +183,10 @@ pub(super) fn decoration_preserves_both_circles(renderer: &HeadlessRenderer) {
     let gradient = RadialGradient::new(
         Alignment::new(0.03125, 0.03125),
         0.5,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
-        Some(Alignment::new(-0.46875, 0.03125)),
-        Some(0.125),
-    );
+        straight_srgb([Color::RED, Color::BLUE]),
+    )
+    .focal(Alignment::new(-0.46875, 0.03125))
+    .focal_radius(0.125);
     let decoration = BoxDecoration::with_gradient(Gradient::Radial(gradient));
     let mut canvas = Canvas::new();
     decoration.paint(

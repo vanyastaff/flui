@@ -4,40 +4,15 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use crate::{
     paint::{Image, TileMode},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 use flui_foundation::{AtomicIdMint, geometry::Offset};
 
 static FRAGMENT_PROGRAM_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
-/// Interpolation color space for multi-stop gradients.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "every shader backend encodes each gradient interpolation space"
-)]
-pub enum GradientColorSpace {
-    /// Gamma-encoded sRGB interpolation without premultiplication (legacy CSS
-    /// / Skia default): a stop's colour channels interpolate as they are,
-    /// whatever its alpha, so a transparent stop's colour shows in the ramp
-    /// toward it.
-    #[default]
-    Srgb,
-    /// Physically linear sRGB light interpolation (premultiplied alpha).
-    LinearSrgb,
-    /// Perceptually uniform Oklab interpolation (CSS Color 4, premultiplied alpha).
-    Oklab,
-}
-
 /// A shader (or gradient) to use when filling a shape.
 ///
-/// A gradient's colours meet the rule [`Shader::check_stops`] states: at
-/// least one colour, and `stops`, when given, one position per colour that
-/// never decreases. A position outside `0.0..=1.0` is clamped to it, and
-/// `None` spaces the colours evenly. A draw whose gradient breaks the rule is
-/// refused when it is recorded and counted in
-/// [`RefusedOps::gradients`](crate::RefusedOps::gradients). The paint's
+/// A gradient's colours, their places and how they blend are its [`ColorRamp`]. The paint's
 /// alpha scales a gradient's, an image's and a fragment program's colours
 /// ([`Paint::color`](crate::paint::Paint::color)); a solid shader supplies its
 /// whole colour, its alpha included.
@@ -45,14 +20,13 @@ pub enum GradientColorSpace {
 /// # Examples
 ///
 /// ```
-/// use flui_painting::{paint::Shader, styling::Color};
+/// use flui_painting::{paint::{Shader, TileMode}, styling::Color};
 ///
 /// let shader = Shader::linear_gradient(
 ///     flui_foundation::geometry::Offset::ZERO,
 ///     flui_foundation::geometry::Offset::new(100.0, 100.0),
-///     vec![Color::RED, Color::BLUE],
-///     None,
-///     flui_painting::paint::TileMode::Clamp,
+///     [Color::RED, Color::BLUE],
+///     TileMode::Clamp,
 /// );
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -65,10 +39,8 @@ pub enum Shader {
         from: Offset<f64>,
         /// The ending point of the gradient.
         to: Offset<f64>,
-        /// The colors in the gradient.
-        colors: Vec<Color>,
-        /// Optional color stops (0.0 to 1.0).
-        stops: Option<Vec<f64>>,
+        /// The colours from `from` to `to`.
+        ramp: ColorRamp,
         /// How to tile the gradient.
         tile_mode: TileMode,
     },
@@ -79,10 +51,8 @@ pub enum Shader {
         center: Offset<f64>,
         /// The radius of the gradient.
         radius: f64,
-        /// The colors in the gradient.
-        colors: Vec<Color>,
-        /// Optional color stops (0.0 to 1.0).
-        stops: Option<Vec<f64>>,
+        /// The colours from the focal circle, or the center, out to `radius`.
+        ramp: ColorRamp,
         /// How to tile the gradient.
         tile_mode: TileMode,
         /// Optional focal point.
@@ -95,10 +65,8 @@ pub enum Shader {
     SweepGradient {
         /// The center of the gradient.
         center: Offset<f64>,
-        /// The colors in the gradient.
-        colors: Vec<Color>,
-        /// Optional color stops (0.0 to 1.0).
-        stops: Option<Vec<f64>>,
+        /// The colours from `start_angle` to `end_angle`.
+        ramp: ColorRamp,
         /// How to tile the gradient.
         tile_mode: TileMode,
         /// The angle the gradient starts at, in radians clockwise from the
@@ -120,14 +88,6 @@ pub enum Shader {
     /// An image shader.
     Image(ImageShader),
 
-    /// A gradient evaluated in an explicit perceptual or linear color space.
-    InColorSpace {
-        /// Underlying linear, radial, or sweep gradient.
-        shader: ColorSpaceGradient,
-        /// Interpolation space for stop blending.
-        color_space: GradientColorSpace,
-    },
-
     /// A validated user-supplied WGSL fragment shader with typed uniform data.
     Fragment(FragmentShader),
 }
@@ -139,15 +99,13 @@ impl Shader {
     pub fn linear_gradient(
         from: Offset<f64>,
         to: Offset<f64>,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
+        ramp: impl Into<ColorRamp>,
         tile_mode: TileMode,
     ) -> Self {
         Shader::LinearGradient {
             from,
             to,
-            colors,
-            stops,
+            ramp: ramp.into(),
             tile_mode,
         }
     }
@@ -158,8 +116,7 @@ impl Shader {
     pub fn radial_gradient(
         center: Offset<f64>,
         radius: f64,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
+        ramp: impl Into<ColorRamp>,
         tile_mode: TileMode,
         focal: Option<Offset<f64>>,
         focal_radius: Option<f64>,
@@ -167,8 +124,7 @@ impl Shader {
         Shader::RadialGradient {
             center,
             radius,
-            colors,
-            stops,
+            ramp: ramp.into(),
             tile_mode,
             focal,
             focal_radius,
@@ -180,16 +136,14 @@ impl Shader {
     #[must_use]
     pub fn sweep_gradient(
         center: Offset<f64>,
-        colors: Vec<Color>,
-        stops: Option<Vec<f64>>,
+        ramp: impl Into<ColorRamp>,
         tile_mode: TileMode,
         start_angle: f64,
         end_angle: f64,
     ) -> Self {
         Shader::SweepGradient {
             center,
-            colors,
-            stops,
+            ramp: ramp.into(),
             tile_mode,
             start_angle,
             end_angle,
@@ -210,133 +164,36 @@ impl Shader {
         Shader::Image(shader)
     }
 
-    /// Creates a simple linear gradient with default settings.
-    ///
-    /// This is a convenience method that creates a linear gradient with:
-    /// - No color stops (colors evenly distributed)
-    /// - TileMode::Clamp (no repeating)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_foundation::geometry::Offset;
-    /// use flui_painting::{paint::Shader, styling::Color};
-    ///
-    /// let shader = Shader::simple_linear(
-    ///     Offset::ZERO,
-    ///     Offset::new(100.0, 0.0),
-    ///     vec![Color::RED, Color::BLUE],
-    /// );
-    /// ```
+    /// Creates a linear gradient whose end colours go on beyond `from` and `to`.
     #[inline]
     #[must_use]
-    pub fn simple_linear(from: Offset<f64>, to: Offset<f64>, colors: Vec<Color>) -> Self {
-        Self::linear_gradient(from, to, colors, None, TileMode::Clamp)
+    pub fn simple_linear(from: Offset<f64>, to: Offset<f64>, ramp: impl Into<ColorRamp>) -> Self {
+        Self::linear_gradient(from, to, ramp, TileMode::Clamp)
     }
 
-    /// Creates a simple radial gradient with default settings.
-    ///
-    /// This is a convenience method that creates a radial gradient with:
-    /// - No color stops (colors evenly distributed)
-    /// - No focal point
-    /// - TileMode::Clamp (no repeating)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_foundation::geometry::Offset;
-    /// use flui_painting::{paint::Shader, styling::Color};
-    ///
-    /// let shader = Shader::simple_radial(
-    ///     Offset::new(50.0, 50.0),
-    ///     25.0,
-    ///     vec![Color::RED, Color::BLUE],
-    /// );
-    /// ```
+    /// Creates a radial gradient from `center`, whose last colour goes on beyond `radius`.
     #[inline]
     #[must_use]
-    pub fn simple_radial(center: Offset<f64>, radius: f64, colors: Vec<Color>) -> Self {
-        Self::radial_gradient(center, radius, colors, None, TileMode::Clamp, None, None)
+    pub fn simple_radial(center: Offset<f64>, radius: f64, ramp: impl Into<ColorRamp>) -> Self {
+        Self::radial_gradient(center, radius, ramp, TileMode::Clamp, None, None)
     }
 
-    /// Creates a simple sweep (conic) gradient with default settings.
-    ///
-    /// This is a convenience method that creates a full 360° sweep gradient
-    /// with:
-    /// - No color stops (colors evenly distributed)
-    /// - Full rotation (0 to 2π radians)
-    /// - TileMode::Clamp (no repeating)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use flui_foundation::geometry::Offset;
-    /// use flui_painting::{paint::Shader, styling::Color};
-    ///
-    /// let shader = Shader::simple_sweep(
-    ///     Offset::new(50.0, 50.0),
-    ///     vec![Color::RED, Color::GREEN, Color::BLUE],
-    /// );
-    /// ```
+    /// Creates a sweep (conic) gradient of one turn around `center`.
     #[inline]
     #[must_use]
-    pub fn simple_sweep(center: Offset<f64>, colors: Vec<Color>) -> Self {
-        Self::sweep_gradient(
-            center,
-            colors,
-            None,
-            TileMode::Clamp,
-            0.0,
-            std::f64::consts::TAU,
-        )
+    pub fn simple_sweep(center: Offset<f64>, ramp: impl Into<ColorRamp>) -> Self {
+        Self::sweep_gradient(center, ramp, TileMode::Clamp, 0.0, std::f64::consts::TAU)
     }
 
-    /// Returns the number of colors in this shader.
+    /// The colours along a gradient; `None` for a shader that is none.
     #[inline]
     #[must_use]
-    pub fn color_count(&self) -> usize {
-        match self.unwrap_color_space().0 {
-            Shader::LinearGradient { colors, .. }
-            | Shader::RadialGradient { colors, .. }
-            | Shader::SweepGradient { colors, .. } => colors.len(),
-            Shader::Solid { .. } => 1,
-            Shader::Image(_) | Shader::Fragment(_) => 0,
-            Shader::InColorSpace { .. } => {
-                unreachable!("ColorSpaceGradient holds only a flat gradient")
-            }
-        }
-    }
-
-    /// Evaluate a gradient's color stops in `color_space` (`Srgb`, `LinearSrgb`, or `Oklab`).
-    #[must_use]
-    pub fn with_color_space(self, color_space: GradientColorSpace) -> Self {
-        let base = match self {
-            Shader::InColorSpace { shader, .. } => shader.into_shader(),
-            other => other,
-        };
-        if color_space == GradientColorSpace::Srgb {
-            return base;
-        }
-        match base {
-            Shader::LinearGradient { .. }
-            | Shader::RadialGradient { .. }
-            | Shader::SweepGradient { .. } => Shader::InColorSpace {
-                shader: ColorSpaceGradient(Box::new(base)),
-                color_space,
-            },
-            other => other,
-        }
-    }
-
-    /// Unwrap an optional [`Shader::InColorSpace`] wrapper into `(inner_shader, color_space)`.
-    #[must_use]
-    pub fn unwrap_color_space(&self) -> (&Self, GradientColorSpace) {
+    pub fn ramp(&self) -> Option<&ColorRamp> {
         match self {
-            Shader::InColorSpace {
-                shader,
-                color_space,
-            } => (shader.as_shader(), *color_space),
-            other => (other, GradientColorSpace::Srgb),
+            Shader::LinearGradient { ramp, .. }
+            | Shader::RadialGradient { ramp, .. }
+            | Shader::SweepGradient { ramp, .. } => Some(ramp),
+            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => None,
         }
     }
 
@@ -346,170 +203,6 @@ impl Shader {
     pub fn fragment(shader: FragmentShader) -> Self {
         Shader::Fragment(shader)
     }
-
-    /// Checks the rule a gradient's colours and stops follow: at least one
-    /// colour, and `stops`, when given, one position per colour, none below
-    /// any finite position before it. A shader that is not a gradient passes.
-    ///
-    /// The fields are public and deserialize, so no constructor can hold the
-    /// rule; a canvas checks it when it records a draw, and the engine when
-    /// it admits a gradient for a draw or a shader mask. A non-finite
-    /// position is the finiteness check's, not this rule's: it compares
-    /// below nothing and passes here.
-    ///
-    /// # Errors
-    ///
-    /// The first way the gradient breaks the rule.
-    pub fn check_stops(&self) -> Result<(), GradientStopsError> {
-        let (colors, stops) = match self.unwrap_color_space().0 {
-            Shader::LinearGradient { colors, stops, .. }
-            | Shader::RadialGradient { colors, stops, .. }
-            | Shader::SweepGradient { colors, stops, .. } => (colors, stops.as_deref()),
-            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => return Ok(()),
-            Shader::InColorSpace { .. } => {
-                unreachable!("ColorSpaceGradient holds only a flat gradient")
-            }
-        };
-        if colors.is_empty() {
-            return Err(GradientStopsError::NoColors);
-        }
-        let Some(stops) = stops else {
-            return Ok(());
-        };
-        if stops.len() != colors.len() {
-            return Err(GradientStopsError::CountMismatch {
-                colors: colors.len(),
-                stops: stops.len(),
-            });
-        }
-        let mut highest: Option<f64> = None;
-        for (index, &position) in stops.iter().enumerate() {
-            if highest.is_some_and(|before| position < before) {
-                return Err(GradientStopsError::OutOfOrder { index });
-            }
-            if position.is_finite() {
-                highest = Some(position);
-            }
-        }
-        Ok(())
-    }
-}
-
-/// A flat linear, radial or sweep gradient carried inside [`Shader::InColorSpace`].
-///
-/// Holds one non-wrapped gradient so [`Shader`] cannot nest `InColorSpace`
-/// wrappers or wrap a non-gradient shader, in Rust or on deserialization.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
-pub struct ColorSpaceGradient(Box<Shader>);
-
-impl ColorSpaceGradient {
-    /// Wraps `shader` when it is a linear, radial or sweep gradient (unwrapping
-    /// an existing [`Shader::InColorSpace`] first); returns `None` for solid,
-    /// image and fragment shaders.
-    #[must_use]
-    pub fn try_new(shader: Shader) -> Option<Self> {
-        let base = match shader {
-            Shader::InColorSpace { shader, .. } => *shader.0,
-            other => other,
-        };
-        match base {
-            Shader::LinearGradient { .. }
-            | Shader::RadialGradient { .. }
-            | Shader::SweepGradient { .. } => Some(Self(Box::new(base))),
-            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => None,
-            Shader::InColorSpace { .. } => {
-                unreachable!("ColorSpaceGradient holds only a flat gradient")
-            }
-        }
-    }
-
-    /// Returns the underlying linear, radial or sweep gradient.
-    #[inline]
-    #[must_use]
-    pub fn as_shader(&self) -> &Shader {
-        &self.0
-    }
-
-    /// Consumes the wrapper and returns the underlying gradient.
-    #[inline]
-    #[must_use]
-    pub fn into_shader(self) -> Shader {
-        *self.0
-    }
-}
-
-impl AsRef<Shader> for ColorSpaceGradient {
-    #[inline]
-    fn as_ref(&self) -> &Shader {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for ColorSpaceGradient {
-    type Target = Shader;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for ColorSpaceGradient {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        std::thread_local! {
-            static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        }
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                ACTIVE.with(|active| active.set(false));
-            }
-        }
-        if ACTIVE.with(|active| active.replace(true)) {
-            return Err(serde::de::Error::custom(
-                "nested Shader::InColorSpace is not allowed",
-            ));
-        }
-        let _reset = Reset;
-        let inner = Shader::deserialize(deserializer)?;
-        match inner {
-            Shader::LinearGradient { .. }
-            | Shader::RadialGradient { .. }
-            | Shader::SweepGradient { .. } => Ok(Self(Box::new(inner))),
-            _ => Err(serde::de::Error::custom(
-                "Shader::InColorSpace expects a linear, radial or sweep gradient",
-            )),
-        }
-    }
-}
-
-/// How a gradient breaks the rule [`Shader::check_stops`] states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum GradientStopsError {
-    /// The gradient has no colour.
-    #[error("a gradient has no colour")]
-    NoColors,
-    /// `stops` names a position count other than the colour count.
-    #[error("a gradient has {colors} colours and {stops} stops")]
-    CountMismatch {
-        /// The colours the gradient has.
-        colors: usize,
-        /// The positions `stops` names.
-        stops: usize,
-    },
-    /// A position lies below a stop before it.
-    #[error("gradient stop {index} lies below a stop before it")]
-    OutOfOrder {
-        /// The index of the stop that decreases.
-        index: usize,
-    },
 }
 
 /// A shader that tiles an image.

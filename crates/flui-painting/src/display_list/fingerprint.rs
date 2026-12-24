@@ -27,7 +27,7 @@ use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
 use crate::paint::{DashPattern, Image, ImageContent, ImageRange, ImageShader, Paint, Shader};
-use crate::styling::Color;
+use crate::styling::{Color, ColorRamp};
 
 impl DisplayList {
     /// A hash of what the list's commands draw, so two lists of one length
@@ -411,12 +411,14 @@ impl<S: Sink> Fingerprint<S> {
         }
     }
 
-    fn gradient(&mut self, colors: &[Color], stops: Option<&[f64]>) {
-        self.colors(Some(colors));
-        self.tag(&stops);
-        if let Some(stops) = stops {
-            self.f64s(stops);
+    fn ramp(&mut self, ramp: &ColorRamp) {
+        self.len(ramp.stops().len());
+        for stop in ramp.stops() {
+            self.f64(stop.at);
+            self.color(stop.color);
         }
+        self.tag(&ramp.color_space());
+        self.tag(&ramp.alpha());
     }
 
     fn shader(&mut self, shader: &Shader) {
@@ -425,27 +427,25 @@ impl<S: Sink> Fingerprint<S> {
             Shader::LinearGradient {
                 from,
                 to,
-                colors,
-                stops,
+                ramp,
                 tile_mode,
             } => {
                 self.offset(*from);
                 self.offset(*to);
-                self.gradient(colors, stops.as_deref());
+                self.ramp(ramp);
                 self.tag(tile_mode);
             }
             Shader::RadialGradient {
                 center,
                 radius,
-                colors,
-                stops,
+                ramp,
                 tile_mode,
                 focal,
                 focal_radius,
             } => {
                 self.offset(*center);
                 self.f64(*radius);
-                self.gradient(colors, stops.as_deref());
+                self.ramp(ramp);
                 self.tag(tile_mode);
                 self.tag(focal);
                 if let Some(focal) = focal {
@@ -458,14 +458,13 @@ impl<S: Sink> Fingerprint<S> {
             }
             Shader::SweepGradient {
                 center,
-                colors,
-                stops,
+                ramp,
                 tile_mode,
                 start_angle,
                 end_angle,
             } => {
                 self.offset(*center);
-                self.gradient(colors, stops.as_deref());
+                self.ramp(ramp);
                 self.tag(tile_mode);
                 self.f64(*start_angle);
                 self.f64(*end_angle);
@@ -473,13 +472,6 @@ impl<S: Sink> Fingerprint<S> {
             Shader::Solid { color } => self.color(*color),
             Shader::Image(img) => {
                 self.image_shader(img);
-            }
-            Shader::InColorSpace {
-                shader,
-                color_space,
-            } => {
-                self.tag(color_space);
-                self.shader(shader);
             }
             Shader::Fragment(fragment) => {
                 self.bytes(fragment.program().wgsl_source().as_bytes());

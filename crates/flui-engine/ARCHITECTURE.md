@@ -887,8 +887,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **One lowering.** A gradient is `Paint::shader` on a fill or stroke; `DrawBatcher::dispatch_shader`
   carries the paint's blend mode, `anti_alias`, the transform and the four corner radii, and scales
   each gradient stop's alpha by `Paint::color`'s alpha (`a_gradient_paint_draws_at_its_paint_alpha`;
-  `Shader::Solid` keeps its own RGBA). Every gradient passes `gradient_rule` (`Shader::check_stops`,
-  finite stops, valid radial circles and sweep angles) before any route draws it
+  `Shader::Solid` keeps its own RGBA). A gradient's stops are a `ColorRamp`, in order and one or more
+  by its type; `gradient_rule` (valid radial circles and sweep angles) passes before any route draws it
   ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md);
   `gradient_rrect_keeps_per_corner_radii`). A shader on a path, and on every closed form the
   rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`),
@@ -903,6 +903,15 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
   §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
   colour.
+- **A gradient blends as its ramp says.** A stop is stored in two texels: as `ColorRamp::encoded`
+  gives it, its components in the ramp's colour space, multiplied by the alpha where the ramp is
+  premultiplied, and then its place with its colour in straight sRGB. The fragment mixes two stops
+  and `decodeGradientColor` (`stops.wgsl`) turns the mix into straight sRGB, by the space in bits 2
+  and 3 of the gradient's flags and the alpha in bit 4 (`pack_gradient_flags`). An Oklab mix is
+  clipped to sRGB joined with the range of the two stops, as `ColorRamp::color_at` clips it
+  (`a_gradient_leaves_srgb_no_further_than_its_colors`); the mix of the other two spaces lies between
+  its stops. A box, a glyph and a mask read the same ramp the same way
+  (`a_gradient_blends_as_its_ramp_says`).
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
   fragment storage buffers), searched by a bounded binary search (`stops.wgsl`). A draw takes at
   most `MAX_GRADIENT_STOPS`; more is `PreparedResourceLimit`, never truncation, and a segment

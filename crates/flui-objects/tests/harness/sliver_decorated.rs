@@ -20,7 +20,7 @@ use flui_objects::{
     RenderSliverConstrainedCrossAxis, RenderSliverMainAxisGroup,
     RenderSliverPinnedPersistentHeader, RenderSliverToBoxAdapter, RenderViewport,
 };
-use flui_painting::paint::{Image, Shader, TileMode};
+use flui_painting::paint::{Image, Shader};
 use flui_painting::styling::{
     Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, BoxShadow, Color,
     DecorationImage, Gradient, LinearGradient,
@@ -218,9 +218,7 @@ pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
             let gradient = BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::new(
                 begin,
                 end,
-                vec![Color::WHITE, BLUE],
-                None,
-                TileMode::Clamp,
+                [Color::WHITE, BLUE],
             )));
             let run = scrolled(axis, pixels, gradient);
             let leading = at(axis, -pixels, CROSS / 2.0);

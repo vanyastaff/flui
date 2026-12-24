@@ -1691,8 +1691,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         .with_shader(Shader::linear_gradient(
             Offset::new(0.0, 0.0),
             Offset::new(32.0, 0.0),
-            vec![Color::RED, Color::BLUE],
-            None,
+            [Color::RED, Color::BLUE],
             TileMode::Clamp,
         ))
         .with_blend_mode(BlendMode::Multiply);
@@ -2851,8 +2850,12 @@ fn external_competing_recording_failures() {
             &Paint::fill(Color::RED).with_shader(Shader::LinearGradient {
                 from: flui_foundation::geometry::Offset::new(0.0, 0.0),
                 to: flui_foundation::geometry::Offset::new(64.0, 0.0),
-                colors: vec![Color::RED; crate::record::batches::MAX_GRADIENT_STOPS + 1],
-                stops: None,
+                ramp: flui_painting::styling::ColorRamp::try_even(vec![
+                    Color::RED;
+                    crate::record::batches::MAX_GRADIENT_STOPS
+                        + 1
+                ])
+                .expect("a ramp of one colour repeated"),
                 tile_mode: TileMode::Clamp,
             }),
         );

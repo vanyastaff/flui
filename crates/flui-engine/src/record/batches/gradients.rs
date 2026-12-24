@@ -300,56 +300,34 @@ fn packs_to_f32(value: f64) -> Result<(), crate::error::GeometryError> {
 }
 
 /// The one rule a gradient meets before any route draws it, whatever
-/// geometry it covers: its stops ([`Shader::check_stops`]), each stop
-/// position finite, a radial gradient's circles and a sweep's angles. A
+/// geometry it covers: a radial gradient's circles and a sweep's angles, since
+/// a ramp's stops hold by themselves ([`flui_painting::styling::ColorRamp`]). A
 /// shape's or a path's fill ([`DrawBatcher::dispatch_shader`]), a
 /// mask-blurred fill and a shader mask (`FramePainter::begin_shader_mask`)
 /// all admit a gradient through this rule, and [`validate_gradient_payload`]
 /// then packs the coordinates against the bounds drawn.
 /// A shader that is not a gradient passes.
 pub(crate) fn gradient_rule(shader: &Shader) -> Result<(), crate::error::GeometryError> {
-    use crate::error::GeometryError;
-    shader
-        .check_stops()
-        .map_err(|_| GeometryError::Unrepresentable {
-            context: "gradient stops",
-        })?;
-    let (shader, _) = shader.unwrap_color_space();
-    let stops = match shader {
-        Shader::LinearGradient { stops, .. } => stops,
+    match shader {
         Shader::RadialGradient {
             center,
             radius,
             focal,
             focal_radius,
-            stops,
             ..
-        } => {
-            radial_circles(
-                *center,
-                *radius,
-                focal.unwrap_or(*center),
-                focal_radius.unwrap_or(0.0),
-            )?;
-            stops
-        }
+        } => radial_circles(
+            *center,
+            *radius,
+            focal.unwrap_or(*center),
+            focal_radius.unwrap_or(0.0),
+        ),
         Shader::SweepGradient {
             start_angle,
             end_angle,
-            stops,
             ..
-        } => {
-            packed_sweep_angles(*start_angle, *end_angle)?;
-            stops
-        }
-        _ => return Ok(()),
-    };
-    if stops.iter().flatten().any(|position| !position.is_finite()) {
-        return Err(GeometryError::NonFinite {
-            context: "gradient stops",
-        });
+        } => packed_sweep_angles(*start_angle, *end_angle).map(|_| ()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 // Validate the payload before stop storage or a destination-read segment is admitted.
@@ -360,7 +338,6 @@ pub(crate) fn validate_gradient_payload(
     bounds: Rect<f64>,
 ) -> Result<(), crate::error::GeometryError> {
     gradient_rule(shader)?;
-    let shader = shader.unwrap_color_space().0;
     if !matches!(
         shader,
         Shader::LinearGradient { .. }
@@ -389,7 +366,7 @@ pub(crate) fn validate_gradient_payload(
 pub(super) struct PackedGeometry {
     /// `0` for a linear gradient, `1` for a radial and `2` for a sweep.
     pub(super) kind: u32,
-    /// Its tile mode and colour space ([`pack_gradient_flags`]).
+    /// Its tile mode and how its stops are encoded ([`pack_gradient_flags`]).
     ///
     /// [`pack_gradient_flags`]: crate::record::effects::gradient::pack_gradient_flags
     pub(super) flags: u32,
@@ -405,11 +382,10 @@ pub(super) fn packed_geometry(
     bounds: Rect<f64>,
 ) -> Result<Option<PackedGeometry>, crate::error::GeometryError> {
     validate_gradient_payload(shader, bounds)?;
-    let (shader, color_space) = shader.unwrap_color_space();
-    let packed = |kind, tile_mode, geometry, focal| {
+    let packed = |kind, tile_mode, ramp, geometry, focal| {
         Ok(Some(PackedGeometry {
             kind,
-            flags: crate::record::effects::gradient::pack_gradient_flags(tile_mode, color_space),
+            flags: crate::record::effects::gradient::pack_gradient_flags(tile_mode, ramp),
             geometry,
             focal,
         }))
@@ -419,26 +395,36 @@ pub(super) fn packed_geometry(
             from,
             to,
             tile_mode,
+            ramp,
             ..
         } => {
             let line = packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)?;
-            packed(0, *tile_mode, line, [0.0; 4])
+            packed(0, *tile_mode, ramp, line, [0.0; 4])
         }
-        Shader::RadialGradient { tile_mode, .. } => {
+        Shader::RadialGradient {
+            tile_mode, ramp, ..
+        } => {
             let circles = packed_radial(shader, bounds)?;
             let second = [circles.center.x, circles.center.y, circles.radius, 0.0];
-            packed(1, *tile_mode, second, circles.focal)
+            packed(1, *tile_mode, ramp, second, circles.focal)
         }
         Shader::SweepGradient {
             center,
             start_angle,
             end_angle,
             tile_mode,
+            ramp,
             ..
         } => {
             let [start, end] = packed_sweep_angles(*start_angle, *end_angle)?;
             let (x, y) = (center.dx - bounds.left(), center.dy - bounds.top());
-            packed(2, *tile_mode, [x as f32, y as f32, start, end], [0.0; 4])
+            packed(
+                2,
+                *tile_mode,
+                ramp,
+                [x as f32, y as f32, start, end],
+                [0.0; 4],
+            )
         }
         _ => Ok(None),
     }
@@ -814,15 +800,10 @@ impl DrawBatcher {
         cover: Rect<f64>,
         paint: &Paint,
     ) -> bool {
-        let Some(frag_shader) =
-            paint
-                .shader
-                .as_ref()
-                .and_then(|shader| match shader.unwrap_color_space().0 {
-                    Shader::Fragment(frag) => Some(frag),
-                    _ => None,
-                })
-        else {
+        let Some(frag_shader) = paint.shader.as_ref().and_then(|shader| match shader {
+            Shader::Fragment(frag) => Some(frag),
+            _ => None,
+        }) else {
             return false;
         };
         if uv_box.width() <= 0.0 || uv_box.height() <= 0.0 {
@@ -918,10 +899,9 @@ impl DrawBatcher {
             return true;
         }
 
-        let Some(raw_shader) = &paint.shader else {
+        let Some(shader) = &paint.shader else {
             return false;
         };
-        let (shader, color_space) = raw_shader.unwrap_color_space();
         let empty_mesh = matches!(
             geometry,
             ShaderGeometry::Mesh { indices, .. }
@@ -968,14 +948,14 @@ impl DrawBatcher {
             );
         }
 
-        let color_count = raw_shader.color_count();
+        let color_count = shader.ramp().map_or(0, |ramp| ramp.stops().len());
         if color_count > MAX_GRADIENT_STOPS {
             target
                 .segment
                 .record_limit("gradient stops per draw", color_count, MAX_GRADIENT_STOPS);
             return true;
         }
-        if let Err(error) = gradient_rule(raw_shader) {
+        if let Err(error) = gradient_rule(shader) {
             target
                 .segment
                 .budget
@@ -986,7 +966,7 @@ impl DrawBatcher {
             // No triangle has area: nothing to paint, and nothing to fall back to.
             return true;
         }
-        if let Err(error) = validate_gradient_payload(raw_shader, bounds) {
+        if let Err(error) = validate_gradient_payload(shader, bounds) {
             target
                 .segment
                 .budget
@@ -996,7 +976,7 @@ impl DrawBatcher {
         // The paint's alpha scales the shader as it scales an image shader
         // or a fragment program (`ShaderFillOp::opacity`); scaling each
         // stop's alpha is exact in every interpolation space.
-        let stops = Self::shader_to_gradient_stops(raw_shader, paint.color.alpha_f32());
+        let stops = Self::shader_to_gradient_stops(shader, paint.color.alpha_f32());
         if stops.is_empty() {
             return false;
         }
@@ -1090,15 +1070,14 @@ impl DrawBatcher {
                     from,
                     to,
                     tile_mode,
+                    ramp,
                     ..
                 } => {
                     let parameter =
                         packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)
                             .expect("BUG: linear parameter validated before recording");
-                    let flags = crate::record::effects::gradient::pack_gradient_flags(
-                        *tile_mode,
-                        color_space,
-                    );
+                    let flags =
+                        crate::record::effects::gradient::pack_gradient_flags(*tile_mode, ramp);
                     Self::draw_gradient_rect(
                         recorded_into,
                         clip_id,
@@ -1114,13 +1093,13 @@ impl DrawBatcher {
                         },
                     );
                 }
-                Shader::RadialGradient { tile_mode, .. } => {
+                Shader::RadialGradient {
+                    tile_mode, ramp, ..
+                } => {
                     let radial = packed_radial(shader, bounds)
                         .expect("BUG: radial circles validated before recording");
-                    let flags = crate::record::effects::gradient::pack_gradient_flags(
-                        *tile_mode,
-                        color_space,
-                    );
+                    let flags =
+                        crate::record::effects::gradient::pack_gradient_flags(*tile_mode, ramp);
                     Self::draw_radial_gradient_rect(
                         recorded_into,
                         clip_id,
@@ -1141,16 +1120,15 @@ impl DrawBatcher {
                     start_angle,
                     end_angle,
                     tile_mode,
+                    ramp,
                     ..
                 } => {
                     let c = glam::Vec2::new(
                         (center.dx - bounds.left()) as f32,
                         (center.dy - bounds.top()) as f32,
                     );
-                    let flags = crate::record::effects::gradient::pack_gradient_flags(
-                        *tile_mode,
-                        color_space,
-                    );
+                    let flags =
+                        crate::record::effects::gradient::pack_gradient_flags(*tile_mode, ramp);
                     let angles = packed_sweep_angles(*start_angle, *end_angle)
                         .expect("BUG: sweep angles validated before recording");
                     Self::draw_sweep_gradient_rect(
@@ -1218,19 +1196,17 @@ impl DrawBatcher {
 
     /// Whether [`Self::dispatch_shader`] paints `paint` through a gradient
     /// pipeline rather than declining it to the solid route, so a caller can
-    /// decide before tessellating for it. A gradient without colours is
-    /// handled too: the gradient rule refuses it, so no solid fill stands in.
+    /// decide before tessellating for it.
     pub(super) fn shades_with_gradient_pipeline(paint: &Paint) -> bool {
-        let Some(raw) = &paint.shader else {
+        let Some(shader) = &paint.shader else {
             return false;
         };
-        match raw.unwrap_color_space().0 {
+        match shader {
             Shader::Solid { .. }
             | Shader::Fragment(_)
             | Shader::LinearGradient { .. }
             | Shader::RadialGradient { .. }
-            | Shader::SweepGradient { .. }
-            | Shader::InColorSpace { .. } => true,
+            | Shader::SweepGradient { .. } => true,
             Shader::Image(img) => img.image.is_some(),
             _ => false,
         }

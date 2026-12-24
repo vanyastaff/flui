@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-24: a gradient's colours are a `ColorRamp`, which has no stops a text refuses
 - **Supersedes:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) §1's clause that a
   `TextStyle` paints its glyphs with `color`,
   [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md) §1's and §3's clause that a decoration without a
@@ -104,8 +105,9 @@ and not invisible, as its first stop would make it.
 Two fills are interpolated as fills: two colours as colours, two gradients as `Gradient::lerp` does, and a colour
 and a gradient as that gradient with every stop in the colour. So a heading fades into its gradient without a step
 where the gradient covers its box; one that ends inside it under `Decal` begins there as a colour over the part it
-covers. Two gradients that `Gradient::lerp` refuses, of different kinds or with stops it cannot sample, change over
-at the half.
+covers. Two gradients that `Gradient::lerp` refuses, of different kinds or of geometry it cannot interpolate, change
+over at the half.
+
 ### §2 The box is that of the text it was set for
 
 A span that sets a gradient sets it for itself and its descendants. The gradient is laid over the box around all
@@ -132,9 +134,9 @@ nearest place in the box, whatever the gradient's tile mode, which says how the 
 
 A gradient is placed where its box is known, by `PlacedGradient::try_new`, and one that cannot be drawn there is
 refused there: its geometry is not finite in the box or its sweep has no span an `f32` holds (`valid_bounds`, the
-check a decoration's gradient passes), its stops break `Shader::check_stops` or one is not finite, or it has more
-stops than a draw may (4096). The text paints in its `flat()` colour then, and one without any colour as a text
-without a fill. So the engine is given no gradient it refuses, and a fill is never a recording error (ADR-0309 §4).
+check a decoration's gradient passes), or it has more
+stops than a draw may (4096). The text paints in its `flat()` colour then. So the engine is given no gradient it
+refuses, and a fill is never a recording error (ADR-0309 §4).
 
 ### §3 What takes the fill
 
@@ -193,7 +195,7 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
   has it in, so an opacity group that is folded into its instances folds into these. Both routes of ADR-0430 record
   it.
 - The header stands among the segment's gradient stops, as long as two of them: the scale from the quad to the box,
-  the size of the box, the kind, tile mode and colour space, the number of stops and how far before it they start,
+  the size of the box, the kind, the tile mode, the space and alpha of its ramp, the number of stops and how far before it they start,
   and the kind's geometry as the box gradients pack it. It names its stops by distance, so where a segment's stops
   move in the frame's texture the index of the header moves and nothing else, as `stop_offset` does. A run
   takes the header one of the last 8 held by its paragraph has for its gradient and its size. Where there is none it
@@ -248,8 +250,8 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
   `two_trees_over_one_shaping_keep_their_gradients`, `each_word_has_the_fill_of_its_own` (colours that come back near
   and far down the text, one a span has of its parent, equal gradients side by side),
   `a_fill_no_text_shows_changes_nothing`, `a_decoration_takes_the_gradient_of_its_glyphs`,
-  `fills_are_interpolated`, `a_gradient_that_cannot_be_drawn_paints_its_flat_colour` (table: no finite geometry, no
-  colour, stops out of order, a stop that is no number, 4097 stops, sweeps without a span, a radius that is no number,
+  `fills_are_interpolated`, `a_gradient_that_cannot_be_drawn_paints_its_flat_colour` (table: no finite geometry, 4097
+  stops, sweeps without a span, a radius that is no number,
   a clear first stop), `a_long_text_is_one_box` (an edit that adds a line, a new width and a new alignment included),
   `a_long_text_is_filled_from_its_top_however_far_down`.
 - `flui-rendering`: two rows of `a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it`, the contrast

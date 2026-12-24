@@ -90,13 +90,15 @@ fn fmt_fill(fill: &GlyphFill) -> String {
         GlyphFill::Color(color) => return hex_color(*color),
         GlyphFill::Gradient(placed) => placed,
     };
-    let (kind, colors) = match placed.shader() {
-        Shader::LinearGradient { colors, .. } => ("linear", colors.as_slice()),
-        Shader::RadialGradient { colors, .. } => ("radial", colors.as_slice()),
-        Shader::SweepGradient { colors, .. } => ("sweep", colors.as_slice()),
-        _ => ("gradient", &[][..]),
+    let shader = placed.shader();
+    let kind = match shader {
+        Shader::LinearGradient { .. } => "linear",
+        Shader::RadialGradient { .. } => "radial",
+        Shader::SweepGradient { .. } => "sweep",
+        _ => "gradient",
     };
-    let colors: Vec<String> = colors.iter().copied().map(hex_color).collect();
+    let stops = shader.ramp().map_or(&[][..], |ramp| ramp.stops());
+    let colors: Vec<String> = stops.iter().map(|stop| hex_color(stop.color)).collect();
     format!(
         "{kind}[{}] over {}",
         colors.join(" "),

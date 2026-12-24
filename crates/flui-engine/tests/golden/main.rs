@@ -22,15 +22,14 @@ use flui_layer::{
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, DrawOp, FontCollection, TextContext, TextPainter,
     paint::{
-        BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, GradientColorSpace, Image,
-        ImageFilter, ImageRepeat, MaskFilter, Paint, Path, PointMode, Shader, StrokeCap,
-        StrokeJoin, TileMode,
+        BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, Image, ImageFilter, ImageRepeat,
+        MaskFilter, Paint, Path, PointMode, Shader, StrokeCap, StrokeJoin, TileMode,
     },
     scene3d::{
         Camera3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
         Scene3d,
     },
-    styling::{Color, Shadow},
+    styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace, Shadow},
     testing::{EVERY_BLEND_MODE, colrv1_gradient_font},
     typography::{TextSpan, TextStyle},
 };
@@ -38,6 +37,13 @@ use flui_painting::{
 mod holder;
 
 use holder::{hold, hold_rgba, renderer_or_skip};
+
+/// `ramp` blended in the encoded sRGB channels with straight alpha.
+fn encoded(ramp: impl Into<ColorRamp>) -> ColorRamp {
+    ramp.into()
+        .in_color_space(GradientColorSpace::Srgb)
+        .in_alpha(GradientAlpha::Straight)
+}
 
 fn scene_of(picture: flui_painting::DisplayList) -> Scene {
     let mut builder = SceneBuilder::new();
@@ -128,8 +134,7 @@ fn blend_modes_scene() -> (Scene, (u32, u32)) {
             &Paint::default().with_shader(Shader::linear_gradient(
                 Offset::new(left + 2.0, top),
                 Offset::new(left + 22.0, top),
-                vec![Color::rgba(0, 150, 136, 230), Color::rgba(255, 152, 0, 170)],
-                None,
+                encoded([Color::rgba(0, 150, 136, 230), Color::rgba(255, 152, 0, 170)]),
                 TileMode::Clamp,
             )),
         );
@@ -140,8 +145,7 @@ fn blend_modes_scene() -> (Scene, (u32, u32)) {
                 .with_shader(Shader::linear_gradient(
                     Offset::new(left, top + 8.0),
                     Offset::new(left, top + 30.0),
-                    vec![Color::rgba(233, 30, 99, 200), Color::rgba(63, 81, 181, 140)],
-                    None,
+                    encoded([Color::rgba(233, 30, 99, 200), Color::rgba(63, 81, 181, 140)]),
                     TileMode::Clamp,
                 ))
                 .with_blend_mode(mode),
@@ -550,8 +554,7 @@ fn color_filters_and_shader_masks_scene() -> Scene {
         Shader::linear_gradient(
             Offset::new(128.0, 12.0),
             Offset::new(244.0, 12.0),
-            vec![Color::WHITE, Color::TRANSPARENT],
-            None,
+            encoded([Color::WHITE, Color::TRANSPARENT]),
             TileMode::Clamp,
         ),
         BlendMode::DstIn,
@@ -563,8 +566,7 @@ fn color_filters_and_shader_masks_scene() -> Scene {
         &Paint::default().with_shader(Shader::linear_gradient(
             Offset::new(128.0, 12.0),
             Offset::new(244.0, 52.0),
-            vec![Color::rgb(255, 80, 120), Color::rgb(60, 180, 255)],
-            None,
+            encoded([Color::rgb(255, 80, 120), Color::rgb(60, 180, 255)]),
             TileMode::Clamp,
         )),
     );
@@ -790,13 +792,15 @@ fn oklab_gradients_scene() -> Scene {
     let srgb_linear = Shader::linear_gradient(
         Offset::new(8.0, 8.0),
         Offset::new(168.0, 8.0),
-        vec![Color::rgb(30, 80, 255), Color::rgb(255, 225, 30)],
-        None,
+        encoded([Color::rgb(30, 80, 255), Color::rgb(255, 225, 30)]),
         TileMode::Clamp,
     );
-    let oklab_linear = srgb_linear
-        .clone()
-        .with_color_space(GradientColorSpace::Oklab);
+    let oklab_linear = Shader::linear_gradient(
+        Offset::new(8.0, 8.0),
+        Offset::new(168.0, 8.0),
+        [Color::rgb(30, 80, 255), Color::rgb(255, 225, 30)],
+        TileMode::Clamp,
+    );
     canvas.draw_rect(
         Rect::from_xywh(8.0, 8.0, 160.0, 24.0),
         &Paint::default().with_shader(srgb_linear),
@@ -810,13 +814,11 @@ fn oklab_gradients_scene() -> Scene {
     let oklab_radial = Shader::radial_gradient(
         Offset::new(48.0, 96.0),
         34.0,
-        vec![Color::rgb(255, 60, 120), Color::rgb(40, 220, 230)],
-        None,
+        [Color::rgb(255, 60, 120), Color::rgb(40, 220, 230)],
         TileMode::Clamp,
         None,
         None,
-    )
-    .with_color_space(GradientColorSpace::Oklab);
+    );
     canvas.draw_circle(
         Point::new(48.0, 96.0),
         28.0,
@@ -825,18 +827,16 @@ fn oklab_gradients_scene() -> Scene {
 
     let oklab_sweep = Shader::sweep_gradient(
         Offset::new(124.0, 96.0),
-        vec![
+        [
             Color::rgb(255, 70, 70),
             Color::rgb(70, 220, 90),
             Color::rgb(70, 110, 255),
             Color::rgb(255, 70, 70),
         ],
-        None,
         TileMode::Clamp,
         0.0,
         std::f64::consts::TAU,
-    )
-    .with_color_space(GradientColorSpace::Oklab);
+    );
     canvas.draw_circle(
         Point::new(124.0, 96.0),
         28.0,

@@ -104,7 +104,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     let gradient_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 500.0),
         Offset::new(800.0, 600.0),
-        vec![Color::RED, Color::GREEN, Color::BLUE],
+        [Color::RED, Color::GREEN, Color::BLUE],
     ));
     let stroke_rect_paint = Paint::stroke(Color::rgb(220, 180, 60), 2.0);
     let mut star_path = Path::new();
@@ -1606,7 +1606,7 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
             let gradient = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
                 Offset::new(x, y),
                 Offset::new(x + 52.0, y + 180.0),
-                vec![c0, c1, Color::WHITE],
+                [c0, c1, Color::WHITE],
             ));
 
             let mut tri = Path::new();

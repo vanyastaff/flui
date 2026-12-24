@@ -128,7 +128,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         parameter.x,
         gradientStopCount(in.stop_count),
         in.stop_offset,
-        (flags >> 2u) & 3u,
+        gradientEncoding(flags),
         in.clip_position.xy,
     );
 

@@ -196,8 +196,7 @@ pub(crate) fn a_taken_recording_shares_its_plain_paints_with_the_next() {
     shaded.shader = Some(Shader::linear_gradient(
         Offset::ZERO,
         Offset::new(10.0, 0.0),
-        vec![Color::RED, Color::BLUE],
-        None,
+        [Color::RED, Color::BLUE],
         TileMode::Clamp,
     ));
     let rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
@@ -582,14 +581,13 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             Refusal::Omitted,
         ),
         (
-            "paint (shader stop)",
+            "paint (shader point)",
             Box::new(move |c| {
                 let mut paint = fill();
                 paint.shader = Some(Shader::linear_gradient(
                     Offset::ZERO,
-                    Offset::new(10.0, 0.0),
-                    vec![Color::RED, Color::BLUE],
-                    Some(vec![0.0, NAN]),
+                    Offset::new(10.0, NAN),
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                 ));
                 c.draw_rect(rect, &paint);
@@ -653,8 +651,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
                     .with_shader(Shader::linear_gradient(
                         Offset::ZERO,
                         Offset::new(NAN, 10.0),
-                        vec![Color::RED, Color::BLUE],
-                        None,
+                        [Color::RED, Color::BLUE],
                         TileMode::Clamp,
                     ));
                 c.save_layer(Some(rect), &paint);
@@ -886,8 +883,7 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
         .with_shader(flui_painting::paint::Shader::linear_gradient(
             Offset::ZERO,
             Offset::new(10.0, 0.0),
-            vec![Color::RED, Color::BLUE],
-            None,
+            [Color::RED, Color::BLUE],
             flui_painting::paint::TileMode::Clamp,
         ));
     let finite_paint_refused = flui_painting::testing::record(|canvas| {
@@ -1766,7 +1762,7 @@ pub(crate) fn paint_fingerprint_distinguishes_extended_colours() {
                 &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
                     Offset::new(0.0, 0.0),
                     Offset::new(4.0, 0.0),
-                    vec![Color::BLACK, color],
+                    [Color::BLACK, color],
                 )),
             );
         })
@@ -2504,9 +2500,8 @@ pub(crate) fn a_recording_moves_with_its_start_until_the_painter_uses_where_it_i
 /// auxiliary index capacity on `take_recording` / `reset`.
 pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders() {
     use flui_foundation::geometry::Offset;
-    use flui_painting::paint::{
-        DashPattern, GradientColorSpace, Image, ImageShader, Shader, TileMode,
-    };
+    use flui_painting::paint::{DashPattern, Image, ImageShader, Shader, TileMode};
+    use flui_painting::styling::{ColorRamp, GradientAlpha, GradientColorSpace};
 
     let rect = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
     let tile_img = Image::solid_color(4, 4, Color::GREEN);
@@ -2522,23 +2517,24 @@ pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders(
             0 => Some(Shader::linear_gradient(
                 Offset::new(zero, zero),
                 Offset::new(10.0, zero),
-                vec![Color::rgb(i, 0, 0), Color::GREEN, Color::BLUE],
-                Some(vec![zero, 0.5, 1.0]),
+                [
+                    (zero, Color::rgb(i, 0, 0)),
+                    (0.5, Color::GREEN),
+                    (1.0, Color::BLUE),
+                ],
                 TileMode::Clamp,
             )),
             1 => Some(Shader::radial_gradient(
                 Offset::new(zero, 4.0),
                 8.0,
-                vec![Color::RED, Color::BLUE],
-                Some(vec![zero, 1.0]),
+                [(zero, Color::RED), (1.0, Color::BLUE)],
                 TileMode::Mirror,
                 Some(Offset::new(zero, 1.0)),
                 Some(zero),
             )),
             2 => Some(Shader::sweep_gradient(
                 Offset::new(zero, zero),
-                vec![Color::RED, Color::BLUE],
-                Some(vec![zero, 1.0]),
+                [(zero, Color::RED), (1.0, Color::BLUE)],
                 TileMode::Repeat,
                 zero,
                 std::f64::consts::TAU,
@@ -2548,16 +2544,14 @@ pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders(
                 ImageShader::from_image(img.clone(), TileMode::Clamp, TileMode::Repeat)
                     .with_transform([[1.0, zero, zero], [zero, 1.0, zero], [zero, zero, 1.0]]),
             )),
-            5 => Some(
-                Shader::linear_gradient(
-                    Offset::new(zero, zero),
-                    Offset::new(8.0, zero),
-                    vec![Color::RED, Color::BLUE],
-                    None,
-                    TileMode::Clamp,
-                )
-                .with_color_space(GradientColorSpace::Oklab),
-            ),
+            5 => Some(Shader::linear_gradient(
+                Offset::new(zero, zero),
+                Offset::new(8.0, zero),
+                ColorRamp::from([Color::RED, Color::BLUE])
+                    .in_color_space(GradientColorSpace::LinearSrgb)
+                    .in_alpha(GradientAlpha::Straight),
+                TileMode::Clamp,
+            )),
             _ => None,
         };
         paint

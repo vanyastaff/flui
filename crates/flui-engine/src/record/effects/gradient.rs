@@ -1,7 +1,8 @@
 //! Linear / radial / sweep gradient descriptors and their shared color stop.
 
 use bytemuck::{Pod, Zeroable};
-use flui_painting::styling::Color;
+use flui_painting::paint::TileMode;
+use flui_painting::styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace};
 use glam::Vec2;
 
 // =============================================================================
@@ -11,66 +12,40 @@ use glam::Vec2;
 /// A single color stop in a gradient.
 ///
 /// Gradients are defined by a series of stops, each with a color and position.
-/// Colors are linearly interpolated between stops.
+/// Colors are linearly interpolated between stops, as the ramp they are of encodes them.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct GradientStop {
-    /// RGBA color, straight (not premultiplied): extended-range sRGB encoding, whose
-    /// colour channels may lie outside `0.0..=1.0` (ADR-0470 §1), alpha in `0.0..=1.0`.
+    /// The colour as its ramp encodes it ([`ColorRamp::encoded`]), whose colour channels may lie
+    /// outside `0.0..=1.0` (ADR-0470 §1); alpha in `0.0..=1.0`.
     color: [f32; 4],
     /// Position along the gradient, clamped to `0.0..=1.0` at construction.
     position: f32,
-    /// GPU alignment padding, always zero.
-    padding: [f32; 3],
+    /// The colour in straight sRGB: a mix of two stops is clipped to the range they and
+    /// `0.0..=1.0` span together, as [`Color::lerp`] clips one.
+    srgb: [f32; 3],
 }
 
 impl GradientStop {
     /// Create a new gradient stop in straight sRGB. `position` is clamped to `0.0..=1.0`.
     #[must_use]
     pub(crate) fn new(color: Color, position: f32) -> Self {
-        Self::from_rgba(color.to_rgba_f32_array(), position)
+        Self::encoded(color.to_rgba_f32_array(), color, position)
     }
 
-    /// Create a new gradient stop encoded for `color_space`.
+    /// The stop of `ramp` in `color` at `position`.
     #[must_use]
-    pub(crate) fn new_in_space(
-        color: Color,
-        position: f32,
-        color_space: flui_painting::paint::GradientColorSpace,
-    ) -> Self {
-        use flui_painting::paint::GradientColorSpace;
-        let [red, green, blue, alpha] = color.to_rgba_f32_array();
-        match color_space {
-            GradientColorSpace::Srgb => Self::from_rgba([red, green, blue, alpha], position),
-            GradientColorSpace::LinearSrgb => {
-                let rl = flui_painting::styling::srgb_to_linear(red);
-                let gl = flui_painting::styling::srgb_to_linear(green);
-                let bl = flui_painting::styling::srgb_to_linear(blue);
-                Self::from_rgba([rl * alpha, gl * alpha, bl * alpha, alpha], position)
-            }
-            GradientColorSpace::Oklab => {
-                let rl = flui_painting::styling::srgb_to_linear(red);
-                let gl = flui_painting::styling::srgb_to_linear(green);
-                let bl = flui_painting::styling::srgb_to_linear(blue);
-                let lms_l = (0.412_221_46 * rl + 0.536_332_55 * gl + 0.051_445_995 * bl).cbrt();
-                let lms_m = (0.211_903_5 * rl + 0.680_699_5 * gl + 0.107_396_96 * bl).cbrt();
-                let lms_s = (0.088_302_46 * rl + 0.281_718_85 * gl + 0.629_978_7 * bl).cbrt();
-                let ok_l = 0.210_454_26 * lms_l + 0.793_617_8 * lms_m - 0.004_072_047 * lms_s;
-                let ok_a = 1.977_998_5 * lms_l - 2.428_592_2 * lms_m + 0.450_593_7 * lms_s;
-                let ok_b = 0.025_904_037 * lms_l + 0.782_771_77 * lms_m - 0.808_675_77 * lms_s;
-                Self::from_rgba([ok_l * alpha, ok_a * alpha, ok_b * alpha, alpha], position)
-            }
-        }
+    pub(crate) fn of_ramp(ramp: &ColorRamp, color: Color, position: f32) -> Self {
+        Self::encoded(ramp.encoded(color), color, position)
     }
 
-    /// Create a stop from straight RGBA channels, extended-range colour channels and
-    /// alpha in `0.0..=1.0`.
-    #[must_use]
-    pub(crate) fn from_rgba(rgba: [f32; 4], position: f32) -> Self {
+    /// The stop in `color`, which its gradient encodes as `encoded`.
+    fn encoded(encoded: [f32; 4], color: Color, position: f32) -> Self {
+        let [red, green, blue, _] = color.to_rgba_f32_array();
         Self {
-            color: rgba,
+            color: encoded,
             position: position.clamp(0.0, 1.0),
-            padding: [0.0; 3],
+            srgb: [red, green, blue],
         }
     }
 }
@@ -86,26 +61,27 @@ pub(crate) fn folded_mode_flags(blend: flui_painting::paint::BlendMode) -> u32 {
     crate::shaders::keys::folded_mode_number(blend) << GRADIENT_FOLDED_MODE_SHIFT
 }
 
-/// Pack `TileMode` (`bits 0..2`) and `GradientColorSpace` (`bits 2..4`) into `@location(5).w`.
+/// Pack `TileMode` (bits `0..2`) and how the stops of `ramp` are encoded (bits `2..5`: its colour
+/// space, and whether they are premultiplied) into `@location(5).w`.
 #[must_use]
 #[inline]
-pub(crate) const fn pack_gradient_flags(
-    tile_mode: flui_painting::paint::TileMode,
-    color_space: flui_painting::paint::GradientColorSpace,
-) -> u32 {
-    use flui_painting::paint::{GradientColorSpace, TileMode};
+pub(crate) fn pack_gradient_flags(tile_mode: TileMode, ramp: &ColorRamp) -> u32 {
     let tile_bits = match tile_mode {
         TileMode::Clamp => 0,
         TileMode::Repeat => 1,
         TileMode::Mirror => 2,
         TileMode::Decal => 3,
     };
-    let space_bits = match color_space {
+    let space_bits = match ramp.color_space() {
         GradientColorSpace::Srgb => 0,
         GradientColorSpace::LinearSrgb => 1,
         GradientColorSpace::Oklab => 2,
     };
-    tile_bits | (space_bits << 2)
+    let alpha_bit = match ramp.alpha() {
+        GradientAlpha::Straight => 0,
+        GradientAlpha::Premultiplied => 1,
+    };
+    tile_bits | (space_bits << 2) | (alpha_bit << 4)
 }
 
 /// Linear gradient instance data for GPU instancing (112 bytes).
@@ -124,7 +100,7 @@ pub(crate) struct LinearGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (color_space << 2) | (folded_mode << 8)` flags in
+    /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
     /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
@@ -205,7 +181,7 @@ impl LinearGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (color_space << 2) | (folded_mode << 8)`
+    /// Attach packed `tile_mode | (encoding << 2) | (folded_mode << 8)`
     /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]
@@ -235,7 +211,7 @@ pub(crate) struct RadialGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (color_space << 2) | (folded_mode << 8)` flags in
+    /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
     /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
@@ -329,7 +305,7 @@ impl RadialGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (color_space << 2) | (folded_mode << 8)`
+    /// Attach packed `tile_mode | (encoding << 2) | (folded_mode << 8)`
     /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]
@@ -357,7 +333,7 @@ pub(crate) struct SweepGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (color_space << 2) | (folded_mode << 8)` flags in
+    /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
     /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
@@ -441,7 +417,7 @@ impl SweepGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (color_space << 2) | (folded_mode << 8)`
+    /// Attach packed `tile_mode | (encoding << 2) | (folded_mode << 8)`
     /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]

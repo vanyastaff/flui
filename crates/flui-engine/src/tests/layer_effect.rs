@@ -12,7 +12,7 @@ use flui_painting::{
     paint::Paint,
     paint::Shader,
     paint::{ImageFilter, TileMode},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 
 mod backdrop_chain;
@@ -326,21 +326,19 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
 }
 
 fn rotated_nonconstant_mask_shaders(renderer: &HeadlessRenderer) {
-    let colors = vec![Color::RED, Color::BLUE];
+    let ramp = ColorRamp::from([Color::RED, Color::BLUE]);
     for shader in [
         Shader::RadialGradient {
             center: Offset::new(20.0, 24.0),
             radius: 32.0,
-            colors: colors.clone(),
-            stops: None,
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         },
         Shader::SweepGradient {
             center: Offset::new(24.0, 24.0),
-            colors,
-            stops: None,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: std::f64::consts::TAU,
@@ -537,21 +535,14 @@ fn backdrop_dpr_and_offset_preserve_pixels(renderer: &HeadlessRenderer) {
 }
 fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
     let valid = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN));
-    let linear = |tile_mode, colors, stops| {
-        Shader::linear_gradient(
-            Offset::ZERO,
-            Offset::new(8.0, 0.0),
-            colors,
-            stops,
-            tile_mode,
-        )
+    let linear = |tile_mode, ramp: ColorRamp| {
+        Shader::linear_gradient(Offset::ZERO, Offset::new(8.0, 0.0), ramp, tile_mode)
     };
     let radial = |focal, focal_radius| {
         Shader::radial_gradient(
             Offset::new(4.0, 4.0),
             4.0,
-            vec![Color::RED, Color::BLUE],
-            None,
+            [Color::RED, Color::BLUE],
             TileMode::Clamp,
             focal,
             focal_radius,
@@ -576,8 +567,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Some(Shader::radial_gradient(
                 Offset::new(f64::NAN, 4.0),
                 4.0,
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
                 None,
                 None,
@@ -588,48 +578,17 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Some(Shader::radial_gradient(
                 Offset::new(4.0, 4.0),
                 1e100,
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
                 None,
                 None,
-            )),
-        ),
-        (
-            "empty gradient mask",
-            Some(linear(TileMode::Clamp, vec![], None)),
-        ),
-        (
-            "nonfinite mask stops",
-            Some(linear(
-                TileMode::Clamp,
-                vec![Color::RED, Color::BLUE],
-                Some(vec![0.0, f64::NAN]),
-            )),
-        ),
-        (
-            "decreasing mask stops",
-            Some(linear(
-                TileMode::Clamp,
-                vec![Color::RED, Color::BLUE],
-                Some(vec![1.0, 0.0]),
-            )),
-        ),
-        // A fill refuses these as well: the mask admits by the fill's rule.
-        (
-            "mask stops other than one per colour",
-            Some(linear(
-                TileMode::Clamp,
-                vec![Color::RED, Color::RED],
-                Some(vec![0.0]),
             )),
         ),
         (
             "sweep span that collapses in f32",
             Some(Shader::sweep_gradient(
                 Offset::new(4.0, 4.0),
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
                 3.0,
                 3.0 + 1e-8,
@@ -694,17 +653,15 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
     // Existing normalization remains usable: one-color gradients,
     // clamp-normalized duplicates and zero focal radius.
     for shader in [
-        linear(TileMode::Clamp, vec![Color::RED], None),
+        linear(TileMode::Clamp, ColorRamp::from([Color::RED])),
         linear(
             TileMode::Clamp,
-            vec![Color::RED; 3],
-            Some(vec![-2.0, -1.0, 2.0]),
+            ColorRamp::from([(-2.0, Color::RED), (-1.0, Color::RED), (2.0, Color::RED)]),
         ),
         Shader::radial_gradient(
             Offset::new(12.0, 12.0),
             4.0,
-            vec![Color::RED],
-            None,
+            [Color::RED],
             TileMode::Clamp,
             None,
             Some(0.0),
@@ -726,14 +683,12 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
         Shader::linear_gradient(
             Offset::new(8.0, 8.0),
             Offset::new(12.0, 8.0),
-            vec![Color::RED, Color::GREEN, Color::BLUE],
-            None,
+            [Color::RED, Color::GREEN, Color::BLUE],
             TileMode::Repeat,
         ),
         Shader::sweep_gradient(
             Offset::new(16.0, 16.0),
-            vec![Color::RED, Color::GREEN, Color::BLUE],
-            None,
+            [Color::RED, Color::GREEN, Color::BLUE],
             TileMode::Mirror,
             0.0,
             std::f64::consts::FRAC_PI_2,
@@ -741,8 +696,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
         Shader::radial_gradient(
             Offset::new(16.0, 16.0),
             8.0,
-            vec![Color::RED, Color::GREEN, Color::BLUE],
-            None,
+            [Color::RED, Color::GREEN, Color::BLUE],
             TileMode::Clamp,
             Some(Offset::new(13.0, 16.0)),
             Some(1.0),
@@ -789,8 +743,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Shader::linear_gradient(
                 Offset::ZERO,
                 Offset::new(4e-39, 0.0),
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
             ),
             BlendMode::Src,
@@ -887,28 +840,25 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
     }
 }
 fn arbitrary_affine_terminal_shader_matches_direct_paint(renderer: &HeadlessRenderer) {
-    let colors = vec![Color::RED, Color::BLUE];
+    let ramp = ColorRamp::from([Color::RED, Color::BLUE]);
     let shaders = [
         Shader::LinearGradient {
             from: Offset::new(8.0, 8.0),
             to: Offset::new(40.0, 40.0),
-            colors: colors.clone(),
-            stops: None,
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
         },
         Shader::RadialGradient {
             center: Offset::new(20.0, 24.0),
             radius: 32.0,
-            colors: colors.clone(),
-            stops: None,
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         },
         Shader::SweepGradient {
             center: Offset::new(24.0, 24.0),
-            colors,
-            stops: None,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: std::f64::consts::TAU,
@@ -1030,32 +980,29 @@ fn partial_backdrop_reconstructs_halo_before_later_sibling(renderer: &HeadlessRe
 
 fn gradient_scale_and_large_origin_preserve_device_pixels(renderer: &HeadlessRenderer) {
     let shader = |kind: u8, origin: f64, extent: f64, constant: bool| {
-        let colors = if constant {
-            vec![Color::BLUE, Color::BLUE]
+        let ramp = ColorRamp::from(if constant {
+            [Color::BLUE, Color::BLUE]
         } else {
-            vec![Color::RED, Color::BLUE]
-        };
+            [Color::RED, Color::BLUE]
+        });
         match kind {
             0 => Shader::LinearGradient {
                 from: Offset::new(origin, 0.0),
                 to: Offset::new(origin + extent, extent),
-                colors,
-                stops: None,
+                ramp,
                 tile_mode: TileMode::Clamp,
             },
             1 => Shader::RadialGradient {
                 center: Offset::new(origin + extent * 0.25, extent * 0.375),
                 radius: extent,
-                colors,
-                stops: None,
+                ramp,
                 tile_mode: TileMode::Clamp,
                 focal: None,
                 focal_radius: None,
             },
             _ => Shader::SweepGradient {
                 center: Offset::new(origin + extent * 0.25, extent * 0.375),
-                colors,
-                stops: None,
+                ramp,
                 tile_mode: TileMode::Clamp,
                 start_angle: 0.0,
                 end_angle: std::f64::consts::TAU,
@@ -1203,27 +1150,24 @@ fn reused_capture_tracks_moving_and_removed_leader(renderer: &HeadlessRenderer) 
 }
 
 fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRenderer) {
-    let colors = vec![Color::RED, Color::BLUE];
-    let linear = |from, stops| Shader::LinearGradient {
+    let ramp = ColorRamp::from([Color::RED, Color::BLUE]);
+    let linear = |from| Shader::LinearGradient {
         from,
         to: Offset::new(32.0, 32.0),
-        colors: colors.clone(),
-        stops,
+        ramp: ramp.clone(),
         tile_mode: TileMode::Clamp,
     };
     let radial = |center, radius| Shader::RadialGradient {
         center,
         radius,
-        colors: colors.clone(),
-        stops: None,
+        ramp: ramp.clone(),
         tile_mode: TileMode::Clamp,
         focal: None,
         focal_radius: None,
     };
     let sweep = |start_angle, end_angle| Shader::SweepGradient {
         center: Offset::new(16.0, 16.0),
-        colors: colors.clone(),
-        stops: None,
+        ramp: ramp.clone(),
         tile_mode: TileMode::Clamp,
         start_angle,
         end_angle,
@@ -1231,16 +1175,12 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
     // A non-finite shader value never reaches the engine: the canvas omits the
     // draw at record (ADR-0306 §4), so the frame draws without it.
     let non_finite = [
-        (
-            "NaN linear endpoint",
-            linear(Offset::new(f64::NAN, 0.0), None),
-        ),
+        ("NaN linear endpoint", linear(Offset::new(f64::NAN, 0.0))),
         (
             "NaN radial centre",
             radial(Offset::new(16.0, f64::NAN), 16.0),
         ),
         ("NaN sweep angle", sweep(f64::NAN, std::f64::consts::TAU)),
-        ("NaN stop", linear(Offset::ZERO, Some(vec![0.0, f64::NAN]))),
     ];
     for (name, shader) in non_finite {
         let mut canvas = Canvas::new();
@@ -1272,18 +1212,13 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
             Shader::LinearGradient {
                 from: Offset::new(0.0, 0.0),
                 to: Offset::new(1e300, 1e300),
-                colors: colors.clone(),
-                stops: None,
+                ramp: ramp.clone(),
                 tile_mode: TileMode::Clamp,
             },
         ),
         (
             "radial squared distance overflows",
             radial(Offset::new(1e30, 0.0), 1e30),
-        ),
-        (
-            "decreasing effective stops",
-            linear(Offset::ZERO, Some(vec![0.8, 0.2])),
         ),
     ];
     let valid = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN));
@@ -1324,11 +1259,10 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
 }
 
 fn large_sweep_phase_preserves_pixels(renderer: &HeadlessRenderer) {
-    let colors = vec![Color::RED, Color::BLUE];
+    let ramp = ColorRamp::from([Color::RED, Color::BLUE]);
     let sweep = |start_angle, end_angle| Shader::SweepGradient {
         center: Offset::new(16.0, 16.0),
-        colors: colors.clone(),
-        stops: None,
+        ramp: ramp.clone(),
         tile_mode: TileMode::Clamp,
         start_angle,
         end_angle,
@@ -1378,7 +1312,7 @@ fn large_sweep_phase_preserves_pixels(renderer: &HeadlessRenderer) {
 }
 
 fn distant_linear_projection_preserves_pixels(renderer: &HeadlessRenderer) {
-    let colors = vec![Color::RED, Color::BLUE];
+    let ramp = ColorRamp::from([Color::RED, Color::BLUE]);
     for delta in [32.0, 64.0] {
         for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
             for masked in [false, true] {
@@ -1394,8 +1328,7 @@ fn distant_linear_projection_preserves_pixels(renderer: &HeadlessRenderer) {
                     let shader = Shader::LinearGradient {
                         from,
                         to,
-                        colors: colors.clone(),
-                        stops: None,
+                        ramp: ramp.clone(),
                         tile_mode: TileMode::Clamp,
                     };
                     let bounds = Rect::from_xywh(0.0, 0.0, 32.0, 32.0);

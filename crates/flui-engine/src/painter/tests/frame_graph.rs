@@ -343,11 +343,10 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                 .with_shader(flui_painting::paint::Shader::LinearGradient {
                     from: flui_foundation::geometry::Offset::new(90.0, 0.0),
                     to: flui_foundation::geometry::Offset::new(110.0, 0.0),
-                    colors: vec![
+                    ramp: flui_painting::styling::ColorRamp::from([
                         Color::rgba(40, 40, 200, 255),
                         Color::rgba(200, 200, 40, 255),
-                    ],
-                    stops: None,
+                    ]),
                     tile_mode: flui_painting::paint::TileMode::Clamp,
                 })
                 .with_blend_mode(BlendMode::Multiply),

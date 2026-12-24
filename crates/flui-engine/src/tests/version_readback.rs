@@ -2262,7 +2262,7 @@ fn paint_gradient_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
     use flui_painting::styling::LinearGradient;
     use flui_painting::typography::{TextSpan, TextStyle};
 
-    let gradient = LinearGradient::horizontal(vec![Color::RED, Color::GREEN, Color::BLUE]);
+    let gradient = LinearGradient::horizontal([Color::RED, Color::GREEN, Color::BLUE]);
     let style = TextStyle::new()
         .with_font_size(14.0)
         .with_color(Color::BLACK);
@@ -2296,8 +2296,7 @@ fn paint_gradient(canvas: &mut Canvas, rect: Rect<f64>, [from, to]: [Color; 2]) 
         &Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
             Offset::new(rect.left(), rect.top()),
             Offset::new(rect.right(), rect.top()),
-            vec![from, to],
-            None,
+            [from, to],
             TileMode::Clamp,
         )),
     );
@@ -3315,8 +3314,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                 let shader = Shader::linear_gradient(
                     Offset::new(0.0, 0.0),
                     Offset::new(40.0, 0.0),
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                 );
                 canvas.draw_rrect(
@@ -3341,8 +3339,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                     &Paint::fill(Color::WHITE).with_shader(Shader::radial_gradient(
                         Offset::new(12.0, 12.0),
                         12.0,
-                        vec![Color::RED, Color::BLUE],
-                        None,
+                        [Color::RED, Color::BLUE],
                         TileMode::Clamp,
                         None,
                         None,
@@ -3352,8 +3349,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                     Rect::from_xywh(30.0, 0.0, 24.0, 24.0),
                     &Paint::fill(Color::WHITE).with_shader(Shader::sweep_gradient(
                         Offset::new(42.0, 12.0),
-                        vec![Color::RED, Color::GREEN, Color::BLUE],
-                        None,
+                        [Color::RED, Color::GREEN, Color::BLUE],
                         TileMode::Clamp,
                         0.0,
                         std::f64::consts::TAU,

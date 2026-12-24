@@ -32,10 +32,7 @@ const STYLES: [(&str, Styled); 8] = [
         TextStyle::new().with_color(swatch::SUBJECT)
     }),
     (".with_gradient(LinearGradient::horizontal(..))", || {
-        TextStyle::new().with_gradient(LinearGradient::horizontal(vec![
-            swatch::SUBJECT,
-            swatch::OTHER,
-        ]))
+        TextStyle::new().with_gradient(LinearGradient::horizontal([swatch::SUBJECT, swatch::OTHER]))
     }),
     (".with_letter_spacing(4.0)", || {
         TextStyle::new().with_letter_spacing(4.0)

@@ -215,11 +215,12 @@ mod tests {
     /// back (ADR-0456 §2).
     ///
     /// Red-check: change the shift in either language and the shader's line
-    /// no longer matches; lower it to 2 and the tile and colour-space bits
+    /// no longer matches; lower it to 2 and the tile and encoding bits
     /// read back wrong.
     #[test]
     fn a_gradients_folded_mode_reads_back_from_its_own_bits_of_the_flags_word() {
-        use flui_painting::paint::{GradientColorSpace, TileMode};
+        use flui_painting::paint::TileMode;
+        use flui_painting::styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace};
 
         use crate::record::effects::gradient::{
             GRADIENT_FOLDED_MODE_SHIFT, folded_mode_flags, pack_gradient_flags,
@@ -237,18 +238,24 @@ mod tests {
             TileMode::Mirror,
             TileMode::Decal,
         ] {
-            for color_space in [
-                GradientColorSpace::Srgb,
-                GradientColorSpace::LinearSrgb,
-                GradientColorSpace::Oklab,
+            for (color_space, alpha) in [
+                (GradientColorSpace::Srgb, GradientAlpha::Straight),
+                (GradientColorSpace::Srgb, GradientAlpha::Premultiplied),
+                (GradientColorSpace::LinearSrgb, GradientAlpha::Straight),
+                (GradientColorSpace::LinearSrgb, GradientAlpha::Premultiplied),
+                (GradientColorSpace::Oklab, GradientAlpha::Straight),
+                (GradientColorSpace::Oklab, GradientAlpha::Premultiplied),
             ] {
-                let packed = pack_gradient_flags(tile_mode, color_space);
+                let ramp = ColorRamp::from([Color::BLACK])
+                    .in_color_space(color_space)
+                    .in_alpha(alpha);
+                let packed = pack_gradient_flags(tile_mode, &ramp);
                 for mode in crate::shaders::keys::FOLDED_MODES {
                     let word = packed | folded_mode_flags(mode);
                     assert_eq!(
                         word & below_the_mode,
                         packed,
-                        "{tile_mode:?} {color_space:?}"
+                        "{tile_mode:?} {color_space:?} {alpha:?}"
                     );
                     assert_eq!(
                         (word >> GRADIENT_FOLDED_MODE_SHIFT) & 31,

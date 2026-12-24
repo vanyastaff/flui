@@ -10,10 +10,8 @@
 use flui_foundation::geometry::{Offset, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::Canvas;
-use flui_painting::paint::{
-    BlurStyle, GradientColorSpace, MaskFilter, Paint, Path, Shader, TileMode,
-};
-use flui_painting::styling::Color;
+use flui_painting::paint::{BlurStyle, MaskFilter, Paint, Path, Shader, TileMode};
+use flui_painting::styling::{Color, ColorRamp, GradientColorSpace};
 
 use crate::headless::HeadlessRenderer;
 use crate::tests::blend_oracle::{SIDE, assert_pixel, blend, premultiplied};
@@ -25,30 +23,26 @@ const BLUE: Color = Color::rgb(0, 0, 255);
 /// is.
 const HALF_ALPHA: Color = Color::rgba(255, 0, 0, 128);
 
-fn constant(kind: &str) -> Shader {
-    let colors = vec![BLUE, BLUE, BLUE];
-    let stops = Some(vec![0.0, 0.4, 1.0]);
+fn constant(kind: &str, space: GradientColorSpace) -> Shader {
+    let ramp = ColorRamp::from([(0.0, BLUE), (0.4, BLUE), (1.0, BLUE)]).in_color_space(space);
     match kind {
         "linear" => Shader::linear_gradient(
             Offset::new(-20.0, 0.0),
             Offset::new(20.0, 0.0),
-            colors,
-            stops,
+            ramp,
             TileMode::Clamp,
         ),
         "radial" => Shader::radial_gradient(
             Offset::ZERO,
             30.0,
-            colors,
-            stops,
+            ramp,
             TileMode::Clamp,
             Some(Offset::new(4.0, 0.0)),
             Some(2.0),
         ),
         "sweep" => Shader::sweep_gradient(
             Offset::ZERO,
-            colors,
-            stops,
+            ramp,
             TileMode::Clamp,
             0.0,
             std::f64::consts::TAU,
@@ -115,7 +109,7 @@ fn a_gradient_paint_draws_at_its_paint_alpha() {
             GradientColorSpace::Oklab,
         ] {
             let paint = Paint::fill(HALF_ALPHA)
-                .with_shader(constant(kind).with_color_space(space))
+                .with_shader(constant(kind, space))
                 .with_anti_alias(false);
             for route in ["rect", "path", "mask blur"] {
                 let pixels = render_rotated(&renderer, |canvas| match route {
@@ -147,8 +141,7 @@ fn a_gradient_paint_draws_at_its_paint_alpha() {
         .with_shader(Shader::linear_gradient(
             Offset::new(-16.0, 0.0),
             Offset::new(16.0, 0.0),
-            vec![start_stop, end_stop],
-            Some(vec![0.0, 1.0]),
+            [start_stop, end_stop],
             TileMode::Clamp,
         ))
         .with_anti_alias(false);
@@ -198,7 +191,8 @@ fn a_gradient_paint_draws_at_its_paint_alpha() {
     // Thin stroke (< 1 px): thin-stroke coverage folds into `paint.color`
     // alpha, so at width 0.5 and HALF_ALPHA the effective alpha at the stroke
     // centre is half of HALF_ALPHA (not HALF_ALPHA and not 0.5 alone).
-    let thin_stroke = Paint::stroke(HALF_ALPHA, 0.5).with_shader(constant("linear"));
+    let thin_stroke = Paint::stroke(HALF_ALPHA, 0.5)
+        .with_shader(constant("linear", GradientColorSpace::default()));
     let mut thin_canvas = Canvas::new();
     thin_canvas.translate(f64::from(SIDE) / 2.0, f64::from(SIDE) / 2.0 + 0.5);
     thin_canvas.draw_line(

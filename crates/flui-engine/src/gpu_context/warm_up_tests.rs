@@ -19,7 +19,7 @@ use flui_painting::{
         ImageShader, Paint, Path, Shader, TextureId, TileMode,
     },
     scene3d::{Card3d, CardScene3d},
-    styling::{Color, LinearGradient},
+    styling::{Color, ColorRamp, LinearGradient},
     typography::{TextSpan, TextStyle},
 };
 
@@ -115,29 +115,25 @@ fn card_scene() -> Scene {
 }
 
 fn gradients() -> [Shader; 3] {
-    let colors = vec![Color::RED, Color::BLUE];
-    let stops = Some(vec![0.0, 1.0]);
+    let ramp = ColorRamp::from([Color::RED, Color::BLUE]);
     [
         Shader::LinearGradient {
             from: Offset::new(0.0, 0.0),
             to: Offset::new(16.0, 0.0),
-            colors: colors.clone(),
-            stops: stops.clone(),
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
         },
         Shader::RadialGradient {
             center: Offset::new(8.0, 8.0),
             radius: 16.0,
-            colors: colors.clone(),
-            stops: stops.clone(),
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         },
         Shader::SweepGradient {
             center: Offset::new(8.0, 8.0),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: f64::from(std::f32::consts::TAU),
@@ -147,7 +143,7 @@ fn gradients() -> [Shader; 3] {
 
 /// A word in a gradient of its own.
 fn draw_gradient_text(canvas: &mut Canvas) {
-    let gradient = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     let style = TextStyle::new()
         .with_font_size(14.0)
         .with_gradient(gradient);
