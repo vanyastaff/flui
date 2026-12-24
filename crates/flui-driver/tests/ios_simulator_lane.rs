@@ -1018,3 +1018,59 @@ mod start {
         ));
     }
 }
+
+/// A folded iPhone shows the app on its outer display while `simctl` captures the inner one: the
+/// lane names the display the window fills, upright or turned, and lists the displays once.
+#[test]
+fn a_capture_is_of_the_display_the_window_is_on() {
+    let entry = |id: u32, kind: &str, (width, height): (u32, u32)| {
+        format!(
+            "    ({id}) Screen:\n        Screen ID: {id}\n        Screen Type: {kind}\n        \
+             Pixel Size: {{{width}, {height}}}\n"
+        )
+    };
+    let outer = entry(1, "Integrated", (1179, 2556));
+    let inner = entry(3, "Integrated", (2007, 2853));
+    let twin = entry(4, "Integrated", (2556, 1179));
+    let attached = entry(2, "TVOut", (1179, 2556));
+    let rows: [(&str, String, Option<u32>); 6] = [
+        (
+            "the outer display",
+            format!("{outer}{attached}{inner}"),
+            Some(1),
+        ),
+        ("a turned display", format!("{twin}{inner}"), Some(4)),
+        ("one display of its own", format!("{outer}{attached}"), None),
+        ("two of the window's size", format!("{outer}{twin}"), None),
+        ("none of the window's size", format!("{inner}{inner}"), None),
+        ("nothing the lane can read", "no screens".to_owned(), None),
+    ];
+    let png = png_of(1179, 2556, &vec![7; 1179 * 2556 * 4]);
+    for (row, listed, display) in rows {
+        let xcrun = scripted()
+            .reply(
+                format!("simctl io {UDID} enumerate"),
+                XcrunReply::new(0, listed),
+            )
+            .screenshot(png.clone());
+        let (_dir, mut lane) = connect(&xcrun);
+        for _ in 0..2 {
+            lane.capture_window(&placement()).expect(row);
+        }
+        let log = xcrun.log();
+        let listings = log.iter().filter(|line| line.ends_with("enumerate"));
+        assert_eq!(listings.count(), 1, "{row}: {log:?}");
+        let option = display.map(|id| format!("--display={id}"));
+        let captures: Vec<_> = log
+            .iter()
+            .filter(|line| line.contains("screenshot"))
+            .collect();
+        assert_eq!(captures.len(), 2, "{row}: {log:?}");
+        for capture in captures {
+            let named = capture
+                .split(' ')
+                .find(|word| word.starts_with("--display="));
+            assert_eq!(named, option.as_deref(), "{row}: {capture}");
+        }
+    }
+}

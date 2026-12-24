@@ -105,14 +105,14 @@ fn a_screenshot_past_its_bound_is_refused_however_it_got_there() {
     let (_dir, program) = stand_in(&[]);
     let mut xcrun = HostXcrun::at(program);
     let error = xcrun
-        .screenshot(&udid(LONG), Duration::from_secs(30))
+        .screenshot(&udid(LONG), None, Duration::from_secs(30))
         .expect_err("past its bound");
     assert!(
         matches!(&error, Error::Lane { message, .. } if message.contains("67108865 bytes")),
         "{error:?}"
     );
     let error = xcrun
-        .screenshot(&udid(GROWING), Duration::from_secs(30))
+        .screenshot(&udid(GROWING), None, Duration::from_secs(30))
         .expect_err("grew past its bound");
     assert!(
         matches!(&error, Error::Lane { message, .. } if message.contains("grew past the bound")),
@@ -126,11 +126,11 @@ fn a_screenshot_is_read_back_from_the_file_simctl_wrote() {
     let (_dir, program) = stand_in(&png);
     let mut xcrun = HostXcrun::at(program);
     let read = xcrun
-        .screenshot(&udid(UDID), Duration::from_secs(10))
+        .screenshot(&udid(UDID), None, Duration::from_secs(10))
         .expect("the screenshot");
     assert_eq!(read, png);
     let error = xcrun
-        .screenshot(&udid(GONE), Duration::from_secs(10))
+        .screenshot(&udid(GONE), None, Duration::from_secs(10))
         .expect_err("no such simulator");
     assert!(
         matches!(&error, Error::Lane { unavailable: true, message, .. } if message.contains("Invalid device")),

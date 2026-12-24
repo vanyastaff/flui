@@ -3,6 +3,11 @@
 - **`flui-runtime`**: `UiRuntime::scene_background` answers what a window's frames clear to.
 - **`flui-native`**: `HostWindow::set_uncovered_color` gives a window the colour it shows where its
   frames do not reach.
+- **`flui-driver`**: `lane::ios_simulator::display`, a simulator's own displays and the one a window fills.
+
+### Changed
+
+- **`flui-driver`**: `Xcrun::screenshot` and `XcrunCommand::Screenshot` name the display to capture.
 
 ### Fixed
 
@@ -15,3 +20,5 @@
   ([ADR-0469](/docs/adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md)).
 - **`flui-protocol`**: `Report::run` records a scenario none of whose checks could be verified as
   `cannot_verify`, with the capability they all lacked. It was recorded as passed.
+- **`flui-driver`**: the iOS Simulator lane captures the display the app is on. On a folded iPhone it
+  captured the inner one, black while the device is folded.
