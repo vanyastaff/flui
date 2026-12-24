@@ -840,15 +840,16 @@ mod tests {
         }))
     }
 
-    /// What `path_tiles.wgsl` gives its constant `name`.
+    /// What the shader of path tiles gives its constant `name`.
     fn shader_constant(name: &str) -> &'static str {
-        include_str!("../shaders/path_tiles.wgsl")
+        crate::shaders::PATH_TILES
+            .folded
             .lines()
             .find_map(|line| {
                 let (declared, value) = line.strip_prefix("const ")?.split_once(" = ")?;
                 (declared.split(':').next() == Some(name)).then(|| value.trim_end_matches(';'))
             })
-            .unwrap_or_else(|| panic!("`path_tiles.wgsl` declares no constant `{name}`"))
+            .unwrap_or_else(|| panic!("the shader of path tiles declares no constant `{name}`"))
     }
 
     /// The shader reads what the binner wrote: the side of a tile and its
