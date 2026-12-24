@@ -102,7 +102,7 @@ impl ModePipeline {
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Mode Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout)],
-                wgsl: crate::shaders::MODE,
+                shader: crate::shaders::MODE,
                 surface_format,
                 constants: &[],
             },

@@ -1,10 +1,11 @@
 //! The shader modules of one device, each compiled once (ADR-0456 §5).
 
-use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use flui_foundation::sync::CrossThreadMutex;
 use rustc_hash::FxHashMap;
+
+use crate::shaders::ShaderText;
 
 /// The shader modules compiled on one device, found by their WGSL.
 ///
@@ -24,14 +25,14 @@ pub(crate) struct ShaderModules {
 
 #[derive(Debug, Default)]
 struct Compiled {
-    modules: FxHashMap<Cow<'static, str>, Arc<OnceLock<wgpu::ShaderModule>>>,
+    modules: FxHashMap<ShaderText, Arc<OnceLock<wgpu::ShaderModule>>>,
     /// How many modules were created.
     #[cfg(all(test, feature = "testing"))]
     created: usize,
 }
 
 impl ShaderModules {
-    /// The module of `wgsl`, compiled on `device` under `label` the first time it is asked
+    /// The module of `shader`, compiled on `device` under `label` the first time it is asked
     /// for. `device` must be the one every other module here was compiled on.
     ///
     /// A thread waits for a source another thread is compiling and for no other: the lock is
@@ -41,15 +42,9 @@ impl ShaderModules {
         &self,
         device: &wgpu::Device,
         label: &str,
-        wgsl: Cow<'static, str>,
+        shader: ShaderText,
     ) -> wgpu::ShaderModule {
-        let module = Arc::clone(
-            self.compiled
-                .lock()
-                .modules
-                .entry(wgsl.clone())
-                .or_default(),
-        );
+        let module = Arc::clone(self.compiled.lock().modules.entry(shader).or_default());
         module
             .get_or_init(|| {
                 #[expect(
@@ -58,7 +53,7 @@ impl ShaderModules {
                 )]
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(label),
-                    source: wgpu::ShaderSource::Wgsl(wgsl),
+                    source: wgpu::ShaderSource::Wgsl(shader.wgsl()),
                 });
                 #[cfg(all(test, feature = "testing"))]
                 {
@@ -86,8 +81,8 @@ impl ShaderModules {
 
     /// The sources that have a module.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn texts(&self) -> rustc_hash::FxHashSet<Cow<'static, str>> {
-        self.compiled.lock().modules.keys().cloned().collect()
+    pub(crate) fn texts(&self) -> rustc_hash::FxHashSet<ShaderText> {
+        self.compiled.lock().modules.keys().copied().collect()
     }
 
     /// How many sources have a module.
@@ -96,9 +91,9 @@ impl ShaderModules {
         self.compiled.lock().modules.len()
     }
 
-    /// Whether `wgsl` has a module.
+    /// Whether `shader` has a module.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn holds(&self, wgsl: &str) -> bool {
-        self.compiled.lock().modules.contains_key(wgsl)
+    pub(crate) fn holds(&self, shader: ShaderText) -> bool {
+        self.compiled.lock().modules.contains_key(&shader)
     }
 }

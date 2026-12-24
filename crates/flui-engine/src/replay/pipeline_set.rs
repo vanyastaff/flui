@@ -25,8 +25,6 @@
 //! declares identical entries so `GpuReplay`'s viewport and glyph-atlas bind
 //! groups remain valid across format switches (WebGPU group equivalence).
 
-use std::borrow::Cow;
-
 use flui_painting::paint::BlendMode;
 
 use crate::{
@@ -829,7 +827,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Linear Gradient Unclipped Early-Z Shader",
                     pipeline_label: "Linear Gradient Unclipped Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::LINEAR_GRADIENT_UNCLIPPED),
+                    shader_source: crate::shaders::LINEAR_GRADIENT_UNCLIPPED,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::effects::LinearGradientInstance::layout(),
                     constants: &[],
@@ -842,7 +840,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Instanced Glyph Compact Clipped Early-Z Shader",
                     pipeline_label: "Instanced Glyph Compact Clipped Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::GLYPH_COMPACT_Z_CLIPPED),
+                    shader_source: crate::shaders::GLYPH_COMPACT_Z_CLIPPED,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::instancing::CompactGlyphInstance::layout(),
                     constants: &[],
@@ -855,7 +853,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Instanced Glyph Compact Early-Z Shader",
                     pipeline_label: "Instanced Glyph Compact Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::GLYPH_COMPACT_Z),
+                    shader_source: crate::shaders::GLYPH_COMPACT_Z,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::instancing::CompactGlyphInstance::layout(),
                     constants: &[],
@@ -868,7 +866,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Instanced Rounded Rect Clipped Early-Z Shader",
                     pipeline_label: "Instanced Rounded Rect Clipped Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::RECT_ROUNDED_Z_CLIPPED),
+                    shader_source: crate::shaders::RECT_ROUNDED_Z_CLIPPED,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::instancing::CompactRoundedRectInstance::layout(
                     ),
@@ -882,7 +880,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Instanced Rounded Rect Early-Z Shader",
                     pipeline_label: "Instanced Rounded Rect Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::RECT_ROUNDED_Z),
+                    shader_source: crate::shaders::RECT_ROUNDED_Z,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::instancing::CompactRoundedRectInstance::layout(
                     ),
@@ -896,7 +894,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Instanced Circle Compact Early-Z Shader",
                     pipeline_label: "Instanced Circle Compact Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::CIRCLE_COMPACT_Z),
+                    shader_source: crate::shaders::CIRCLE_COMPACT_Z,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::instancing::CompactCircleInstance::layout(),
                     constants: &[],
@@ -909,7 +907,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Instanced Rect Opaque Early-Z Shader",
                     pipeline_label: "Instanced Rect Opaque Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::RECT_OPAQUE_Z),
+                    shader_source: crate::shaders::RECT_OPAQUE_Z,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::instancing::CompactOpaqueRectInstance::layout(),
                     constants: &[],
@@ -924,7 +922,7 @@ impl PipelineSet {
                 QuadPipelineSpec {
                     shader_label: "Shadow Early-Z Shader",
                     pipeline_label: "Shadow Early-Z Pipeline",
-                    shader_source: Cow::Borrowed(crate::shaders::SHADOW),
+                    shader_source: crate::shaders::SHADOW,
                     vertex_entry: "vs_main",
                     instance_layout: crate::record::instancing::ShadowInstance::layout(),
                     constants: &[],

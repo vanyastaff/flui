@@ -1,6 +1,6 @@
 // Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
 //
-// Prepended in `shaders.rs` to each clip prelude (`clip_prelude!`) and to
+// Prepended in `shaders.rs` to each clip (`CLIP_CARRIED` and its siblings) and to
 // `circle_compact_z.wgsl`, which takes none, so every shape and shadow
 // pipeline evaluates one canonical definition.
 

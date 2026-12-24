@@ -53,7 +53,7 @@ impl ResamplePipeline {
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Resample Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout)],
-                wgsl: crate::shaders::RESAMPLE,
+                shader: crate::shaders::RESAMPLE,
                 surface_format,
                 constants: &[],
             },

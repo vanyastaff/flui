@@ -8,8 +8,6 @@
 //! and the shared bind-group layouts sit on `PipelineSet`, for split-borrow
 //! replay flushes.
 
-use std::borrow::Cow;
-
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
@@ -24,6 +22,7 @@ use crate::pipelines::{
     unit_quad::{QuadPipelineSpec, blended_target, create_unit_quad_pipeline},
     variants::blend_state_for,
 };
+use crate::shaders::ShaderText;
 
 /// Eagerly built base texture pipelines and bind-group layouts stored directly
 /// on `PipelineSet`.
@@ -351,7 +350,7 @@ fn create_image_isolation_pair(
         QuadPipelineSpec {
             shader_label: "Image isolation shader",
             pipeline_label: "Image isolation pipeline",
-            shader_source: Cow::Borrowed(shader),
+            shader_source: shader,
             vertex_entry: "vs_isolation",
             instance_layout: crate::record::instancing::TextureInstance::layout(),
             constants: &[],
@@ -374,7 +373,7 @@ pub(crate) fn create_instanced_texture_pipeline(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
-    shader_source: &'static str,
+    shader_source: ShaderText,
     pipeline_label: &str,
     mode: BlendMode,
     samples: Samples,
@@ -389,7 +388,7 @@ pub(crate) fn create_instanced_texture_pipeline(
         QuadPipelineSpec {
             shader_label: pipeline_label,
             pipeline_label,
-            shader_source: Cow::Borrowed(shader_source),
+            shader_source,
             vertex_entry: "vs_main",
             instance_layout: crate::record::instancing::TextureInstance::layout(),
             constants: &[],

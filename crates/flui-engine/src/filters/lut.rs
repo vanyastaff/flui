@@ -219,7 +219,7 @@ impl LutPipeline {
             FullscreenPipelineSpec {
                 label: "LUT 1D Pipeline",
                 bind_group_layouts: &[Some(&layout_1d)],
-                wgsl: crate::shaders::LUT_1D,
+                shader: crate::shaders::LUT_1D,
                 surface_format,
                 constants: &[],
             },
@@ -229,7 +229,7 @@ impl LutPipeline {
             FullscreenPipelineSpec {
                 label: "LUT 3D Pipeline",
                 bind_group_layouts: &[Some(&layout_3d)],
-                wgsl: crate::shaders::LUT_3D,
+                shader: crate::shaders::LUT_3D,
                 surface_format,
                 constants: &[],
             },

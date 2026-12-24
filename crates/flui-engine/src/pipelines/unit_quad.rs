@@ -4,9 +4,8 @@
 //! glyphs, gradients, analytical shadows) shares the unit-quad vertex buffer
 //! in slot 0 and binds its per-primitive instance layout in slot 1.
 
-use std::borrow::Cow;
-
 use crate::device::{pipeline_device::PipelineDevice, samples::Samples};
+use crate::shaders::ShaderText;
 
 fn instanced_quad_primitive_state() -> wgpu::PrimitiveState {
     wgpu::PrimitiveState {
@@ -69,7 +68,7 @@ pub(crate) struct QuadPipelineSpec<'a> {
     pub(crate) pipeline_label: &'a str,
     /// WGSL source with `vertex_entry` and `fs_main` over the shared
     /// unit-quad vertex layout (slot 0) and one instance buffer (slot 1).
-    pub(crate) shader_source: Cow<'static, str>,
+    pub(crate) shader_source: ShaderText,
     pub(crate) vertex_entry: &'static str,
     pub(crate) instance_layout: wgpu::VertexBufferLayout<'static>,
     /// Pipeline-override constants read by the fragment stage.

@@ -828,13 +828,15 @@ mod tests {
     }
 
     /// What the shader of path tiles gives its constant `name`.
-    fn shader_constant(name: &str) -> &'static str {
+    fn shader_constant(name: &str) -> String {
         crate::shaders::PATH_TILES
             .folded
+            .wgsl()
             .lines()
             .find_map(|line| {
                 let (declared, value) = line.strip_prefix("const ")?.split_once(" = ")?;
-                (declared.split(':').next() == Some(name)).then(|| value.trim_end_matches(';'))
+                (declared.split(':').next() == Some(name))
+                    .then(|| value.trim_end_matches(';').to_owned())
             })
             .unwrap_or_else(|| panic!("the shader of path tiles declares no constant `{name}`"))
     }
@@ -846,7 +848,8 @@ mod tests {
     fn the_shader_and_the_binner_hold_the_same_constants() {
         let float = |name| shader_constant(name).parse::<f64>().expect("a number");
         let bits = |name| {
-            let value = shader_constant(name).trim_end_matches('u');
+            let constant = shader_constant(name);
+            let value = constant.trim_end_matches('u');
             match value.strip_prefix("0x") {
                 Some(hex) => u32::from_str_radix(hex, 16),
                 None => value.parse(),

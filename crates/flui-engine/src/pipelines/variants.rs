@@ -13,8 +13,6 @@
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
-use std::borrow::Cow;
-
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::{BlendMode, CoverageClass};
@@ -22,7 +20,10 @@ use wgpu::RenderPipeline;
 
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::samples::{PassDepth, Samples, StrokeDepth};
-use crate::shaders::keys::{CoverageShaderSources, FOLDED_MODES, PipelineKey};
+use crate::shaders::{
+    ShaderText,
+    keys::{CoverageShaderSources, FOLDED_MODES, PipelineKey},
+};
 
 /// Validates that `device` supports the two-attachment coverage isolation
 /// pass for `format` (ADR-0458 §3 M8).
@@ -374,7 +375,7 @@ const DESTINATION_ALPHA_SCALE_ONE: &[(&str, f64)] = &[(DESTINATION_ALPHA_SCALE_O
 /// folded factors remain exact for binary coverage. Fractional `Plus` is
 /// isolated on either device.
 pub(crate) struct BlendAssembly {
-    pub(crate) wgsl: Cow<'static, str>,
+    pub(crate) shader: ShaderText,
     /// `None` draws without blending.
     pub(crate) blend_state: Option<wgpu::BlendState>,
     pub(crate) constants: &'static [(&'static str, f64)],
@@ -386,18 +387,18 @@ impl BlendAssembly {
     pub(crate) fn of(blend: BlendKey, sources: &CoverageShaderSources, folds: bool) -> Self {
         match blend {
             BlendKey::Opaque => Self {
-                wgsl: Cow::Borrowed(sources.folded),
+                shader: sources.folded,
                 blend_state: None,
                 constants: &[],
             },
             BlendKey::Folded => Self {
-                wgsl: Cow::Owned(sources.folded_modes()),
+                shader: sources.folded_modes,
                 blend_state: Some(folded_blend_state()),
                 constants: &[],
             },
             BlendKey::Fixed(mode) => match destination_alpha_scale_for(mode) {
                 Some(destination_alpha_scale) if folds => Self {
-                    wgsl: Cow::Borrowed(sources.second_source),
+                    shader: sources.second_source,
                     blend_state: Some(coverage_blend_state_for(mode)),
                     constants: if destination_alpha_scale == 0.0 {
                         DESTINATION_ALPHA_SCALE_ZERO
@@ -406,7 +407,7 @@ impl BlendAssembly {
                     },
                 },
                 _ => Self {
-                    wgsl: Cow::Borrowed(sources.folded),
+                    shader: sources.folded,
                     blend_state: Some(blend_state_for(mode).expect(
                         "BUG: an advanced mode diverts to an isolated composite before a pipeline is selected",
                     )),
@@ -744,9 +745,9 @@ impl PipelineVariants {
 
         // The isolation pass writes source and coverage to attachments of
         // their own, unblended; every other draw takes its key's assembly.
-        let (wgsl, targets, constants) = if isolation {
+        let (shader, targets, constants) = if isolation {
             (
-                Cow::Borrowed(self.shader_sources.isolation),
+                self.shader_sources.isolation,
                 isolation_targets(self.format).to_vec(),
                 [].as_slice(),
             )
@@ -757,9 +758,9 @@ impl PipelineVariants {
                 blend: assembly.blend_state,
                 write_mask: wgpu::ColorWrites::ALL,
             };
-            (assembly.wgsl, vec![Some(target)], assembly.constants)
+            (assembly.shader, vec![Some(target)], assembly.constants)
         };
-        let shader = gpu.shader_module(self.geometry.shader_label(), wgsl);
+        let shader = gpu.shader_module(self.geometry.shader_label(), shader);
 
         let instances = crate::record::command_ir::ResidentMeshDraw::instance_layout();
         let baked_buffers = [Some(crate::record::vertex::Vertex::layout())];
@@ -906,7 +907,10 @@ mod blend_logic {
     fn override_constant_names_match_their_shaders() {
         let declaration = format!("override {DESTINATION_ALPHA_SCALE_OVERRIDE}:");
         assert!(
-            crate::shaders::SHAPE.second_source.contains(&declaration),
+            crate::shaders::SHAPE
+                .second_source
+                .wgsl()
+                .contains(&declaration),
             "no `{declaration}` in the second-source shape shader"
         );
     }

@@ -8,8 +8,6 @@
 //! (ADR-0456 §6), or on the first frame that opens a four-sample pass before
 //! the warm-up reaches it.
 
-use std::borrow::Cow;
-
 use crate::device::{
     pipeline_device::PipelineDevice,
     samples::{PassDepth, Samples, StrokeDepth},
@@ -19,6 +17,7 @@ use crate::pipelines::{
     textures::TextureCompositePipelines,
     unit_quad::{QuadPipelineSpec, blended_target, create_unit_quad_pipeline},
 };
+use crate::shaders::ShaderText;
 
 /// The pipeline layouts the run pipelines are built against; every count
 /// shares them.
@@ -92,7 +91,7 @@ impl RunPipelines {
         let depth = PassDepth::passthrough(stroke_depth);
         let quad = |layout: &'scope wgpu::PipelineLayout,
                     label: &'static str,
-                    source: &'static str,
+                    shader_source: ShaderText,
                     instance_layout: wgpu::VertexBufferLayout<'static>| {
             pool.start(move || {
                 create_unit_quad_pipeline(
@@ -102,7 +101,7 @@ impl RunPipelines {
                     QuadPipelineSpec {
                         shader_label: label,
                         pipeline_label: label,
-                        shader_source: Cow::Borrowed(source),
+                        shader_source,
                         vertex_entry: "vs_main",
                         instance_layout,
                         constants: &[],
@@ -203,7 +202,7 @@ pub(crate) fn glyph_gradient_pipeline(
         QuadPipelineSpec {
             shader_label: "Instanced Glyph Gradient Pipeline",
             pipeline_label: "Instanced Glyph Gradient Pipeline",
-            shader_source: Cow::Borrowed(crate::shaders::GLYPH_GRADIENT),
+            shader_source: crate::shaders::GLYPH_GRADIENT,
             vertex_entry: "vs_main",
             instance_layout: crate::record::instancing::GlyphInstance::layout(),
             constants: &[],
