@@ -591,17 +591,19 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
     panic!("no attempt of {ATTEMPTS} drew 9 or 10 frames one refresh apart: {gaps:?}");
 }
 
-/// A raster thread asks before each tick whether it has room, once a tick, and
-/// leaves one without room to the window's next frame. The tick after it asks
-/// again, and the one the spring settles at is drawn without asking, since the
-/// owner is told of it. An executor on the owner's thread, which draws a tick in a
-/// frame of the window's, asks nothing.
+/// A raster thread asks before each tick whether it has room, and draws none without.
+/// It asks again for the one refused a quarter of a refresh later, and draws it then
+/// where the window's frame had nothing to draw; the next one is due as ever. The one
+/// the spring settles at is drawn without asking, since the owner is told of it. An
+/// executor on the owner's thread, which draws a tick in a frame of the window's, asks
+/// nothing.
 ///
-/// Red-check: draw a tick whatever the answer, and the refused one is drawn; keep
-/// the tick as due after a refusal, and the thread asks for it again at each turn.
+/// Red-check: draw a tick whatever the answer, and the refused one is drawn; take a
+/// refused tick for passed, and its refresh shows nothing new; keep it as due, and the
+/// thread asks for it again at each turn.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_tick_without_room_is_left_to_the_windows_next_frame() {
+fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
     use std::sync::atomic::AtomicBool;
 
     let eventually = |what: &str, ready: &dyn Fn() -> bool| {
@@ -614,9 +616,14 @@ fn a_tick_without_room_is_left_to_the_windows_next_frame() {
     let clock = ManualClock::new();
     let backend = ScriptedSlots::new();
     let room = Arc::new(AtomicBool::new(false));
+    let refused = Arc::new(AtomicUsize::new(0));
     backend.answer_tick_room_with({
-        let room = Arc::clone(&room);
-        move || room.load(Ordering::SeqCst)
+        let (room, refused) = (Arc::clone(&room), Arc::clone(&refused));
+        move || {
+            let has = room.load(Ordering::SeqCst);
+            refused.fetch_add(usize::from(!has), Ordering::SeqCst);
+            has
+        }
     });
     let (handle, sender) =
         RasterExecutor::spawn(backend.clone(), Arc::new(clock.clone()), || {}, None)
@@ -632,23 +639,33 @@ fn a_tick_without_room_is_left_to_the_windows_next_frame() {
     eventually("drew the frame", &|| backend.renders().len() == 1);
 
     clock.advance(INTERVAL);
-    eventually("asked for room", &|| !backend.tick_asks().is_empty());
+    eventually("asked for room", &|| refused.load(Ordering::SeqCst) == 1);
     // Several turns of the thread, which reads a clock that stands still again.
     std::thread::sleep(INTERVAL * 5);
-    assert_eq!(backend.tick_asks(), [INTERVAL], "once for the tick");
+    assert_eq!(backend.tick_asks(), [INTERVAL], "once at one time");
     assert_eq!(backend.renders().len(), 1, "the tick had no room");
 
+    clock.advance(INTERVAL / 4);
+    eventually("asked again", &|| refused.load(Ordering::SeqCst) == 2);
     room.store(true, Ordering::SeqCst);
-    clock.advance(INTERVAL);
-    eventually("drew the next tick", &|| backend.renders().len() == 2);
-    let (_, at) = *backend.sampled().last().expect("a render");
-    assert_eq!(at, start.saturating_add(INTERVAL * 2));
-    assert_eq!(backend.tick_asks().len(), 2);
+    let quarter = INTERVAL / 4;
+    for (later, tick, asks) in [
+        (quarter, 1, 3),
+        (INTERVAL.saturating_sub(quarter * 2), 2, 4),
+    ] {
+        let drawn = backend.renders().len();
+        clock.advance(later);
+        eventually("drew the tick", &|| backend.renders().len() == drawn + 1);
+        let (_, at) = *backend.sampled().last().expect("a render");
+        assert_eq!(at, start.saturating_add(INTERVAL * tick));
+        assert_eq!(backend.tick_asks().len(), asks);
+    }
 
     room.store(false, Ordering::SeqCst);
-    clock.advance(track.settles_at().saturating_duration_since(at) + INTERVAL);
-    eventually("drew the scene at rest", &|| backend.renders().len() == 3);
-    assert_eq!(backend.tick_asks().len(), 2, "the last tick asks nobody");
+    let settles = (track.settles_at()).saturating_duration_since(TrackTime::now(&clock));
+    clock.advance(settles + INTERVAL);
+    eventually("drew the scene at rest", &|| backend.renders().len() == 4);
+    assert_eq!(backend.tick_asks().len(), 4, "the last tick asks nobody");
     eventually("told the owner", &|| {
         sender.take_track_settled(slot).is_some()
     });

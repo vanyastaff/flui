@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **`flui-native`**: on Windows and X11 a window's frame starts once its swap chain has room for it, so an animating window no longer holds the thread that takes input until the next refresh. A frame shows input about one refresh newer, and several animating windows no longer share one frame rate.
+- **`flui-native`**: on Windows and X11 a window waits for its swap chain before its frame starts, not in the middle of it, so an animating window no longer holds the thread that takes input until the next refresh. A frame shows input about one refresh newer, and several animating windows no longer share one frame rate.
 
 ### Fixed
 

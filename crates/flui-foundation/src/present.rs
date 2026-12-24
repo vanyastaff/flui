@@ -53,13 +53,15 @@ pub enum SwapMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FrameLatency {
-    /// Two frames in flight: a frame whose own work is longer than what is left of the display
-    /// period after the previous frame's release still makes the next vsync. Throughput over
-    /// input latency, and the measured default.
+    /// At most two frames in flight, and one where that is enough: a frame whose work fits a display
+    /// period is seen at the next refresh, and a window whose frames take longer keeps a second one
+    /// ahead of the display, so that it misses no more of them than it must. The desktop hosts tell
+    /// the two apart by themselves, window by window, and a rare long frame shows the one before it
+    /// for a refresh more (ADR-0508).
     #[default]
     Balanced,
-    /// One frame in flight: the displayed frame is the newest one, at the cost of missing every
-    /// other vsync when a frame's work exceeds the display period.
+    /// One frame in flight, always: the displayed frame is the newest one, at the cost of missing
+    /// every other vsync when a frame's work exceeds the display period.
     Low,
 }
 

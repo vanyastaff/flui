@@ -61,6 +61,16 @@ pub(crate) fn rebased(platform_now: std::time::Duration, stamp: std::time::Durat
     rebased_at(EventTime::now().as_nanos(), platform_now, stamp)
 }
 
+/// The instant of a stamp as [`rebased`] places it, and now for one still to come;
+/// `None` for one an instant does not reach.
+#[cfg(any(windows, x11_host))]
+pub(crate) fn instant_of(
+    platform_now: std::time::Duration,
+    stamp: std::time::Duration,
+) -> Option<web_time::Instant> {
+    web_time::Instant::now().checked_sub(platform_now.saturating_sub(stamp))
+}
+
 #[cfg(any(windows, linux_host, target_os = "macos", target_os = "android", test))]
 pub(crate) fn rebased_at(
     event_now: u64,

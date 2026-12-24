@@ -2096,10 +2096,15 @@ impl Win32Surface {
         ) else {
             return;
         };
+        if matches!(read.shown, flui_platform::DxgiShown::Disjoint) {
+            self.room.showed(None);
+        }
         let shown = self.tracker.lock().observe(read, frame, now, frequency);
         let Some(shown) = shown else {
             return;
         };
+        let began = crate::owner::frame_timing::instant_of(shown.read_at, shown.shown_at);
+        self.room.showed(began);
         let mut presented = flui_platform::FramePresented::new(
             shown.frame,
             crate::owner::frame_timing::rebased(shown.read_at, shown.shown_at),

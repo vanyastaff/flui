@@ -30,9 +30,9 @@
 //!    each window the turn's events may have changed read itself once
 //!    ([`LoopWindows::read_stale`]), and drives the turn (the application's
 //!    wake callback, a window's work raised on another thread);
-//! 5. delivers the frames the windows asked for whose swap chain has room for
-//!    their present (ADR-0495), then asks the exit policy if a
-//!    window closed or the application asked again;
+//! 5. delivers the frames the windows asked for whose swap chain has what they wait
+//!    for, room for one present more or no present left (ADR-0495, ADR-0508), then
+//!    asks the exit policy if a window closed or the application asked again;
 //! 6. looks for an event already read, and waits only when none is and no
 //!    window's frame can start.
 //!
@@ -742,12 +742,12 @@ pub(crate) trait LoopWindows: OpenWindows {
     fn chrome_event(&self, event: &Event) -> bool;
 
     /// Deliver a frame request to every window that asked for one since the
-    /// last call and whose swap chain has room for it.
+    /// last call and whose swap chain has what the frame waits for (ADR-0508).
     fn deliver_frames(&self);
 
     /// Whether a window's frame can start now, so the loop must not wait. One
-    /// held back until its swap chain has room is not: the server's completion
-    /// of a present wakes the loop, or [`wait_deadline`](Self::wait_deadline).
+    /// its swap chain holds back cannot: the server's completion of a present wakes
+    /// the loop, or [`wait_deadline`](Self::wait_deadline).
     fn wants_frame(&self) -> bool;
 
     /// What holds back a frame asked of every window now, the soonest of them;
@@ -1004,6 +1004,9 @@ impl X11Loop {
             let _ = self.signal.wake();
         }
         self.dispatch_events(turns)?;
+        // The windows hear now what the events said of their swap chains: behind the
+        // application's turn a chain would seem to have run empty late.
+        let _ = self.windows.frame_hold();
         self.text.deliver(web_time::Instant::now());
         // The application's primary selection is asked for its text here,
         // at the turn, with nothing of the loop held.

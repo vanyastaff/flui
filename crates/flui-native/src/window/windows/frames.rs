@@ -1,11 +1,12 @@
 //! When a window's frame is asked for, and when it starts.
 //!
 //! A shown window asks with an invalidation ([`FramePost`]) and draws when the
-//! system tells it to paint. Its frame starts once the renderer's swap chain has
-//! room for the present it ends with: the main loop holds the paint back until
-//! then (`owner::windows::room`), and a paint another loop dispatches waits in
-//! the window's procedure (ADR-0495). The frame then reads the input that
-//! arrived in the meantime, and nothing in it waits for the display.
+//! system tells it to paint. Its frame starts once the renderer's swap chain is
+//! empty, or has room for the present it ends with where the window's frames need
+//! more than a refresh (ADR-0508): the main loop holds the paint back until then
+//! (`owner::windows::room`), and a paint another loop dispatches waits in the
+//! window's procedure (ADR-0495). The frame then reads the input that arrived in
+//! the meantime, and nothing in it waits for the display.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 use super::frame_timing::{RefreshTiming, refresh_timing};
 use super::proc::{REQUEST_FRAME, WindowContext, WindowPost};
 use crate::owner::frame_hold::{FrameHold, RoomWait};
+use crate::owner::frame_lead::{ChainState, Refreshes};
 use crate::owner::windows::WindowIdentity;
 use crate::owner::windows::control::OwnerQueue;
 use crate::owner::windows::room::{HeldPaint, SwapChainRoom};
@@ -76,7 +78,7 @@ impl FramePost {
     }
 }
 
-/// The wait of one window's frames for room in its swap chain.
+/// The wait of one window's frames for its swap chain.
 #[derive(Debug, Default)]
 pub(crate) struct FrameRoom {
     /// The chain's room, shared with the surface the renderer presents to.
@@ -92,18 +94,33 @@ impl FrameRoom {
         }
     }
 
+    /// When a refresh of the display the window is on began, the newest its chain told.
+    pub(super) fn refreshed(&self) -> Option<Instant> {
+        self.chain.refreshed()
+    }
+
     /// What holds back a frame asked for at `now`: nothing where it `presents`
     /// none.
     fn hold(&self, presents: bool, now: Instant) -> FrameHold {
-        let room = !presents || self.chain.has_room(now);
-        self.wait.borrow_mut().hold(room, now)
+        let awaits = self.wait.borrow().awaits();
+        let chain = if presents {
+            self.chain.state_for_frame(awaits, now)
+        } else {
+            ChainState::Unawaited
+        };
+        let ticked = self.chain.ticked();
+        self.wait.borrow_mut().hold(chain, ticked, now)
     }
 
-    /// A frame starts at `now`: with room, or over a full chain once its grace is
-    /// over.
-    fn starts(&self, now: Instant) {
-        let overrun = self.wait.borrow_mut().starts();
-        self.chain.frame_starts(overrun, now);
+    /// A frame starts at `now` on a display that refreshes every `period`: with what
+    /// it awaits of the chain, or without once its grace is over.
+    fn starts(&self, now: Instant, period: Option<Duration>) {
+        let ticked = self.chain.ticked();
+        let at = self.refreshed();
+        let refreshes = period.map(|period| Refreshes { period, at });
+        let mut wait = self.wait.borrow_mut();
+        let overrun = wait.starts(ticked, refreshes, now);
+        self.chain.frame_starts(overrun, wait.started_after(), now);
     }
 }
 
@@ -195,7 +212,8 @@ impl WindowContext {
             let presents = self.snapshot.presents_frames();
             let now = Instant::now();
             let FrameHold::Until(until) = self.frame_room.hold(presents, now) else {
-                self.frame_room.starts(now);
+                let period = self.snapshot.refresh_period(&self.displays.published());
+                self.frame_room.starts(now, period);
                 return true;
             };
             if slice <= now {

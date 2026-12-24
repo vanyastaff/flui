@@ -3,6 +3,7 @@
 //! (`presented::PresentsInFlight`) and reported on the event timeline.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameLatency, FrameStamp};
@@ -13,7 +14,8 @@ use x11rb::protocol::present::{
 };
 use x11rb::protocol::xproto;
 
-use crate::owner::frame_timing::{PresentationReports, rebased};
+use crate::owner::frame_lead::ChainState;
+use crate::owner::frame_timing::{PresentationReports, instant_of, rebased};
 use crate::owner::linux::monotonic;
 use crate::window::linux::x11::presented::{Answer, Completion, PresentCount, PresentsInFlight};
 
@@ -79,10 +81,15 @@ impl PresentEvents {
         self.in_flight.lock().swap_chain(latency);
     }
 
-    /// Whether the renderer's swap chain takes the present of a frame started
-    /// now at once.
-    pub(super) fn has_room(&self) -> bool {
-        self.in_flight.lock().has_room()
+    /// What the renderer's swap chain holds.
+    pub(super) fn chain_state(&self) -> ChainState {
+        self.in_flight.lock().chain_state()
+    }
+
+    /// When the refresh of the newest present taken began.
+    pub(super) fn refreshed(&self) -> Option<Instant> {
+        let refreshed = self.in_flight.lock().refreshed()?;
+        instant_of(monotonic(), refreshed)
     }
 
     /// The renderer is about to present `frame` to the window, from the swap

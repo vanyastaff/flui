@@ -440,9 +440,10 @@ impl RestorePace {
 ///
 /// A surface its display paces takes the placement's depth: a raster thread
 /// holds one frame rendering and one in its inbox, and the display paces both,
-/// by the present, which waits for it, or by the host, which starts a frame
-/// once the swap chain has room for one more than those on their way
-/// (`SurfaceTarget::frame_sent_notify`). A surface its compositor paces takes
+/// by the present, which waits for it, or by the host, which counts the frames on
+/// their way (`SurfaceTarget::frame_sent_notify`) and starts the next once the
+/// display took them all, or once the swap chain has room for one more where they
+/// do not fit a refresh (ADR-0508). A surface its compositor paces takes
 /// one frame whatever the placement. The host withholds such a window's next
 /// frame only from the present that arms its frame callback
 /// (`SurfaceTarget::pre_present_notify`) until the compositor answers it, and
@@ -683,7 +684,7 @@ fn damage_mode() -> DamageMode {
 /// `frames-drawn-on-a-raster-thread` records, and inline on every other host
 /// until a run on it meets the pacing budget. X11
 /// waits for one on a display that refreshes, which Xvfb is not. Its host and
-/// Win32's start a frame once its swap chain has room (ADR-0495), so what a
+/// Win32's start a frame once its swap chain does not hold it back (ADR-0495), so what a
 /// thread takes off the owner there is the encoding and the submission, not a
 /// wait. The headless host stays inline, as ADR-0305 §10 places it, and so does
 /// every host whose development hook draws scenes (`draws_scenes`, ADR-0391 §2):

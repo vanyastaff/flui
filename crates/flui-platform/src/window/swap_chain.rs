@@ -1,5 +1,5 @@
 //! What a presenter says of a swap chain it made, so that the window's host can
-//! start a frame once the chain has room for it (ADR-0495).
+//! start each frame by what the chain holds (ADR-0495, ADR-0508).
 
 use flui_foundation::FrameLatency;
 
