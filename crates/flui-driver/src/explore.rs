@@ -1,6 +1,6 @@
-//! Exploration: a run nobody wrote (ADR-0238 §10). [`Explore`] taps, types, swipes and presses keys on
-//! what it finds in an app until something goes wrong, and answers the shortest list of steps that
-//! makes it go wrong again.
+//! Exploration: a run nobody wrote (ADR-0238 §10). [`Explore`] taps, types, swipes, presses keys and does
+//! commands (what a screen reader is offered on an element) in an app until something goes wrong, and
+//! answers the shortest list of steps that makes it go wrong again.
 //!
 //! ```no_run
 //! # #[cfg(feature = "headless")]
@@ -56,14 +56,14 @@ pub use step::{Act, Gesture, Step};
 pub use violation::Violation;
 
 use crate::driver::Driver;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::trace::{CodegenOptions, TestLine};
 use crate::window::Window;
 use map::{Map, Next, Outcome};
 use run::{Came, Opened, Place, Run};
 use screen::{Attempt, Move, Offer, Offered};
-use shrink::{Allowed, Failing};
+use shrink::{Allowed, Failing, Stop};
 
 /// One step in this many is taken while what the one before it began still runs.
 const HURRY: u32 = 10;
@@ -164,7 +164,7 @@ impl<'a> Explore<'a> {
 
     /// Shorten a failure for `shortening` of the wall clock at most, and answer the fewest steps found by
     /// then: for a caller that waits no longer. The last third of it is for seeing how often what is left of the
-    /// steps fails. A run of the app that is under way at the end is cut off after its step and says nothing.
+    /// steps fails. A run of the app that has steps left at the end is cut off before the next and says nothing.
     pub const fn shortening_for(mut self, shortening: Duration) -> Self {
         self.shortening = Some(shortening);
         self
@@ -275,7 +275,11 @@ impl<'a> Explore<'a> {
     /// Leave alone what `avoid` takes, and all within it: a button that signs out, a link out of the app.
     /// No pointer is aimed at it, or lands on it by way of what holds it; nothing is tapped twice, as the
     /// second tap falls on whatever the first brought up; and while it holds the focus no key is pressed
-    /// but `Tab`.
+    /// but `Tab`. No command is done of an element that holds it.
+    ///
+    /// A command has a label and nothing else: it is left alone where `avoid` takes a button, a link or an entry
+    /// of a menu of that name, for a closed menu is in no tree and its commands are offered all the same. One
+    /// that is told by an identifier alone is not known there: name it too.
     ///
     /// It is looked for before every step and at each frame that waits for its element, in what the app shows
     /// then, those that shorten a failure or [replay](Self::replay) one among them: a step that would reach
@@ -548,19 +552,21 @@ impl<'a> Explore<'a> {
         progress.shortening = Some(found.steps.len());
         // What the list held came to when it last failed: another is only tried while it is no longer than that.
         let mut latest = None;
-        let mut fails = |steps: &[Step]| -> Result<Option<Failing>> {
-            let came = self.run_again(&found.violation, steps, until, &mut others)?;
+        let mut fails = |steps: &[Step]| -> std::result::Result<Option<Failing>, Stop<Error>> {
+            let came = self.run_again(&found.violation, steps, until, &mut others);
+            let came = came.map_err(Stop::Broke)?;
             if let Rerun::Failed(failing, _) = &came {
                 progress.shortening = progress.shortening.min(Some(failing.length));
             }
             tell(&mut self.watched, progress);
-            Ok(match came {
+            match came {
                 Rerun::Failed(failing, met) => {
                     latest = Some((failing.idle.clone(), met));
-                    Some(failing)
+                    Ok(Some(failing))
                 }
-                Rerun::Otherwise | Rerun::CutOff => None,
-            })
+                Rerun::Otherwise => Ok(None),
+                Rerun::CutOff => Err(Stop::Spent),
+            }
         };
         let shrunk = shrink::shrink(found.steps.clone(), failed.guess, allowed, &mut fails);
         let mut broke = shrunk.broke;
@@ -822,6 +828,14 @@ fn aim(
     let gesture = match &offer.act {
         Offered::Press(chord) => return Ok(Some(Step::press(*chord))),
         Offered::Gesture(gesture) => gesture.clone(),
+        Offered::Command { nth, .. } => {
+            let mut nodes = run.tree.nodes.iter();
+            let node = nodes.find(|place| place.node().id == element);
+            let Some(label) = node.and_then(|place| place.node().commands.get(*nth)) else {
+                return Ok(None);
+            };
+            Gesture::Command(label.clone())
+        }
         Offered::DragToAnother => {
             let elements = offer.elements.iter().map(|(_, other)| *other);
             let others: Vec<ElementId> = elements.filter(|other| *other != element).collect();

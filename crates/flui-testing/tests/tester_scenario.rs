@@ -1515,6 +1515,35 @@ fn a_semantics_action_reaches_the_handler_an_element_published() {
     t.finish();
 }
 
+/// A command asked of an element by its label reaches its own handler, and one the element does not offer is
+/// refused by the window with nothing run.
+#[test]
+fn a_command_reaches_the_handler_of_its_label() {
+    let done = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let does = |what: &'static str| {
+        let done = Rc::clone(&done);
+        move |_: &mut flui_view::EventContext<'_>| done.borrow_mut().push(what)
+    };
+    let mut t = Tester::mount(
+        flui_widgets::Semantics::new()
+            .label("Alice")
+            .custom_action("Archive Alice", does("archive"))
+            .custom_action("Pin Alice", does("pin"))
+            .child(SizedBox::new(80.0, 48.0)),
+    );
+
+    t.command(&find::text("Alice"), "Pin Alice");
+    assert_eq!(*done.borrow(), ["pin"]);
+    let refused = t
+        .try_command(&find::text("Alice"), "Archive Bob")
+        .expect_err("Alice's row is not Bob's");
+    assert!(matches!(refused, TestError::Agent { .. }), "{refused}");
+    assert_eq!(refused.diagnosis().verb, "command");
+    drop(refused);
+    assert_eq!(done.borrow().len(), 1, "a refused command runs nothing");
+    t.finish();
+}
+
 /// An audit in the middle of a test judges the frame shown by the rules it names: a named
 /// button of the minimum size passes and the report lists the rules that ran; a target under
 /// the minimum size is a finding of its rule, carried by the error with the whole report; a

@@ -78,12 +78,13 @@ pub(super) struct Shrunk<T, E> {
 /// The shortest list found that fails as `list` does, by the runs of `fails` that are `allowed`.
 ///
 /// `fails` runs the list it is handed and answers how far, or nothing when it did not fail the same
-/// way. `guess` is a list worth trying first.
+/// way. One cut off before it came to either answers [`Stop::Spent`], which ends the search. `guess` is a list
+/// worth trying first.
 pub(super) fn shrink<T: Shrink, E>(
     list: Vec<T>,
     guess: Option<Vec<T>>,
     allowed: impl Into<Allowed>,
-    fails: impl FnMut(&[T]) -> Result<Option<Failing>, E>,
+    fails: impl FnMut(&[T]) -> Result<Option<Failing>, Stop<E>>,
 ) -> Shrunk<T, E> {
     let allowed = allowed.into();
     let mut search = Search {
@@ -105,8 +106,9 @@ pub(super) fn shrink<T: Shrink, E>(
     }
 }
 
-/// Why a search ends before it is through.
-enum Stop<E> {
+/// Why a search ends before it is through, or the run of a list before it says anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Stop<E> {
     /// What was allowed is spent.
     Spent,
     Broke(E),
@@ -122,7 +124,7 @@ struct Search<T, F> {
     fails: F,
 }
 
-impl<T: Shrink, E, F: FnMut(&[T]) -> Result<Option<Failing>, E>> Search<T, F> {
+impl<T: Shrink, E, F: FnMut(&[T]) -> Result<Option<Failing>, Stop<E>>> Search<T, F> {
     /// Run `list` and hold it, less what was not run, if it fails and is no longer than the one
     /// held. Whether it took that one's place.
     fn try_out(&mut self, list: &[T]) -> Result<bool, Stop<E>> {
@@ -130,9 +132,7 @@ impl<T: Shrink, E, F: FnMut(&[T]) -> Result<Option<Failing>, E>> Search<T, F> {
             return Err(Stop::Spent);
         }
         self.left.runs = self.left.runs.checked_sub(1).ok_or(Stop::Spent)?;
-        let ran = (self.fails)(list)
-            .map_err(Stop::Broke)?
-            .filter(|ran| ran.length <= self.list.len());
+        let ran = (self.fails)(list)?.filter(|ran| ran.length <= self.list.len());
         let Some(ran) = ran else {
             return Ok(false);
         };
@@ -303,7 +303,7 @@ fn take_out<S, U: Clone, E>(
 mod tests {
     use std::convert::Infallible;
 
-    use super::{Failing, Shrink, Shrunk, TRIES, shrink};
+    use super::{Failing, Shrink, Shrunk, Stop, TRIES, shrink};
 
     /// A step of a number: one of 1000 or more is made plainer by halving it.
     impl Shrink for u32 {
@@ -429,6 +429,35 @@ mod tests {
         }
     }
 
+    /// A list that was cut off as it ran is not one that did not fail: wherever that comes, the search does
+    /// not say that no step can go which it did not see.
+    #[test]
+    fn a_run_cut_off_tells_nothing_of_the_steps() {
+        let needed = [3, 7, 9];
+        let list: Vec<u32> = (0..10).collect();
+        for whole_runs in 0.. {
+            let mut came: Vec<Vec<u32>> = Vec::new();
+            let shrunk = shrink(list.clone(), None, 1000, |list: &[u32]| {
+                if came.len() == whole_runs {
+                    return Err(Stop::<Infallible>::Spent);
+                }
+                came.push(list.to_vec());
+                Ok(whole(list, holds_in_order(list, &needed)))
+            });
+            assert!(holds_in_order(&shrunk.list, &needed));
+            let is_seen = (0..shrunk.list.len()).all(|at| {
+                let mut without = shrunk.list.clone();
+                without.remove(at);
+                came.contains(&without)
+            });
+            assert!(is_seen || !shrunk.is_minimal, "{whole_runs}: {shrunk:?}");
+            if came.len() < whole_runs {
+                assert!(shrunk.is_minimal, "nothing cut it off");
+                break;
+            }
+        }
+    }
+
     /// The guess is tried first and taken, and a step made plainer lets go the one it needed before it.
     #[test]
     fn a_plainer_step_lets_go_what_it_needed() {
@@ -438,7 +467,7 @@ mod tests {
             runs.push(list.to_vec());
             let last = list.last().copied().unwrap_or_default();
             let fails = last == 500 || (last >= 1000 && list.contains(&1));
-            Ok::<_, Infallible>(whole(list, fails))
+            Ok::<_, Stop<Infallible>>(whole(list, fails))
         };
         let shrunk = shrink(vec![2, 3, 1, 4, 1000], Some(vec![1, 1000]), 100, fails);
         assert_eq!(runs[0], [1, 1000], "the guess comes first");
@@ -452,7 +481,7 @@ mod tests {
         let list = vec!["first".to_owned(), format!("{around}👨\u{200D}👩{around}")];
         let fails = |list: &[String]| {
             let fails = list.last().is_some_and(|text| text.contains('👩'));
-            Ok::<_, Infallible>(whole(list, fails))
+            Ok::<_, Stop<Infallible>>(whole(list, fails))
         };
         let shrunk = shrink(list, None, 200, fails);
         assert_eq!(
@@ -488,7 +517,7 @@ mod tests {
                     length: list.len(),
                     idle: list.iter().enumerate().filter_map(idle).collect(),
                 });
-                Ok::<_, Infallible>(failing)
+                Ok::<_, Stop<Infallible>>(failing)
             });
             assert!(shrunk.is_minimal, "{shrunk:?}");
             assert!(runs[1].iter().all(|step| step % 2 == 1), "{:?}", runs[1]);
@@ -506,7 +535,7 @@ mod tests {
         let shrunk = shrink(list, None, 1000, |list| {
             left -= 1;
             if left == 0 {
-                return Err("the connection broke");
+                return Err(Stop::Broke("the connection broke"));
             }
             Ok(whole(list, holds_in_order(list, &[3, 40, 99])))
         });

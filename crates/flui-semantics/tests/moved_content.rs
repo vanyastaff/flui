@@ -482,29 +482,40 @@ fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
         let root = tree.insert_over(node(ROOT, page), &[container]);
         tree.set_root(Some(root));
     };
-    let changes: [&dyn Fn(&mut SemanticsNode); 3] = [
-        &|list| list.set_clips_children(false),
-        &|list| {
+    type Change<'a> = &'a dyn Fn(&mut SemanticsNode);
+    let as_it_is: Change<'_> = &|_| {};
+    let offers = |list: &mut SemanticsNode, is_barred: bool| {
+        let config = list.config_mut();
+        config.set_role(SemanticsRole::None);
+        config.set_label("");
+        config.add_custom_action("Undo", Rc::new(|_| {}));
+        config.set_blocks_user_actions(is_barred);
+    };
+    let changes: [(Change<'_>, Change<'_>); 4] = [
+        (as_it_is, &|list| list.set_clips_children(false)),
+        (as_it_is, &|list| {
             list.config_mut().set_role(SemanticsRole::None);
             list.config_mut().set_label("");
-        },
-        &|list| {
+        }),
+        (as_it_is, &|list| {
             *list = std::mem::take(list).with_source_render_id(RenderId::new(3));
             list.set_clips_children(false);
-        },
+        }),
+        // What it offers is all that keeps it, for as long as it is offered.
+        (&|list| offers(list, false), &|list| offers(list, true)),
     ];
     // The root is the window to a reader, with a name of its own or without.
-    for (change, page) in changes
+    for ((clipping, change), page) in changes
         .into_iter()
         .flat_map(|change| [(change, "page"), (change, "")])
     {
         let mut published = Published::new();
-        under(&mut published, page, &|_| {});
+        under(&mut published, page, clipping);
         published.deliver();
         // The rows past the edge are out of reach, and then in it, and out again.
         under(&mut published, page, change);
         published.deliver();
-        under(&mut published, page, &|_| {});
+        under(&mut published, page, clipping);
         published.deliver();
     }
 }

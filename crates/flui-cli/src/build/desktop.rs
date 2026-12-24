@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 // Only the macOS bundle staging below takes these; on other hosts the
 // imports would be unused and trip `-D warnings`.
 #[cfg(any(target_os = "macos", test))]
@@ -95,8 +96,15 @@ impl DesktopBuilder {
 
         let rustflags = ctx.rustflags(&target)?;
         args.extend(rustflags.args);
-        let mut env = Self::cargo_env(ctx, &target);
-        env.extend(rustflags.env);
+        let env = Self::cargo_env(ctx, &target)
+            .into_iter()
+            .chain(rustflags.env);
+        let mut env: Vec<(&str, OsString)> =
+            env.map(|(name, value)| (name, value.into())).collect();
+        if let Some(guide) = &ctx.guide {
+            args.extend(guide.arguments());
+            env.extend(guide.variables());
+        }
         let executable = cargo::build_artifact(&ctx.workspace_root, &args, &selected, &env).await?;
 
         Ok(BuildArtifacts {

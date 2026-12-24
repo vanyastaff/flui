@@ -202,6 +202,7 @@ impl BuilderContextBuilder<HasPlatform, HasProfile> {
             agent_driver: self.agent_driver,
             apple_signing: None,
             notary: None,
+            guide: None,
         }
     }
 }

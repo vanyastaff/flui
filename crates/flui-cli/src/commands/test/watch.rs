@@ -284,7 +284,7 @@ fn run(
         let of = Of {
             project,
             revision: revision.as_ref(),
-            coverage: None,
+            instrumentation: None,
         };
         let ran = request.run(of, &stop, Some(up_to_date));
         // The clock files are stamped by may be a tick behind.

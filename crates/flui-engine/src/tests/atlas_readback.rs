@@ -385,6 +385,16 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     );
 
     // 5. Tessellated batches sharing one clip deduplicate their clip bind group (`2` binds, not `1 + K`).
+    // A path whose edges are shared is a mesh of triangles.
+    let square = |left: f64, top: f64, side: f64| {
+        let corner = |x: f64, y: f64| flui_foundation::geometry::Point::new(left + x, top + y);
+        flui_painting::paint::Path::polygon(&[
+            corner(0.0, 0.0),
+            corner(side, 0.0),
+            corner(side, side),
+            corner(0.0, side),
+        ])
+    };
     painter.begin_frame().expect("begin tess dedup frame");
     for i in 0..8 {
         let color = if i % 2 == 0 {
@@ -392,9 +402,9 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         } else {
             Color::rgba(60, 120, 200, 180)
         };
-        painter.draw_rect(
-            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
-            &Paint::stroke(color, 2.0),
+        painter.draw_path(
+            &square(4.0, 4.0, 24.0),
+            &Paint::fill(color).with_shared_edges(true),
         );
     }
     let mut tess_enc = crate::device::encoder::FrameEncoder::new(&device, None);
@@ -428,9 +438,9 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         RRect::from_rect_circular(Rect::from_xywh(2.0, 2.0, 28.0, 28.0), 0.0),
         Clip::HardEdge,
     );
-    painter.draw_rect(
-        Rect::from_xywh(3.0, 3.0, 26.0, 26.0),
-        &Paint::stroke(Color::rgb(255, 0, 0), 4.0),
+    painter.draw_path(
+        &square(1.0, 1.0, 30.0),
+        &Paint::fill(Color::rgb(255, 0, 0)).with_shared_edges(true),
     );
     painter.restore();
     // Batch 1: `radius = 14.0` circle clip at `(34..62, 2..30)` clips out corner `(35, 3)`.
@@ -439,9 +449,9 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         RRect::from_rect_circular(Rect::from_xywh(34.0, 2.0, 28.0, 28.0), 14.0),
         Clip::HardEdge,
     );
-    painter.draw_rect(
-        Rect::from_xywh(35.0, 3.0, 26.0, 26.0),
-        &Paint::stroke(Color::rgb(0, 255, 0), 4.0),
+    painter.draw_path(
+        &square(33.0, 1.0, 30.0),
+        &Paint::fill(Color::rgb(0, 255, 0)).with_shared_edges(true),
     );
     painter.restore();
     let mut mc_enc = crate::device::encoder::FrameEncoder::new(&device, None);
@@ -477,9 +487,9 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             ),
             Clip::HardEdge,
         );
-        painter.draw_rect(
-            Rect::from_xywh(16.0, 16.0, 16.0, 16.0),
-            &Paint::stroke(Color::rgb(80, 200, 120), 2.0),
+        painter.draw_path(
+            &square(15.0, 15.0, 18.0),
+            &Paint::fill(Color::rgb(80, 200, 120)).with_shared_edges(true),
         );
         painter.restore();
     }

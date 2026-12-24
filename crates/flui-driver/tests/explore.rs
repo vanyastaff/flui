@@ -33,6 +33,7 @@ const NOTHING: Mix = Mix {
     drag: 0,
     type_text: 0,
     press: 0,
+    command: 0,
 };
 
 /// What is wrong with a [`Shop`].

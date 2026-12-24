@@ -307,8 +307,8 @@ fn path_free_frame() {
     assert_eq!(work.texture_creations, 0, "a warm frame creates no texture");
 }
 
-/// A warm frame of 450 paths, a layer and a backdrop filter draws its paths
-/// at four samples with no downgrade and creates no texture.
+/// A warm frame of 450 paths, a layer and a backdrop filter draws its
+/// fills, strokes and dashes at one sample and creates no texture.
 #[test]
 fn path_heavy_frame() {
     let Some((device, queue)) = try_device_and_queue() else {
@@ -316,11 +316,8 @@ fn path_heavy_frame() {
     };
     let work = warm_frame(&device, &queue, &path_heavy_scene());
     let _held = baselines().hold("path_heavy_frame", &counts(&work));
-    assert!(
-        work.multisample_passes > 0,
-        "the paths draw at four samples"
-    );
-    assert_eq!(work.sample_downgrades, 0, "Rgba8Unorm takes four samples");
+    assert_eq!(work.multisample_passes, 0, "the paths draw at one sample");
+    assert_eq!(work.sample_downgrades, 0);
     assert_eq!(work.texture_creations, 0, "a warm frame creates no texture");
 }
 

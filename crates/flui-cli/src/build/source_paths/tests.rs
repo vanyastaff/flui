@@ -240,7 +240,7 @@ fn the_rewrites_join_the_authors_flags() {
     ];
     let mut failures = Vec::new();
     for (source, expected) in cases {
-        let found = remap().onto(&source);
+        let found = remap().onto(&source, &[]);
         if found != expected {
             failures.push(format!("{source:?}: {found:?}\n  expected {expected:?}"));
         }
@@ -261,7 +261,7 @@ fn a_config_value_parses_back_to_the_flags() {
         }],
     };
     for remap in [remap(), windows] {
-        let CargoRustflags { args, .. } = remap.onto(&RustflagsSource::Build);
+        let CargoRustflags { args, .. } = remap.onto(&RustflagsSource::Build, &[]);
         let [flag, value] = args.as_slice() else {
             panic!("one --config: {args:?}");
         };
@@ -286,7 +286,7 @@ fn no_rewrite_adds_nothing() {
         RustflagsSource::Plain("-Ca".into()),
         RustflagsSource::Build,
     ] {
-        assert_eq!(none.onto(&source), CargoRustflags::default());
+        assert_eq!(none.onto(&source, &[]), CargoRustflags::default());
     }
 }
 

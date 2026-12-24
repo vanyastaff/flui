@@ -69,6 +69,7 @@ pub(crate) use images::ExternalTexturePlacement;
 mod paths;
 #[cfg(test)]
 mod pixel_edges;
+mod rings;
 mod shapes;
 mod text;
 

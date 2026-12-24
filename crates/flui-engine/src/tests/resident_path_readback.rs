@@ -451,7 +451,7 @@ fn a_resident_hairline_stroke_matches_the_baked_one_under_scale() {
     );
     let path = polygon_path(0.0, 0.0, 24.0, 300);
     // 0.25 logical px at scale 2.0 -> 0.5 device px hairline.
-    let paint = Paint::stroke(Color::rgb(255, 200, 0), 0.25);
+    let paint = Paint::stroke(Color::rgb(255, 200, 0), 0.25).with_shared_edges(true);
 
     let draw_hairline = |p: &mut FramePainter| {
         p.save();
