@@ -770,6 +770,35 @@ mod tests {
     /// at one height, or the last ones measured from the first side, boxes beside them are told
     /// wrong.
     #[test]
+    fn a_shape_tells_the_part_of_a_box_it_covers() {
+        let slot = |radii: [Radius; 4], turn: f64| {
+            let bounds = Rect::from_ltrb(0.0, 0.0, 40.0, 60.0);
+            let [tl, tr, br, bl] = radii;
+            let shape = RRect::from_rect_and_corners(bounds, tl, tr, br, bl);
+            ClipSlot::rrect(shape, &DMat4::from_rotation_z(turn), false).expect("a slot")
+        };
+        // Of the largest corner, 10 by 20, 2.93 and 5.86 pixels lie outside.
+        let mut radii = [Radius::elliptical(4.0, 4.0); 4];
+        radii[2] = Radius::elliptical(10.0, 20.0);
+        let upright = slot(radii, 0.0);
+        let boxed = |edges: [f32; 4]| PixelBox::from(edges);
+        for (drawn, part) in [
+            ([10.0, 20.0, 30.0, 30.0], Some([10.0, 20.0, 30.0, 30.0])),
+            ([-5.0, -5.0, 45.0, 65.0], Some([3.0, 6.0, 37.0, 54.0])),
+            ([-5.0, 20.0, 20.0, 30.0], Some([3.0, 20.0, 20.0, 30.0])),
+            ([50.0, 20.0, 60.0, 30.0], None),
+        ] {
+            assert_eq!(
+                upright.part_held(boxed(drawn)),
+                part.map(boxed),
+                "{drawn:?}"
+            );
+        }
+        let turned = slot(radii, 0.3);
+        assert_eq!(turned.part_held(boxed([-30.0, -5.0, 45.0, 75.0])), None);
+    }
+
+    #[test]
     fn a_shape_holds_a_box_it_covers_whole_and_no_other() {
         use crate::tests::support::Numbers;
         use flui_foundation::geometry::Point;

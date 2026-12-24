@@ -11,6 +11,9 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::{
+    self, ZwpIdleInhibitManagerV1,
+};
 use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
@@ -57,6 +60,8 @@ const EXPORTER_VERSION: u32 = 1;
 const PRESENTATION_VERSION: u32 = 1;
 /// `xdg_activation_v1` has one version.
 const ACTIVATION_VERSION: u32 = 1;
+/// `zwp_idle_inhibit_manager_v1` has one version.
+const IDLE_INHIBIT_VERSION: u32 = 1;
 /// `xdg_toplevel_icon_manager_v1` has one version.
 const TOPLEVEL_ICON_VERSION: u32 = 1;
 
@@ -98,6 +103,7 @@ pub(super) struct LoopGlobals {
     pub(super) presentation: Option<PresentationTime>,
     pub(super) activation: Option<XdgActivationV1>,
     pub(super) icons: Option<(XdgToplevelIconManagerV1, IconSizes)>,
+    pub(super) idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
 }
 
 impl LoopGlobals {
@@ -175,6 +181,13 @@ impl LoopGlobals {
                 &mut self.activation,
                 registry,
                 global(ACTIVATION_VERSION),
+                queue,
+            );
+        } else if interface == ZwpIdleInhibitManagerV1::interface().name {
+            first(
+                &mut self.idle_inhibit,
+                registry,
+                global(IDLE_INHIBIT_VERSION),
                 queue,
             );
         } else if interface == WpPresentation::interface().name && self.presentation.is_none() {
@@ -424,6 +437,19 @@ impl Dispatch<XdgActivationV1, ()> for WaylandState {
     ) {
         // The activation global has no events; its tokens are the
         // windows'.
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitManagerV1, ()> for WaylandState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpIdleInhibitManagerV1,
+        _: zwp_idle_inhibit_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The manager has no events.
     }
 }
 

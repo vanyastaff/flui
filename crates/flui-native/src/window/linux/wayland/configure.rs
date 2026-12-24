@@ -315,6 +315,22 @@ pub(crate) const fn icon_reported(
     capabilities.into_capabilities()
 }
 
+/// `capabilities` with a screen that stays on: the compositor's to keep where it
+/// inhibits idling for a surface (`offered`, `idle-inhibit`), else asked of the
+/// desktop's session (`desktop_idle`).
+pub(crate) const fn screen_reported(
+    capabilities: WindowCapabilities,
+    offered: bool,
+) -> WindowCapabilities {
+    let mut capabilities = capabilities.into_parts();
+    capabilities.keeps_screen_on = if offered {
+        WindowCapability::Native
+    } else {
+        WindowCapability::Emulated
+    };
+    capabilities.into_capabilities()
+}
+
 /// `size` within `constraints`, the maximum before the minimum, and at
 /// least one logical pixel each way.
 pub(crate) fn clamp(size: Size<f64>, constraints: SizeConstraints) -> Size<f64> {
@@ -853,7 +869,7 @@ mod tests {
     /// none is had for not being taken away. The presentation report is
     /// the compositor's (`presented::reported`), and so are the icon
     /// (`icon_reported`), the cursor image and the grabs
-    /// (`pointer_reported`).
+    /// (`pointer_reported`) and the screen that stays on (`screen_reported`).
     #[test]
     fn a_wayland_window_has_the_capabilities_it_names() {
         use WindowCapability::{Emulated, Native};
@@ -900,6 +916,7 @@ mod tests {
                 sets_icon: WindowCapability::NOT_ON_THIS_PLATFORM,
                 requests_attention: Emulated,
                 excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
+                keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -916,7 +933,8 @@ mod tests {
     /// A window's icon, cursor image and grabs are what its compositor offers
     /// the pointer: an image where it has shared memory, a confined
     /// pointer where it has pointer constraints, a locked one where it
-    /// also reports relative motion.
+    /// also reports relative motion. Its screen stays on either way, by the
+    /// compositor or by the desktop's session.
     #[test]
     fn the_pointer_has_what_the_compositor_offers() {
         use WindowCapability::Native;
@@ -976,6 +994,10 @@ mod tests {
         for (offered, icon) in [(true, Native), (false, absent)] {
             let reported = icon_reported(base, offered).into_parts();
             assert_eq!(reported.sets_icon, icon, "icons offered: {offered}");
+        }
+        for (offered, screen) in [(true, Native), (false, WindowCapability::Emulated)] {
+            let reported = screen_reported(base, offered).into_parts();
+            assert_eq!(reported.keeps_screen_on, screen, "inhibits: {offered}");
         }
     }
 

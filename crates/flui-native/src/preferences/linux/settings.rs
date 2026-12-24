@@ -8,7 +8,8 @@
 use std::fmt;
 
 use flui_platform::{
-    Brightness, HourCycle, MotionPreference, ScrollBarVisibility, SrgbColor, SystemPreferences,
+    Brightness, HourCycle, MotionPreference, ScrollBarVisibility, SrgbColor, SubpixelOrder,
+    SystemPreferences, TextSmoothing,
 };
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use zbus::OwnedVariant;
@@ -51,6 +52,11 @@ pub(super) enum Setting {
     /// (GTK's `gtk-primary-button-warps-slider` is an XSETTING), so that stays
     /// unobserved.
     OverlayScrolling,
+    /// GNOME's `font-antialiasing`: `rgba`, `grayscale` or `none`.
+    FontAntialiasing,
+    /// GNOME's `font-rgba-order`, the stripes of [`Self::FontAntialiasing`]'s
+    /// `rgba` on an output the compositor does not know.
+    FontRgbaOrder,
 }
 
 impl Setting {
@@ -66,6 +72,8 @@ impl Setting {
             (GNOME, "text-scaling-factor") => Self::TextScale,
             (GNOME, "clock-format") => Self::ClockFormat,
             (GNOME, "overlay-scrolling") => Self::OverlayScrolling,
+            (GNOME, "font-antialiasing") => Self::FontAntialiasing,
+            (GNOME, "font-rgba-order") => Self::FontRgbaOrder,
             (GNOME_A11Y, "high-contrast") => Self::HighContrast,
             _ => return None,
         })
@@ -200,6 +208,10 @@ pub(super) struct PortalSettings {
     text_scale: Option<f64>,
     clock_format: Option<HourCycle>,
     overlay_scrolling: Option<ScrollBarVisibility>,
+    /// Whether the edges of text take the stripes of a pixel.
+    striped_text: Option<bool>,
+    /// The order named for them; `None` for stripes one above another.
+    stripes: Option<SubpixelOrder>,
 }
 
 impl PortalSettings {
@@ -273,6 +285,16 @@ impl PortalSettings {
                     ScrollBarVisibility::Always
                 });
             }
+            Setting::FontAntialiasing => {
+                self.striped_text = Some(String::try_from(value)? == "rgba");
+            }
+            Setting::FontRgbaOrder => {
+                self.stripes = match String::try_from(value)?.as_str() {
+                    "rgb" => Some(SubpixelOrder::Rgb),
+                    "bgr" => Some(SubpixelOrder::Bgr),
+                    _ => None,
+                };
+            }
         }
         Ok(())
     }
@@ -287,6 +309,15 @@ impl PortalSettings {
         parts.text_scale = self.text_scale;
         parts.accent_color = self.accent.and_then(PortalAccent::color);
         parts.scroll_bars.visibility = self.overlay_scrolling;
+        parts.text_smoothing = self.striped_text.map(|striped| {
+            if striped {
+                TextSmoothing::Subpixel {
+                    order: self.stripes,
+                }
+            } else {
+                TextSmoothing::Grayscale
+            }
+        });
         parts.regional.hour_cycle = self.clock_format.or(parts.regional.hour_cycle);
         parts
             .try_into_preferences()

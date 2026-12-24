@@ -12,8 +12,8 @@ use flui_platform::{
     DisplayDescription, DisplayKey, DisplayRegistry, GesturePreferences, HourCycle,
     KeyboardPlacement, Locale, MeasurementSystem, MotionPreference, NormalGeometry,
     NumberingSystem, RegionOverride, RegionalFormats, ScrollBarPreferences, ScrollBarVisibility,
-    ScrollTrackClick, SizeConstraints, SoftKeyboard, SrgbColor, SystemPreferences,
-    TextWeightPreference, Weekday, WheelPreferences, WheelStep, WindowCapabilities,
+    ScrollTrackClick, SizeConstraints, SoftKeyboard, SrgbColor, SubpixelOrder, SystemPreferences,
+    TextSmoothing, TextWeightPreference, Weekday, WheelPreferences, WheelStep, WindowCapabilities,
     WindowCapability, WindowCommand, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
     WindowGeometry, WindowInsets, WindowMaterial, WindowMode, WindowPosition, WindowState,
 };
@@ -26,6 +26,9 @@ fn preferences_round_trip_through_their_parts() {
         .with_high_contrast(true)
         .with_haptics(false)
         .with_text_weight(TextWeightPreference::Bold)
+        .with_text_smoothing(TextSmoothing::Subpixel {
+            order: Some(SubpixelOrder::Bgr),
+        })
         .with_locales(vec![Locale::en_us()])
         .with_regional(
             RegionalFormats::default()
@@ -90,7 +93,8 @@ fn a_display_round_trips_through_its_parts() {
     .with_color(Ok(DisplayColor::High(
         ColorGamut::DisplayP3,
         Err(CapabilityAbsence::NOT_ON_THIS_DEVICE),
-    )));
+    )))
+    .with_subpixels(Ok(Some(SubpixelOrder::Bgr)));
     let (taken, parts) = display.clone().into_parts();
     assert_eq!(taken, id);
     assert_eq!(parts.into_description(id), display);

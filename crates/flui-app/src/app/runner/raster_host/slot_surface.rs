@@ -16,7 +16,20 @@ use flui_engine::{
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PresentationAddress, SurfaceGeneration};
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
+
+/// What a window wants of its surface with its next frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SurfaceWants {
+    /// The colour of the display the window is on; `None` where nothing tells.
+    pub(super) display: Option<DisplayColor>,
+    /// The stripes its text takes; `None` for grayscale text.
+    pub(super) stripes: Option<SubpixelOrder>,
+    /// The swap mode set on its handle; `None` for the application's.
+    pub(super) swap_mode: Option<flui_foundation::SwapMode>,
+    /// The frame latency set on its handle; `None` for the application's.
+    pub(super) frame_latency: Option<flui_foundation::FrameLatency>,
+}
 
 impl RasterHost {
     /// Follow the display `address`'s window is on: a changed colour profile
@@ -50,6 +63,36 @@ impl RasterHost {
             Ok(_) => true,
             Err(error) => {
                 tracing::warn!(%error, "raster host: a display colour change was refused");
+                false
+            }
+        }
+    }
+
+    /// Follow the stripes the text of `address`'s window takes (ADR-0528 §4). Answers whether
+    /// they changed, so the caller repaints in full: every glyph of the window is drawn anew.
+    pub(crate) fn follow_text_stripes(
+        &mut self,
+        address: PresentationAddress,
+        stripes: Option<SubpixelOrder>,
+    ) -> bool {
+        let Some(placed) = self.placed.as_mut() else {
+            return false;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return false;
+        };
+        if slot.text_stripes == stripes {
+            return false;
+        }
+        // Recorded whether or not it is taken, as a display's colour is.
+        slot.text_stripes = stripes;
+        match placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::Subpixels(stripes),
+        }) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "raster host: a change of the text's stripes was refused");
                 false
             }
         }
@@ -468,23 +511,22 @@ impl RasterHost {
     /// What `address`'s window does before its frame at `now`, with no
     /// frame of its own: a retry of a given-up device the application
     /// asked for (`retry`), a surface it is owed whose pace is due, the
-    /// colour of the display it is on, and a turn of the executor, which
+    /// colour of the display it is on, the stripes its text takes, and a turn of the executor, which
     /// asks for a lost device that is due and installs one whose request
     /// answered. Answers what came of it ([`BeforeFrame`]).
     pub(super) fn before_frame(
         &mut self,
         address: PresentationAddress,
         now: Instant,
-        display: Option<DisplayColor>,
-        swap_mode: Option<flui_foundation::SwapMode>,
-        frame_latency: Option<flui_foundation::FrameLatency>,
+        wanted: SurfaceWants,
         retry: bool,
     ) -> BeforeFrame {
         let retry_failed = retry && self.retry_device(address) == device_retry::Retry::Failed;
         let restored = self.restore_due(address, now);
-        let changed = self.follow_display(address, display)
-            | self.follow_swap_mode(address, swap_mode)
-            | self.follow_frame_latency(address, frame_latency);
+        let changed = self.follow_display(address, wanted.display)
+            | self.follow_text_stripes(address, wanted.stripes)
+            | self.follow_swap_mode(address, wanted.swap_mode)
+            | self.follow_frame_latency(address, wanted.frame_latency);
         self.service(address);
         let painter_reset = self.follow_painter(address);
         BeforeFrame {

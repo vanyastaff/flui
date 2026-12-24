@@ -111,7 +111,7 @@ impl SegmentPool {
     }
 
     /// Whether draws keep the slot of a clip that holds them whole, to compare with.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn keep_every_slot(&mut self, keep: bool) {
         self.run_order.keeps_every_slot = keep;
     }

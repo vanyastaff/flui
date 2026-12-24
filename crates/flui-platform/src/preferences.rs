@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{Locale, RegionalFormats, RegionalParts};
+use crate::{Locale, RegionalFormats, RegionalParts, SubpixelOrder};
 
 /// An observed text-weight request, before framework or application policy.
 ///
@@ -25,6 +25,23 @@ pub enum TextWeightPreference {
     Bold,
     /// A signed adjustment to each resolved authored weight.
     Adjustment(std::num::NonZeroI32),
+}
+
+/// How the user wants the edges of text drawn on the desktop.
+///
+/// A system that draws text with hard edges says [`Grayscale`](Self::Grayscale): text here has no
+/// such edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextSmoothing {
+    /// With one coverage for each pixel.
+    Grayscale,
+    /// With a coverage for each stripe of a pixel, as ClearType draws it.
+    Subpixel {
+        /// The order of the stripes the user or the system named beside it, for a display that
+        /// does not tell its own; `None` where none was named.
+        order: Option<SubpixelOrder>,
+    },
 }
 
 impl TextWeightPreference {
@@ -429,6 +446,7 @@ pub struct SystemPreferences {
     haptics: Option<bool>,
     energy_saver: Option<bool>,
     text_weight: Option<TextWeightPreference>,
+    text_smoothing: Option<TextSmoothing>,
     locales: Option<Arc<[Locale]>>,
     regional: RegionalFormats,
     gestures: GesturePreferences,
@@ -536,6 +554,22 @@ impl SystemPreferences {
     #[must_use]
     pub const fn with_text_weight(mut self, value: TextWeightPreference) -> Self {
         self.text_weight = Some(value);
+        self
+    }
+
+    /// How the user wants the edges of text drawn; `None` where the system does not say, and the
+    /// stripes the display names decide ([`WindowDisplay::text_stripes`]).
+    ///
+    /// [`WindowDisplay::text_stripes`]: crate::WindowDisplay::text_stripes
+    #[must_use]
+    pub const fn text_smoothing(&self) -> Option<TextSmoothing> {
+        self.text_smoothing
+    }
+
+    /// Record how the user wants the edges of text drawn.
+    #[must_use]
+    pub const fn with_text_smoothing(mut self, value: TextSmoothing) -> Self {
+        self.text_smoothing = Some(value);
         self
     }
 
@@ -651,6 +685,8 @@ pub struct PreferenceParts {
     pub energy_saver: Option<bool>,
     /// [`SystemPreferences::text_weight`].
     pub text_weight: Option<TextWeightPreference>,
+    /// [`SystemPreferences::text_smoothing`].
+    pub text_smoothing: Option<TextSmoothing>,
     /// [`SystemPreferences::locales`].
     pub locales: Option<Arc<[Locale]>>,
     /// [`SystemPreferences::regional`], taken apart.
@@ -712,6 +748,7 @@ impl SystemPreferences {
             haptics,
             energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional,
             gestures,
@@ -726,6 +763,7 @@ impl SystemPreferences {
             haptics,
             energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional: regional.into_parts(),
             gestures: gestures.into_parts(),
@@ -750,6 +788,7 @@ impl PreferenceParts {
             haptics,
             energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional,
             gestures,
@@ -764,6 +803,7 @@ impl PreferenceParts {
             haptics,
             energy_saver,
             text_weight,
+            text_smoothing,
             locales,
             regional: regional.into_formats(),
             gestures: gestures.into_preferences(),

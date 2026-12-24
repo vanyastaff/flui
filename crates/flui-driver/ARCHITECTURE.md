@@ -324,7 +324,8 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The iOS Simulator lane sends no input** until a supported channel exists (the flui-driver
   spec's rule; `lane::ios_simulator::xcode` has the evidence): `Lane::check` refuses every input
   event as `not_supported` naming `ios_simulator_hid`, with the Xcode and runtime, before anything
-  is sent. It reads the screen through `simctl io screenshot`, whose file length and declared size
+  is sent. It reads the screen through `simctl io screenshot`, of the display the window fills on a
+  device that has several (`display::showing`), whose file length and declared size
   are checked against the window before a pixel is decoded, and takes no simulator nobody named
   (`FLUI_IOS_SIMULATOR_UDID`). A session holds its simulator (`SimulatorLock`), since the launch
   and the terminate name the app by its bundle identifier; it always ends the app it started with

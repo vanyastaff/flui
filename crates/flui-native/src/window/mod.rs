@@ -19,6 +19,15 @@ pub(crate) mod desktop;
 pub(crate) mod installation;
 #[cfg(x11_host)]
 pub(crate) mod plan;
+#[cfg(any(
+    windows,
+    linux_host,
+    apple_host,
+    target_os = "android",
+    target_arch = "wasm32",
+    test
+))]
+pub(crate) mod screen_on;
 pub(crate) mod state;
 
 #[cfg(any(target_os = "android", test))]
@@ -49,10 +58,13 @@ pub(crate) mod safe_area;
 #[cfg(any(linux_host, test))]
 pub(crate) mod linux {
     //! The Linux windows: the native Wayland host's (`wayland`) and the native
-    //! X11 host's (`x11`), and the class both name the application by
-    //! (`class`).
+    //! X11 host's (`x11`), the class both name the application by (`class`),
+    //! and the desktop session kept from idling for a window of either
+    //! (`desktop_idle`).
 
     pub(crate) mod class;
+    #[cfg(linux_host)]
+    pub(crate) mod desktop_idle;
     #[cfg(any(wayland_host, test))]
     pub(crate) mod wayland;
     #[cfg(any(x11_host, test))]

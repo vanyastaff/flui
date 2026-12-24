@@ -22,12 +22,15 @@
 //!   work area (`_NET_WORKAREA` of the current desktop), the bounds without one.
 //! - **Native numbers** are the CRTCs behind the monitor's outputs: a window
 //!   on X11 that names its monitor names it by its CRTC.
+//! - **Stripes** are `Xft.rgba`, which toolkits read for every monitor of the desktop and draw as
+//!   it is, on a turned one too. So it names the picture of some monitor and nothing says which:
+//!   one that is turned, mirrored or scaled by its CRTC has none here.
 //! - **Colour** is not read. X has no dynamic-range state; a gamut would come
 //!   from the `_ICC_PROFILE` property a colour manager sets on the root
 //!   window, which this host does not parse yet.
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
-use flui_platform::{CapabilityAbsence, DisplayKey, RefreshPeriod};
+use flui_platform::{CapabilityAbsence, DisplayKey, RefreshPeriod, SubpixelOrder};
 
 use super::view::{Identity, OutputView, intersection};
 
@@ -38,6 +41,8 @@ pub(crate) struct RandrMode {
     pub dot_clock: u32,
     pub htotal: u16,
     pub vtotal: u16,
+    /// The width and height it shows.
+    pub size: (u16, u16),
     pub interlace: bool,
     pub double_scan: bool,
 }
@@ -47,6 +52,19 @@ pub(crate) struct RandrMode {
 pub(crate) struct RandrCrtc {
     pub id: u32,
     pub mode: u32,
+    /// How it turns its image: the bits of `RRGetCrtcInfo`'s rotation.
+    pub rotation: u16,
+    /// The width and height of the screen's part it shows.
+    pub size: (u16, u16),
+}
+
+impl RandrCrtc {
+    /// Whether the panel shows the screen's pixels upright and one to one with `mode`: no
+    /// rotation, no reflection and no scaling transform.
+    fn shows_as_is(&self, mode: &RandrMode) -> bool {
+        const ROTATE_0: u16 = 1;
+        self.rotation == ROTATE_0 && self.size == mode.size
+    }
 }
 
 /// An output and the CRTC that drives it; `crtc` is 0 when none does.
@@ -131,7 +149,7 @@ pub(crate) fn modes_run(
 }
 
 /// The server's RandR state at one moment.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RandrState {
     pub monitors: Vec<RandrMonitor>,
     pub outputs: Vec<RandrOutput>,
@@ -139,6 +157,8 @@ pub(crate) struct RandrState {
     pub modes: Vec<RandrMode>,
     /// `Xft.dpi / 96`; `None` when the server sets no such resource.
     pub scale_factor: Option<DevicePixelRatio>,
+    /// What `Xft.antialias` and `Xft.rgba` say ([`xft_stripes`]).
+    pub stripes: Result<Option<SubpixelOrder>, CapabilityAbsence>,
     /// The current desktop's work area; `None` when the window manager sets none.
     pub work_area: Option<Bounds<i32>>,
 }
@@ -169,9 +189,14 @@ impl RandrState {
         }
         // The rate is the first output's: a monitor spanning several CRTCs
         // (a tiled panel) runs them at one rate, and a cloned one shares its CRTC.
-        let refresh_period = natives
+        let crtc = natives
             .first()
-            .and_then(|crtc| self.crtcs.iter().find(|candidate| candidate.id == *crtc))
+            .and_then(|crtc| self.crtcs.iter().find(|candidate| candidate.id == *crtc));
+        let is_as_is = crtc.is_some_and(|crtc| {
+            let mode = self.modes.iter().find(|mode| mode.id == crtc.mode);
+            mode.is_some_and(|mode| crtc.shows_as_is(mode))
+        });
+        let refresh_period = crtc
             .and_then(|crtc| self.modes.iter().find(|mode| mode.id == crtc.mode))
             .and_then(mode_refresh_period);
         let usable_bounds = self
@@ -198,6 +223,7 @@ impl RandrState {
             is_primary: monitor.is_primary,
             persistent_key,
             color: Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+            subpixels: if is_as_is { self.stripes } else { Ok(None) },
         })
     }
 }
@@ -292,6 +318,29 @@ pub(crate) fn xft_scale_factor(resources: &str) -> Option<f64> {
     Some(dpi / 96.0)
 }
 
+/// The stripes text takes by the root window's `RESOURCE_MANAGER` property: `Xft.rgba`, by name
+/// or by fontconfig's number, and none with `Xft.antialias` off or for stripes one above another.
+/// Absent when neither says.
+pub(crate) fn xft_stripes(resources: &str) -> Result<Option<SubpixelOrder>, CapabilityAbsence> {
+    let value = |name: &str| {
+        resources
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(name))
+            .map(|said| said.trim().to_ascii_lowercase())
+    };
+    // As fontconfig does: names in either case, a boolean by its first letters.
+    let is_off = |said: &str| said.starts_with(['0', 'f', 'n']) || said.starts_with("of");
+    if value("Xft.antialias:").as_deref().is_some_and(is_off) {
+        return Ok(None);
+    }
+    match value("Xft.rgba:").as_deref() {
+        Some("rgb" | "1") => Ok(Some(SubpixelOrder::Rgb)),
+        Some("bgr" | "2") => Ok(Some(SubpixelOrder::Bgr)),
+        Some("vrgb" | "3" | "vbgr" | "4" | "none" | "5") => Ok(None),
+        _ => Err(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+    }
+}
+
 /// The work area of the desktop `current` out of `_NET_WORKAREA`, a flat list
 /// of `x, y, width, height` per desktop. A window manager that sets fewer
 /// desktops than the current index names the first.
@@ -326,6 +375,7 @@ mod tests {
             dot_clock,
             htotal,
             vtotal,
+            size: (1920, 1080),
             interlace: false,
             double_scan: false,
         }
@@ -366,6 +416,8 @@ mod tests {
             .map(|output| RandrCrtc {
                 id: output.crtc,
                 mode: 10,
+                rotation: 1,
+                size: (1920, 1080),
             })
             .collect();
         RandrState {
@@ -374,6 +426,7 @@ mod tests {
             crtcs,
             modes: vec![p1080()],
             scale_factor: None,
+            stripes: Err(CapabilityAbsence::NOT_ON_THIS_DEVICE),
             work_area: None,
         }
     }
@@ -676,12 +729,29 @@ mod tests {
         assert_eq!(outputs_to_read(&desk), [1, 2, 3]);
 
         let crtcs = [
-            RandrCrtc { id: 101, mode: 7 },
-            RandrCrtc { id: 102, mode: 7 },
-            RandrCrtc { id: 103, mode: 0 },
+            RandrCrtc {
+                id: 101,
+                mode: 7,
+                rotation: 1,
+                size: (1920, 1080),
+            },
+            RandrCrtc {
+                id: 102,
+                mode: 7,
+                rotation: 1,
+                size: (1920, 1080),
+            },
+            RandrCrtc {
+                id: 103,
+                mode: 0,
+                rotation: 1,
+                size: (1920, 1080),
+            },
             RandrCrtc {
                 id: 104,
                 mode: 9_999,
+                rotation: 1,
+                size: (1920, 1080),
             },
         ];
         let listed = (1..10_000)
@@ -692,6 +762,49 @@ mod tests {
             .map(|mode| mode.id)
             .collect();
         assert_eq!(kept, [7, 9_999], "the modes a CRTC runs, each once");
+    }
+
+    fn a_monitor_shows_the_stripes_of_the_resources_as_it_stands() {
+        use flui_platform::SubpixelOrder::{Bgr, Rgb};
+        const FULL: (u16, u16) = (1920, 1080);
+        let untold = Err(CapabilityAbsence::NOT_ON_THIS_DEVICE);
+        for (resources, rotation, size, seen) in [
+            ("Xft.rgba: rgb", 1, FULL, Ok(Some(Rgb))),
+            (
+                "Xft.antialias:\t1\nXft.rgba:\tbgr\n",
+                1,
+                FULL,
+                Ok(Some(Bgr)),
+            ),
+            ("Xft.rgba: 2", 1, FULL, Ok(Some(Bgr))),
+            ("Xft.antialias: 0\nXft.rgba: rgb", 1, FULL, Ok(None)),
+            ("Xft.antialias: False\nXft.rgba: rgb", 1, FULL, Ok(None)),
+            ("Xft.antialias: On\nXft.rgba: 1", 1, FULL, Ok(Some(Rgb))),
+            ("Xft.rgba: none", 1, FULL, Ok(None)),
+            ("Xft.rgba: RGB", 1, FULL, Ok(Some(Rgb))),
+            ("Xft.rgba: 3", 1, FULL, Ok(None)),
+            ("Xft.rgba: 5", 1, FULL, Ok(None)),
+            ("Xft.rgba: vrgb", 1, FULL, Ok(None)),
+            ("Xft.dpi: 96", 1, FULL, untold),
+            ("Xft.rgba: striped", 1, FULL, untold),
+            // Turned to the left, upside down, mirrored, and scaled by `xrandr --scale`.
+            ("Xft.rgba: rgb", 2, (1080, 1920), Ok(None)),
+            ("Xft.rgba: bgr", 4, FULL, Ok(None)),
+            ("Xft.rgba: rgb", 17, FULL, Ok(None)),
+            ("Xft.rgba: rgb", 1, (2400, 1350), Ok(None)),
+        ] {
+            let mut randr = state(vec![monitor("DP-1", &[1], 0)]);
+            randr.stripes = xft_stripes(resources);
+            for crtc in &mut randr.crtcs {
+                crtc.rotation = rotation;
+                crtc.size = size;
+            }
+            assert_eq!(
+                randr.views()[0].subpixels,
+                seen,
+                "{resources:?}, rotation {rotation}, {size:?}"
+            );
+        }
     }
 
     fn xft_dpi_parsing() {
@@ -709,6 +822,10 @@ mod tests {
         crate::table_test::run_table(
             "x11_output_model",
             &[
+                (
+                    "a_monitor_shows_the_stripes_of_the_resources_as_it_stands",
+                    a_monitor_shows_the_stripes_of_the_resources_as_it_stands as fn(),
+                ),
                 (
                     "x11_refresh_is_dot_clock_over_totals",
                     x11_refresh_is_dot_clock_over_totals as fn(),

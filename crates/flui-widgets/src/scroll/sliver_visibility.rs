@@ -9,6 +9,7 @@ use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
 use crate::animated::TickerMode;
 use crate::interaction::ExcludeFocus;
+use crate::interaction::hidden_scope::HiddenScope;
 use crate::scroll::{SliverIgnorePointer, SliverOffstage, SliverOpacity, SliverToBoxAdapter};
 
 /// Shows, hides or replaces a **sliver** inside a [`Viewport`](crate::Viewport).
@@ -201,10 +202,12 @@ impl StatelessView for SliverVisibility {
             let opacity = if hidden { 0.0 } else { 1.0 };
             SliverOpacity::new(opacity)
                 .always_include_semantics(self.maintain_semantics)
-                .child(
+                .child(HiddenScope::new(
+                    hidden,
                     SliverIgnorePointer::new(hidden && !self.maintain_interactivity)
-                        .child(focusable_sliver()),
-                )
+                        .child(focusable_sliver())
+                        .boxed(),
+                ))
                 .boxed()
         } else if self.maintain_state {
             let sliver = if self.maintain_animation {

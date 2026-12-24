@@ -90,6 +90,25 @@ fn every_other_value_has_its_meaning() {
             .visibility(),
         Some(ScrollBarVisibility::Always)
     );
+    let subpixel = |order| Some(TextSmoothing::Subpixel { order });
+    for (smoothed, stripes, smoothing) in [
+        ("none", "rgb", Some(TextSmoothing::Grayscale)),
+        ("grayscale", "rgb", Some(TextSmoothing::Grayscale)),
+        ("rgba", "rgb", subpixel(Some(SubpixelOrder::Rgb))),
+        ("rgba", "bgr", subpixel(Some(SubpixelOrder::Bgr))),
+        ("rgba", "vrgb", subpixel(None)),
+    ] {
+        let read = preferences([
+            (GNOME, "font-antialiasing", smoothed.into()),
+            (GNOME, "font-rgba-order", stripes.into()),
+        ]);
+        assert_eq!(read.text_smoothing(), smoothing, "{smoothed}, {stripes}");
+    }
+    assert_eq!(
+        preferences([(GNOME, "font-rgba-order", "rgb".into())]).text_smoothing(),
+        None,
+        "an order is no wish"
+    );
     assert_eq!(preferences([]), SystemPreferences::default());
 }
 

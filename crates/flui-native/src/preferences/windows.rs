@@ -23,8 +23,8 @@ use std::time::Duration;
 use flui_foundation::geometry::{DevicePixelRatio, Size};
 use flui_platform::{
     GesturePreferences, MotionPreference, NativeMouseGeometry, PreferenceQueryError,
-    ScrollBarPreferences, ScrollBarVisibility, SrgbColor, SystemPreferences, WheelPreferences,
-    WheelStep,
+    ScrollBarPreferences, ScrollBarVisibility, SrgbColor, SystemPreferences, TextSmoothing,
+    WheelPreferences, WheelStep,
 };
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::{AccessibilitySettings, UIColorType, UISettings};
@@ -37,7 +37,8 @@ use windows::Win32::System::WinRT::{
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG, SPI_GETWHEELSCROLLCHARS,
+    FE_FONTSMOOTHINGCLEARTYPE, SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG,
+    SPI_GETFONTSMOOTHING, SPI_GETFONTSMOOTHINGTYPE, SPI_GETWHEELSCROLLCHARS,
     SPI_GETWHEELSCROLLLINES, SYSTEM_METRICS_INDEX, SYSTEM_PARAMETERS_INFO_ACTION,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_DWMCOLORIZATIONCOLORCHANGED,
     WM_SETTINGCHANGE,
@@ -325,10 +326,17 @@ fn native_error(error: windows::core::Error) -> PlatformError {
     }
 }
 
-fn wheel_count(action: SYSTEM_PARAMETERS_INFO_ACTION) -> Result<u32, PlatformError> {
+/// Whether the edges of text are smoothed, and by ClearType.
+fn clear_type() -> Result<bool, PlatformError> {
+    Ok(system_number(SPI_GETFONTSMOOTHING)? != 0
+        && system_number(SPI_GETFONTSMOOTHINGTYPE)? == FE_FONTSMOOTHINGCLEARTYPE)
+}
+
+fn system_number(action: SYSTEM_PARAMETERS_INFO_ACTION) -> Result<u32, PlatformError> {
     let mut count = 0_u32;
-    // SAFETY: both callers use SPI getters that write exactly one UINT into
-    // the live output local. No update flags or input buffer are supplied.
+    // SAFETY: every caller uses an SPI getter that writes exactly one UINT or
+    // BOOL into the live output local. No update flags or input buffer are
+    // supplied.
     unsafe {
         SystemParametersInfoW(
             action,
@@ -441,10 +449,17 @@ fn sample(
         |values, gestures| Ok(values.with_gestures(gestures)),
     );
     sample.take(
-        wheel_count(SPI_GETWHEELSCROLLLINES)
-            .and_then(|lines| Ok((lines, wheel_count(SPI_GETWHEELSCROLLCHARS)?))),
+        system_number(SPI_GETWHEELSCROLLLINES)
+            .and_then(|lines| Ok((lines, system_number(SPI_GETWHEELSCROLLCHARS)?))),
         |values, (lines, characters)| Ok(values.with_wheel(wheel_preferences(lines, characters))),
     );
+    sample.take(clear_type(), |values, clear_type| {
+        Ok(values.with_text_smoothing(if clear_type {
+            TextSmoothing::Subpixel { order: None }
+        } else {
+            TextSmoothing::Grayscale
+        }))
+    });
     sample.take(
         unless_missing(ui.GetColorValue(UIColorType::Accent)),
         |values, accent| Ok(values.with_accent_color(accent.map(accent_color))),

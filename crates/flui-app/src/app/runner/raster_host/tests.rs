@@ -18,7 +18,7 @@ use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
 
 use super::{
     RasterFactory, RasterHost, RasterSlot, RestorePace, SharedRasterHost, damage_mode_from,
-    raster_slot::ThreadSettled,
+    raster_slot::ThreadSettled, slot_surface::SurfaceWants,
 };
 
 pub(super) const SIZE: (u32, u32) = (640, 480);
@@ -1444,7 +1444,7 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
     let wake = first + std::time::Duration::from_millis(1);
     assert!(
         !host
-            .before_frame(address(), wake, None, None, None, false)
+            .before_frame(address(), wake, SurfaceWants::default(), false)
             .repaint
     );
     assert_eq!(restores(&slots), 2);
@@ -1454,7 +1454,7 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
     // The next wake: the backend makes it.
     let wake = second + std::time::Duration::from_millis(1);
     assert!(
-        host.before_frame(address(), wake, None, None, None, false)
+        host.before_frame(address(), wake, SurfaceWants::default(), false)
             .repaint
     );
     assert_eq!(restores(&slots), 3);
@@ -1586,7 +1586,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
     // would not admit: its first frame makes it.
     let tried = restores(&slots);
     assert!(
-        host.before_frame(address(), before_refusal, None, None, None, false)
+        host.before_frame(address(), before_refusal, SurfaceWants::default(), false)
             .repaint
     );
     assert_eq!(restores(&slots), tried + 1);

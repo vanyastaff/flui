@@ -60,7 +60,7 @@ pub(super) fn read(
     };
     // Taken apart whole: a preference added to the schema says here whether a window's widgets
     // are built in it. The haptics, the gestures and the wheel are the input's, and the energy
-    // saver decides how often the host asks for a frame.
+    // saver decides how often the host asks for a frame. The smoothing of text is the renderer's.
     let Preferences {
         text_scale,
         motion,
@@ -68,6 +68,7 @@ pub(super) fn read(
         haptics: _,
         energy_saver: _,
         text_weight,
+        text_smoothing: _,
         locales,
         regional,
         gestures: _,

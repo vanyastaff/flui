@@ -147,7 +147,10 @@ mod wrap;
 
 // Application composition and the `InheritedTheme` trait a theme widget
 // (e.g. `flui_material::Theme`) implements.
-pub use app::{AppBuilder, InheritedTheme, SafeArea, WidgetsApp, WidgetsAppState, app_root};
+pub use app::{
+    AppBuilder, InheritedTheme, KeepScreenOn, KeepScreenOnState, SafeArea, WidgetsApp,
+    WidgetsAppState, app_root,
+};
 pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
 };
@@ -403,9 +406,9 @@ pub mod prelude {
         FutureBuilder, GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo,
         HandleSide, Hero, HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme,
         IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics,
-        IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder,
-        LayoutId, LimitedBox, LinkedText, ListBody, ListView, Listener, Localizations,
-        LocalizationsDelegate, MergeSemantics, MouseRegion, Nested, NextFocusAction,
+        IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, KeepScreenOn,
+        LayoutBuilder, LayoutId, LimitedBox, LinkedText, ListBody, ListView, Listener,
+        Localizations, LocalizationsDelegate, MergeSemantics, MouseRegion, Nested, NextFocusAction,
         NextFocusIntent, Offstage, Opacity, OverflowBar, OverflowBox, Overlay, OverlayEntry,
         OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle, PageRoute, PageView,
         PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape, PopScope, PopupRoute,

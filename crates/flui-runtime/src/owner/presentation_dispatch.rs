@@ -541,7 +541,10 @@ impl PresentationDispatcher {
                 if let Some(presented) = presented {
                     request = request.presented(presented.of_presentation(self.address));
                 }
-                core.deliver(RuntimeWork::Frame(self.address, request), effects)?
+                core.deliver(
+                    RuntimeWork::Frame(self.address, super::text_sizing::FrameRun::first(request)),
+                    effects,
+                )?
             }
             HostInput::Accessibility(request) => {
                 return self.queue_command(&core, |sender| sender.send_accessibility(request));

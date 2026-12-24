@@ -468,6 +468,9 @@ pub struct HeadlessWindowSystem {
     pub attention: Option<flui_platform::Attention>,
     /// Whether the simulated system keeps the window out of captures.
     pub excluded_from_capture: bool,
+    /// Whether the window keeps its screen on
+    /// ([`WindowCommand::KeepScreenOn`]).
+    pub screen_on: bool,
     /// Where the window last told its accessibility bridge it lies, as every
     /// native window tells its own ([`WindowAccessibility::bounds_changed`](crate::host::WindowAccessibility::bounds_changed)).
     pub accessibility_bounds: Option<ScreenBounds>,
@@ -791,6 +794,7 @@ struct HeadlessHostWindowState {
     /// What the window asks of its user while it has no focus.
     attention: Option<flui_platform::Attention>,
     excluded_from_capture: bool,
+    screen_on: bool,
     /// The display this window is on; `None` when the platform has no displays.
     display: Option<DisplayId>,
     /// What the simulated window system lets this window do now.
@@ -1128,6 +1132,7 @@ impl HeadlessHostWindow {
             attention: None,
             excluded_from_capture: options.excluded_from_capture
                 && capabilities.excludes_from_capture().is_available(),
+            screen_on: false,
             display: display.as_ref().map(|display| display.id),
             capabilities,
             reported: None,
@@ -1421,6 +1426,7 @@ impl HeadlessHostWindow {
             aspect_ratio: state.aspect_ratio,
             attention: state.attention,
             excluded_from_capture: state.excluded_from_capture,
+            screen_on: state.screen_on && !state.closed,
             accessibility_bounds: state.bridge_bounds,
         }
     }
@@ -1846,6 +1852,7 @@ impl PlatformWindow for HeadlessHostWindow {
                 WindowCommand::ExcludeFromCapture(excluded) => {
                     state.excluded_from_capture = excluded;
                 }
+                WindowCommand::KeepScreenOn(on) => state.screen_on = on,
                 // `Close` returned above; a command the contract gained
                 // before this host learnt it is not carried out, and says so.
                 other => return Err(crate::window::state::not_carried_out(&other)),

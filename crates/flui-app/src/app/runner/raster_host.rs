@@ -41,7 +41,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_layer::{DamageMode, RasterBase, SurfaceKey, TrackTime};
-use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SurfaceTarget};
+use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SubpixelOrder, SurfaceTarget};
 use flui_runtime::sink::TracksDrawn;
 
 /// Which backend the loop's executor is placed on.
@@ -302,6 +302,8 @@ struct HostSlot {
     /// The ticks of the slots this one replaced.
     ticks_before: flui_layer::TrackTicks,
     display: Option<DisplayColor>,
+    /// The stripes the slot was last told its text takes.
+    text_stripes: Option<SubpixelOrder>,
     debug_overlays: flui_engine::DebugOverlays,
     swap_mode: flui_foundation::SwapMode,
     frame_latency: flui_foundation::FrameLatency,
