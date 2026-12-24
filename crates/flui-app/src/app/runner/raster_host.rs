@@ -717,10 +717,9 @@ fn damage_mode() -> DamageMode {
 }
 
 /// Where the desktop loop's executor turns on `host` (ADR-0305 §10): on its
-/// raster thread on the Wayland and Win32 hosts, whose runs the parity row
+/// raster thread on the Wayland, X11 and Win32 hosts, whose runs the parity row
 /// `frames-drawn-on-a-raster-thread` records, and inline on every other host
-/// until a run on it meets the pacing budget. X11
-/// waits for one on a display that refreshes, which Xvfb is not. Its host and
+/// until a run on it meets the pacing budget. X11's host and
 /// Win32's start a frame once its swap chain does not hold it back (ADR-0495), so what a
 /// thread takes off the owner there is the encoding and the submission, not a
 /// wait. The headless host stays inline, as ADR-0305 §10 places it, and so does
@@ -740,7 +739,9 @@ pub(crate) fn desktop_placement(
     match host {
         _ if draws_scenes => RasterPlacement::Inline,
         #[cfg(target_os = "linux")]
-        flui_native::CurrentHost::Wayland => RasterPlacement::Threaded,
+        flui_native::CurrentHost::Wayland | flui_native::CurrentHost::X11 => {
+            RasterPlacement::Threaded
+        }
         #[cfg(windows)]
         flui_native::CurrentHost::Windows => RasterPlacement::Threaded,
         _ => RasterPlacement::Inline,

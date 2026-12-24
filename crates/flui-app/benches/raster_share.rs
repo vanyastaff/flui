@@ -597,8 +597,8 @@ mod grid {
             self.inner.frame_sent_notify(frame);
         }
 
-        fn frames_settled_notify(&self, frame: Option<FrameStamp>) {
-            self.inner.frames_settled_notify(frame);
+        fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
+            self.inner.frames_settled_notify(settled);
         }
 
         fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {

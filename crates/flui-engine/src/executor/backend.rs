@@ -8,7 +8,7 @@ use flui_foundation::{
     memory::MemoryPressureLevel,
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
-use flui_platform::{DisplayColor, SubpixelOrder};
+use flui_platform::{DisplayColor, SettledFrames, SubpixelOrder};
 
 use super::{
     DeviceRequestId, DeviceWaker, GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
@@ -258,13 +258,13 @@ pub trait RasterBackend {
     /// attempt instead of walking the backoff.
     fn can_request_devices(&self) -> bool;
 
-    /// `frame`, which the owner sent `slot`, settles without a present (nothing to
-    /// draw, occluded, hidden, stale or refused): the backend tells a window
-    /// slot's surface target
+    /// A frame the owner sent `slot` settles without a present, since nothing in it had
+    /// changed ([`SettledFrames::Unchanged`]), or it was occluded, hidden, stale or refused
+    /// ([`SettledFrames::Undrawn`]): the backend tells a window slot's surface target
     /// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify))
     /// before the settlement wakes the window. A tick of the slot's tracks is
     /// not such a frame: the owner's frame may still be on its way.
-    fn frame_not_presented(&mut self, slot: SlotId, frame: FrameStamp);
+    fn frame_not_presented(&mut self, slot: SlotId, settled: SettledFrames);
 
     /// Whether a tick of `slot`'s tracks may be drawn now, one every `interval`: a
     /// window slot's surface target answers
@@ -525,8 +525,8 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
     fn can_request_devices(&self) -> bool {
         (**self).can_request_devices()
     }
-    fn frame_not_presented(&mut self, slot: SlotId, frame: FrameStamp) {
-        (**self).frame_not_presented(slot, frame);
+    fn frame_not_presented(&mut self, slot: SlotId, settled: SettledFrames) {
+        (**self).frame_not_presented(slot, settled);
     }
 
     fn tick_has_room(&mut self, slot: SlotId, interval: Duration) -> bool {

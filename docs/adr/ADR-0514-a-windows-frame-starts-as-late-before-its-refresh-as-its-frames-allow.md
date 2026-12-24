@@ -138,7 +138,7 @@ too late for a window that never drew many frames in a row, and the animation wo
 
 §7. **The renderer's own frames share the chain.** On a raster thread an animation the renderer draws by itself has a
 tick at each refresh that the window has no frame for (ADR-0439 §3), and a frame of the window shows what a tick would.
-`CountedRoom::tick_has_room` refuses one:
+`CountedRoom::tick_has_room` refuses one, and on X11 `WindowPresents::tick_has_room`:
 
 - while a frame is on its way, waits for room or its time, or is drawn and not late yet;
 - while the window's last frame, presented, is still in the chain, for an eighth of a refresh past the interval after its

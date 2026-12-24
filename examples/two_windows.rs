@@ -4,8 +4,8 @@
 //! opens one more window through the `Windows` capability (ADR-0446).
 //!
 //! It is what the runs of the threaded placement use (ADR-0305 §10): on
-//! Wayland and Windows the raster thread draws every window, and on X11 and
-//! macOS the owner thread does until a run there makes them threaded.
+//! Wayland, X11 and Windows the raster thread draws every window, and on
+//! macOS the owner thread does until a run there makes it threaded.
 //!
 //! Run with: cargo run --example two_windows --features images
 

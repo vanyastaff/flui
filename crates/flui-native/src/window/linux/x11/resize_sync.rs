@@ -14,51 +14,66 @@
 //!   request before it is the window's own and answers nothing);
 //! - at the window's next read of the server, a configure with no frame asked
 //!   for (one that kept the size, or whose size an earlier read met) is
-//!   answered once the frame on its way to the screen is shown, or at once
-//!   where none is;
+//!   answered by the last frame drawn: once it is shown, at once where it is, and
+//!   by the one that follows where it failed;
 //! - otherwise the request is answered once the X server shows the next frame
 //!   the window delivers. A frame handed to the GPU is not on the screen yet:
 //!   with a FIFO swap chain the driver presents it at a later refresh, and a
 //!   window manager told before that draws the new size around content of the
 //!   old one;
-//! - a frame whose showing nothing will tell is answered as its handler
-//!   returns, whatever the handler did with it: one that presented nothing (it
-//!   declined, failed or panicked) with none before it on its way, or one of a
-//!   driver whose presents the server does not name (`presented`).
+//! - a frame drawn on the raster thread is presented after its handler returned,
+//!   so the request waits for the frame first and then for its present
+//!   ([`OnItsWay`]);
+//! - a frame that drew nothing, since the raster thread had as many as it takes, or
+//!   refused it or failed at it, leaves the request to the one that follows
+//!   ([`Drawn::NotYet`]): those before it are of the old size;
+//! - a frame with nothing to draw, after which the window asks for none, is answered
+//!   as those before it are: once the last of them is shown, or at once where all are;
+//! - a frame of a driver whose presents the server does not name (`presented`) is
+//!   answered once it is presented.
 //!
 //! No window manager is left waiting. The frame it waits for starts whatever
 //! the swap chain still holds ([`ResizeSync::awaits_frame`]): drawn at another
-//! size, it presents to a chain of its own. A present the server has not completed
-//! within [`SHOWN_LIMIT`] is answered then (a window that no screen shows is
-//! completed once a second), and later frames are answered as they are handed
-//! over until the server completes one again. A request that comes before the
+//! size, it presents to a chain of its own. A request is answered [`SHOWN_LIMIT`]
+//! after its first frame ended, whatever was drawn or shown by then. Where the server
+//! had the present for half of that (a window that no screen shows is completed once a
+//! second), later frames are answered as they are presented until it completes one
+//! again. A request that comes before the
 //! last one was answered is of a window manager that does not wait for each:
 //! the older is answered as the newer one's frame is handed over, so a long
 //! drag is answered all along.
 //!
-//! The second counter is the extended one of the frame synchronisation a
-//! window manager offers by listing `_NET_WM_FRAME_DRAWN`: odd while the
-//! window draws a frame, so the compositor never shows one half drawn, even
-//! once it is drawn. A request the window manager marks extended is answered
-//! on it, at an even value no lower than the request's; until then the frames
-//! count on below it, and the compositor keeps showing the window as it was
-//! (mutter's `meta_sync_counter_is_waiting`). A window manager that waits on
-//! the extended counter and lists no `_NET_WM_FRAME_DRAWN` is told nothing but
-//! the answer: xfwm4 takes any change of the counter for it. The counter never
-//! rests above the largest even value, `i64::MAX - 1`.
+//! The second counter is the extended one of EWMH's frame synchronisation, on
+//! which a request the window manager marks extended is answered: at an even
+//! value no lower than the request's. The window says nothing else there. A
+//! toolkit that paints into its window makes that counter odd while it does, so
+//! that a compositor shows no frame half painted; a frame of the GPU's reaches
+//! the window whole, as one present, and the two changes of the counter would
+//! cost each frame two requests, the window manager two alarms, and the window
+//! two messages back (mutter's `_NET_WM_FRAME_DRAWN` and `_NET_WM_FRAME_TIMINGS`).
+//! xfwm4 moreover takes any change of the counter for the answer. The counter
+//! never rests above the largest even value, `i64::MAX - 1`: an odd one freezes
+//! the window under mutter (`meta_sync_counter_is_waiting`).
 
 #![forbid(unsafe_code)]
 
 use std::num::NonZeroI64;
 use std::time::{Duration, Instant};
 
+use flui_foundation::FrameStamp;
+
 use super::presented::PresentCount;
+use super::window_presents::OnItsWay;
 
 /// How long a resize waits for the server to show its frame: six refreshes at
 /// 60 Hz, where a frame waits behind the two or three of its swap chain. KWin
 /// on X11 gives up on a window after 250 ms, xfwm4 after 500, and mutter after a
 /// second; xfwm4 then synchronises with it no more.
 pub(crate) const SHOWN_LIMIT: Duration = Duration::from_millis(100);
+
+/// How long the server had a present, in such a wait that ran out, for the wait to say that it
+/// completes none in time: three refreshes at 60 Hz. The renderer had the rest of the wait.
+const SERVED: Duration = Duration::from_millis(50);
 
 /// The value of an XSync counter: the SYNC extension's signed 64-bit `INT64`,
 /// which window managers compare as signed.
@@ -83,18 +98,6 @@ impl CounterValue {
     /// The largest even value: an odd one says "drawing" to a window manager
     /// that synchronises frames, so the extended counter never rests above it.
     const LARGEST_EVEN: Self = Self(i64::MAX - 1);
-
-    /// The odd value a frame begins at, after this even one, which is at most
-    /// [`LARGEST_EVEN`](Self::LARGEST_EVEN), so the sum cannot overflow.
-    const fn odd_after(self) -> Self {
-        Self(self.0.saturating_add(1))
-    }
-
-    /// The even value a frame ends at, after this odd one: the largest even
-    /// value where no larger one is.
-    const fn even_after(self) -> Self {
-        Self(self.0.saturating_add(1)).even_at_least()
-    }
 
     /// The smallest even value no lower than this one, or the largest even
     /// value where none is: a window manager that asks for `i64::MAX` is
@@ -159,32 +162,52 @@ impl CounterWrites {
     }
 }
 
-/// A request a configure followed, owed its answer.
+/// A request a configure followed, which no frame was started for yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owed {
     /// The window has not read the server since the configure.
     AtRead(SyncRequest),
-    /// The read asked for a frame: the request is answered by it.
+    /// The read asked for a frame, which answers the request.
     ByFrame(SyncRequest),
 }
 
 impl Owed {
     const fn request(self) -> SyncRequest {
-        match self {
-            Self::AtRead(request) | Self::ByFrame(request) => request,
-        }
+        let (Self::AtRead(request) | Self::ByFrame(request)) = self;
+        request
     }
 }
 
-/// A request whose frame was handed to the GPU and not shown yet.
+/// A request whose frame drew nothing: the window's next one answers it, or it is answered at
+/// `until`.
+#[derive(Debug, Clone, Copy)]
+struct Undrawn {
+    request: SyncRequest,
+    until: Instant,
+}
+
+/// What a window drew in a frame it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drawn {
+    /// What it shows is on its way so, or on the screen (`None`), where nothing tells of its
+    /// presents too.
+    By(Option<OnItsWay>),
+    /// Nothing, for now: the renderer has frames enough from before, or refused this one or
+    /// failed at it, and the window starts another.
+    NotYet,
+}
+
+/// A request whose frame was drawn and is not shown yet.
 #[derive(Debug, Clone, Copy)]
 struct Unshown {
     request: SyncRequest,
-    /// The newest present as the request was repainted for: it is answered once
-    /// the server completed it.
-    present: PresentCount,
+    /// What shows the window as it was repainted for the request: it is answered once
+    /// the server completed that present.
+    by: OnItsWay,
     /// When it is answered though the server completed nothing.
     until: Instant,
+    /// Since when the server has `by`, a present, as far as the window knows.
+    served: Option<Instant>,
 }
 
 /// When a window sets the counters a synchronised resize waits on (see the
@@ -196,23 +219,28 @@ pub(crate) struct ResizeSync {
     requested: Option<SyncRequest>,
     /// The request of the last configure, not repainted for yet.
     owed: Option<Owed>,
-    /// The request of the last frame that repainted for one, not shown yet.
+    /// The one before that, for which a frame was started and none drawn.
+    undrawn: Option<Undrawn>,
+    /// The one before that, whose frame was drawn and is not shown yet. Its limit is
+    /// the sooner one.
     unshown: Option<Unshown>,
     /// The last wait for a frame's showing ran out, and the server completed
     /// no present since: the next frames do not wait.
     unheard: bool,
-    /// The extended counter's value as last set: even outside a frame.
+    /// The extended counter's value as last set.
     extended: CounterValue,
 }
 
-/// A frame the window delivers, between [`ResizeSync::frame_begins`] and
-/// [`ResizeSync::frame_ends`]: what its end answers.
+/// The requests a frame repaints for, between [`ResizeSync::frame_begins`] and
+/// [`ResizeSync::frame_ends`].
 #[derive(Debug)]
 #[must_use = "a frame begun is ended, or the window manager waits on its counter"]
-pub(crate) struct FrameSync {
-    answers: Option<SyncRequest>,
-    /// The extended counter was made odd as the frame began.
-    paced: bool,
+pub(crate) struct RepaintedFor {
+    /// The last request, and when it is answered whatever is drawn, if a frame before this
+    /// one drew nothing for it.
+    newest: Option<(SyncRequest, Option<Instant>)>,
+    /// One before it, for which no frame was drawn.
+    older: Option<Undrawn>,
 }
 
 impl ResizeSync {
@@ -222,7 +250,7 @@ impl ResizeSync {
     }
 
     /// A configure reached the window: the request before it, if any, is owed
-    /// once the window has repainted for it, and replaces one still owed.
+    /// once the window has repainted for it, and replaces one no frame was started for.
     pub(crate) fn configured(&mut self) {
         if let Some(request) = self.requested.take() {
             self.owed = Some(Owed::AtRead(request));
@@ -231,16 +259,10 @@ impl ResizeSync {
 
     /// The window read the server at `now`, after a configure: with a frame
     /// asked for (`frame_asked`), its request waits for that frame. With none
-    /// there is nothing left to repaint, and it is answered once `on_its_way`,
-    /// the newest present the server has not completed, is shown: the frame at
-    /// the configure's size may be that one, drawn for a read that met the size
-    /// before its request was heard.
-    pub(crate) fn read(
-        &mut self,
-        frame_asked: bool,
-        on_its_way: Option<PresentCount>,
-        now: Instant,
-    ) -> CounterWrites {
+    /// there is nothing left to repaint, and it is answered by what became of the
+    /// `last` frame, which may be the one at the configure's size, drawn for a read
+    /// that met the size before its request was heard.
+    pub(crate) fn read(&mut self, frame_asked: bool, last: Drawn, now: Instant) -> CounterWrites {
         let Some(Owed::AtRead(request)) = self.owed else {
             return CounterWrites::default();
         };
@@ -249,77 +271,139 @@ impl ResizeSync {
             return CounterWrites::default();
         }
         self.owed = None;
-        match &mut self.unshown {
-            // The counter takes the last value: it answers the older one too.
-            Some(unshown) => {
-                unshown.request = request;
-                CounterWrites::default()
-            }
-            None => self.answer_once_shown(request, on_its_way, now),
+        if let Some(undrawn) = &mut self.undrawn {
+            // The frame that answers the older one is at this size.
+            undrawn.request = request;
+            return CounterWrites::default();
+        }
+        let until = now + SHOWN_LIMIT;
+        match last {
+            Drawn::By(on_its_way) => self.answer_past(None, request, on_its_way, until, now),
+            Drawn::NotYet => self.answer_by_another(request, until),
         }
     }
 
-    /// Whether a request waits for the window's next frame to start.
+    /// Whether a request waits for the window's next frame to start, whatever the swap chain
+    /// holds. After one that drew nothing the next starts as any other, or the window would
+    /// start them without end.
     pub(crate) const fn awaits_frame(&self) -> bool {
         matches!(self.owed, Some(Owed::ByFrame(_)))
     }
 
-    /// The window is about to deliver a frame, which answers the request owed.
-    /// Where the window manager synchronises frames (`paced`), the extended
-    /// counter turns odd until the frame ends.
-    pub(crate) fn frame_begins(&mut self, paced: bool) -> (FrameSync, CounterWrites) {
-        let answers = self.owed.take().map(Owed::request);
-        let mut writes = CounterWrites::default();
-        if paced {
-            self.extended = self.extended.odd_after();
-            writes.extended = Some(self.extended);
+    /// The window is about to deliver a frame, which answers the requests owed.
+    pub(crate) fn frame_begins(&mut self) -> RepaintedFor {
+        let undrawn = self.undrawn.take();
+        match self.owed.take() {
+            Some(owed) => RepaintedFor {
+                newest: Some((owed.request(), None)),
+                older: undrawn,
+            },
+            None => RepaintedFor {
+                newest: undrawn.map(|undrawn| (undrawn.request, Some(undrawn.until))),
+                older: None,
+            },
         }
-        (FrameSync { answers, paced }, writes)
     }
 
-    /// The frame `frame` ended at `now`, however its handler returned: the
-    /// extended counter turns even again, and the request the frame repainted
-    /// for is answered once `on_its_way`, the newest present the server has not
-    /// completed, is shown. `None` where there is none, or the server does not
-    /// say which presents it completes: it is answered now.
+    /// The frame that `repainted` ended at `now`, however its handler returned: its
+    /// request is answered once what it has `drawn` is shown. Where nothing is on its
+    /// way, or the server does not say which presents it completes, it is answered
+    /// now; and where the frame drew nothing yet, a later one answers it.
     pub(crate) fn frame_ends(
         &mut self,
-        frame: FrameSync,
-        on_its_way: Option<PresentCount>,
+        repainted: RepaintedFor,
+        drawn: Drawn,
         now: Instant,
     ) -> CounterWrites {
-        let mut writes = CounterWrites::default();
-        if frame.paced {
-            self.extended = self.extended.even_after();
-            writes.extended = Some(self.extended);
-        }
-        let Some(request) = frame.answers else {
-            return writes;
+        let RepaintedFor { newest, older } = repainted;
+        let Some((request, until)) = newest else {
+            return CounterWrites::default();
         };
-        if let Some(older) = self.unshown.take() {
-            writes = writes.then(self.answer(older.request));
+        let until = until.unwrap_or(now + SHOWN_LIMIT);
+        match drawn {
+            Drawn::By(on_its_way) => {
+                let older = older.map(|older| older.request);
+                self.answer_past(older, request, on_its_way, until, now)
+            }
+            Drawn::NotYet => {
+                let until = older.map_or(until, |older| older.until);
+                self.answer_by_another(request, until)
+            }
         }
-        writes.then(self.answer_once_shown(request, on_its_way, now))
     }
 
-    /// Answer `request` once the server shows `present`, handed over by `now`;
-    /// now where there is none, or where the server showed none lately.
+    /// Answer `request` as [`Self::answer_once_shown`] does, and the ones before it, the `older`
+    /// among them: with it where they wait for the same to be shown, since the counter takes
+    /// the last value, and else now, as the newer one's frame is handed over.
+    fn answer_past(
+        &mut self,
+        older: Option<SyncRequest>,
+        request: SyncRequest,
+        on_its_way: Option<OnItsWay>,
+        until: Instant,
+        now: Instant,
+    ) -> CounterWrites {
+        if let Some(unshown) = &mut self.unshown
+            && on_its_way == Some(unshown.by)
+        {
+            unshown.request = request;
+            return CounterWrites::default();
+        }
+        let unshown = self.unshown.take().map(|unshown| unshown.request);
+        let answered = (older.or(unshown)).map_or_default(|older| self.answer(older));
+        answered.then(self.answer_once_shown(request, on_its_way, until, now))
+    }
+
+    /// The window's next frame answers `request`, whose own drew nothing, at `until` at the
+    /// latest. One that waits so already is newer, and is answered with it.
+    fn answer_by_another(&mut self, request: SyncRequest, until: Instant) -> CounterWrites {
+        let request = self.undrawn.map_or(request, |newer| newer.request);
+        self.undrawn = Some(Undrawn { request, until });
+        CounterWrites::default()
+    }
+
+    /// Answer `request` once what is `on_its_way` at `now` is shown, or at `until`; now where
+    /// nothing is, or where the server showed no present lately.
     fn answer_once_shown(
         &mut self,
         request: SyncRequest,
-        present: Option<PresentCount>,
+        on_its_way: Option<OnItsWay>,
+        until: Instant,
         now: Instant,
     ) -> CounterWrites {
-        match present {
-            Some(present) if !self.unheard => {
+        match on_its_way {
+            None => self.answer(request),
+            Some(OnItsWay::Present(_)) if self.unheard => self.answer(request),
+            Some(by) => {
                 self.unshown = Some(Unshown {
                     request,
-                    present,
-                    until: now + SHOWN_LIMIT,
+                    by,
+                    until,
+                    served: matches!(by, OnItsWay::Present(_)).then_some(now),
                 });
                 CounterWrites::default()
             }
-            Some(_) | None => self.answer(request),
+        }
+    }
+
+    /// The frame a request waits for that the renderer had yet to present.
+    pub(crate) fn awaits_present_of(&self) -> Option<FrameStamp> {
+        match self.unshown?.by {
+            OnItsWay::Frame(frame) => Some(frame),
+            OnItsWay::Present(_) => None,
+        }
+    }
+
+    /// [That frame](Self::awaits_present_of) is over at `now`: the request waits for what it
+    /// `became`, its present or the frame that took its place, or, where it was not drawn
+    /// after all, for the window's next one.
+    pub(crate) fn frame_became(&mut self, became: Drawn, now: Instant) -> CounterWrites {
+        let Some(Unshown { request, until, .. }) = self.unshown.take() else {
+            return CounterWrites::default();
+        };
+        match became {
+            Drawn::By(on_its_way) => self.answer_once_shown(request, on_its_way, until, now),
+            Drawn::NotYet => self.answer_by_another(request, until),
         }
     }
 
@@ -327,40 +411,50 @@ impl ResizeSync {
     /// one of them repainted for is answered.
     pub(crate) fn shown(&mut self, present: PresentCount) -> CounterWrites {
         self.unheard = false;
-        match self.unshown.take_if(|unshown| unshown.present <= present) {
-            Some(unshown) => self.answer(unshown.request),
-            None => CounterWrites::default(),
-        }
+        self.answer_if(|by| matches!(by, OnItsWay::Present(awaited) if awaited <= present))
     }
 
     /// The driver numbers its presents its own way, so no completion will name
-    /// the frame a request waits for: it is answered.
+    /// the one a request waits for: it is answered.
     pub(crate) fn never_told(&mut self) -> CounterWrites {
-        match self.unshown.take() {
+        self.answer_if(|by| matches!(by, OnItsWay::Present(_)))
+    }
+
+    /// Answer the request that waits for something to be shown, where `over` says that this
+    /// wait is.
+    fn answer_if(&mut self, over: impl FnOnce(OnItsWay) -> bool) -> CounterWrites {
+        match self.unshown.take_if(|unshown| over(unshown.by)) {
             Some(unshown) => self.answer(unshown.request),
             None => CounterWrites::default(),
         }
     }
 
-    /// The instant a request is answered at though its frame is not shown.
+    /// The instant a request is answered at though its frame is not shown, or not drawn.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.unshown.map(|unshown| unshown.until)
+        let undrawn = self.undrawn.map(|undrawn| undrawn.until);
+        let unshown = self.unshown.map(|unshown| unshown.until);
+        undrawn.into_iter().chain(unshown).min()
     }
 
     /// The clock reads `now`: a request whose frame the server did not show in
     /// time is answered, and the next frames wait for no showing until the
-    /// server completes one.
+    /// server completes one, if it had the present for long enough ([`SERVED`]). One
+    /// the window could draw no frame for in that time is answered too.
     pub(crate) fn overdue(&mut self, now: Instant) -> CounterWrites {
-        match self.unshown.take_if(|unshown| unshown.until <= now) {
-            Some(unshown) => {
-                self.unheard = true;
-                self.answer(unshown.request)
-            }
-            None => CounterWrites::default(),
+        let mut writes = CounterWrites::default();
+        if let Some(unshown) = self.unshown.take_if(|unshown| unshown.until <= now) {
+            self.unheard |= unshown
+                .served
+                .is_some_and(|since| now.saturating_duration_since(since) >= SERVED);
+            writes = self.answer(unshown.request);
+        }
+        match self.undrawn.take_if(|undrawn| undrawn.until <= now) {
+            Some(undrawn) => writes.then(self.answer(undrawn.request)),
+            None => writes,
         }
     }
 
-    /// Answer `request`, outside a frame's drawing.
+    /// Answer `request`.
     fn answer(&mut self, request: SyncRequest) -> CounterWrites {
         if request.extended {
             self.extended = self.extended.max(request.value().even_at_least());
@@ -379,6 +473,10 @@ impl ResizeSync {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::{
+        FrameEpoch, PresentationAddress, PresentationId, SurfaceGeneration, UiRuntimeId,
+    };
+
     use super::*;
 
     fn value(raw: i64) -> CounterValue {
@@ -390,6 +488,19 @@ mod tests {
             value: NonZeroI64::new(raw).expect("a request's value is not zero"),
             extended,
         }
+    }
+
+    fn present(nth: u64) -> OnItsWay {
+        OnItsWay::Present(PresentCount(nth))
+    }
+
+    fn frame(epoch: u64) -> FrameStamp {
+        let address = PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(1),
+        };
+        let surface = SurfaceGeneration::ZERO.next();
+        FrameStamp::new(address, FrameEpoch::from_raw(epoch), surface)
     }
 
     /// A request's value is the 64-bit number its two words make, signed as
@@ -438,10 +549,27 @@ mod tests {
         Kept,
         /// It asks for none, with its nth present on its way.
         KeptBehind(u64),
+        /// The same, with the nth frame still with the renderer.
+        KeptBehindSent(u64),
+        /// The same, and the last frame ended without a present.
+        KeptUndrawn,
         /// A frame nothing will tell the showing of.
         Frame,
         /// A frame whose last present is the window's nth.
         Presented(u64),
+        /// The nth frame, which the renderer has yet to present.
+        Sent(u64),
+        /// A frame that drew nothing: another follows it.
+        Undrawn,
+        /// That frame was presented, as the window's nth present.
+        Became(u64),
+        /// It was presented, and no completion will name the present.
+        Over,
+        /// It ended without a present.
+        Failed,
+        /// A frame with nothing to draw, after which the window asks for none, with its nth
+        /// present on its way.
+        Idle(u64),
         /// The server shows the window's nth present.
         Shown(u64),
         /// A completion shows that the driver numbers its presents its own way.
@@ -459,7 +587,8 @@ mod tests {
     #[test]
     fn a_request_is_answered_once_its_frame_is_shown() {
         use Step::{
-            Clock, Configure, Frame, Kept, KeptBehind, Presented, Repaint, Request, Shown, Untold,
+            Became, Clock, Configure, Failed, Frame, Idle, Kept, KeptBehind, KeptBehindSent,
+            KeptUndrawn, Over, Presented, Repaint, Request, Sent, Shown, Undrawn, Untold,
         };
         // (case, steps, the basic counter's writes: the step each is made at,
         //  counted from 1, and the value)
@@ -513,7 +642,7 @@ mod tests {
                     Presented(1),
                     Request(5),
                     Configure,
-                    Kept,
+                    KeptBehind(1),
                     Shown(1),
                 ],
                 &[(8, 5)],
@@ -635,6 +764,331 @@ mod tests {
                 &[(6, 4), (10, 5)],
             ),
             (
+                "a frame the renderer has yet to present: once that present is shown",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Shown(1),
+                    Became(2),
+                    Shown(1),
+                    Shown(2),
+                ],
+                &[(8, 4)],
+            ),
+            (
+                "a frame that drew nothing: once the present of the next one is shown",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Undrawn,
+                    Shown(1),
+                    Sent(7),
+                    Became(2),
+                    Shown(2),
+                ],
+                &[(8, 4)],
+            ),
+            (
+                "none is drawn: answered at the limit, from the first that drew nothing",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Undrawn,
+                    Clock(60),
+                    Undrawn,
+                    Clock(99),
+                    Clock(100),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Presented(2),
+                    Shown(2),
+                ],
+                &[(8, 4), (13, 5)],
+            ),
+            (
+                "a resize heard before the next frame: the older as its frame is drawn",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Undrawn,
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Presented(1),
+                    Shown(1),
+                    Clock(1000),
+                ],
+                &[(8, 4), (9, 5)],
+            ),
+            (
+                "no frame is drawn, and the window manager does not wait: at the first limit",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Undrawn,
+                    Clock(60),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Undrawn,
+                    Clock(99),
+                    Clock(100),
+                    Clock(1000),
+                ],
+                &[(11, 5)],
+            ),
+            (
+                "a size met before its request, and its frame failed: as the next one's",
+                &[Request(5), Configure, KeptUndrawn, Presented(1), Shown(1)],
+                &[(5, 5)],
+            ),
+            (
+                "the same, and none is drawn after it: at the limit",
+                &[
+                    Request(5),
+                    Configure,
+                    KeptUndrawn,
+                    Clock(99),
+                    Clock(100),
+                    Presented(1),
+                ],
+                &[(5, 5)],
+            ),
+            (
+                "a size met before its request, behind an older one: each by its own frame",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Presented(1),
+                    Request(5),
+                    Configure,
+                    KeptBehindSent(8),
+                    Shown(1),
+                    Became(2),
+                    Shown(2),
+                ],
+                &[(7, 4), (10, 5)],
+            ),
+            (
+                "a frame on its way, and none drawn for the next size: each at its limit",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Clock(10),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Undrawn,
+                    Clock(99),
+                    Clock(100),
+                    Clock(109),
+                    Clock(110),
+                ],
+                &[(11, 4), (13, 5)],
+            ),
+            (
+                "the first of those failed: the second answers it, at the limit of the first",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Clock(10),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Undrawn,
+                    Failed,
+                    Clock(99),
+                    Clock(100),
+                    Clock(1000),
+                ],
+                &[(12, 5)],
+            ),
+            (
+                "a resize heard after a frame that failed, unread at the limit of that one",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Failed,
+                    Request(5),
+                    Configure,
+                    Clock(100),
+                    Repaint,
+                    Presented(1),
+                    Shown(1),
+                ],
+                &[(8, 4), (11, 5)],
+            ),
+            (
+                "one that kept the size after a frame that failed: as that one's",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Failed,
+                    Request(5),
+                    Configure,
+                    KeptUndrawn,
+                    Shown(1),
+                    Presented(2),
+                    Shown(2),
+                ],
+                &[(11, 5)],
+            ),
+            (
+                "a frame that failed: once the present of the next one is shown",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Presented(1),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Failed,
+                    Shown(1),
+                    Sent(8),
+                    Became(2),
+                    Shown(2),
+                ],
+                &[(8, 4), (13, 5)],
+            ),
+            (
+                "a frame that failed while a resize was heard: answered as its frame is",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Request(5),
+                    Configure,
+                    Failed,
+                    Repaint,
+                    Presented(1),
+                    Shown(1),
+                    Clock(1000),
+                ],
+                &[(9, 4), (10, 5)],
+            ),
+            (
+                "one that had nothing to draw: as those before it are shown",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Failed,
+                    Idle(1),
+                    Shown(1),
+                ],
+                &[(7, 4)],
+            ),
+            (
+                "the limit is one, whatever became of the frames",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Clock(60),
+                    Failed,
+                    Clock(80),
+                    Presented(1),
+                    Clock(99),
+                    Clock(100),
+                ],
+                &[(10, 4)],
+            ),
+            (
+                "one whose present no completion will name: answered as it is presented",
+                &[Request(4), Configure, Repaint, Sent(7), Untold, Over],
+                &[(6, 4)],
+            ),
+            (
+                "one that is not presented in time says nothing of the server",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Clock(100),
+                    Became(1),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Presented(2),
+                    Shown(2),
+                ],
+                &[(5, 4), (11, 5)],
+            ),
+            (
+                "nor does one presented when the wait was nearly over",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Clock(95),
+                    Became(1),
+                    Clock(100),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Presented(2),
+                    Shown(2),
+                ],
+                &[(7, 4), (12, 5)],
+            ),
+            (
+                "the server had a present of the renderer's for long, and shows none",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Sent(7),
+                    Clock(50),
+                    Became(1),
+                    Clock(100),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Sent(8),
+                    Became(2),
+                ],
+                &[(7, 4), (12, 5)],
+            ),
+            (
+                "the server shows nothing: a frame is answered as it is presented",
+                &[
+                    Request(4),
+                    Configure,
+                    Repaint,
+                    Presented(1),
+                    Clock(100),
+                    Request(5),
+                    Configure,
+                    Repaint,
+                    Sent(8),
+                    Became(2),
+                ],
+                &[(5, 4), (10, 5)],
+            ),
+            (
                 "shown again after that: waited for again",
                 &[
                     Request(4),
@@ -668,23 +1122,44 @@ mod tests {
                         sync.configured();
                         CounterWrites::default()
                     }
-                    Repaint => sync.read(true, None, now),
-                    Kept => sync.read(false, None, now),
-                    KeptBehind(nth) => sync.read(false, Some(PresentCount(nth)), now),
-                    Frame | Presented(_) => {
-                        let (frame, begun) = sync.frame_begins(false);
-                        assert_eq!(begun, CounterWrites::default(), "{case}: an unpaced frame");
-                        let present = match *step {
-                            Presented(nth) => Some(PresentCount(nth)),
+                    Repaint => sync.read(true, Drawn::By(None), now),
+                    Kept => sync.read(false, Drawn::By(None), now),
+                    KeptBehind(nth) => sync.read(false, Drawn::By(Some(present(nth))), now),
+                    KeptBehindSent(epoch) => {
+                        let sent = OnItsWay::Frame(frame(epoch));
+                        sync.read(false, Drawn::By(Some(sent)), now)
+                    }
+                    KeptUndrawn => sync.read(false, Drawn::NotYet, now),
+                    Frame | Presented(_) | Sent(_) | Undrawn | Idle(_) => {
+                        let before = sync.awaits_present_of();
+                        let repainted = sync.frame_begins();
+                        let drawn = match *step {
+                            Presented(nth) | Idle(nth) => Drawn::By(Some(present(nth))),
+                            Sent(epoch) => Drawn::By(Some(OnItsWay::Frame(frame(epoch)))),
+                            Undrawn => Drawn::NotYet,
+                            _ => Drawn::By(None),
+                        };
+                        let writes = sync.frame_ends(repainted, drawn, now);
+                        let awaited = match *step {
+                            Sent(epoch) => Some(frame(epoch)),
+                            Undrawn => before,
                             _ => None,
                         };
-                        sync.frame_ends(frame, present, now)
+                        assert_eq!(sync.awaits_present_of(), awaited, "{case}");
+                        writes
                     }
+                    Became(nth) => sync.frame_became(Drawn::By(Some(present(nth))), now),
+                    Over => sync.frame_became(Drawn::By(None), now),
+                    Failed => sync.frame_became(Drawn::NotYet, now),
                     Shown(nth) => sync.shown(PresentCount(nth)),
                     Untold => sync.never_told(),
                     Clock(millis) => {
                         now = start + Duration::from_millis(millis);
-                        sync.overdue(now)
+                        let due = sync.deadline().is_some_and(|until| until <= now);
+                        let writes = sync.overdue(now);
+                        let answered = writes != CounterWrites::default();
+                        assert_eq!(answered, due, "{case}, step {at}: the loop woke for it");
+                        writes
                     }
                 };
                 assert_eq!(writes.extended, None, "{case}: the basic counter alone");
@@ -708,111 +1183,75 @@ mod tests {
         sync.request(request(4, false));
         sync.configured();
         assert!(!sync.awaits_frame(), "the window has not read it");
-        let _ = sync.read(true, None, now);
+        let _ = sync.read(true, Drawn::By(None), now);
         assert!(sync.awaits_frame());
-        let (frame, _) = sync.frame_begins(false);
+        let repainted = sync.frame_begins();
         assert!(!sync.awaits_frame(), "it began");
-        let _ = sync.frame_ends(frame, None, now);
+        let _ = sync.frame_ends(repainted, Drawn::NotYet, now);
+        assert!(!sync.awaits_frame(), "the next starts as any other");
+        let repainted = sync.frame_begins();
+        let _ = sync.frame_ends(repainted, Drawn::By(None), now);
 
         sync.request(request(5, false));
         sync.configured();
-        let _ = sync.read(false, None, now);
+        let _ = sync.read(false, Drawn::By(None), now);
         assert!(!sync.awaits_frame(), "nothing to repaint");
     }
 
-    /// Under a window manager that synchronises frames, the extended counter
-    /// is odd while each frame draws and even after; an extended request is
-    /// answered on it at an even value no lower than its own, after its frame,
-    /// once that is shown, or at the read, and never on the basic counter.
-    /// Until then the counter stays below the request, which is what tells the
-    /// window manager to wait.
+    /// An extended request is answered on the extended counter alone, at an even value no
+    /// lower than its own, and that counter changes for nothing else: a window manager may
+    /// take any change for the answer (xfwm4 does), and an odd value for a window that is
+    /// half painted (mutter does).
     #[test]
-    fn the_extended_counter_brackets_each_frame() {
+    fn the_extended_counter_tells_the_answer_alone() {
         let now = Instant::now();
-        let frame = |sync: &mut ResizeSync, paced: bool, present: Option<PresentCount>| {
-            let (frame, begun) = sync.frame_begins(paced);
-            let ended = sync.frame_ends(frame, present, now);
-            assert_eq!(begun.basic, None);
-            assert_eq!(ended.basic, None);
-            (
-                begun.extended.map(|value| value.0),
-                ended.extended.map(|value| value.0),
-            )
-        };
         let first = PresentCount(1);
-
-        let mut sync = ResizeSync::default();
-        assert_eq!(
-            frame(&mut sync, true, None),
-            (Some(1), Some(2)),
-            "odd as the frame draws, even once drawn"
-        );
-        assert_eq!(frame(&mut sync, false, None), (None, None));
-
-        // (case, the request, the value that answers it)
+        // (case, the counter before, the request, the value that answers it)
         let table = [
-            ("even", 10, 10),
-            ("odd", 11, 12),
-            ("the counter's own next value", 4, 4),
-            // No even value is above `i64::MAX - 1`, and an odd one says
-            // "drawing": the counter rests there.
-            ("the largest", i64::MAX, i64::MAX - 1),
+            ("even", 2, 10, 10),
+            ("odd", 2, 11, 12),
+            ("the counter's own next value", 2, 4, 4),
+            ("below the counter, which never goes back", 4, 1, 4),
+            // No even value is above `i64::MAX - 1`.
+            ("the largest", 2, i64::MAX, i64::MAX - 1),
         ];
-        for (case, raw, answer) in table {
+        for (case, before, raw, answer) in table {
+            let answered = CounterWrites {
+                basic: None,
+                extended: Some(value(answer)),
+            };
             let resized = |frame_asked| {
-                let mut sync = ResizeSync::default();
-                let _ = frame(&mut sync, true, None);
+                let mut sync = ResizeSync {
+                    extended: value(before),
+                    ..ResizeSync::default()
+                };
+                let unasked = sync.frame_begins();
+                let writes = sync.frame_ends(unasked, Drawn::By(None), now);
+                assert_eq!(
+                    writes,
+                    CounterWrites::default(),
+                    "{case}: a frame of no resize"
+                );
                 sync.request(request(raw, true));
                 sync.configured();
-                let at_read = sync.read(frame_asked, None, now);
-                assert_eq!(at_read.basic, None, "{case}");
-                (sync, at_read.extended.map(|value| value.0))
+                let at_read = sync.read(frame_asked, Drawn::By(None), now);
+                (sync, at_read)
             };
 
             let (_, at_read) = resized(false);
-            assert_eq!(at_read, Some(answer), "{case}: at the read");
+            assert_eq!(at_read, answered, "{case}: at the read");
 
-            // A window manager that lists no `_NET_WM_FRAME_DRAWN` hears the
-            // answer alone: it may take any change of the counter for it.
-            for (paced, brackets) in [(true, (Some(3), Some(4))), (false, (None, None))] {
-                let (mut sync, at_read) = resized(true);
-                assert_eq!(at_read, None, "{case}: a frame is asked for");
-                assert_eq!(
-                    frame(&mut sync, paced, None),
-                    (brackets.0, Some(answer)),
-                    "{case}, paced {paced}: answered after the frame"
-                );
-
-                let (mut sync, _) = resized(true);
-                assert_eq!(
-                    frame(&mut sync, paced, Some(first)),
-                    brackets,
-                    "{case}, paced {paced}: drawn, not shown"
-                );
-                let shown = sync.shown(first);
-                assert_eq!(
-                    (shown.basic, shown.extended.map(|value| value.0)),
-                    (None, Some(answer)),
-                    "{case}, paced {paced}: shown"
-                );
-            }
+            let (mut sync, at_read) = resized(true);
+            assert_eq!(
+                at_read,
+                CounterWrites::default(),
+                "{case}: a frame is asked for"
+            );
+            let repainted = sync.frame_begins();
+            let by_first = Drawn::By(Some(OnItsWay::Present(first)));
+            let ended = sync.frame_ends(repainted, by_first, now);
+            assert_eq!(ended, CounterWrites::default(), "{case}: drawn, not shown");
+            assert_eq!(sync.shown(first), answered, "{case}: shown");
         }
-
-        // Below the counter: it never goes back.
-        let mut sync = ResizeSync::default();
-        let _ = frame(&mut sync, true, None);
-        sync.request(request(1, true));
-        sync.configured();
-        assert_eq!(frame(&mut sync, true, None), (Some(3), Some(4)));
-
-        // The largest even value: an odd one follows it, and it again.
-        let mut sync = ResizeSync {
-            extended: CounterValue::LARGEST_EVEN,
-            ..ResizeSync::default()
-        };
-        assert_eq!(
-            frame(&mut sync, true, None),
-            (Some(i64::MAX), Some(i64::MAX - 1))
-        );
     }
 }

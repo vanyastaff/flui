@@ -2125,10 +2125,14 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
             [],
             "{acquire:?}: a render tells nothing"
         );
-        crate::executor::RasterBackend::frame_not_presented(&mut context, slot, drawn_frame());
+        crate::executor::RasterBackend::frame_not_presented(
+            &mut context,
+            slot,
+            flui_platform::SettledFrames::Undrawn(drawn_frame()),
+        );
         assert_eq!(
             target.frames_settled(),
-            [Some(drawn_frame())],
+            [flui_platform::SettledFrames::Undrawn(drawn_frame())],
             "{acquire:?}: the executor's notice reaches the window's target"
         );
         let interval = std::time::Duration::from_millis(16);

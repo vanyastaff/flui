@@ -227,11 +227,11 @@ impl flui_platform::SurfaceTarget for WaylandSurface {
 
     /// The window's next frame, and a configure that waits for one, wait no
     /// more for this frame to present.
-    fn frames_settled_notify(&self, frame: Option<flui_foundation::FrameStamp>) {
+    fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
         if self.retirement.is_retired() {
             return;
         }
-        self.record.commits.lock().turns.settled(frame);
+        self.record.commits.lock().turns.settled(settled.frame());
     }
 }
 

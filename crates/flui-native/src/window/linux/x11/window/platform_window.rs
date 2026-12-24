@@ -13,7 +13,7 @@ use flui_platform::{
 use flui_semantics::platform::PlatformAccessibility;
 use x11rb::connection::Connection as _;
 
-use super::{X11Display, X11Redraw, X11Surface, X11Window, X11Windows};
+use super::{X11Redraw, X11Surface, X11Window, X11Windows};
 use crate::host::{self};
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
@@ -61,10 +61,11 @@ impl PlatformWindow for X11Window {
     fn surface_target(&self) -> Arc<dyn flui_platform::SurfaceTarget> {
         let xid = NonZeroU32::new(self.xid).expect("BUG: the server gives no window the id 0");
         Arc::new(X11Surface {
-            connection: Arc::clone(&self.connection),
+            driver: Arc::clone(&self.driver),
             xid,
             visual: NonZeroU32::new(self.connection.screen().root_visual),
             presents: self.presents.clone(),
+            doorbell: self.doorbell.clone(),
             retirement: self.delivery.retirement(),
         })
     }
@@ -311,11 +312,11 @@ impl host::Window<X11Loop> for X11Window {
         shared.frame_inset.logical(scale_factor)
     }
 
-    /// The connection every window of the host is made on.
+    /// The connection every window of the host is presented on.
     fn display_connection(
         _: &X11Loop,
         shared: &X11Windows,
     ) -> Arc<dyn flui_platform::DisplayConnection> {
-        Arc::new(X11Display(Arc::clone(&shared.connection)))
+        Arc::clone(&shared.driver) as _
     }
 }
