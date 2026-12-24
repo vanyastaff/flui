@@ -85,7 +85,7 @@ impl UiRuntime {
             live_streak.max(context.prior_streak)
         };
         producer.set_frame_failure_streak(streak_before);
-        producer.record_frame_dropped();
+        producer.record_frame_dropped(None);
 
         let mut retry_immediately = false;
         let mut needs_repaint = false;

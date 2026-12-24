@@ -20,19 +20,25 @@
 
 use std::sync::Arc;
 
+use flui_foundation::MonotonicClock as _;
+use flui_protocol::act::JournalSpan;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::{
-    Event, EventFilter, EventName, FrameEvent, SemanticsEvent, SubscribeParams, Subscription,
-    SubscriptionNumber, WindowEvent,
+    Event, EventFilter, EventName, FrameEvent, FrameWork, SemanticsEvent, SubscribeParams,
+    Subscription, SubscriptionNumber, WindowEvent,
 };
 use flui_protocol::method;
 use flui_protocol::session::Empty;
+use flui_protocol::trail::{TrailEntryId, TrailSpan};
 use flui_protocol::tree::WindowId;
+use flui_scheduler::FramePhaseDurations;
 use flui_view::__runtime::LeaseLines;
+use web_time::{Duration, Instant};
 
 use super::UiRuntime;
 use super::agent::AgentError;
 use super::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
+use super::agent_perf::refresh_period;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::PresentationState;
 use crate::semantics_host::SemanticsHandle;
@@ -85,11 +91,77 @@ pub(super) fn closed_event(state: &PresentationState) -> Event {
     Event::WindowClosed(WindowEvent::new(state.agent_window()))
 }
 
-/// How far a presentation has reported its tree. Owner thread only.
+/// How far a presentation has reported its tree and what led to its frames. Owner thread only.
 #[derive(Default)]
 pub(crate) struct EventHub {
     /// The last tree revision a `window.snapshot_changed` event named.
     revision: Option<flui_protocol::tree::TreeRevision>,
+    /// What the last frame that presented holds.
+    shown: FrameCut,
+}
+
+/// How far the window's input journal and the application's trail had come when a frame was
+/// painted, by the numbers of their last entries: what ran up to there is in the frame or in one
+/// before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FrameCut {
+    input: u64,
+    trail: u64,
+}
+
+impl FrameCut {
+    /// The later of the two in each: a sink may settle a frame after a later one.
+    fn max(self, other: Self) -> Self {
+        Self {
+            input: self.input.max(other.input),
+            trail: self.trail.max(other.trail),
+        }
+    }
+
+    /// The entries of the input journal after `shown`.
+    fn inputs_since(self, shown: Self) -> Option<JournalSpan> {
+        (self.input > shown.input).then(|| JournalSpan {
+            from: shown.input + 1,
+            to: self.input,
+        })
+    }
+
+    /// The entries of the trail after `shown`.
+    fn trail_since(self, shown: Self) -> Option<TrailSpan> {
+        TrailSpan::new(
+            TrailEntryId::from_u64(shown.trail),
+            TrailEntryId::from_u64(self.trail)?,
+        )
+    }
+}
+
+/// What a frame came to, for the agents that are told of it once its sink has answered.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SettledFrame {
+    /// The span and the phases of its build, layout and paint; `None` where none ran.
+    pub(super) segment: Option<(Instant, Instant, FramePhaseDurations)>,
+    /// When the sink answered.
+    pub(super) submit_at: Instant,
+    pub(super) cut: FrameCut,
+}
+
+impl SettledFrame {
+    /// What the frame took, as `presentation`'s clock and display measure it.
+    fn work(&self, presentation: &PresentationState) -> Option<FrameWork> {
+        let (began, ended, phases) = self.segment?;
+        let us = |span: Duration| u64::try_from(span.as_micros()).unwrap_or(u64::MAX);
+        let epoch = presentation.clock().source().epoch();
+        let mut work = FrameWork::new(
+            us(began.saturating_duration_since(epoch)),
+            us(ended.saturating_duration_since(began)),
+        );
+        work.build_us = us(phases.build);
+        work.layout_us = us(phases.layout);
+        work.paint_us = us(phases.paint);
+        work.submit_us = us(self.submit_at.saturating_duration_since(ended));
+        work.period_us = refresh_period(presentation).map(us);
+        Some(work)
+    }
 }
 
 impl PresentationState {
@@ -161,6 +233,21 @@ impl PresentationState {
         })
     }
 
+    /// The window is first handed to an agent: what ran before led to frames nobody is told of.
+    pub(super) fn begin_frame_cuts(&self) {
+        let cut = self.frame_cut();
+        self.agent_events.borrow_mut().shown = cut;
+    }
+
+    /// How far the window's input journal and the application's trail have come.
+    pub(super) fn frame_cut(&self) -> FrameCut {
+        let agent = self.dev_agent.borrow();
+        agent.as_ref().map_or_default(|agent| FrameCut {
+            input: agent.journal.last_seq(),
+            trail: agent.trail.trail().last_seq(),
+        })
+    }
+
     /// The number `window.frame` gives the last frame presented or skipped.
     pub(crate) fn last_frame_number(&self) -> u64 {
         self.frames_rendered() + self.frames_dropped()
@@ -169,12 +256,22 @@ impl PresentationState {
     /// The window presented a frame, or skipped one, and counted it: that is told with the
     /// frame's number. A sink that queues its frames gives the verdict after the frame's turn, and
     /// no turn may follow it, so this waits for none.
-    pub(crate) fn emit_frame_event(&self, presented: bool) {
-        self.emit_agent_event(Event::WindowFrame(FrameEvent::new(
-            self.agent_window(),
-            self.last_frame_number(),
-            presented,
-        )));
+    ///
+    /// `settled` is the frame's own account, which a frame told a second time has none of. It names
+    /// what led to it from the last frame that presented: the one that shows what a skipped frame
+    /// did not is told of all that led to both.
+    pub(crate) fn emit_frame_event(&self, presented: bool, settled: Option<&SettledFrame>) {
+        let mut told = FrameEvent::new(self.agent_window(), self.last_frame_number(), presented);
+        if let Some(settled) = settled {
+            told.work = settled.work(self);
+            let shown = self.agent_events.borrow().shown;
+            told.inputs = settled.cut.inputs_since(shown);
+            told.trail = settled.cut.trail_since(shown);
+            if presented {
+                self.agent_events.borrow_mut().shown = shown.max(settled.cut);
+            }
+        }
+        self.emit_agent_event(Event::WindowFrame(told));
     }
 
     /// Emits the revision of the tree a frame published, when it changed.

@@ -2,13 +2,16 @@
 //! the leases whose subscriptions select it and to the waits parked on it, the bound on each
 //! stream, the caps on subscriptions, and the end of every stream when the window closes.
 
+use std::time::Duration;
+
 use flui_foundation::ManualClock;
+use flui_foundation::trail::{Ran, Trail};
 use flui_protocol::method;
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::Retry, events::Event, events::EventFilter,
-    events::EventName, events::SubscribeParams, events::Subscription, session::ClientRole,
-    tree::WindowId, wait::Condition, wait::WaitEnd, wait::WaitOutcome, wait::WaitParams,
-    wire::ActionName,
+    events::EventName, events::FrameEvent, events::SubscribeParams, events::Subscription,
+    session::ClientRole, trail::TrailEntryId, trail::TrailSpan, tree::WindowId, wait::Condition,
+    wait::WaitEnd, wait::WaitOutcome, wait::WaitParams, wire::ActionName,
 };
 use flui_view::__runtime::LeaseLines;
 use flui_view::dev_agent::WindowLease;
@@ -250,16 +253,181 @@ fn frames_are_told_in_their_order() {
     let (ui_runtime, window, _sink) = shown();
     let stream =
         subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
-    let state = ui_runtime.presentations.primary();
-    let last = state.last_frame_number();
-    state.record_frame_rendered();
-    assert_eq!(state.last_frame_number(), last + 1);
-    state.record_frame_dropped();
-    state.record_frame_rendered();
+    let last = ui_runtime.presentations.primary().last_frame_number();
+    let mut skips_the_second = ScriptedSink::new(|call, _| match call {
+        1 => SubmitVerdict::Retry,
+        _ => SubmitVerdict::Presented,
+    });
+    for _ in 0..3 {
+        tap(&ui_runtime, &window);
+        frame(&ui_runtime, &mut skips_the_second);
+    }
     assert_eq!(
         frames(&drain(&stream)),
         [(last + 1, true), (last + 2, false), (last + 3, true)]
     );
+}
+
+/// The one frame that `stream` was told of.
+fn told(stream: &WindowLease) -> FrameEvent {
+    match drain(stream).as_slice() {
+        [Event::WindowFrame(frame)] => *frame,
+        other => panic!("one frame was drawn: {other:?}"),
+    }
+}
+
+/// The application's trail as the agent of the primary window reads it.
+fn trail(ui_runtime: &UiRuntime) -> Trail {
+    let agent = ui_runtime.presentations.primary().dev_agent.borrow();
+    let agent = agent.as_ref().expect("the window was handed out");
+    agent.trail.trail().clone()
+}
+
+/// The part of the trail after entry `since`, up to entry `until` itself.
+fn span(since: u64, until: u64) -> Option<TrailSpan> {
+    TrailSpan::new(
+        TrailEntryId::from_u64(since),
+        TrailEntryId::from_u64(until).expect("an entry"),
+    )
+}
+
+/// The code that ran since the last frame that presented led to a frame: the one that shows what a
+/// skipped one did not is told of all of it, and the next one only of what came after.
+#[test]
+fn a_frame_names_the_code_that_ran_since_the_last_one_that_presented() {
+    let (ui_runtime, window, _sink) = shown();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let trail = trail(&ui_runtime);
+    let mut skips_the_first = ScriptedSink::new(|call, _| match call {
+        0 => SubmitVerdict::Retry,
+        _ => SubmitVerdict::Presented,
+    });
+    let mut change = || {
+        tap(&ui_runtime, &window);
+        trail.add(None, None, Ran::Key { taken: true });
+        frame(&ui_runtime, &mut skips_the_first);
+        (told(&stream), trail.last_seq())
+    };
+    // The frame that was shown before the subscription.
+    let (skipped, first) = change();
+    let (shown, second) = change();
+    let (next, third) = change();
+    assert!(!skipped.presented && shown.presented && next.presented);
+    let before = skipped.trail.expect("code ran").since;
+    assert_eq!(
+        [skipped.trail, shown.trail, next.trail],
+        [
+            TrailSpan::new(before, TrailEntryId::from_u64(first).expect("an entry")),
+            TrailSpan::new(before, TrailEntryId::from_u64(second).expect("an entry")),
+            span(second, third),
+        ]
+    );
+}
+
+/// What ran while a frame waited for its raster thread is the next one's: it is not in the picture.
+#[test]
+fn a_queued_frame_names_no_code_that_ran_after_it_was_painted() {
+    use flui_foundation::PresentationAddress;
+
+    use crate::sink::{FrameSettlement, Settled};
+
+    let (mut ui_runtime, window, _sink) = shown();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let trail = trail(&ui_runtime);
+    let ran = || {
+        trail.add(None, None, Ran::Key { taken: true });
+        trail.last_seq()
+    };
+    tap(&ui_runtime, &window);
+    let painted = ran();
+    let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    frame(&ui_runtime, &mut queues);
+    let after = trail.last_seq().max(painted);
+    let later = ran();
+
+    let address = PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: ui_runtime.presentation_id(),
+    };
+    let settlement = FrameSettlement::new(address, queues.epochs[0], SubmitVerdict::Presented);
+    assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
+    let queued = told(&stream).trail.expect("code ran");
+    assert_eq!(queued.until.get(), after);
+
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    let next = told(&stream).trail.expect("code ran");
+    assert_eq!(next.since.map(TrailEntryId::get), Some(after));
+    assert!(next.until.get() >= later);
+}
+
+/// A view whose build takes 3 ms of the window's clock.
+#[derive(Clone, StatelessView)]
+#[view(always_rebuild)]
+struct Slow(ManualClock);
+
+impl StatelessView for Slow {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.advance(Duration::from_millis(3));
+        flui_widgets::SizedBox::square(10.0)
+    }
+}
+
+/// A frame says when its build began and what each part of it took, and how long its display
+/// shows one; a fault found after it was told is told with none of it.
+#[test]
+fn a_frame_says_what_it_took() {
+    use flui_foundation::{GpuFault, PresentationAddress};
+
+    use crate::sink::Settled;
+
+    let clock = ManualClock::new();
+    let mut ui_runtime = manual_clock_ui_runtime(&clock);
+    let window = ui_runtime
+        .leased_window(ui_runtime.presentation_id())
+        .expect("the ui_runtime hosts its primary presentation");
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    super::agent_perf::on_display(&ui_runtime, Duration::from_millis(2));
+    ui_runtime
+        .enter(|ui_runtime| {
+            ui_runtime
+                .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &Slow(clock.clone()))
+        })
+        .expect("the view attaches");
+    clock.advance(Duration::from_millis(20));
+    let began = clock.elapsed();
+    let submits = clock.clone();
+    let mut sink = ScriptedSink::new(move |_, _| {
+        submits.advance(Duration::from_millis(5));
+        SubmitVerdict::Presented
+    });
+    frame(&ui_runtime, &mut sink);
+    let work = told(&stream).work.expect("the frame was built");
+    assert_eq!(u128::from(work.began_us), began.as_micros());
+    assert_eq!(
+        (work.build_us, work.layout_us, work.paint_us),
+        (3_000, 0, 0)
+    );
+    assert_eq!((work.took_us, work.submit_us), (3_000, 5_000));
+    assert_eq!((work.period_us, work.is_late()), (Some(2_000), Some(true)));
+
+    let address = PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: ui_runtime.presentation_id(),
+    };
+    let faulty = ui_runtime.correct_settled_frame(
+        address,
+        sink.epochs[0],
+        SubmitVerdict::Failed,
+        GpuFault::Validation,
+    );
+    assert_eq!(faulty, Settled::Applied);
+    let corrected = told(&stream);
+    assert!(!corrected.presented);
+    assert_eq!((corrected.work, corrected.trail), (None, None));
 }
 
 /// A sink with a raster thread of its own gives a frame's verdict after the frame's turn, and an

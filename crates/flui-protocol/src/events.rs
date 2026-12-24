@@ -9,10 +9,12 @@
 //! missed, never a silently shortened stream. A subscription to the app's events holds nothing
 //! in a window: it is the conversation's cursor in the app's log.
 
+use crate::act::JournalSpan;
 use crate::input::JournalEntry;
 use crate::log::LogEntryAdded;
 use crate::record::{RecordEvent, RecordNativeEvent};
 use crate::reload::{CodeVersion, ProcessOutcome};
+use crate::trail::TrailSpan;
 use crate::tree::{TreeRevision, WindowId};
 
 vocabulary! {
@@ -158,24 +160,93 @@ pub struct FrameEvent {
     pub frame: u64,
     /// Whether it reached the screen.
     pub presented: bool,
-    /// When it presented, in microseconds of the runtime's clock.
+    /// What it took; absent for a frame nothing was built, laid out or painted for, as one that
+    /// shows a picture its surface withheld before, and for one that is told a second time, since
+    /// it turned out to have failed after it was told as presented.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub time_us: Option<u64>,
+    pub work: Option<FrameWork>,
+    /// The entries of the window's input journal that were delivered since the last frame that
+    /// presented, and before this one was painted; absent when there are none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub inputs: Option<JournalSpan>,
+    /// The application's code that ran in that time, in every window; absent when none did, and in
+    /// a build of the app that keeps no trail.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub trail: Option<TrailSpan>,
 }
 
 impl FrameEvent {
-    /// Frame `frame` of `window`, with no time recorded.
+    /// Frame `frame` of `window`, with nothing known of what it took or what led to it.
     #[must_use]
     pub const fn new(window: WindowId, frame: u64, presented: bool) -> Self {
         Self {
             window,
             frame,
             presented,
-            time_us: None,
+            work: None,
+            inputs: None,
+            trail: None,
         }
+    }
+}
+
+/// What a frame took on the thread that builds, lays out and paints it, in microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct FrameWork {
+    /// When its build began, on the clock of [`JournalEntry::time_us`].
+    pub began_us: u64,
+    /// The whole of it, from the start of build to the end of paint: the frame time that
+    /// `perf.stop` reports.
+    pub took_us: u64,
+    /// Its build, animation ticks included.
+    pub build_us: u64,
+    /// Its layout.
+    pub layout_us: u64,
+    /// Its paint.
+    pub paint_us: u64,
+    /// From the end of paint to the answer that it was presented, or was not. Where the backend's
+    /// present blocks it holds the wait for the next vsync, so it is no part of `took_us`.
+    pub submit_us: u64,
+    /// How long the display shows a frame: one that took longer came late. Absent while the
+    /// display's rate is unknown.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub period_us: Option<u64>,
+}
+
+impl FrameWork {
+    /// Work that began at `began_us` and took `took_us`, with nothing known of its phases.
+    #[must_use]
+    pub const fn new(began_us: u64, took_us: u64) -> Self {
+        Self {
+            began_us,
+            took_us,
+            build_us: 0,
+            layout_us: 0,
+            paint_us: 0,
+            submit_us: 0,
+            period_us: None,
+        }
+    }
+
+    /// Whether the frame took longer than the display shows one; `None` while its rate is unknown.
+    #[must_use]
+    pub fn is_late(&self) -> Option<bool> {
+        self.period_us.map(|period| self.took_us > period)
     }
 }
 

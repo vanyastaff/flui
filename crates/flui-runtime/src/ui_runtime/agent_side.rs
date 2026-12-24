@@ -27,7 +27,7 @@ use flui_scheduler::FrameSnapshot;
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::WindowLease;
 
-use super::agent_events::ReaderWakes;
+use super::agent_events::{FrameCut, ReaderWakes, SettledFrame};
 use super::agent_held::{Frameless, Pass};
 use super::agent_inspect::StagedLayerRead;
 use super::{DrainReport, UiRuntime};
@@ -79,9 +79,19 @@ pub(crate) trait AgentSide {
     /// A running perf span takes the frames presented since its last pull.
     fn after_frame(&self, ui_runtime: &UiRuntime);
 
+    /// How far the input of `producer` and the application's code have come as its frame is
+    /// captured: what ran up to there led to it.
+    fn frame_cut(&self, producer: &PresentationState) -> FrameCut;
+
     /// `presentation` counted a frame it presented, or one it skipped: its subscribers and waits
-    /// are told of it. Only readers' wakers run, contained.
-    fn frame_counted(&self, presentation: &PresentationState, presented: bool);
+    /// are told of it, and of what the frame came to where `settled` says it. Only readers' wakers
+    /// run, contained.
+    fn frame_counted(
+        &self,
+        presentation: &PresentationState,
+        presented: bool,
+        settled: Option<&SettledFrame>,
+    );
 
     /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
     /// without reading settledness see what it told.
@@ -224,8 +234,17 @@ impl AgentSide for AgentOwnerSide {
         ui_runtime.evaluate_agent_waits(true);
     }
 
-    fn frame_counted(&self, presentation: &PresentationState, presented: bool) {
-        presentation.emit_frame_event(presented);
+    fn frame_cut(&self, producer: &PresentationState) -> FrameCut {
+        producer.frame_cut()
+    }
+
+    fn frame_counted(
+        &self,
+        presentation: &PresentationState,
+        presented: bool,
+        settled: Option<&SettledFrame>,
+    ) {
+        presentation.emit_frame_event(presented, settled);
     }
 
     fn after_settlement(&self, ui_runtime: &UiRuntime) {

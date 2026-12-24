@@ -65,7 +65,7 @@ pub(super) fn input_waits(state: &PresentationState) -> bool {
         || !state.held_pointer_input().borrow().is_empty()
 }
 
-/// `app.trail`: what `trail` holds after `params.since`.
+/// `app.trail`: what `trail` holds after `params.since`, up to `params.until`.
 pub(crate) fn read(trail: &Trail, params: wire::TrailParams) -> wire::Trail {
     let since = params.since.map_or(0, wire::TrailEntryId::get);
     let max_entries = params
@@ -73,6 +73,7 @@ pub(crate) fn read(trail: &Trail, params: wire::TrailParams) -> wire::Trail {
         .unwrap_or(wire::TrailParams::DEFAULT_MAX_ENTRIES);
     let reading = trail.read(&Query {
         since,
+        until: params.until.map(wire::TrailEntryId::get),
         window: None,
         framework: params.include_framework,
         max_entries: usize::try_from(max_entries).unwrap_or(usize::MAX),

@@ -421,7 +421,8 @@ fn stretches(stretches: &[(u32, u32)]) -> String {
 
 /// How much `part` is of `whole`, rounded down: only all of it is 100%.
 fn percent(part: usize, whole: usize) -> String {
-    let tenths = part * 1000 / whole.max(1);
+    // Wide enough for any count: `usize` has 32 bits on some machines.
+    let tenths = part as u128 * 1000 / whole.max(1) as u128;
     format!("{}.{}%", tenths / 10, tenths % 10)
 }
 

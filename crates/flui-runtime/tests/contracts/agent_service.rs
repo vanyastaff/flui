@@ -18,7 +18,7 @@ use flui_protocol::native_recording::Line as NativeLine;
 use flui_protocol::{
     act::ActParams, events::ReloadEvent, geometry::LogicalPoint, input::ActionSequence,
     input::InputParams, input::InputSource, input::PointerAction, input::PointerButton,
-    input::PointerDevice, locator::Locator, locator::Target, overlay::BuildState,
+    input::PointerDevice, input::TapParams, locator::Locator, locator::Target, overlay::BuildState,
     overlay::BuildStatusParams, overlay::Diagnostic, overlay::Diagnostics,
     overlay::MAX_DIAGNOSTICS, overlay::SourceLocation, reload::CodeVersion, reload::ProcessOutcome,
     reload::ViewsBehind, session::AppDescription, session::Epoch, tree::WindowId, wire::ActionName,
@@ -2265,4 +2265,83 @@ fn the_apps_trail_is_read_without_a_turn_of_the_owner() {
     let one = trail(&mut session, 5, json!({ "max_entries": 0 }));
     assert_eq!(one["entries"], json!([]), "{one}");
     assert!(one["omitted"].as_u64() > Some(0), "{one}");
+}
+
+/// A frame's event says which input and which of the app's code led to it, and `app.trail` answers
+/// that code alone by the span the event names, whatever ran since.
+#[test]
+fn a_frames_event_names_the_input_and_the_code_that_led_to_it() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let (mut host, _agent, _presses) = shown(&service);
+    let (mut watcher, _) = greeted_as(&service, now, &waker, Some("observer"));
+    leased(&mut watcher, &mut host, now, &waker);
+    let subscribe = json!({
+        "id": 1,
+        "method": "events.subscribe",
+        "params": { "events": [{ "event": "window.frame" }] },
+    });
+    watcher.receive(&line(&subscribe), now);
+    exchange(&mut watcher, &mut host, now, &waker);
+    let mut driver = greeted(&service, now, &waker);
+    leased(&mut driver, &mut host, now, &waker);
+    // Each press goes through the pointer, and what its handler writes builds a frame.
+    let mut pressed = |driver: &mut Session, watcher: &mut Session, id: u64| {
+        let go = TapParams::new(Target::Locator(Locator::named("Go")));
+        driver.receive(
+            &line(&json!({ "id": id, "method": "element.tap", "params": go })),
+            now,
+        );
+        let mut frames = Vec::new();
+        for _ in 0..8 {
+            driver.poll(now, &waker);
+            let _ = host.pump(Duration::from_millis(16));
+            watcher.poll(now, &waker);
+            frames.extend(transmitted(watcher));
+        }
+        let mut told = frames.iter().map(|event| event["params"].clone());
+        told.find(|frame| frame["inputs"].is_object() && frame["trail"].is_object())
+            .unwrap_or_else(|| panic!("the press led to a frame: {frames:?}"))
+    };
+    let first = pressed(&mut driver, &mut watcher, 1);
+    let second = pressed(&mut driver, &mut watcher, 2);
+    // A move to the button, a press and a release; the pointer is there the second time.
+    let ends = |frame: &Value| {
+        (
+            frame["inputs"]["from"].as_u64(),
+            frame["inputs"]["to"].as_u64(),
+        )
+    };
+    assert_eq!(ends(&first), (Some(1), Some(3)), "{first}");
+    assert_eq!(ends(&second), (Some(4), Some(5)), "{second}");
+    assert_eq!(
+        second["trail"]["since"], first["trail"]["until"],
+        "{second}"
+    );
+
+    let read = |session: &mut Session, id: u64, params: &Value| {
+        session.receive(
+            &line(&json!({ "id": id, "method": "app.trail", "params": params })),
+            now,
+        );
+        let answered = until_answered(session, id, now, &waker);
+        answer_of(&answered, id)["result"].clone()
+    };
+    let of_the_first = read(&mut watcher, 9, &first["trail"]);
+    let handlers = |trail: &Value| {
+        let entries = trail["entries"].as_array().expect("entries").iter();
+        let handlers = entries.filter(|entry| entry["kind"] == "handler");
+        handlers
+            .map(|entry| entry["times"].as_u64().unwrap_or(1))
+            .sum::<u64>()
+    };
+    assert_eq!(handlers(&of_the_first), 1, "{of_the_first}");
+    assert!(of_the_first.get("omitted").is_none(), "{of_the_first}");
+    let of_both = read(
+        &mut watcher,
+        10,
+        &json!({ "since": first["trail"]["since"] }),
+    );
+    assert_eq!(handlers(&of_both), 2, "{of_both}");
 }

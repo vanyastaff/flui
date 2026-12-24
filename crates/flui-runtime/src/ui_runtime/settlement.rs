@@ -13,7 +13,9 @@ use flui_platform::input::regions::InputRegion;
 use flui_scheduler::{FramePhaseDurations, FrameTelemetryCut, Instant, PresentOutcome};
 use std::panic::resume_unwind;
 
-use super::{EpochDisposition, MAX_NOT_SHOWN_RETRIES, StagedLayerRead, UiRuntime};
+use super::{
+    EpochDisposition, FrameCut, MAX_NOT_SHOWN_RETRIES, SettledFrame, StagedLayerRead, UiRuntime,
+};
 use crate::epoch::{FrameCommitState, TreeRevision};
 use crate::frame_failure::FrameFailureKind;
 use crate::presentation::PresentationState;
@@ -49,6 +51,9 @@ pub(crate) struct PendingFrame {
     tree_revision: TreeRevision,
     /// The input regions of the frame, which the window gets once the frame is shown.
     input_regions: Rc<[InputRegion]>,
+    /// How far the window's input and the application's code had come, for the agents that are told
+    /// of the frame.
+    cut: FrameCut,
     /// The layer reads parked for the frame's scene, read from it.
     layer_reads: Vec<StagedLayerRead>,
     /// The frame-aligned haptic requests the frame confirms.
@@ -151,10 +156,9 @@ impl UiRuntime {
         frame_time: Instant,
         scene: &flui_layer::SceneVersion,
     ) -> PendingFrame {
-        let layer_reads = producer
-            .agent_side
-            .get()
-            .map_or_default(|agent| agent.stage_layer_reads(producer, scene));
+        let agent = producer.agent_side.get();
+        let cut = agent.map_or_default(|agent| agent.frame_cut(producer));
+        let layer_reads = agent.map_or_default(|agent| agent.stage_layer_reads(producer, scene));
         PendingFrame {
             epoch: FrameEpoch::ZERO,
             submitted_at: producer.clock().now(),
@@ -167,6 +171,7 @@ impl UiRuntime {
             shown: scene.id(),
             tree_revision: producer.tree_revision(),
             input_regions: producer.staged_input_regions(),
+            cut,
             layer_reads,
             haptics: producer.haptics().frame_cut(),
             overlay_style: producer.overlay_style.take_staged(),
@@ -422,6 +427,7 @@ impl UiRuntime {
             shown,
             tree_revision,
             input_regions,
+            cut,
             layer_reads,
             haptics,
             overlay_style,
@@ -500,6 +506,11 @@ impl UiRuntime {
             // epochs stay buffered on the clock for whichever later pump
             // does submit, per `FrameClock::record_frame`'s own doc.
             let submit_at = producer.clock().now();
+            let settled = SettledFrame {
+                segment: telemetry.segment,
+                submit_at,
+                cut,
+            };
             // A frame that commits the current tree is through: the next dropped frame starts a
             // fresh streak. An older frame's commit leaves the streak and the paced retry a newer
             // failed frame armed, which still owes the current tree.
@@ -522,7 +533,7 @@ impl UiRuntime {
                     tail.overlay_style = overlay_style;
                     tail.presented = true;
                     Self::owe_current_tree(producer, shows_current_tree, &mut tail);
-                    producer.record_frame_rendered();
+                    producer.record_frame_rendered(&settled);
                     // The surface is demonstrably available: any withheld
                     // streak ends here, so a later withdrawal gets the full
                     // retry budget again.
@@ -587,7 +598,7 @@ impl UiRuntime {
                     // The frame never reached the screen, so frame-aligned
                     // haptics wait: a retry that presents before their
                     // deadline plays them, otherwise they resolve `Suppressed`.
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(Some(&settled));
                     let streak = producer.record_frame_withheld();
                     if streak <= MAX_NOT_SHOWN_RETRIES {
                         // Armed before the trace: a subscriber's panic there keeps the retry.
@@ -671,7 +682,7 @@ impl UiRuntime {
                     }
                 }
                 SubmitVerdict::Retry | SubmitVerdict::SurfaceStale => {
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(Some(&settled));
                     // The failed submit consumed painting work. A wake alone
                     // cannot repaint a clean static tree, so retain its epochs
                     // and dirty the producer for the ordinary paced retry,
@@ -692,7 +703,7 @@ impl UiRuntime {
                     );
                 }
                 SubmitVerdict::DeviceLost => {
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(Some(&settled));
                     // Paced like any dropped frame (ADR-0267): a frame asked
                     // for at once would run again before the renderer's owner
                     // next rebuilds the device, and fail the same way. A
@@ -740,7 +751,7 @@ impl UiRuntime {
                     }
                 }
                 SubmitVerdict::Failed | SubmitVerdict::Refused => {
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(Some(&settled));
                     // No retry fixes this frame, but its tree is still not shown and nothing else
                     // may ask for a frame: unless a pending frame painted from this tree or a
                     // later one will settle, the frame is tried again after the dropped-frame

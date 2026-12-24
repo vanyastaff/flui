@@ -35,7 +35,7 @@ fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
 }
 
 /// Puts the primary window on a display refreshing every `period`, as the host delivers it.
-fn on_display(ui_runtime: &UiRuntime, period: Duration) {
+pub(super) fn on_display(ui_runtime: &UiRuntime, period: Duration) {
     let display = WindowDisplay::new(
         DisplayRegistry::new()
             .mint(&DisplayKey::Injected(1))

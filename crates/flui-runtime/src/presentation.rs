@@ -41,6 +41,7 @@ use crate::held_input::HeldPointerQueue;
 use crate::occluded_frame::{AskedFrame, OccludedFrame};
 use crate::renderer_binding::RenderingBinding;
 use crate::semantics_host::SemanticsHost;
+use crate::ui_runtime::SettledFrame;
 use crate::ui_runtime::text_preparation::TextPreparation;
 
 mod accessibility;
@@ -973,21 +974,22 @@ impl PresentationState {
         self.frames_dropped.get()
     }
 
-    /// Record a successfully presented frame.
-    pub(crate) fn record_frame_rendered(&self) {
+    /// Record a successfully presented frame, and tell the agents what it came to.
+    pub(crate) fn record_frame_rendered(&self, settled: &SettledFrame) {
         self.frames_rendered.set(self.frames_rendered.get() + 1);
-        self.tell_agents_of_frame(true);
+        self.tell_agents_of_frame(true, Some(settled));
     }
 
-    /// Record a frame dropped due to a surface error.
-    pub(crate) fn record_frame_dropped(&self) {
+    /// Record a frame dropped due to a surface error, and tell the agents what it came to:
+    /// `None` for one that was recorded before as presented.
+    pub(crate) fn record_frame_dropped(&self, settled: Option<&SettledFrame>) {
         self.frames_dropped.set(self.frames_dropped.get() + 1);
-        self.tell_agents_of_frame(false);
+        self.tell_agents_of_frame(false, settled);
     }
 
-    fn tell_agents_of_frame(&self, presented: bool) {
+    fn tell_agents_of_frame(&self, presented: bool, settled: Option<&SettledFrame>) {
         if let Some(agent) = self.agent_side.get() {
-            agent.frame_counted(self, presented);
+            agent.frame_counted(self, presented, settled);
         }
     }
 

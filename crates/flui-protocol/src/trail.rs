@@ -283,7 +283,34 @@ impl Trail {
     }
 }
 
-/// `app.trail`: the entries after `since`.
+/// A part of the application's trail by its ends, as `app.trail` takes them: the entries after
+/// `since`, up to `until` itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct TrailSpan {
+    /// The entry before its first; absent when it begins with the first of the run.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub since: Option<TrailEntryId>,
+    /// Its last entry.
+    pub until: TrailEntryId,
+}
+
+impl TrailSpan {
+    /// The entries after `since`, up to `until` itself; `None` when `until` is not after `since`.
+    #[must_use]
+    pub fn new(since: Option<TrailEntryId>, until: TrailEntryId) -> Option<Self> {
+        since
+            .is_none_or(|since| since < until)
+            .then_some(Self { since, until })
+    }
+}
+
+/// `app.trail`: the entries after `since`, up to `until`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -295,6 +322,12 @@ pub struct TrailParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub since: Option<TrailEntryId>,
+    /// Entries up to this one, as a frame's `trail` names it; up to the last one when absent.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub until: Option<TrailEntryId>,
     /// Entries to answer at most, the oldest first, several alike as one; 100 when absent.
     #[cfg_attr(
         feature = "serde",
@@ -318,6 +351,7 @@ impl TrailParams {
     pub const fn new() -> Self {
         Self {
             since: None,
+            until: None,
             max_entries: None,
             include_framework: false,
         }
@@ -327,6 +361,14 @@ impl TrailParams {
     #[must_use]
     pub const fn since(mut self, since: TrailEntryId) -> Self {
         self.since = Some(since);
+        self
+    }
+
+    /// The same, only the entries of `span`.
+    #[must_use]
+    pub const fn within(mut self, span: TrailSpan) -> Self {
+        self.since = span.since;
+        self.until = Some(span.until);
         self
     }
 }

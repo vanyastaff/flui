@@ -240,6 +240,8 @@ impl Entry {
 pub struct Query {
     /// After the entry of this number; 0 for the first.
     pub since: u64,
+    /// Up to the entry of this number itself; up to the last one when `None`.
+    pub until: Option<u64>,
     /// Those of this window and those of none; every one when `None`.
     pub window: Option<PresentationId>,
     /// Those of the framework's own code too, which are counted and left out otherwise.
@@ -289,14 +291,18 @@ impl Journal {
         let asked = self.held.iter();
         let asked = asked
             .skip_while(|entry| entry.seq <= query.since)
+            .take_while(|entry| query.until.is_none_or(|until| entry.seq <= until))
             .filter(|entry| match (query.window, entry.window) {
                 (Some(asked), Some(ran_in)) => asked == ran_in,
                 _ => true,
             })
             .cloned()
             .collect();
-        let dropped = first_held.saturating_sub(query.since.saturating_add(1));
-        (asked, dropped)
+        let first_asked = query.since.saturating_add(1);
+        let gone_to = query
+            .until
+            .map_or(first_held, |until| first_held.min(until.saturating_add(1)));
+        (asked, gone_to.saturating_sub(first_asked))
     }
 }
 
@@ -445,6 +451,7 @@ impl WindowTrail {
     pub fn read(&self, since: u64, max_entries: usize) -> Reading {
         self.trail.read(&Query {
             since,
+            until: None,
             window: Some(self.window),
             framework: false,
             max_entries,
@@ -565,6 +572,7 @@ mod tests {
     fn all(since: u64, max_entries: usize) -> Query {
         Query {
             since,
+            until: None,
             window: None,
             framework: true,
             max_entries,

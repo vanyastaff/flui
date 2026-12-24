@@ -209,7 +209,7 @@ fn ms(duration: Duration) -> f64 {
 }
 
 /// The refresh period of the display `presentation` is on, when known.
-fn refresh_period(presentation: &PresentationState) -> Option<Duration> {
+pub(super) fn refresh_period(presentation: &PresentationState) -> Option<Duration> {
     presentation
         .window_display
         .get()
