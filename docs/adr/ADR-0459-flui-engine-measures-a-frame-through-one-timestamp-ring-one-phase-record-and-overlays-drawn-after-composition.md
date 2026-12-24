@@ -204,7 +204,7 @@ describe the frame itself, so they stay out of it.
   `a_renderer_armed_before_its_first_frame_times_that_frame`.
 - **Allocation.** `a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own`
   (`tests/warm_frame_allocations.rs`) holds 0 allocations of the ring's own per frame read back,
-  disarmed and with 64 pass scopes armed; the encoding and the mapping are wgpu's, which ADR-0388
+  disarmed and with a full entry of pass scopes armed; the encoding and the mapping are wgpu's, which ADR-0388
   item 7 counted as a constant per frame. `a_device_without_timestamp_queries_builds_no_ring`
   holds that such a device creates no query set.
 - **Phases.** `a_window_frame_reports_the_phases_it_ran` holds that a window frame sets every
