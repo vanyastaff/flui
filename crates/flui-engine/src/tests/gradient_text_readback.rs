@@ -125,6 +125,10 @@ fn each_place_shows_the_gradient_under_it(renderer: &HeadlessRenderer) {
     let fonts = FontCollection::new();
     let text = "HMEW\nIHTM";
     let black = laid_out(&fonts, TextSpan::styled(text, heavy(48.0)));
+    // The brighter a colour, the more ink a thin edge gets (ADR-0471 §1), and green is the
+    // brightest these gradients have: where green shows none, no place of a gradient does.
+    let green = heavy(48.0).with_color(Color::GREEN);
+    let green = laid_out(&fonts, TextSpan::styled(text, green));
     for (kind, gradient) in kinds {
         let filled = heavy(48.0).with_gradient(gradient);
         let painter = laid_out(&fonts, TextSpan::styled(text, filled));
@@ -134,6 +138,9 @@ fn each_place_shows_the_gradient_under_it(renderer: &HeadlessRenderer) {
         for (at, place) in places {
             let ink = drawn(renderer, place, 1.0, |canvas| {
                 black.paint(canvas, Offset::ZERO);
+            });
+            let brightest = drawn(renderer, place, 1.0, |canvas| {
+                green.paint(canvas, Offset::ZERO);
             });
             let shown = drawn(renderer, place, 1.0, |canvas| {
                 painter.paint(canvas, Offset::ZERO);
@@ -152,8 +159,8 @@ fn each_place_shows_the_gradient_under_it(renderer: &HeadlessRenderer) {
                         "{kind}, {at}: {shown:?} at {:?}, the gradient is {expected:?}",
                         (at_pixel % SIZE.0 as usize, at_pixel / SIZE.0 as usize)
                     );
-                } else if *ink == [255, 255, 255, 255] {
-                    assert_eq!(shown, [255; 4], "{kind}, {at}: no ink where black has none");
+                } else if brightest[at_pixel] == [255; 4] {
+                    assert_eq!(shown, [255; 4], "{kind}, {at}: no ink where green has none");
                 }
             }
             assert!(
