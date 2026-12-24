@@ -10,8 +10,8 @@ use super::{
     slots::ContextSlot,
     tests::context_or_skip,
     warm_up_tests::{
-        FORMAT, SIDE, builds_of, card_scene, every_cache_scene, everyday_scenes, filtered_scene,
-        program, warm_every_pipeline, with_slot,
+        SIDE, builds_of, card_scene, every_cache_scene, everyday_scenes, filtered_scene, program,
+        warm_every_pipeline, with_slot,
     },
 };
 use crate::{
