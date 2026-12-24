@@ -105,9 +105,7 @@ impl Request {
         }
         Ok(Era::PerRequest)
     }
-}
 
-impl Request {
     /// The name its client gives to what it wants to be told of the request while it is not answered.
     pub(super) fn progress_token(&self) -> Option<&Value> {
         let token = &self.params["_meta"]["progressToken"];

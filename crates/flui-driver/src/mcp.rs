@@ -298,6 +298,9 @@ impl Server {
 
     /// Tells the client of each call that takes long that it goes on.
     fn say_what_goes_on(&mut self) -> io::Result<()> {
+        if self.to_be_said_at().is_none() {
+            return Ok(());
+        }
         let said = self.turns.say(Instant::now());
         said.iter().try_for_each(|line| self.output.send(line))
     }
