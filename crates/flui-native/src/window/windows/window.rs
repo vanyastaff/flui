@@ -2214,6 +2214,11 @@ impl flui_platform::SurfaceTarget for Win32Surface {
         }
     }
 
+    /// What the window's next frame needs is guessed by what this one took.
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        self.room.gpu(time);
+    }
+
     /// A tick has the room of the swap chain no frame of the window needs.
     fn tick_has_room(&self, interval: std::time::Duration) -> bool {
         self.room.tick_has_room(web_time::Instant::now(), interval)

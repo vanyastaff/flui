@@ -30,8 +30,8 @@
 //!    each window the turn's events may have changed read itself once
 //!    ([`LoopWindows::read_stale`]), and drives the turn (the application's
 //!    wake callback, a window's work raised on another thread);
-//! 5. delivers the frames the windows asked for whose swap chain has what they wait
-//!    for, room for one present more or no present left (ADR-0495, ADR-0508), then
+//! 5. delivers the frames the windows asked for whose swap chain has room for them and
+//!    whose time has come (ADR-0495, ADR-0514), then
 //!    asks the exit policy if a window closed or the application asked again;
 //! 6. looks for an event already read, and waits only when none is and no
 //!    window's frame can start.
@@ -742,7 +742,7 @@ pub(crate) trait LoopWindows: OpenWindows {
     fn chrome_event(&self, event: &Event) -> bool;
 
     /// Deliver a frame request to every window that asked for one since the
-    /// last call and whose swap chain has what the frame waits for (ADR-0508).
+    /// last call, whose swap chain has room for it and whose time has come (ADR-0514).
     fn deliver_frames(&self);
 
     /// Whether a window's frame can start now, so the loop must not wait. One

@@ -178,7 +178,7 @@ impl WindowHandle {
 
     /// Ask this window's swapchain for at most `latency` frames in flight from
     /// its next frame on (ADR-0347); the host keeps fewer where the window's
-    /// frames need no more (ADR-0508). A backend that does not honour the bound
+    /// frames need no more (ADR-0514). A backend that does not honour the bound
     /// ignores it.
     ///
     /// A fact of the window's presentation, not a window-system command: it

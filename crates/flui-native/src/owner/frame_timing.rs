@@ -8,6 +8,9 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
 use flui_platform::{EventTime, FramePresented, FrameRequest};
 
+#[cfg(any(windows, x11_host, test))]
+use super::frame_lead::Start;
+
 /// A frame request for a backend whose platform reports no frame timestamp: the vsync is this
 /// reading of the event clock, and the target present time is unknown (ADR-0347).
 #[must_use]
@@ -32,6 +35,20 @@ pub fn frame_request_timed(
     until_present: Option<std::time::Duration>,
 ) -> FrameRequest {
     frame_request_at(EventTime::now().as_nanos(), age, until_present)
+}
+
+/// The request of a frame that starts now as `start` says: at the refresh its animations
+/// follow, to be shown at the one it is for. `None` where neither is known, or that is past.
+#[cfg(any(windows, x11_host, test))]
+pub(crate) fn frame_request_of(start: Option<Start>) -> Option<FrameRequest> {
+    let start = start?;
+    let (follows, due) = (start.follows?, start.due?);
+    let now = web_time::Instant::now();
+    let until = due.checked_duration_since(now)?;
+    Some(frame_request_timed(
+        now.saturating_duration_since(follows),
+        Some(until),
+    ))
 }
 
 fn frame_request_at(
@@ -245,6 +262,41 @@ mod tests {
             "past the timeline's end"
         );
     }
+
+    /// A frame that knows its refresh is asked for with the one it follows and the one it is
+    /// for, and one that does not, or started past it, with what the host reads.
+    #[test]
+    fn a_frame_is_asked_for_with_the_refreshes_it_lies_between() {
+        let ms = std::time::Duration::from_millis;
+        let now = web_time::Instant::now();
+        let start = Start {
+            ticket: crate::owner::frame_lead::Ticket {
+                number: 1,
+                after_rest: false,
+            },
+            due: Some(now + ms(9_000)),
+            planned: Some(now),
+            follows: Some(now),
+        };
+        let request = frame_request_of(Some(start)).expect("its refresh is known");
+        let shown = request.target_present.expect("a refresh it is for");
+        let between = shown.saturating_duration_since(request.vsync);
+        assert!(between.abs_diff(ms(9_000)) < ms(1), "{between:?}");
+        assert!(EventTime::now().saturating_duration_since(request.vsync) < ms(9_000));
+
+        let passed = Start {
+            due: now.checked_sub(ms(1)),
+            ..start
+        };
+        let unknown = Start {
+            follows: None,
+            ..start
+        };
+        for start in [Some(passed), Some(unknown), None] {
+            assert_eq!(frame_request_of(start), None);
+        }
+    }
+
     /// Frame `epoch` of presentation `presentation`.
     fn frame(presentation: usize, epoch: u64) -> FrameStamp {
         FrameStamp::new(

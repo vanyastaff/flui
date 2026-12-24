@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use flui_foundation::FrameStamp;
+use flui_foundation::{FrameStamp, GpuFrameTime};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use super::layers::SurfaceLayers;
@@ -94,8 +94,8 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// with `None` as the surface is given up or its device lost, when nothing of
     /// the chain before is waited for any more.
     ///
-    /// A host that starts a window's frame once its swap chain has room for it, or is
-    /// empty (ADR-0508), counts the chain's presents from here (ADR-0495): X11 against the
+    /// A host that starts a window's frame by what its swap chain holds
+    /// (ADR-0514) counts the chain's presents from here (ADR-0495): X11 against the
     /// presents the server completes, Win32 against the signal the chain itself
     /// gives. A host that waits for something else (Wayland's frame callback, a
     /// display link, the browser's animation frame) ignores it, the default. A
@@ -148,6 +148,16 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// room in the swap chain ([`frame_sent_notify`](Self::frame_sent_notify)).
     /// A host that waits on no frame ignores it, the default.
     fn frames_settled_notify(&self, _frame: Option<FrameStamp>) {}
+
+    /// How long the GPU took for a frame of the window that presented. The app runner tells
+    /// it on the window's thread as the window builds a later frame, in the order of the
+    /// frames, those left out that no device timed. It holds its own state meanwhile, so
+    /// the host returns at once and calls nothing back.
+    ///
+    /// A host that starts a frame as late as the ones before it allow (Win32, X11) learns
+    /// from it how long those took (ADR-0514). A host that does not ignores it, the
+    /// default. A target that wraps another passes it on.
+    fn frame_gpu_time_notify(&self, _time: GpuFrameTime) {}
 
     /// Whether the renderer may draw a tick now: a scene the window sent before,
     /// drawn again for an animation in it, one every `interval`, with no frame of

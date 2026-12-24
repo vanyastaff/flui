@@ -1,1079 +1,2105 @@
-//! How far ahead of the display a window's frames start (ADR-0508).
+//! How long before its refresh a window's frame starts (ADR-0514).
 //!
-//! A swap chain that holds two presents takes the next frame while the last one
-//! still waits in it, so what a frame shows was read two refreshes before it is
-//! seen. A frame whose work fits one refresh gains nothing by that: started as the
-//! chain runs empty it is seen at the next refresh, with input one refresh newer.
-//! One whose work does not fit misses that refresh, every time, and needs the
-//! second present to keep the display's pace.
+//! What a frame shows was read as it started: one that starts early shows old input,
+//! and one that starts late misses its refresh. The first costs every frame a little,
+//! the second costs one frame a whole refresh. [`FrameLead`] weighs the two by how long
+//! the window's frames took lately, each from the moment it was to start until the GPU
+//! was done with it, and gives the next one the lead that costs least: a few
+//! milliseconds for light frames, up to two refreshes for frames that overlap.
 //!
-//! [`FrameLead`] tells the two apart by what the chain does: no work is measured, on
-//! the CPU or the GPU, and an application says nothing. Beside an animation that the
-//! renderer draws on its own the chain is never seen empty, and the ticks tell of the
-//! window's frames ([`Ticked`]).
+//! Where the word of a refresh comes from is the host's: its swap chain says how many
+//! presents it still holds ([`ChainState`]), and the system says when a refresh began.
 
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
 
+use smallvec::SmallVec;
 use web_time::Instant;
 
-/// What the next frame of a window waits for in its swap chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Awaits {
-    /// The display took every present: the frame is seen one refresh after it
-    /// starts.
-    Empty,
-    /// The chain takes one present more.
-    Room,
+/// In how many steps a refresh is measured.
+const STEPS: usize = 32;
+
+/// The refreshes the longest lead lasts: a chain of two presents is full then, and a frame
+/// starts as soon as it has room.
+const CHAIN: u32 = 2;
+
+/// That lead in steps.
+const FULL: usize = CHAIN as usize * STEPS;
+
+/// How many whole steps of a refresh of `period` a `span` takes, two refreshes at most.
+fn steps_of(span: Duration, period: Duration) -> usize {
+    let steps = span.as_nanos() * STEPS as u128 / period.as_nanos().max(1);
+    usize::try_from(steps).unwrap_or(FULL).min(FULL)
 }
 
-/// What a window's swap chain holds as the window asks for its next frame, the
-/// presents on their way to it among them.
+/// `steps` of a refresh of `period`.
+fn span(steps: usize, period: Duration) -> Duration {
+    period.mul_f32(steps as f32 / STEPS as f32)
+}
+
+/// What a swap chain has for a window's next frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChainState {
-    /// Nothing: the display took every present.
-    Empty,
-    /// Some, and it takes one more.
-    Room,
-    /// As many as it takes.
-    Full,
-    /// Nobody tells, or the frame waits for none of it: it presents nothing, or
-    /// goes to another chain.
+    /// It holds so many presents, those on their way to it among them, and has `room`
+    /// for one more or not. The display takes one at each refresh.
+    Holds { presents: u32, room: bool },
+    /// Nothing says what it holds, or the frame is not for it: it waits for nothing and
+    /// tells nothing.
     Unawaited,
 }
 
-impl ChainState {
-    /// Whether the chain has what a frame `awaits`.
-    pub(crate) fn has(self, awaits: Awaits) -> bool {
-        match self {
-            Self::Empty | Self::Unawaited => true,
-            Self::Room => awaits == Awaits::Room,
-            Self::Full => false,
+/// What a host knows as it asks whether a window's next frame starts.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Asked {
+    pub(crate) chain: ChainState,
+    /// When a refresh of the window's display began, the newest told of. It may lie a
+    /// little ahead.
+    pub(crate) refreshed: Option<Instant>,
+    /// When the chain let go of a present that it still held at the last ask; `None` where
+    /// it did not, or the host's thread was busy as it did and cannot say when.
+    pub(crate) left: Option<Instant>,
+    /// When the frame was asked for first; `None` where nobody knows.
+    pub(crate) wanted: Option<Instant>,
+    /// The renderer drew on its own since the window's last frame, so what the chain
+    /// holds is not the window's alone.
+    pub(crate) drawn_between: bool,
+}
+
+/// One frame a window started, as the measure of its time names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ticket {
+    pub(super) number: u32,
+    /// It is the first one after a rest, whose time says nothing of those that follow: the
+    /// machine slowed down meanwhile.
+    pub(super) after_rest: bool,
+}
+
+/// A frame that started, as [`FrameLead`] had it start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Start {
+    pub(crate) ticket: Ticket,
+    /// The refresh it is to be seen at, where one is known.
+    pub(crate) due: Option<Instant>,
+    /// When it was to start; `None` where nothing tells, and its time is not measured.
+    pub(crate) planned: Option<Instant>,
+    /// The refresh whose time its animations show, as many before the one it is seen at as
+    /// that of the frame before: each moves on by as much as the display does, whenever its
+    /// frame starts.
+    pub(crate) follows: Option<Instant>,
+}
+
+/// How long the window's frames took lately, in steps of a refresh.
+///
+/// The weight of a frame halves in 256 of them.
+#[derive(Clone, Debug)]
+struct Needs {
+    /// The weight of the frames that took each number of steps and less than one more, and
+    /// last of those that took two refreshes or more.
+    weights: [f32; FULL + 1],
+    /// The weight of the next frame: it grows, and the others need not be touched.
+    next: f32,
+}
+
+impl Default for Needs {
+    fn default() -> Self {
+        // The first frames measured start as the chain runs empty.
+        let mut weights = [0.0; FULL + 1];
+        weights[STEPS - 5] = 0.25;
+        Self { weights, next: 1.0 }
+    }
+}
+
+impl Needs {
+    /// How many frames seen a refresh sooner a refresh without a new frame is worth.
+    const WORTH: u16 = 128;
+    /// The 256th root of two.
+    const GROWS: f32 = 1.002_711_3;
+    /// How much of a frame's weight is left a step above it. The next one may take longer
+    /// than each before it.
+    const NEAR: f32 = 0.135;
+    /// Where the weights are brought back to one, long before they lose precision.
+    const HEAVY: f32 = 1e9;
+
+    /// A frame took so many `steps`.
+    fn took(&mut self, steps: usize) {
+        self.weights[steps.min(FULL)] += self.next;
+        self.next *= Self::GROWS;
+        if self.next > Self::HEAVY {
+            for weight in &mut self.weights {
+                *weight /= self.next;
+            }
+            self.next = 1.0;
+        }
+    }
+
+    /// The lead that costs least, by the frames seen: each step of it a step of latency,
+    /// and each refresh that a longer frame misses one without a new frame.
+    fn least(&self) -> usize {
+        let all: f32 = self.weights.iter().sum();
+        // The weight of the frames that take longer than each number of steps.
+        let mut longer = [0.0; FULL + 1];
+        let (mut left, mut near) = (all, 0.0);
+        for (steps, longer) in longer.iter_mut().enumerate() {
+            *longer = left + near;
+            left -= self.weights[steps];
+            near = (near + self.weights[steps]) * Self::NEAR;
+        }
+        // Nothing helps a frame that takes longer than a full lead.
+        let mut least = (FULL as f32 / STEPS as f32, FULL);
+        for steps in 1..FULL {
+            // One that takes a refresh more than its lead misses two. Those that no lead has in
+            // time count once.
+            let two = longer.get(steps + STEPS);
+            let missed = longer[steps] + two.map_or(0.0, |two| two - self.weights[FULL]);
+            let cost = steps as f32 / STEPS as f32 + f32::from(Self::WORTH) * missed / all;
+            if cost < least.0 {
+                least = (cost, steps);
+            }
+        }
+        least.1
+    }
+}
+
+/// What the measured time of a frame leaves out: the compositor's own work before a
+/// refresh, or a GPU that tells no time. It shows in the frames that were late though their
+/// time fitted, and so many steps more of the lead make up for it.
+///
+/// How many it takes no late frame says, and it may be late whatever its lead, as with a
+/// compositor that misses a refresh of its own now and then. So the frames with each number
+/// of steps are counted, and the steps are those that cost least by that, as in [`Needs`].
+#[derive(Clone, Debug)]
+struct Unseen {
+    steps: usize,
+    /// How the frames did with each number of steps.
+    tallies: [Tally; FULL + 1],
+    /// For how many frames more those of other steps than the present ones are kept.
+    known: u32,
+    /// How many frames were there since the steps changed.
+    since: u32,
+    /// After how many of them fewer steps are tried, and how many fewer.
+    wait: u32,
+    fewer: usize,
+}
+
+/// How many frames there were, and how many of them were late though their time fitted.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tally {
+    frames: u32,
+    late: u32,
+}
+
+impl Tally {
+    /// How many frames count, or a need that comes after a long calm would be a rare one for
+    /// as long.
+    const MOST: u32 = 1024;
+
+    fn with(self, other: Self) -> Self {
+        Self {
+            frames: self.frames + other.frames,
+            late: self.late + other.late,
+        }
+    }
+
+    /// The share of the late ones.
+    fn share(self) -> f32 {
+        self.late as f32 / self.frames.max(1) as f32
+    }
+
+    /// These, or half as many of each where they are as many as count.
+    fn aged(self) -> Self {
+        if self.frames < Self::MOST {
+            return self;
+        }
+        Self {
+            frames: self.frames / 2,
+            late: self.late.div_ceil(2),
+        }
+    }
+
+    /// Whether chance may be all that makes the late ones of these more than those of the
+    /// `others`: they are no more than a deviation above what both have.
+    fn is_like(self, others: Self) -> bool {
+        let all = self.with(others);
+        let expected = self.frames as f32 * all.share();
+        let deviation = (expected * others.frames as f32 / all.frames.max(1) as f32).sqrt();
+        self.late as f32 <= expected + deviation + 0.5
+    }
+}
+
+impl Default for Unseen {
+    fn default() -> Self {
+        Self {
+            steps: 0,
+            tallies: [Tally::default(); FULL + 1],
+            known: Self::KNOWN,
+            since: 0,
+            wait: Self::TRIES,
+            fewer: 1,
         }
     }
 }
 
-/// What an animation the renderer draws on its own, a tick at each refresh the
-/// window has no frame for, tells of the window since its last frame started. Of what
-/// several ticks tell, the greatest holds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Ticked {
-    /// Nothing: no tick was drawn.
-    #[default]
-    No,
-    /// The window asked for no frame, or was away from one that waited: what the chain
-    /// holds is not the window's.
-    #[cfg(any(windows, test))]
-    Alone,
-    /// The window asked for no frame since, and that one was seen at the refresh after its
-    /// start.
-    Fitted,
-    /// That frame took longer than a refresh: the window's own thread still drew it, or it
-    /// was presented too late, or the GPU was not done with it in time.
-    Missed,
-}
+impl Unseen {
+    /// After how many frames fewer steps are tried at the soonest.
+    const TRIES: u32 = 128;
+    /// For how many frames what became of others with other steps counts.
+    const KNOWN: u32 = 8192;
 
-/// The refreshes of the display a window is on.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Refreshes {
-    pub(crate) period: Duration,
-    /// When one of them began, the newest that the window's own presents tell of: another
-    /// display refreshes as often, and at other times.
-    pub(crate) at: Option<Instant>,
-}
-
-impl Refreshes {
-    /// How long after the refresh told of the next ones are counted from it: the period
-    /// is told a thousandth wrong.
-    const COUNTED: Duration = Duration::from_millis(250);
-
-    /// The refresh told of, where it is near `now`: not one of long ago, nor by the
-    /// clock of another machine.
-    fn told(self, now: Instant) -> Option<Instant> {
-        self.at.filter(|at| {
-            now.saturating_duration_since(*at) <= Self::COUNTED
-                && at.saturating_duration_since(now) <= self.period
+    /// The numbers of steps that frames had, from the most on, where those that did alike are
+    /// one: the least steps of them, and how all did.
+    fn tried(&self) -> impl Iterator<Item = (usize, Tally)> {
+        let mut tried = (0..=FULL)
+            .rev()
+            .map(|steps| (steps, self.tallies[steps]))
+            .filter(|(_, tally)| tally.frames > 0)
+            .peekable();
+        std::iter::from_fn(move || {
+            let (mut least, mut all) = tried.next()?;
+            while let Some((steps, tally)) = tried.next_if(|(_, tally)| tally.is_like(all)) {
+                (least, all) = (steps, all.with(tally));
+            }
+            Some((least, all))
         })
     }
 
-    /// When the last one before `now` began, counted from a `known` one.
-    fn last_before(self, now: Instant, known: Instant) -> Instant {
-        let period = self.period.as_nanos().max(1);
-        let past = |span: Duration| u64::try_from(span.as_nanos() % period).unwrap_or(0);
-        let into = match now.checked_duration_since(known) {
-            Some(since) => past(since),
-            // A refresh to come is told as well.
-            None => match past(known - now) {
-                0 => 0,
-                until => u64::try_from(period).unwrap_or(until) - until,
-            },
-        };
-        now.checked_sub(Duration::from_nanos(into)).unwrap_or(now)
+    /// More steps than any frame had: one, or as many as lie between the most and the least.
+    fn next(&self) -> Option<usize> {
+        let had = |steps: &usize| self.tallies[*steps].frames > 0;
+        let (least, most) = ((0..=FULL).find(had)?, (0..=FULL).rfind(had)?);
+        (most < FULL).then(|| (most + (most - least).clamp(1, STEPS / 2)).min(FULL))
     }
 
-    /// When the one began that let a frame go, which its chain `held` back then still
-    /// and no more at `let_go`, the host's looks at it.
-    fn that_let_go(self, held: Instant, let_go: Instant) -> Instant {
-        let Some(told) = self.told(let_go) else {
-            return let_go;
+    /// A frame was late whose own time fitted its lead: the steps are chosen again, those not
+    /// tried yet as if no frame were late with them.
+    fn was_late(&mut self) {
+        let tally = &mut self.tallies[self.steps];
+        tally.late += 1;
+        // The more frames are late, the more there is to win where what is known is wrong.
+        let costs = u32::from(Needs::WORTH) * tally.late / (tally.frames + 1);
+        self.counts(1 + costs);
+        let next = self.next();
+        let cost = |(steps, tally): (usize, Tally)| {
+            steps as f32 / STEPS as f32 + f32::from(Needs::WORTH) * tally.share()
         };
-        let last = self.last_before(let_go, told);
-        // The count is a little off: where none is well after the first look, it is the
-        // one about to begin by the count.
-        let off = self.period / 16;
-        if last < held + off && last + self.period <= let_go + off {
-            let_go
-        } else {
-            last
+        let steps = (next.map(|next| (next, Tally::default())).into_iter())
+            .chain(self.tried())
+            .min_by(|one, other| cost(*one).total_cmp(&cost(*other)))
+            .map_or(self.steps, |(steps, _)| steps);
+        if steps == self.steps {
+            return;
+        }
+        if Some(steps) == next {
+            (self.wait, self.fewer) = ((self.wait / 2).max(Self::TRIES), 1);
+        } else if steps > self.steps {
+            // They were needed: the next try waits longer, and leaves half as many out. Where
+            // one was one too many, it leaves out all: the need may have ended.
+            self.wait = (self.wait * 2).min(Self::KNOWN);
+            self.fewer = match (steps - self.steps) / 2 {
+                0 => steps,
+                half => half,
+            };
+        }
+        self.moves(steps);
+    }
+
+    fn was_in_time(&mut self) {
+        self.counts(1);
+        if self.since >= self.wait && self.steps > 0 {
+            let fewer = self.fewer.min(self.steps);
+            self.fewer = fewer * 2;
+            self.moves(self.steps - fewer);
         }
     }
-}
 
-/// How far ahead of the display the frames of one window start.
-///
-/// A window's frames start as its chain runs empty. One that the chain still holds
-/// half a refresh after it was to be seen missed its refresh, and the next one goes
-/// at once: the window's frames start as soon as the chain has room from there on.
-/// After so many frames, one a refresh, the window tries an empty chain again. Frames
-/// that take longer than a refresh leave no such run, so their window never tries.
-///
-/// A frame seen a refresh sooner and a refresh that shows no new frame are weighed at
-/// one rate, [`Self::WORTH`] of the first for one of the second. A try that paid by it
-/// is followed by a short wait for room after the next miss, and one that did not by
-/// twice the wait before, or four times where it failed at once: frames that overlap,
-/// on two threads or on the GPU, look as if they fit until they are tried. Time without
-/// a frame counts as frames do.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct FrameLead {
-    lead: Lead,
-    /// How many frames went for room after the last miss; 0 before the first.
-    waited: u32,
-    /// The period of the display, as the last frame was told it.
-    refresh: Option<Duration>,
-    /// The last frame, unless it tells nothing of the next one.
-    last: Option<Started>,
-    asks: Asks,
-}
+    fn moves(&mut self, steps: usize) {
+        (self.steps, self.since) = (steps, 0);
+    }
 
-#[derive(Debug, Clone, Copy)]
-enum Lead {
-    /// One refresh. `fitted` frames were seen at the refresh after their start.
-    One { fitted: u32 },
-    /// As many as the chain holds, for `left` more frames, one a refresh.
-    Full { left: u32 },
-}
-
-impl Default for Lead {
-    fn default() -> Self {
-        Self::One { fitted: 0 }
+    /// One frame more, which is worth so many of those that [`Self::KNOWN`] counts.
+    fn counts(&mut self, worth: u32) {
+        let mut tally = self.tallies[self.steps].aged();
+        tally.frames += 1;
+        self.known = self.known.saturating_sub(worth);
+        if self.known == 0 {
+            self.tallies = [Tally::default(); FULL + 1];
+            self.known = Self::KNOWN;
+        }
+        self.tallies[self.steps] = tally;
+        self.since = self.since.saturating_add(1);
     }
 }
 
-/// A frame that started.
-#[derive(Debug, Clone, Copy)]
-struct Started {
-    at: Instant,
-    /// When the chain is done with it and with what it found there, unless it missed
-    /// its refresh.
-    due: Instant,
-    /// The refresh it started right after, over an empty chain, so that it is seen at the
-    /// next one if it fits.
-    after: Option<Instant>,
+/// How many frames may start until the time of one is told.
+const UNTOLD: usize = 8;
+
+/// How long before its refresh a frame that was asked for in time could start.
+#[derive(Clone, Copy, Debug)]
+struct GivenLead {
+    steps: usize,
+    /// The chain got room for it no sooner, so no lead is longer.
+    longest: bool,
 }
 
-/// What the window's next frame found as it was asked for.
-#[derive(Debug, Clone, Copy, Default)]
-enum Asks {
-    /// It was not asked for yet, or waits for nothing.
-    #[default]
-    No,
-    /// The chain had what it awaits as it was asked for, and was `empty` or not.
-    AtOnce { at: Instant, empty: bool },
-    /// The chain held it back `at` the last look. A present that is in it still at
-    /// `gives_up` missed its refresh; `None` where no display's period is known.
-    Held {
-        at: Instant,
-        gives_up: Option<Instant>,
-    },
-    /// The chain `held` it back at that look and no more `at` the next: a refresh began
-    /// between the two.
-    LetGo { held: Instant, at: Instant },
+/// A frame that started, until so many more did.
+#[derive(Clone, Copy, Debug)]
+struct Started {
+    ticket: Ticket,
+    /// The refresh it is to be seen at, moved on where it missed it.
+    due: Instant,
+    /// `None` where it was asked for too late for its lead.
+    given: Option<GivenLead>,
+    /// It started at once, since one shortly before it was late.
+    after_late: bool,
+    /// How many refreshes it missed, as far as is known until the next one starts.
+    missed: u32,
+    /// How many steps it took, once that is told.
+    took: Option<usize>,
+}
+
+/// The wait of the next frame.
+#[derive(Clone, Copy, Debug)]
+struct Wait {
+    /// When the host asked first.
+    since: Instant,
+    presents: u32,
+    room: bool,
+    /// When the chain got room, where the frame had to wait for it.
+    freed: Option<Instant>,
+    /// The system told of a refresh, so the chain need not.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "an X11 window hears each word of its chain")
+    )]
+    told: bool,
+    /// When the frame was to start where it is the first after a rest.
+    rested_until: Option<Instant>,
+}
+
+/// What a frame that starts now starts with.
+#[derive(Clone, Copy, Debug)]
+struct Plan {
+    due: Option<Instant>,
+    planned: Option<Instant>,
+    /// [`Started::given`].
+    given: Option<GivenLead>,
+    /// [`Started::after_late`].
+    after_late: bool,
+    after_rest: bool,
+}
+
+/// Since when a frame could start.
+#[derive(Clone, Copy, Debug)]
+struct Ready {
+    /// [`Asked::wanted`].
+    wanted: Instant,
+    /// [`Wait::freed`].
+    freed: Option<Instant>,
+}
+
+impl Ready {
+    fn since(self) -> Instant {
+        self.freed
+            .map_or(self.wanted, |freed| freed.max(self.wanted))
+    }
+}
+
+/// A frame that starts where no refresh is known.
+const NO_REFRESH: Plan = Plan {
+    due: None,
+    planned: None,
+    given: None,
+    after_late: false,
+    after_rest: false,
+};
+
+/// How long before its refresh a window's next frame starts, and what is known of the
+/// frames before it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FrameLead {
+    needs: Needs,
+    unseen: Unseen,
+    /// What the two come to, in steps; `None` until the time of a frame is told.
+    lead: Option<usize>,
+    /// How many steps the last frames after a rest took: the longest, a step less at each
+    /// since.
+    rested: Option<usize>,
+    /// The period of the window's display, as its last frame started.
+    period: Option<Duration>,
+    /// The last period known, which the steps above are counted in.
+    counted_in: Option<Duration>,
+    /// When the chain last let go of a present, which is a refresh too, where that is known.
+    let_go: Option<Instant>,
+    /// The last frames, the oldest first: those whose time may not have been told yet.
+    started: SmallVec<[Started; UNTOLD]>,
+    /// The refresh the last frame was to be seen at.
+    last_due: Option<Instant>,
+    /// How many refreshes before its own a frame starts, at most since the last rest
+    /// ([`Start::follows`]).
+    ahead: u32,
+    tickets: u32,
+    wait: Option<Wait>,
+    plan: Option<Plan>,
+}
+
+/// How long the refreshes are counted on from one that was told: the error of the period
+/// adds up.
+const COUNTED: Duration = Duration::from_millis(250);
+
+/// The refreshes of a display around one moment.
+#[derive(Clone, Copy, Debug)]
+struct Refreshes {
+    period: Duration,
+    /// The last one that began.
+    last: Instant,
+    /// How the moment lies to the refresh nearest to it.
+    near: Near,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Near {
+    /// A little before it: the chain may have given up a present already, since the count
+    /// is a little off.
+    Before,
+    /// A little after it: the word that the chain gave one up may still be on its way.
+    After,
+    /// Neither, or that word came: the chain says what the display holds.
+    Neither,
+}
+
+impl Refreshes {
+    /// Those of `period` around `now`, counted from the `known` one.
+    fn around(now: Instant, known: Instant, period: Duration) -> Self {
+        let whole = period.as_nanos().max(1);
+        let past = |span: Duration| {
+            Duration::from_nanos(u64::try_from(span.as_nanos() % whole).unwrap_or(0))
+        };
+        let into = match now.checked_duration_since(known) {
+            Some(since) => past(since),
+            None => match past(known - now) {
+                Duration::ZERO => Duration::ZERO,
+                until => period.saturating_sub(until),
+            },
+        };
+        let last = now.checked_sub(into).unwrap_or(now);
+        let near = if into < period / 4 {
+            Near::After
+        } else if into > period * 3 / 4 {
+            Near::Before
+        } else {
+            Near::Neither
+        };
+        Self { period, last, near }
+    }
+
+    /// The first refresh at or after `at`, which is not before the last one.
+    fn first_from(self, at: Instant) -> Instant {
+        self.after(self.count_to(at))
+    }
+
+    /// How many refreshes begin until `at`, that one with it.
+    fn count_to(self, at: Instant) -> u32 {
+        let until = at.saturating_duration_since(self.last).as_nanos();
+        u32::try_from(until.div_ceil(self.period.as_nanos().max(1))).unwrap_or(u32::MAX)
+    }
+
+    /// How many refreshes begin until the one nearest to `at`, that one with it.
+    fn count_near(self, at: Instant) -> u32 {
+        let until = (at + self.period / 2).saturating_duration_since(self.last);
+        u32::try_from(until.as_nanos() / self.period.as_nanos().max(1)).unwrap_or(u32::MAX)
+    }
+
+    fn after(self, refreshes: u32) -> Instant {
+        self.last + self.period.saturating_mul(refreshes)
+    }
 }
 
 impl FrameLead {
-    /// How many frames seen a refresh sooner are worth one refresh that shows no new
-    /// frame: a second's or two's.
-    const WORTH: u32 = 128;
-    /// How many frames wait for room after a miss that came after so many that fitted.
-    const FIRST: u32 = 16;
-    /// The most that do, however many tries missed. A try that fails costs a refresh or
-    /// two, so they cost less than half of what they would be worth.
-    const MOST: u32 = 1024;
-
-    /// What the window's next frame waits for.
-    pub(crate) fn awaits(&self) -> Awaits {
-        match self.lead {
-            Lead::One { .. } => Awaits::Empty,
-            Lead::Full { .. } => Awaits::Room,
-        }
-    }
-
-    /// The next frame is asked for at `now`, over a chain in the `state` told, as
-    /// often as the host likes before the frame starts; `ticked` is what the renderer
-    /// drew on its own since the last one. Answers whether the chain has what the frame
-    /// [awaits](Self::awaits).
-    pub(crate) fn asked(&mut self, state: ChainState, ticked: Ticked, now: Instant) -> bool {
-        if state == ChainState::Unawaited {
-            // It ends the wait and tells nothing of the display.
-            (self.asks, self.last) = (Asks::No, None);
-            return true;
-        }
-        if let (Ticked::Missed, Lead::One { .. }) = (ticked, self.lead) {
-            // The frame after it goes for room already.
-            self.missed();
-        }
-        let gives_up = match self.asks {
-            Asks::Held { gives_up, .. } => gives_up,
-            // What the renderer drew since is in the chain, and seen a refresh or two
-            // from now.
-            _ => match self.last {
-                Some(last) if ticked == Ticked::No => Some(last.due),
-                _ => self.refresh.and_then(|refresh| after(now, 2, refresh)),
-            },
+    /// When the window's next frame starts, as far as is known at `now`; `None` while the
+    /// chain has no room for it. The host asks again then, and at each word of the chain
+    /// meanwhile where `awaits_chain` says so.
+    ///
+    /// The chain says how many refreshes from now the last frame is seen, and the next one
+    /// is for the refresh after that. A frame that is still in the chain a refresh after it
+    /// was due was late.
+    pub(crate) fn asked(&mut self, asked: Asked, now: Instant) -> Option<Instant> {
+        self.plan = None;
+        let ChainState::Holds { presents, room } = asked.chain else {
+            self.wait = None;
+            self.started.clear();
+            return Some(now);
         };
-        if !state.has(self.awaits()) && gives_up.is_some_and(|gives_up| gives_up <= now) {
-            self.gives_up();
+        let mut wait = self.wait.unwrap_or(Wait {
+            since: now,
+            presents,
+            room,
+            freed: None,
+            told: false,
+            rested_until: None,
+        });
+        if room && !wait.room {
+            wait.freed = Some(now);
         }
-        let has = state.has(self.awaits());
-        self.asks = match self.asks {
-            Asks::LetGo { .. } if has => self.asks,
-            Asks::Held { at, .. } if has => Asks::LetGo { held: at, at: now },
-            asked if has => Asks::AtOnce {
-                at: match asked {
-                    Asks::AtOnce { at, .. } => at,
-                    _ => now,
-                },
-                empty: state == ChainState::Empty,
-            },
-            _ => Asks::Held { at: now, gives_up },
+        let Some(period) = self.period else {
+            // The first frame, or a display whose period nobody knows: no refresh to aim at.
+            self.wait = Some(Wait {
+                presents,
+                room,
+                ..wait
+            });
+            return room.then_some(now);
         };
-        has
-    }
-
-    /// The chain was to run empty by now, and did not.
-    fn gives_up(&mut self) {
-        if let Lead::One { .. } = self.lead {
-            self.missed();
-            // The frame goes in the middle of a refresh.
-            self.asks = Asks::No;
+        if asked.drawn_between {
+            self.started.clear();
         }
-    }
-
-    /// When the frame held back is to be asked for again, though the chain told
-    /// nothing: it goes for room alone from then on.
-    pub(crate) fn asks_again(&self) -> Option<Instant> {
-        match (self.lead, self.asks) {
-            (Lead::One { .. }, Asks::Held { gives_up, .. }) => gives_up,
-            _ => None,
-        }
-    }
-
-    /// The frame starts at `now`, on a display with these `refreshes`, `None` where
-    /// nobody knows their period: with what it awaited of the chain, or without once its
-    /// grace is over (`overrun`). `ticked` is as in [`Self::asked`].
-    pub(crate) fn starts(
-        &mut self,
-        overrun: bool,
-        ticked: Ticked,
-        refreshes: Option<Refreshes>,
-        now: Instant,
-    ) {
-        let asks = std::mem::take(&mut self.asks);
-        let last = self.last.take();
-        self.refresh = refreshes.map(|refreshes| refreshes.period);
-        let Some(refreshes) = refreshes else {
-            // Without the display's period no miss can be told.
-            if let Lead::One { .. } = self.lead {
-                self.missed();
+        let counts = |at: &Instant| {
+            now.saturating_duration_since(*at) <= COUNTED
+                && at.saturating_duration_since(now) <= period
+        };
+        let told = asked.refreshed.filter(counts);
+        let left = asked.left.filter(|_| presents < wait.presents);
+        self.let_go = left.or(self.let_go);
+        let (starts, plan) = match told.or(self.let_go.filter(counts)) {
+            Some(known) => {
+                let mut refreshes = Refreshes::around(now, known, period);
+                if refreshes.near == Near::After
+                    && (self.let_go).is_some_and(|at| at + period / 4 >= refreshes.last)
+                {
+                    // The word of this refresh came.
+                    refreshes.near = Near::Neither;
+                }
+                if let Some(left) = left.filter(|_| !asked.drawn_between) {
+                    self.last_seen_at(left + period * presents, period);
+                }
+                let last_seen = self
+                    .last_due
+                    .is_none_or(|due| due + period / 2 < refreshes.last);
+                if last_seen && (presents == 0 || asked.drawn_between) {
+                    self.plans_after_rest(refreshes, presents, wait.rested_until, now)
+                } else {
+                    let ready = Ready {
+                        wanted: asked.wanted.unwrap_or(now),
+                        freed: wait.freed,
+                    };
+                    self.plans(refreshes, presents, ready, now)
+                }
             }
-            return;
+            // It waits until the chain lets go of a present, which is a refresh, and no longer
+            // than a frame in time takes for that.
+            None if presents > 0 && self.lead.is_none_or(|lead| lead <= STEPS) => {
+                (wait.since + period * 5 / 2, NO_REFRESH)
+            }
+            None => (now, NO_REFRESH),
         };
-        if overrun || ticked == Ticked::Missed {
-            self.missed();
+        self.plan = room.then_some(plan);
+        self.wait = Some(Wait {
+            presents,
+            room,
+            told: told.is_some(),
+            rested_until: plan.after_rest.then_some(starts),
+            ..wait
+        });
+        room.then_some(starts)
+    }
+
+    /// By the presents in the chain the last frame is seen `at` that refresh, and is late where
+    /// it was due sooner.
+    fn last_seen_at(&mut self, at: Instant, period: Duration) {
+        if self.last_due.is_none_or(|due| due + period / 2 >= at) {
             return;
         }
-        let period = refreshes.period;
-        self.counts(asks, last, ticked, period);
-        let tries = matches!(self.lead, Lead::Full { left: 0 });
-        if tries {
-            self.lead = Lead::default();
+        self.last_due = Some(at);
+        if let Some(last) = self.started.last_mut() {
+            last.due = at;
+            last.missed += 1;
         }
-        let started = |due: Option<Instant>, after| {
-            due.map(|due| Started {
-                at: now,
-                due,
-                after,
+    }
+
+    /// When a frame of a window that drew none lately starts, over so many `presents` of
+    /// the renderer's own: at once over none, since nothing newer is known to come, or in
+    /// time for the refresh after them. One planned `before` holds, or presents that nobody
+    /// takes would hold it back for good. The refresh it is seen at is a guess, by the last
+    /// ones that started so: the renderer holds its ticks until then, so the lead, which
+    /// weighs what a late frame costs, would have the animation stand for a refresh.
+    fn plans_after_rest(
+        &self,
+        refreshes: Refreshes,
+        presents: u32,
+        before: Option<Instant>,
+        now: Instant,
+    ) -> (Instant, Plan) {
+        let ahead = presents.saturating_sub(u32::from(refreshes.near == Near::After));
+        let window = self.lead.unwrap_or(STEPS);
+        let takes = (self.rested).map_or(window, |steps| steps + self.unseen.steps);
+        // The first refresh for which one that starts then and takes so many steps is done.
+        let due = |starts: Instant, steps| {
+            let done = starts + span(steps, refreshes.period);
+            refreshes.first_from(done).max(refreshes.after(ahead + 1))
+        };
+        let starts = if ahead == 0 {
+            now
+        } else {
+            // The last ones took less than a step more, and this one may take another, or
+            // start a little late. What the compositor needs before a refresh is not in it,
+            // and the window's lead, a refresh until that is known, allows for it.
+            let careful = takes + 2;
+            let lead = span(careful.max(window), refreshes.period);
+            let latest = due(now, careful).checked_sub(lead).unwrap_or(now);
+            before.map_or(latest, |before| before.min(latest))
+        };
+        let plan = Plan {
+            due: Some(due(starts.max(now), takes)),
+            planned: Some(now),
+            given: None,
+            after_late: false,
+            after_rest: true,
+        };
+        (starts, plan)
+    }
+
+    /// When the next frame starts, over a chain of so many `presents`, and what it starts
+    /// with where that is `now`.
+    fn plans(
+        &mut self,
+        refreshes: Refreshes,
+        presents: u32,
+        ready: Ready,
+        now: Instant,
+    ) -> (Instant, Plan) {
+        let mut seen = presents;
+        if let Some(last) = self.started.last() {
+            let due = refreshes.count_near(last.due);
+            seen = match refreshes.near {
+                _ if presents == due => due,
+                Near::After if presents == due + 1 => due,
+                Near::Before if presents + 1 == due => due,
+                near if presents > due => {
+                    let seen = presents - u32::from(near == Near::After);
+                    self.last_seen_at(refreshes.after(seen), refreshes.period);
+                    seen
+                }
+                _ => presents,
+            };
+        }
+        let due = refreshes.after(seen + 1);
+        // Where the first frame after a rest takes more than a refresh, one that no time is
+        // known of starts as soon as it may.
+        let unknown = if self.rested >= Some(STEPS) {
+            FULL
+        } else {
+            STEPS
+        };
+        let steps = self.lead.unwrap_or(unknown);
+        let lead = span(steps, refreshes.period);
+        let latest = due.checked_sub(lead).unwrap_or(now);
+        // The wait for room is no part of the frame's time: no lead shortens it.
+        let planned = latest.max(ready.since()).min(now);
+        let given = if planned <= latest {
+            Some(GivenLead {
+                steps,
+                longest: false,
+            })
+        } else {
+            (ready.wanted <= latest).then(|| GivenLead {
+                steps: steps_of(due.saturating_duration_since(planned), refreshes.period),
+                longest: true,
             })
         };
-        let early = refreshes
-            .told(now)
-            .map(|told| refreshes.last_before(now, told))
-            .filter(|at| now - *at <= period / 2);
-        self.last = match (asks, early) {
-            // It is late by the refresh it starts in, whenever the host heard of that.
-            (Asks::LetGo { held, at }, _) => {
-                let refreshed = refreshes.last_before(now, refreshes.that_let_go(held, at));
-                // A present in the chain is seen before this one.
-                let due = after(refreshed, 1 + u32::from(tries), period);
-                started(due, (!tries).then_some(refreshed))
-            }
-            // So is one of a run that starts by itself in the first half of a refresh: the
-            // thread was busy as the refresh began. The first of a run starts wherever an
-            // event came, which says nothing of the frames after it, unless that is right
-            // after a refresh as well.
-            (Asks::AtOnce { at, empty: true }, Some(refreshed))
-                if last.is_some_and(|last| at <= last.due) || now - refreshed <= period / 16 =>
-            {
-                started(after(refreshed, 1, period), Some(refreshed))
-            }
-            // It starts somewhere inside a refresh, and has one more.
-            _ => started(after(now, 2, period), None),
+        // Whatever makes one frame late may make the next ones so too. As many as fill the
+        // chain start as soon as there is room, so that no more is lost than without a lead.
+        let mut last = self.started.iter().rev().take(CHAIN as usize);
+        let after_late = last.any(|started| started.missed > 0);
+        let plan = Plan {
+            due: Some(due),
+            planned: Some(planned),
+            given,
+            after_late,
+            after_rest: false,
         };
+        let at_once = after_late || steps == FULL;
+        (if at_once { now } else { latest }, plan)
     }
 
-    /// The refresh that the last frame started right after, over an empty chain: where it
-    /// fits one it is seen at the next.
+    /// The refresh the frame that waits for its time is to be seen at, where one is known.
     #[cfg(any(windows, test))]
-    pub(crate) fn started_after(&self) -> Option<Instant> {
-        match self.lead {
-            Lead::One { .. } => self.last?.after,
-            Lead::Full { .. } => None,
-        }
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.plan.and_then(|plan| plan.due)
     }
 
-    /// What the frame that `asks` tells of the `last` one: whether that one fitted a
-    /// refresh of the `period`.
-    fn counts(&mut self, asks: Asks, last: Option<Started>, ticked: Ticked, period: Duration) {
-        let Some(last) = last else {
+    /// Whether the next frame waits for a word of the chain: for room, or for the refresh
+    /// that nothing else tells of.
+    #[cfg(any(windows, test))]
+    pub(crate) fn awaits_chain(&self) -> bool {
+        self.wait.is_some_and(|wait| !(wait.room && wait.told))
+    }
+
+    /// Whether the next frame starts now rather than at its time, where the host's wait may
+    /// end some milliseconds late: there is room for it, and the chain has no word to end
+    /// that wait in time.
+    #[cfg(any(windows, test))]
+    pub(crate) fn starts_early(&self) -> bool {
+        (self.wait).is_none_or(|wait| {
+            wait.room && (wait.presents == 0 || self.lead.is_none_or(|lead| lead > STEPS))
+        })
+    }
+
+    /// The frame starts, on a display that refreshes every `period`; as an `overrun`
+    /// where the system said nothing for a whole grace. Answers what it starts with, where
+    /// its time is to be measured.
+    pub(crate) fn starts(&mut self, overrun: bool, period: Option<Duration>) -> Option<Start> {
+        self.wait = None;
+        let plan = self.plan.take();
+        if let (Some(old), Some(new)) = (self.counted_in, period)
+            && old.abs_diff(new) > old / 16
+        {
+            // Another display: the frames are as long, and its refresh is not.
+            (self.needs, self.unseen) = Default::default();
+            (self.lead, self.rested) = (None, None);
+            self.ahead = 0;
+            self.started.clear();
+        }
+        self.counted_in = period.or(self.counted_in);
+        self.period = period;
+        let Some(plan) = plan.filter(|_| !overrun) else {
+            // The chain holds a present now that is due at no refresh known.
+            self.started.clear();
+            self.last_due = None;
+            return None;
+        };
+        let Plan {
+            due,
+            planned,
+            given,
+            after_late,
+            after_rest,
+        } = plan;
+        self.tickets = self.tickets.wrapping_add(1);
+        let ticket = Ticket {
+            number: self.tickets,
+            after_rest,
+        };
+        self.last_due = due;
+        if let Some(last) = self.started.last().copied() {
+            self.settles(last);
+        }
+        if let Some(due) = due {
+            if self.started.len() == UNTOLD {
+                self.started.remove(0);
+            }
+            self.started.push(Started {
+                ticket,
+                due,
+                given,
+                after_late,
+                missed: 0,
+                took: None,
+            });
+        } else {
+            self.started.clear();
+        }
+        if after_rest || due.is_none() {
+            self.ahead = 0;
+        }
+        let follows = (due.zip(period))
+            .and_then(|(due, period)| self.follows(due, planned.unwrap_or(due), period));
+        Some(Start {
+            ticket,
+            due,
+            planned,
+            follows,
+        })
+    }
+
+    /// The refresh that a frame follows which is `due` at one and `starts` before it.
+    fn follows(&mut self, due: Instant, starts: Instant, period: Duration) -> Option<Instant> {
+        let lead = due.saturating_duration_since(starts).as_nanos();
+        let refreshes = lead.div_ceil(period.as_nanos().max(1));
+        let refreshes = u32::try_from(refreshes).unwrap_or(u32::MAX);
+        self.ahead = self.ahead.max(refreshes).clamp(1, CHAIN);
+        due.checked_sub(period.checked_mul(self.ahead)?)
+    }
+
+    /// The frame of `ticket` was done `needed` after the moment it was to start.
+    pub(crate) fn took(&mut self, ticket: Ticket, needed: Duration) {
+        let Some(period) = self.period else {
             return;
         };
-        let (at, held_back, empty) = match asks {
-            Asks::LetGo { at, .. } => (at, true, true),
-            Asks::AtOnce { at, empty } => (at, false, empty),
-            Asks::No | Asks::Held { .. } => return,
-        };
-        // How long the window drew nothing after the chain was done with that one.
-        let rested = at.saturating_duration_since(last.due).as_nanos() / period.as_nanos().max(1);
-        let rested = u32::try_from(rested).unwrap_or(u32::MAX);
-        // The window's thread was done with it, and asked for the next, in a refresh.
-        let in_one = at <= last.at + period;
-        match &mut self.lead {
-            // What the renderer drew since is in the chain, and the window rested.
-            Lead::One { fitted } if ticked != Ticked::No => {
-                *fitted = fitted.saturating_add(u32::from(ticked == Ticked::Fitted));
-            }
-            Lead::Full { left } if ticked != Ticked::No => {
-                *left = left.saturating_sub(rested);
-            }
-            Lead::One { fitted } => {
-                let fits = if held_back {
-                    at <= last.due && last.after.is_some()
-                } else {
-                    empty && in_one
-                };
-                *fitted = fitted.saturating_add(u32::from(fits));
-            }
-            Lead::Full { left } if held_back => {
-                *left = if at <= last.due {
-                    left.saturating_sub(1)
-                } else {
-                    left.saturating_add(Self::WORTH).min(self.waited)
-                };
-            }
-            Lead::Full { left } => {
-                let rested = if empty { rested } else { 0 };
-                *left = left.saturating_sub(rested.max(u32::from(in_one)));
+        let steps = steps_of(needed, period);
+        if ticket.after_rest {
+            let before = self.rested.map_or(0, |steps| steps.saturating_sub(1));
+            self.rested = Some(steps.max(before));
+            return;
+        }
+        let started = (self.started.iter_mut()).find(|started| started.ticket == ticket);
+        // One that started at once waited for the late one on the GPU: a time of that one's.
+        if !(started.as_ref()).is_some_and(|started| started.after_late) {
+            self.needs.took(steps);
+        }
+        self.lead = Some((self.needs.least() + self.unseen.steps).min(FULL));
+        let newest = self.tickets;
+        if let Some(started) = started {
+            started.took = Some(steps);
+            let started = *started;
+            if ticket.number != newest {
+                self.settles(started);
             }
         }
     }
 
-    /// A frame missed its refresh.
-    fn missed(&mut self) {
-        self.lead = match self.lead {
-            Lead::One { fitted } => {
-                self.waited = if fitted >= Self::WORTH {
-                    Self::FIRST
-                } else {
-                    // One of the first frames of a try says that the window's frames do
-                    // not fit, a later one that some do not.
-                    let longer = if fitted < Self::FIRST { 4 } else { 2 };
-                    (self.waited * longer).clamp(Self::FIRST, Self::MOST)
-                };
-                Lead::Full { left: self.waited }
-            }
-            Lead::Full { left } => Lead::Full {
-                left: left.saturating_add(Self::WORTH).min(self.waited),
-            },
+    /// How long the frame `started` took is told, and whether it was late: that is known once
+    /// the next one starts.
+    fn settles(&mut self, started: Started) {
+        let Some(steps) = started.took else {
+            return;
         };
+        if started.missed == 0 {
+            // One that started at once says nothing of its lead.
+            if !started.after_late {
+                self.unseen.was_in_time();
+            }
+        } else if let Some(given) = (started.given).filter(|given| steps < given.steps)
+            && (given.longest || Some(given.steps) >= self.lead)
+        {
+            // One that started before the last steps were added tells nothing of those.
+            self.unseen.was_late();
+        }
+        self.lead = Some((self.needs.least() + self.unseen.steps).min(FULL));
     }
-}
-
-/// Half a refresh past the one that comes `refreshes` after `at`.
-fn after(at: Instant, refreshes: u32, refresh: Duration) -> Option<Instant> {
-    at.checked_add(refresh * refreshes + refresh / 2)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
+    use flui_foundation::{
+        FrameEpoch, FrameStamp, GpuFrameTime, PresentationAddress, PresentationId,
+        SurfaceGeneration, UiRuntimeId,
+    };
+
+    use super::super::frame_times::FrameTimes;
     use super::*;
 
-    const REFRESH: Duration = Duration::from_millis(10);
-    const DISPLAY: Refreshes = Refreshes {
-        period: REFRESH,
-        at: None,
-    };
-    /// The frames of a long run.
-    const FRAMES: usize = 60_000;
+    const MS: u64 = 1000;
 
-    /// The refresh that let a frame go is told from any other one near it, before it or
-    /// to come, however late the host looked. Where the one told of is a little off, it
-    /// is the one counted to begin right after the look; where none is told near it, it
-    /// is the look itself.
-    /// Red-check: take the last one before the look, and a display told half a
-    /// millisecond late makes every frame one that missed.
-    #[test]
-    fn the_refresh_that_let_a_frame_go_is_found_from_any_other() {
-        // Tenths of a millisecond, a hundred a refresh.
-        let start = Instant::now() + REFRESH * 100;
-        let at = |tenths: u64| start + Duration::from_micros(tenths * 100);
-        for (told, held, let_go, refresh) in [
-            (Some(200), 150, 201, 200),
-            (Some(200), 150, 260, 200),
-            (Some(300), 150, 260, 200),
-            (Some(300), 150, 300, 300),
-            (Some(205), 150, 200, 200),
-            (Some(205), 101, 200, 200),
-            (Some(205), 150, 260, 205),
-            (Some(220), 150, 200, 120),
-            (Some(200), 190, 295, 200),
-            (Some(200), 5190, 5260, 5260),
-            (Some(400), 150, 260, 260),
-            (None, 150, 260, 260),
-        ] {
-            let refreshes = Refreshes {
-                at: told.map(at),
-                ..DISPLAY
-            };
-            let found = refreshes.that_let_go(at(held), at(let_go));
-            assert_eq!(found, at(refresh), "told {told:?}, looks {held} {let_go}");
-        }
-        for (known, now, last) in [(200, 260, 200), (200, 470, 400), (500, 270, 200)] {
-            assert_eq!(DISPLAY.last_before(at(now), at(known)), at(last));
-        }
-    }
-
-    /// What a run of frames came to, in refreshes.
-    struct Run {
-        /// The refresh each frame was seen at, from the first frame's start.
-        seen: Vec<u32>,
-        /// How many refreshes after its start each frame was seen, rounded up.
-        ahead: Vec<u32>,
-        /// How many of the frames started over a present that waited in the chain.
-        over_another: usize,
-        /// When the last frame's work was done.
-        end: Instant,
-    }
-
-    impl Run {
-        /// How many refreshes later than `other` the last frame was seen.
-        fn behind(&self, other: &Self) -> u32 {
-            self.seen.last().unwrap() - other.seen.last().unwrap()
-        }
-
-        /// The share of the frames that started over another, in percent.
-        fn share_over_another(&self) -> f64 {
-            100.0 * self.over_another as f64 / self.seen.len() as f64
-        }
-    }
-
-    /// The work of one frame: on the window's thread, which asks for the next one as
-    /// it is done, and then on the renderer's, one frame after another.
+    /// What a frame takes, in microseconds: on the window's thread, which presents it, and
+    /// then on the GPU.
     #[derive(Clone, Copy)]
     struct Work {
-        window: Duration,
-        renderer: Duration,
+        built: u64,
+        drawn: u64,
     }
 
-    /// A frame of `work` on the window's thread alone.
-    fn ms(work: u64) -> Work {
-        overlaps(work, 0)
-    }
+    /// Numbers that look random, the same in each run.
+    struct Noise(u64);
 
-    fn overlaps(window: u64, renderer: u64) -> Work {
-        Work {
-            window: Duration::from_millis(window),
-            renderer: Duration::from_millis(renderer),
+    impl Noise {
+        fn below(&mut self, limit: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) % limit.max(1)
+        }
+
+        /// `typical`, up to a tenth more or less, and up to three tenths more now and then.
+        fn around(&mut self, typical: u64) -> u64 {
+            let most = if self.below(20) == 0 { 40 } else { 20 };
+            typical * (90 + self.below(most)) / 100
         }
     }
 
-    #[derive(Clone, Copy, Default)]
-    struct Case {
-        /// The chain holds so many presents more, which nobody takes.
-        lost: usize,
-        /// Each frame is asked for by an event, which comes so long after every refresh,
-        /// and not by the frame before it.
-        events: Option<Duration>,
-        /// The host knows when the refreshes began, so many microseconds off.
+    /// The display, and what is known of it.
+    #[derive(Clone, Copy)]
+    struct Setting {
+        refresh: u64,
+        /// How far off the display's own word of a refresh is, which it says of those that
+        /// took a present; `None` where the chain's is the only one.
         told: Option<i64>,
+        /// That word comes with each present taken, as on X11; or with the next present, as
+        /// DXGI's statistics do, and a thread that was busy as the chain let go of one does
+        /// not know when.
+        tells_each: bool,
+        /// The device tells how long it took for a frame, two frames later.
+        timed: bool,
+        /// How late the host's waits end, at most.
+        wakes: u64,
+        /// How late the word of the chain comes, at most.
+        heard: u64,
+        /// The window draws for events that come so often, or one frame after another.
+        events: Option<u64>,
+        /// The thread is busy with something else once in so many frames, while the next one
+        /// waits, for so long.
+        stalls: Option<(usize, u64)>,
+        /// The compositor takes what a refresh shows so long before it.
+        takes: u64,
+        /// It takes what one in so many shows so much sooner still.
+        sooner: Option<(u64, u64)>,
+        /// How many presents the chain holds.
+        depth: usize,
+        /// The window starts its frames as late as they allow, or as soon as there is room.
+        leads: bool,
     }
 
-    /// `at`, told so many microseconds `off`.
-    fn told_off(at: Instant, off: i64) -> Option<Instant> {
-        let by = Duration::from_micros(off.unsigned_abs());
-        if off < 0 {
-            at.checked_sub(by)
-        } else {
-            at.checked_add(by)
-        }
+    const SETTING: Setting = Setting {
+        refresh: 10 * MS,
+        told: Some(0),
+        tells_each: false,
+        timed: true,
+        wakes: 100,
+        heard: 100,
+        events: None,
+        stalls: None,
+        takes: 0,
+        sooner: None,
+        depth: 2,
+        leads: true,
+    };
+
+    /// How long after the refresh `number` began the word comes that a present left the
+    /// chain.
+    fn heard(setting: Setting, number: u64) -> u64 {
+        100 + Noise(number * 7919 + 1).below(setting.heard)
     }
 
-    /// An animation of one frame after another from `origin` on, right after a refresh,
-    /// into a chain of two, which a display takes one present from at every refresh:
-    /// with the `lead` of a window, or without one as soon as the chain has room.
-    fn animate_from(
-        origin: Instant,
-        mut lead: Option<&mut FrameLead>,
-        case: Case,
-        work: impl IntoIterator<Item = Work>,
-    ) -> Run {
-        let at = |refreshes: u32| origin + REFRESH * refreshes;
-        let refresh_after = |at: Instant| {
-            let past = (at - origin).as_nanos().div_ceil(REFRESH.as_nanos());
-            u32::try_from(past).unwrap()
-        };
-        // The first frame is asked for a little after a refresh, of an empty chain.
-        let mut now = origin + Duration::from_millis(1);
-        let mut run = Run {
-            seen: Vec::new(),
-            ahead: Vec::new(),
-            over_another: 0,
-            end: now,
-        };
-        let mut renderer_free = now;
-        let mut start = origin;
-        for work in work {
-            if let Some(events) = case.events {
-                let since = (start - origin).saturating_sub(events).as_nanos();
-                let past = u32::try_from(since / REFRESH.as_nanos()).unwrap() + 1;
-                now = now.max(origin + events + REFRESH * past);
-            }
-            let in_it = loop {
-                let waiting = run.seen.iter().rev().take_while(|seen| at(**seen) > now);
-                let in_it = waiting.count();
-                let state = match in_it + case.lost {
-                    0 => ChainState::Empty,
-                    1 => ChainState::Room,
-                    _ => ChainState::Full,
-                };
-                let has = match &mut lead {
-                    Some(lead) => lead.asked(state, Ticked::No, now),
-                    None => state.has(Awaits::Room),
-                };
-                if has {
-                    break in_it;
+    /// One window: its chain, and a queue of its own on the GPU.
+    #[derive(Default)]
+    struct Window {
+        lead: FrameLead,
+        times: FrameTimes,
+        /// The refresh each frame was seen at, by its number.
+        seen: Vec<u64>,
+        gpu_free: u64,
+        untold: VecDeque<GpuFrameTime>,
+        /// When the last frame began.
+        began: u64,
+        /// The last refresh that took a present, as the statistics told at the last one made.
+        counted: Option<u64>,
+        /// When the word comes that the thread sleeps for.
+        sleeps_for: Option<u64>,
+        /// The thread was busy while this frame waited.
+        stalled: Option<usize>,
+        /// How old the newest event a frame shows was as it was seen, over all frames.
+        age: u64,
+        /// How long before it was seen the last frame's animations were, and how many frames
+        /// had another such time than the one before.
+        behind: Option<u64>,
+        uneven: u64,
+    }
+
+    /// How a window did, from the 200th refresh on.
+    #[derive(Debug)]
+    struct Run {
+        /// Of 1000 refreshes, so many showed no new frame.
+        lost: u64,
+        /// How long after the newest event a frame could show it was seen, in hundredths of
+        /// a refresh.
+        age: u64,
+        /// The frames counted, and the sum of their ages.
+        shown: (u64, u64),
+        /// Of 1000 frames, so many moved their animations on by more or less than the display
+        /// did.
+        uneven: u64,
+    }
+
+    fn frame(epoch: usize) -> FrameStamp {
+        FrameStamp::new(
+            PresentationAddress {
+                ui_runtime_id: UiRuntimeId::new(1),
+                presentation_id: PresentationId::new(1),
+            },
+            FrameEpoch::from_raw(epoch as u64),
+            SurfaceGeneration::ZERO.next(),
+        )
+    }
+
+    impl Window {
+        /// Draws its next frame at `now`, on a thread that is free then, if it may. Answers
+        /// when the thread is free again, or `Err` with when the window asks next.
+        fn draws(
+            &mut self,
+            setting: Setting,
+            works: &dyn Fn(usize) -> Work,
+            noise: &mut Noise,
+            now: u64,
+            origin: Instant,
+        ) -> Result<u64, u64> {
+            let Setting { refresh, .. } = setting;
+            let at = |micros| origin + Duration::from_micros(micros);
+            let mut newest = now;
+            if let Some(every) = setting.events {
+                let next = (self.began / every + 1) * every;
+                if next > now {
+                    return Err(next);
                 }
-                let taken = at(refresh_after(now + Duration::from_nanos(1)));
-                let asks_again = lead.as_ref().and_then(|lead| lead.asks_again());
-                now = asks_again.map_or(taken, |asks_again| asks_again.min(taken));
-            };
-            if let Some(lead) = &mut lead {
-                let last = at(refresh_after(now + Duration::from_nanos(1)) - 1);
-                let at = case.told.and_then(|off| told_off(last, off));
-                let refreshes = Refreshes { at, ..DISPLAY };
-                lead.starts(false, Ticked::No, Some(refreshes), now);
+                newest = now / every * every;
             }
-            run.over_another += usize::from(in_it > 0);
-            start = now;
-            now += work.window;
-            renderer_free = renderer_free.max(now) + work.renderer;
-            let seen = refresh_after(renderer_free).max(run.seen.last().map_or(0, |last| last + 1));
-            run.ahead.push(seen - refresh_after(start));
-            run.seen.push(seen);
-        }
-        run.end = now;
-        run
-    }
-
-    fn animate(lead: Option<&mut FrameLead>, work: impl IntoIterator<Item = Work>) -> Run {
-        animate_from(Instant::now(), lead, Case::default(), work)
-    }
-
-    /// The runs of a new window, and how many refreshes each lost to one whose frames
-    /// start over a full chain: with a host that knows when the refreshes begin, and
-    /// with one that does not.
-    fn adapts(work: impl Fn() -> Box<dyn Iterator<Item = Work>>) -> [(Run, u32); 2] {
-        let full = animate(None, work());
-        [None, Some(0)].map(|told| {
-            let case = Case {
-                told,
-                ..Case::default()
+            let last = now / refresh;
+            let came = now % refresh >= heard(setting, last);
+            let known = if came { last } else { last.saturating_sub(1) };
+            let presents = self
+                .seen
+                .iter()
+                .rev()
+                .take_while(|seen| **seen > known)
+                .count();
+            let room = presents < setting.depth;
+            let taken = self.seen.iter().rev().find(|seen| **seen <= known).copied();
+            let told = |taken: Option<u64>| {
+                let (taken, off) = (taken?, setting.told?);
+                Some(at((taken * refresh).saturating_add_signed(off)))
             };
-            let mut lead = FrameLead::default();
-            let run = animate_from(Instant::now(), Some(&mut lead), case, work());
-            let lost = run.behind(&full);
-            (run, lost)
+            let slept = self.sleeps_for.take() == Some(now);
+            let starts = if setting.leads {
+                for (ticket, needed) in self.times.take() {
+                    self.lead.took(ticket, needed);
+                }
+                let (refreshed, left) = if setting.tells_each {
+                    (told(taken), told(taken))
+                } else {
+                    (told(self.counted), slept.then_some(at(now)))
+                };
+                let asked = Asked {
+                    chain: ChainState::Holds {
+                        presents: u32::try_from(presents).unwrap(),
+                        room,
+                    },
+                    refreshed,
+                    left,
+                    wanted: Some(at(if setting.events.is_some() {
+                        newest
+                    } else {
+                        self.began
+                    })),
+                    drawn_between: false,
+                };
+                self.lead.asked(asked, at(now))
+            } else {
+                room.then_some(at(now))
+            };
+            if starts.is_none_or(|starts| starts > at(now)) {
+                if let Some((every, long)) = setting.stalls
+                    && self.seen.len() % every == every / 2
+                    && self.stalled != Some(self.seen.len())
+                {
+                    self.stalled = Some(self.seen.len());
+                    return Err(now + long);
+                }
+                // The host looks at the chain's word where the wait needs it, and sleeps on
+                // where none comes.
+                let word = (self.seen.iter().rev())
+                    .take_while(|seen| **seen > known)
+                    .last()
+                    .filter(|_| !setting.leads || self.lead.awaits_chain())
+                    .map(|seen| seen * refresh + heard(setting, *seen));
+                let timer = starts.map(|starts| {
+                    let wait = (starts - at(now)).as_micros();
+                    now + u64::try_from(wait).unwrap() + 1 + noise.below(setting.wakes)
+                });
+                self.sleeps_for = word.filter(|word| timer.is_none_or(|timer| *word < timer));
+                return Err(self.sleeps_for.or(timer).expect("the wait ends"));
+            }
+            let (epoch, work) = (self.seen.len(), works(self.seen.len()));
+            let start = (self.lead).starts(false, Some(Duration::from_micros(refresh)));
+            self.times.starts(start);
+            self.began = now;
+            self.counted = taken;
+            let presented = now + work.built;
+            self.times.presents(frame(epoch), at(presented));
+            self.gpu_free = presented.max(self.gpu_free) + work.drawn;
+            let before = self.seen.last().copied().unwrap_or(0);
+            let taken = self.gpu_free + setting.takes;
+            let mut seen = taken.div_ceil(refresh).max(before + 1);
+            if let Some((every, long)) = setting.sooner {
+                let one_of_them = Noise(seen * 7919 + 3).below(every) == 0;
+                seen += u64::from(one_of_them && taken + long > seen * refresh);
+            }
+            self.seen.push(seen);
+            if seen >= 200 {
+                self.age += seen * refresh - newest;
+                let follows = (start.and_then(|start| start.follows)).unwrap_or(at(now));
+                let behind = (at(seen * refresh) - follows).as_micros();
+                let behind = u64::try_from(behind).unwrap();
+                let before = self.behind.replace(behind);
+                self.uneven +=
+                    u64::from(before.is_some_and(|before| before.abs_diff(behind) > refresh / 50));
+            }
+            if setting.timed {
+                let took = Duration::from_micros(work.drawn);
+                let epoch = FrameEpoch::from_raw(epoch as u64);
+                self.untold.push_back(GpuFrameTime::new(epoch, took));
+                if self.untold.len() > 2 {
+                    let time = self.untold.pop_front().unwrap();
+                    self.times.gpu(time);
+                }
+            }
+            Ok(presented)
+        }
+    }
+
+    /// Windows on one thread for `refreshes`, each with frames of its own `works`.
+    fn windows<const N: usize>(
+        setting: Setting,
+        works: [&dyn Fn(usize) -> Work; N],
+        refreshes: u64,
+    ) -> [Run; N] {
+        let origin = Instant::now();
+        let mut noise = Noise(77);
+        let mut windows: [Window; N] = std::array::from_fn(|_| Window::default());
+        let mut now = 0;
+        while now < refreshes * setting.refresh {
+            let mut next = None;
+            let mut drew = false;
+            for (window, works) in windows.iter_mut().zip(works) {
+                match window.draws(setting, works, &mut noise, now, origin) {
+                    Ok(free) => (now, drew) = (free, true),
+                    Err(asks) => next = Some(next.map_or(asks, |next: u64| next.min(asks))),
+                }
+            }
+            if !drew {
+                now = next.unwrap().max(now + 1);
+            }
+        }
+        windows.map(|window| {
+            let frames = window
+                .seen
+                .iter()
+                .filter(|seen| (200..refreshes).contains(*seen))
+                .count();
+            let frames = frames as u64;
+            Run {
+                lost: (refreshes - 200 - frames) * 1000 / (refreshes - 200),
+                age: window.age * 100 / setting.refresh / frames,
+                shown: (frames, window.age * 100 / setting.refresh),
+                uneven: window.uneven * 1000 / frames,
+            }
         })
     }
 
-    /// Frames of 4 ms, with one of 14 in so many.
-    fn long_one_in(every: usize, frames: usize) -> Box<dyn Iterator<Item = Work>> {
-        Box::new((1..=frames).map(move |frame| ms(if frame % every == 0 { 14 } else { 4 })))
+    fn window(setting: Setting, works: &dyn Fn(usize) -> Work, refreshes: u64) -> Run {
+        let [run] = windows(setting, [works], refreshes);
+        run
     }
 
-    /// Frames that fit a refresh are each seen at the one after they start, where a
-    /// chain kept full shows them at the second, and no refresh goes without one.
-    /// Red-check: start with a full chain, and every frame is seen a refresh later.
-    #[test]
-    fn frames_that_fit_a_refresh_are_seen_at_the_next() {
-        for work in [ms(4), overlaps(2, 5)] {
-            let full = animate(None, std::iter::repeat_n(work, 400));
-            assert_eq!(
-                full.ahead[2..],
-                [2; 398],
-                "a full chain is a refresh behind"
-            );
-            for (run, lost) in adapts(|| Box::new(std::iter::repeat_n(work, FRAMES))) {
-                assert!(run.ahead[1..].iter().all(|ahead| *ahead == 1));
-                assert_eq!(
-                    (lost, run.over_another),
-                    (0, 0),
-                    "one at each refresh, over none"
-                );
+    /// Frames of about these times, in microseconds: a tenth more or less, and now and then
+    /// three tenths more.
+    fn about(built: u64, drawn: u64) -> impl Fn(usize) -> Work {
+        move |frame| {
+            let mut noise = Noise(0x9E37_79B9 + frame as u64 * 7919);
+            // The first ones lie close together.
+            let _ = (noise.below(2), noise.below(2));
+            Work {
+                built: noise.around(built),
+                drawn: noise.around(drawn),
             }
         }
     }
 
-    /// Frames that take longer than a refresh lose one refresh to the first miss, up to
-    /// two where they overlap, and none after it, however long they go on: a chain of
-    /// theirs has gaps, which says that they would not fit.
-    /// Red-check: count the frames that waited too long for room as well, and those
-    /// whose renderer takes longer lose some at every try.
-    #[test]
-    fn frames_that_take_longer_keep_the_pace_of_a_full_chain() {
-        for work in [
-            ms(11),
-            ms(12),
-            ms(14),
-            ms(17),
-            ms(19),
-            ms(25),
-            overlaps(3, 11),
-            overlaps(3, 12),
-            overlaps(8, 14),
-            overlaps(3, 19),
-        ] {
-            let bar = if work.renderer.is_zero() { 1 } else { 2 };
-            let frames = || std::iter::repeat_n(work, FRAMES);
-            let full = animate(None, frames());
-            for (run, lost) in adapts(|| Box::new(frames())) {
-                assert!(
-                    lost <= bar && run.over_another.abs_diff(full.over_another) <= 2,
-                    "{:?} and {:?}: {lost} refreshes lost, {} frames over another, not {}",
-                    work.window,
-                    work.renderer,
-                    run.over_another,
-                    full.over_another
-                );
-            }
-        }
-    }
-
-    /// What the rate of [`FrameLead::WORTH`] comes to, as ADR-0508 §4 states it: how
-    /// many frames in a hundred start over another, and how many refreshes are lost to a
-    /// full chain's.
-    ///
-    /// A long frame now and then costs the refresh it missed and a short wait for room
-    /// where it is rare enough to pay, and is hidden by a full chain where it is not.
-    /// Frames that keep the display's pace only as they overlap look as if they fit: the
-    /// tries grow rare, so the ones that fail cost less than half of what the window
-    /// gains by one that does not.
-    /// Red-check: wait twice as long after every miss, and a window that stutters every
-    /// few seconds is a refresh behind for good; start over at every miss, and frames
-    /// that overlap lose many times as much.
-    #[test]
-    fn what_a_window_gives_for_its_shorter_latency() {
-        type Frames = Box<dyn Iterator<Item = Work>>;
-        let overlap = |work| -> Frames { Box::new(std::iter::repeat_n(work, FRAMES)) };
-        let rare = |every| -> Frames { long_one_in(every, FRAMES) };
-        let rows: [(&str, &dyn Fn() -> Frames, f64, u32); 10] = [
-            ("one of 14 ms in 10 000", &|| rare(10_000), 0.2, 6),
-            ("in 2000", &|| rare(2000), 0.9, 30),
-            ("in 300", &|| rare(300), 5.7, 200),
-            ("in 150", &|| rare(150), 11.4, 400),
-            ("in 100", &|| rare(100), 93.6, 60),
-            ("in 50", &|| rare(50), 99.3, 62),
-            ("in 7", &|| rare(7), 99.9, 60),
-            ("3 and then 9", &|| overlap(overlaps(3, 9)), 99.9, 65),
-            ("7 and then 7", &|| overlap(overlaps(7, 7)), 99.9, 65),
-            ("9 and then 9", &|| overlap(overlaps(9, 9)), 99.9, 130),
-        ];
-        for (named, frames, over_another, most_lost) in rows {
-            for (run, lost) in adapts(frames) {
-                let over = run.share_over_another();
-                assert!(
-                    over <= over_another && (1..=most_lost).contains(&lost),
-                    "{named}: {over:.1} % over another, {lost} refreshes lost"
-                );
-            }
-        }
-    }
-
-    /// Once the frames fit again, the window returns to an empty chain within the
-    /// longest wait for room, and at once after a pause as long.
-    /// Red-check: count the frames alone, and an application that rests between short
-    /// animations is a refresh behind in all of them.
-    #[test]
-    fn frames_that_fit_again_are_seen_at_the_next_refresh_again() {
-        let mut lead = FrameLead::default();
-        animate(Some(&mut lead), std::iter::repeat_n(ms(12), 300));
-        assert_eq!(lead.awaits(), Awaits::Room);
-        let run = animate(Some(&mut lead), std::iter::repeat_n(ms(4), 200));
-        assert_eq!(run.ahead[20..], [1; 180]);
-
-        for pause in [0, FrameLead::MOST] {
-            let mut lead = FrameLead::default();
-            let run = animate(Some(&mut lead), std::iter::repeat_n(overlaps(7, 7), 10_000));
-            assert_eq!(lead.waited, FrameLead::MOST);
-            let again = run.end + REFRESH * (pause + 3);
-            let light = std::iter::repeat_n(ms(4), 1200);
-            let run = animate_from(again, Some(&mut lead), Case::default(), light);
-            let behind = if pause == 0 { 1030 } else { 1 };
-            assert!(
-                run.ahead[behind..].iter().all(|ahead| *ahead == 1),
-                "a pause of {pause} refreshes"
-            );
-        }
-    }
-
-    /// The refresh a frame is to be seen after is known of one that started as the chain
-    /// ran empty. Over another present it is seen a refresh later, and says nothing of
-    /// that by being in the chain still.
-    /// Red-check: tell it of any frame that a refresh let go, and one that fits is taken
-    /// for a miss.
-    #[test]
-    fn a_frame_over_another_is_not_due_at_the_next_refresh() {
-        let start = Instant::now() + REFRESH;
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut lead = FrameLead::default();
-        held_until(&mut lead, at(0), Ticked::No);
-        assert_eq!(lead.started_after(), Some(at(0)));
-        held_until(&mut lead, at(30), Ticked::Missed);
-        assert_eq!((lead.awaits(), lead.started_after()), (Awaits::Room, None));
-        assert!(!lead.asked(ChainState::Full, Ticked::No, at(35)));
-        assert!(lead.asked(ChainState::Room, Ticked::No, at(40)));
-        lead.starts(false, Ticked::No, Some(DISPLAY), at(40));
-        assert_eq!(lead.started_after(), None);
-    }
-
-    /// A window rests while the renderer animates on its own: the time counts towards the
-    /// next try as time without a frame does, though the frame after it waits for the
-    /// last tick to leave the chain.
-    /// Red-check: judge that wait as one for a frame of the window's, and the try is put
-    /// off by each of them.
-    #[test]
-    fn a_window_rests_while_the_renderer_animates() {
-        let mut lead = FrameLead::default();
-        let run = animate(Some(&mut lead), std::iter::repeat_n(ms(12), 300));
-        assert_eq!(lead.awaits(), Awaits::Room);
-        let held = run.end + REFRESH * (FrameLead::FIRST + 3);
-        let at = held + REFRESH / 2;
-        assert!(!lead.asked(ChainState::Full, Ticked::Alone, held));
-        assert!(lead.asked(ChainState::Room, Ticked::Alone, at));
-        lead.starts(false, Ticked::Alone, Some(DISPLAY), at);
-        assert_eq!(lead.awaits(), Awaits::Empty);
-    }
-
-    /// A display that takes nothing for a while costs the window no more than any other
-    /// miss, and a chain that counts a present nobody takes costs each try a refresh and
-    /// a half.
-    /// Red-check: wait for the chain to run empty as long as for room, and such a window
-    /// stands still for a second at each try.
-    #[test]
-    fn a_chain_that_does_not_run_empty_is_waited_for_until_the_miss_is_certain() {
-        let mut lead = FrameLead::default();
-        let first = animate(Some(&mut lead), std::iter::repeat_n(ms(4), 400));
-        // The display rests for a second, over a present of the window.
-        assert!(!lead.asked(ChainState::Room, Ticked::No, first.end));
-        let again = lead.asks_again().expect("a miss is told by then");
-        assert!(
-            again - first.end <= REFRESH * 5 / 2,
-            "{:?}",
-            again - first.end
-        );
-        assert!(lead.asked(ChainState::Room, Ticked::No, again), "it goes");
-        lead.starts(false, Ticked::No, Some(DISPLAY), again);
-        let after = again + Duration::from_secs(1);
-        assert!(!lead.asked(ChainState::Full, Ticked::No, after));
-        lead.starts(true, Ticked::No, Some(DISPLAY), after);
-        let run = animate_from(
-            after + REFRESH * 3,
-            Some(&mut lead),
-            Case::default(),
-            std::iter::repeat_n(ms(4), 200),
-        );
-        assert!(
-            run.ahead[70..].iter().all(|ahead| *ahead == 1),
-            "{:?}",
-            run.ahead
-        );
-
-        let light = || std::iter::repeat_n(ms(4), 10_000);
-        let stuck = Case {
-            lost: 1,
-            ..Case::default()
-        };
-        let mut lead = FrameLead::default();
-        let origin = animate(Some(&mut lead), light()).end + REFRESH * 3;
-        let run = animate_from(origin, Some(&mut lead), stuck, light());
-        let lost = run.behind(&animate_from(origin, None, stuck, light()));
-        assert!(lost <= 40, "{lost} refreshes lost");
-    }
-
-    /// Frames that an event asks for at each refresh, as a pointer's motion does, go
-    /// back to an empty chain after a miss as an animation's do, though each one finds
-    /// room in it and none waits: the miss left a present in the chain that nothing
-    /// takes out.
-    /// Red-check: count only the frames that waited for room, and the pointer is a
-    /// refresh behind for good.
-    #[test]
-    fn frames_that_events_ask_for_are_seen_at_the_next_refresh_again() {
-        for (phase, told) in (0..10).flat_map(|phase| [(phase, None), (phase, Some(0))]) {
-            let events = Case {
-                events: Some(Duration::from_millis(phase)),
-                told,
-                ..Case::default()
+    /// [`about`], and one in `every` of them `long` microseconds on the window's thread.
+    fn one_in(every: usize, long: u64) -> impl Fn(usize) -> Work {
+        move |frame| {
+            let work = about(1800, 1200)(frame);
+            let built = if frame % every == every / 2 {
+                long
+            } else {
+                work.built
             };
-            let long = |frame| ms(if frame == 200 || frame == 205 { 14 } else { 2 });
-            let mut lead = FrameLead::default();
-            let run = animate_from(Instant::now(), Some(&mut lead), events, (0..600).map(long));
-            let again = 205 + 3 * usize::try_from(FrameLead::FIRST).unwrap();
-            assert!(
-                run.ahead[again..].iter().all(|ahead| *ahead == 1),
-                "{phase} ms after a refresh: {:?}",
-                &run.ahead[195..]
-            );
+            Work { built, ..work }
         }
     }
 
-    /// The share of 1000 refreshes each of two windows showed a frame at, in percent.
-    /// Both animate on one thread, a frame of the first and then one of the second, for
-    /// `work` microseconds each, and hear of a refresh one after the other. The host
-    /// knows when a refresh began, so many microseconds off, where the windows have a
-    /// lead: `None` for windows that start their frames as their chains have room.
-    fn two_windows(work: [u64; 2], leads: Option<i64>) -> [u32; 2] {
-        const HEARD: Duration = Duration::from_micros(50);
-        let refreshes = 1000;
-        let origin = Instant::now();
-        let at = |refresh: u32| origin + REFRESH * refresh;
-        let after = |now: Instant| {
-            let past = (now - origin).as_nanos() / REFRESH.as_nanos();
-            u32::try_from(past).unwrap() + 1
+    /// Frames show what is about as old as the longest of them take, in place of two
+    /// refreshes, and as many refreshes show a new one as over a full chain. Those that take
+    /// longer than two start as soon as they may, as over a full one.
+    /// Red-check: start each frame a refresh before it is due, and the light ones show input
+    /// of twice the age they need to, and the heavy ones miss every second refresh.
+    #[test]
+    fn a_frame_starts_as_late_as_it_may() {
+        for refresh in [4167, 6944, 10 * MS, 16_667, 33_333] {
+            for [built, drawn] in [[1800, 1200], [5000, 3800], [3000, 9000], [6000, 6000]] {
+                let setting = Setting { refresh, ..SETTING };
+                let run = |leads| window(Setting { leads, ..setting }, &about(built, drawn), 1500);
+                let [full, lead] = [run(false), run(true)];
+                let named = format!("{built} and {drawn} us at {refresh}: {lead:?}, not {full:?}");
+                assert!(lead.lost <= full.lost + 1, "{named}");
+                let longest = (built + drawn) * 130 / refresh;
+                assert!(lead.age <= full.age + 1, "{named}");
+                assert!(longest > 200 || lead.age <= longest + 30, "{named}");
+            }
+        }
+    }
+
+    /// Each frame moves what is animated on by as much as the display does, also where its
+    /// start comes up to a millisecond late, waits for another window's frame, or lies around
+    /// the edge of a refresh.
+    /// Red-check: give the animations the time their frame starts at, and two thirds of the
+    /// frames move on by another; give them that of the last refresh, and up to half of those
+    /// do that take about a refresh.
+    #[test]
+    fn animations_move_on_as_the_display_does() {
+        for tells_each in [true, false] {
+            let setting = Setting {
+                wakes: MS,
+                tells_each,
+                ..SETTING
+            };
+            for (built, drawn) in [(1800, 1200), (4500, 2000), (5900, 2000), (3000, 9000)] {
+                let run = window(setting, &about(built, drawn), 1000);
+                let named = format!("{built} and {drawn} us: {run:?}");
+                assert!(run.lost <= 1 && run.uneven <= 2 * run.lost, "{named}");
+            }
+            let runs = windows(setting, [&about(3000, 2000), &about(1800, 1200)], 1000);
+            for run in runs {
+                let even = run.lost <= 1 && run.uneven <= 2 * run.lost;
+                assert!(even, "two windows: {run:?}");
+            }
+        }
+    }
+
+    /// Animations follow a refresh that is past as their frame starts: once a frame had to start
+    /// more than one before its own, two before each until the window rests, or they would stand
+    /// still for a refresh whenever the lead crosses one.
+    /// Red-check: count them for each frame by itself, or since the last rest that ended at a
+    /// known refresh.
+    #[test]
+    fn animations_keep_their_distance_until_a_rest() {
+        let mut lead = FrameLead::default();
+        let now = Instant::now() + Duration::from_secs(1);
+        for nanos in [4_166_667, 6_944_444, 16_666_667, 33_333_334] {
+            let period = Duration::from_nanos(nanos);
+            let mut lead = FrameLead::default();
+            for whole in [1, 2] {
+                let starts = now.checked_sub(span(whole * STEPS, period)).unwrap();
+                let follows = lead.follows(now, starts, period);
+                assert_eq!(
+                    follows,
+                    now.checked_sub(period * whole as u32),
+                    "{period:?}"
+                );
+            }
+        }
+        for (steps, refreshes) in [(8, 1), (40, 2), (8, 2), (80, 2)] {
+            let starts = now.checked_sub(span(steps, REFRESH)).unwrap();
+            let follows = lead.follows(now, starts, REFRESH);
+            assert_eq!(follows, now.checked_sub(REFRESH * refreshes), "{steps}");
+        }
+
+        let start = |lead: &mut FrameLead, told, now| {
+            asks(lead, 0, Some(told), Some(now), now);
+            (lead.starts(false, Some(REFRESH))).expect("the chain is known")
         };
-        let mut lead: [_; 2] = std::array::from_fn(|_| FrameLead::default());
-        let mut seen = [const { Vec::<u32>::new() }; 2];
-        let mut now = origin + HEARD;
-        while now < at(refreshes) {
-            let mut drew = false;
-            let mut wakes = at(after(now));
-            for window in [0, 1] {
-                let heard = |seen: &&u32| at(**seen) + HEARD * window as u32 > now;
-                let state = match seen[window].iter().rev().take_while(heard).count() {
-                    0 => ChainState::Empty,
-                    1 => ChainState::Room,
-                    _ => ChainState::Full,
+        let distance = |start: Start| Some(start.due? - start.follows?);
+        // A rest so long that no refresh is known at its end is one too.
+        for (rest, after) in [(9, Some(REFRESH)), (100, None)] {
+            let (mut lead, refresh) = learned(Duration::from_millis(3));
+            lead.ahead = 2;
+            assert_eq!(
+                distance(start(&mut lead, refresh, refresh)),
+                Some(REFRESH * 2)
+            );
+            let again = refresh + REFRESH * rest;
+            assert_eq!(distance(start(&mut lead, refresh, again)), after);
+            assert_eq!(lead.ahead, u32::from(after.is_some()));
+        }
+    }
+
+    /// A frame drawn for each step of a pointer shows a place of it that is less than a
+    /// refresh old, whether or not the pointer moves at the pace of the display.
+    /// Red-check: start the frame at the event that asked for it, and the place is as old as
+    /// the refresh is long, and the frame's own time more.
+    #[test]
+    fn a_frame_shows_a_pointers_newest_place() {
+        for (every, most) in [
+            (MS, 55),
+            (4 * MS, 75),
+            (8 * MS, 95),
+            (12 * MS, 85),
+            (40 * MS, 105),
+        ] {
+            let run = |leads| {
+                let setting = Setting {
+                    events: Some(every),
+                    leads,
+                    ..SETTING
                 };
-                let lead = &mut lead[window];
-                let has = if leads.is_some() {
-                    lead.asked(state, Ticked::No, now)
-                } else {
-                    state.has(Awaits::Room)
+                window(setting, &about(1800, 1200), 1500)
+            };
+            let [full, lead] = [run(false), run(true)];
+            let named = format!("a step every {every} us: {lead:?}, not {full:?}");
+            assert_eq!(lead.lost, full.lost, "{named}");
+            assert!(lead.age <= most.min(full.age), "{named}");
+        }
+    }
+
+    /// The display's word of a refresh may be off or missing, the word of the chain come
+    /// late, the timer that ends a wait too, and the device tell no time: a few refreshes in
+    /// a thousand are lost while the window finds out, and frames stay as late. A chain that
+    /// holds one present says of a late frame only as it is seen, a refresh after it was due.
+    /// Red-check: learn nothing of the frames that were late though their time fitted, and
+    /// the frames of a device without a clock miss their refreshes for good; take one that a
+    /// chain of one shows late for one that was seen long ago, and a fifth of them do.
+    #[test]
+    fn what_is_not_known_well_costs_few_refreshes() {
+        let told = [
+            Some(0),
+            Some(-1500),
+            Some(-500),
+            Some(500),
+            Some(1500),
+            None,
+        ];
+        let works = [
+            (2, [1800, 1200], 65),
+            (2, [3000, 9000], 185),
+            (1, [1800, 1200], 65),
+        ];
+        for told in told {
+            for heard in [100, 1000] {
+                for (wakes, timed) in [(100, true), (1000, true), (100, false)] {
+                    for (depth, [built, drawn], most) in works {
+                        let setting = Setting {
+                            told,
+                            timed,
+                            wakes,
+                            heard,
+                            depth,
+                            ..SETTING
+                        };
+                        let run = window(setting, &about(built, drawn), 1500);
+                        let named = format!(
+                            "{built} and {drawn} us in a chain of {depth}, refreshes told \
+                             {told:?} us off, the chain's {heard} us late, a timer {wakes} us, \
+                             timed {timed}: {run:?}"
+                        );
+                        assert!(run.lost <= 9 && run.age <= most, "{named}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A compositor that needs what it shows sooner than others do, always or now and then,
+    /// gets it so: the refreshes lost are those until that is found. One that misses a refresh
+    /// of its own now and then, whatever it has for it, hides no need that is there beside it,
+    /// and makes frames little older where it does so less often than once in fifty.
+    /// Red-check: keep each step that a late frame added, and frames get as old as over a full
+    /// chain without a refresh saved; take all numbers of steps for alike, and no need is met;
+    /// take no two for alike, and frames get old where nothing helps; try no fewer steps after
+    /// a while, and what one try too many added stays.
+    #[test]
+    fn a_longer_lead_has_to_help() {
+        // How much sooner the compositor needs each frame, in hundredths of a refresh; one in
+        // how many still sooner, and by how much; at most how many refreshes of a thousand are
+        // lost more than over a full chain, and how old the frames are.
+        let rows = [
+            (10, 1, 0, 1, 52),
+            (50, 1, 0, 2, 90),
+            (0, 3, 50, 2, 90),
+            (0, 50, 30, 2, 72),
+            (0, 50, 80, 3, 120),
+            (0, 5, 300, 1, 178),
+            (0, 20, 300, 1, 103),
+            (0, 50, 300, 1, 61),
+            (0, 140, 300, 1, 55),
+            (0, 400, 300, 1, 63),
+            (10, 20, 300, 1, 103),
+            (10, 50, 300, 3, 63),
+            (10, 140, 300, 3, 57),
+            (30, 20, 300, 2, 162),
+            (30, 50, 300, 1, 150),
+            (30, 140, 300, 5, 77),
+            (60, 20, 300, 1, 200),
+            (60, 140, 300, 2, 148),
+        ];
+        for (takes, every, sooner, lost, age) in rows {
+            let hundredths = |part: u64| part * SETTING.refresh / 100;
+            let run = |leads| {
+                let setting = Setting {
+                    takes: hundredths(takes),
+                    sooner: Some((every, hundredths(sooner))),
+                    leads,
+                    ..SETTING
                 };
-                if !has {
-                    wakes = lead.asks_again().map_or(wakes, |asks| asks.min(wakes));
+                window(setting, &about(1800, 1200), 5000)
+            };
+            let [full, lead] = [run(false), run(true)];
+            let named = format!("by {takes}, one in {every} by {sooner} more: {lead:?}");
+            assert!(
+                lead.lost <= full.lost + lost && lead.age <= age,
+                "{named}, not {full:?}"
+            );
+        }
+        // Frames of events are asked for too late now and then, and those tell nothing.
+        let setting = Setting {
+            events: Some(11 * MS),
+            takes: 3 * MS,
+            ..SETTING
+        };
+        let run = |leads| window(Setting { leads, ..setting }, &about(1800, 1200), 5000);
+        let [full, lead] = [run(false), run(true)];
+        assert!(lead.lost <= full.lost + 2, "{lead:?}, not {full:?}");
+    }
+
+    /// Frames of a chain that a compositor takes from later than the clocks tell are seen as
+    /// often as over a full chain, but for what it takes to find out, whatever they need: one
+    /// refresh more than their time, or more than any lead gives. So they are over a chain of
+    /// one, where a frame that waits for its time after the one before it was seen takes a
+    /// refresh more.
+    /// Red-check: start the frame after a late one at its time, and a chain of one loses six
+    /// refreshes of ten in place of five; leave it unmeasured, and a window without timestamps
+    /// never gets out of such a spell.
+    #[test]
+    fn a_need_no_lead_meets_costs_what_a_full_chain_does() {
+        let light = [1800, 1200];
+        for (takes, [built, drawn], timed) in [
+            (12_000, light, true),
+            (12_000, light, false),
+            (18_000, light, true),
+            (16_000, light, false),
+            (6_500, [3000, 9000], false),
+            (8_000, [3000, 9000], true),
+        ] {
+            for depth in [2, 1] {
+                let run = |leads| {
+                    let setting = Setting {
+                        timed,
+                        takes,
+                        depth,
+                        leads,
+                        ..SETTING
+                    };
+                    window(setting, &about(built, drawn), 12_000)
+                };
+                let [full, lead] = [run(false), run(true)];
+                assert!(
+                    lead.lost <= full.lost + 16 && lead.age <= full.age + 1,
+                    "{takes} over a chain of {depth}, timed {timed}: {lead:?}, not {full:?}"
+                );
+            }
+        }
+    }
+
+    /// The steps tried next are those of the longest lead at the last, wherever the others lie.
+    #[test]
+    fn the_longest_lead_is_tried_at_the_last() {
+        let mut unseen = Unseen::default();
+        let mut tried = Vec::new();
+        for steps in [0, 1, 40, 60, FULL] {
+            unseen.tallies[steps].frames = 1;
+            tried.push(unseen.next());
+        }
+        assert_eq!(tried, [Some(1), Some(2), Some(56), Some(FULL), None]);
+    }
+
+    /// A need that comes after a long calm is met within a second, as that of a new window.
+    /// Red-check: count all frames of the calm, and each step that is tried has to be paid for
+    /// by that many times as many late frames.
+    #[test]
+    fn a_need_after_a_calm_is_met_soon() {
+        for calm in [1_000, 30_000] {
+            for needed in [5, 20, 40] {
+                let mut unseen = Unseen::default();
+                let mut late = 0;
+                for frame in 0..calm + 1_000 {
+                    if frame >= calm && unseen.steps < needed {
+                        unseen.was_late();
+                        late += 1;
+                    } else {
+                        unseen.was_in_time();
+                    }
+                }
+                assert!(late <= 15, "{needed} steps after {calm} frames: {late}");
+            }
+        }
+    }
+
+    /// That no lead helped holds for a while only: frames late as rarely as then may be so for
+    /// a need that a longer one meets.
+    /// Red-check: keep the tallies for good, and one frame in twenty is late for ever; keep
+    /// them for as many frames where each is late, and so is each of thousands after them.
+    #[test]
+    fn what_no_lead_helped_is_tried_again() {
+        // One in so many frames is late, whatever its lead before a frame, and how many are
+        // from then on.
+        for (every, helpless, late_ones) in [(20, 2_000, 1..300), (1, 20, 1..70)] {
+            let mut unseen = Unseen::default();
+            let mut late = 0;
+            for frame in 0..100_000 {
+                let helped = frame >= helpless && unseen.steps >= 10;
+                if frame % every != 0 || helped {
+                    unseen.was_in_time();
                     continue;
                 }
-                let refreshes = Refreshes {
-                    at: leads.and_then(|off| told_off(at(after(now) - 1), off)),
-                    ..DISPLAY
-                };
-                lead.starts(false, Ticked::No, Some(refreshes), now);
-                now += Duration::from_micros(work[window]);
-                let next = after(now).max(seen[window].last().map_or(0, |last| last + 1));
-                seen[window].push(next);
-                drew = true;
+                unseen.was_late();
+                late += usize::from(frame >= helpless);
             }
-            if !drew {
-                now = wakes.max(now + HEARD);
-            }
+            assert!(late_ones.contains(&late), "one in {every}: {late}");
         }
-        seen.map(|seen| u32::try_from(seen.len()).unwrap() * 100 / refreshes)
     }
 
-    /// Two windows on one thread, whose frames fit a refresh each and not both together:
-    /// the second starts late in the refresh and misses it, and takes the room of its
-    /// chain for that as a window with long frames does. Whatever the two take, and also
-    /// where the refreshes are told a little off, they lose no more to two full chains
-    /// than ADR-0508 §4 says; the lengths it names as the worst are among these.
-    /// Red-check: count from when the thread heard of the refresh, after the other
-    /// window's frame, and the second window loses every second refresh for good.
+    /// A need as hard as the first frames of a window tell of is given up when it ends, in no
+    /// more than twice the time that it was there.
+    /// Red-check: where one step fewer was too few, leave out one again, and a need that ends
+    /// after thousands of frames is given up in some thousands for each few steps.
+    #[test]
+    fn a_need_that_ends_is_forgotten() {
+        for (needed, frames) in [(1, 1_000), (20, 1_000), (20, 20_000), (60, 20_000)] {
+            let mut unseen = Unseen::default();
+            let mut kept = 0;
+            for frame in 0..100_000 {
+                kept += u32::from(frame >= frames && unseen.steps > 0);
+                if frame < frames && unseen.steps < needed {
+                    unseen.was_late();
+                } else {
+                    unseen.was_in_time();
+                }
+            }
+            assert!(
+                kept <= 2 * frames,
+                "{needed} steps for {frames} frames: {kept}"
+            );
+        }
+    }
+
+    /// Two windows on one thread, each of any length, show as many frames as two full chains
+    /// do, and newer ones.
+    /// Red-check: count no time that a frame waited for the other window's, and the lighter
+    /// one misses a third of its refreshes; take a frame that started late for one of the
+    /// next refresh, and it misses a fifth.
     #[test]
     fn windows_that_share_a_thread_keep_the_pace_of_full_chains() {
-        let mut lengths = (0..13).map(|step| 500 + step * 1000).collect::<Vec<u64>>();
-        lengths.extend([600, 9400]);
-        for off in [0, 500, -500] {
-            let (mut all, mut pairs, mut few) = (0.0, 0.0, 0);
-            for first in &lengths {
-                for second in &lengths {
-                    let work = [*first, *second];
-                    let full = two_windows(work, None);
-                    let run = two_windows(work, Some(off));
-                    let share = |run: u32, full: u32| f64::from(run) / f64::from(full);
-                    let both = share(run.iter().sum(), full.iter().sum());
-                    let one = share(run[0], full[0]).min(share(run[1], full[1]));
-                    assert!(
-                        both >= 0.66 && one >= 0.5,
-                        "{work:?} us: {run:?} of 100 refreshes, {full:?} over full chains"
-                    );
-                    few += u32::from(both < 0.9 || one < 0.75);
-                    all += both;
-                    pairs += 1.0;
-                }
-            }
-            assert!(all / pairs >= 0.99, "{:.3} of full chains", all / pairs);
-            assert!(few <= 6, "{few} of {pairs} pairs, told {off} us off");
-        }
-    }
-
-    /// Pointer motion that starts in the middle of a refresh, with frames that then end
-    /// after it, says nothing of the frames that follow: those of the motion and of the
-    /// animation it sets off are seen at the next refresh, time after time.
-    /// Red-check: hold the first frame of a motion to the refresh it starts in, and the
-    /// animations are a refresh behind from the third one on.
-    #[test]
-    fn a_motion_that_starts_late_in_a_refresh_keeps_no_animation_behind() {
-        for (starts, work) in [(3, 8), (4, 7), (5, 6)] {
-            let mut lead = FrameLead::default();
-            let mut origin = Instant::now();
-            for motion in 0..20 {
-                let moves = Case {
-                    events: Some(Duration::from_millis(starts)),
-                    told: Some(0),
-                    ..Case::default()
-                };
-                let settles = Case {
-                    told: Some(0),
-                    ..Case::default()
-                };
-                for (case, work, frames) in [(moves, work, 5), (settles, 4, 60)] {
-                    let run =
-                        animate_from(origin, Some(&mut lead), case, [ms(work)].repeat(frames));
-                    assert_eq!(run.ahead[1..], vec![1; frames - 1], "motion {motion}");
-                    origin += REFRESH * (run.seen.last().unwrap() + 30);
+        let mut ages = [0; 2];
+        for one in (500..10 * MS).step_by(1000) {
+            for other in (500..10 * MS).step_by(1000) {
+                for timed in [true, false] {
+                    let works = [about(one, 500), about(other, 500)];
+                    let run = |leads| {
+                        let setting = Setting {
+                            timed,
+                            leads,
+                            ..SETTING
+                        };
+                        windows(setting, [&works[0], &works[1]], 1500)
+                    };
+                    let [full, lead] = [run(false), run(true)];
+                    for (full, lead) in full.iter().zip(&lead) {
+                        assert!(
+                            lead.lost <= full.lost + 20,
+                            "{one} and {other} us, timed {timed}: {lead:?}, not {full:?}"
+                        );
+                        ages = [ages[0] + full.age, ages[1] + lead.age];
+                    }
                 }
             }
         }
+        assert!(ages[1] * 10 <= ages[0] * 7, "{ages:?}");
     }
 
-    /// Frames that fit a refresh are seen at the next one also where the refreshes are
-    /// told a little off, and where the one told of is long ago.
-    /// Red-check: take the refresh before the look for the one that let the frame go,
-    /// and every frame but the first ones is a refresh behind.
+    /// Frames that grow take their time a refresh or two to be known, and a long one now and
+    /// then costs its own refresh at most: where it comes often, the others make room for it.
+    /// Red-check: forget a frame's time at the next one's, and each long one is late; leave
+    /// no share of a frame's weight to the steps above it, and a list that grows loses a
+    /// refresh at each step; count the time of the frame after a long one, or a refresh more
+    /// than a lead can save, and light frames are twice as old for one in 300.
     #[test]
-    fn refreshes_told_a_little_off_make_no_frame_late() {
-        for off in [600, 150, -150, -1500, -2_000_000] {
-            let case = Case {
-                told: Some(off),
-                ..Case::default()
+    fn long_frames_now_and_then_cost_little() {
+        let pages = |frame: usize| about([1000, 3800, 6600][frame / 400 % 3], 1200)(frame);
+        let grows = |frame: usize| about(1500 + 3 * (frame as u64 % 1500), 1000)(frame);
+        let heavy = |long| {
+            move |frame: usize| Work {
+                drawn: if frame % 300 == 150 { long } else { 1200 },
+                ..about(1800, 0)(frame)
+            }
+        };
+        type Row<'a> = (&'a str, &'a dyn Fn(usize) -> Work, u64, u64);
+        let rows: [Row<'_>; 8] = [
+            ("one in 8 of 5 ms", &one_in(8, 5000), 0, 85),
+            ("one in 100 of 14 ms", &one_in(100, 14_000), 1, 175),
+            ("one in 1000 of 14 ms", &one_in(1000, 14_000), 3, 60),
+            ("one in 200 of 25 ms", &one_in(200, 25_000), 16, 50),
+            ("one in 300 of 45 ms on the GPU", &heavy(45_000), 16, 50),
+            ("one in 300 of 25 ms on the GPU", &heavy(25_000), 10, 50),
+            ("longer pages", &pages, 3, 110),
+            ("ever longer ones", &grows, 0, 85),
+        ];
+        for (named, works, lost, age) in rows {
+            let run = window(SETTING, works, 4000);
+            assert!(run.lost <= lost && run.age <= age, "{named}: {run:?}");
+        }
+    }
+
+    /// A lead whose window drew light frames for a while, each asked for as the one before it
+    /// ended, over a chain that is empty from refresh to refresh. Answers it, and a refresh
+    /// that just began.
+    fn learned(work: Duration) -> (FrameLead, Instant) {
+        let (mut lead, mut refresh) = (FrameLead::default(), Instant::now());
+        for _ in 0..500 {
+            let starts = asks(&mut lead, 0, Some(refresh), None, refresh).expect("room");
+            let now = starts.max(refresh);
+            asks(&mut lead, 0, Some(refresh), None, now);
+            if let Some(start) = lead.starts(false, Some(REFRESH)) {
+                lead.took(start.ticket, work);
+            }
+            refresh += REFRESH;
+        }
+        (lead, refresh)
+    }
+
+    const REFRESH: Duration = Duration::from_millis(10);
+
+    fn asks(
+        lead: &mut FrameLead,
+        presents: u32,
+        refreshed: Option<Instant>,
+        wanted: Option<Instant>,
+        now: Instant,
+    ) -> Option<Instant> {
+        let asked = Asked {
+            chain: ChainState::Holds {
+                presents,
+                room: presents < 2,
+            },
+            refreshed,
+            left: Some(now),
+            wanted,
+            drawn_between: false,
+        };
+        lead.asked(asked, now)
+    }
+
+    /// A frame is measured from when it was to start, so one that a busy thread kept waiting
+    /// took that time too; but no frame is to start before it was asked for, or a pointer
+    /// that moves late in a refresh would make all of them early.
+    /// Red-check: measure from the time by the refresh alone, or from the frame's start.
+    #[test]
+    fn a_frame_is_measured_from_when_it_could_start() {
+        let (lead, refresh) = learned(Duration::from_millis(3));
+        let ms = Duration::from_millis;
+        let latest = asks(&mut lead.clone(), 0, Some(refresh), None, refresh).expect("room");
+        assert!(
+            (ms(4)..ms(7)).contains(&(latest - refresh)),
+            "{:?}",
+            latest - refresh
+        );
+        let now = refresh + ms(8);
+        for (wanted, planned) in [
+            (Some(refresh), latest),
+            (Some(refresh + ms(7)), refresh + ms(7)),
+            (None, now),
+        ] {
+            let mut lead = lead.clone();
+            assert!(asks(&mut lead, 0, Some(refresh), wanted, now) <= Some(now));
+            let start = lead.starts(false, Some(REFRESH)).expect("measured");
+            assert_eq!(start.planned, Some(planned), "{wanted:?}");
+            assert_eq!(start.due, Some(refresh + REFRESH));
+        }
+    }
+
+    /// The first frame after a rest starts at once, and its time, long after the machine slept,
+    /// is not measured.
+    /// Red-check: have it wait for its time, and a click is answered a refresh later than
+    /// it could be.
+    #[test]
+    fn a_frame_after_a_rest_starts_at_once() {
+        let (mut lead, refresh) = learned(Duration::from_millis(3));
+        let now = refresh + REFRESH * 5 + Duration::from_millis(1);
+        let told = Some(refresh + REFRESH * 5);
+        assert_eq!(asks(&mut lead, 0, told, Some(now), now), Some(now));
+        let start = lead
+            .starts(false, Some(REFRESH))
+            .expect("a refresh is known");
+        assert_eq!(
+            (start.planned, start.due),
+            (Some(now), Some(refresh + REFRESH * 6))
+        );
+        let lead_before = lead.lead;
+        lead.took(start.ticket, REFRESH * 3 / 2);
+        assert_eq!(lead.lead, lead_before, "it says nothing of the next ones");
+
+        let now = now + REFRESH * 5;
+        let told = Some(refresh + REFRESH * 10);
+        assert_eq!(asks(&mut lead, 0, told, Some(now), now), Some(now));
+        let start = lead
+            .starts(false, Some(REFRESH))
+            .expect("a refresh is known");
+        assert_eq!(
+            start.due,
+            Some(refresh + REFRESH * 12),
+            "it takes as long as that one"
+        );
+    }
+
+    /// The first frame after a rest beside an animation the renderer draws alone starts in
+    /// time for the refresh after the presents in the chain, which are not the window's, by
+    /// how long such a frame took before; and at once where nobody takes those presents.
+    /// Red-check: take them for frames of the window, and one that needs two refreshes
+    /// starts one before it is due; guess the refresh it is seen at by all the time it was
+    /// given, and one woken late is taken for seen at the next; keep the last time alone, and
+    /// one long frame in two is late.
+    #[test]
+    fn a_frame_after_a_rest_waits_for_what_the_renderer_drew() {
+        let rests = |lead: &mut FrameLead, presents, told, now| {
+            let asked = Asked {
+                chain: ChainState::Holds {
+                    presents,
+                    room: true,
+                },
+                refreshed: Some(told),
+                left: Some(told),
+                wanted: Some(now),
+                drawn_between: true,
             };
-            for work in [ms(0), ms(4), ms(8), overlaps(2, 5)] {
-                let work = std::iter::repeat_n(work, 2000);
-                let run = animate_from(
-                    Instant::now() + REFRESH * 300,
-                    Some(&mut FrameLead::default()),
-                    case,
-                    work,
+            lead.asked(asked, now).expect("room")
+        };
+        let (mut lead, refresh) = learned(Duration::from_millis(3));
+        let (told, now) = (refresh + REFRESH * 5, refresh + REFRESH * 11 / 2);
+        let starts = rests(&mut lead.clone(), 1, told, now);
+        let before = told + REFRESH * 2 - starts;
+        assert!(
+            (REFRESH * 3 / 10..REFRESH * 6 / 10).contains(&before),
+            "{before:?}"
+        );
+        assert_eq!(rests(&mut lead.clone(), 0, told, now), now);
+
+        // The chain gives up nothing: it starts when it was to.
+        let mut stuck = lead.clone();
+        rests(&mut stuck, 1, told, now);
+        assert!(rests(&mut stuck, 1, told + REFRESH, starts) <= starts);
+
+        // One that took long.
+        assert_eq!(rests(&mut lead, 0, told, now), now);
+        let start = lead.starts(false, Some(REFRESH)).expect("measured");
+        lead.took(start.ticket, REFRESH * 5 / 4);
+        let (told, now) = (told + REFRESH * 5, now + REFRESH * 5);
+        let due = told + REFRESH * 2;
+        let starts = rests(&mut lead, 1, told, now);
+        assert!(
+            (REFRESH * 5 / 4..REFRESH * 3 / 2).contains(&(due - starts)),
+            "{:?}",
+            due - starts
+        );
+        // Its host wakes a little late, and it is seen at that refresh all the same.
+        let late = starts + REFRESH / 32;
+        assert!(rests(&mut lead, 1, told, late) <= late);
+        let start = lead.starts(false, Some(REFRESH)).expect("measured");
+        assert_eq!(start.due, Some(due));
+
+        // A short one says little of the next: it may take as long as the one before.
+        lead.took(start.ticket, REFRESH / 4);
+        let (told, now) = (told + REFRESH * 5, now + REFRESH * 5);
+        let before = told + REFRESH * 2 - rests(&mut lead, 1, told, now);
+        assert!(before > REFRESH * 9 / 8, "{before:?}");
+    }
+
+    /// What frames were late by though their time fitted counts for the first frame after a
+    /// rest too, which is seen a refresh later for it.
+    /// Red-check: guess by its time alone.
+    #[test]
+    fn a_frame_after_a_rest_allows_for_what_no_clock_tells() {
+        let (mut lead, refresh) = learned(Duration::from_millis(3));
+        let told = refresh + REFRESH * 5;
+        let now = told + REFRESH * 5 / 8;
+        for (unseen, refreshes) in [(0, 1), (4, 2)] {
+            lead.unseen.steps = unseen;
+            lead.rested = Some(10);
+            let mut lead = lead.clone();
+            assert_eq!(asks(&mut lead, 0, Some(told), Some(now), now), Some(now));
+            let start = lead.starts(false, Some(REFRESH)).expect("measured");
+            assert_eq!(start.due, Some(told + REFRESH * refreshes), "{unseen}");
+        }
+    }
+
+    /// Until the time of a frame in a row is known the first one after a rest tells how soon
+    /// the next may start: as the chain takes it where that one fitted a refresh, and at once
+    /// where it did not, or the second frame of a heavy window misses its refresh.
+    /// Red-check: have the next one wait a refresh whatever the first one took, or let one
+    /// that took the whole refresh pass for one that fitted.
+    #[test]
+    fn a_frame_of_a_window_just_awake_starts_as_the_first_one_tells() {
+        for (took, waits) in [(REFRESH * 3 / 4, true), (REFRESH, false)] {
+            let mut lead = FrameLead::default();
+            let told = Instant::now();
+            assert_eq!(asks(&mut lead, 0, None, None, told), Some(told));
+            assert!(
+                lead.starts(false, Some(REFRESH))
+                    .is_none_or(|start| start.due.is_none())
+            );
+
+            let told = told + REFRESH * 5;
+            assert_eq!(asks(&mut lead, 0, Some(told), None, told), Some(told));
+            let start = lead.starts(false, Some(REFRESH)).expect("measured");
+            lead.took(start.ticket, took);
+            let now = told + REFRESH / 8;
+            let starts = asks(&mut lead, 1, Some(told), Some(now), now).expect("room");
+            assert_eq!(starts > now, waits, "{took:?}");
+        }
+    }
+
+    /// A chain that has room, and whose present the display does not take, as that of a
+    /// covered window, holds the next frame back for three refreshes at most.
+    /// Red-check: aim at the refresh after the present in it for as long as it is there, and
+    /// the window draws nothing any more.
+    #[test]
+    fn a_present_nobody_takes_holds_no_frame_back() {
+        for told in [true, false] {
+            let (mut lead, refresh) = learned(Duration::from_millis(3));
+            let mut now = refresh;
+            loop {
+                let into = Duration::from_nanos(
+                    u64::try_from((now - refresh).as_nanos() % REFRESH.as_nanos()).unwrap(),
                 );
-                assert_eq!(run.ahead[1..], [1; 1999], "told {off} us off");
+                let starts = asks(
+                    &mut lead,
+                    1,
+                    told.then(|| now.checked_sub(into).unwrap()),
+                    Some(refresh),
+                    now,
+                );
+                if starts.expect("room") <= now {
+                    break;
+                }
+                assert!(now <= refresh + REFRESH * 3, "told {told}");
+                now += REFRESH / 10;
             }
         }
     }
 
-    /// The start of a frame that the chain held back until `at`.
-    fn held_until(lead: &mut FrameLead, at: Instant, ticked: Ticked) {
-        let asked = at.checked_sub(Duration::from_millis(5)).unwrap();
-        assert!(!lead.asked(ChainState::Full, ticked, asked));
-        assert!(lead.asked(ChainState::Empty, ticked, at));
-        lead.starts(false, ticked, Some(DISPLAY), at);
+    /// What frames were late by though their time fitted is given up again when nothing is
+    /// late any more, and so is the time of long frames once they are short again.
+    /// A chain of one present has no room for a frame before the one before it is seen: that
+    /// wait is no work, and what comes of it needs no longer lead.
+    /// Red-check: keep either for good, or count the wait for room as the frame's time, and
+    /// one hard second costs a window its lead.
+    #[test]
+    fn a_window_that_is_light_again_starts_late_again() {
+        let turns_light = |frame: usize| {
+            let heavy = frame < 2000;
+            about(
+                if heavy { 3000 } else { 1800 },
+                if heavy { 9000 } else { 1200 },
+            )(frame)
+        };
+        // The long ones take two refreshes each over a chain of one.
+        for depth in [2, 1] {
+            for (timed, by, age) in [(true, 8000, 45), (false, 12000, 70)] {
+                let setting = Setting {
+                    timed,
+                    depth,
+                    ..SETTING
+                };
+                let light = |refreshes| window(setting, &turns_light, refreshes);
+                let ages = [light(by), light(by + 1000)].map(|run| run.shown);
+                let last = (ages[1].1 - ages[0].1) / (ages[1].0 - ages[0].0);
+                assert!(last <= age, "a chain of {depth}, timed {timed}: {last}");
+            }
+        }
     }
 
-    /// A frame missed its refresh where the chain still holds it half a refresh after
-    /// that, however much later the window's thread came to start or to ask.
-    /// What says nothing of a frame's length moves nothing: a frame asked for only
-    /// after the chain ran empty, one behind an animation of the renderer's own, a
-    /// thread that was away as the chain ran empty, and one that waited for no chain.
+    /// A display of another pace starts over from the lead of a window nobody knows.
+    /// Red-check: keep what was learned, and frames of three milliseconds start two
+    /// before a refresh of four.
     #[test]
-    fn a_missed_refresh_is_told_from_everything_else() {
-        let start = Instant::now() + REFRESH;
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut lead = FrameLead::default();
-        held_until(&mut lead, at(0), Ticked::No);
-        held_until(&mut lead, at(14), Ticked::No);
-        assert_eq!(lead.awaits(), Awaits::Empty, "a refresh, heard late");
-        held_until(&mut lead, at(50), Ticked::Alone);
-        assert_eq!(lead.awaits(), Awaits::Empty, "behind an animation");
-        assert!(!lead.asked(ChainState::Full, Ticked::No, at(54)));
-        assert!(lead.asked(ChainState::Empty, Ticked::No, at(77)));
-        lead.starts(false, Ticked::No, Some(DISPLAY), at(77));
-        assert_eq!(lead.awaits(), Awaits::Empty, "the thread was away");
-        assert!(lead.asked(ChainState::Empty, Ticked::No, at(500)));
-        lead.starts(false, Ticked::No, Some(DISPLAY), at(500));
-        assert_eq!(lead.awaits(), Awaits::Empty, "asked for late");
-        held_until(&mut lead, at(510), Ticked::No);
-        assert!(!lead.asked(ChainState::Full, Ticked::No, at(515)));
-        assert!(lead.asked(ChainState::Unawaited, Ticked::No, at(530)));
-        lead.starts(false, Ticked::No, Some(DISPLAY), at(530));
-        assert_eq!(lead.awaits(), Awaits::Empty, "waited for no chain");
-        assert!(lead.asked(ChainState::Empty, Ticked::No, at(592)));
-        lead.starts(false, Ticked::No, Some(DISPLAY), at(592));
+    fn another_display_starts_over() {
+        let (mut lead, _) = learned(Duration::from_millis(3));
+        let known = lead.lead;
+        assert!(known.is_some());
+        lead.starts(false, Some(REFRESH + REFRESH / 20));
+        assert_eq!(lead.lead, known, "a period measured anew");
+        lead.starts(false, None);
+        lead.starts(false, Some(REFRESH));
+        assert_eq!(lead.lead, known, "the same one, unknown for a frame");
+        lead.starts(false, None);
+        lead.ahead = 2;
+        lead.starts(false, Some(REFRESH * 5 / 12));
+        assert_eq!((lead.lead, lead.ahead), (None, 0));
+    }
 
-        // Let go at 600, it starts at 606, behind another window's work.
-        assert!(!lead.asked(ChainState::Full, Ticked::No, at(598)));
-        assert!(lead.asked(ChainState::Empty, Ticked::No, at(600)));
-        assert!(lead.asked(ChainState::Empty, Ticked::No, at(606)));
-        lead.starts(false, Ticked::No, Some(DISPLAY), at(606));
-        assert!(!lead.asked(ChainState::Room, Ticked::No, at(609)));
-        assert_eq!(lead.asks_again(), Some(at(615)));
-        assert!(lead.asked(ChainState::Room, Ticked::No, at(615)), "it goes");
-        assert_eq!(lead.awaits(), Awaits::Room, "missed its refresh");
-
-        let mut drawn_long = FrameLead::default();
-        held_until(&mut drawn_long, at(0), Ticked::No);
-        held_until(&mut drawn_long, at(30), Ticked::Missed);
-        assert_eq!(drawn_long.awaits(), Awaits::Room, "drawn longer than one");
-
-        let mut silent = FrameLead::default();
-        assert!(!silent.asked(ChainState::Room, Ticked::No, at(0)));
-        silent.starts(true, Ticked::No, Some(DISPLAY), at(500));
-        assert_eq!(silent.awaits(), Awaits::Room, "waited its grace out");
-
-        let mut unknown = FrameLead::default();
-        for refresh in 0..200 {
-            assert!(!unknown.asked(ChainState::Full, Ticked::No, at(refresh * 10)));
-            assert_eq!(unknown.asks_again(), None);
-            assert!(unknown.asked(ChainState::Empty, Ticked::No, at(refresh * 10)));
-            unknown.starts(false, Ticked::No, None, at(refresh * 10));
-            assert_eq!(unknown.awaits(), Awaits::Room, "no period");
+    /// What a frame took that nobody measures costs a step of lead, and going without that
+    /// step is tried ever more rarely while it is needed.
+    /// Red-check: try as often after each time that it was needed.
+    #[test]
+    fn a_step_that_is_needed_is_rarely_tried_without() {
+        let mut unseen = Unseen::default();
+        let mut late = 0;
+        for _ in 0..100_000 {
+            if unseen.steps == 0 {
+                unseen.was_late();
+                late += 1;
+            } else {
+                unseen.was_in_time();
+            }
         }
+        assert!(late <= 30, "{late}");
+    }
+
+    /// A thread that is busy while a frame waits finds late that the one before was seen, and
+    /// cannot say when: that costs the frame it kept back, and none after it.
+    /// Red-check: take the refresh before the thread asks for the one the chain let go of the
+    /// frame at, and stalls a second or two apart make every frame early.
+    #[test]
+    fn a_busy_thread_makes_no_frame_late() {
+        for (depth, tells_each) in [(2, true), (2, false), (1, true), (1, false)] {
+            for stall in [14 * MS, 25 * MS] {
+                let setting = Setting {
+                    stalls: Some((200, stall)),
+                    depth,
+                    tells_each,
+                    ..SETTING
+                };
+                let run = window(setting, &about(1800, 1200), 8000);
+                let named = format!("{stall} us over a chain of {depth}: {run:?}");
+                assert!(run.lost <= 11 && run.age <= 45, "{named}");
+            }
+        }
+    }
+
+    /// A frame that starts at no refresh known is in the chain behind the one before, which
+    /// it says nothing of. Nor does a frame teach anything that was late without its whole
+    /// lead: neither that something is unseen, nor that nothing is.
+    /// Red-check: keep the frames before the one without a refresh, and the last of them was
+    /// late; count one that was late for want of its lead as in time.
+    #[test]
+    fn a_frame_that_is_not_measured_teaches_nothing() {
+        let frame = Duration::from_millis(3);
+        let (mut lead, refresh) = learned(frame);
+        let known = lead.lead;
+        lead.asked(at_once(0, false, refresh), refresh);
+        let start = lead.starts(false, None).expect("measured");
+        lead.asked(at_once(1, false, refresh), refresh);
+        assert_eq!(lead.starts(false, Some(REFRESH)), None);
+        let seen = refresh + REFRESH;
+        let next = lead.asked(at_once(1, false, seen), seen + REFRESH / 10);
+        assert!(next > Some(seen + REFRESH), "for the refresh after its own");
+        lead.asked(at_once(1, false, seen), seen + REFRESH / 2);
+        lead.took(start.ticket, frame);
+        assert_eq!(lead.lead, known);
+
+        let (mut lead, mut refresh) = learned(frame);
+        lead.unseen = Unseen {
+            steps: 5,
+            ..Unseen::default()
+        };
+        for _ in 0..4 * Unseen::TRIES {
+            // Asked for when its lead is over, and in the chain a refresh after it was due.
+            let now = refresh + REFRESH * 9 / 10;
+            let mut asked = at_once(0, false, refresh);
+            asked.wanted = Some(now);
+            assert!(lead.asked(asked, now) <= Some(now));
+            let start = lead.starts(false, Some(REFRESH)).expect("measured");
+            refresh += REFRESH;
+            lead.asked(at_once(1, false, refresh), refresh + REFRESH / 2);
+            lead.took(start.ticket, frame);
+            refresh += REFRESH;
+        }
+        assert_eq!(lead.unseen.steps, 5);
+    }
+
+    /// A frame whose time is told before the refresh it then misses is late all the same, as
+    /// one whose time is told after it.
+    /// Red-check: judge a frame as its time is told alone, and what a quick GPU tells teaches
+    /// nothing of the time that the compositor needs.
+    #[test]
+    fn a_frame_is_late_whenever_its_time_is_told() {
+        let frame = Duration::from_millis(3);
+        for told_first in [true, false] {
+            let (mut lead, refresh) = learned(frame);
+            let now = asks(&mut lead, 0, Some(refresh), None, refresh).expect("room");
+            asks(&mut lead, 0, Some(refresh), None, now);
+            let start = lead.starts(false, Some(REFRESH)).expect("measured");
+            if told_first {
+                lead.took(start.ticket, frame);
+            }
+            let missed = refresh + REFRESH;
+            lead.asked(at_once(1, false, missed), missed + REFRESH / 2);
+            assert!(lead.starts(false, Some(REFRESH)).is_some());
+            if !told_first {
+                lead.took(start.ticket, frame);
+            }
+            assert_eq!(lead.unseen.steps, 1, "told first: {told_first}");
+        }
+    }
+
+    /// What the renderer drew behind the window's frame is in the chain, and says nothing of
+    /// that frame.
+    /// Red-check: take the presents that are left for the frame's own, and it was late.
+    #[test]
+    fn a_present_of_the_renderers_own_makes_no_frame_late() {
+        let (mut lead, mut refresh) = learned(Duration::from_millis(3));
+        let known = lead.lead;
+        for _ in 0..8 {
+            let start = lead.asked(at_once(1, true, refresh), refresh);
+            assert!(start.is_some());
+            let ticket = lead.starts(false, Some(REFRESH)).expect("measured").ticket;
+            refresh += REFRESH;
+            // Its own present was seen, and the renderer's is next.
+            let later = refresh + REFRESH / 2;
+            lead.asked(at_once(1, true, refresh), later);
+            lead.took(ticket, Duration::from_millis(3));
+            refresh += REFRESH * 4;
+        }
+        assert_eq!(lead.lead, known);
+    }
+
+    /// What a window that wants its frame right away asks with.
+    fn at_once(presents: u32, drawn_between: bool, refreshed: Instant) -> Asked {
+        Asked {
+            chain: ChainState::Holds {
+                presents,
+                room: presents < 2,
+            },
+            refreshed: Some(refreshed),
+            left: Some(refreshed),
+            wanted: Some(refreshed),
+            drawn_between,
+        }
+    }
+
+    /// Where the wait may end late, a frame starts at once over an empty chain, and over one
+    /// present where it needs more than a refresh; never without room.
+    /// Red-check: start none over a present, and a window of long frames misses a refresh at
+    /// each step of a resize.
+    #[test]
+    fn a_frame_starts_early_where_its_wait_may_end_late() {
+        for (work, over_one) in [(3, false), (12, true)] {
+            let (mut lead, refresh) = learned(Duration::from_millis(work));
+            for (presents, early) in [(0, true), (1, over_one), (2, false)] {
+                lead.asked(at_once(presents, false, refresh), refresh);
+                assert_eq!(lead.starts_early(), early, "{work} ms over {presents}");
+            }
+        }
+    }
+
+    /// A chain without room for the frame is waited for, whatever the time, on a display
+    /// whose pace nobody knows too; and one that nobody can ask holds no frame back, nor does
+    /// that display.
+    /// Red-check: leave out the wait where no pace is known, and nothing ends it.
+    #[test]
+    fn a_frame_starts_with_room_alone() {
+        let now = Instant::now();
+        let mut lead = FrameLead::default();
+        assert_eq!(asks(&mut lead, 2, None, None, now), None);
+        assert!(lead.awaits_chain() && !lead.starts_early());
+        assert_eq!(
+            asks(&mut lead, 1, None, None, now),
+            Some(now),
+            "no pace is known"
+        );
+        assert!(lead.starts_early());
+        let (mut lead, refresh) = learned(Duration::from_millis(3));
+        let nobody_told = asks(&mut lead.clone(), 1, None, None, refresh);
+        assert!(nobody_told > Some(refresh + REFRESH), "its present is one");
+        let mut full = lead.clone();
+        assert_eq!(asks(&mut full, 2, Some(refresh), None, refresh), None);
+        assert!(full.awaits_chain());
+        assert!(asks(&mut lead, 1, Some(refresh), None, refresh) > Some(refresh));
+        assert!(!lead.awaits_chain(), "time alone ends the wait");
+        assert!(asks(&mut lead, 1, None, None, refresh) > Some(refresh));
+        assert!(lead.awaits_chain(), "a present that leaves it is a refresh");
+        let asked = Asked {
+            chain: ChainState::Unawaited,
+            refreshed: Some(refresh),
+            left: None,
+            wanted: None,
+            drawn_between: false,
+        };
+        assert_eq!(lead.asked(asked, refresh), Some(refresh));
     }
 }

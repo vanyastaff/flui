@@ -597,6 +597,10 @@ mod grid {
             self.inner.frames_settled_notify(frame);
         }
 
+        fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+            self.inner.frame_gpu_time_notify(time);
+        }
+
         fn tick_has_room(&self, interval: std::time::Duration) -> bool {
             self.inner.tick_has_room(interval)
         }

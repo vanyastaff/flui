@@ -3241,13 +3241,16 @@ fn an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it() {
 
 /// The GPU times the executor read back for a window's frames reach the
 /// runtime through the window's sink, under the epochs of the frames they
-/// timed, once a later frame of the window was rendered (ADR-0388).
+/// timed, once a later frame of the window was rendered (ADR-0388). The window is
+/// told of them too (ADR-0514).
 ///
 /// Red-check: keep `FrameSink::take_gpu_times`'s default on `SlotFrame` and
 /// the sink hands back nothing.
 #[test]
 fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
-    let (shared, slots, _wakes) = threaded_host();
+    let window = Arc::new(FakeWindow::new(1));
+    let target = Arc::clone(&window) as Arc<dyn flui_platform::SurfaceTarget>;
+    let (shared, slots, _wakes) = threaded_host_over(target, address(), None);
     let mut scene = TestScene::new(AT);
     let (first, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
@@ -3280,6 +3283,7 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
     );
     flui_runtime::sink::FrameSink::take_gpu_times(&mut frame, &mut times);
     assert_eq!(times.len(), 1, "each time is handed back once");
+    assert_eq!(window.gpu_times(), times, "and told once");
 }
 
 /// Raster counters with distinct non-zero counts and no timings.
