@@ -9,6 +9,7 @@ use flui_foundation::MemoryHolderKind;
 use flui_layer::DamageRect;
 use smallvec::SmallVec;
 
+use super::clip_stretch::{ClipStretch, clip_stretches};
 use super::run_clip::run_clip;
 use super::{
     DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, OpenPass, PipelineSet,
@@ -1584,11 +1585,18 @@ impl GpuReplay {
                     if let Some((kind, _)) = gradient_arena(run) {
                         self.replay_gradient_run(inputs, kind, run, &mut open, &mut state);
                     } else {
-                        // Under a clip of either form its draws name no shape.
-                        let unclipped = matches!(
-                            run_clip(open.device, segment, recorded),
-                            ClipForm::Unclipped | ClipForm::Scissor
-                        );
+                        let form = run_clip(open.device, segment, recorded);
+                        if form == ClipForm::Slot {
+                            for ClipStretch { draws, slots } in clip_stretches(segment, run) {
+                                let run = run.with_range(draws);
+                                self.replay_instanced_run(
+                                    inputs, &run, !slots, &mut open, &mut state,
+                                );
+                            }
+                            continue;
+                        }
+                        // Under no clip or a scissor its draws name no slot.
+                        let unclipped = form != ClipForm::Mask;
                         self.replay_instanced_run(inputs, run, unclipped, &mut open, &mut state);
                     }
                 }

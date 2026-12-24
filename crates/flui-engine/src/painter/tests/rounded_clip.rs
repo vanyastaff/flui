@@ -796,7 +796,8 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
         let covered = covered
             .map(|pixel| f64::from(pixel[0]) / 255.0)
             .sum::<f64>();
-        let area = 50.0 * 40.0 * scale * scale;
+        // The card without what its four corners leave out.
+        let area = (50.0 * 40.0 - (4.0 - std::f64::consts::PI) * 6.0 * 6.0) * scale * scale;
         assert!(
             (covered - area).abs() <= 0.02,
             "{covered:.3} pixels for an area of {area:.3} at {scale}"
@@ -860,57 +861,66 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
     }
 }
 
-/// A run without a rounded clip takes the pipeline whose shader holds none,
-/// beside a clipped run of its segment in the ordered pass too: the code of a
-/// clip slows a fill down even where it cuts nothing.
+/// A large fill without a rounded clip takes the pipeline whose shader holds
+/// none, beside a clipped card of its segment, in the ordered pass and in the
+/// one that tests depth: the code of a clip slows a fill down even where it cuts
+/// nothing. A small one is drawn with the clipped card, for a call costs more
+/// than its few pixels. The opaque page under them is neither: the depth pass
+/// draws it ahead of both, however large it is.
 ///
-/// Red-check: with the pipeline chosen by the segment, which has a clip, the
-/// second card takes the pipeline of the first.
+/// Red-check: with every draw of a run left to the pipeline of its clip, the
+/// large card takes the pipeline of the first; with `MAX_PLAIN_AREA` at zero the
+/// small one takes a pipeline of its own.
 #[test]
-fn an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip() {
+fn a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip() {
     use flui_foundation::geometry::Point;
 
-    let mut stage = Stage::new((96, 96));
-    let mut binds = |second: Option<RRect>| {
+    let mut stage = Stage::new((512, 400));
+    let mut binds = |tests_depth: bool, side: f64, clipped: bool| {
         stage
             .frame(|painter| {
-                // A path in the paint order keeps the segment out of early-Z.
-                let mut path = Path::new();
-                path.move_to(Point::new(2.0, 2.0));
-                path.line_to(Point::new(90.0, 40.0));
-                path.line_to(Point::new(20.0, 90.0));
-                path.close();
-                painter.draw_path(&path, &Paint::fill(Color::BLUE));
-                for (at, clip) in [
-                    (
-                        8.0,
-                        Some(RRect::from_rect_circular(
-                            Rect::from_xywh(8.0, 8.0, 30.0, 30.0),
-                            6.0,
-                        )),
-                    ),
-                    (40.0, second),
-                ] {
-                    painter.save();
-                    if let Some(clip) = clip {
-                        painter.clip_rrect(clip, Clip::AntiAlias);
-                    }
+                if tests_depth {
                     painter.draw_rect(
-                        Rect::from_xywh(at, at, 30.0, 30.0),
-                        &Paint::fill(Color::RED),
+                        Rect::from_xywh(0.0, 0.0, 512.0, 400.0),
+                        &Paint::fill(Color::WHITE),
                     );
+                } else {
+                    // Early-Z draws no path.
+                    let mut path = Path::new();
+                    path.move_to(Point::new(2.0, 2.0));
+                    path.line_to(Point::new(90.0, 40.0));
+                    path.line_to(Point::new(20.0, 90.0));
+                    path.close();
+                    painter.draw_path(&path, &Paint::fill(Color::BLUE));
+                }
+                for (left, side, clipped) in [
+                    (8.0, 30.0, true),
+                    (50.0, 30.0, true),
+                    (100.0, side, clipped),
+                ] {
+                    let card =
+                        RRect::from_rect_circular(Rect::from_xywh(left, 8.0, side, side), 6.0);
+                    painter.save();
+                    if clipped {
+                        painter.clip_rrect(card, Clip::AntiAlias);
+                    }
+                    painter.draw_rrect(card, &Paint::fill(Color::rgba(200, 0, 0, 200)));
                     painter.restore();
                 }
             })
-            .expect("two cards fit a frame")
+            .expect("three cards fit a frame")
             .work
             .pipeline_binds
     };
-    let clipped = binds(Some(RRect::from_rect_circular(
-        Rect::from_xywh(40.0, 40.0, 30.0, 30.0),
-        6.0,
-    )));
-    assert_eq!(binds(None), clipped + 1, "the second card binds its own");
+    for tests_depth in [false, true] {
+        for (side, own) in [(40.0, 0), (280.0, 1)] {
+            assert_eq!(
+                binds(tests_depth, side, false),
+                binds(tests_depth, side, true) + own,
+                "a card of {side} pixels a side, in the depth pass: {tests_depth}"
+            );
+        }
+    }
 }
 
 /// A draw of any kind, a group and a backdrop among them, is cut at its clip's

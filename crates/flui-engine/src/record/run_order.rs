@@ -10,10 +10,14 @@
 //! A run joins only the last run of its kind. The kind's instances therefore
 //! keep the order they were recorded in: joining moves no instance, and every
 //! range and offset into an arena stays as it was.
+//!
+//! What cuts a draw is mostly in the draw itself, a scissor and the slot it
+//! names, so runs under different clips join as well ([`cut_alike`]).
 
 use crate::{
     device::samples::SingleCoverage,
     record::{
+        clip_chain::ClipForm,
         command_ir::{DrawRun, DrawSegment, RecordedRun},
         ink::PixelBox,
     },
@@ -56,6 +60,8 @@ struct Latest {
     since: usize,
     /// Whether its draws share their pass ([`joins`]).
     joins: bool,
+    /// What its draws may change.
+    ink: PixelBox,
 }
 
 /// The scratch of [`Self::join`], kept between segments.
@@ -69,18 +75,24 @@ impl RunOrder {
     /// Joins each run of `segment` to the last run of its kind when it meets
     /// none of the runs drawn after that one, so the segment draws the same
     /// pixels in fewer runs.
-    ///
-    /// A segment early-Z has every batch for stays as recorded: that pass
-    /// draws each kind once by itself, whatever clips its runs are under, and
-    /// it tells which kinds must go first from the reach of each run alone.
     pub(crate) fn join(&mut self, segment: &mut DrawSegment) {
-        if !repeats_a_kind(&segment.runs) || segment.early_z_has_a_batch_for_all() {
+        debug_assert!(
+            segment
+                .runs
+                .iter()
+                .all(|run| run.clip.form() != ClipForm::Slot
+                    || matches!(run.kind, DrawRun::Shadow(_))
+                    || segment.draws_carry_a_slot(&run.kind)),
+            "BUG: a draw recorded under a chain of the form Slot carries it"
+        );
+        if !repeats_a_kind(&segment.runs) {
             return;
         }
         self.placed.clear();
         self.blocks.clear();
         let mut latest: [Option<Latest>; KINDS] = [None; KINDS];
         let mut kept = 0;
+        let mut moved = false;
         for index in 0..segment.runs.len() {
             let run = &segment.runs[index];
             let kind = kind_index(&run.kind);
@@ -90,30 +102,61 @@ impl RunOrder {
                 "BUG: a run kept a box its draws have outgrown"
             );
             let joins = joins(segment, &run.kind);
-            let joined = latest[kind].filter(|last| {
-                last.joins
-                    && joins
-                    && follows(&segment.runs[last.place], run)
-                    && self.apart_since(*last, ink)
+            let last = latest[kind].as_mut().filter(|last| {
+                let first = &segment.runs[last.place];
+                last.joins && joins && follows(first, run) && cut_alike(segment, first, run)
             });
-            let place = if let Some(last) = joined {
-                let (end, steps) = (run.kind.range().end, run.single_coverage_steps);
-                let first = &mut segment.runs[last.place];
-                first.kind = first.kind.with_range(first.kind.range().start..end);
-                first.single_coverage_steps += steps;
-                first.reach_further(Some(ink));
-                last.place
-            } else {
-                latest[kind] = Some(Latest {
-                    place: kept,
-                    since: self.placed.len(),
-                    joins,
-                });
-                segment.runs.swap(kept, index);
-                kept += 1;
-                kept - 1
-            };
-            self.place(Placed { ink, place });
+            if let Some(last) = last {
+                let joined = last.ink.union(ink);
+                if self.apart_since(*last, ink) {
+                    // Back to where the last of its kind is drawn.
+                    extend(&mut segment.runs, last.place, index, ink);
+                    last.ink = joined;
+                    let place = last.place;
+                    self.place(Placed { ink, place });
+                    continue;
+                }
+                if self.apart_since(*last, last.ink) {
+                    // The last of its kind goes on to where this run is drawn,
+                    // and leaves an empty run behind.
+                    extend(&mut segment.runs, last.place, index, ink);
+                    segment.runs.swap(last.place, index);
+                    segment.runs[last.place].kind = segment.runs[last.place].kind.with_range(0..0);
+                    moved = true;
+                    *last = Latest {
+                        place: kept,
+                        since: self.placed.len(),
+                        joins,
+                        ink: joined,
+                    };
+                    segment.runs.swap(kept, index);
+                    self.place(Placed {
+                        ink: joined,
+                        place: kept,
+                    });
+                    kept += 1;
+                    continue;
+                }
+            }
+            latest[kind] = Some(Latest {
+                place: kept,
+                since: self.placed.len(),
+                joins,
+                ink,
+            });
+            segment.runs.swap(kept, index);
+            self.place(Placed { ink, place: kept });
+            kept += 1;
+        }
+        if moved {
+            let mut held = 0;
+            for at in 0..kept {
+                if !segment.runs[at].kind.range().is_empty() {
+                    segment.runs.swap(held, at);
+                    held += 1;
+                }
+            }
+            kept = held;
         }
         segment.runs.truncate(&mut segment.budget, kept);
     }
@@ -154,6 +197,20 @@ impl RunOrder {
                 .iter()
                 .all(|run| run.place <= last.place || !run.ink.meets(ink))
         })
+    }
+}
+
+/// Gives the draws of the run at `next`, of `ink`, to the run at `last`.
+fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
+    let run = &runs[next];
+    let (end, steps) = (run.kind.range().end, run.single_coverage_steps);
+    let slot = has_a_slot(run).then(|| run.clip.clone());
+    let first = &mut runs[last];
+    first.kind = first.kind.with_range(first.kind.range().start..end);
+    first.single_coverage_steps += steps;
+    first.reach_further(Some(ink));
+    if let Some(clip) = slot {
+        first.clip = clip;
     }
 }
 
@@ -211,20 +268,40 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
     }
 }
 
-/// Whether `next` can extend `last`, a run of its kind: the same clip, the
-/// instances after its own, and no more single-coverage steps than one pass
-/// can count (ADR-0481 §2).
+/// Whether `next` can extend `last`, a run of its kind: the instances after its
+/// own, and no more single-coverage steps than one pass can count
+/// (ADR-0481 §2).
 fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
-    last.clip == next.clip
-        && last.kind.range().end == next.kind.range().start
+    last.kind.range().end == next.kind.range().start
         && usize::from(last.single_coverage_steps) + usize::from(next.single_coverage_steps)
             <= SingleCoverage::MAX_STEPS_PER_PASS
+}
+
+/// Whether one run can hold the draws of both: under one chain, or each under
+/// a chain its own scissor and slot are, so that no mask is read for either.
+/// The run then holds the chain of a draw with a slot, if it has one, which
+/// says that its draws are asked for theirs.
+fn cut_alike(segment: &DrawSegment, last: &RecordedRun, next: &RecordedRun) -> bool {
+    let in_its_draws = |run: &RecordedRun| match run.clip.form_through(segment.attachment_to_root) {
+        ClipForm::Unclipped | ClipForm::Scissor => true,
+        // A shadow has no slot.
+        ClipForm::Slot => !matches!(run.kind, DrawRun::Shadow(_)),
+        ClipForm::Mask => false,
+    };
+    last.clip == next.clip || (in_its_draws(last) && in_its_draws(next))
+}
+
+fn has_a_slot(run: &RecordedRun) -> bool {
+    run.clip.form() == ClipForm::Slot
 }
 
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::{Point, Rect};
-    use flui_painting::{paint::BlendMode, styling::Color};
+    use flui_painting::{
+        paint::{BlendMode, Path},
+        styling::Color,
+    };
 
     use super::{MAX_BLOCKS, RunOrder};
     use crate::{
@@ -233,7 +310,7 @@ mod tests {
         record::{
             budget::RecordingBudget,
             cache::{ChunkRecording, SpliceAmbient},
-            clip_chain::{ClipChain, ClipOp},
+            clip_chain::{ClipChain, ClipForm, ClipOp},
             clip_geometry::{ValidatedAffine, ValidatedClip},
             clip_slot::ClipSlot,
             command_ir::{
@@ -465,7 +542,7 @@ mod tests {
                 scissor,
                 index_start: index,
                 index_count: 3,
-                clip: ClipSlot::NONE,
+                clip: clip.slot().unwrap_or(ClipSlot::NONE),
                 single_coverage: SingleCoverage::NotNeeded,
             },
             clip,
@@ -721,25 +798,42 @@ mod tests {
     }
 
     /// Two paths apart, with a glyph apart from both between them, join under
-    /// one clip chain with one source-over blend, and stay as recorded under
-    /// two chains or where one of them takes another blend.
+    /// one clip chain, and under two where each is a scissor or a slot, which
+    /// the paths' batches name themselves. They stay as recorded where one of
+    /// them reads a mask or takes another blend.
+    ///
+    /// Red-check: with `cut_alike` true of a mask, the clip that is one joins.
     #[test]
-    fn a_run_joins_one_of_its_own_clip_and_blend() {
+    fn a_run_joins_one_whose_clip_is_in_its_draws_and_of_its_blend() {
         let open = ClipChain::default();
-        let clipped = open
-            .append(
-                ValidatedClip::rect(Rect::from_xywh(0.0, 0.0, 200.0, 200.0)).expect("a rect"),
-                ValidatedAffine::try_new(glam::DMat4::IDENTITY).expect("finite"),
+        let card = Rect::from_xywh(0.0, 0.0, 200.0, 200.0);
+        let under = |shape: ValidatedClip, angle: f64| {
+            let turned = glam::DMat4::from_rotation_z(angle);
+            open.append(
+                shape,
+                ValidatedAffine::try_new(turned).expect("finite"),
                 ClipOp::Intersect,
                 false,
                 &mut RecordingBudget::default_frame(),
             )
-            .expect("the link records");
-        for (blend, clip, runs) in [
-            (BlendMode::SrcOver, &open, 2),
-            (BlendMode::SrcOver, &clipped, 3),
-            (BlendMode::Plus, &open, 3),
+            .expect("the link records")
+        };
+        let rect = || ValidatedClip::rect(card).expect("a rect");
+        let (scissor, slot) = (under(rect(), 0.0), under(rect(), 0.3));
+        let mut triangle = Path::new();
+        triangle.move_to(Point::new(0.0, 0.0));
+        triangle.line_to(Point::new(200.0, 0.0));
+        triangle.line_to(Point::new(0.0, 200.0));
+        triangle.close();
+        let mask = under(ValidatedClip::path(&triangle, 8).expect("a path"), 0.0);
+        for (blend, clip, form, runs) in [
+            (BlendMode::SrcOver, &open, ClipForm::Unclipped, 2),
+            (BlendMode::SrcOver, &scissor, ClipForm::Scissor, 2),
+            (BlendMode::SrcOver, &slot, ClipForm::Slot, 2),
+            (BlendMode::SrcOver, &mask, ClipForm::Mask, 3),
+            (BlendMode::Plus, &open, ClipForm::Unclipped, 3),
         ] {
+            assert_eq!(clip.form(), form, "precondition");
             let mut segment = DrawSegment::new();
             record_path(
                 &mut segment,
@@ -751,7 +845,7 @@ mod tests {
             record(&mut segment, Draw::Glyph([20, 0, 8, 8]), None);
             record_path(&mut segment, [40.0, 0.0, 8.0, 8.0], None, blend, clip);
             RunOrder::default().join(&mut segment);
-            assert_eq!(segment.runs.len(), runs, "{blend:?} under {clip:?}");
+            assert_eq!(segment.runs.len(), runs, "{blend:?} under {form:?}");
         }
     }
 

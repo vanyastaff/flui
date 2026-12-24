@@ -951,6 +951,7 @@ impl GpuReplay {
 }
 
 mod batch_clips;
+mod clip_stretch;
 mod coverage;
 pub(super) mod early_z;
 pub(crate) mod ordered;

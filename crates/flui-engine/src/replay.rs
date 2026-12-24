@@ -1211,7 +1211,7 @@ mod tests {
         replay.glyph_bind_group = Some(dummy_bg.clone());
         replay.clips.segment_bindings.push(dummy_bg);
         replay.gradient_stops.dirty_for_test();
-        replay.early_z.reserve_run_bounds_for_test(128);
+        replay.early_z.reserve_scratch_for_test();
 
         replay.reclaim(&mut pool);
         assert_eq!(replay.clips.segment_bindings.len(), 0);
@@ -1221,6 +1221,6 @@ mod tests {
         );
         assert_eq!(replay.gradient_stops.cursor(), 0);
         assert_eq!(replay.gradient_stops.scratch_capacity(), 0);
-        assert_eq!(replay.early_z.run_bounds_capacity(), 0);
+        assert_eq!(replay.early_z.retained_scratch_capacity(), 0);
     }
 }
