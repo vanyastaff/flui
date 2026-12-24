@@ -10,12 +10,15 @@
 //!
 //! [`GpuResources::memory_holders`]: crate::resources::GpuResources::memory_holders
 
+use std::sync::Arc;
+
 use flui_foundation::EngineMemory;
 use flui_foundation::memory::MemoryPressureLevel;
 
 use super::FramePainter;
 use crate::resources::memory::{
     Evicted, MemoryClass, MemoryHolder, MemoryLedger, evict_aged, evict_class, evict_to,
+    evict_under_pressure,
 };
 
 impl FramePainter {
@@ -90,13 +93,12 @@ impl FramePainter {
     }
 
     /// What a frame's end owes the ledger, after its last submit: the glyph
-    /// atlas closes its frame (ADR-0480), and the memory pass runs unless the
+    /// atlas closes its frame (ADR-0511 §2), and the memory pass runs unless the
     /// turn runs it once for all its windows.
     pub(crate) fn end_frame_memory(&mut self) {
         self.draw_memory_closed = true;
-        // Once per frame and not per `render` pass: advancing mid-frame would
-        // let an earlier backdrop-filter pass's glyphs be evicted under a
-        // later pass.
+        // Once per frame and not per `render` pass: closed mid-frame, the
+        // tiles an earlier pass of it read could go under a later one.
         self.glyph_atlas.end_frame();
         if self.memory_pass_deferred {
             self.sweep_memory();
@@ -132,6 +134,7 @@ impl FramePainter {
             note_overrun(ledger, holders);
         });
         self.follow_eviction();
+        self.fit_glyph_pages();
     }
 
     /// Holds the budget at a chunk boundary of the frame being recorded.
@@ -186,7 +189,7 @@ impl FramePainter {
             self.with_holders(|ledger, holders| {
                 let _ = evict_class(ledger, holders, MemoryClass::Transient);
                 let half = ledger.budget() / 2;
-                let _ = evict_to(ledger, holders, half);
+                let _ = evict_under_pressure(ledger, holders, half);
             });
         } else {
             self.with_holders(|ledger, holders| {
@@ -203,6 +206,7 @@ impl FramePainter {
             self.overlay_marks.shrink();
         }
         self.follow_eviction();
+        self.fit_glyph_pages();
     }
 
     /// Releases the transient class, which the next frame refills, keeping
@@ -219,6 +223,7 @@ impl FramePainter {
         self.segment_pool.clear();
         self.overlay_marks.shrink();
         self.follow_eviction();
+        self.fit_glyph_pages();
     }
 
     /// Releases the retired charges whose submissions the device completed,
@@ -263,20 +268,42 @@ impl FramePainter {
         replay.reclaim(self.resources.layer_texture_pool_mut());
     }
 
-    /// What follows an eviction: a bind group over an evicted texture goes
-    /// now rather than at the next image draw, so it keeps no freed texture
-    /// alive. A kept recording over an evicted image or glyph stays in the
-    /// recording cache: its splice finds the generation it holds gone and
-    /// records again (ADR-0461 §3).
+    /// What follows an eviction: a bind group over an evicted image goes now
+    /// rather than at the next image draw, so it keeps no freed texture
+    /// alive. A kept recording over an evicted image or tile of glyphs stays
+    /// in the recording cache: its splice finds the generation it holds gone
+    /// and records again (ADR-0461 §3, ADR-0511 §4).
     fn follow_eviction(&mut self) {
-        self.replay
-            .gradient_stops
-            .release_glyph_pages_but(self.glyph_atlas.bindings());
         let cache = self.resources.texture_cache_mut();
         if cache.take_placements_gone() {
             self.replay
                 .retain_placed_image_bindings(self.resources.texture_cache());
         }
+    }
+
+    /// Gives a glyph page made smaller its smaller texture now, since no
+    /// frame may follow, and lets go of the bindings over the larger one.
+    ///
+    /// Between frames only: where the copies are refused or fault, the atlas
+    /// is emptied, and a frame being recorded names its texels. In a frame
+    /// the pages follow before its passes are encoded.
+    fn fit_glyph_pages(&mut self) {
+        if self.glyph_atlas.is_resized() {
+            let domain = Arc::clone(&self.domain);
+            let faults = domain.frame_errors().divert();
+            let sent = self.send_glyphs();
+            // The atlas is empty after either, which is what was asked for
+            // and more.
+            if let Some(fault) = faults.close() {
+                self.glyph_atlas.reset();
+                tracing::warn!(?fault, "the glyph pages were dropped instead of shrunk");
+            } else if let Err(refused) = sent {
+                tracing::warn!(%refused, "the glyph pages were dropped instead of shrunk");
+            }
+        }
+        self.replay
+            .gradient_stops
+            .release_glyph_pages_but(self.glyph_atlas.bindings());
     }
 }
 

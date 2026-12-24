@@ -2,6 +2,9 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
+- **Superseded-by:** [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  for what a rewound scope gives back in the glyph atlas in §1 only: the marks of the tiles it alone
+  read, whose age stays.
 - **Related:** [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
   (its context row on a non-finite rectangle states the rule this record changes),
   [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md)
@@ -246,8 +249,8 @@ warm walk of any depth asks the heap for nothing.
 - Registering a previously unregistered external texture redraws its owed bounds on the next
   frame without a scene change and never loops
   (`registering_a_missing_external_texture_redraws_its_owed_bounds`).
-- A rewound scope releases the glyph slots only it pinned this frame
-  (`a_rewound_chunk_releases_its_glyph_slot_pins`), and a faulting list inside a mesh surface's
+- A rewound scope releases the glyph tiles only it read this frame
+  (`a_rewound_chunk_releases_the_tiles_it_alone_read`), and a faulting list inside a mesh surface's
   subtree is left out while its sibling draws
   (`a_fault_inside_a_mesh_surface_is_left_out_and_its_sibling_draws`).
 - `rg` finds no `clip_frames`, `transform_scopes` or `followers` field in `crates/flui-engine`.

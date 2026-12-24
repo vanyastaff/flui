@@ -19,7 +19,9 @@ use crate::{
     executor::SlotId,
     painter::FramePainter,
     replay::scene3d::{SceneImageCache, UnlentCaches},
-    resources::memory::{MemoryClass, MemoryHolder, MemoryLedger, evict_class, evict_to},
+    resources::memory::{
+        MemoryClass, MemoryHolder, MemoryLedger, evict_class, evict_under_pressure,
+    },
 };
 
 /// Lends every slot's cache to `painter`; the cache of `drawing` is the one its frame
@@ -82,7 +84,7 @@ impl GpuContext {
             let holders: &mut [&mut dyn MemoryHolder] = &mut [caches];
             if level == MemoryPressureLevel::Moderate {
                 let half = ledger.budget() / 2;
-                let _ = evict_to(ledger, holders, half);
+                let _ = evict_under_pressure(ledger, holders, half);
             } else {
                 let _ = evict_class(ledger, holders, MemoryClass::Cache);
             }

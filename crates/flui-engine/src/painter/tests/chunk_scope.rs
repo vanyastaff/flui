@@ -581,14 +581,13 @@ fn left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others() {
     });
 }
 
-/// A rewound `ChunkScope` releases glyph slots that only the rewound list
-/// pinned this frame, while keeping pins held by an earlier sibling in the
-/// same frame (ADR-0463 §1).
+/// A rewound `ChunkScope` lets the tile of glyphs go that only its list read
+/// in the frame, and holds the one an earlier sibling read (ADR-0463 §1).
 ///
 /// Red-check: drop `self.glyph_atlas.release_scope()` in `rewind_to`, and the
-/// rewound list's glyph stays pinned for the rest of the frame.
+/// first rewound list's tile stays the frame's.
 #[test]
-fn a_rewound_chunk_releases_its_glyph_slot_pins() {
+fn a_rewound_chunk_releases_the_tiles_it_alone_read() {
     use flui_painting::FontCollection;
     use flui_painting::testing::colrv1_gradient_font;
     use flui_painting::typography::{TextSpan, TextStyle};
@@ -601,75 +600,41 @@ fn a_rewound_chunk_releases_its_glyph_slot_pins() {
     let style = TextStyle::new()
         .with_font_size(24.0)
         .with_font_family("ColrTest");
-    let sibling_para =
+    let kept =
         crate::tests::support::shaped_paragraph(&fonts, TextSpan::styled("A", style.clone()));
-    let faulted_para =
-        crate::tests::support::shaped_paragraph(&fonts, TextSpan::styled("B", style));
+    let faulted = crate::tests::support::shaped_paragraph(&fonts, TextSpan::styled("B", style));
 
     let _ = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
-        let ok_scope = painter.begin_list();
-        painter.glyph_atlas.log_slots();
-        painter.draw_paragraph(&sibling_para, Point::new(0.0, 0.0), Color::WHITE);
-        let sibling = painter
-            .glyph_atlas
-            .take_slot_log()
-            .expect("sibling glyphs logged");
-        let sibling_keys = painter.glyph_atlas.keys_of(&sibling);
-        assert!(
-            !sibling_keys.is_empty(),
-            "precondition: sibling glyph placed"
-        );
-        assert_eq!(ok_scope.finish(painter, None), None);
-        for key in &sibling_keys {
-            assert!(
-                painter.glyph_atlas.is_pinned_this_frame(*key),
-                "completed sibling's glyph stays pinned"
+        // (row, the list fails, whether its glyphs' tile is the frame's after)
+        for (row, fails, held) in [
+            ("a rewound list alone", true, false),
+            ("a list that is drawn", false, true),
+            ("a rewound list after it", true, true),
+        ] {
+            let scope = painter.begin_list();
+            if !fails {
+                painter.draw_paragraph(&kept, Point::new(0.0, 0.0), Color::WHITE);
+            }
+            painter.draw_paragraph(&faulted, Point::new(24.0, 0.0), Color::WHITE);
+            let keys = painter.glyph_atlas.placed_keys();
+            assert!(!keys.is_empty(), "{row}: precondition: a glyph placed");
+            let is_held = |painter: &FramePainter| {
+                keys.iter()
+                    .all(|key| painter.glyph_atlas.is_pinned_this_frame(*key))
+            };
+            assert!(is_held(painter), "{row}: held while the scope is open");
+            if fails {
+                painter
+                    .current_segment
+                    .budget
+                    .record_error(RecordError::Geometry(GeometryError::InvalidRadius));
+            }
+            assert_eq!(
+                scope.finish(painter, None).map(|fault| fault.kind),
+                fails.then_some(LayerFault::Geometry),
+                "{row}"
             );
-        }
-
-        let bad_scope = painter.begin_list();
-        painter.glyph_atlas.log_slots();
-        painter.draw_paragraph(&sibling_para, Point::new(0.0, 0.0), Color::WHITE);
-        painter.draw_paragraph(&faulted_para, Point::new(24.0, 0.0), Color::WHITE);
-        let bad = painter
-            .glyph_atlas
-            .take_slot_log()
-            .expect("faulted list's glyphs logged");
-        let faulted_only: Vec<_> = painter
-            .glyph_atlas
-            .keys_of(&bad)
-            .into_iter()
-            .filter(|key| !sibling_keys.contains(key))
-            .collect();
-        assert!(
-            !faulted_only.is_empty(),
-            "precondition: faulted list placed a distinct glyph"
-        );
-        for key in &faulted_only {
-            assert!(
-                painter.glyph_atlas.is_pinned_this_frame(*key),
-                "pinned while the scope is open"
-            );
-        }
-        painter
-            .current_segment
-            .budget
-            .record_error(RecordError::Geometry(GeometryError::InvalidRadius));
-        assert_eq!(
-            bad_scope.finish(painter, None).map(|fault| fault.kind),
-            Some(LayerFault::Geometry)
-        );
-        for key in &sibling_keys {
-            assert!(
-                painter.glyph_atlas.is_pinned_this_frame(*key),
-                "sibling's pin survives a later list's rewind"
-            );
-        }
-        for key in &faulted_only {
-            assert!(
-                !painter.glyph_atlas.is_pinned_this_frame(*key),
-                "rewound list's glyph pin is released for same-frame eviction"
-            );
+            assert_eq!(is_held(painter), held, "{row}: once it is finished");
         }
     });
 }

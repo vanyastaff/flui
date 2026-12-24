@@ -608,7 +608,7 @@ fn a_scaled_glyph_whose_gutter_meets_the_scissor_is_kept() {
         [1.0, 0.0, 0.0, 1.0],
         "precondition: the glyph takes the field route"
     );
-    // The slot's gutter is one texel on each side (`GUTTER_TEXELS`).
+    // The glyph's border is one texel on each side.
     let origin = [glyph.origin[0], glyph.origin[1]];
     let [x, y, width, height] = glyph.dst_rect;
     let bitmap = [x + 1.0, y + 1.0, width - 2.0, height - 2.0];

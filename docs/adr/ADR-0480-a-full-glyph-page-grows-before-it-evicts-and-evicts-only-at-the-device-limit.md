@@ -1,7 +1,10 @@
 # ADR-0480: A full glyph page grows before it evicts, and evicts only at the device limit
 
-- **Status:** Accepted (2026-12-17)
+- **Status:** Superseded (2026-12-24)
 - **Date:** 2026-12-17
+- **Superseded-by:** [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  for the whole record: a page is made of tiles that go whole, and gets smaller by moving them. The
+  order "grow before evicting" stays, stated there.
 - **Supersedes:**
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1's
   clause "An atlas entry ages by queue submission" for the glyph atlas only (the submission stamp
@@ -118,7 +121,7 @@ the next submit, after every submission that read them.
   the old 16 MiB texture until the submissions that read it finish, the old 16 MiB shadow while
   it is copied, and wgpu's 16 MiB staging copy of the old square, as flutter#195743 records for
   Impeller's atlas. Compaction, which Skia's `compact` does, is not built
-  ([gaps](../gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
+  ([ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md) §5).
 - Bad, because at the limit eviction frees glyphs one at a time on a shelf allocator: shelves keep
   their heights while a later shelf holds a glyph the current frame drew, so evicting every
   earlier glyph can leave no shelf tall enough for a large one. The glyph is dropped, the
@@ -130,7 +133,7 @@ the next submit, after every submission that read them.
 - Bad, because a font-source switch (`FramePainter::select_font_source`, ordinary text against a
   development scene plugin's lent scene) replaces the atlas for every window and retires every
   recording; a plugin window drawn beside ordinary windows does so on every alternation
-  ([gaps](../gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
+  ([ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md) §6).
 - Neutral, because the recency order a page brings to its limit dates a glyph by the last frame
   that recorded it, not the last that spliced it, save for the recordings the frame that filled
   the page had spliced by then: an idle window's
@@ -228,7 +231,7 @@ the next submit, after every submission that read them.
 - Skia's `compact` ages a plot only over flushes in which the atlas was used, so a blinking
   cursor does not age out every glyph between blinks; counted that way, a page whose text stopped
   drawing does not age while no text draws and keeps its memory. The compaction FLUI owes weighs
-  that ([gaps](../gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
+  that ([ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md) §5).
 - A kept recording checks the generation of each glyph slot it names (ADR-0461 §3, after Skia's
   plot generations), so an eviction retires only the recordings that name the evicted glyphs, and
   option 3's cost is a rasterization and those recordings.

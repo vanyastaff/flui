@@ -182,14 +182,8 @@ fn square_holds((x, y, side): (u32, u32, u32), at: (u32, u32)) -> bool {
 /// draw has no clip, or one of four rectangles, or, where its kind has a slot
 /// in every pass, a rounded clip of its own.
 fn random_draws(seed: u64, count: usize, kinds: &[Kind]) -> Vec<Draw> {
-    // xorshift64: the same scene on every run.
-    let mut state = seed;
-    let mut below = |bound: u32| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % u64::from(bound)) as u32
-    };
+    let mut numbers = crate::tests::support::Numbers::new(seed);
+    let mut below = |bound| numbers.below(bound);
     (0..count)
         .map(|_| {
             let side = 2 * (3 + below(4));

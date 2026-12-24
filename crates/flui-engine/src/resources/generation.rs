@@ -1,29 +1,27 @@
 //! Which placement of an entry's texels a recording or a binding was made
-//! against (ADR-0461 §3).
+//! against (ADR-0461 §3, ADR-0511 §4).
 //!
-//! An image entry, an image atlas page and a glyph slot each carry the
-//! [`Generation`] their holder minted when it placed them. Whatever can change
-//! their texels (an eviction, a re-placement by an atlas's own LRU, an atlas
-//! reset, a page made after another went) places them again under a new one,
-//! and a page that grows keeps every slot's. A recording stores the generation
-//! of each image and glyph it names, and its splice compares each with its
-//! holder's, or, while no glyph page can evict, the [`PageGeneration`] of the
-//! glyph pages for all its glyphs at once: the same generation names the same
-//! texels. A binding is kept under the generation of the texture it binds, so
-//! a binding of an evicted texture is never taken for its successor.
+//! An image entry, an image atlas page and a tile of a glyph page each carry
+//! the [`Generation`] their holder minted when it placed them. Whatever can
+//! change their texels (an eviction, a move within an atlas, an atlas reset,
+//! a page made after another went) places them again under a new one, and a
+//! page that grows keeps them. A recording stores the generation of each
+//! image and of each tile it names, and its splice compares each with its
+//! holder's: the same generation names the same texels. A binding is kept
+//! under the generation of the texture it binds, so a binding of an evicted
+//! texture is never taken for its successor.
 
 use std::num::NonZeroU64;
 
 use flui_foundation::{IdExhausted, IdMint};
 
-/// One placement of an entry's texels: an image entry or a glyph slot.
+/// One placement of an entry's texels: an image entry or a tile of glyphs.
 /// Minted only by a [`GenerationMint`], so two placements of one holder
 /// never share one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Generation(NonZeroU64);
 
-/// An atlas's page: the texture of one image atlas page, or the glyph
-/// atlas's pages from one reset to the next. A page made after another went
+/// The texture of one image atlas page. A page made after another went
 /// answers a new one. A type of its own, so a page's generation is never
 /// taken for the generation of an entry placed on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

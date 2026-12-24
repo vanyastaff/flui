@@ -2128,8 +2128,9 @@ fn rows_of_background_and_label_draw_each_kind_once() {
             .pipeline_binds(2)
             .bind_group_binds(2)
             .draws(2)
-            .texture_creations(1)
-            .bind_group_creations(1)
+            // The glyph page's texture beside the pass's depth, and its group.
+            .texture_creations(2)
+            .bind_group_creations(2)
             .uploaded_bytes(gpu.uploaded_bytes),
         "one Early-Z content pass with folded clear: all opaque row backgrounds in 1 draw + all labels in 1 draw"
     );
@@ -2177,7 +2178,8 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
     // Each rect binds the empty group 1 and the circle after it, which finds
     // it bound, binds no group: without that group the frame binds three
     // groups fewer (10), and binding it for each circle too binds three more.
-    // The rounded clip is each draw's slot: no mask, no pass and no texture of its own.
+    // The rounded clip is each draw's slot: no mask, no pass and no texture of its own. The
+    // texture is the glyph page's.
     let gpu = capture.counters().gpu;
     assert_eq!(
         gpu,
@@ -2186,7 +2188,8 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
             .pipeline_binds(9)
             .bind_group_binds(13)
             .draws(9)
-            .bind_group_creations(2)
+            .texture_creations(1)
+            .bind_group_creations(3)
             .uploaded_bytes(gpu.uploaded_bytes),
         "a rect after a label binds the empty group 1 of the clipped shape layout"
     );

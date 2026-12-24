@@ -92,9 +92,9 @@ unchecked arithmetic. Compile-fail consumer cases establish that a struct
 literal or direct field mutation cannot bypass construction.
 
 Existing raster determinism and recorded bitmap oracles use read-only accessors.
-The engine's atlas growth case (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`)
-shows a grow keeps every slot's texels and rasterizes no glyph, and
-`glyphs_placed_before_a_page_grows_draw_after_it` draws them from the grown texture.
+The engine's atlas growth case (`a_page_that_grows_moves_no_glyph_and_sends_no_texel_again`)
+shows a grow keeps every slot and rasterizes no glyph, and
+`text_drawn_before_and_after_its_page_grows_is_the_same` draws them from the grown texture.
 Malformed bitmap cases belong at the constructor boundary because a safe
 rasterizer can no longer return one. Execution and production-control results
 are recorded in the task's validation report; this decision asserts no measured

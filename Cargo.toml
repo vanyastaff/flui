@@ -515,9 +515,8 @@ zip = { version = "9.0.4", default-features = false }
 
 # === Engine-specific dependencies (NOT in workspace) ===
 # These are ONLY used in flui-engine:
-# - etagere (glyph atlas packing)
+# - etagere (image atlas packing)
 # - lyon (tessellation)
-# - guillotiere (texture atlas)
 
 
 # NETWORKING - the built-in HTTP client (ADR-0280)

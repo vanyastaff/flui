@@ -22,6 +22,24 @@ use flui_foundation::sync::CrossThreadMutex;
 #[cfg(feature = "testing")]
 use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
 
+/// The same numbers on every run, for a test over random input (xorshift64).
+pub(crate) struct Numbers(u64);
+
+impl Numbers {
+    /// The numbers of `seed`, which is not zero.
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// The next one, below `bound`.
+    pub(crate) fn below(&mut self, bound: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % u64::from(bound)) as u32
+    }
+}
+
 /// `text` laid out left to right without a width limit over `fonts` and
 /// shaped as the public paint records it: the paragraph a scene hands the
 /// engine.
@@ -92,6 +110,29 @@ pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
 pub(crate) fn noop_device_and_queue_with(
     features: wgpu::Features,
 ) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_described(&wgpu::DeviceDescriptor {
+        required_features: features,
+        ..Default::default()
+    })
+}
+
+/// A `Backends::NOOP` device and queue whose textures are at most `limit`
+/// texels a side, so what grows to the limit reaches it soon.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue_of_limit(limit: u32) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_described(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: limit,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
+#[cfg(feature = "testing")]
+fn noop_device_and_queue_described(
+    descriptor: &wgpu::DeviceDescriptor<'_>,
+) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,
         backend_options: wgpu::BackendOptions {
@@ -103,11 +144,8 @@ pub(crate) fn noop_device_and_queue_with(
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("noop adapter");
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: features,
-        ..Default::default()
-    }))
-    .expect("noop device");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(descriptor)).expect("noop device");
     (Arc::new(device), Arc::new(queue))
 }
 

@@ -131,7 +131,7 @@ fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
     rig.scene = super::tests::one_chunk_scene();
     let path = draw.path();
     // Warm with the same kind of draw: a lent scene serves the fonts it
-    // carries, and the painter's switch to them replaces its glyph atlas.
+    // carries, whose glyphs are a source of their own in the atlas.
     for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
         let (answered, _) = draw.run(&mut rig);
         answered.expect("a warm draw draws");

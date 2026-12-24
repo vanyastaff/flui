@@ -193,8 +193,7 @@ paint or `SVG ` glyph reads it (ADR-0476 §1), and none for a shadow.
 - `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place` holds with a `COLR`
   glyph ending its string, whose edge sets the ink box.
 - `an_unplaced_colour_glyph_draws_its_field_image`: pixel for pixel the moving frame's image, with
-  `color_glyphs_unplaced` at 1; `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`
-  and `an_unplaced_count_outlives_the_atlas_a_font_source_replaces`.
+  `color_glyphs_unplaced` at 1; `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`.
 - `the_face_names_its_color_glyphs` and `a_color_image_lies_where_its_raster_lies`
   (`flui-painting`).
 
