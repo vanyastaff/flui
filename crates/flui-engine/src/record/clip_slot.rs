@@ -1,9 +1,11 @@
-//! The rounded shape a draw carries in its clip slot, in the form its shader
-//! reads (`shaders/include/clip_shape.wgsl`, ADR-0489).
+//! The shape a draw carries in its clip slot, a box of round or square corners,
+//! in the form its shader reads (`shaders/include/clip_shape.wgsl`, ADR-0489).
 
 use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
 use glam::{DMat4, DVec2, Vec2Swizzles, dvec2};
+
+use crate::record::clip_contour::on_grid;
 
 /// One rounded box, or [`ClipSlot::NONE`]: an entry of a segment's clip table,
 /// and the uniform of a path batch.
@@ -236,9 +238,19 @@ impl ClipSlot {
         let (first, last) = (centre - half, centre + half);
         let [top_left, top_right, bottom_right, bottom_left] = radii;
         let turn = |from: f64, to: f64| from.midpoint(to) as f32;
+        let sides = if hard {
+            let [along_first, along_second] =
+                [0, 1].map(|at| hard_sides(first[at], last[at], axes[at]));
+            [
+                [along_first[0], along_second[0]],
+                [along_first[1], along_second[1]],
+            ]
+        } else {
+            [first.as_vec2().to_array(), last.as_vec2().to_array()]
+        };
         let slot = Self {
-            first: first.as_vec2().to_array(),
-            last: last.as_vec2().to_array(),
+            first: sides[0],
+            last: sides[1],
             radii_x: radii.map(|corner| corner.x as f32),
             radii_y: radii.map(|corner| corner.y as f32),
             axes: [
@@ -306,9 +318,90 @@ impl ClipSlot {
     }
 }
 
+/// The coordinates a hard shape's sides at `first` and `last` along `axis` are
+/// held at, for a shader that counts a centre on a side as inside.
+///
+/// The centre of a pixel on a side belongs to the shape right of the side, and
+/// on a level one to the shape below it, as a scissor and a mask have it
+/// ([`held_pixels`](crate::record::clip_chain::held_pixels)). Of the two sides
+/// the one that leaves its centres out moves to the next `f32` inward. Both
+/// shapes beside a line, under one transform, round it to one `f32` and ask one
+/// coordinate of a centre, so exactly one of them holds it, at any angle and as
+/// far out as a pixel has one. Along the screen's own axes that coordinate is exact,
+/// and rounding the side towards the centres that lie past it keeps the answer
+/// of the `f64`, which is a scissor's. Along others it is an `f32` product, and
+/// a mask beside the shape may tell a centre within that rounding the other way.
+fn hard_sides(first: f64, last: f64, axis: DVec2) -> [f32; 2] {
+    /// A slope that leaves the grid of [`on_grid`] by less than a step over a
+    /// thousand pixels: a level side.
+    const LEVEL: f64 = 1e-9;
+
+    let sides = on_grid(dvec2(first, last));
+    let ahead = if axis.x.abs() > LEVEL { axis.x } else { axis.y };
+    if ahead > 0.0 {
+        // `first <= at` and `at < last`.
+        [up(sides.x), -next_past(-up(sides.y))]
+    } else {
+        // `first < at` and `at <= last`.
+        [next_past(down(sides.x)), down(sides.y)]
+    }
+}
+
+/// The next `f32` past `side` that a shader tells from it: past 0 the first
+/// normal one, since a device may flush the subnormal ones to 0.
+fn next_past(side: f32) -> f32 {
+    if side == 0.0 {
+        f32::MIN_POSITIVE
+    } else {
+        side.next_up()
+    }
+}
+
+/// The least `f32` that is not less than `at`.
+fn up(at: f64) -> f32 {
+    let near = at as f32;
+    if f64::from(near) < at {
+        near.next_up()
+    } else {
+        near
+    }
+}
+
+/// The greatest `f32` that is not more than `at`.
+fn down(at: f64) -> f32 {
+    -up(-at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A side that leans by what a sine rounds off faces where a level one does.
+    ///
+    /// Red-check: with the slope told by its sign alone, the leaning side opens
+    /// the other end.
+    #[test]
+    fn a_side_that_leans_by_a_rounding_is_level() {
+        let level = hard_sides(2.5, 6.5, dvec2(0.0, 1.0));
+        assert_eq!(level, [2.5, 6.5_f32.next_down()]);
+        let sine = std::f64::consts::PI.sin();
+        assert_eq!(hard_sides(2.5, 6.5, dvec2(-sine, 1.0)), level);
+        let turned = hard_sides(2.5, 6.5, dvec2(sine, -1.0));
+        assert_eq!(turned, [2.5_f32.next_up(), 6.5]);
+    }
+
+    /// The open end of a side through the origin is no subnormal, which a
+    /// device may read as 0: the centres on the side would be on both ends.
+    ///
+    /// Red-check: with the next `f32` past 0 taken as it is, the open ends are
+    /// 1.4e-45 from it.
+    #[test]
+    fn a_side_through_the_origin_is_open_by_a_normal_number() {
+        let ahead = hard_sides(-6.5, 0.0, dvec2(1.0, 0.0));
+        assert_eq!(ahead, [-6.5, -f32::MIN_POSITIVE]);
+        let back = hard_sides(0.0, 6.5, dvec2(-1.0, 0.0));
+        assert_eq!(back, [f32::MIN_POSITIVE, 6.5]);
+    }
 
     /// A slot holds a box a shader can measure: one whose sides squared stay
     /// within an `f32`, and one with an area. A mask answers for the rest.

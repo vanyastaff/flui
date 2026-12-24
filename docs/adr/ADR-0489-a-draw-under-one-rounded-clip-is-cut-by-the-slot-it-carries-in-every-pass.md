@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-23)
 - **Date:** 2026-12-23
 - **Supersedes:** [ADR-0102](ADR-0102-immutable-geometric-clip-composition.md) §3 for the lattice
-  as the coverage of a draw under one rounded leaf only
+  as the coverage of a draw, or of a group's composite, under one leaf only
 - **Supersedes:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   §3 for which clipped runs the early-Z pass admits only
 - **Superseded-by:** [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md)
@@ -12,7 +12,9 @@
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the draws that
   isolate their coverage)
 - **Revised:** 2026-12-23: the coverage a slot gives, the coordinates it holds and which chains take a
-  mask, rewritten for a shader that takes the shape once a pixel in place of four times
+  mask, rewritten for a shader that takes the shape once a pixel in place of four times; and which
+  rectangles a scissor and a slot hold, and the form of a group's composite, which read a mask for
+  every clip
 - **Sources:** `google/skia@0442877 src/gpu/graphite/ClipStack.cpp:1758`
   (`ClipStack::visitClipStackForDraw`: one rectangle or circular rounded rectangle a draw is
   evaluated in its shader, and an atlas mask holds the rest); `servo/webrender@e1c924e
@@ -62,12 +64,12 @@ extends, so a chain answers from its last link:
 | Form | Chain |
 |---|---|
 | `Unclipped` | no link |
-| `Scissor` | hard upright rectangles on whole root pixels, which the draw's scissor is |
-| `Slot` | the same, and one intersecting rounded rectangle or superellipse that has a slot (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`) |
+| `Scissor` | rectangles that stand upright, a quarter turn and its rounding included, and leave each pixel whole, which the draw's scissor is: a hard one keeps the pixels whose centre it holds, wherever its edges stand, and an antialiased one has them all between two pixels (`held_pixels`) |
+| `Slot` | the same, and one other intersecting shape that has a slot: a rounded rectangle or a superellipse (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`), or a rectangle that is turned or ends inside a pixel, as one of square corners |
 | `Mask` | every other |
 
-The state stack holds the slot of the innermost rounded shape, so a draw recorded under a chain of
-the form `Slot` carries one, and one under a chain of the form `Mask` carries none
+The state stack holds the slot of the innermost shape a scissor is not, so a draw recorded under a
+chain of the form `Slot` carries one, and one under a chain of the form `Mask` carries none
 (`GpuStateStack::active_clip`).
 
 A clip repeated over itself, a rounded card inside a `Material` of its shape, adds no link: being
@@ -76,16 +78,34 @@ inside a shape twice is being inside it once, so the chain keeps its form (`Clip
 **The form of a run** (`run_clip`, `replay/flush/run_clip.rs`) is its chain's, and `Mask` where
 the run's pass cannot read it: a shadow, whose instances have no slot; a run that isolates its
 coverage (ADR-0103), which mixes by the mask; and a segment whose attachment maps to the root by
-more than the identity, which ADR-0102 §3 allows and no recording makes yet, since scissors and
-slots are in root pixels. The early-Z pass, the ordered pass, its passes
+more than the identity (`ClipChain::form_through`), which ADR-0102 §3 allows and no recording makes
+yet, since scissors and slots are in root pixels. The early-Z pass, the ordered pass, its passes
 of four samples and the runs between coverage operations all ask this function. Only runs of the
 form `Mask` resolve one, over the pixels those runs write.
+
+**The form of a group's composite** (`GpuReplay::composite_group_texture`, `replay/composite.rs`) is
+the chain it owns (ADR-0102 §4), asked the same way. The composite is one quad, so it is cut to the
+whole pixels the chain can leave a part of (`ClipChain::root_pixels`), which is all a chain of the
+form `Scissor` needs, and under one of the form `Slot` it names the slot in a clip table of its own.
+A composite that reads its destination, as an advanced blend does and as `Clear`, `Src` and `DstIn`
+do under an antialiased clip, takes the mask, which its shader mixes by. Layers of an opacity, a
+blend or a filter, backdrop filters, path shadows and 3D scenes composite through this one function.
 
 **The slot** (`ClipSlot`, `record/clip_slot.rs`, `shaders/include/clip_shape.wgsl`) holds the box of
 the shape in pixels along the shape's own two axes, worked out once a clip in `f64`: the coordinate
 of each side, the radii of each corner, and how both coordinates change by a pixel of the screen. A
 fragment then finds its place by two dot products, with no inverse and no derivative, and a side in
 view is held to a thousandth of a pixel however large the shape is and however far its centre.
+
+Of the two sides of a hard slot along an axis one holds the centres that lie on it and the other does
+not: a centre belongs to the shape right of a side, and below a level one, as a scissor and a mask
+have it (`hard_sides`). The slot says which by the `f32` it names, the side's own or the next one
+inward, so the shader compares both the same way, in a corner as beside one. It asks at the pixel's
+centre itself, not at the interpolated position, which is a few `f32` off. Two hard clips of one
+transform that share a side then share no pixel and leave none out, at any angle and in any place of
+a target. Along the screen's axes the answer is a scissor's and a mask's to the last bit. Along
+others a coordinate is an `f32` product, and a mask beside the slot may give a centre within that
+rounding of the side, some ten thousandths of a pixel, to the other shape.
 
 **Coverage** (`clipShapeCoverage`, `shaders/include/clip.wgsl`) runs at every pixel of a clipped
 draw, most of them inside the shape, so its cost is fill rate and it takes the shape once a pixel:
@@ -149,14 +169,18 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   pixel's coverage from a clip to its own shape, as it stood from the mask.
 - Bad, because a fragment program and an image shader draw outside segments and still read a mask
   ([gaps](../gaps.md)).
-- Neutral, because composites of a group (ADR-0102 §4) read the mask: a group's clip is its
-  composite's, and there is one a group.
+- Bad, because the composite of a group that reads its destination, for its blend or for the sake of
+  its coverage, still takes a mask under a slot's shape, and so does a backdrop turned under another
+  clip, whose own box is a second shape.
 
 ### Confirmation
 
 - `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`
-  (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back nine kinds of draws under
-  five clips, at rest and turned, against their contours, and counts the masks.
+  (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back eleven kinds of draws, a group
+  and a backdrop among them, under six clips, at rest, turned and in a zoom, against their contours,
+  and counts the masks. `clip_layers_read_back_as_the_clip_contract_specifies`
+  (`src/tests/clip_layer_readback.rs`) holds a group in a group under one slot, and the blends that
+  read their destination.
 - `a_chain_is_cut_by_what_its_draws_carry` (`crates/flui-engine/src/record/state_stack.rs`) holds
   the table above, in every order of links, and that a draw under `Slot` carries one;
   `a_rounded_clip_installs_the_slot_of_its_shape` holds which shapes have a slot.

@@ -206,7 +206,7 @@ impl ClipContours {
 }
 
 /// `at` on the [`GRID`]. A coordinate too large to have a fraction stays.
-fn on_grid(at: DVec2) -> DVec2 {
+pub(crate) fn on_grid(at: DVec2) -> DVec2 {
     // The sum has no negative zero, which is another key.
     (at / GRID).round() * GRID + DVec2::ZERO
 }

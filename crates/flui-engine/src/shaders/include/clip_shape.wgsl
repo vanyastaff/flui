@@ -1,4 +1,5 @@
-/// The rounded shape that cuts a draw (`record::clip_slot::ClipSlot`).
+/// The shape that cuts a draw, a box of round or square corners
+/// (`record::clip_slot::ClipSlot`).
 ///
 /// It is measured in pixels along its own two axes: a coordinate of a point is
 /// how many pixels it lies from a line of that axis through the origin of the

@@ -3021,6 +3021,12 @@ fn external_straight_linear_filtering_has_no_halo() {
     }
 }
 
+/// A clip that covers the pixels of its corners in part. A rectangle would not
+/// do: at rest it lies on whole pixels, and a clip there has no soft edge.
+fn soft_clip() -> flui_foundation::geometry::RRect {
+    flui_foundation::geometry::RRect::from_rect_circular(Rect::from_xywh(8.0, 0.0, 16.0, 32.0), 6.0)
+}
+
 /// A device without dual-source blending refuses unsupported direct coverage
 /// instead of publishing wrong pixels, and the same public painter recovers.
 fn featureless_direct_aa_refusal_recovers() {
@@ -3048,7 +3054,7 @@ fn featureless_direct_aa_refusal_recovers() {
         (32, 32),
     );
     painter.begin_frame().expect("refusal frame begins");
-    painter.clip_rect(Rect::from_xywh(8.25, 0.0, 16.0, 32.0), Clip::AntiAlias);
+    painter.clip_rrect(soft_clip(), Clip::AntiAlias);
     painter.draw_rect(
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::BLUE)
@@ -3078,6 +3084,14 @@ fn featureless_direct_aa_refusal_recovers() {
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
+    // At rest an antialiased rectangle lies on whole pixels: nothing to refuse.
+    painter.clip_rect(Rect::from_xywh(8.25, 0.0, 16.0, 32.0), Clip::AntiAlias);
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        &Paint::fill(Color::BLUE)
+            .with_anti_alias(false)
+            .with_blend_mode(BlendMode::Clear),
+    );
     let mut next = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut next)
@@ -3085,7 +3099,10 @@ fn featureless_direct_aa_refusal_recovers() {
     painter.submit_encoder(next).expect("next frame submits");
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
-    assert_eq!(pixel_at(&pixels, 32, 8, 16), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 32, 7, 16), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 32, 8, 16), [0; 4]);
+    assert_eq!(pixel_at(&pixels, 32, 23, 16), [0; 4]);
+    assert_eq!(pixel_at(&pixels, 32, 24, 16), [0, 255, 0, 255]);
 }
 
 /// A device that binds two uniform buffers a fragment stage draws under a
@@ -3281,7 +3298,7 @@ fn limited_mrt_coverage_refusal_recovers() {
         assert_eq!(pixel_at(&frame, 32, 16, 16), expected);
         if color == Color::RED {
             painter.begin_frame().expect("clipped frame begins");
-            painter.clip_rect(Rect::from_xywh(8.25, 0.0, 16.0, 32.0), Clip::AntiAlias);
+            painter.clip_rrect(soft_clip(), Clip::AntiAlias);
             painter.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
                 &Paint::fill(Color::BLUE)

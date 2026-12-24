@@ -1,4 +1,4 @@
-//! The distinct rounded shapes the draws of a segment are cut by.
+//! The distinct shapes the draws of a segment are cut by.
 //!
 //! An instance names its clip by an index into its segment's table instead of
 //! carrying the 80 bytes of a [`ClipSlot`]. Entry 0 is always
@@ -11,7 +11,8 @@ use crate::record::clip_slot::ClipSlot;
 /// bytes, under the 16 KiB every WebGPU and WebGL2 device binds a uniform of.
 pub(crate) const MAX_SEGMENT_CLIPS: usize = 64;
 
-/// The bytes of `array<ClipShape, 64>`, which the shaders read whole.
+/// The bytes of `array<ClipShape, 64>`, which the shaders declare. A binding is
+/// that long, and holds as many entries as the segment names.
 pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 =
     (MAX_SEGMENT_CLIPS * std::mem::size_of::<ClipSlot>()) as u64;
 

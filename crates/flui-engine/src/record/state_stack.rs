@@ -13,7 +13,8 @@
 use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 
 use crate::pixel_space::RootRect;
-use crate::record::clip_chain::ClipForm;
+use crate::record::clip_chain::{ClipForm, ClipOp, held_pixels};
+use crate::record::clip_geometry::{ValidatedAffine, ValidatedClip};
 use crate::record::clip_slot::ClipSlot;
 use crate::record::ctm::Ctm;
 
@@ -46,7 +47,7 @@ pub(crate) struct GpuStateStack {
     /// `None` means no axis-aligned scissor clip is active.
     current_scissor: crate::record::command_ir::ScissorRect,
 
-    /// The slot of the innermost rounded clip around a draw recorded now,
+    /// The slot of the innermost clip no scissor holds around a draw recorded now,
     /// [`ClipSlot::NONE`] without one ([`Self::active_clip`]).
     sdf_clip: ClipSlot,
 
@@ -138,15 +139,24 @@ impl GpuStateStack {
         std::mem::take(&mut self.clip_opened)
     }
 
+    /// The transform in force as a link of the chain holds it: a slot made from
+    /// it is the one [`ClipForm::slot_of`](crate::record::clip_chain::ClipForm::slot_of)
+    /// answers for that link.
+    fn clip_mapping(&self) -> glam::DMat4 {
+        let in_force = *self.ctm.draw();
+        ValidatedAffine::try_new(in_force).map_or(in_force, ValidatedAffine::matrix)
+    }
+
+    /// Links `shape` under the transform in force, which it answers.
     pub(crate) fn append_clip(
         &mut self,
-        shape: crate::record::clip_geometry::ValidatedClip,
-        op: crate::record::clip_chain::ClipOp,
+        shape: ValidatedClip,
+        op: ClipOp,
         hard: bool,
         budget: &mut crate::record::budget::RecordingBudget,
-    ) -> Result<(), crate::record::command_ir::RecordError> {
+    ) -> Result<ValidatedAffine, crate::record::command_ir::RecordError> {
         self.clip_opened = true;
-        let affine = crate::record::clip_geometry::ValidatedAffine::try_new(*self.ctm.draw())
+        let affine = ValidatedAffine::try_new(*self.ctm.draw())
             .map_err(crate::record::command_ir::RecordError::Geometry)?;
         self.current_clip_chain = self.current_clip_chain.append_pooled(
             shape,
@@ -156,7 +166,7 @@ impl GpuStateStack {
             budget,
             &mut self.clip_pool,
         )?;
-        Ok(())
+        Ok(affine)
     }
 
     pub(crate) fn recycle_frame_clips(&mut self) {
@@ -522,50 +532,38 @@ impl GpuStateStack {
     // Clip mutators
     // =========================================================================
 
-    /// Set an axis-aligned scissor clip, intersecting with any existing one.
+    /// A rectangle clip of content (ADR-0425 §4): its link, and for an
+    /// intersection what its draws are cut by, both made from one rectangle.
+    /// On a `Direct` grid that is `rect` with its edges on the grid.
+    ///
+    /// Where the rectangle leaves whole pixels ([`held_pixels`]) the scissor is
+    /// those pixels: a clip ending at column 10.75 keeps column 10 and one
+    /// starting at 0.75 drops column 0. Every other, a turned rectangle or an
+    /// antialiased one with an edge inside a pixel, is a slot of square corners,
+    /// or the chain's mask, inside a scissor that covers it.
     ///
     /// Membership keeps signed coordinates outside the viewport. Replay
     /// intersects it with the actual attachment, including filter input halos.
-    ///
-    /// The clip rectangle goes through [`Self::fit_edges`]: on a
-    /// `Direct` grid the scissor is its fitted device rectangle, so a pixel
-    /// is kept exactly when its centre is inside the clip, and the clip link
-    /// beside it holds [`Fitted::local`], one rectangle for both (ADR-0425
-    /// §4). A clip ending at column 10.75 keeps column 10 and one starting at
-    /// 0.75 drops column 0. Off the grid, or for a clip thinner than a
-    /// device pixel, the device bounding box is covered instead
-    /// ([`Self::fit_cover`]), and the link's coverage decides the rest. A
-    /// clip with nothing behind it that must keep every partly covered pixel
-    /// uses [`Self::clip_rect_enclosing`].
-    pub(crate) fn clip_rect(&mut self, rect: Rect<f64>, surface_size: (u32, u32)) {
-        let device = match self.fit_edges(rect) {
-            Ok(fitted) => fitted.device(),
-            Err(_) => Self::raw(self.fit_cover(rect)),
-        };
-        let scissor = Self::recorded_scissor(device);
-        self.commit_scissor(rect, scissor, surface_size);
-    }
-
-    /// A rectangle clip of content (ADR-0425 §4): its link, and for an
-    /// intersection its scissor, cut at one rectangle. On a `Direct` grid the
-    /// link holds [`Fitted::local`] and the scissor its device rectangle, an
-    /// anti-aliased clip's included, since its coverage there is 0 or 1. Off
-    /// the grid, or thinner than a device pixel, the link holds `rect` and the
-    /// scissor covers its device bounding box ([`Self::clip_rect`]).
     pub(crate) fn clip_content_rect(
         &mut self,
         rect: Rect<f64>,
-        op: crate::record::clip_chain::ClipOp,
+        op: ClipOp,
         hard: bool,
         budget: &mut crate::record::budget::RecordingBudget,
         surface_size: (u32, u32),
     ) -> Result<(), crate::record::command_ir::RecordError> {
-        let link = self.fit_rect_bounds(rect);
-        let shape = crate::record::clip_geometry::ValidatedClip::rect(link)
-            .map_err(crate::record::command_ir::RecordError::Geometry)?;
-        self.append_clip(shape, op, hard, budget)?;
-        if op == crate::record::clip_chain::ClipOp::Intersect {
-            self.clip_rect(rect, surface_size);
+        let rect = self.fit_rect_bounds(rect);
+        let shape =
+            ValidatedClip::rect(rect).map_err(crate::record::command_ir::RecordError::Geometry)?;
+        let affine = self.append_clip(shape, op, hard, budget)?;
+        if op == ClipOp::Intersect {
+            if let Some(pixels) = held_pixels(rect, affine, hard) {
+                self.commit_scissor(rect, Self::recorded_scissor(pixels), surface_size);
+            } else {
+                self.sdf_clip = ClipForm::slot_of(&ValidatedClip::Rect(rect), affine, hard)
+                    .unwrap_or(ClipSlot::NONE);
+                self.clip_rect_enclosing(rect, surface_size);
+            }
         }
         Ok(())
     }
@@ -610,12 +608,10 @@ impl GpuStateStack {
 
     /// Set an axis-aligned scissor clip rounded OUTWARD to the pixel grid.
     ///
-    /// The sibling of [`Self::clip_rect`] for a clip that is the whole of its
-    /// own enforcement. `FramePainter::clip_path` approximates an arbitrary path
-    /// by its bounding box, and the property that makes that safe is that the
-    /// box is a SUPERSET of the shape — truncating its right and bottom edges
-    /// takes the superset away and with it up to a column and a row of content
-    /// the path genuinely keeps.
+    /// For a clip whose shape a slot or a mask cuts by, and whose scissor only
+    /// bounds the pixels that are asked. The box is therefore a superset of the
+    /// shape: an edge rounded inward would take away a column or a row the shape
+    /// covers in part.
     ///
     /// The growth happens HERE, after the transform, and cannot be done by the
     /// caller: the scissor is derived from the transformed corners
@@ -672,7 +668,8 @@ impl GpuStateStack {
     /// draw carries one slot, so the slot of a clip above is replaced.
     pub(crate) fn clip_rrect(&mut self, rrect: RRect, surface_size: (u32, u32), hard: bool) {
         self.clip_opened = true;
-        self.sdf_clip = ClipSlot::rrect(rrect, self.ctm.draw(), hard).unwrap_or(ClipSlot::NONE);
+        self.sdf_clip =
+            ClipSlot::rrect(rrect, &self.clip_mapping(), hard).unwrap_or(ClipSlot::NONE);
 
         // The scissor is the clip's bounding box, covering every pixel the
         // clip touches (ADR-0098 §6): the slot, or the chain's mask where a
@@ -693,20 +690,20 @@ impl GpuStateStack {
     ) {
         self.clip_opened = true;
         self.sdf_clip =
-            ClipSlot::rsuperellipse(rse, self.ctm.draw(), hard).unwrap_or(ClipSlot::NONE);
+            ClipSlot::rsuperellipse(rse, &self.clip_mapping(), hard).unwrap_or(ClipSlot::NONE);
 
         // Covering, for the reason spelled out in `clip_rrect`.
         self.clip_rect_enclosing(rse.outer_rect(), surface_size);
     }
 
-    /// Whether a draw recorded now carries a rounded clip in its slot.
+    /// Whether a draw recorded now carries its clip in a slot.
     #[inline]
     pub(crate) fn has_sdf_clip(&self) -> bool {
         !self.active_clip().is_none()
     }
 
     /// The slot a draw recorded now carries, [`ClipSlot::NONE`] where no
-    /// rounded clip installed one and where a mask is what cuts the draw: a
+    /// clip installed one and where a mask is what cuts the draw: a
     /// draw the clip holds whole reads no mask, and a slot that is not the
     /// clip would cut it.
     ///
@@ -729,7 +726,6 @@ impl GpuStateStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui_foundation::geometry::Offset;
 
     fn identity_stack() -> GpuStateStack {
         GpuStateStack::new()
@@ -739,62 +735,205 @@ mod tests {
     // Scissor snapping correctness
     // =========================================================================
 
-    /// A hard rect clip keeps a pixel exactly when its centre is inside, under
-    /// the identity and under a translation plus a positive scale alike: edges
-    /// snap to the nearest pixel boundary, ties toward +∞ (ADR-0098 §6).
+    /// A hard rectangle clip keeps a pixel exactly when its centre is inside,
+    /// and its scissor is the clip, on the device grid and off it. On the grid
+    /// edges snap to the nearest pixel boundary, ties toward +∞ (ADR-0098 §6);
+    /// off it a centre on the first edge is inside and one on the last is not,
+    /// as a mask samples it.
     ///
-    /// Red-check: truncating every edge (the rule this replaced) gives
-    /// `(0, 0, 10, 10)` for the identity case, keeping column 0 whose centre
-    /// is outside and dropping column 10 whose centre is inside.
+    /// Red-check: truncating every edge gives `(0, 0, 10, 10)` for the identity
+    /// row, keeping column 0 whose centre is outside and dropping column 10
+    /// whose centre is inside; a scissor that covers the rectangle keeps column
+    /// 10 of the row that ends at 10.4; edges told in `f64` and not on a mask's
+    /// grid begin the row from 27.500000000000004 at column 28; with the
+    /// rounding of a cosine left in the matrix, the quarter turned row is no
+    /// scissor.
     #[test]
     fn a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside() {
-        let surface = (64, 64);
+        use flui_foundation::geometry::Matrix4;
+        use flui_layer::Motion::{AtRest, Moving};
 
-        let mut identity = identity_stack();
-        identity.clip_rect(Rect::from_ltrb(0.75, 0.75, 10.75, 10.75), surface);
-        assert_eq!(
-            identity.current_scissor(),
-            Some(RootRect::new(1, 1, 10, 10))
-        );
+        let rows = [
+            (
+                "at rest",
+                Matrix4::IDENTITY,
+                AtRest,
+                Rect::from_ltrb(0.75, 0.75, 10.75, 10.75),
+                RootRect::new(1, 1, 10, 10),
+            ),
+            (
+                "between two pixels",
+                Matrix4::IDENTITY,
+                AtRest,
+                Rect::from_ltrb(0.5, 0.5, 10.5, 10.5),
+                RootRect::new(1, 1, 10, 10),
+            ),
+            (
+                "scaled by two, from 0.7 to 10.7",
+                Matrix4::translation(0.1, 0.1, 0.0) * Matrix4::scaling(2.0, 2.0, 1.0),
+                AtRest,
+                Rect::from_ltrb(0.3, 0.3, 5.3, 5.3),
+                RootRect::new(1, 1, 10, 10),
+            ),
+            (
+                "in motion, to 110.00000000000001",
+                Matrix4::scaling(1.1, 1.1, 1.0),
+                Moving,
+                Rect::from_ltrb(10.0, 10.0, 100.0, 100.0),
+                RootRect::new(11, 11, 99, 99),
+            ),
+            (
+                "in motion, from 5.2 to 10.4",
+                Matrix4::scaling(1.3, 1.3, 1.0),
+                Moving,
+                Rect::from_ltrb(4.0, 4.0, 8.0, 8.0),
+                RootRect::new(5, 5, 5, 5),
+            ),
+            (
+                "in motion, through centres",
+                Matrix4::scaling(1.5, 1.5, 1.0),
+                Moving,
+                Rect::from_ltrb(3.0, 3.0, 5.0, 5.0),
+                RootRect::new(4, 4, 3, 3),
+            ),
+            (
+                "in motion, from 27.500000000000004 to 49.50000000000001",
+                Matrix4::scaling(1.1, 1.1, 1.0),
+                Moving,
+                Rect::from_ltrb(25.0, 25.0, 45.0, 45.0),
+                RootRect::new(27, 27, 22, 22),
+            ),
+            (
+                "mirrored, from -10.75 to -0.75",
+                Matrix4::scaling(-1.0, 1.0, 1.0),
+                AtRest,
+                Rect::from_ltrb(0.75, 0.75, 10.75, 10.75),
+                RootRect::new(-11, 1, 10, 10),
+            ),
+            (
+                "a quarter turned",
+                Matrix4::rotation_z(std::f64::consts::FRAC_PI_2),
+                AtRest,
+                Rect::from_ltrb(2.0, 3.25, 6.0, 9.75),
+                RootRect::new(-10, 2, 7, 4),
+            ),
+            (
+                "half round",
+                Matrix4::rotation_z(std::f64::consts::PI),
+                AtRest,
+                Rect::from_ltrb(2.0, 3.25, 6.0, 9.75),
+                RootRect::new(-6, -10, 4, 7),
+            ),
+        ];
+        for (what, transform, motion, rect, kept) in rows {
+            let mut stack = identity_stack();
+            let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
+            stack.concat(&transform, motion);
+            stack
+                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget, (64, 64))
+                .expect("a finite rectangle records");
+            assert_eq!(stack.current_scissor(), Some(kept), "{what}");
+            let chain = stack.clip_chain_ref();
+            assert_eq!(chain.form(), ClipForm::Scissor, "{what}");
+            let pixels = chain.root_pixels().expect("the clip is finite");
+            assert_eq!(pixels, Some(kept.bounds()), "{what}");
+        }
 
-        // Half-way edges: 0.5 and 10.5 both snap up, so the width stays 10.
-        let mut half = identity_stack();
-        half.clip_rect(Rect::from_ltrb(0.5, 0.5, 10.5, 10.5), surface);
-        assert_eq!(half.current_scissor(), Some(RootRect::new(1, 1, 10, 10)));
-
-        // Under scale(2) + translate(0.1): [0.3, 5.3] → device [0.7, 10.7] → [1, 11).
-        let mut scaled = identity_stack();
-        scaled.translate(Offset::new(0.1, 0.1));
-        scaled.scale(2.0, 2.0);
-        scaled.clip_rect(Rect::from_ltrb(0.3, 0.3, 5.3, 5.3), surface);
-        assert_eq!(scaled.current_scissor(), Some(RootRect::new(1, 1, 10, 10)));
-        // Off the grid, a scale of 1.1 puts the edge at 100 on 110.00000000000001:
-        // the scissor ends at column 110 all the same.
-        let mut moving = identity_stack();
-        moving.concat(
-            &flui_foundation::geometry::Matrix4::scaling(1.1, 1.1, 1.0),
-            flui_layer::Motion::Moving,
-        );
-        moving.clip_rect(Rect::from_ltrb(10.0, 10.0, 100.0, 100.0), surface);
-        assert_eq!(
-            moving.current_scissor(),
-            Some(RootRect::new(11, 11, 99, 99))
-        );
         let mut outside = identity_stack();
-        outside.clip_rect(Rect::from_ltrb(-12.0, -8.0, 72.0, 80.0), surface);
-        assert_eq!(
-            outside.current_scissor(),
-            Some(RootRect::new(-12, -8, 84, 88))
-        );
-        outside.clip_rect(Rect::from_ltrb(-6.0, -20.0, 70.0, 75.0), surface);
-        assert_eq!(
-            outside.current_scissor(),
-            Some(RootRect::new(-6, -8, 76, 83))
-        );
+        let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
+        for (rect, kept) in [
+            (
+                Rect::from_ltrb(-12.0, -8.0, 72.0, 80.0),
+                RootRect::new(-12, -8, 84, 88),
+            ),
+            (
+                Rect::from_ltrb(-6.0, -20.0, 70.0, 75.0),
+                RootRect::new(-6, -8, 76, 83),
+            ),
+        ] {
+            outside
+                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget, (64, 64))
+                .expect("a finite rectangle records");
+            assert_eq!(outside.current_scissor(), Some(kept));
+        }
+    }
+
+    /// The box of a `RotatedBox`, turned about the middle of its place, lies on
+    /// the pixels its place does, though the sine of a half turn and the way
+    /// there and back leave its edges at a value like -8.9e-16. So an
+    /// antialiased clip to it is a scissor with no edge to blend, and a rounded
+    /// one leaves nothing outside those pixels.
+    ///
+    /// Red-check: with the edges told in `f64` and not on a mask's grid, the
+    /// boxes whose edge comes back beside 0 take a slot, and a rounded clip to
+    /// one holds a column or a row more.
+    #[test]
+    fn a_box_turned_onto_whole_pixels_is_a_scissor() {
+        use std::f64::consts::FRAC_PI_2;
+
+        use crate::record::clip_geometry::ValidatedClip;
+        use flui_foundation::geometry::Matrix4;
+
+        for turns in 0..4_u32 {
+            for (width, height) in (10_u32..400)
+                .step_by(7)
+                .zip((10_u32..400).rev().step_by(11))
+            {
+                let place = if turns.is_multiple_of(2) {
+                    (width, height)
+                } else {
+                    (height, width)
+                };
+                let middle =
+                    |(across, down): (u32, u32)| (f64::from(across) / 2.0, f64::from(down) / 2.0);
+                let (to, from) = (middle(place), middle((width, height)));
+                let mut stack = identity_stack();
+                let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
+                stack.concat(
+                    &(Matrix4::translation(to.0, to.1, 0.0)
+                        * Matrix4::rotation_z(FRAC_PI_2 * f64::from(turns))
+                        * Matrix4::translation(-from.0, -from.1, 0.0)),
+                    flui_layer::Motion::AtRest,
+                );
+                let child = Rect::from_ltrb(0.0, 0.0, f64::from(width), f64::from(height));
+                stack.save();
+                stack
+                    .clip_content_rect(child, ClipOp::Intersect, false, &mut budget, (400, 400))
+                    .expect("a finite rectangle records");
+                let what = format!("{width} by {height}, {turns} turns");
+                assert_eq!(
+                    stack.current_scissor(),
+                    Some(RootRect::new(0, 0, place.0, place.1)),
+                    "{what}"
+                );
+                let chain = stack.clip_chain_ref();
+                assert_eq!(chain.form(), ClipForm::Scissor, "{what}");
+                assert!(!chain.has_antialias(), "{what}");
+
+                stack.restore();
+                stack
+                    .append_clip(
+                        ValidatedClip::rrect(RRect::from_rect_circular(child, 4.0))
+                            .expect("a finite shape"),
+                        ClipOp::Intersect,
+                        false,
+                        &mut budget,
+                    )
+                    .expect("the link records");
+                assert_eq!(
+                    stack
+                        .clip_chain_ref()
+                        .root_pixels()
+                        .expect("the clip is finite"),
+                    Some(RootRect::new(0, 0, place.0, place.1).bounds()),
+                    "{what}, rounded"
+                );
+            }
+        }
     }
 
     /// A rounded clip installs the slot of its shape where a slot is near it. A
-    /// chain of one such link, hard rectangles on whole pixels aside, is the
+    /// chain of one such link, rectangles a scissor holds aside, is the
     /// chain whose draws need no mask (ADR-0489).
     #[test]
     fn a_rounded_clip_installs_the_slot_of_its_shape() {
@@ -1032,16 +1171,24 @@ mod tests {
     }
 
     /// A chain is cut by what its draws carry, whichever order its links come
-    /// in: a scissor holds hard upright rectangles on whole pixels, one slot
-    /// holds one rounded shape among them, and every other chain needs a mask.
+    /// in: a scissor holds the upright rectangles that leave each pixel whole,
+    /// hard ones wherever they stand and antialiased ones on whole pixels, one
+    /// slot holds one other shape among them, a rounded one or a rectangle that
+    /// is turned or ends inside a pixel, and every other chain needs a mask.
     ///
     /// A clip over itself is one clip.
     ///
     /// Red-check: with a second rounded link left to the slot, which holds the
-    /// last alone, "two rounded shapes" is `Slot`; with a rectangle's edges
-    /// not asked for, "a rectangle in motion between two pixels" is `Scissor`;
-    /// with the slot taken wherever there is one, the rows squeezed to a pixel
-    /// and skewed by two are `Slot`.
+    /// last alone, "two rounded shapes" is `Slot`; with a hard rectangle left
+    /// to a scissor on whole pixels alone, "a rectangle in motion between two
+    /// pixels" is `Slot`; with an antialiased one's edges not asked for, the
+    /// rows of `SoftRect` between two pixels are `Scissor`; with a chain's slot
+    /// taken from the first link that has a box, "a hard rectangle in an
+    /// antialiased one" names the hard one; with the slot taken wherever there
+    /// is one, the rows squeezed to a pixel and skewed by two are `Slot`; with
+    /// a draw's slot made from the transform as it came, "a rounded one a
+    /// quarter turned" has two slots; with an antialiased rectangle on whole
+    /// pixels recorded as it came, its row has an edge to blend.
     #[test]
     fn a_chain_is_cut_by_what_its_draws_carry() {
         use crate::record::{
@@ -1062,27 +1209,54 @@ mod tests {
             Squircle,
             Scale(f32, f32),
             Turn(f32),
+            /// A quarter turn, whose cosine rounds to 6.1e-17.
+            Quarter,
             /// A horizontal skew by this many pixels a pixel.
             Skew(f64),
         }
-        use Link::{Moving, Rounded, Scale, Skew, SoftRect, Squircle, Turn, Upright};
+        use Link::{Moving, Quarter, Rounded, Scale, Skew, SoftRect, Squircle, Turn, Upright};
         const SURFACE: (u32, u32) = (96, 96);
-        let rows: [(&str, &[Link], ClipForm); 28] = [
+        let rows: [(&str, &[Link], ClipForm); 35] = [
             ("nothing", &[], Unclipped),
             ("a rectangle", &[Upright(4.0)], Scissor),
             ("two rectangles", &[Upright(4.0), Upright(8.0)], Scissor),
-            ("a turned rectangle", &[Turn(0.3), Upright(4.0)], Mask),
+            ("a turned rectangle", &[Turn(0.3), Upright(4.0)], Slot),
+            (
+                "two turned rectangles",
+                &[Turn(0.3), Upright(4.0), Upright(8.0)],
+                Mask,
+            ),
+            ("a skewed rectangle", &[Skew(1.0), Upright(4.0)], Mask),
             (
                 "a rectangle in motion between two pixels",
                 &[Moving(1.1), Upright(4.0)],
-                Mask,
+                Scissor,
+            ),
+            (
+                "an antialiased rectangle in motion between two pixels",
+                &[Moving(1.1), SoftRect],
+                Slot,
+            ),
+            (
+                "an antialiased rectangle between two pixels in a hard one",
+                &[Upright(4.0), Moving(1.1), SoftRect],
+                Slot,
+            ),
+            (
+                "a hard rectangle in an antialiased one between two pixels",
+                &[Moving(1.1), SoftRect, Upright(8.0)],
+                Slot,
             ),
             (
                 "a rectangle in motion on whole pixels",
                 &[Moving(2.0), Upright(4.0)],
                 Scissor,
             ),
-            ("an antialiased rectangle", &[SoftRect], Mask),
+            (
+                "an antialiased rectangle on whole pixels",
+                &[SoftRect],
+                Scissor,
+            ),
             ("a rounded rectangle", &[Rounded], Slot),
             ("a squircle", &[Squircle], Slot),
             (
@@ -1101,7 +1275,7 @@ mod tests {
                 Slot,
             ),
             ("a rounded one repeated", &[Rounded, Rounded], Slot),
-            ("a rectangle repeated", &[SoftRect, SoftRect], Mask),
+            ("a rectangle repeated", &[SoftRect, SoftRect], Scissor),
             ("two rounded shapes", &[Rounded, Squircle], Mask),
             (
                 "two rounded shapes around a rectangle",
@@ -1111,9 +1285,15 @@ mod tests {
             (
                 "a rounded one in an antialiased rectangle",
                 &[SoftRect, Rounded],
+                Slot,
+            ),
+            (
+                "a rounded one in an antialiased rectangle between two pixels",
+                &[Moving(1.1), SoftRect, Rounded],
                 Mask,
             ),
             ("a turned rounded one", &[Turn(0.3), Rounded], Slot),
+            ("a rounded one a quarter turned", &[Quarter, Rounded], Slot),
             (
                 "a rounded one within a pixel",
                 &[Scale(0.001, 0.001), Rounded],
@@ -1205,6 +1385,15 @@ mod tests {
                         );
                         continue;
                     }
+                    Quarter => {
+                        stack.concat(
+                            &flui_foundation::geometry::Matrix4::rotation_z(
+                                std::f64::consts::FRAC_PI_2,
+                            ),
+                            flui_layer::Motion::AtRest,
+                        );
+                        continue;
+                    }
                     Turn(angle) => {
                         stack.rotate(*angle);
                         continue;
@@ -1232,12 +1421,21 @@ mod tests {
                     )
                     .expect("the link records");
             }
-            let form = stack.clip_chain_ref().form();
-            assert_eq!(form, expected, "{name}");
+            let chain = stack.clip_chain_ref();
+            assert_eq!(chain.form(), expected, "{name}");
             assert_eq!(
-                form == Slot,
                 stack.has_sdf_clip(),
-                "{name}: its draws carry the slot that is the clip, and no other"
+                expected == Slot,
+                "{name}: its draws carry a slot that is the clip, and no other"
+            );
+            assert_eq!(
+                chain.slot(),
+                (expected == Slot).then_some(stack.sdf_clip),
+                "{name}: a group's composite is cut by the slot its draws carry"
+            );
+            assert!(
+                expected != Scissor || !chain.has_antialias(),
+                "{name}: a clip that leaves each pixel whole has no edge to blend"
             );
         }
     }

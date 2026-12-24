@@ -1,4 +1,4 @@
-//! Whether the draws of a run carry the rounded clip of their chain.
+//! Whether the draws of a run carry the slot their chain is cut by.
 
 use super::{DrawRun, DrawSegment};
 use crate::record::clip_slot::ClipSlot;

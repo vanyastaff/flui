@@ -1,4 +1,4 @@
-// The rounded shapes the draws of a segment are cut by, each held once
+// The shapes the draws of a segment are cut by, each held once
 // (`record::clip_table`). Entry 0 is no clip.
 struct ClipTableUniform {
     entries: array<ClipShape, 64>,

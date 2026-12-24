@@ -107,7 +107,8 @@ impl Geometry {
         else {
             return Ok(Plan::Skip);
         };
-        if let Some(bound) = op.clip.chain.root_bounds()? {
+        // In whole pixels: the clip may show a part of one whose centre it does not hold.
+        if let Some(bound) = op.clip.chain.root_pixels()? {
             let Some(cropped) = output.intersect(&bound).filter(|rect| !rect.is_empty()) else {
                 return Ok(Plan::Skip);
             };

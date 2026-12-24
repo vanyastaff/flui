@@ -4,8 +4,14 @@ use crate::{
     device::RenderTarget,
     error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
-    record::clip_chain::ClipChain,
-    record::command_ir::GroupClip,
+    pixel_space::RootRect,
+    record::{
+        clip_chain::{ClipChain, ClipForm},
+        clip_slot::ClipSlot,
+        command_ir::GroupClip,
+        instancing::TextureInstance,
+    },
+    resources::uniform_pool::RingBlock,
 };
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
@@ -48,53 +54,8 @@ impl GpuReplay {
             scissor,
             foreground_is_coverage,
         } = spec;
-        let (bounds, uv) = if let Some(scissor) = scissor {
-            let cut = scissor.bounds();
-            let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
-                return Ok(());
-            };
-            let fractions = [
-                ((cropped.left() - bounds.left()) / bounds.width()) as f32,
-                ((cropped.top() - bounds.top()) / bounds.height()) as f32,
-                ((cropped.right() - bounds.left()) / bounds.width()) as f32,
-                ((cropped.bottom() - bounds.top()) / bounds.height()) as f32,
-            ];
-            let du = uv[2] - uv[0];
-            let dv = uv[3] - uv[1];
-            (
-                cropped,
-                [
-                    uv[0] + du * fractions[0],
-                    uv[1] + dv * fractions[1],
-                    uv[0] + du * fractions[2],
-                    uv[1] + dv * fractions[3],
-                ],
-            )
-        } else {
-            (bounds, uv)
-        };
-        if bounds.is_empty() {
-            return Ok(());
-        }
         let unclipped = ClipChain::default();
         let chain = clip.map_or(&unclipped, |clip| &clip.chain);
-        // Freeze the composite in its attachment coordinate system. A managed
-        // resize can leave the recorder's viewport different from this target.
-        let previous_uniform_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
-        // A group's chain already holds its inherited scissor (the damage
-        // among it) as a leaf, so the chain's own bounds crop this mask.
-        let binding = self.prepare_clip_binding_with_mapping(
-            attachment_to_root,
-            chain,
-            super::clip::MaskFootprint::from_scissor(
-                None,
-                ctx.viewport_size,
-                self.attachment_origin,
-            ),
-            ctx,
-        );
-        self.uniform_size = previous_uniform_size;
-        self.viewport_bind_group = binding?;
         // With fractional coverage these modes cannot express
         // mix(destination, blend(source, destination), coverage) by folding
         // coverage into source alpha. Binary masks instead discard the outside
@@ -102,6 +63,45 @@ impl GpuReplay {
         let reads_destination = mode.is_advanced()
             || ((foreground_is_coverage || chain.has_antialias())
                 && crate::pipelines::variants::coverage_must_not_fold(mode));
+        // The shader that reads the destination knows no slot.
+        let form = match chain.form_through(attachment_to_root) {
+            ClipForm::Slot if reads_destination => ClipForm::Mask,
+            form => form,
+        };
+        let clipped_to = match form {
+            ClipForm::Scissor | ClipForm::Slot => chain.root_pixels()?,
+            ClipForm::Unclipped | ClipForm::Mask => None,
+        };
+        let Some((bounds, uv)) = scissor
+            .map(RootRect::bounds)
+            .into_iter()
+            .chain(clipped_to)
+            .try_fold((bounds, uv), |(bounds, uv), cut| cropped(bounds, uv, cut))
+            .filter(|(bounds, _)| !bounds.is_empty())
+        else {
+            return Ok(());
+        };
+        // Freeze the composite in its attachment coordinate system. A managed
+        // resize can leave the recorder's viewport different from this target.
+        let previous_uniform_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
+        let binding = if form == ClipForm::Mask {
+            // A group's chain already holds its inherited scissor (the damage
+            // among it) as a leaf, so the chain's own bounds crop this mask.
+            self.prepare_clip_binding_with_mapping(
+                attachment_to_root,
+                chain,
+                super::clip::MaskFootprint::from_scissor(
+                    None,
+                    ctx.viewport_size,
+                    self.attachment_origin,
+                ),
+                ctx,
+            )
+        } else {
+            self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
+        };
+        self.uniform_size = previous_uniform_size;
+        self.viewport_bind_group = binding?;
         let composite_result = if reads_destination {
             (|| -> Result<()> {
                 let Some(destination) = target.texture else {
@@ -141,11 +141,17 @@ impl GpuReplay {
             })()
         } else {
             let o = opacity.clamp(0.0, 1.0);
-            let instance = crate::record::instancing::TextureInstance::new(
-                bounds,
-                uv,
-                [tint[0] * o, tint[1] * o, tint[2] * o, o],
-            );
+            let table = (form == ClipForm::Slot).then(|| {
+                let slot = chain.slot().expect("BUG: a chain of the form Slot has one");
+                ctx.resources.uniform_pool_mut().alloc_block(
+                    RingBlock::ClipTable,
+                    bytemuck::bytes_of(&[ClipSlot::NONE, slot]),
+                    &ctx.pipelines.clip_table_bind_group_layout,
+                )
+            });
+            let instance =
+                TextureInstance::new(bounds, uv, [tint[0] * o, tint[1] * o, tint[2] * o, o])
+                    .with_clip_id(u32::from(table.is_some()));
             let _ = self.texture_batch.add(instance);
             self.flush_texture_batch_premultiplied_with_mode_and_clip(
                 crate::replay::TextureBatchDraw {
@@ -157,12 +163,12 @@ impl GpuReplay {
                     sampling: foreground_sampling,
                     scissor,
                 },
-                None,
+                table.as_ref(),
                 ctx,
             );
             Ok(())
         };
-        if !chain.is_unclipped()
+        if form == ClipForm::Mask
             && let Ok(unclipped_bg) =
                 self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
         {
@@ -170,4 +176,22 @@ impl GpuReplay {
         }
         composite_result
     }
+}
+
+/// The part of a quad over `bounds` showing `uv` that lies in `cut`, `None`
+/// where there is none.
+fn cropped(bounds: Rect<f64>, uv: [f32; 4], cut: Rect<f64>) -> Option<(Rect<f64>, [f32; 4])> {
+    let part = bounds.intersect(&cut).filter(|part| !part.is_empty())?;
+    let [left, top, right, bottom] = uv;
+    let across = |x: f64| left + (right - left) * ((x - bounds.left()) / bounds.width()) as f32;
+    let down = |y: f64| top + (bottom - top) * ((y - bounds.top()) / bounds.height()) as f32;
+    Some((
+        part,
+        [
+            across(part.left()),
+            down(part.top()),
+            across(part.right()),
+            down(part.bottom()),
+        ],
+    ))
 }

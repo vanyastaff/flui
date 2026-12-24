@@ -12,6 +12,8 @@ pub(crate) struct ValidatedAffine {
 }
 
 impl ValidatedAffine {
+    /// The plane part of `matrix`. What a sine or a cosine rounds off at a
+    /// quarter turn is taken out, so that a turned box is told as upright.
     pub(crate) fn try_new(matrix: glam::DMat4) -> Result<Self, GeometryError> {
         if !matrix.is_finite() {
             return Err(GeometryError::NonFinite {
@@ -25,8 +27,14 @@ impl ValidatedAffine {
         if !planar {
             return Err(GeometryError::UnsupportedTransform);
         }
-        let matrix =
+        let mut matrix =
             glam::DAffine2::from_cols(matrix.x_axis.xy(), matrix.y_axis.xy(), matrix.w_axis.xy());
+        let [across, down] = [&mut matrix.matrix2.x_axis, &mut matrix.matrix2.y_axis];
+        if axis_roundoff(across.y, across.x) && axis_roundoff(down.x, down.y) {
+            (across.y, down.x) = (0.0, 0.0);
+        } else if axis_roundoff(across.x, across.y) && axis_roundoff(down.y, down.x) {
+            (across.x, down.y) = (0.0, 0.0);
+        }
         Ok(Self {
             matrix,
             inverse: inverse_of(&matrix)?,
@@ -252,6 +260,12 @@ fn validate_radii(radii: [Radius<f64>; 4]) -> Result<(), GeometryError> {
     } else {
         Err(GeometryError::InvalidRadius)
     }
+}
+
+/// Whether `off_axis` is only rounding beside `on_axis`. Compared within one
+/// column, so a large scale in the other column cannot hide a shear.
+pub(crate) fn axis_roundoff(off_axis: f64, on_axis: f64) -> bool {
+    off_axis.abs() <= 8.0 * f64::EPSILON * on_axis.abs()
 }
 
 #[cfg(test)]
