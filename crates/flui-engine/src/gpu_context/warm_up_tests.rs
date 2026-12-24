@@ -32,15 +32,15 @@ use crate::gpu_context::pipeline_warmup::Order;
 use crate::shaders::keys::{PORTER_DUFF_MODES, PipelineKey};
 use crate::tests::support::half_float_image;
 
-const SIDE: u32 = 96;
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(super) const SIDE: u32 = 96;
+pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 fn full() -> DamageRegion {
     DamageRegion::Full(FullReason::FirstFrame)
 }
 
 /// A program an application compiles ahead of the frame that draws it.
-fn program() -> FragmentProgram {
+pub(super) fn program() -> FragmentProgram {
     FragmentProgram::try_new(
         "compiled_ahead",
         "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
@@ -90,7 +90,7 @@ fn clipped_scene() -> Scene {
 }
 
 /// Two intersecting cards: the 3D pipelines.
-fn card_scene() -> Scene {
+pub(super) fn card_scene() -> Scene {
     let card = |color: Color, turn: f64| {
         let mut canvas = Canvas::new();
         canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 32.0, 32.0), &Paint::fill(color));
@@ -180,7 +180,7 @@ fn draw_triangle(canvas: &mut Canvas, paint: &Paint) {
 /// and an image shader over a quad and over a mesh; the three kinds of clip
 /// mask; the two-plane surface [`lend_nv12_stream`] lends the slot; a text in a gradient at
 /// each sample count and beside a stroke with depth; and `program`.
-fn every_cache_scene(program: &FragmentProgram) -> Scene {
+pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     let image = Image::from_rgba8(4, 4, vec![255; 4 * 4 * 4]);
     // The sampler reads the texels of the first and the shader walks the second's straight ones
     // (ADR-0501 §1).
@@ -496,7 +496,7 @@ fn draw_tiled_fills(canvas: &mut Canvas, path: &Path, before: impl Fn(&mut Canva
 
 /// [`draw_everyday_kinds`] in each pass a frame opens: the early-Z one, and one of one sample
 /// and of four, without the depth of a translucent stroke and with it.
-fn everyday_scenes() -> [Scene; 4] {
+pub(super) fn everyday_scenes() -> [Scene; 4] {
     let mut path = Path::new();
     path.move_to(Point::new(2.0, 2.0));
     path.line_to(Point::new(14.0, 3.0));
@@ -526,7 +526,7 @@ fn everyday_scenes() -> [Scene; 4] {
 /// A square under a layer of each filter: one colour filter of each kind and three in a row,
 /// a look-up table of one dimension and of three, a blur of each width of its kernel, a
 /// dilation and a scaling.
-fn filtered_scene() -> Scene {
+pub(super) fn filtered_scene() -> Scene {
     let matrix = || ColorFilter::Matrix(ColorMatrix::saturation(0.5));
     let mode = ColorFilter::Mode {
         color: Color::BLUE,
@@ -641,7 +641,7 @@ fn context_and_slot() -> (GpuContext, SlotId, SlotMint) {
 
 /// `context` with one offscreen slot of [`FORMAT`] that holds
 /// [`NV12_STREAM`].
-fn with_slot(mut context: GpuContext) -> (GpuContext, SlotId, SlotMint) {
+pub(super) fn with_slot(mut context: GpuContext) -> (GpuContext, SlotId, SlotMint) {
     let mut mint = SlotMint::default();
     let slot = mint.mint().expect("a slot id");
     context
@@ -651,7 +651,7 @@ fn with_slot(mut context: GpuContext) -> (GpuContext, SlotId, SlotMint) {
     (context, slot, mint)
 }
 
-fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
+pub(super) fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
     context
         .render(
             slot,
@@ -815,6 +815,44 @@ fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
         Vec::<String>::new(),
         "the driver took every pipeline"
     );
+}
+
+/// Where the engine keeps bytecode, both stages of every pipeline of a format, an application's
+/// program included, are written as HLSL for the registers of the pipeline's layout. The device
+/// here takes no bytecode, and each pipeline is then created from the shader's text: none is
+/// refused.
+///
+/// Red-check: count samplers among the textures in `hlsl::options`, or leave the buffers of a
+/// dynamic offset out, and naga finds no register for a binding; answer the refused pipeline in
+/// `PipelineDevice::create_from_bytecode` and the table holds none.
+#[test]
+fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
+    use crate::pipelines::store::PipelineStore;
+
+    let (mut context, _factory) = super::tests::noop_context_with(
+        wgpu::Features::PASSTHROUGH_SHADERS | wgpu::Features::DUAL_SOURCE_BLENDING,
+    );
+    context.pipeline_store = PipelineStore::cold(
+        context.domain.device(),
+        &wgpu::AdapterInfo {
+            backend: wgpu::Backend::Dx12,
+            ..context.adapter.get_info()
+        },
+        std::sync::Arc::new(flui_platform::testing::MemoryStorage::new()),
+    );
+    context
+        .register_fragment_program(ProgramDraws::new(program()).stroked_mesh(true))
+        .expect("the program compiles");
+    context.warm_every_key(FORMAT);
+
+    let table = context.domain.pipeline_table();
+    assert_eq!(table.watch.without_hlsl(), Vec::<String>::new());
+    assert!(!table.watch.begun().is_empty());
+    assert!(
+        !table.watch.take_compiled().is_empty(),
+        "wgpu had the texts"
+    );
+    assert_eq!(table.pipelines(), table.watch.begun().len());
 }
 
 /// A context's first frame creates the pipelines it draws with and no other, and its report

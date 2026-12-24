@@ -8,6 +8,8 @@ use std::{
 };
 
 use crate::device::built_once::{BuiltOnce, Found, Interned};
+#[cfg(any(windows, test))]
+use crate::device::bytecode::hlsl::{NotWritten, Parsed};
 
 /// A shader of one device: its WGSL, and the module wgpu compiled it to, once a pipeline needed
 /// one.
@@ -22,6 +24,9 @@ struct Compiled {
     label: Box<str>,
     wgsl: Cow<'static, str>,
     module: BuiltOnce<wgpu::ShaderModule>,
+    /// What naga read of the text, where a stage of it was asked for as bytecode.
+    #[cfg(any(windows, test))]
+    parsed: BuiltOnce<Result<Arc<Parsed>, NotWritten>>,
 }
 
 impl PartialEq for Shader {
@@ -46,12 +51,30 @@ impl Shader {
             label: label.into(),
             wgsl,
             module: BuiltOnce::default(),
+            #[cfg(any(windows, test))]
+            parsed: BuiltOnce::default(),
         }))
     }
 
-    /// The text.
+    /// What wgpu's messages call it.
+    #[cfg(any(windows, test))]
+    pub(super) fn label(&self) -> &str {
+        &self.0.label
+    }
+
+    /// The text, which a device that is handed bytecode never compiles.
     pub(crate) fn wgsl(&self) -> &str {
         &self.0.wgsl
+    }
+
+    /// What naga reads of the text, once for every stage and pipeline.
+    #[cfg(any(windows, test))]
+    pub(super) fn parsed(&self) -> Result<Arc<Parsed>, NotWritten> {
+        let (parsed, _) = self
+            .0
+            .parsed
+            .get_or_build(|| Parsed::read(self.wgsl()).map(Arc::new));
+        parsed
     }
 
     /// The module of the shader on `device`, the one it is a shader of, and how it was found:
@@ -65,7 +88,7 @@ impl Shader {
             )]
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(&self.0.label),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&self.0.wgsl)),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(self.wgsl())),
             })
         })
     }

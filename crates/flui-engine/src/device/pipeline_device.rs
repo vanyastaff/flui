@@ -3,6 +3,8 @@
 
 use std::{borrow::Cow, cell::Cell};
 
+#[cfg(any(windows, test))]
+use crate::device::bytecode::Bytecode;
 use crate::device::{
     built_once::Found,
     pipeline_descriptor::{PipelineDescriptor, Stage},
@@ -10,14 +12,25 @@ use crate::device::{
     shader::Shader,
 };
 
-/// What the pipelines of one device are created from: the driver's pipeline cache, where the
-/// device has one, and the table of what the device has already.
+/// The compiled code of a device's pipelines that is kept from one run to the next. A clone
+/// names the same.
+#[derive(Clone, Debug)]
+pub(crate) enum KeptCode {
+    /// The driver keeps it, on Vulkan.
+    Driver(wgpu::PipelineCache),
+    /// The engine keeps it, on Direct3D 12.
+    #[cfg(any(windows, test))]
+    Bytecode(Bytecode),
+}
+
+/// What the pipelines of one device are created from: the code kept of them, where any is, and
+/// the table of what the device has already.
 ///
-/// A clone names the same cache and the same table, so a structure that creates pipelines
-/// on first use keeps one until then. The default has no cache and an empty table.
+/// A clone names the same code and the same table, so a structure that creates pipelines
+/// on first use keeps one until then. The default keeps no code and has an empty table.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PipelineSource {
-    cache: Option<wgpu::PipelineCache>,
+    kept: Option<KeptCode>,
     table: PipelineTable,
 }
 
@@ -37,9 +50,9 @@ impl BuildCount {
 }
 
 impl PipelineSource {
-    pub(crate) fn new(cache: Option<&wgpu::PipelineCache>, table: &PipelineTable) -> Self {
+    pub(crate) fn new(kept: Option<KeptCode>, table: &PipelineTable) -> Self {
         Self {
-            cache: cache.cloned(),
+            kept,
             table: table.clone(),
         }
     }
@@ -76,6 +89,12 @@ impl PipelineSource {
     pub(crate) fn table(&self) -> &PipelineTable {
         &self.table
     }
+}
+
+/// The modules of a pipeline's stages.
+pub(super) struct Modules {
+    pub(super) vertex: wgpu::ShaderModule,
+    pub(super) fragment: Option<wgpu::ShaderModule>,
 }
 
 /// A device, what its pipelines are created from, and where a pipeline a frame
@@ -176,6 +195,10 @@ impl<'a> PipelineDevice<'a> {
             "BUG: the targets of {:?} blend apart, which GLES 3.0 and WebGL2 refuse",
             descriptor.label,
         );
+        #[cfg(any(windows, test))]
+        if let Some(pipeline) = self.create_from_bytecode(layout, descriptor) {
+            return pipeline;
+        }
         let module_of = |stage: Stage<'_>| {
             let (module, _found) = stage.shader.module(self.device);
             #[cfg(all(test, feature = "testing"))]
@@ -184,14 +207,76 @@ impl<'a> PipelineDevice<'a> {
             }
             module
         };
-        let vertex_module = module_of(descriptor.vertex);
-        let fragment_module = descriptor.fragment.map(|(stage, _)| module_of(stage));
-        let fragment = descriptor.fragment.zip(fragment_module.as_ref());
+        let modules = Modules {
+            vertex: module_of(descriptor.vertex),
+            fragment: descriptor.fragment.map(|(stage, _)| module_of(stage)),
+        };
+        self.create_from(&modules, layout, descriptor)
+    }
+
+    /// Creates the pipeline from the bytecode of its stages, where the engine keeps bytecode and
+    /// has or can compile theirs. `None` leaves the pipeline to wgpu, as does a pipeline
+    /// Direct3D refuses: what is wrong with one, wgpu says of its text.
+    #[cfg(any(windows, test))]
+    fn create_from_bytecode(
+        self,
+        layout: &PipelineLayout,
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> Option<wgpu::RenderPipeline> {
+        let Some(KeptCode::Bytecode(bytecode)) = &self.source.kept else {
+            return None;
+        };
+        let groups = self.source.table.groups_of(layout)?;
+        let stages = bytecode
+            .stages(&groups, descriptor)
+            .inspect_err(|error| {
+                #[cfg(all(test, feature = "testing"))]
+                self.source.table.watch.has_no_hlsl(descriptor.label);
+                tracing::warn!(
+                    %error,
+                    label = descriptor.label,
+                    "a pipeline is compiled by wgpu: its shaders were not written as HLSL"
+                );
+            })
+            .ok()??;
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let modules = stages.modules(self.device, descriptor);
+        let pipeline = self.create_from(&modules, layout, descriptor);
+        // wgpu's own devices answer at once.
+        let refused = [
+            pollster::block_on(validation.pop()),
+            pollster::block_on(internal.pop()),
+        ];
+        let Some(error) = refused.into_iter().flatten().next() else {
+            return Some(pipeline);
+        };
+        stages.refuse();
+        tracing::warn!(
+            %error,
+            label = descriptor.label,
+            "the kept bytecode of a pipeline is refused; wgpu compiles its shaders"
+        );
+        None
+    }
+
+    /// Creates the pipeline of `modules`, which are `descriptor`'s shaders.
+    fn create_from(
+        self,
+        modules: &Modules,
+        layout: &PipelineLayout,
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> wgpu::RenderPipeline {
+        let fragment = descriptor.fragment.zip(modules.fragment.as_ref());
+        let cache = match &self.source.kept {
+            Some(KeptCode::Driver(cache)) => Some(cache),
+            _ => None,
+        };
         let descriptor = wgpu::RenderPipelineDescriptor {
             label: Some(descriptor.label),
             layout: Some(&layout.0),
             vertex: wgpu::VertexState {
-                module: &vertex_module,
+                module: &modules.vertex,
                 entry_point: Some(descriptor.vertex.entry_point),
                 compilation_options: descriptor.vertex.options(),
                 buffers: descriptor.buffers,
@@ -206,7 +291,7 @@ impl<'a> PipelineDevice<'a> {
             depth_stencil: descriptor.depth_stencil.clone(),
             multisample: descriptor.multisample,
             multiview_mask: None,
-            cache: self.source.cache.as_ref(),
+            cache,
         };
         #[expect(
             clippy::disallowed_methods,

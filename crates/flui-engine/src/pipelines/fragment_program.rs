@@ -498,12 +498,11 @@ impl FragmentProgramPipelines {
             }
             let started = web_time::Instant::now();
             let mut of_program = self.fragment_pipelines.iter();
-            let shader = match of_program.find(|(held, _)| held.0 == key.0) {
-                Some((_, held)) => held.shader.clone(),
-                None => {
-                    validate_program(program)?;
-                    program_shader(program)
-                }
+            let shader = if let Some((_, held)) = of_program.find(|(held, _)| held.0 == key.0) {
+                held.shader.clone()
+            } else {
+                validate_program(program)?;
+                program_shader(program)
             };
             let pipeline = create_program_pipeline(
                 gpu,

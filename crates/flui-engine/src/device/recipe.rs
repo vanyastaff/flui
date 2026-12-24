@@ -7,7 +7,7 @@ use flui_platform::DisplayConnection;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle};
 
 use crate::{
-    device::{backend::Attempt, report::DeviceReport},
+    device::{adapter::code_keeping_features, backend::Attempt, report::DeviceReport},
     error::{Error, Result},
 };
 
@@ -85,8 +85,8 @@ impl DeviceRecipe {
 /// An offscreen context's device on `adapter`.
 ///
 /// Uses `wgpu::DeviceDescriptor::default()` limits rather than
-/// `adapter::device_on`'s surface-probed limits, enabling `PIPELINE_CACHE`
-/// (ADR-0456 §6) and `TIMESTAMP_QUERY` (ADR-0388) whenever `adapter` supports
+/// `adapter::device_on`'s surface-probed limits, enabling what keeps compiled code
+/// between runs (ADR-0513 §4) and `TIMESTAMP_QUERY` (ADR-0388) whenever `adapter` supports
 /// them alongside `wanted_features`.
 pub(crate) async fn offscreen_device(
     adapter: &wgpu::Adapter,
@@ -97,7 +97,7 @@ pub(crate) async fn offscreen_device(
             label: Some("FLUI GPU Context Device"),
             required_features: adapter.features()
                 & (wanted_features
-                    | wgpu::Features::PIPELINE_CACHE
+                    | code_keeping_features(adapter.get_info().backend)
                     | wgpu::Features::TIMESTAMP_QUERY),
             ..Default::default()
         })

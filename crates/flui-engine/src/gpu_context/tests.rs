@@ -3781,7 +3781,10 @@ pub(super) fn cached_context_or_skip(
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
-    use crate::pipelines::store::{PIPELINE_CACHE, encode};
+    use crate::{
+        device::pipeline_device::KeptCode,
+        pipelines::store::{PIPELINE_CACHE, encode},
+    };
 
     let storage = flui_platform::testing::MemoryStorage::new();
     // A payload wgpu's own header check accepts: data a cache returned.
@@ -3789,10 +3792,15 @@ fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
     else {
         return;
     };
-    let payload = probe
+    let Some(KeptCode::Driver(cache)) = probe
         .pipeline_store
         .as_ref()
-        .and_then(|store| store.cache().get_data())
+        .map(crate::pipelines::store::PipelineStore::code)
+    else {
+        panic!("a Vulkan context keeps its driver's cache");
+    };
+    let payload = cache
+        .get_data()
         .expect("a Vulkan pipeline cache hands out its data");
     drop(probe);
     let mut corrupt = encode(&key, &payload).expect("a cache's data fits an envelope");

@@ -72,15 +72,15 @@ impl GpuContext {
         self.pipeline_store = PipelineStore::cold(self.domain.device(), &adapter, storage);
     }
 
-    /// Where the context's pipelines are found: its driver's pipeline cache,
-    /// where the device has one, and the device's table of what is built.
+    /// Where the context's pipelines are found: the code kept between runs,
+    /// where the device keeps any, and the device's table of what is built.
     pub(super) fn pipeline_source(&self) -> PipelineSource {
         #[cfg(not(target_arch = "wasm32"))]
-        let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
-        // WebGPU has no pipeline cache.
+        let kept = self.pipeline_store.as_ref().map(PipelineStore::code);
+        // The browser keeps what WebGPU compiles.
         #[cfg(target_arch = "wasm32")]
-        let cache = None;
-        PipelineSource::new(cache, self.domain.pipeline_table())
+        let kept = None;
+        PipelineSource::new(kept, self.domain.pipeline_table())
     }
 
     fn new_warmup(&self) -> PipelineWarmup {

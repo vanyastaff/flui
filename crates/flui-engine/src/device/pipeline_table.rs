@@ -3,6 +3,8 @@
 
 use std::ops::Deref;
 
+#[cfg(any(windows, test))]
+use crate::device::bytecode::hlsl::Group;
 use crate::device::{
     built_once::{Found, Interned},
     pipeline_descriptor::{PipelineDescriptor, Stage},
@@ -92,6 +94,27 @@ impl PipelineTable {
             PipelineLayout(layout)
         });
         layout
+    }
+
+    /// What each group of `layout`, one of this table's, binds.
+    #[cfg(any(windows, test))]
+    pub(super) fn groups_of(&self, layout: &PipelineLayout) -> Option<Vec<Group>> {
+        let (groups, _) = self
+            .pipeline_layouts
+            .built()
+            .into_iter()
+            .find(|(_, built)| built == layout)?;
+        let layouts = self.group_layouts.built();
+        groups
+            .into_iter()
+            .map(|group| {
+                let Some(group) = group else {
+                    return Some(None);
+                };
+                let (entries, _) = layouts.iter().find(|(_, built)| *built == group)?;
+                Some(Some(entries.clone()))
+            })
+            .collect()
     }
 
     /// The pipeline `descriptor` describes over `layout`, created by `create` where the table
@@ -222,6 +245,8 @@ pub(crate) mod watch {
     struct Watched {
         begun: Vec<String>,
         compiled: Vec<String>,
+        /// The labels of the pipelines whose shaders were not written as HLSL.
+        without_hlsl: Vec<String>,
         hold: Option<Hold>,
         refused: Option<&'static str>,
     }
@@ -283,6 +308,15 @@ pub(crate) mod watch {
         /// The texts of the shaders compiled since the last call, one for each time.
         pub(crate) fn take_compiled(&self) -> Vec<String> {
             std::mem::take(&mut self.0.lock().compiled)
+        }
+
+        /// The labels of the pipelines whose shaders were to be written as HLSL and were not.
+        pub(crate) fn without_hlsl(&self) -> Vec<String> {
+            self.0.lock().without_hlsl.clone()
+        }
+
+        pub(in crate::device) fn has_no_hlsl(&self, label: &str) {
+            self.0.lock().without_hlsl.push(label.to_owned());
         }
 
         pub(in crate::device) fn compiled(&self, wgsl: &str) {

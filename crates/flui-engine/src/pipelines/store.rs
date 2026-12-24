@@ -1,25 +1,27 @@
-//! The driver's pipeline cache, kept between runs in the application's
+//! The compiled code of a context's pipelines, kept between runs in the application's
 //! machine-local storage.
 //!
-//! A Vulkan driver compiles each pipeline into a `wgpu::PipelineCache` and
-//! hands its data back on request. Desktop drivers keep a disk cache of their
-//! own; Android's Vulkan drivers do not, and there every launch would compile
-//! every pipeline again. [`PipelineStore::load`] seeds a context's cache with
-//! what the last run saved, and [`PipelineStore::save`] writes it back from
-//! the pipeline warm-up, off the frame path: after the likely pipelines,
-//! after each 64 and when nothing is left (ADR-0513 §4). A pipeline a
-//! frame builds after that is not saved before the warm-up's next order: the
-//! platform stops admitting storage writes before the context retires, so a
-//! save there would be refused.
+//! What is kept depends on the backend. A Vulkan driver compiles each pipeline into a
+//! `wgpu::PipelineCache` and hands its data back on request. Desktop drivers keep a disk cache
+//! of their own; Android's Vulkan drivers do not, and there every launch would compile every
+//! pipeline again. On Direct3D 12 the slow part is not the driver's: wgpu compiles each shader
+//! to bytecode with a system library, at every launch, so the engine keeps that bytecode
+//! (`crate::device::bytecode`, ADR-0517). Every other backend keeps nothing here.
+//!
+//! [`PipelineStore::load`] seeds a context with what the last run saved, and
+//! [`PipelineStore::save`] writes it back from the pipeline warm-up, off the frame path: after
+//! the likely pipelines, after each 64 and when nothing is left (ADR-0513 §4). A pipeline a
+//! frame builds after that is not saved before the warm-up's next order: the platform stops
+//! admitting storage writes before the context retires, so a save there would be refused.
 //!
 //! The value is one [`Storage`] name, [`PIPELINE_CACHE`], written with
 //! [`WriteMode::Replace`]: the platform store stages each write in a file of
 //! its own and renames it over the value (`flui_native::storage::FileStore`),
 //! so a run killed mid-write leaves the previous value whole. What is stored
-//! is an envelope ([`encode`]) that names the adapter the data is for and
-//! hashes it, because `wgpu::Device::create_pipeline_cache` trusts its bytes:
-//! wgpu checks only their header, and the driver reads the rest. Bytes the
-//! envelope does not prove ([`decode`]) are never handed to wgpu; the value is
+//! is an envelope ([`encode`]) that names what the data is for (an adapter, or the compiler of
+//! the bytecode) and hashes it, because `wgpu::Device::create_pipeline_cache` and Direct3D
+//! trust their bytes: they check only a header, and the driver reads the rest. Bytes the
+//! envelope does not prove ([`decode`]) are never handed to either; the value is
 //! emptied instead, so it is not read again, and the context starts cold.
 
 use std::sync::Arc;
@@ -28,8 +30,12 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{Storage, StorageError, StorageName, WriteMode};
 use std::hash::Hasher as _;
 
-/// The [`Storage`] name the engine keeps the driver's pipeline cache under:
-/// this machine's compiled pipelines, which another machine's driver cannot
+#[cfg(any(windows, test))]
+use crate::device::bytecode::{self, Bytecode};
+use crate::device::pipeline_device::KeptCode;
+
+/// The [`Storage`] name the engine keeps the compiled code of its pipelines under:
+/// this machine's, which another machine's driver may not be able to
 /// use.
 ///
 /// The engine alone writes it.
@@ -38,7 +44,7 @@ use std::hash::Hasher as _;
 /// same storage keeps this name from it.
 pub const PIPELINE_CACHE: StorageName = StorageName::machine_local("gpu-pipeline-cache");
 
-/// The longest envelope read or written, in bytes. A driver's cache for the
+/// The longest envelope read or written, in bytes. What is kept of the
 /// engine's pipelines is a few megabytes at most; anything longer is not one.
 pub(crate) const MAX_ENVELOPE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -50,25 +56,24 @@ const TAG: [u8; 8] = *b"FLUIPLC1";
 /// can suffer (see [`PipelineStore::load`]).
 const DIGEST_BYTES: usize = 8;
 
-/// Why stored bytes are not a pipeline cache for this adapter.
+/// Why stored bytes are not what this context keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// Longer than [`MAX_ENVELOPE_BYTES`].
     TooLarge,
     /// Not an envelope of this format.
     Tag,
-    /// An envelope for another adapter or driver family.
+    /// An envelope for another adapter, driver family or compiler.
     OtherAdapter,
     /// Shorter than its header or than the payload it announces.
     Truncated,
     /// Longer than the payload it announces.
     Extended,
-    /// The digest does not match the adapter key and the payload.
+    /// The digest does not match the key and the payload.
     Corrupt,
 }
 
-/// The envelope of `payload`, the data `wgpu::PipelineCache::get_data`
-/// returned on an adapter whose `wgpu::util::pipeline_cache_key` is `key`:
+/// The envelope of `payload`, which is for whoever has the key `key` ([`KeptAs::key`]):
 ///
 /// | bytes | content |
 /// |---|---|
@@ -99,7 +104,7 @@ pub(crate) fn encode(key: &str, payload: &[u8]) -> Option<Vec<u8>> {
     Some(envelope)
 }
 
-/// The payload `envelope` holds for the adapter whose cache key is `key`:
+/// The payload `envelope` holds for the key `key`:
 /// `Ok(None)` for an empty value, which is what a refused value is replaced
 /// with, since a [`Storage`] cannot delete one.
 ///
@@ -176,109 +181,158 @@ struct VerifiedPayload {
     bytes: Arc<[u8]>,
 }
 
-/// A context's pipeline cache and the storage its data is saved in.
+/// How a device's compiled code is kept.
+enum KeptAs {
+    /// As the data of its driver's cache, for the adapter of this key.
+    DriversData { adapter: String },
+    /// As bytecode, which is no adapter's own.
+    #[cfg(any(windows, test))]
+    Bytecode,
+}
+
+impl KeptAs {
+    /// `None` where the device keeps nothing: it was not given the feature its backend needs
+    /// ([`code_keeping_features`](crate::device::adapter::code_keeping_features)).
+    fn of(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Option<Self> {
+        let features = device.features();
+        #[cfg(any(windows, test))]
+        if adapter.backend == wgpu::Backend::Dx12
+            && features.contains(wgpu::Features::PASSTHROUGH_SHADERS)
+        {
+            return Some(Self::Bytecode);
+        }
+        if !features.contains(wgpu::Features::PIPELINE_CACHE) {
+            return None;
+        }
+        wgpu::util::pipeline_cache_key(adapter).map(|adapter| Self::DriversData { adapter })
+    }
+
+    /// What the envelope of the stored data names it by.
+    fn key(&self) -> &str {
+        match self {
+            Self::DriversData { adapter } => adapter,
+            #[cfg(any(windows, test))]
+            Self::Bytecode => bytecode::COMPILED_BY,
+        }
+    }
+}
+
+/// The compiled code of a context's pipelines and the storage it is saved in.
 ///
 /// Cloned into the warm-up, whose threads save what they have built;
-/// every clone names the same cache and shares the latest verified payload so
-/// a device rebuild reseeds the replacement device's cache without losing
-/// pipelines built earlier.
+/// every clone names the same code.
 #[derive(Clone)]
 pub(crate) struct PipelineStore {
-    cache: wgpu::PipelineCache,
-    /// The `wgpu::util::pipeline_cache_key` of the adapter the cache's
-    /// device is on.
-    key: Arc<str>,
+    kept: Kept,
     storage: Arc<dyn Storage>,
-    retained: Arc<CrossThreadMutex<Option<VerifiedPayload>>>,
-    /// Whether wgpu took the stored data the cache was created from.
+    /// Whether the code of an earlier run was taken.
     #[cfg(test)]
     seeded: bool,
 }
 
+#[derive(Clone)]
+enum Kept {
+    Driver(DriverCache),
+    #[cfg(any(windows, test))]
+    Bytecode(Bytecode),
+}
+
+/// The driver's cache on a context's device. Its clones share the latest verified payload, so
+/// a device rebuild reseeds the replacement device's cache without losing pipelines built
+/// earlier.
+#[derive(Clone)]
+struct DriverCache {
+    cache: wgpu::PipelineCache,
+    /// The `wgpu::util::pipeline_cache_key` of the adapter the cache's
+    /// device is on.
+    key: Arc<str>,
+    retained: Arc<CrossThreadMutex<Option<VerifiedPayload>>>,
+}
+
 impl PipelineStore {
-    /// `device`'s pipeline cache, seeded with the data `storage` kept for
-    /// `adapter`; `None` where the device has no pipeline cache (another
-    /// backend than Vulkan, or a device without
-    /// [`wgpu::Features::PIPELINE_CACHE`]).
+    /// What `device` keeps, seeded with the data `storage` has for it; `None` where the device
+    /// keeps nothing: another backend than Vulkan and Direct3D 12, or a device without the
+    /// feature its backend needs.
     ///
-    /// Never fails: a read error leaves the cache cold, and a value the
+    /// Never fails: a read error starts cold, and a value the
     /// envelope refuses is emptied as well, so the next run does not read it
     /// again.
     ///
     /// # Safety
     ///
     /// A value `storage` holds under [`PIPELINE_CACHE`] that decodes as an
-    /// envelope for `adapter` carries bytes that `wgpu::PipelineCache::get_data`
-    /// returned on an adapter with the same `pipeline_cache_key`: [`Self::save`]
-    /// wrote it. The envelope's digest catches a value torn or altered by
+    /// envelope carries bytes that [`Self::save`] wrote: for `adapter`'s key, what
+    /// `wgpu::PipelineCache::get_data` returned on an adapter with the same
+    /// `pipeline_cache_key`; for the compiler's, bytecode it answered with.
+    /// The envelope's digest catches a value torn or altered by
     /// accident, not one forged, so no other code may write that name.
     #[expect(
         unsafe_code,
-        reason = "the stored bytes reach wgpu's unsafe `create_pipeline_cache`, whose contract only the storage's writer can keep"
+        reason = "the stored bytes reach unsafe calls of wgpu, whose contracts only the storage's writer can keep"
     )]
     pub(crate) async unsafe fn load(
         device: &wgpu::Device,
         adapter: &wgpu::AdapterInfo,
         storage: Arc<dyn Storage>,
     ) -> Option<Self> {
-        let key: Arc<str> = cache_key(device, adapter)?.into();
-        let held = match storage.read(&PIPELINE_CACHE, MAX_ENVELOPE_BYTES).await {
-            Ok(stored) => stored.bytes,
-            Err(StorageError::TooLarge { len, .. }) => {
-                tracing::warn!(len, "the stored pipeline cache is too large; starting cold");
-                empty(&*storage);
-                None
-            }
-            Err(error) => {
-                tracing::debug!(%error, "the stored pipeline cache cannot be read; starting cold");
-                None
-            }
-        };
-        let verified = match held.as_deref().map(|bytes| decode(&key, bytes)) {
-            Some(Ok(Some(payload))) => Some(VerifiedPayload {
-                key: Arc::clone(&key),
-                bytes: Arc::from(payload),
-            }),
-            Some(Ok(None)) | None => None,
-            Some(Err(refusal)) => {
-                tracing::info!(
-                    ?refusal,
-                    "the stored pipeline cache is refused; starting cold"
-                );
-                empty(&*storage);
-                None
-            }
-        };
-        let (cache, retained) = seed_cache(device, verified, &*storage).await;
-        let seeded = retained.is_some();
-        tracing::debug!(seeded, "pipeline cache created");
-        Some(Self {
-            cache,
-            key,
-            storage,
-            retained: Arc::new(CrossThreadMutex::new(retained)),
-            #[cfg(test)]
-            seeded,
-        })
+        let kept_as = KeptAs::of(device, adapter)?;
+        let payload = read(kept_as.key(), &*storage).await;
+        Some(Self::with(device, kept_as, payload, storage).await)
     }
 
-    /// A cold cache on `device` for `adapter`, saved to `storage`, for a
-    /// context whose stored data was not read; `None` where that device has
-    /// no pipeline cache.
+    /// Nothing kept yet for `device`, and what it compiles saved to `storage`, for a
+    /// context whose stored data was not read; `None` where that device keeps nothing.
     pub(crate) fn cold(
         device: &wgpu::Device,
         adapter: &wgpu::AdapterInfo,
         storage: Arc<dyn Storage>,
     ) -> Option<Self> {
-        let key = cache_key(device, adapter)?;
-        Some(Self {
-            cache: cold_cache(device),
-            key: key.into(),
+        let kept_as = KeptAs::of(device, adapter)?;
+        Some(pollster::block_on(Self::with(
+            device, kept_as, None, storage,
+        )))
+    }
+
+    /// What `device` keeps as `kept_as`, from `payload`, which an envelope for its key held.
+    async fn with(
+        device: &wgpu::Device,
+        kept_as: KeptAs,
+        payload: Option<Arc<[u8]>>,
+        storage: Arc<dyn Storage>,
+    ) -> Self {
+        let (kept, seeded) = match kept_as {
+            KeptAs::DriversData { adapter } => {
+                let key: Arc<str> = adapter.into();
+                let verified = payload.map(|bytes| VerifiedPayload {
+                    key: Arc::clone(&key),
+                    bytes,
+                });
+                let cache = DriverCache::seeded(device, key, verified, &*storage).await;
+                let seeded = cache.retained.lock().is_some();
+                (Kept::Driver(cache), seeded)
+            }
+            #[cfg(any(windows, test))]
+            KeptAs::Bytecode => {
+                let earlier = payload.and_then(|payload| {
+                    Bytecode::from_payload(bytecode::compile, &payload)
+                        .inspect_err(|bytecode::Malformed| {
+                            tracing::info!("the stored bytecode is malformed; starting cold");
+                            empty(&*storage);
+                        })
+                        .ok()
+                });
+                let seeded = earlier.is_some();
+                let bytecode = earlier.unwrap_or_else(|| Bytecode::empty(bytecode::compile));
+                (Kept::Bytecode(bytecode), seeded)
+            }
+        };
+        tracing::debug!(seeded, "compiled code is kept between runs");
+        Self {
+            kept,
             storage,
-            retained: Arc::new(CrossThreadMutex::new(None)),
             #[cfg(test)]
-            seeded: false,
-        })
+            seeded,
+        }
     }
 
     /// Invalidates the retained cache payload for corruption and empties
@@ -286,74 +340,102 @@ impl PipelineStore {
     /// launch starts cold.
     #[cfg(test)]
     pub(crate) fn invalidate(&self) {
-        let dropped = self.retained.lock().take();
-        drop(dropped);
+        if let Kept::Driver(driver) = &self.kept {
+            let dropped = driver.retained.lock().take();
+            drop(dropped);
+        }
         empty(&*self.storage);
     }
 
-    /// A pipeline cache on `device`, a rebuilt device on `adapter`, saved to
-    /// the same storage: reseeded from the last valid loaded or saved payload
+    /// The store with its bytecode compiled by `compiler` from now on.
+    #[cfg(all(test, feature = "testing", windows))]
+    pub(crate) fn compiled_by(self, compiler: bytecode::Compiler) -> Self {
+        let Kept::Bytecode(bytecode) = self.kept else {
+            panic!("the device keeps no bytecode");
+        };
+        Self {
+            kept: Kept::Bytecode(bytecode.compiled_by(compiler)),
+            ..self
+        }
+    }
+
+    /// What `device`, a rebuilt device on `adapter`, keeps, saved to
+    /// the same storage. A driver's cache is reseeded from the last valid loaded or saved payload
     /// when `adapter`'s cache key matches, and cold only when no valid payload
-    /// exists for that adapter or the cache was invalidated for corruption.
-    /// `None` where `device` has no pipeline cache.
+    /// exists for that adapter or the cache was invalidated for corruption. Bytecode is no
+    /// device's, and stays.
+    /// `None` where `device` keeps nothing.
     pub(crate) fn restart(
         self,
         device: &wgpu::Device,
         adapter: &wgpu::AdapterInfo,
     ) -> Option<Self> {
-        let key: Arc<str> = cache_key(device, adapter)?.into();
-        let retained = self
-            .retained
-            .lock()
-            .clone()
-            .filter(|verified| verified.key == key);
-        let (cache, retained) = pollster::block_on(seed_cache(device, retained, &*self.storage));
-        #[cfg(test)]
-        let seeded = retained.is_some();
-        Some(Self {
-            cache,
-            key,
-            storage: self.storage,
-            retained: Arc::new(CrossThreadMutex::new(retained)),
-            #[cfg(test)]
-            seeded,
-        })
+        let kept_as = KeptAs::of(device, adapter)?;
+        let retained = match (&kept_as, &self.kept) {
+            #[cfg(any(windows, test))]
+            (KeptAs::Bytecode, Kept::Bytecode(_)) => return Some(self),
+            (KeptAs::DriversData { adapter }, Kept::Driver(lost)) => lost
+                .retained
+                .lock()
+                .clone()
+                .filter(|verified| *verified.key == **adapter)
+                .map(|verified| verified.bytes),
+            #[cfg(any(windows, test))]
+            _ => None,
+        };
+        Some(pollster::block_on(Self::with(
+            device,
+            kept_as,
+            retained,
+            self.storage,
+        )))
     }
 
-    /// The cache every pipeline of the context is created through.
-    pub(crate) fn cache(&self) -> &wgpu::PipelineCache {
-        &self.cache
+    /// The code every pipeline of the context is created with.
+    pub(crate) fn code(&self) -> KeptCode {
+        match &self.kept {
+            Kept::Driver(driver) => KeptCode::Driver(driver.cache.clone()),
+            #[cfg(any(windows, test))]
+            Kept::Bytecode(bytecode) => KeptCode::Bytecode(bytecode.clone()),
+        }
     }
 
-    /// Whether wgpu took the stored data the cache was created from.
+    /// Whether the code of an earlier run was taken.
     #[cfg(test)]
     pub(crate) const fn is_seeded(&self) -> bool {
         self.seeded
     }
 
-    /// Hand the cache's data to the storage. The storage accepts it before
+    /// Hand what is kept to the storage. The storage accepts it before
     /// this returns and writes it on its own threads; how the write ends is
     /// not awaited, since a lost write costs the next launch only the
     /// compilation it would have saved.
     ///
     /// Runs the storage's code, which may panic.
     pub(crate) fn save(&self) {
-        let Some(payload) = self.cache.get_data() else {
+        let envelope = match &self.kept {
+            Kept::Driver(driver) => driver.cache.get_data().and_then(|data| {
+                let envelope = encode(&driver.key, &data);
+                if envelope.is_none() {
+                    tracing::warn!(len = data.len(), "the pipeline cache is too large to save");
+                    return None;
+                }
+                let verified = VerifiedPayload {
+                    key: Arc::clone(&driver.key),
+                    bytes: Arc::from(data),
+                };
+                let replaced = driver.retained.lock().replace(verified);
+                drop(replaced);
+                envelope
+            }),
+            #[cfg(any(windows, test))]
+            Kept::Bytecode(bytecode) => bytecode
+                .unsaved_payload()
+                .and_then(|payload| encode(bytecode::COMPILED_BY, &payload)),
+        };
+        let Some(envelope) = envelope else {
             return;
         };
-        let Some(envelope) = encode(&self.key, &payload) else {
-            tracing::warn!(
-                len = payload.len(),
-                "the pipeline cache is too large to save"
-            );
-            return;
-        };
-        let verified = VerifiedPayload {
-            key: Arc::clone(&self.key),
-            bytes: Arc::from(payload),
-        };
-        let replaced = self.retained.lock().replace(verified);
-        drop(replaced);
         drop(
             self.storage
                 .publish(&PIPELINE_CACHE, envelope, WriteMode::Replace),
@@ -381,13 +463,49 @@ impl PipelineStore {
     }
 }
 
-/// The key `adapter`'s cache data is stored under, when `device` has a
-/// pipeline cache.
-fn cache_key(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Option<String> {
-    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
-        return None;
+impl DriverCache {
+    /// A cache on `device` made from `verified`, or a cold one.
+    async fn seeded(
+        device: &wgpu::Device,
+        key: Arc<str>,
+        verified: Option<VerifiedPayload>,
+        storage: &dyn Storage,
+    ) -> Self {
+        let (cache, retained) = seed_cache(device, verified, storage).await;
+        Self {
+            cache,
+            key,
+            retained: Arc::new(CrossThreadMutex::new(retained)),
+        }
     }
-    wgpu::util::pipeline_cache_key(adapter)
+}
+
+/// The payload `storage` holds for `key`. A value that cannot be read, or that the envelope
+/// refuses, is none, and is emptied where it is there.
+async fn read(key: &str, storage: &dyn Storage) -> Option<Arc<[u8]>> {
+    let stored = match storage.read(&PIPELINE_CACHE, MAX_ENVELOPE_BYTES).await {
+        Ok(stored) => stored.bytes?,
+        Err(StorageError::TooLarge { len, .. }) => {
+            tracing::warn!(len, "the stored pipeline cache is too large; starting cold");
+            empty(storage);
+            return None;
+        }
+        Err(error) => {
+            tracing::debug!(%error, "the stored pipeline cache cannot be read; starting cold");
+            return None;
+        }
+    };
+    match decode(key, &stored) {
+        Ok(payload) => payload.map(Arc::from),
+        Err(refusal) => {
+            tracing::info!(
+                ?refusal,
+                "the stored pipeline cache is refused; starting cold"
+            );
+            empty(storage);
+            None
+        }
+    }
 }
 
 /// Replace the stored value with an empty one, which [`decode`] reads as
@@ -666,5 +784,86 @@ mod tests {
             !cold_after_invalidation.is_seeded(),
             "an invalidated store restarts cold even on the same adapter"
         );
+    }
+
+    /// On Direct3D 12 a context saves the bytecode it compiled and the next one has it; a
+    /// rebuilt device keeps it without a read. What another compiler left, or bytes that are no
+    /// entries, are emptied, and the context starts cold.
+    ///
+    /// Red-check: start `PipelineStore::restart` cold and the rebuilt device compiles again;
+    /// drop the `empty` after `Bytecode::from_payload` and the malformed value stays.
+    #[test]
+    #[cfg(all(feature = "testing", not(windows)))]
+    #[expect(
+        unsafe_code,
+        reason = "tests `PipelineStore::load`, and no driver is handed what it reads"
+    )]
+    fn bytecode_is_saved_and_found_by_the_next_context_and_by_a_rebuilt_device() {
+        use std::sync::Arc;
+
+        use super::{Kept, PIPELINE_CACHE, PipelineStore};
+        use crate::{
+            device::bytecode::{COMPILED_BY, hlsl::Hlsl},
+            tests::support::noop_device_and_queue_with,
+        };
+
+        let (device, _queue) = noop_device_and_queue_with(wgpu::Features::PASSTHROUGH_SHADERS);
+        let direct3d = wgpu::AdapterInfo {
+            backend: wgpu::Backend::Dx12,
+            ..device.adapter_info()
+        };
+        let stage = Hlsl {
+            source: "text".to_owned(),
+            entry_point: "main".to_owned(),
+            profile: "ps_5_1".to_owned(),
+        };
+        let compile = |store: &PipelineStore| {
+            let Kept::Bytecode(bytecode) = &store.kept else {
+                panic!("a Direct3D 12 device keeps bytecode");
+            };
+            bytecode.compiles(&stage)
+        };
+        let storage = flui_platform::testing::MemoryStorage::new();
+        let shared: Arc<dyn flui_platform::Storage> = Arc::new(storage.clone());
+        // SAFETY: a no-op device creates nothing from what is read.
+        let load = || {
+            pollster::block_on(unsafe {
+                PipelineStore::load(&device, &direct3d, Arc::clone(&shared))
+            })
+            .expect("a Direct3D 12 device keeps something")
+        };
+
+        let first = load();
+        assert!(!first.is_seeded());
+        assert!(compile(&first), "nothing was stored");
+        first.save();
+        let saved = storage.contents(&PIPELINE_CACHE).expect("saved");
+        storage.put(&PIPELINE_CACHE, b"no save after this");
+        first.save();
+        assert_eq!(
+            storage.contents(&PIPELINE_CACHE).as_deref(),
+            Some(&b"no save after this"[..]),
+            "nothing was compiled since"
+        );
+        let rebuilt = first
+            .restart(&device, &direct3d)
+            .expect("the rebuilt device keeps it");
+        assert!(!compile(&rebuilt), "the run compiled it before");
+
+        storage.put(&PIPELINE_CACHE, saved);
+        let next = load();
+        assert!(next.is_seeded());
+        assert!(!compile(&next), "the run before compiled it");
+
+        let refused = [
+            encode("another compiler", b"").expect("a small envelope"),
+            encode(COMPILED_BY, b"no entries").expect("a small envelope"),
+        ];
+        for envelope in refused {
+            storage.put(&PIPELINE_CACHE, envelope);
+            let cold = load();
+            assert!(!cold.is_seeded());
+            assert_eq!(storage.contents(&PIPELINE_CACHE), Some(Vec::new()));
+        }
     }
 }

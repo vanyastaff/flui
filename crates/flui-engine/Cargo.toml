@@ -129,6 +129,8 @@ static_assertions = { workspace = true }
 # `dx12`, `webgpu`, `gles`) remain available to enable additional backends.
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["dx12"] }
+# The key bytecode is kept under: the SHA-256 of its HLSL (ADR-0517).
+sha2 = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["metal"] }
@@ -177,6 +179,9 @@ regex = { workspace = true }
 wesl = { workspace = true }
 
 [dev-dependencies]
+# HLSL and its keys are tested on every system; naga is the one wgpu re-exports.
+naga = { workspace = true, features = ["hlsl-out"] }
+sha2 = { workspace = true }
 flui-objects = { workspace = true }
 # `testing::heap::CountingAllocator`, the global allocator of the allocation tests.
 flui-foundation = { workspace = true, features = ["testing"] }
@@ -211,6 +216,10 @@ flui-testing = { path = "../flui-testing" }
 # `performance.now()` (`executor::device_health`). Pinned
 # exactly like flui-foundation / flui-app: 0.3.77 pairs with the locked
 # wasm-bindgen 0.2.127; an unpinned `"0.3"` would bump the workspace lock.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+# `gpu_context/bytecode_tests.rs` hears the HLSL wgpu compiles, which it logs.
+log = "0.4"
+
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.77"
 

@@ -7,6 +7,8 @@
 pub(crate) mod adapter;
 pub(crate) mod backend;
 pub(crate) mod built_once;
+#[cfg(any(windows, test))]
+pub(crate) mod bytecode;
 pub(crate) mod clear;
 pub(crate) mod color;
 pub(crate) mod debug_group;
