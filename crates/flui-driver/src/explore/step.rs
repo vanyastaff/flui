@@ -11,6 +11,7 @@ use flui_protocol::act::ActOutcome;
 use flui_protocol::input::Direction;
 use flui_protocol::locator::{Locator, Pick};
 use flui_protocol::method::{self, Method as _};
+use flui_protocol::wire::ActionName;
 use serde_json::{Value, json};
 
 use super::shrink::Shrink;
@@ -37,6 +38,8 @@ pub enum Gesture {
     DragTo(Box<Locator>),
     /// The text takes the place of what the field holds.
     Type(String),
+    /// The command the element offers under this label, done as an assistive technology does it.
+    Command(String),
 }
 
 /// What a [`Step`] does.
@@ -112,6 +115,7 @@ impl Step {
             Gesture::Swipe(direction) => element.swipe(*direction),
             Gesture::DragTo(to) => element.drag_to(Locator::clone(to)),
             Gesture::Type(text) => element.type_text(text),
+            Gesture::Command(label) => element.command(label),
         }
     }
 
@@ -136,6 +140,10 @@ impl Step {
                 json!({ "to": { "locator": to } }),
             ),
             Gesture::Type(text) => (method::ElementTypeText::NAME, json!({ "text": text })),
+            Gesture::Command(label) => (
+                method::ElementPerformAction::NAME,
+                json!({ "action": ActionName::Command, "command": label }),
+            ),
         };
         params["target"] = json!({ "locator": element });
         (method, params)
@@ -165,7 +173,7 @@ impl Shrink for Step {
                 Gesture::Type(text) if text.len() > PLAIN_TEXT.len() => {
                     Some(Gesture::Type(PLAIN_TEXT.to_owned()))
                 }
-                Gesture::Tap | Gesture::Type(_) => None,
+                Gesture::Tap | Gesture::Type(_) | Gesture::Command(_) => None,
             };
             plainer.extend(plain.map(|gesture| self.with_gesture(element, gesture)));
         }
@@ -201,6 +209,7 @@ impl fmt::Display for Step {
                     Gesture::Swipe(direction) => write!(f, "swipe {} on {on}", direction.name())?,
                     Gesture::DragTo(to) => write!(f, "drag {on} to {}", Named(to))?,
                     Gesture::Type(text) => write!(f, "type {text:?} into {on}")?,
+                    Gesture::Command(label) => write!(f, "do {label:?} on {on}")?,
                 }
             }
         }

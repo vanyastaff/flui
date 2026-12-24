@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flui_protocol::act::{ActOutcome, Actionability, ActionabilityParams};
+use flui_protocol::act::{ActOutcome, ActParams, Actionability, ActionabilityParams};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, InputParams, InputPath, InputPolicy,
@@ -579,6 +579,22 @@ macro_rules! gestures {
             let params = serde_json::json!({ "target": self.target(), "scale": scale });
             let params: PinchParams = with_options(params, self.options)?;
             self.driver.command(method::ElementPinch::NAME, params, compose::pinch)
+        }
+
+        /// Do the command it offers under `label`, one of its [`commands`](flui_protocol::tree::Node::commands),
+        /// as an assistive technology does: the row that a swipe archives offers `Archive Alice`.
+        ///
+        /// # Errors
+        ///
+        /// As `element.perform_action`: not found, ambiguous, disabled, `action_unsupported` where it
+        /// offers no command of that label, a path the policy requires that is not `semantic`.
+        pub fn command(&mut self, label: &str) -> Result<ActOutcome> {
+            let mut params = ActParams::command(self.target(), label);
+            params.snapshot = self.options.snapshot;
+            let options = self.options;
+            self.driver.command(method::ElementPerformAction::NAME, params, |driver, params| {
+                compose::command(driver, params, &options)
+            })
         }
 
         /// Scroll each scrollable ancestor until it is visible.

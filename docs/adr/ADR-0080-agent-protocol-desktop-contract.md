@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-09-24)
 - **Date:** 2026-09-24
+- **Revised:** 2026-12-24 (Vocabulary: what an app offers as custom actions is `commands`, done by `command`)
 - **Amended by:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3 (the in-process
   transport this ADR left open: a local endpoint `flui mcp` will proxy)
 - **Superseded in part by (Proposed):** [ADR-0238](ADR-0238-flui-driver-protocol.md): the
@@ -66,7 +67,10 @@ takes two such locations as `from` and `to`.
 name in `native_role`. `actions` lists the tools the element supports (`invoke`,
 `toggle`, `set_value`, `select`, `focus`, `expand`, `collapse`, `scroll_into_view`,
 `show_context_menu`), spelled as the tools are named; `show_context_menu` is an action of the
-app's own agent alone, since UI Automation offers no pattern that says an element has one. State
+app's own agent alone, since UI Automation offers no pattern that says an element has one. What an
+app offers beside them, `commands` lists: the labels of the element's custom actions, as an assistive
+technology offers them. The action `command` does one, named by its label; an element does not list it
+among its `actions`, and only the app's own agent has it. State
 is flat and left out at its default: `disabled`, `focused`, `focusable`, `checked` (`true` /
 `false` / `"mixed"`), `expanded`, `selected` (on any element with a selected state, where the
 backend's API reads one), and a heading's `level` (1 for the topmost).

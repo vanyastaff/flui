@@ -444,6 +444,13 @@ pub struct Node {
         )
     )]
     pub actions: Vec<ActionName>,
+    /// What the application lets be done with this element beside its actions, by the label assistive
+    /// technology offers it under: the swipe of a row that archives it is `Archive Alice` here.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub commands: Vec<String>,
     /// The window this element is the root of; on roots only.
     #[cfg_attr(
         feature = "serde",
@@ -497,6 +504,7 @@ impl Node {
             selected: None,
             level: None,
             actions: Vec::new(),
+            commands: Vec::new(),
             window: None,
             omitted_children: None,
             children_unread: false,
@@ -876,7 +884,7 @@ mod tests {
     #[test]
     fn a_reported_level_selection_or_context_menu_is_written_and_read_back() {
         type Row = (&'static str, fn(&mut Node), serde_json::Value);
-        let rows: [Row; 3] = [
+        let rows: [Row; 4] = [
             (
                 "a heading's level",
                 |node| node.level = Some(2),
@@ -891,6 +899,11 @@ mod tests {
                 "the context-menu action",
                 |node| node.actions = vec![ActionName::ShowContextMenu],
                 serde_json::json!({"actions": ["show_context_menu"]}),
+            ),
+            (
+                "the commands of its own",
+                |node| node.commands = vec!["Archive \"Alice\"".to_owned()],
+                serde_json::json!({"commands": ["Archive \"Alice\""]}),
             ),
         ];
         for (name, set, written) in rows {
@@ -1021,8 +1034,8 @@ mod tests {
         );
     }
 
-    /// The agent's outline names a heading's level and the context-menu action; the normalized
-    /// outline drops the level and keeps a selection only on a role UI Automation reads one of.
+    /// The agent's outline names a heading's level, the context-menu action and the commands; the normalized
+    /// outline drops them and keeps a selection only on a role UI Automation reads one of.
     #[test]
     fn a_level_is_outlined_and_a_selection_off_a_selection_role_is_not_normalized() {
         let mut heading = Node::new(e(2), Role::Heading, "Heading");
@@ -1035,6 +1048,7 @@ mod tests {
         let mut tab = Node::new(e(4), Role::Tab, "Tab");
         tab.name = Some("Away".into());
         tab.selected = Some(true);
+        tab.commands = vec!["Close Away".into(), "Mute".into()];
         let root = Node::new(e(1), Role::Window, "Window");
         let tree = Preorder::under(root, [heading, item, tab].map(Preorder::leaf));
 
@@ -1043,7 +1057,7 @@ mod tests {
             "- window [ref=e1]\n\
              \x20 - heading \"Settings\" [ref=e2] [level=1]\n\
              \x20 - label \"Home\" [ref=e3] [selected] [actions=invoke,show_context_menu]\n\
-             \x20 - tab \"Away\" [ref=e4] [selected]\n"
+             \x20 - tab \"Away\" [ref=e4] [selected] [commands=\"Close Away\",\"Mute\"]\n"
         );
         assert_eq!(
             normalized_outline(&tree),

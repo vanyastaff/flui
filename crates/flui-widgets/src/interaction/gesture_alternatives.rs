@@ -968,7 +968,8 @@ impl GestureAlternatives {
 
     /// Name what the commands act on ("Alice"): the localized labels the
     /// alternatives make themselves, such as the menu control's, take it as
-    /// a parameter.
+    /// a parameter. It also names the group the commands are offered on, unless
+    /// the content names it itself.
     #[must_use]
     pub fn target(mut self, name: impl Into<String>) -> Self {
         self.target = Some(Rc::from(name.into()));
@@ -1352,6 +1353,9 @@ impl GestureAlternatives {
         let min_target = GestureArenaScope::settings_or_default_of(ctx)
             .min_target_for(flui_platform::input::pointer::PointerKind::Touch);
         let mut semantics = Semantics::new().container(true);
+        if let Some(target) = &self.target {
+            semantics = semantics.fallback_label(target);
+        }
         let mut shortcuts_bindings = Vec::new();
         for command in self.commands() {
             for activator in command.keys(platform) {

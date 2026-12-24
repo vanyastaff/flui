@@ -8,9 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::json;
 
 use super::TestOptions;
-use super::coverage::Coverage;
 use super::harness_args::HarnessArgs;
 use super::harness_report::{Case, Failure, HarnessReport, Outcome, Reported, Totals};
+use super::instrumentation::Instrumentation;
 use super::junit::JunitReport;
 use super::last_failed::{LastFailed, TestName};
 use super::narration::Narration;
@@ -41,8 +41,8 @@ pub(super) struct Run<'a> {
     up_to_date: Option<&'a mut UpToDate>,
     /// It leaves programs out.
     leaves_out: bool,
-    /// What reports the lines the tests run.
-    coverage: Option<&'a Coverage<'a>>,
+    /// What the tests count while they run.
+    instrumentation: Option<&'a dyn Instrumentation>,
     /// The tests that failed in this run.
     failed: BTreeSet<TestName>,
     totals: Totals,
@@ -88,7 +88,7 @@ impl<'a> Run<'a> {
             stop: stop.clone(),
             up_to_date: None,
             leaves_out: false,
-            coverage: None,
+            instrumentation: None,
             failed: BTreeSet::new(),
             totals: Totals::default(),
             matched: 0,
@@ -107,9 +107,9 @@ impl<'a> Run<'a> {
         self
     }
 
-    /// Has `coverage` report the lines the tests run, of programs it had built.
-    pub(super) fn reporting_to(mut self, coverage: &'a Coverage<'a>) -> Self {
-        self.coverage = Some(coverage);
+    /// Has `instrumentation` tell what the tests count, of programs it had built.
+    pub(super) fn counting(mut self, instrumentation: &'a dyn Instrumentation) -> Self {
+        self.instrumentation = Some(instrumentation);
         self
     }
 
@@ -189,13 +189,13 @@ impl<'a> Run<'a> {
             ui::info("Run them again: flui test --failed")?;
         }
         let ran = ran.and_then(|()| self.verdict());
-        let Some(coverage) = self.coverage.filter(|_| !self.stop.is_set()) else {
+        let Some(instrumentation) = self.instrumentation.filter(|_| !self.stop.is_set()) else {
             return ran;
         };
-        match coverage.report(&build, &self.stop) {
+        match instrumentation.report(&build, &self.stop) {
             // What the tests say of the app is told whatever comes of the report.
             Err(error) if ran.is_err() && !matches!(error, CliError::Interrupted) => {
-                ui::warning(format!("No lines are reported: {error}"))?;
+                ui::warning(format!("What the tests counted is not told: {error}"))?;
                 ran
             }
             reported => reported.and(ran),
@@ -278,7 +278,7 @@ impl<'a> Run<'a> {
         }
         let has_foreign = built.iter().any(|built| !built.is_native);
         let is_of_this_machine =
-            self.options.failed || self.options.shard.is_some() || self.coverage.is_some();
+            self.options.failed || self.options.shard.is_some() || self.instrumentation.is_some();
         if has_foreign && is_of_this_machine {
             return Err(CliError::Usage(
                 "`--failed`, `--shard` and `--coverage` are of tests this machine runs itself, and \
@@ -289,7 +289,7 @@ impl<'a> Run<'a> {
         // Without the documentation examples, which cargo would run here too.
         let takes = match scope {
             Scope::All => vec!["--tests"],
-            Scope::Unit | Scope::Integration => takes,
+            Scope::Programs | Scope::Unit | Scope::Integration => takes,
         };
         let (collecting, starts) = self.project.collecting(taking(&takes))?;
         let arguments = self.args.whole(self.args.names.clone(), self.args.threads);
@@ -303,9 +303,9 @@ impl<'a> Run<'a> {
         }
         let _is_told = ran?;
         let mut programs = self.project.programs(&build, &starts)?;
-        if let Some(coverage) = self.coverage {
+        if let Some(instrumentation) = self.instrumentation {
             for program in &mut programs {
-                coverage.count(program);
+                instrumentation.count(program);
             }
         }
         Ok(Some((build, programs)))

@@ -186,6 +186,9 @@ fn every_published_attribute_reads_through_the_consumer() {
         numeric_range: _,
         tooltip: _,
         placeholder: _,
+        // What names a group that nothing else does, decided by `to_published_node` once the relations are
+        // resolved: `a_group_is_named_by_its_fallback_where_nothing_else_names_it`.
+        fallback_label: _,
         keyboard_shortcut: _,
         language: _,
         url: _,

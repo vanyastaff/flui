@@ -1107,7 +1107,7 @@ jobs:
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
         with:
-          # What the scenarios of `flui test --coverage` count, these tools read.
+          # What the scenarios of `flui test --coverage` and `flui build --pgo` count, these tools read.
           components: llvm-tools
 
       - name: Cache cargo registry + target

@@ -2289,6 +2289,10 @@ fn gesture_alternatives_page_view() {
                 crate::gesture_alternatives::controls_follow_the_reading_direction,
             ),
             (
+                "gesture_alternatives::a_row_is_named_by_its_target_unless_its_content_names_it",
+                crate::gesture_alternatives::a_row_is_named_by_its_target_unless_its_content_names_it,
+            ),
+            (
                 "gesture_alternatives::the_revealed_menu_control_names_its_target",
                 crate::gesture_alternatives::the_revealed_menu_control_names_its_target,
             ),
