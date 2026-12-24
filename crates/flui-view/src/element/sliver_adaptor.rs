@@ -750,6 +750,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
         // new index. Evicting first destroyed such a resident and the
         // request pass mounted fresh state.
         let refresh_did_work = if self.needs_resident_refresh {
+            owner.global_key_reservations.note_items_refresh(host);
             let outcome = self.sparse_children.reconcile(
                 ReconcileSource {
                     builder: &*self.builder,

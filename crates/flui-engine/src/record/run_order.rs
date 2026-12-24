@@ -11,7 +11,10 @@
 //!
 //! A run joins only the last run of its kind. The kind's instances therefore
 //! keep the order they were recorded in: joining moves no instance, and every
-//! range and offset into an arena stays as it was.
+//! range and offset into an arena stays as it was. Glyphs in a colour and glyphs in
+//! a gradient lie in one arena and are one kind here: the pipeline that draws the
+//! second draws the first too, so labels with a gradient text among them stay one
+//! draw (ADR-0509 §5).
 //!
 //! What cuts a draw is mostly in the draw itself, a scissor and the slot it
 //! names, so runs under different clips join as well ([`cut_alike`]).
@@ -207,10 +210,10 @@ impl RunOrder {
 /// Gives the draws of the run at `next`, of `ink`, to the run at `last`.
 fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
     let run = &runs[next];
-    let (end, steps) = (run.kind.range().end, run.single_coverage_steps);
+    let (joining, steps) = (run.kind.clone(), run.single_coverage_steps);
     let slot = has_a_slot(run).then(|| run.clip.clone());
     let first = &mut runs[last];
-    first.kind = first.kind.with_range(first.kind.range().start..end);
+    first.kind = first.kind.joined_by(&joining);
     first.single_coverage_steps += steps;
     first.reach_further(Some(ink));
     if let Some(clip) = slot {
@@ -239,7 +242,7 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::ResidentMesh(_) => 9,
         DrawRun::CachedImage(_) => 10,
         DrawRun::ExternalImage(_) => 11,
-        DrawRun::Glyph(_) => 12,
+        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 12,
     }
 }
 
@@ -268,7 +271,8 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Arc(_)
         | DrawRun::Shadow(_)
         | DrawRun::ExternalImage(_)
-        | DrawRun::Glyph(_) => true,
+        | DrawRun::Glyph(_)
+        | DrawRun::GradientGlyph(_) => true,
     }
 }
 

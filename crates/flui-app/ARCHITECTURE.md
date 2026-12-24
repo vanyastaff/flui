@@ -598,6 +598,15 @@ a cell of its own, borrowed only for a step that runs none of the
 application's code. Storage, a provider and a window's subscription always
 run with nothing borrowed.
 
+- **A runtime nobody sees is served by the owner's turn (ADR-0507).** A window
+  system gives a window nobody sees no frame, so while a runtime runs none its
+  timers, tasks, commands and posted work run in `serve_unseen_runtimes`, which
+  every runner's `on_wake` calls: one `RuntimeOperation::Background` per such
+  runtime through its frame driver, at most once in `BACKGROUND_TURN_PACE` for
+  the loop. A frame such a window is given all the same (Win32, X11) asks for
+  that turn. A new runner calls it from its `on_wake`; a new piece of per-frame
+  owner work goes into the driver's wake, which both turns run
+  (`runner_unseen`).
 - **The owner's turns come from the turn deadline (ADR-0343 §1).**
   `AppRuntime::turn_deadline` answers `AppHandler::turn_deadline` with the
   placements' next due instant and the main window's read bound (and, on every

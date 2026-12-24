@@ -1247,8 +1247,10 @@ Structured assertions should read the typed snapshot, `Probe::render_snapshot()`
 or `Probe::node_snapshot(id)`, by type: `node.get::<f64>("width")`,
 `node.fact_as::<Size>("size")`, `tree.find_by_kind("RenderFlex")`, instead of
 substring-matching `Probe::dump()`. In a widget test, `Tester::frame` reads a render
-object by its type (`Frame::only`, `read`, `geometry`); the tester has no read of a node's
-inspected fields yet, so a test that needs one uses `LaidOut::render_node(id)`.
+object by its type (`Frame::only`, `read`, `geometry`), and `Tester::inspect_widget_tree`
+and `inspect_render_tree` answer a whole tree as an agent reads it, each render object with
+its fields and where the window shows it (`InspectNode::shown`). The tester has no read of
+one node's typed fields, so a test that needs those uses `LaidOut::render_node(id)`.
 A `Probe::dump()` is what a failing assertion should print to show *why*.
 
 ```bash

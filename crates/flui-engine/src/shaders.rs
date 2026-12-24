@@ -192,6 +192,30 @@ macro_rules! texture_shader {
     };
 }
 
+/// How a glyph is read off the atlas in its colour, in group 1.
+macro_rules! glyph_page {
+    () => {
+        concat!(
+            wgsl_source!("include/glyph_coverage.wgsl"),
+            wgsl_source!("include/glyph_page.wgsl"),
+        )
+    };
+}
+
+/// Where a point lies along a gradient and the colour there, the stops bound in group 1 at
+/// `$binding`.
+macro_rules! gradient_lookup {
+    ($binding:literal) => {
+        concat!(
+            "@group(1) @binding(",
+            $binding,
+            ")\nvar gradient_stops: texture_2d<f32>;\n",
+            wgsl_source!("gradients/stops.wgsl"),
+            wgsl_source!("gradients/parameter.wgsl"),
+        )
+    };
+}
+
 /// Assemble the three stored variants of one coverage-correct shader from the
 /// module's own source, and the line the folded-modes variant reads the draw's
 /// mode with.
@@ -209,14 +233,14 @@ macro_rules! coverage_correct_shader {
                 clip_prelude!(carried),
                 wgsl_source!("include/clip_table.wgsl"),
                 wgsl_source!("include/coverage.wgsl"),
-                wgsl_source!("gradients/stops.wgsl"),
+                gradient_lookup!(0),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_folded.wgsl"),
             ),
             isolation: concat!(
                 clip_prelude!(masked),
                 wgsl_source!("include/coverage.wgsl"),
-                wgsl_source!("gradients/stops.wgsl"),
+                gradient_lookup!(0),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_isolation.wgsl"),
                 $vertex,
@@ -226,7 +250,7 @@ macro_rules! coverage_correct_shader {
                 clip_prelude!(carried),
                 wgsl_source!("include/clip_table.wgsl"),
                 wgsl_source!("include/coverage.wgsl"),
-                wgsl_source!("gradients/stops.wgsl"),
+                gradient_lookup!(0),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_second_source.wgsl"),
             ),
@@ -407,21 +431,30 @@ shader_texts! {
     GLYPH_INSTANCED = concat!(
         clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
-        wgsl_source!("include/glyph_coverage.wgsl"),
+        glyph_page!(),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
     GLYPH_INSTANCED_UNCLIPPED = concat!(
         clip_prelude!(unclipped),
-        wgsl_source!("include/glyph_coverage.wgsl"),
+        glyph_page!(),
         wgsl_source!("glyph_instanced.wgsl")
+    );
+    /// The glyphs of a text with a gradient, those in a colour of their own among them
+    /// (ADR-0509 §5).
+    GLYPH_GRADIENT = concat!(
+        clip_prelude!(carried),
+        wgsl_source!("include/clip_table.wgsl"),
+        glyph_page!(),
+        gradient_lookup!(4),
+        wgsl_source!("glyph_gradient.wgsl")
     );
     /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
     /// segment with no clip table.
     GLYPH_COMPACT_Z = concat!(
         clip_prelude!(unclipped),
         wgsl_source!("include/texel_scissor.wgsl"),
-        wgsl_source!("include/glyph_coverage.wgsl"),
+        glyph_page!(),
         wgsl_source!("glyph_compact_z.wgsl")
     );
     /// [`GLYPH_COMPACT_Z`] reading the segment's clip table (ADR-0427 §3).
@@ -429,14 +462,14 @@ shader_texts! {
         clip_prelude!(carried_only),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/texel_scissor.wgsl"),
-        wgsl_source!("include/glyph_coverage.wgsl"),
+        glyph_page!(),
         wgsl_source!("glyph_compact_z.wgsl")
     );
     /// Unclipped folded linear gradient shader for Early-Z pass.
     LINEAR_GRADIENT_UNCLIPPED = concat!(
         clip_prelude!(unclipped),
         wgsl_source!("include/coverage.wgsl"),
-        wgsl_source!("gradients/stops.wgsl"),
+        gradient_lookup!(0),
         wgsl_source!("gradients/linear.wgsl"),
         wgsl_source!("include/fragment_folded.wgsl"),
     );
@@ -514,7 +547,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
 #[cfg(test)]
 const BLEND_MATH: &str = wgsl_source!("blend_math.wgsl");
 
-/// `glyph_coverage` of both glyph shaders under a compute entry point that
+/// `glyph_coverage` of the glyph shaders under a compute entry point that
 /// evaluates it for each `(coverage, r, g, b)` of `inputs`, so a test reads
 /// what the shader does with an instance's colour (`resources::glyph_coverage`).
 #[cfg(all(test, feature = "testing"))]
@@ -874,7 +907,7 @@ mod tests {
                 glyph_shaders.push(name.clone());
             }
         }
-        for shader in ["GLYPH_INSTANCED", "GLYPH_COMPACT_Z"] {
+        for shader in ["GLYPH_INSTANCED", "GLYPH_COMPACT_Z", "GLYPH_GRADIENT"] {
             assert!(
                 glyph_shaders.iter().any(|name| name.starts_with(shader)),
                 "{shader} declares MSDF_PX_RANGE: {glyph_shaders:?}"

@@ -269,6 +269,9 @@ impl FramePainter {
     /// recording cache: its splice finds the generation it holds gone and
     /// records again (ADR-0461 §3).
     fn follow_eviction(&mut self) {
+        self.replay
+            .gradient_stops
+            .release_glyph_pages_but(self.glyph_atlas.bindings());
         let cache = self.resources.texture_cache_mut();
         if cache.take_placements_gone() {
             self.replay

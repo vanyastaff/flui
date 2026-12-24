@@ -473,6 +473,10 @@ impl OwnerEffects for HostState {
         self.native.frame_address(address, runtime);
     }
 
+    fn background(&self, id: flui_foundation::UiRuntimeId, runtime: &mut UiRuntime) {
+        self.native.background(id, runtime);
+    }
+
     fn retire_presentation(&self, address: PresentationAddress, _: Option<PresentationAddress>) {
         self.displays.unfollow(address);
         self.native.retire_presentation(address);

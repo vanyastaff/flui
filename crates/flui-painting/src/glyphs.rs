@@ -35,8 +35,6 @@ pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
 pub use rasterizer::FontRasterizer;
 pub use registry::{FontBytes, FontRegistry, RunKey};
 
-use crate::styling::Color;
-
 /// One glyph of a paragraph, placed in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedGlyph {
@@ -48,9 +46,6 @@ pub struct PlacedGlyph {
     /// The device row of the glyph's baseline; the bitmap's `top` bearing is
     /// subtracted from it.
     pub y: i32,
-    /// A span colour that overrides the paragraph's own, when the span was
-    /// styled with one.
-    pub color: Option<Color>,
 }
 
 /// How a [`GlyphImage`]'s texels are to be read.

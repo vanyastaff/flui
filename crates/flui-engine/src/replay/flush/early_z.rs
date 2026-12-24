@@ -35,6 +35,7 @@ use crate::{
     },
     replay::{GpuReplay, ReplayContext},
     resources::{
+        glyph_atlas::GlyphBindings,
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::RingBlock,
     },
@@ -736,7 +737,8 @@ impl GpuReplay {
                         &circles
                     }
                     Batch::Glyph => {
-                        let Some(atlas) = &self.glyph_bind_group else {
+                        let Some(atlas) = self.glyph_bindings.as_ref().map(GlyphBindings::group)
+                        else {
                             continue;
                         };
                         if let Some(table) = table {

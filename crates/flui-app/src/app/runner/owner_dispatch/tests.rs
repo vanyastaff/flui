@@ -473,6 +473,28 @@ fn background_owner_pump_drains_before_polling_without_a_frame() {
     teardown_platform_ui_runtime();
 }
 
+/// A turn of the loop that a runtime's own code runs, in a modal loop of the system, serves
+/// every other runtime without frames; that one is owed a turn, since the wake which gave this
+/// one may have been its own.
+/// Red-check: count only the runtimes that can be served now.
+fn a_runtime_on_the_stack_is_owed_the_owners_turn() {
+    let _clear = OwnerHostClearGuard::arm();
+    let dispatcher = install_test_ui_runtime();
+    let owed = || APP_RUNTIME.with(|slot| slot.borrow().background_pace.next_turn(None));
+    dispatcher
+        .runtime()
+        .lifecycle(AppLifecycleState::Hidden)
+        .expect("the window is hidden");
+    assert_eq!(owed(), None);
+    dispatch_platform_ui_runtime(
+        dispatcher,
+        RuntimeTask::TestCallback(Box::new(|_| super::serve_unseen_runtimes())),
+    )
+    .expect("its code runs the loop");
+    assert!(owed().is_some());
+    teardown_platform_ui_runtime();
+}
+
 #[cfg(not(target_os = "ios"))]
 fn explicit_platform_quit_detaches_every_installed_ui_runtime() {
     let _clear = OwnerHostClearGuard::arm();
@@ -3217,6 +3239,10 @@ fn owner_dispatch_matrix() {
             (
                 "background_owner_pump_drains_before_polling_without_a_frame",
                 background_owner_pump_drains_before_polling_without_a_frame as fn(),
+            ),
+            (
+                "a_runtime_on_the_stack_is_owed_the_owners_turn",
+                a_runtime_on_the_stack_is_owed_the_owners_turn as fn(),
             ),
             #[cfg(not(target_os = "ios"))]
             (

@@ -21,7 +21,7 @@ pub(in crate::app) struct PresentationDispatcher {
     pub(super) address: flui_foundation::PresentationAddress,
 }
 
-#[cfg(any(all(test, not(target_os = "android")), target_os = "ios"))]
+#[cfg(all(test, not(target_os = "android")))]
 impl PresentationDispatcher {
     pub(super) fn runtime(self) -> RuntimeDispatcher {
         RuntimeDispatcher {
@@ -58,10 +58,6 @@ impl RuntimeDispatcher {
         dispatch_owner_turn(OwnerTurn::Runtime(self, RuntimeOperation::Lifecycle(state)))
     }
 
-    #[cfg(any(
-        all(test, not(target_os = "android"), not(target_arch = "wasm32")),
-        target_os = "ios"
-    ))]
     pub(super) fn background(self) -> Result<(), DispatchError> {
         dispatch_owner_turn(OwnerTurn::Runtime(self, RuntimeOperation::Background))
     }
@@ -1006,21 +1002,59 @@ pub(super) fn with_owner_callback<R>(run: impl FnOnce(bool) -> R) -> R {
     run(callback.resumes_carried_work())
 }
 
-#[cfg_attr(
-    not(target_os = "ios"),
-    expect(dead_code, reason = "only iOS fans a wake out across presentations")
-)]
-pub(super) fn drive_fanout_owner_callback(
-    fresh_roots: impl FnOnce(),
-    rearm_fresh_roots: impl FnOnce(),
-) {
-    with_owner_callback(|carried| {
-        if carried {
-            rearm_fresh_roots();
-        } else {
-            fresh_roots();
+/// The owner's turn of the runtimes no window of which is seen (ADR-0507).
+///
+/// A window system gives such a window no frame: a compositor holds back its
+/// frame callback, a browser its animation frame, AppKit its display pass, and
+/// a stopped Android activity has no surface. The timers, tasks and commands of
+/// those runtimes run here instead, on every host's wake, at most once per pace
+/// (`BackgroundPace`). A runtime of a window that is seen is left to its frames.
+pub(super) fn serve_unseen_runtimes() {
+    // A turn that continues carried work spends itself on it: the runtimes'
+    // turns would grow the queue it is there to shorten. The next turn has them.
+    let rearm = with_owner_callback(|carried| {
+        let (host, owner_wake) = APP_RUNTIME.with(|slot| {
+            let state = slot.borrow();
+            (state.installed_host.clone(), state.owner_turn_wake.clone())
+        });
+        let unseen = host
+            .logical()
+            .runtimes_without_frames()
+            .expect("BUG: an owner's turn runs outside pure publication");
+        // The code of a runtime on the stack may run the loop itself, in a
+        // modal loop of the system. That runtime's turn comes after it.
+        let on_the_stack = a_runtime_is_checked_out(|status| !status.frames_enabled);
+        if unseen.is_empty() && !on_the_stack {
+            APP_RUNTIME.with(|slot| slot.borrow().background_pace.clear());
+            return None;
         }
+        if carried {
+            return owner_wake;
+        }
+        let now = crate::app::runner::run_now();
+        let admitted = APP_RUNTIME.with(|slot| {
+            let pace = &slot.borrow().background_pace;
+            let admitted = !unseen.is_empty() && pace.admit(now);
+            if on_the_stack {
+                pace.owe(now);
+            }
+            admitted
+        });
+        if !admitted {
+            return None;
+        }
+        let owner_thread = std::thread::current().id();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        for id in unseen {
+            // A runtime retired by the turn of one before it is refused.
+            let _served = first.contain(|| RuntimeDispatcher { owner_thread, id }.background());
+        }
+        first.resume();
+        None
     });
+    if let Some(rearm) = rearm {
+        let _ = rearm();
+    }
 }
 
 #[cfg(any(
@@ -1249,6 +1283,11 @@ pub(super) fn retire_installed_host(first_panic: &mut FirstPanic) {
 /// Whether a hosted UI runtime is checked out: its code is on the stack.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn any_runtime_checked_out() -> bool {
+    a_runtime_is_checked_out(|_| true)
+}
+
+/// Whether a hosted UI runtime of which `counts` holds is checked out.
+fn a_runtime_is_checked_out(counts: impl Fn(&flui_runtime::owner::RuntimeStatus) -> bool) -> bool {
     APP_RUNTIME.with(|slot| {
         let Ok(state) = slot.try_borrow() else {
             return true;
@@ -1258,7 +1297,7 @@ pub(super) fn any_runtime_checked_out() -> bool {
             ids.into_iter().any(|id| {
                 logical
                     .runtime_status(id)
-                    .is_ok_and(|status| status.checked_out)
+                    .is_ok_and(|status| status.checked_out && counts(&status))
             })
         })
     })

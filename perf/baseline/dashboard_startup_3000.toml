@@ -4,7 +4,7 @@
 
 [dashboard_startup_3000]
 allocated_bytes = 166897138
-allocations = 470857
+allocations = 470858
 builds_run = 69476
 damage_full = 0
 damage_rects = 0

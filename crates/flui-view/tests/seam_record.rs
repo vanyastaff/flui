@@ -68,7 +68,7 @@ fn build_record(root: &Outer) -> String {
         .attach_root_widget(root)
         .expect("a fresh binding attaches");
     binding.draw_frame();
-    binding.with_element_tree(seam::build)
+    seam::build(&binding)
 }
 
 /// The `Build` record prints each element by the type of its view, with its type arguments, a

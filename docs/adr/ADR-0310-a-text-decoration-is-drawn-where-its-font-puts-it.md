@@ -8,7 +8,9 @@
   [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) Consequences
   "decorations stay out of the vocabulary" only (a style accepts a decoration and paints it)
 - **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
-  for §3's clause on the decoration of an ellipsis
+  for §3's clause on the decoration of an ellipsis; and
+  [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
+  for the clause of §1 and §3 that a decoration without a colour takes the colour of the glyphs: it takes their fill
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md) (the closed
   `DrawOp` vocabulary, which gains nothing), [ADR-0149](ADR-0149-interpolation-contracts.md)

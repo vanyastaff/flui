@@ -1906,6 +1906,11 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         }
         let _outcome =
             dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+        if !shown {
+            // The frame of a window nobody sees leaves its wake to the owner's
+            // turn (ADR-0507).
+            super::super::owner_dispatch::serve_unseen_runtimes();
+        }
         // The frame request the wake served, still held, would keep the
         // window's next request from waking it.
         let scheduled = Rc::new(Cell::new(None));

@@ -243,10 +243,10 @@ pub(super) struct GpuReplay {
     /// cleared after each flush.  Accumulate with `.texture_batch.add(instance)`;
     /// submit with one of the `flush_texture_batch*` methods.
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
-    /// The glyph atlas' bind group for the submit in progress, taken at
+    /// What the glyphs of the submit in progress are read through, taken at
     /// the top of [`Self::submit`] so every `flush_segment`, including
     /// the ones an offscreen layer reaches, samples the same pages.
-    pub(super) glyph_bind_group: Option<wgpu::BindGroup>,
+    pub(super) glyph_bindings: Option<crate::resources::glyph_atlas::GlyphBindings>,
     /// Where a pass with tessellated edges draws at four samples (ADR-0482).
     pub(super) edges: edge_rects::EdgePolicy,
 }
@@ -343,7 +343,7 @@ impl GpuReplay {
             external_bindings: rustc_hash::FxHashMap::default(),
             yuv_conversions: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
-            glyph_bind_group: None,
+            glyph_bindings: None,
             edges: edge_rects::EdgePolicy::on(&device.adapter_info()),
         }
     }
@@ -410,7 +410,7 @@ impl GpuReplay {
         self.image_bindings.reclaim();
         self.external_bindings.clear();
         self.external_bindings.shrink_to_fit();
-        self.glyph_bind_group = None;
+        self.glyph_bindings = None;
         self.gradient_stops.release_scratch();
         self.early_z.release_scratch();
         self.unclipped_path_bind_group = None;
@@ -422,7 +422,7 @@ impl GpuReplay {
     ) {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
-        self.glyph_bind_group = None;
+        self.glyph_bindings = None;
         self.external_bindings.retain(|_, captured| {
             if captured.allocation.is_alive() {
                 captured.charge = None;
@@ -518,7 +518,9 @@ impl GpuReplay {
         self.prepare_viewport_binding(device, pipelines, resources)?;
         // Recording is complete, so the atlas' pages are final for this
         // submit; every segment flushed below binds them.
-        self.glyph_bind_group = Some(glyphs.bind_group().clone());
+        self.glyph_bindings = Some(glyphs.bindings().clone());
+        self.gradient_stops
+            .release_glyph_pages_but(glyphs.bindings());
         // Declare every offscreen stage of the frame on one render graph and
         // bind its aliased transients before any of them is encoded
         // (ADR-0429). They go back to the pool below, on every exit.
@@ -1200,8 +1202,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn critical_reclaim_clears_glyph_bind_group_and_shrinks_scratch() {
-        let Some((device, _queue)) =
+    fn critical_reclaim_clears_glyph_bindings_and_shrinks_scratch() {
+        let Some((device, queue)) =
             crate::tests::support::try_test_device_and_queue("GpuReplay reclaim")
         else {
             return;
@@ -1214,17 +1216,23 @@ mod tests {
         let mut pool =
             crate::resources::texture_pool::TexturePool::with_capacity(Arc::clone(&device), 8);
 
-        let dummy_bg = replay.identity_clip_table_bind_group.clone();
-        replay.glyph_bind_group = Some(dummy_bg.clone());
-        replay.clips.segment_bindings.push(dummy_bg);
+        let atlas = crate::resources::glyph_atlas::GlyphAtlas::new(
+            Arc::clone(&device),
+            queue,
+            &pipelines.glyph_atlas_bind_group_layout,
+            flui_painting::glyphs::FontRasterizer::new(),
+        );
+        let clip_table = replay.identity_clip_table_bind_group.clone();
+        replay.glyph_bindings = Some(atlas.bindings().clone());
+        replay.clips.segment_bindings.push(clip_table);
         replay.gradient_stops.dirty_for_test();
         replay.early_z.reserve_scratch_for_test();
 
         replay.reclaim(&mut pool);
         assert_eq!(replay.clips.segment_bindings.len(), 0);
         assert!(
-            replay.glyph_bind_group.is_none(),
-            "critical reclaim must drop glyph bind group so old atlas textures are freed"
+            replay.glyph_bindings.is_none(),
+            "critical reclaim must drop the glyph bindings so old atlas textures are freed"
         );
         assert_eq!(replay.gradient_stops.cursor(), 0);
         assert_eq!(replay.gradient_stops.scratch_capacity(), 0);

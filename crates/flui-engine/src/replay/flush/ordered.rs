@@ -31,6 +31,7 @@ use crate::{
         clip_chain::ClipForm,
         command_ir::{RecordedRun, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
+        instancing::GlyphInstance,
     },
     replay::clip::MaskFootprint,
     replay::edge_rects::{EdgeRects, EdgeShape},
@@ -40,6 +41,7 @@ use crate::{
     },
     replay::{GpuReplay, ReplayContext},
     resources::{
+        glyph_atlas::GlyphBindings,
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
@@ -52,7 +54,8 @@ use crate::{
 pub(super) struct QuadReplayState {
     scissor: Option<TexelRect>,
     /// What group 1 holds: `0` the clipped shape layout's empty group, `1` the
-    /// glyph atlas, `2` a gradient's stops; `None` when unknown.
+    /// glyph atlas, `2` a gradient's stops, `3` the glyph atlas beside the
+    /// stops; `None` when unknown.
     secondary: Option<u8>,
     instanced_pipeline: Option<u8>,
     gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode, PassDepth)>,
@@ -65,7 +68,8 @@ pub(super) struct QuadReplayState {
     /// `1` = shape (`[viewport, empty, clip_table]`, `PipelineSet::shape_group_one`),
     /// `2` = glyph (`[viewport, glyph_atlas, clip_table]`),
     /// `3` = gradient (`[viewport, gradient_stops, clip_table]`),
-    /// `4` = texture (`[viewport, texture, clip_table]`).
+    /// `4` = texture (`[viewport, texture, clip_table]`),
+    /// `5` = glyphs in gradients (`[viewport, glyph_atlas with stops, clip_table]`).
     clip_table_family: Option<u8>,
 }
 
@@ -100,6 +104,9 @@ pub(super) struct PreparedSegment<'a> {
     pub(super) buffers: &'a [Option<wgpu::Buffer>; 9],
     pub(super) gradient_mesh: Option<&'a super::GradientMesh>,
     pub(super) stop_binding: Option<&'a wgpu::BindGroup>,
+    /// The glyph atlas and the stops in one group, for a segment that draws
+    /// glyphs in gradients.
+    glyph_gradient_binding: Option<&'a wgpu::BindGroup>,
     pub(super) effective_clip_table: &'a DynamicUniformBinding,
 }
 
@@ -191,11 +198,30 @@ fn ramp_bytes(rows: u32) -> u64 {
     u64::from(rows) * (crate::shaders::keys::GRADIENT_STOP_ROW_BYTES as u64)
 }
 
+/// The ramp texture of a frame and the groups its stops are read through.
+struct Ramp {
+    rows: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    /// The stops beside the glyph atlas, once glyphs were drawn in a gradient:
+    /// it goes with the ramp, or with the pages of the atlas.
+    with_glyphs: Option<StopsWithGlyphs>,
+}
+
+/// The one group a run of glyphs in gradients reads both the atlas and the
+/// stops through (ADR-0509 §5).
+struct StopsWithGlyphs {
+    /// The group of the atlas's pages as they were.
+    atlas: wgpu::BindGroup,
+    group: wgpu::BindGroup,
+}
+
 /// One transient `Rgba32Float` ramp texture packing every gradient segment's
 /// stops across the frame, grown by powers of two and evicted through the
 /// memory ledger (`ADR-0461`).
 pub(crate) struct GradientStopRamp {
-    ramp: Option<(u32, wgpu::Texture, wgpu::BindGroup)>,
+    ramp: Option<Ramp>,
     retired: Vec<(u32, wgpu::Texture)>,
     cursor_rows: u32,
     now: DrawTick,
@@ -205,6 +231,7 @@ pub(crate) struct GradientStopRamp {
     linear_scratch: Vec<LinearGradientInstance>,
     radial_scratch: Vec<RadialGradientInstance>,
     sweep_scratch: Vec<SweepGradientInstance>,
+    glyph_scratch: Vec<GlyphInstance>,
 }
 
 impl GradientStopRamp {
@@ -220,14 +247,12 @@ impl GradientStopRamp {
             linear_scratch: Vec::new(),
             radial_scratch: Vec::new(),
             sweep_scratch: Vec::new(),
+            glyph_scratch: Vec::new(),
         }
     }
 
-    fn held_bytes(&self) -> u64 {
-        let active = self
-            .ramp
-            .as_ref()
-            .map_or(0, |(rows, _, _)| ramp_bytes(*rows));
+    pub(crate) fn held_bytes(&self) -> u64 {
+        let active = self.ramp.as_ref().map_or(0, |ramp| ramp_bytes(ramp.rows));
         let retired: u64 = self.retired.iter().map(|(rows, _)| ramp_bytes(*rows)).sum();
         active.saturating_add(retired)
     }
@@ -244,7 +269,7 @@ impl GradientStopRamp {
         if needed_rows == 0 {
             return Ok(());
         }
-        let existing_rows = self.ramp.as_ref().map_or(0, |(rows, _, _)| *rows);
+        let existing_rows = self.ramp.as_ref().map_or(0, |ramp| ramp.rows);
         if existing_rows >= needed_rows {
             return Ok(());
         }
@@ -271,7 +296,7 @@ impl GradientStopRamp {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Frame Gradient Stop Ramp Bind Group"),
             layout,
             entries: &[wgpu::BindGroupEntry {
@@ -279,15 +304,21 @@ impl GradientStopRamp {
                 resource: wgpu::BindingResource::TextureView(&view),
             }],
         });
-        if let Some((old_rows, old_texture, _)) = self.ramp.take() {
+        if let Some(old) = self.ramp.take() {
             if self.cursor_rows > 0 {
-                self.retired.push((old_rows, old_texture));
+                self.retired.push((old.rows, old.texture));
             } else {
                 self.dropped
-                    .add(MemoryClass::Transient, ramp_bytes(old_rows));
+                    .add(MemoryClass::Transient, ramp_bytes(old.rows));
             }
         }
-        self.ramp = Some((target_rows, texture, binding));
+        self.ramp = Some(Ramp {
+            rows: target_rows,
+            texture,
+            view,
+            group,
+            with_glyphs: None,
+        });
         Ok(())
     }
 
@@ -342,8 +373,8 @@ impl GradientStopRamp {
             .checked_add(rows)
             .is_none_or(|end| end > max_rows)
         {
-            if let Some((old_rows, old_texture, _)) = self.ramp.take() {
-                self.retired.push((old_rows, old_texture));
+            if let Some(old) = self.ramp.take() {
+                self.retired.push((old.rows, old.texture));
             }
             self.cursor_rows = 0;
         }
@@ -357,13 +388,13 @@ impl GradientStopRamp {
         self.scratch.extend_from_slice(stops);
         self.scratch.resize(total_bytes, 0);
 
-        let (_, texture, binding) = self
+        let ramp = self
             .ramp
             .as_ref()
             .expect("BUG: ensure_capacity populates the gradient stop ramp");
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture,
+                texture: &ramp.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: 0,
@@ -384,23 +415,64 @@ impl GradientStopRamp {
                 depth_or_array_layers: 1,
             },
         );
-        Ok((binding.clone(), base_row * GRADIENT_STOPS_PER_ROW))
+        Ok((ramp.group.clone(), base_row * GRADIENT_STOPS_PER_ROW))
     }
 
-    /// Returns the linear, radial and sweep instance bytes for `segment` with
-    /// `base_stop` added to every `stop_offset`: zero-copy when `base_stop` is
-    /// zero, staged into reusable scratch buffers otherwise.
+    /// The group a run of glyphs in gradients reads `atlas` and the stops
+    /// [`Self::prepare_segment`] packed last through, made once for a ramp and
+    /// the pages of an atlas.
+    pub(crate) fn group_with_glyphs(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        resources: &mut GpuResources,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        atlas: &GlyphBindings,
+    ) -> crate::error::Result<wgpu::BindGroup> {
+        self.release_glyph_pages_but(atlas);
+        let ramp = self
+            .ramp
+            .as_mut()
+            .expect("BUG: a segment with glyphs in gradients packed their stops");
+        if let Some(held) = &ramp.with_glyphs {
+            return Ok(held.group.clone());
+        }
+        resources.reserve_prepared(crate::device::domain::PreparedCost::objects(1))?;
+        encoder.count_bind_group_creations(1);
+        let group = atlas.with_stops(device, layout, &ramp.view);
+        ramp.with_glyphs = Some(StopsWithGlyphs {
+            atlas: atlas.group().clone(),
+            group: group.clone(),
+        });
+        Ok(group)
+    }
+
+    /// Drops the group held over the pages of a glyph atlas that are not
+    /// `atlas`'s, so that it keeps no page alive the atlas let go.
+    pub(crate) fn release_glyph_pages_but(&mut self, atlas: &GlyphBindings) {
+        if let Some(ramp) = &mut self.ramp {
+            ramp.with_glyphs
+                .take_if(|held| held.atlas != *atlas.group());
+        }
+    }
+
+    /// The bytes of the linear, radial and sweep instances and of the glyphs of
+    /// `segment`, `base_stop` added to the place of the stops each reads:
+    /// those of the segment where nothing moves, staged into reusable scratch
+    /// buffers otherwise.
     pub(super) fn rebased_arenas<'a>(
         &'a mut self,
         segment: &'a DrawSegment,
         base_stop: u32,
-    ) -> (&'a [u8], &'a [u8], &'a [u8]) {
+    ) -> [&'a [u8]; 4] {
+        let glyphs = &segment.glyph_batch.instances;
         if base_stop == 0 {
-            return (
+            return [
                 bytemuck::cast_slice(&segment.linear_gradient_batch.instances),
                 bytemuck::cast_slice(&segment.radial_gradient_batch.instances),
                 bytemuck::cast_slice(&segment.sweep_gradient_batch.instances),
-            );
+                bytemuck::cast_slice(glyphs),
+            ];
         }
         self.linear_scratch.clear();
         self.linear_scratch.extend(
@@ -426,11 +498,21 @@ impl GradientStopRamp {
                 .iter()
                 .map(|inst| inst.with_stop_offset(inst.stop_offset + base_stop)),
         );
-        (
+        self.glyph_scratch.clear();
+        if segment.draws_glyphs_in_gradients() {
+            self.glyph_scratch
+                .extend(glyphs.iter().map(|glyph| glyph.with_stops_after(base_stop)));
+        }
+        [
             bytemuck::cast_slice(&self.linear_scratch),
             bytemuck::cast_slice(&self.radial_scratch),
             bytemuck::cast_slice(&self.sweep_scratch),
-        )
+            if self.glyph_scratch.is_empty() {
+                bytemuck::cast_slice(glyphs)
+            } else {
+                bytemuck::cast_slice(&self.glyph_scratch)
+            },
+        ]
     }
 
     pub(crate) fn finish_frame(&mut self) {
@@ -456,6 +538,11 @@ impl GradientStopRamp {
         self.radial_scratch.shrink_to_fit();
         self.sweep_scratch.clear();
         self.sweep_scratch.shrink_to_fit();
+        self.glyph_scratch.clear();
+        self.glyph_scratch.shrink_to_fit();
+        if let Some(ramp) = &mut self.ramp {
+            ramp.with_glyphs = None;
+        }
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -463,6 +550,13 @@ impl GradientStopRamp {
         self.cursor_rows = 3;
         self.scratch.extend_from_slice(&[0_u8; 4096]);
         self.linear_scratch.reserve(16);
+    }
+
+    /// Whether the group of [`Self::group_with_glyphs`] is held.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn holds_glyph_pages(&self) -> bool {
+        let ramp = self.ramp.as_ref();
+        ramp.is_some_and(|ramp| ramp.with_glyphs.is_some())
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -476,6 +570,7 @@ impl GradientStopRamp {
             + self.linear_scratch.capacity()
             + self.radial_scratch.capacity()
             + self.sweep_scratch.capacity()
+            + self.glyph_scratch.capacity()
     }
 }
 
@@ -678,7 +773,7 @@ fn arena_slot(run: &DrawRun) -> Option<usize> {
         DrawRun::Circle(_) => Some(1),
         DrawRun::Arc(_) => Some(2),
         DrawRun::Shadow(_) => Some(3),
-        DrawRun::Glyph(_) => Some(7),
+        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => Some(7),
         DrawRun::EllipticalRect(_) => Some(8),
         gradient => gradient_arena(gradient).map(|(_, slot)| slot),
     }
@@ -766,6 +861,9 @@ fn ensure_pass_runs(
             | DrawRun::Tess(_)
             | DrawRun::ResidentMesh(_)
             | DrawRun::Glyph(_) => {}
+            DrawRun::GradientGlyph(_) => {
+                let _ = pipelines.glyph_gradient(device, samples, stroke_depth);
+            }
         }
     }
 }
@@ -863,6 +961,7 @@ impl GpuReplay {
         }
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
         let (stop_binding, base_stop) = self.prepare_gradient_stops(segment, ctx)?;
+        let glyph_gradient_binding = self.prepare_glyph_gradients(segment, ctx)?;
         let buffers = self.upload_arenas(segment, base_stop, ctx);
         for (kind, runs) in [
             (GradientKind::Linear, &segment.linear_gradient_runs),
@@ -917,6 +1016,7 @@ impl GpuReplay {
             buffers: &buffers,
             gradient_mesh: gradient_mesh.as_ref(),
             stop_binding: stop_binding.as_ref(),
+            glyph_gradient_binding: glyph_gradient_binding.as_ref(),
             effective_clip_table: &effective_clip_table,
         };
         let mut root = RootClips::of(
@@ -960,6 +1060,35 @@ impl GpuReplay {
         Ok((Some(binding), base_stop))
     }
 
+    /// What the glyphs `segment` draws in gradients need besides its stops,
+    /// which [`Self::prepare_gradient_stops`] has written: their pipeline in a
+    /// one-sample pass, and the group they read the atlas and the stops
+    /// through, `None` for a segment with none.
+    fn prepare_glyph_gradients(
+        &mut self,
+        segment: &DrawSegment,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<Option<wgpu::BindGroup>> {
+        let Some(atlas) = self
+            .glyph_bindings
+            .as_ref()
+            .filter(|_| segment.draws_glyphs_in_gradients())
+        else {
+            return Ok(None);
+        };
+        let _ = ctx
+            .pipelines
+            .glyph_gradient(ctx.device, Samples::One, StrokeDepth::Absent);
+        let binding = self.gradient_stops.group_with_glyphs(
+            ctx.device,
+            &ctx.pipelines.glyph_gradient_bind_group_layout,
+            ctx.resources,
+            ctx.encoder,
+            atlas,
+        )?;
+        Ok(Some(binding))
+    }
+
     /// Uploads each typed arena of `segment` once. Runs address the complete
     /// arena, so alternating pipeline families neither copy nor re-upload
     /// instances.
@@ -969,7 +1098,7 @@ impl GpuReplay {
         base_stop: u32,
         ctx: &mut ReplayContext<'_>,
     ) -> [Option<wgpu::Buffer>; 9] {
-        let (linear_bytes, radial_bytes, sweep_bytes) =
+        let [linear_bytes, radial_bytes, sweep_bytes, glyph_bytes] =
             self.gradient_stops.rebased_arenas(segment, base_stop);
         let arenas: [&[u8]; 9] = [
             bytemuck::cast_slice(&segment.rect_batch.instances),
@@ -979,7 +1108,7 @@ impl GpuReplay {
             linear_bytes,
             radial_bytes,
             sweep_bytes,
-            bytemuck::cast_slice(&segment.glyph_batch.instances),
+            glyph_bytes,
             bytemuck::cast_slice(&segment.elliptical_rect_batch.instances),
         ];
         arenas.map(|bytes| {
@@ -1572,6 +1701,7 @@ impl GpuReplay {
                 | DrawRun::Arc(_)
                 | DrawRun::Shadow(_)
                 | DrawRun::Glyph(_)
+                | DrawRun::GradientGlyph(_)
                 | DrawRun::LinearGradient(_)
                 | DrawRun::RadialGradient(_)
                 | DrawRun::SweepGradient(_) => {
@@ -1681,6 +1811,14 @@ impl GpuReplay {
             (DrawRun::Shadow(r), _) => (4, &runs.shadow, &segment.shadow_scissors, r),
             (DrawRun::Glyph(r), true) => (15, &runs.glyph_unclipped, &segment.glyph_scissors, r),
             (DrawRun::Glyph(r), false) => (5, &runs.glyph, &segment.glyph_scissors, r),
+            (DrawRun::GradientGlyph(r), _) => {
+                let Some(pipeline) =
+                    pipelines.glyph_gradient_built(pass.samples(), pass.stroke_depth())
+                else {
+                    return;
+                };
+                (16, pipeline, &segment.glyph_scissors, r)
+            }
             _ => return,
         };
         if state.instanced_pipeline != Some(pipeline_id) {
@@ -1692,6 +1830,7 @@ impl GpuReplay {
             (DrawRun::Rect(_) | DrawRun::Circle(_), false)
             | (DrawRun::Arc(_) | DrawRun::EllipticalRect(_), _) => Some(1),
             (DrawRun::Glyph(_), false) => Some(2),
+            (DrawRun::GradientGlyph(_), _) => Some(5),
             _ => None,
         };
         if let Some(family) = target_family {
@@ -1702,13 +1841,18 @@ impl GpuReplay {
         } else {
             state.clip_table_family = None;
         }
-        if matches!(run, DrawRun::Glyph(_)) {
-            let Some(binding) = &self.glyph_bind_group else {
+        let glyphs = match run {
+            DrawRun::Glyph(_) => Some((1, self.glyph_bindings.as_ref().map(GlyphBindings::group))),
+            DrawRun::GradientGlyph(_) => Some((3, inputs.glyph_gradient_binding)),
+            _ => None,
+        };
+        if let Some((secondary, binding)) = glyphs {
+            let Some(binding) = binding else {
                 return;
             };
-            if state.secondary != Some(1) {
+            if state.secondary != Some(secondary) {
                 pass.set_bind_group(1, binding, &[]);
-                state.secondary = Some(1);
+                state.secondary = Some(secondary);
             }
         } else if target_family == Some(1) {
             if state.secondary != Some(0) {

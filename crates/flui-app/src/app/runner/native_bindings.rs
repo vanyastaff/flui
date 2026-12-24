@@ -179,8 +179,27 @@ impl NativeBindings {
     }
 
     pub(super) fn frame_address(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
+        // Some window systems give a window nobody sees a frame all the same
+        // (Win32, X11): it asks for the turn that serves the runtime, so one
+        // pace bounds the runtime wherever it runs (ADR-0507).
+        if !runtime.runs_frames() {
+            super::host::ask_owner_turn();
+            return;
+        }
         if let Some(mut lease) = self.checkout(address) {
             lease.wake(runtime);
+        }
+    }
+
+    /// The turn without a frame of a runtime that runs none
+    /// (`serve_unseen_runtimes`): the wake of the driver of one of its windows,
+    /// which settles what its earlier frames and the closes left, or the
+    /// runtime's own work alone while no driver is there to run it.
+    pub(super) fn background(&self, id: flui_foundation::UiRuntimeId, runtime: &mut UiRuntime) {
+        let address = self.0.drivers.borrow().address_of_runtime(id);
+        match address.and_then(|address| self.checkout(address)) {
+            Some(mut lease) => lease.wake(runtime),
+            None => runtime.pump_background(),
         }
     }
 

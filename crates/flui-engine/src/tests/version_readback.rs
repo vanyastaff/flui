@@ -2246,18 +2246,34 @@ fn publish_root(
 }
 
 pub(super) fn paint_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
-    use flui_foundation::TextDirection;
-    use flui_painting::TextPainter;
     use flui_painting::typography::{TextSpan, TextStyle};
 
+    let style = TextStyle::new()
+        .with_font_size(14.0)
+        .with_color(Color::BLACK);
+    paint_span(canvas, TextSpan::styled(word.to_owned(), style), at);
+}
+
+/// Two words, the first in the text's colour and the second in a gradient of its own.
+fn paint_gradient_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
+    use flui_painting::styling::LinearGradient;
+    use flui_painting::typography::{TextSpan, TextStyle};
+
+    let gradient = LinearGradient::horizontal(vec![Color::RED, Color::GREEN, Color::BLUE]);
+    let style = TextStyle::new()
+        .with_font_size(14.0)
+        .with_color(Color::BLACK);
+    let word = TextSpan::styled(word.to_owned(), TextStyle::new().with_gradient(gradient));
+    let text = TextSpan::styled("a ", style).with_child(word);
+    paint_span(canvas, text, at);
+}
+
+fn paint_span(canvas: &mut Canvas, text: flui_painting::typography::TextSpan, at: Offset<f64>) {
+    use flui_foundation::TextDirection;
+    use flui_painting::TextPainter;
+
     let mut painter = TextPainter::new()
-        .with_text(
-            TextSpan::new(word.to_owned()).with_style(
-                TextStyle::new()
-                    .with_font_size(14.0)
-                    .with_color(Color::BLACK),
-            ),
-        )
+        .with_text(text)
         .with_text_direction(TextDirection::Ltr);
     painter
         .layout(
@@ -2949,7 +2965,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     // (row, first chunk in frame one, in frame two, the kept chunk, its
     // rounded clip's radius in each frame)
     type Radii = Option<(f64, f64)>;
-    let rows: [(&str, Painting, Painting, Painting, Radii); 10] = [
+    let rows: [(&str, Painting, Painting, Painting, Radii); 12] = [
         (
             "a rect after a path, then after a rect",
             path,
@@ -3025,6 +3041,33 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 canvas.draw_rect(
                     Rect::from_xywh(70.0, 100.0, 10.0, 10.0),
                     &Paint::fill(Color::GREEN),
+                );
+            },
+            None,
+        ),
+        (
+            "text in a gradient after a rect, then after a gradient",
+            rect,
+            gradient,
+            |canvas| {
+                paint_gradient_text(canvas, "cd", Offset::new(60.0, 80.0));
+                canvas.draw_rect(
+                    Rect::from_xywh(70.0, 100.0, 10.0, 10.0),
+                    &Paint::fill(Color::GREEN),
+                );
+            },
+            None,
+        ),
+        (
+            "text in a gradient after text, then after text in a gradient",
+            text,
+            |canvas| paint_gradient_text(canvas, "ab", Offset::new(10.0, 80.0)),
+            |canvas| {
+                paint_gradient_text(canvas, "cd", Offset::new(60.0, 80.0));
+                paint_gradient(
+                    canvas,
+                    Rect::from_xywh(60.0, 60.0, 40.0, 8.0),
+                    [Color::GREEN, Color::BLACK],
                 );
             },
             None,
@@ -3243,6 +3286,24 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
             },
             (10.0, 20.0),
             (12.0, 29.0),
+        ),
+        row(
+            "text in a gradient",
+            |canvas| paint_gradient_text(canvas, "Moved", Offset::new(2.0, 2.0)),
+            (10.0, 20.0),
+            (13.0, 17.0),
+        ),
+        row(
+            "rotated text in a gradient",
+            |canvas| {
+                canvas.save();
+                canvas.translate(8.0, 4.0);
+                canvas.rotate(0.5);
+                paint_gradient_text(canvas, "Moved", Offset::ZERO);
+                canvas.restore();
+            },
+            (20.0, 20.0),
+            (17.0, 26.0),
         ),
         row(
             "a gradient on a rounded rect and on a path",

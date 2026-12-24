@@ -210,10 +210,13 @@ fn a_panic_in_the_check_for_duplicates_hides_no_other_duplicate() {
     };
     let cases = [
         HEALTHY,
-        declared(Part::Hash, &[SECOND, TAKEN]),
+        // The claim of the first row is lost, and the robbery of that row tells of the duplicate.
+        declared(Part::Hash, &[SECOND, TAKEN, FIRST]),
         declared(Part::Equality, &[SECOND, TAKEN]),
         declared(Part::Debug, &[UNNAMED, SECOND, TAKEN]),
         declared(Part::Copy, ALL),
+        taken(Part::Hash, ALL),
+        taken(Part::Equality, ALL),
         taken(Part::Debug, &[FIRST, SECOND, UNNAMED]),
         taken(Part::Copy, ALL),
         Case {

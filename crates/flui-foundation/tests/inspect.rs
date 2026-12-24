@@ -14,7 +14,7 @@ use flui_foundation::inspect::{
     Change, DiffOptions, Field, FieldError, Fields, INSPECT_FAILED, Inspect, InspectId,
     InspectTree, Level, Link, Links, MatchError, Meta, NodePath, NodeView, OwnedValue, Plain, Rgba,
     SceneLayer, Seq, Shared, Sink, SnapshotError, SnapshotNode, SnapshotQuery, ToValue, Unit,
-    Untyped, Value, Variant, diff, kind_args_of, kind_of, render, snapshot,
+    Untyped, Value, Variant, diff, kind_args_of, kind_of, module_of, render, snapshot,
 };
 use flui_foundation::{ElementId, RenderId, SemanticsId};
 
@@ -1278,23 +1278,35 @@ fn a_variant_field_reads_as_its_names() {
     );
 }
 
-/// Erased nodes name their kind from the type name: the last path segment, with its type
-/// arguments reported apart.
+/// Erased nodes name their kind from the type name: the last path segment, with its module and its
+/// type arguments reported apart.
 #[test]
-fn a_type_name_spells_its_kind_and_type_arguments() {
-    let cases: [(&'static str, &str, &[&str]); 5] = [
-        ("Padding", "Padding", &[]),
-        ("flui_widgets::basic::Padding", "Padding", &[]),
-        ("a::Builder<b::C>", "Builder", &["b::C"]),
+fn a_type_name_spells_its_module_kind_and_type_arguments() {
+    let cases: [(&'static str, &str, &str, &[&str]); 5] = [
+        ("Padding", "", "Padding", &[]),
+        (
+            "flui_widgets::basic::Padding",
+            "flui_widgets::basic",
+            "Padding",
+            &[],
+        ),
+        ("a::Builder<b::C>", "a", "Builder", &["b::C"]),
         (
             "a::Map<b::K, c::V<d::W, e::X>>",
+            "a",
             "Map",
             &["b::K", "c::V<d::W, e::X>"],
         ),
-        ("a::F<fn(u8) -> u8, b::T>", "F", &["fn(u8) -> u8", "b::T"]),
+        (
+            "a::F<fn(u8) -> u8, b::T>",
+            "a",
+            "F",
+            &["fn(u8) -> u8", "b::T"],
+        ),
     ];
-    for (type_name, kind, args) in cases {
+    for (type_name, module, kind, args) in cases {
         assert_eq!(kind_of(type_name), kind, "{type_name}");
+        assert_eq!(module_of(type_name), module, "{type_name}");
         let mut seen = Vec::new();
         kind_args_of(type_name, &mut |arg| seen.push(arg));
         assert_eq!(seen, args, "{type_name}");

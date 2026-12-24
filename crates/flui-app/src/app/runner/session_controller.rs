@@ -207,6 +207,7 @@ impl<K: Eq + Hash + Clone> SessionController<K> {
         id
     }
 
+    #[cfg(test)]
     pub(super) fn dispatchers(&self) -> Vec<PresentationDispatcher> {
         self.sessions
             .values()

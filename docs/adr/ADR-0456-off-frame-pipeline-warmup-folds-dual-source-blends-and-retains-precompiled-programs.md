@@ -37,6 +37,7 @@
   holds the sampled one, and the walked `SrcOver` composites head the deferred list.
   2026-12-23: the worker builds with several threads and stops between two builds (§5, §6, option 3,
   Consequences), and option 11 is weighed.
+- **Revised:** 2026-12-24: the counts hold the pipeline of a text in a gradient (ADR-0509 §5).
 - **Sources:** `crates/flui-engine/src/pipelines.rs`,
   `crates/flui-engine/src/replay/pipeline_deferred.rs`,
   `crates/flui-engine/src/replay/pipeline_warmup.rs`,
@@ -147,7 +148,7 @@ Targets, each held by a test:
 Chosen: option 3, with option 1's count (§5), option 7 (§2), the declared form of option 4 for an
 application's programs (§1), a first set cut to what a plain frame draws (§3), and the same lists
 built between frames where no thread exists (§4). Together they meet the first, second and tenth
-drivers: the first frame waits for 23 pipelines, the other 369 (two blend sources) or 389 (one
+drivers: the first frame waits for 23 pipelines, the other 372 (two blend sources) or 392 (one
 blend source) of a format on a device that isolates and filters (including ADR-0466's instanced
 resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins) are built while the
 application builds and shows its first frames, and a draw that outruns the worker is still drawn,
@@ -442,8 +443,8 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   tessellated edge draws with (ADR-0454 §1), the partial frame's background clear (ADR-0469), the
   clip masks, the filter passes, the filtered image's `SrcOver` composite and those of an image walked
   texel by texel ([ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) §1), the path
-  shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader
-  cache, the shape and the gradients under each blend state §2 leaves them, the texture composite
+  shadow's mask and blur (ADR-0428), a text in a gradient (ADR-0509 §5), the isolation pipelines and their
+  composite, the image-shader cache, the shape and the gradients under each blend state §2 leaves them, the texture composite
   under each fixed-function mode (`PORTER_DUFF_MODES`, `Plus` first), an image shader over a quad,
   a mesh and a textured mesh (ADR-0457) under the modes whose partial coverage folds into the
   source alpha, the Y'CbCr pipeline of an external surface (ADR-0444), the 3D pipelines, and last
@@ -531,10 +532,11 @@ Failure paths:
 
 - Good, because a window's frames build no pipeline once its format is warmed, for the price of
   one background thread's work at launch.
-- Good, because a first frame waits for 23 pipelines instead of 36, and a format's list holds 369
-  pipelines with two blend sources or 389 with one on a device that isolates and filters (including
+- Good, because a first frame waits for 23 pipelines instead of 36, and a format's list holds 372
+  pipelines with two blend sources or 392 with one on a device that isolates and filters (including
   ADR-0466's instanced resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins, up
-  from 174 before those two ADRs, and ADR-0501's second route over an image).
+  from 174 before those two ADRs, ADR-0501's second route over an image and ADR-0509's text in a
+  gradient).
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so
   `pipeline_builds` is a number a perf scenario can hold at zero.
 - Good, because an application's programs, configured through `AppConfig::fragment_program` on

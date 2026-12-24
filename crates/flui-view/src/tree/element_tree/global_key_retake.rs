@@ -395,11 +395,11 @@ fn settle_retaken(
             if let Some(staged) = panic.staged.as_mut() {
                 staged.locate_in(tree);
             }
-            tree.withdraw_insert(new_parent, inserted, owner);
+            tree.withdraw_insert(inserted, owner);
             return Err(panic);
         }
         Err(payload) => {
-            tree.withdraw_insert(new_parent, inserted, owner);
+            tree.withdraw_insert(inserted, owner);
             std::panic::resume_unwind(payload);
         }
     }

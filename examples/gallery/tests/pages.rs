@@ -2,6 +2,7 @@
 //! home reaches a page and comes back.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use flui::cupertino::CupertinoActivityIndicator;
@@ -9,7 +10,7 @@ use flui::prelude::*;
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
-use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
+use flui::testing::scenario::{InspectLevel, TestError, TestWindow, Tester, WindowSpec, find};
 use flui::widgets::AnimatedOpacity;
 use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};
@@ -26,6 +27,35 @@ fn no_view_panicked(t: &mut Tester, when: &str) -> Result<(), String> {
     match t.frame().render_all::<RenderErrorBox>().len() {
         0 => Ok(()),
         failed => Err(format!("{failed} of its views panicked {when}")),
+    }
+}
+
+/// Refuses a page with a render object no element of the widget tree names as its own: the
+/// inspected widgets would leave out what a person sees.
+fn every_render_object_has_its_widget(t: &mut Tester) -> Result<(), String> {
+    let widgets = t
+        .try_inspect_widget_tree(InspectLevel::Summary)
+        .map_err(text)?;
+    let render = t
+        .try_inspect_render_tree(InspectLevel::Summary)
+        .map_err(text)?;
+    if widgets.truncated || render.truncated {
+        return Err("the page is larger than one inspection reads".to_owned());
+    }
+    let made: BTreeSet<_> = widgets
+        .nodes
+        .iter()
+        .flat_map(|it| it.node().links.iter())
+        .collect();
+    let mut left = render.nodes.iter().filter(|it| !made.contains(&it.id));
+    match left.next() {
+        None => Ok(()),
+        Some(node) => Err(format!(
+            "no widget made its {} `{}`, nor {} more",
+            node.kind,
+            node.id,
+            left.count()
+        )),
     }
 }
 
@@ -60,6 +90,7 @@ fn same_buttons(t: &mut Tester, label: &str, before: u32, index: u32) -> Result<
 /// panics at any of these changes.
 fn check_stories(t: &mut Tester) -> Result<(), String> {
     no_view_panicked(t, "while building")?;
+    every_render_object_has_its_widget(t)?;
     nothing_animates(t, "before any story is started")?;
     let on_demand = t
         .try_find_all(&find::button(RUN).all())

@@ -34,6 +34,9 @@ enum FailsIn {
     Wake,
     /// That wake, and then a subscriber told of the created render object.
     WakeAndSubscriber,
+    /// The subscriber alone: the render object stands in the tree, and the release hook of the view
+    /// takes back what it registered.
+    Subscriber,
     Nothing,
 }
 
@@ -94,6 +97,8 @@ struct Listens {
     fails: Rc<Cell<FailsIn>>,
     /// How many handlers of the view the lane holds.
     handlers: Rc<Cell<usize>>,
+    /// Whether the release hook met a target the lane does not know.
+    target_was_gone: Rc<Cell<bool>>,
 }
 
 impl RenderView for Listens {
@@ -130,8 +135,9 @@ impl RenderView for Listens {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut ListensBox,
     ) {
-        ctx.unregister_pointer(render_object.target.clone())
-            .expect("the target is registered");
+        let released = ctx.unregister_pointer(render_object.target.clone());
+        self.target_was_gone
+            .set(self.target_was_gone.get() || released.is_err());
     }
 }
 
@@ -142,8 +148,8 @@ impl View for Listens {
 }
 
 /// A creation that fails takes back every target it registered, whether the view fails, its render
-/// object or the host. The first two are failures of the view, whose place the error view takes.
-/// The host's is not: its panic goes on, whatever panics after it, and the element waits for the
+/// object, the host or a subscriber told of it. All but the host's are failures of the view, whose
+/// place the error view takes. The host's is not: its panic goes on, whatever panics after it, and the element waits for the
 /// build that creates the render object.
 #[test]
 fn a_creation_that_fails_leaves_no_target() {
@@ -152,6 +158,7 @@ fn a_creation_that_fails_leaves_no_target() {
         FailsIn::Attach,
         FailsIn::Wake,
         FailsIn::WakeAndSubscriber,
+        FailsIn::Subscriber,
     ] {
         let host_fails = matches!(fails_in, FailsIn::Wake | FailsIn::WakeAndSubscriber);
         let lane = InteractionLane::try_new().expect("a lane");
@@ -163,6 +170,7 @@ fn a_creation_that_fails_leaves_no_target() {
         let listens = Listens {
             fails: Rc::new(Cell::new(fails_in)),
             handlers: Rc::default(),
+            target_was_gone: Rc::default(),
         };
 
         lane.enter(|| {
@@ -179,7 +187,8 @@ fn a_creation_that_fails_leaves_no_target() {
                     move |message: &str| {
                         let of_it = message == "render element created its render object";
                         told.fetch_or(of_it, Ordering::Relaxed);
-                        of_it && fails_in == FailsIn::WakeAndSubscriber
+                        let fails = [FailsIn::WakeAndSubscriber, FailsIn::Subscriber];
+                        of_it && fails.contains(&fails_in)
                     }
                 };
                 let mut built = Ok(());
@@ -226,6 +235,7 @@ fn a_creation_that_fails_leaves_no_target() {
             trees.declare(Vec::new());
             trees.build();
             assert_eq!(listens.handlers.get(), 0, "the view left");
+            assert!(!listens.target_was_gone.get(), "{fails_in:?}");
         });
     }
 }

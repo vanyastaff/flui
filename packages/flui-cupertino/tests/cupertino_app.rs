@@ -17,6 +17,7 @@ use flui_cupertino::{
 };
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::styling::HslColor;
+use flui_sdk::painting::typography::TextFill;
 use flui_sdk::platform::Brightness;
 use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
@@ -52,8 +53,18 @@ impl StatelessView for Probe {
             brightness: CupertinoTheme::brightness_of(ctx),
             published_primary: theme.primary_color,
             label_resolved_here: CupertinoColor::Dynamic(CupertinoColors::LABEL).resolve(ctx),
-            text_color: theme.text_theme.text_style.color,
-            action_color: theme.text_theme.action_text_style.color,
+            text_color: theme
+                .text_theme
+                .text_style
+                .fill
+                .as_ref()
+                .and_then(TextFill::flat),
+            action_color: theme
+                .text_theme
+                .action_text_style
+                .fill
+                .as_ref()
+                .and_then(TextFill::flat),
             selection: DefaultSelectionStyle::maybe_of(ctx),
             focus_ring: DefaultFocusRingStyle::of(ctx),
         });

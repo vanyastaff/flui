@@ -393,16 +393,8 @@ impl ElementOwner<'_> {
         self.global_key_reservations.reserve(parent, child, key);
     }
 
-    /// Drop `parent`'s reservation on `child`, which left the tree in the frame
-    /// it was declared in: the parent is no longer a claimant on whatever key
-    /// that child carried. The copy of the key is dropped here, and its
-    /// destructor may panic.
-    pub fn forget_global_key_reservation(&mut self, parent: ElementId, child: ElementId) {
-        self.global_key_reservations.forget(parent, child);
-    }
-
-    /// Record that `taken_by` grafted `child` — carrying `key` — out of
-    /// `losing_parent`, which has not itself declared anything this frame.
+    /// Record that `taken_by` grafted `child`, which carries `key`, out of
+    /// `losing_parent`.
     ///
     /// A graft out of a *live* parent is only legitimate if that parent
     /// agrees, which it does by rebuilding without the child. One that never

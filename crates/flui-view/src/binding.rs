@@ -48,6 +48,7 @@ use tree_cell::TreeCell;
 use tree_cell::TreePhase;
 
 use crate::{
+    inspect::ElementInspect,
     owner::{BuildOwner, RecoveredPanic},
     tree::ElementTree,
     view::{BoxedView, RootRenderView, View},
@@ -146,6 +147,16 @@ struct WidgetsBindingInner {
 
     /// Whether we need to report the first frame.
     need_to_report_first_frame: bool,
+}
+
+impl WidgetsBindingInner {
+    /// The element tree with the rows its lazy hosts keep, as an inspection walks it.
+    fn elements(&self) -> ElementInspect<'_> {
+        ElementInspect {
+            tree: &self.element_tree,
+            managers: &self.build_owner.child_manager_registry,
+        }
+    }
 }
 
 impl Default for WidgetsBinding {
@@ -441,7 +452,18 @@ impl WidgetsBinding {
     /// [`SnapshotError`]s otherwise.
     pub fn inspect_elements(&self, query: SnapshotQuery) -> Result<SnapshotNode, SnapshotError> {
         let inner = self.inner.try_read_in(TreePhase::Inspecting)?;
-        flui_foundation::inspect::snapshot(&inner.element_tree, query)
+        flui_foundation::inspect::snapshot(&inner.elements(), query)
+    }
+
+    /// The `Build` record of the element tree ([`crate::testing::seam::build`]).
+    #[cfg(any(test, feature = "testing"))]
+    #[track_caller]
+    pub(crate) fn build_record(&self) -> String {
+        let inner = self.inner.read();
+        let elements = inner.elements();
+        let mut record = flui_foundation::testing::seam::Record::new();
+        record.tree(0, &elements, flui_foundation::testing::seam::Kept::kind());
+        record.finish()
     }
 
     /// Get the root element ID.

@@ -1097,12 +1097,14 @@ comes (ADR-0288 §3). Pinned by the runtime's
 
 ### The element tree inspects itself; a view only describes its configuration
 
-`ElementTree` implements ADR-0242's `InspectTree` over `dyn ElementBase`. The tree names each
+`ElementInspect` implements ADR-0242's `InspectTree` over `dyn ElementBase`: the `ElementTree`
+with the child managers of its lazy hosts, whose rows are in no `child_ids` list, so a list's
+rows are read as its children. The tree names each
 node by its generational `ElementId`, so a read from an id whose slot now holds a newer element
-answers `SnapshotError::Gone`. A node's kind is its view's `type_name`, which every
+answers `SnapshotError::Gone`. A node's kind and module are its view's `type_name`, which every
 `Element<V, A, B>` knows from `V`; nothing is recorded at mount. The tree writes the element's
-own facts (element kind, key, lifecycle, dirtiness, depth, slot) and links the element's render
-object. The view writes only its configuration, through the provided `View::inspect`, which
+own facts (element kind, module, key, lifecycle, dirtiness, depth, slot) and links the element's
+render object. The view writes only its configuration, through the provided `View::inspect`, which
 `#[view(inspect)]` on the view derives fills from the type's `#[derive(Inspect)]`. The hook is a
 method because stable Rust cannot ask at mount whether `V: Inspect`. The snapshot keeps the
 tree's facts (`SnapshotNode::facts`, read with `fact_as`) apart from the view's fields

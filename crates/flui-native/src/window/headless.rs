@@ -159,7 +159,7 @@ impl HeadlessWindows {
 
     /// Stops tracking window `id`.
     fn forget(&self, id: WindowId) {
-        crate::owner::headless::unregister_window_delivery(id);
+        crate::owner::headless::unregister_window_frames(id);
         self.tracked
             .borrow_mut()
             .windows
@@ -245,12 +245,12 @@ impl TrackedWindows for HeadlessWindows {
             (state.owner_signal.upgrade(), state.owner_turn.upgrade())
         {
             window.delivery.resume_through_signal(&signal, &turn);
-            let delivery = Rc::downgrade(&window.delivery);
+            let frames = Rc::downgrade(&window.frames);
             window.redraw.owner = Some(OwnerRedraw {
                 signal: Arc::downgrade(&signal),
                 wake: crate::owner::signal::OwnerSignal::owner_wake(&signal, &turn, move || {
-                    if let Some(delivery) = delivery.upgrade() {
-                        delivery.dispatch_request_frame();
+                    if let Some(frames) = frames.upgrade() {
+                        frames.request();
                     }
                 }),
             });
@@ -481,7 +481,8 @@ pub struct HeadlessWindowSystem {
 ///   delivered through the resize path exactly like a native host);
 /// - `request_redraw` dispatching through the window handler on the
 ///   owner thread, a request from another thread in the owner's next turn,
-///   like a real backend's frame wire;
+///   like a real backend's frame wire, and a request of a covered, minimized
+///   or suspended window once it is seen again;
 /// - programmatic event injection ([`Self::inject_event`]) and lifecycle
 ///   simulation (`simulate_resize` / `simulate_focus` /
 ///   `simulate_occlusion` / `simulate_close`), each calling the same
@@ -501,6 +502,7 @@ pub struct HeadlessHostWindow {
     source: Rc<SnapshotSource>,
     limits: HeadlessWindowPolicy,
     delivery: Rc<WindowDelivery>,
+    frames: Rc<crate::owner::headless::HeadlessFrames>,
     /// What the window holds of the table's window-level positions.
     facets: WindowFacets,
     /// Records system-Back readiness, route location and back handler.
@@ -623,8 +625,8 @@ impl flui_platform::RedrawRequester for HeadlessRedraw {
             }
             return;
         }
-        if let Some(delivery) = crate::owner::headless::delivery_on_owner(self.window_id) {
-            delivery.dispatch_request_frame();
+        if let Some(frames) = crate::owner::headless::frames_on_owner(self.window_id) {
+            frames.request();
         }
     }
 }
@@ -838,6 +840,16 @@ impl DesktopFrame {
 }
 
 impl HeadlessHostWindowState {
+    /// Whether the window is covered, minimized or suspended. A window that is
+    /// only hidden is not one: a host opens a window hidden and shows it with
+    /// its first frame.
+    fn puts_nothing_on_screen(&self) -> bool {
+        self.occluded
+            || (self.mode == WindowMode::Minimized
+                && self.capabilities.observes_minimized().is_available())
+            || self.execution == flui_platform::WindowExecutionState::Suspended
+    }
+
     /// Where the window lies on the simulated screen, in device pixels: its
     /// position on its display's `frame` and its size at its scale. This host
     /// draws no frame, so the content is the whole window. `None` for a
@@ -1112,7 +1124,8 @@ impl HeadlessHostWindow {
         let window_state = Arc::new(WindowStateCell::open(sample_window_state(&model, false)));
         let state = Rc::new(RefCell::new(model));
         let delivery = Rc::new(delivery);
-        crate::owner::headless::register_window_delivery(id, &delivery);
+        let frames = crate::owner::headless::HeadlessFrames::of(&delivery);
+        crate::owner::headless::register_window_frames(id, &frames);
         let source = Rc::new(SnapshotSource {
             cell: Arc::clone(&window_state),
             model: Rc::clone(&state),
@@ -1128,6 +1141,7 @@ impl HeadlessHostWindow {
             source,
             limits,
             delivery,
+            frames,
             facets: positions.for_window(&()),
             system_navigation: Rc::default(),
             text_store_host,
@@ -1195,12 +1209,18 @@ impl HeadlessHostWindow {
     /// grew. Only a change of the model ends a snapshot reported in its
     /// place ([`Self::simulate_state`]); a read never does.
     fn publish_state(&self) {
-        self.state.borrow_mut().reported = None;
+        let withheld = {
+            let mut state = self.state.borrow_mut();
+            state.reported = None;
+            state.puts_nothing_on_screen()
+        };
+        self.frames.withhold(withheld);
         self.tell_bridge_bounds(self.current_display().as_ref().map(DesktopFrame::of));
         self.source.cell.publish_report(
             &self.delivery,
             sample_of(&self.source.model, &self.delivery),
         );
+        self.frames.deliver_owed();
     }
 
     /// The whole close teardown, in the order both production backends run it:
