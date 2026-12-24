@@ -847,11 +847,8 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
 
     let table = context.domain.pipeline_table();
     assert_eq!(table.watch.without_hlsl(), Vec::<String>::new());
-    assert!(!table.watch.begun().is_empty());
-    assert!(
-        !table.watch.take_compiled().is_empty(),
-        "wgpu had the texts"
-    );
+    assert_ne!(table.watch.begun(), Vec::<String>::new());
+    assert_ne!(table.watch.take_compiled().len(), 0, "wgpu had the texts");
     assert_eq!(table.pipelines(), table.watch.begun().len());
 }
 

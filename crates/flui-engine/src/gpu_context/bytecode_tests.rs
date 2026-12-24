@@ -1,4 +1,4 @@
-//! The bytecode kept of the engine's shaders, on Direct3D 12 (ADR-0517).
+//! The bytecode kept of the engine's shaders, on Direct3D 12 (ADR-0518).
 
 use std::{collections::BTreeSet, sync::Arc};
 

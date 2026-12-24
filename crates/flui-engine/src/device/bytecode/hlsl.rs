@@ -4,7 +4,7 @@
 //! pipeline's root signature, and bytecode that reads another register draws with another
 //! resource. [`options`] assigns them by the same rules, for the bindings the engine declares.
 //! A test on Direct3D compares the text made here with the text wgpu makes for each pipeline of
-//! the engine (`tests::d3d12_bytecode`), so an update of wgpu that changes a rule fails there.
+//! the engine (`gpu_context::bytecode_tests`), so an update of wgpu that changes a rule fails there.
 
 use std::sync::Arc;
 

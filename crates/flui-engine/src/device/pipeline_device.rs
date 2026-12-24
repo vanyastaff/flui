@@ -200,12 +200,12 @@ impl<'a> PipelineDevice<'a> {
             return pipeline;
         }
         let module_of = |stage: Stage<'_>| {
-            let (module, _found) = stage.shader.module(self.device);
+            let made = stage.shader.module(self.device);
             #[cfg(all(test, feature = "testing"))]
-            if _found == Found::Built {
+            if made.1 == Found::Built {
                 self.source.table.watch.compiled(stage.shader.wgsl());
             }
-            module
+            made.0
         };
         let modules = Modules {
             vertex: module_of(descriptor.vertex),
@@ -251,7 +251,7 @@ impl<'a> PipelineDevice<'a> {
         let Some(error) = refused.into_iter().flatten().next() else {
             return Some(pipeline);
         };
-        stages.refuse();
+        bytecode.refuse(&stages);
         tracing::warn!(
             %error,
             label = descriptor.label,

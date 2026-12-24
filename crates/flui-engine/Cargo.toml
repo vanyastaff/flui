@@ -129,7 +129,7 @@ static_assertions = { workspace = true }
 # `dx12`, `webgpu`, `gles`) remain available to enable additional backends.
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["dx12"] }
-# The key bytecode is kept under: the SHA-256 of its HLSL (ADR-0517).
+# The key bytecode is kept under: the SHA-256 of its HLSL (ADR-0518).
 sha2 = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

@@ -1,4 +1,4 @@
-//! The engine's shaders as Direct3D bytecode, compiled once and kept between runs (ADR-0517).
+//! The engine's shaders as Direct3D bytecode, compiled once and kept between runs (ADR-0518).
 //!
 //! wgpu compiles a shader for Direct3D 12 with FXC, which takes from tens of milliseconds to a
 //! second each, and keeps nothing of it: every launch compiles every shader again. Here a stage
@@ -57,6 +57,10 @@ pub(crate) use fxc::compile;
 
 /// Direct3D's compiler is Windows' own. Elsewhere a test sees what it would be given.
 #[cfg(not(windows))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it stands where the system's compiler does, which refuses some"
+)]
 pub(crate) fn compile(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
     Ok(hlsl.source.as_bytes().into())
 }
@@ -97,11 +101,6 @@ impl Code {
             bytes,
             refused: AtomicBool::new(false),
         })
-    }
-
-    /// Has no pipeline created from it again, in this run or a later one.
-    fn refuse(&self) {
-        self.refused.store(true, Ordering::Relaxed);
     }
 
     fn is_refused(&self) -> bool {
@@ -152,16 +151,6 @@ impl Stages {
                 .map(|((stage, _), code)| module(stage, code)),
         }
     }
-
-    /// Has no pipeline created from these stages again, in this run or a later one.
-    pub(super) fn refuse(&self) {
-        for code in [Some(&self.vertex), self.fragment.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            code.refuse();
-        }
-    }
 }
 
 /// The bytecode kept of the engine's shaders. A clone names the same.
@@ -176,7 +165,7 @@ struct Kept {
     used: Interned<Key, Option<Arc<Code>>>,
     /// What an earlier run left and this one has not asked for.
     left: CrossThreadMutex<FxHashMap<Key, Left>>,
-    /// Whether `used` has something no payload has.
+    /// Whether what `unsaved_payload` last wrote, or an earlier run left, is out of date.
     unsaved: AtomicBool,
 }
 
@@ -271,6 +260,7 @@ impl Bytecode {
     fn code(&self, hlsl: &Hlsl) -> Option<Arc<Code>> {
         let kept = &*self.0;
         let key = Key::of(hlsl);
+        let mut compiled = false;
         let (code, _) = kept.used.get_or_build(key, || {
             let left = kept.left.lock().remove(&key);
             if let Some(left) = left {
@@ -278,7 +268,7 @@ impl Bytecode {
             }
             match (kept.compiler)(hlsl) {
                 Ok(bytes) => {
-                    kept.unsaved.store(true, Ordering::Relaxed);
+                    compiled = true;
                     Some(Code::new(bytes))
                 }
                 Err(reason) => {
@@ -292,6 +282,10 @@ impl Bytecode {
                 }
             }
         });
+        if compiled {
+            // Once `used` has it: a save on another thread that sees this finds the code there.
+            kept.unsaved.store(true, Ordering::Release);
+        }
         code.filter(|code| !code.is_refused())
     }
 
@@ -310,12 +304,23 @@ impl Bytecode {
         self.0.unsaved.fetch_or(before, Ordering::Relaxed)
     }
 
-    /// What to save for the next run, where this one compiled something since the last call:
-    /// what it used, then what earlier runs left, the latest used first, as far as
-    /// [`MAX_PAYLOAD_BYTES`] goes.
+    /// Has no pipeline created from `stages` again, in this run or a later one.
+    pub(super) fn refuse(&self, stages: &Stages) {
+        for code in [Some(&stages.vertex), stages.fragment.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            code.refused.store(true, Ordering::Relaxed);
+        }
+        self.0.unsaved.store(true, Ordering::Release);
+    }
+
+    /// What to save for the next run, where what is saved no longer is that: this run compiled
+    /// something since the last call, or bytecode was refused. What the run used comes first,
+    /// then what earlier runs left, the latest used first, as far as [`MAX_PAYLOAD_BYTES`] goes.
     pub(crate) fn unsaved_payload(&self) -> Option<Vec<u8>> {
         let kept = &*self.0;
-        if !kept.unsaved.swap(false, Ordering::Relaxed) {
+        if !kept.unsaved.swap(false, Ordering::Acquire) {
             return None;
         }
         let mut used: Vec<_> = kept
@@ -339,6 +344,7 @@ impl Bytecode {
         for (idle_runs, key, bytes) in idle {
             payload.push(key, idle_runs, bytes);
         }
+        drop(left);
         Some(payload.0)
     }
 }

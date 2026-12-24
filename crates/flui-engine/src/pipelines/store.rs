@@ -6,7 +6,7 @@
 //! of their own; Android's Vulkan drivers do not, and there every launch would compile every
 //! pipeline again. On Direct3D 12 the slow part is not the driver's: wgpu compiles each shader
 //! to bytecode with a system library, at every launch, so the engine keeps that bytecode
-//! (`crate::device::bytecode`, ADR-0517). Every other backend keeps nothing here.
+//! (`crate::device::bytecode`, ADR-0518). Every other backend keeps nothing here.
 //!
 //! [`PipelineStore::load`] seeds a context with what the last run saved, and
 //! [`PipelineStore::save`] writes it back from the pipeline warm-up, off the frame path: after
@@ -825,12 +825,10 @@ mod tests {
         };
         let storage = flui_platform::testing::MemoryStorage::new();
         let shared: Arc<dyn flui_platform::Storage> = Arc::new(storage.clone());
-        // SAFETY: a no-op device creates nothing from what is read.
         let load = || {
-            pollster::block_on(unsafe {
-                PipelineStore::load(&device, &direct3d, Arc::clone(&shared))
-            })
-            .expect("a Direct3D 12 device keeps something")
+            // SAFETY: a no-op device creates nothing from what is read.
+            let loading = unsafe { PipelineStore::load(&device, &direct3d, Arc::clone(&shared)) };
+            pollster::block_on(loading).expect("a Direct3D 12 device keeps something")
         };
 
         let first = load();

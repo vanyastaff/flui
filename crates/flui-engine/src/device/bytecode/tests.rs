@@ -1,5 +1,5 @@
 use super::{
-    Bytecode, ENTRY_HEADER_BYTES, MAX_IDLE_RUNS, Malformed,
+    Bytecode, ENTRY_HEADER_BYTES, MAX_IDLE_RUNS, Malformed, Stages,
     hlsl::{self, Group, Hlsl, Parsed, ParsedStage},
 };
 use crate::device::{pipeline_descriptor::Stage, shader::Shader};
@@ -109,19 +109,37 @@ fn threads_that_ask_for_one_stage_compile_it_once() {
 }
 
 /// A stage the compiler refuses has no bytecode, and neither has one a pipeline could not be
-/// created from: neither is saved, and what else the run compiled is.
+/// created from: it goes from what is saved, also where an earlier run left it and this one
+/// compiles nothing.
 ///
-/// Red-check: save the refused code and the next run has it.
+/// Red-check: save the refused code and the next run has it; leave `unsaved` as it is in
+/// `Bytecode::refuse` and the last run saves nothing.
 #[test]
 fn what_is_refused_is_not_used_again_nor_saved() {
+    let refuse = |run: &Bytecode| {
+        run.refuse(&Stages {
+            vertex: run.code(&stage("torn")).expect("there is bytecode"),
+            fragment: None,
+        });
+        assert_eq!(bytes_of(run, "torn"), None);
+    };
+    let whole = ENTRY_HEADER_BYTES + "whole".len();
+
     let run = Bytecode::empty(compile);
     assert_eq!(bytes_of(&run, "refuse this"), None);
-    let code = run.code(&stage("torn")).expect("compiled");
-    code.refuse();
-    assert_eq!(bytes_of(&run, "torn"), None);
     assert!(run.code(&stage("whole")).is_some());
+    refuse(&run);
     let payload = run.unsaved_payload().expect("something was compiled");
-    assert_eq!(payload.len(), ENTRY_HEADER_BYTES + "whole".len());
+    assert_eq!(payload.len(), whole);
+
+    let next = Bytecode::from_payload(compiles_nothing, &payload_of(&["torn", "whole"]))
+        .expect("a whole payload");
+    refuse(&next);
+    let payload = next
+        .unsaved_payload()
+        .expect("what is saved is out of date");
+    assert_eq!(payload.len(), whole);
+    assert_eq!(next.unsaved_payload(), None);
 }
 
 /// Bytecode no run asks for is saved with each run that compiles something, until it has lain
