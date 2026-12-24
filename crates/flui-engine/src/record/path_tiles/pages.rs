@@ -30,6 +30,10 @@ struct Spans {
 impl Spans {
     fn new(capacity: u32) -> Self {
         Self {
+            #[expect(
+                clippy::single_range_in_vec_init,
+                reason = "one free span, which is the whole page"
+            )]
             free: vec![0..capacity],
             capacity,
         }

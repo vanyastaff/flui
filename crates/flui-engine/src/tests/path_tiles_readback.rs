@@ -301,7 +301,7 @@ fn a_turned_and_stretched_fill_stays_within_an_eighth_of_its_share() {
         })
         .collect();
     let transforms: [(&str, f32, (f32, f32)); 4] = [
-        ("turned 30 degrees", 0.5236, (1.0, 1.0)),
+        ("turned 30 degrees", std::f32::consts::FRAC_PI_6, (1.0, 1.0)),
         ("turned 45 degrees", std::f32::consts::FRAC_PI_4, (1.3, 1.3)),
         ("stretched", 0.0, (1.5, 0.6)),
         ("turned and stretched", 0.43, (1.35, 0.65)),
@@ -534,7 +534,7 @@ fn the_pages_of_tiles_are_charged_while_a_fill_lies_in_them() {
         "the fill is cut and uploaded again"
     );
     assert_eq!(bench.path_bytes(), held);
-    assert!(before == after, "and reads back as before");
+    assert_eq!(before, after, "and reads back as before");
 }
 
 /// A budget too small for the first pages of tiles refuses the frame with
@@ -616,7 +616,7 @@ fn a_kept_recording_draws_its_fills_as_tiles_until_one_is_evicted() {
     assert!(hits > 0, "the recording is kept");
     assert_eq!(work.multisample_passes, 0);
     assert_eq!(work.uploaded_bytes, 40, "a kept fill uploads its instance");
-    assert!(kept == first);
+    assert_eq!(kept, first);
 
     use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder as _};
     let _ = bench.painter.batcher.path_cache.evict_oldest(
@@ -627,5 +627,5 @@ fn a_kept_recording_draws_its_fills_as_tiles_until_one_is_evicted() {
     let (_, again, hits, recorded) = frame(&mut bench);
     assert_eq!(hits, 0, "an evicted fill is missed at the splice");
     assert!(recorded > 0, "and its chunk is recorded again");
-    assert!(again == first);
+    assert_eq!(again, first);
 }

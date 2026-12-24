@@ -659,6 +659,10 @@ impl TileBinner {
 /// `segmentArea` of `path_tiles.wgsl` is this function, operation for
 /// operation.
 #[cfg(test)]
+#[expect(
+    clippy::manual_midpoint,
+    reason = "the operations of the shader, one for one"
+)]
 pub(crate) fn segment_area(segment: TileSegment, at: [f32; 2], half: [f32; 2]) -> f32 {
     // The box becomes the unit square.
     let unit = |point: [f32; 2]| {
@@ -689,26 +693,6 @@ pub(crate) fn segment_area(segment: TileSegment, at: [f32; 2], half: [f32; 2]) -
         (beside + across) / width
     };
     (y0 - y1) * right_of
-}
-
-/// The share of a pixel's box a fill covers, from the pieces of its tile and
-/// the winding of the tile's corner.
-#[cfg(test)]
-pub(crate) fn coverage(
-    segments: &[TileSegment],
-    winding: i32,
-    even_odd: bool,
-    at: [f32; 2],
-    half: [f32; 2],
-) -> f32 {
-    let area = segments.iter().fold(winding as f32, |area, &segment| {
-        area + segment_area(segment, at, half)
-    });
-    if even_odd {
-        (area - 2.0 * (0.5 * area).round_ties_even()).abs()
-    } else {
-        area.abs().min(1.0)
-    }
 }
 
 #[cfg(test)]
@@ -746,7 +730,7 @@ mod tests {
     /// reaches, where a count is easiest to get wrong.
     fn random_contours(numbers: &mut Numbers, size: f64) -> Vec<TileEdge> {
         let mut edges = Vec::new();
-        for _ in 0..1 + (numbers.next() * 3.0) as usize {
+        for _ in 0..=(numbers.next() * 3.0) as usize {
             let corners = 3 + (numbers.next() * 9.0) as usize;
             let points: Vec<DVec2> = (0..corners)
                 .map(|_| {
@@ -897,23 +881,20 @@ mod tests {
                 }
                 let half = numbers.between(0.25, 0.5) as f32;
                 let direct = whole_path_area(&edges, at, half);
-                match tiled_area(&tiles, at, half) {
-                    Some(area) => {
-                        compared += 1;
-                        assert!(
-                            (area - direct).abs() < 2e-3,
-                            "a tile says {area} at {at} where the path says {direct}: {edges:?}"
-                        );
-                    }
-                    None => {
-                        // No triangle, or one the fill covers whole.
-                        let whole = !triangles_at(&tiles, at).is_empty();
-                        let expected = if whole { 1.0 } else { 0.0 };
-                        assert!(
-                            (direct.abs().min(1.0) - expected).abs() < 2e-3,
-                            "the path says {direct} at {at}, covered whole: {whole}: {edges:?}"
-                        );
-                    }
+                if let Some(area) = tiled_area(&tiles, at, half) {
+                    compared += 1;
+                    assert!(
+                        (area - direct).abs() < 2e-3,
+                        "a tile says {area} at {at} where the path says {direct}: {edges:?}"
+                    );
+                } else {
+                    // No triangle, or one the fill covers whole.
+                    let whole = !triangles_at(&tiles, at).is_empty();
+                    let expected = if whole { 1.0 } else { 0.0 };
+                    assert!(
+                        (direct.abs().min(1.0) - expected).abs() < 2e-3,
+                        "the path says {direct} at {at}, covered whole: {whole}: {edges:?}"
+                    );
                 }
             }
         }

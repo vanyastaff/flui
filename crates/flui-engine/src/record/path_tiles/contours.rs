@@ -38,16 +38,17 @@ pub(crate) struct TileScale {
 
 impl TileScale {
     /// The scale for a path drawn by the transform whose linear part takes
-    /// `(x, y)` to `(m[0] * x + m[2] * y, m[1] * x + m[3] * y)` device pixels.
+    /// `(x, y)` to `(xx * x + yx * y, xy * x + yy * y)` device pixels, given
+    /// as `[xx, xy, yx, yy]`.
     ///
     /// `None` where the transform is not finite, takes the path to a line or
     /// a point, or stretches it past [`MAX_STRETCH`].
-    pub(crate) fn of(m: [f64; 4]) -> Option<Self> {
-        let [a, b, c, d] = m;
-        let det = a * d - c * b;
+    pub(crate) fn of(linear: [f64; 4]) -> Option<Self> {
+        let [xx, xy, yx, yy] = linear;
+        let det = xx * yy - yx * xy;
         // How far along the path's x and y a device pixel reaches: the rows
         // of the inverse.
-        let reach = d.hypot(c).max(b.hypot(a)) / det.abs();
+        let reach = yy.hypot(yx).max(xy.hypot(xx)) / det.abs();
         if !(reach.is_finite() && reach > 0.0) {
             return None;
         }
@@ -57,12 +58,11 @@ impl TileScale {
         }
         // The longest a tile unit gets in device pixels: the transform's
         // larger singular value over the octave.
-        let squares = a * a + b * b + c * c + d * d;
-        let longest = ((squares + (squares * squares - 4.0 * det * det).max(0.0).sqrt()) * 0.5)
-            .sqrt()
-            * (-octave).exp2();
+        let squares = xx * xx + xy * xy + yx * yx + yy * yy;
+        let spread = (squares * squares - 4.0 * det * det).max(0.0).sqrt();
+        let longest = f64::midpoint(squares, spread).sqrt() * (-octave).exp2();
         let stretch = (longest.log2().ceil() - 1.0).max(0.0);
-        if !(stretch <= f64::from(MAX_STRETCH)) {
+        if stretch.is_nan() || stretch > f64::from(MAX_STRETCH) {
             return None;
         }
         Some(Self {
@@ -85,11 +85,11 @@ impl TileScale {
     /// for the transform [`Self::of`] read. `path_tiles.wgsl` works out the
     /// same from the transform of its instance.
     #[cfg(test)]
-    pub(crate) fn half_box(self, m: [f64; 4]) -> [f32; 2] {
-        let [a, b, c, d] = m;
-        let det = (a * d - c * b).abs();
+    pub(crate) fn half_box(self, linear: [f64; 4]) -> [f32; 2] {
+        let [xx, xy, yx, yy] = linear;
+        let det = (xx * yy - yx * xy).abs();
         let units = self.units();
-        [d.hypot(c), b.hypot(a)]
+        [yy.hypot(yx), xy.hypot(xx)]
             .map(|reach| ((0.5 * units * reach / det) as f32).min(super::MAX_HALF_BOX))
     }
 }

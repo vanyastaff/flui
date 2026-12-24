@@ -577,22 +577,21 @@ impl<S: BuildHasher> PathCache<S> {
     /// more entry: the triangles of [`Self::key`] draw the path then.
     pub(crate) fn tiles(&mut self, path: &Path, scale: TileScale) -> Option<TileHit> {
         let key = self.tile_key(path, scale);
-        let place = match self.find(&key) {
-            Some(place) => place,
-            None => {
-                self.room_for(&key)?;
-                let fill = match self.tiler.tiles(path, scale) {
-                    Ok(tiles) => {
-                        let bounds = tiles.bounds;
-                        self.tile_pages.place(tiles, &mut self.dropped).map_or(
-                            TileFill::Refused,
-                            |placement| TileFill::Placed { placement, bounds },
-                        )
-                    }
-                    Err(_) => TileFill::Refused,
-                };
-                self.keep(&key, GeometryBuffers::default(), Some(fill))
-            }
+        let place = if let Some(place) = self.find(&key) {
+            place
+        } else {
+            self.room_for(&key)?;
+            let fill = match self.tiler.tiles(path, scale) {
+                Ok(tiles) => {
+                    let bounds = tiles.bounds;
+                    self.tile_pages.place(tiles, &mut self.dropped).map_or(
+                        TileFill::Refused,
+                        |placement| TileFill::Placed { placement, bounds },
+                    )
+                }
+                Err(_) => TileFill::Refused,
+            };
+            self.keep(&key, GeometryBuffers::default(), Some(fill))
         };
         let entry = self.touch(place);
         match (entry.tiles, entry.generation) {
