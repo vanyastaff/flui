@@ -7,7 +7,7 @@ use std::time::Duration;
 use flui_protocol::act::{
     ActOutcome, ActParams, ActionabilityCheck, ActionabilityParams, EffectKind,
 };
-use flui_protocol::arguments::CommandCall;
+use flui_protocol::arguments::{ArgumentValues, CommandCall};
 use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
 use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
@@ -821,8 +821,42 @@ impl<C: Connection> Tester<C> {
         find: &Find<One>,
         action: ActionName,
     ) -> Result<(), TestError> {
+        self.try_semantics_action_with(find, action, ArgumentValues::new())
+    }
+
+    /// Ask the one element `find` names for `action` with `arguments`, as an agent presses a button that takes
+    /// some: the fields of its operation they name are set, and the others stay as the application filled them.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_semantics_action_with`] fails.
+    #[track_caller]
+    pub fn semantics_action_with(
+        &mut self,
+        find: &Find<One>,
+        action: ActionName,
+        arguments: ArgumentValues,
+    ) {
+        if let Err(error) = self.try_semantics_action_with(find, action, arguments) {
+            self.raise(error);
+        }
+    }
+
+    /// Ask the one element `find` names for `action` with `arguments`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_semantics_action`]; [`TestError::Agent`] also where the action does not take the
+    /// arguments.
+    #[track_caller]
+    pub fn try_semantics_action_with(
+        &mut self,
+        find: &Find<One>,
+        action: ActionName,
+        arguments: ArgumentValues,
+    ) -> Result<(), TestError> {
         let step = self.step("semantics_action", Location::caller());
-        let params = ActParams::new(find.locator().clone(), action);
+        let params = ActParams::new(find.locator().clone(), action).arguments(arguments);
         self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }

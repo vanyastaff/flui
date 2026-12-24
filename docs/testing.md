@@ -1449,9 +1449,13 @@ start: a total that never goes down.
 `Explore::avoid` names what no step may reach, a button that signs out or a link out of the application, and
 `Explore::stay_within` the screens it stays on.
 
+An operation that takes arguments (`#[argument]` of an `Intent`, ADR-0526) is tried at the ends of each, between them and with a text that
+is not ASCII, with nothing written for it.
+
 `Exploration::places` is the application's code that ran. What is not in it no step reached, but for what
 ran in the step the application ended with, which tells nothing any more.
-`Exploration::silent` lists the controls that did nothing at all. A failure becomes a test of its own by
+`Exploration::silent` lists the controls that did nothing at all, and `Exploration::refused` the operations the application refused
+with all the values they were given. A failure becomes a test of its own by
 `Found::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
 reproduces it: the same seed takes the same steps only while the application stays as it is.
 

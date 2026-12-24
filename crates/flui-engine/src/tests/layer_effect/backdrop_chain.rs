@@ -132,43 +132,82 @@ pub(super) fn a_blur_after_a_magnifier_blurs_by_the_magnified_sigma(renderer: &H
     }
 }
 
-/// A kernel a turn or a shear moves off the device axes is drawn by the one
-/// on them whose box bounds it (ADR-0447 §5), and a quarter turn's by the
-/// swapped lengths: each backdrop draws what a backdrop upright over the same
-/// pixels draws by the lengths worked out here by hand.
-pub(super) fn a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it(
-    renderer: &HeadlessRenderer,
-) {
+/// A kernel is drawn by the lengths the map above its filter takes to the
+/// device (ADR-0447 §5), in a subtree's filter as in a backdrop's: each scales
+/// with the content under a pixel ratio, along its own axis under an uneven
+/// scale, swapped by a quarter turn, kept by any turn where the blur is even,
+/// and where a turn or a shear moves it off the device axes, the one on them
+/// whose box bounds it. Each filter draws what one under no map draws over the
+/// same pixels by the lengths worked out here by hand.
+pub(super) fn a_kernel_is_drawn_by_its_lengths_under_the_map_above_it(renderer: &HeadlessRenderer) {
     let about_the_middle = |map: Matrix4| {
         Matrix4::translation(32.0, 32.0, 0.0) * map * Matrix4::translation(-32.0, -32.0, 0.0)
     };
+    let under = |tree: &mut LayerTree, map: Matrix4, layer: Layer| {
+        let mapped = tree.push_child(tree.root(), Layer::from(TransformLayer::at_rest(map)));
+        tree.push_child(mapped, layer)
+    };
     // The bands under `map`, and over them a backdrop filter that `above`
     // places: the same map, or none.
-    let over_mapped_bands = |map: Matrix4, above: Matrix4, filter: Option<ImageFilter>| {
+    let as_backdrop = |map: Matrix4, above: Matrix4, filter: Option<ImageFilter>| {
         let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
-        let mapped = tree.push_child(tree.root(), Layer::from(TransformLayer::at_rest(map)));
-        tree.push_child(mapped, bands());
+        under(&mut tree, map, bands());
         if let Some(filter) = filter {
-            let above = tree.push_child(tree.root(), Layer::from(TransformLayer::at_rest(above)));
-            tree.push_child(
-                above,
-                Layer::from(BackdropFilterLayer::new(
-                    filter,
-                    BlendMode::Src,
-                    Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
-                )),
+            let filter = BackdropFilterLayer::new(
+                filter,
+                BlendMode::Src,
+                Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
             );
+            under(&mut tree, above, Layer::from(filter));
         }
-        capture(renderer, &tree)
+        tree
+    };
+    // The bands under `map` in a subtree's filter, inside the map or over it.
+    let as_subtree = |map: Matrix4, above: Matrix4, filter: Option<ImageFilter>| {
+        let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
+        let Some(filter) = filter else {
+            under(&mut tree, map, bands());
+            return tree;
+        };
+        let filter = under(&mut tree, above, Layer::from(ImageFilterLayer::new(filter)));
+        let inside = if above == map { Matrix4::IDENTITY } else { map };
+        let inside = tree.push_child(filter, Layer::from(TransformLayer::at_rest(inside)));
+        tree.push_child(inside, bands());
+        tree
     };
     let length = FilterLength::new;
     let (sin, cos) = 0.3_f64.sin_cos();
     let turn = about_the_middle(Matrix4::rotation_z(0.3));
     let quarter = about_the_middle(Matrix4::rotation_z(std::f64::consts::FRAC_PI_2));
+    let scaled = |x, y| about_the_middle(Matrix4::scaling(x, y, 1.0));
     // A step down is half a step across too.
     let shear = about_the_middle(Matrix4::skew_2d(0.5_f64.atan(), 0.0));
     let blur = |x: f64, y: f64| ImageFilter::blur_directional(length(x), length(y));
     for (case, map, stated, on_the_axes) in [
+        (
+            "a blur at a pixel ratio of 2",
+            scaled(2.0, 2.0),
+            blur(2.0, 2.0),
+            blur(4.0, 4.0),
+        ),
+        (
+            "an erosion at a pixel ratio of 2",
+            scaled(2.0, 2.0),
+            ImageFilter::erode(length(2.0)),
+            ImageFilter::erode(length(4.0)),
+        ),
+        (
+            "a blur under an uneven scale",
+            scaled(1.0, 3.0),
+            blur(2.0, 2.0),
+            blur(2.0, 6.0),
+        ),
+        (
+            "an even blur under a turn",
+            turn,
+            blur(3.0, 3.0),
+            blur(3.0, 3.0),
+        ),
         (
             "a dilation under a turn",
             turn,
@@ -206,19 +245,112 @@ pub(super) fn a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bou
             ImageFilter::dilate(length(2.0)),
         ),
     ] {
-        let drawn = over_mapped_bands(map, map, Some(stated));
-        let expected = over_mapped_bands(map, Matrix4::IDENTITY, Some(on_the_axes));
-        let unfiltered = over_mapped_bands(map, map, None);
-        dump_named(&format!("backdrop-off-axis-{case}"), &drawn);
-        dump_named(&format!("backdrop-off-axis-{case}-expected"), &expected);
-        // Inside the middle 24 pixels both backdrops cover the frame and
-        // read the bands alone.
-        let miss = interior_difference(&drawn, &expected, 20);
-        let effect = interior_difference(&drawn, &unfiltered, 20);
-        assert!(
-            miss <= 1 && effect > 40,
-            "{case}: {miss} from the kernel that bounds it, {effect} from no filter"
+        type Scene<'a> = &'a dyn Fn(Matrix4, Matrix4, Option<ImageFilter>) -> LayerTree;
+        for (path, scene) in [
+            ("backdrop", &as_backdrop as Scene<'_>),
+            ("subtree", &as_subtree),
+        ] {
+            let drawn = capture(renderer, &scene(map, map, Some(stated.clone())));
+            let expected = capture(
+                renderer,
+                &scene(map, Matrix4::IDENTITY, Some(on_the_axes.clone())),
+            );
+            let unfiltered = capture(renderer, &scene(map, map, None));
+            dump_named(&format!("off-axis-{path}-{case}"), &drawn);
+            dump_named(&format!("off-axis-{path}-{case}-expected"), &expected);
+            // Inside the middle 24 pixels each picture covers the frame, and a kernel
+            // reads the bands alone.
+            let miss = interior_difference(&drawn, &expected, 20);
+            let effect = interior_difference(&drawn, &unfiltered, 20);
+            assert!(
+                miss <= 1 && effect > 40,
+                "{path}, {case}: {miss} from the kernel worked out, {effect} from no filter"
+            );
+        }
+    }
+}
+
+/// A zoom carries a subtree's kernels past what any texture holds of their input: under a scale of 40,
+/// eight blurs reach past the device's greatest texture together. They are drawn from the window of
+/// their input that a texture holds around the frame, by the composite, by a transform step that halves
+/// it and through another filter inside them, over a band that runs through the frame. A frame that
+/// asked for all of the input would be refused for its texture's size.
+pub(super) fn a_subtrees_blur_past_what_a_texture_holds_is_drawn(renderer: &HeadlessRenderer) {
+    const ZOOM: f64 = 40.0;
+    const COUNT: usize = 8;
+    let limit = f64::from(renderer.max_texture_dimension());
+    // Together a sigma of a seventh of the window's half, so that what it leaves out is not seen.
+    let sigma = (limit / 40.0).min(BlurAxis::MAX_SIGMA);
+    assert!(2.0 * BlurAxis::of(sigma).reach() * COUNT as f64 > limit);
+    let blurs =
+        vec![
+            ImageFilter::blur_directional(FilterLength::new(sigma / ZOOM), FilterLength::ZERO);
+            COUNT
+        ];
+    let halved = ImageFilter::Transform {
+        transform: ImageTransform::try_new(0.5, 0.0, 0.0, 0.5, 0.0, 0.0)
+            .expect("an invertible shrink"),
+        sampling: ImageSampling::Linear,
+    };
+    let before_a_shrink = [blurs.clone(), vec![halved.clone()]].concat();
+    let after_a_shrink = [vec![halved], blurs.clone()].concat();
+    let small = || ImageFilter::blur_directional(FilterLength::new(0.05), FilterLength::ZERO);
+    for (case, chain, inner, inside, outside) in [
+        ("under the composite", blurs.clone(), None, 30, 10),
+        ("before a shrink", before_a_shrink, None, 15, 5),
+        ("after a shrink", after_a_shrink, None, 15, 5),
+        ("around a filter", blurs, Some(small()), 30, 10),
+    ] {
+        let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::scaling(
+            ZOOM, ZOOM, 1.0,
+        ))));
+        let mut parent = tree.push_child(
+            tree.root(),
+            Layer::from(ImageFilterLayer::new(ImageFilter::Compose(chain))),
         );
+        if let Some(inner) = inner {
+            parent = tree.push_child(parent, Layer::from(ImageFilterLayer::new(inner)));
+        }
+        tree.push_child(
+            parent,
+            picture(Rect::from_ltrb(-1000.0, 0.5, 1000.0, 1.0), Color::RED),
+        );
+        let drawn = capture(renderer, &tree);
+        for x in [0, 32, 63] {
+            let [_, band, ..] = pixel(&drawn, x, inside);
+            assert!(band < 8, "{case}: the band covers the page at {x}: {band}");
+            let [_, page, ..] = pixel(&drawn, x, outside);
+            assert_eq!(page, 255, "{case}: nothing blurs across the band at {x}");
+        }
+    }
+}
+
+/// What a shrink reads of a subtree is no kernel's reach: one that needs more of it than any texture
+/// holds is refused, where a cut would end the subtree inside the frame.
+pub(super) fn a_shrink_of_more_than_a_texture_is_refused(renderer: &HeadlessRenderer) {
+    let limit = f64::from(renderer.max_texture_dimension());
+    let read = |side: f64| {
+        let scale = f64::from(SIDE) / side;
+        let shrink = ImageFilter::Transform {
+            transform: ImageTransform::try_new(scale, 0.0, 0.0, 1.0, 0.0, 0.0)
+                .expect("an invertible shrink"),
+            sampling: ImageSampling::Linear,
+        };
+        let mut tree = LayerTree::new(Layer::from(ImageFilterLayer::new(shrink)));
+        tree.push_child(
+            tree.root(),
+            picture(Rect::from_ltrb(0.0, 0.0, 2.0 * limit, 8.0), Color::RED),
+        );
+        renderer.render_layer_tree(&tree, (SIDE, SIDE))
+    };
+    let refused = read(1.5 * limit).expect_err("half of the frame's input has no texture");
+    assert!(
+        refused.to_string().contains("filter texture dimension"),
+        "{refused}"
+    );
+    let drawn = read(0.75 * limit).expect("the input fits");
+    for x in [0, 32, 63] {
+        expect_pixel(&drawn, (x, 4), [255, 0, 0, 255]);
     }
 }
 

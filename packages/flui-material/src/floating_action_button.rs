@@ -8,12 +8,11 @@ use flui_sdk::painting::styling::BorderRadius;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::semantics::SemanticsRole;
-use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    Center, ConstrainedBox, IconTheme, IconThemeData, WidgetState, WidgetStateProperty,
-    WidgetStates, WidgetStatesController,
+    BoundPress, Center, ConstrainedBox, IconTheme, IconThemeData, Intent, Press, WidgetState,
+    WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
 
 use crate::elevated_button::pressed_hovered_overlay;
@@ -146,9 +145,9 @@ fn fab_shape() -> MaterialShape {
 /// - **Own `foreground_color`/`background_color` overrides** — Flutter's
 ///   constructor-level `Color?` fields; this crate always resolves the M3
 ///   defaults.
-#[derive(Clone, StatefulView)]
+#[derive(Clone, StatelessView)]
 pub struct FloatingActionButton {
-    on_pressed: Option<EventCallback>,
+    press: Option<Press>,
     child: Option<BoxedView>,
     #[view(site)]
     site: CreationSite,
@@ -163,7 +162,7 @@ impl Default for FloatingActionButton {
 
 impl FloatingActionButton {
     /// A regular floating action button with no child. Without
-    /// [`Self::on_pressed`] the button is disabled (see [`FloatingActionButton`]'s
+    /// [`Self::on_pressed`] or [`Self::performs`] the button is disabled (see [`FloatingActionButton`]'s
     /// elevation-chain section for why that carries no visual indication
     /// here either). Flutter's `FloatingActionButton.child` is nullable: an
     /// empty button is its 56×56 surface.
@@ -171,7 +170,7 @@ impl FloatingActionButton {
     #[track_caller]
     pub fn new() -> Self {
         Self {
-            on_pressed: None,
+            press: None,
             child: None,
             site: CreationSite::here(),
         }
@@ -193,20 +192,35 @@ impl FloatingActionButton {
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(event_callback(callback));
+        self.press = Some(Press::calls(callback));
         self
     }
 
-    fn is_interactive(&self) -> bool {
-        self.on_pressed.is_some()
+    /// Performs `intent` when the button is pressed, through the action the
+    /// [`Actions`](flui_sdk::widgets::Actions) above it bind to it, in place of a handler. The button is
+    /// enabled while that action is, and an agent that presses it may set the fields the intent opens: see
+    /// [`RawButton::performs`](flui_sdk::widgets::RawButton::performs).
+    #[must_use]
+    pub fn performs<I: Intent>(mut self, intent: I) -> Self {
+        self.press = Some(Press::performs(intent));
+        self
     }
 }
 
 impl std::fmt::Debug for FloatingActionButton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FloatingActionButton")
-            .field("enabled", &self.is_interactive())
+            .field("press", &self.press)
             .finish_non_exhaustive()
+    }
+}
+
+impl StatelessView for FloatingActionButton {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Press::host(self.press.as_ref(), self, ctx, |button, press, _ctx| {
+            let child = button.child.clone();
+            FabSurface { press, child }.boxed()
+        })
     }
 }
 
@@ -214,7 +228,7 @@ impl std::fmt::Debug for FloatingActionButton {
 /// disabled→pressed→hovered→focused→default if-chain — see [`FloatingActionButton`]'s docs.
 /// `enabled_elevation` is the already-resolved widget/theme/default cascade
 /// for the enabled tier (see [`resolve_colors`]'s sibling resolution and
-/// [`FloatingActionButtonState::build`]'s call site); both the `disabled`
+/// [`FabState::build`]'s call site); both the `disabled`
 /// branch and the unconditional fallback return it, matching Flutter's
 /// own `disabledElevation ?? … ?? elevation` chain (see [`ELEVATION_DEFAULT`]'s
 /// doc comment). Kept as a free function (not inlined into `build`) so the
@@ -265,28 +279,42 @@ fn resolve_colors(theme: &ThemeData) -> ResolvedFabStyle {
     }
 }
 
-/// Persistent state behind [`FloatingActionButton`] — owns the
+/// The button with the press it was bound to, `None` while it is disabled: its surface, its well and the
+/// states both read.
+#[derive(Clone, StatefulView)]
+struct FabSurface {
+    press: Option<BoundPress>,
+    child: Option<BoxedView>,
+}
+
+impl FabSurface {
+    fn is_interactive(&self) -> bool {
+        self.press.is_some()
+    }
+}
+
+/// Persistent state behind [`FabSurface`]: owns the
 /// [`WidgetStatesController`] shared with the inner [`InkWell`], seeded with
 /// `Disabled` before its listener attaches, as `ButtonStyleButtonCoreState`
 /// is (see that type's docs for why the ordering is load-bearing), so
 /// `resolve_elevation` sees the real `Disabled` bit on the first build.
-pub struct FloatingActionButtonState {
+struct FabState {
     states: WidgetStatesController,
     /// Rebuilds the button on every change of `states`; detaches when the
     /// state drops.
     _states_listener: Subscription,
 }
 
-impl std::fmt::Debug for FloatingActionButtonState {
+impl std::fmt::Debug for FabState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FloatingActionButtonState")
+        f.debug_struct("FabState")
             .field("states", &self.states)
             .finish_non_exhaustive()
     }
 }
 
-impl StatefulView for FloatingActionButton {
-    type State = FloatingActionButtonState;
+impl StatefulView for FabSurface {
+    type State = FabState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let initial = if self.is_interactive() {
@@ -299,36 +327,32 @@ impl StatefulView for FloatingActionButton {
         let states_listener = states.listen(std::rc::Rc::new(move || {
             rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
         }));
-        FloatingActionButtonState {
+        FabState {
             states,
             _states_listener: states_listener,
         }
     }
 }
 
-impl ViewState<FloatingActionButton> for FloatingActionButtonState {
-    /// Re-syncs `WidgetState::Disabled` when `on_pressed` presence changes
+impl ViewState<FabSurface> for FabState {
+    /// Re-syncs `WidgetState::Disabled` when the presence of a press changes
     /// across a swap — mirroring `ButtonStyleButtonCoreState::did_update_view`.
     /// **Currently unobservable through any wired consumer**: the inner
-    /// `InkWell`'s tap gating derives from `view.on_pressed` directly (read
+    /// `InkWell`'s tap gating derives from `view.press` directly (read
     /// fresh every `build`), not from this shared bit, and `resolve_elevation`'s
     /// `disabled` branch resolves the SAME value as the enabled default (see
     /// [`FloatingActionButton`]'s "The elevation chain" section) — so nothing
     /// currently distinguishes this resync having run from it never running.
     /// Kept for structural parity with Flutter's own `didUpdateWidget`
     /// and in case a future consumer of this states controller needs it.
-    fn did_update_view(
-        &mut self,
-        old_view: &FloatingActionButton,
-        new_view: &FloatingActionButton,
-    ) {
+    fn did_update_view(&mut self, old_view: &FabSurface, new_view: &FabSurface) {
         if new_view.is_interactive() != old_view.is_interactive() {
             self.states
                 .update(WidgetState::Disabled, !new_view.is_interactive());
         }
     }
 
-    fn build(&self, view: &FloatingActionButton, ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &FabSurface, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
         let ResolvedFabStyle {
             background_color,
@@ -365,7 +389,7 @@ impl ViewState<FloatingActionButton> for FloatingActionButtonState {
                 child.clone(),
             ));
         }
-        let mut ink_well = InkWell::new()
+        let ink_well = InkWell::new()
             .child(center)
             .shape(shape)
             .overlay_color(overlay_color)
@@ -377,10 +401,8 @@ impl ViewState<FloatingActionButton> for FloatingActionButtonState {
             // button: true)` (flutter/flutter@3.50.1
             // `packages/flutter/lib/src/material/button.dart:433`); the
             // well's switch says whether it is enabled.
-            .description(Description::container(SemanticsRole::Button));
-        if let Some(on_pressed) = view.on_pressed.clone() {
-            ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
-        }
+            .description(Description::container(SemanticsRole::Button))
+            .press(view.press.clone());
 
         let constraints = BoxConstraints::tight(Size::new(FAB_SIZE, FAB_SIZE));
 

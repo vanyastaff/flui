@@ -1,0 +1,387 @@
+//! Partial frames of a scene whose filters are bounded by their clips alone,
+//! and of a filter whose kernel follows the map above it (ADR-0447 §5, §6),
+//! drawn from the damage the scene owner publishes and compared with the same
+//! version drawn in full.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use flui_foundation::RenderId;
+use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_layer::{
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ColorFilterLayer, DamageRegion,
+    Effect, FullReason, ImageFilterLayer, Placement, Scene, SceneNodeId, SceneOp, SceneOwner,
+    SceneWriter, SurfaceKey, TransformLayer,
+};
+use flui_painting::paint::{
+    BlendMode, Clip, ColorFilter, ColorLut, ColorMatrix, FilterLength, ImageFilter, Paint, TileMode,
+};
+use flui_painting::{Canvas, styling::Color};
+
+use super::support::{EventCounter, renderer_or_skip};
+use crate::frame::damage::FramePlan;
+use crate::headless::{HeadlessRenderer, RetainedCapture};
+
+const SIDE: u32 = 128;
+const SURFACE: SurfaceKey = SurfaceKey {
+    size: (SIDE, SIDE),
+    generation: flui_foundation::SurfaceGeneration::ZERO,
+};
+/// What the filter's clip shows.
+const CLIP: Rect<f64> = Rect::from_ltrb(8.0, 8.0, 72.0, 72.0);
+/// Where the box over the page stands, clear of [`CLIP`].
+const BESIDE: Rect<f64> = Rect::from_ltrb(96.0, 96.0, 112.0, 112.0);
+/// The box under the filter, in its own node.
+const ICON: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 12.0, 12.0);
+
+/// A striped page, and on it a boundary whose filter draws one slotted box
+/// inside [`CLIP`], and a box over the page.
+struct Page {
+    owner: SceneOwner,
+    parts: Parts,
+}
+
+/// What a patch of a [`Page`] names.
+struct Parts {
+    stripes: Arc<Chunk>,
+    filtered: SceneNodeId,
+    icon: SceneNodeId,
+    beside: SceneNodeId,
+}
+
+impl Parts {
+    /// Queues the filtered boundary with `filter`, or with its box alone.
+    fn filter(&self, writer: &mut SceneWriter<'_>, filter: Option<&Effect>) {
+        let mut content = BoundaryContent::builder();
+        if let Some(filter) = filter {
+            content.push_effect(filter.clone(), RenderId::new(2), 0);
+        }
+        content.slot(self.icon);
+        if filter.is_some() {
+            content.pop_effect();
+        }
+        writer.push(SceneOp::Publish {
+            node: self.filtered,
+            content: Arc::new(content.finish()),
+        });
+    }
+
+    /// Queues the root with the filtered boundary under [`CLIP`] and `map`.
+    fn map(&self, writer: &mut SceneWriter<'_>, map: Matrix4) {
+        let mut content = BoundaryContent::builder();
+        content.chunk(Arc::clone(&self.stripes));
+        for (ordinal, effect) in [
+            (0, Effect::from(ClipRectLayer::new(CLIP, Clip::HardEdge))),
+            (1, Effect::from(TransformLayer::at_rest(map))),
+        ] {
+            content.push_effect(effect, RenderId::new(3), ordinal);
+        }
+        content.slot(self.filtered);
+        content.pop_effect();
+        content.pop_effect();
+        content.slot(self.beside);
+        let node = writer.current().root();
+        writer.push(SceneOp::Publish {
+            node,
+            content: Arc::new(content.finish()),
+        });
+    }
+
+    fn place_icon(&self, writer: &mut SceneWriter<'_>, at: Offset<f64>) {
+        writer.push(SceneOp::Place {
+            node: self.icon,
+            placement: Placement::try_new(at).expect("a finite offset"),
+        });
+    }
+
+    /// Queues the box over the page as `rect` of `color`.
+    fn fill_beside(&self, writer: &mut SceneWriter<'_>, rect: Rect<f64>, color: Color) {
+        filled(writer, self.beside, rect, color);
+    }
+}
+
+impl Page {
+    fn new(filter: &Effect, map: Matrix4) -> Self {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let [filtered, icon, beside] = std::array::from_fn(|_| writer.mint_node());
+        let mut canvas = Canvas::new();
+        for y in (0..SIDE).step_by(8) {
+            let color = if y % 16 == 0 {
+                Color::GREEN
+            } else {
+                Color::WHITE
+            };
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, f64::from(y), f64::from(SIDE), 8.0),
+                &Paint::fill(color),
+            );
+        }
+        let version = writer.next_content_version().expect("a content version");
+        let parts = Parts {
+            stripes: Arc::new(Chunk::new(RenderId::new(1), 0, version, canvas.finish())),
+            filtered,
+            icon,
+            beside,
+        };
+        filled(&mut writer, icon, ICON, Color::RED);
+        parts.fill_beside(&mut writer, BESIDE, Color::RED);
+        parts.filter(&mut writer, Some(filter));
+        parts.map(&mut writer, map);
+        parts.place_icon(&mut writer, Offset::new(30.0, 30.0));
+        owner.apply(SURFACE).expect("the page applies");
+        Self { owner, parts }
+    }
+
+    /// Applies the patch `change` queues.
+    fn apply(&mut self, change: impl FnOnce(&Parts, &mut SceneWriter<'_>)) {
+        change(&self.parts, &mut self.owner.writer());
+        self.owner.apply(SURFACE).expect("the change applies");
+    }
+
+    /// Draws the page in full, then `change` as the partial frame its damage
+    /// asks for: that frame's pixels, and those of a full one.
+    fn partial_and_full(
+        &mut self,
+        renderer: &HeadlessRenderer,
+        case: &str,
+        change: impl FnOnce(&Parts, &mut SceneWriter<'_>),
+    ) -> [Vec<u8>; 2] {
+        let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        self.draw(&mut partial, full());
+        partial.mark_dirty(Rect::from_ltrb(127.0, 0.0, 128.0, 1.0));
+        partial
+            .render_scene(&Scene::from_version(self.owner.current().clone()))
+            .expect("the warm-up renders");
+        self.apply(change);
+        let damage = self.owner.patch_damage();
+        self.draw(&mut partial, damage);
+        assert!(
+            matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))),
+            "{case}: {damage:?} drew {:?}",
+            partial.last_plan()
+        );
+        let mut whole = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        self.draw(&mut whole, full());
+        [&mut partial, &mut whole].map(|capture| capture.read_rgba().expect("readback"))
+    }
+
+    fn draw(&self, capture: &mut RetainedCapture, damage: DamageRegion) {
+        capture.apply_damage(damage);
+        capture
+            .render_scene(&Scene::from_version(self.owner.current().clone()))
+            .expect("the frame renders");
+    }
+}
+
+/// Queues `node` with a `rect` of `color`.
+fn filled(writer: &mut SceneWriter<'_>, node: SceneNodeId, rect: Rect<f64>, color: Color) {
+    let version = writer.next_content_version().expect("a content version");
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(rect, &Paint::fill(color));
+    let mut content = BoundaryContent::builder();
+    content.chunk(Arc::new(Chunk::new(
+        RenderId::new(9),
+        0,
+        version,
+        canvas.finish(),
+    )));
+    writer.push(SceneOp::Publish {
+        node,
+        content: Arc::new(content.finish()),
+    });
+}
+
+fn full() -> DamageRegion {
+    DamageRegion::Full(FullReason::FirstFrame)
+}
+
+fn image(filter: ImageFilter) -> Effect {
+    Effect::from(ImageFilterLayer::new(filter))
+}
+
+fn blur(sigma: f64, edges: TileMode) -> Effect {
+    let sigma = FilterLength::new(sigma);
+    image(ImageFilter::blur_with_tile_mode(sigma, sigma, edges))
+}
+
+/// The filters a clip alone bounds: each writes every pixel its clip shows.
+fn bounded_by_their_clip() -> [(&'static str, Effect); 7] {
+    // Identity plus an offset that turns transparent black into a half red.
+    let mut offset = *ColorMatrix::identity().values();
+    offset[4] = 1.0;
+    offset[19] = 0.5;
+    let half_red = || ImageFilter::Matrix(ColorMatrix::new(offset));
+    // The alpha to its complement, so transparent black to black.
+    let complement = std::array::from_fn(|at| match (at % 4, (at / 4) as u8) {
+        (3, alpha) => 255 - alpha,
+        (_, channel) => channel,
+    });
+    let table =
+        || ImageFilter::ColorLut(ColorLut::try_from_1d_rgba8(complement).expect("a table of 256"));
+    [
+        (
+            "a colour filter",
+            Effect::from(ColorFilterLayer::new(ColorFilter::Mode {
+                color: Color::rgba(255, 0, 255, 128),
+                blend_mode: BlendMode::SrcOver,
+            })),
+        ),
+        ("a colour matrix", image(half_red())),
+        ("a colour table", image(table())),
+        (
+            "a matrix, then a table",
+            image(ImageFilter::Compose(vec![half_red(), table()])),
+        ),
+        ("a clamped blur", blur(3.0, TileMode::Clamp)),
+        ("a repeated blur", blur(3.0, TileMode::Repeat)),
+        ("a mirrored blur", blur(3.0, TileMode::Mirror)),
+    ]
+}
+
+/// The pixels of `a` and `b` that differ by more than `tolerance`.
+fn differing(a: &[u8], b: &[u8], tolerance: u8) -> Vec<(u32, u32)> {
+    (0..SIDE)
+        .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = ((y * SIDE + x) * 4) as usize;
+            (at..at + 4).any(|channel| a[channel].abs_diff(b[channel]) > tolerance)
+        })
+        .collect()
+}
+
+/// A change beside a filter that writes every pixel its clip shows is drawn by
+/// a partial frame, and so is one whose damage cuts through what the filter
+/// wrote: each leaves the pixels of a full frame.
+#[test]
+fn a_partial_frame_beside_a_tint_matches_a_full_frame() {
+    // Over the corner of the clip.
+    const ACROSS: Rect<f64> = Rect::from_ltrb(60.0, 60.0, 84.0, 84.0);
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let nothing = image(ImageFilter::Compose(Vec::new()));
+    for (place, rect) in [("beside", BESIDE), ("across", ACROSS)] {
+        let change = |parts: &Parts, writer: &mut SceneWriter<'_>| {
+            parts.fill_beside(writer, rect, Color::rgba(0, 0, 255, 128));
+        };
+        let [unfiltered, _] =
+            Page::new(&nothing, Matrix4::IDENTITY).partial_and_full(&renderer, place, change);
+        for (case, filter) in bounded_by_their_clip() {
+            let [partial, whole] =
+                Page::new(&filter, Matrix4::IDENTITY).partial_and_full(&renderer, case, change);
+            let stale = differing(&partial, &whole, 0);
+            assert!(
+                stale.is_empty(),
+                "{case}, {place}: stale pixels at {stale:?}"
+            );
+            // The first and the last pixel the clip shows, away from the box.
+            let written = differing(&whole, &unfiltered, 0);
+            for corner in [(8, 8), (71, 71)] {
+                assert!(
+                    written.contains(&corner),
+                    "{case}, {place}: it writes {corner:?}, where its box draws nothing"
+                );
+            }
+        }
+    }
+}
+
+/// A box moved under a filter that writes every pixel its clip shows leaves
+/// nothing of its old place: the damage takes all the clip shows, since a
+/// tiled blur's output reads its input's edge texels anywhere.
+#[test]
+fn a_moved_icon_under_a_clamp_blur_leaves_no_smear() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    for (case, filter) in bounded_by_their_clip() {
+        let [partial, whole] = Page::new(&filter, Matrix4::IDENTITY).partial_and_full(
+            &renderer,
+            case,
+            |parts, writer| parts.place_icon(writer, Offset::new(44.0, 18.0)),
+        );
+        let stale = differing(&partial, &whole, 1);
+        assert!(stale.is_empty(), "{case}: stale pixels at {stale:?}");
+    }
+}
+
+/// A map above a blurred boundary that grows its content grows the halo with
+/// it, and the frame that changes the map redraws the halo it has now, though
+/// the boundary's own content is as it was.
+#[test]
+fn a_scale_change_above_a_blurred_boundary_damages_the_new_halo() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let about = |scale: f64| {
+        Matrix4::translation(36.0, 36.0, 0.0)
+            * Matrix4::scaling(scale, scale, 1.0)
+            * Matrix4::translation(-36.0, -36.0, 0.0)
+    };
+    for (from, to) in [(1.0, 2.0), (2.0, 1.0), (1.0, 0.5)] {
+        let case = format!("from {from} to {to}");
+        let blurred = blur(3.0, TileMode::Decal);
+        let [partial, whole] =
+            Page::new(&blurred, about(from)).partial_and_full(&renderer, &case, |parts, writer| {
+                parts.map(writer, about(to));
+            });
+        let stale = differing(&partial, &whole, 1);
+        assert!(stale.is_empty(), "{case}: stale pixels at {stale:?}");
+    }
+}
+
+/// A filter drawn by the kernel that bounds the stated one says so when it is
+/// first drawn that way, not in each frame, and again after it was drawn as
+/// stated or left the scene.
+#[test]
+fn a_kernel_that_is_not_exact_is_reported_once_for_its_layer() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let sheared = Matrix4::skew_2d(0.3, 0.0);
+    let backdrop = Effect::from(BackdropFilterLayer::new(
+        ImageFilter::blur(FilterLength::new(3.0)),
+        BlendMode::SrcOver,
+        CLIP,
+    ));
+    type Change<'a> = &'a dyn Fn(&Parts, &mut SceneWriter<'_>);
+    for (case, filter) in [
+        ("a subtree's blur", blur(3.0, TileMode::Decal)),
+        ("a backdrop's blur", backdrop),
+    ] {
+        let changes: [(&str, usize, Change<'_>); 5] = [
+            ("sheared", 1, &|_, _| {}),
+            ("upright", 1, &|parts, writer| {
+                parts.map(writer, Matrix4::IDENTITY);
+            }),
+            ("sheared again", 2, &|parts, writer| {
+                parts.map(writer, sheared);
+            }),
+            ("without the filter", 2, &|parts, writer| {
+                parts.filter(writer, None);
+            }),
+            ("with the filter again", 3, &|parts, writer| {
+                parts.filter(writer, Some(&filter));
+            }),
+        ];
+        let said = Arc::new(AtomicUsize::new(0));
+        let subscriber = EventCounter::new("filter_kernel_bounded", Arc::clone(&said));
+        tracing::subscriber::with_default(subscriber, || {
+            let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+            let mut page = Page::new(&filter, sheared);
+            for (state, expected, change) in changes {
+                page.apply(change);
+                for _ in 0..3 {
+                    page.draw(&mut capture, full());
+                }
+                assert_eq!(said.load(Ordering::Relaxed), expected, "{case}, {state}");
+            }
+            // Another scene on the target leaves nothing kept of the first.
+            Page::new(&filter, Matrix4::IDENTITY).draw(&mut capture, full());
+            assert_eq!(said.load(Ordering::Relaxed), 3, "{case}, another scene");
+            page.draw(&mut capture, full());
+            assert_eq!(said.load(Ordering::Relaxed), 4, "{case}, the first again");
+        });
+    }
+}

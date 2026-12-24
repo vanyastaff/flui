@@ -15,6 +15,7 @@ use smol_str::SmolStr;
 use crate::{
     action::{AssistiveFocusHandler, CustomActionId, SemanticsAction, SemanticsActionHandler},
     action_subject::{ActionPlan, ActionSubject, FoldPlace, SubjectSet},
+    arguments::ArgumentForms,
     attributes::{RareAttributes, SemanticsAttributes},
     collection::{CellPosition, SetSize, SortDirection, TableShape},
     properties::{HeadingLevel, SemanticsSortKey, UNBLOCKED_USER_ACTIONS_MASK, join_strings},
@@ -1010,6 +1011,16 @@ impl SemanticsConfiguration {
     /// action's bit is present in [`Self::effective_actions_as_bits`].
     pub fn action_handler(&self, action: SemanticsAction) -> Option<&SemanticsActionHandler> {
         self.actions.get(&action)
+    }
+
+    /// What the click assistive technology is offered takes: nothing where there is no click, or one without
+    /// arguments.
+    pub(crate) fn offered_click_arguments(&self) -> ArgumentForms {
+        let is_offered = self.effective_actions_as_bits() & SemanticsAction::Click.value() != 0;
+        let click = self.action_handler(SemanticsAction::Click);
+        click
+            .filter(|_| is_offered)
+            .map_or_default(|click| click.arguments().clone())
     }
 
     /// The standard actions registered here, before blocking policy.
@@ -2657,7 +2668,7 @@ mod tests {
                     if node.effective_actions_as_bits() & action.value() == 0 {
                         return None;
                     }
-                    let _ = handler.run(crate::ActionCall::Click);
+                    let _ = handler.run(crate::ActionCall::click());
                     *ran.borrow()
                 })
                 .collect()

@@ -29,12 +29,14 @@ impl BlurAxis {
     pub const MAX_RADIUS: u32 = 10;
 
     /// The most times an axis is halved.
-    pub const MAX_HALVINGS: u32 = 9;
+    pub const MAX_HALVINGS: u32 = 8;
 
-    /// The largest sigma the renderer draws, in device pixels: a larger one
-    /// is drawn as this one. [`MAX_HALVINGS`](Self::MAX_HALVINGS) halvings
-    /// leave it a kernel within [`MAX_RADIUS`](Self::MAX_RADIUS).
-    pub const MAX_SIGMA: f64 = 1600.0;
+    /// The largest sigma the renderer draws, in device pixels: a larger one,
+    /// as content zoomed under its filter asks for, is drawn as this one. It
+    /// reads 2301 pixels to each side, so the input of one blur over a window
+    /// of 3500 fits a texture of 8192. [`MAX_HALVINGS`](Self::MAX_HALVINGS)
+    /// halvings leave it a kernel within [`MAX_RADIUS`](Self::MAX_RADIUS).
+    pub const MAX_SIGMA: f64 = 540.0;
 
     /// The least sigma the renderer draws: a smaller one gives a pixel's
     /// neighbours under half a level of 255 and leaves the axis sharp.

@@ -4,17 +4,16 @@
 //! A filter is a tree: `Compose` nests, and its leaves run first to last. The
 //! lowering walks it once, depth first, and emits one [`ImageFilterPass`] per
 //! leaf in device pixels. A leaf's lengths (a blur's sigmas, a morphology's
-//! radius) map to the device through the lengths map in force at that leaf:
-//! the caller's base map composed with every `Transform` leaf before it, so a
-//! blur after a magnifier blurs the magnified content by the magnified
-//! amount. A layer filter's base is the identity: its lengths are device
-//! pixels until the rest of ADR-0447 §5 is built. A backdrop's is its
-//! transform's linear part.
+//! radius, a program's reach) are its node's, and map to the device through
+//! the lengths map in force at that leaf: the linear part of the map of the
+//! filter's space composed with every `Transform` leaf before it, so a blur
+//! after a magnifier blurs the magnified content by the magnified amount.
 //!
 //! A pass filters along the device axes. A kernel the map turns or shears off
 //! them is drawn by the one whose box bounds it
 //! ([`ImageFilter::device_sigma`], [`ImageFilter::device_radius`]), so no
-//! length and no transform refuses a kernel.
+//! length and no transform refuses a kernel. The answer says when one is
+//! ([`DrawnKernels`]).
 
 use flui_foundation::geometry::Matrix4;
 use flui_painting::paint::{
@@ -64,34 +63,48 @@ impl Refusal {
     }
 }
 
+/// How the kernels of a lowered filter are drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum DrawnKernels {
+    /// Each as it is stated, or the filter holds none.
+    Stated,
+    /// One of them, the first the device axes do not hold, by the kernel whose
+    /// box bounds it (ADR-0447 §5).
+    Bounding {
+        /// Its sigmas or its radius, in the filter's own space.
+        stated: [f64; 2],
+        /// The sigmas or the radii drawn, in device pixels.
+        drawn: [f64; 2],
+    },
+}
+
 /// Appends the device passes of `filter` to `out`, in the order they run.
 ///
-/// `lengths` maps the filter's lengths to device pixels before any of its
-/// transforms, and `matrix`, the 4x4 column-major map of the filter's space
-/// to device pixels, gives each `Transform` leaf its device map.
+/// `matrix`, the 4x4 column-major map of the filter's space to device pixels,
+/// maps the filter's lengths by its linear part before any of its transforms,
+/// and gives each `Transform` leaf its device map.
 pub(crate) fn lower<A>(
     filter: &ImageFilter,
-    lengths: DMat2,
     matrix: &[f64; 16],
     out: &mut SmallVec<A>,
-) -> Result<(), Refusal>
+) -> Result<DrawnKernels, Refusal>
 where
     A: smallvec::Array<Item = ImageFilterPass>,
 {
-    let program_lengths = DMat2::from_cols_array(&[matrix[0], matrix[1], matrix[4], matrix[5]]);
     let mut lowering = Lowering {
-        lengths,
-        program_lengths,
+        lengths: DMat2::from_cols_array(&[matrix[0], matrix[1], matrix[4], matrix[5]]),
+        kernels: DrawnKernels::Stated,
         matrix,
     };
-    lowering.leaf_or_compose(filter, 0, out)
+    lowering.leaf_or_compose(filter, 0, out)?;
+    Ok(lowering.kernels)
 }
 
 struct Lowering<'m> {
     /// The lengths map in force at the next leaf.
     lengths: DMat2,
-    /// Node-to-device lengths map for `ImageFilter::Program` (ADR-0447 §5, ADR-0467 §2).
-    program_lengths: DMat2,
+    /// How the kernels of the leaves so far are drawn.
+    kernels: DrawnKernels,
     matrix: &'m [f64; 16],
 }
 
@@ -125,10 +138,22 @@ impl Lowering<'_> {
         Ok(())
     }
 
+    /// The kernel stated as `stated` in the space of the filter, as a pass
+    /// holds it.
+    fn drawn(&mut self, stated: [f64; 2], kernel: DeviceKernel, greatest: f64) -> [f32; 2] {
+        if !kernel.is_exact() && self.kernels == DrawnKernels::Stated {
+            self.kernels = DrawnKernels::Bounding {
+                stated,
+                drawn: kernel.lengths(),
+            };
+        }
+        pass_lengths(kernel, greatest)
+    }
+
     /// The half sides of the box a morphology of `radius` draws.
-    fn device_radii(&self, radius: FilterLength) -> [f32; 2] {
+    fn device_radii(&mut self, radius: FilterLength) -> [f32; 2] {
         let kernel = ImageFilter::device_radius(radius, &length_map(self.lengths));
-        pass_lengths(kernel, MAX_MORPHOLOGY_RADIUS)
+        self.drawn([radius.get(); 2], kernel, MAX_MORPHOLOGY_RADIUS)
     }
 
     fn leaf(&mut self, filter: &ImageFilter) -> Result<ImageFilterPass, Refusal> {
@@ -140,7 +165,8 @@ impl Lowering<'_> {
             } => {
                 let kernel =
                     ImageFilter::device_sigma([*sigma_x, *sigma_y], &length_map(self.lengths));
-                let [sigma_x, sigma_y] = pass_lengths(kernel, BlurAxis::MAX_SIGMA);
+                let stated = [sigma_x, sigma_y].map(|sigma| sigma.get());
+                let [sigma_x, sigma_y] = self.drawn(stated, kernel, BlurAxis::MAX_SIGMA);
                 ImageFilterPass::Blur {
                     sigma_x,
                     sigma_y,
@@ -178,13 +204,6 @@ impl Lowering<'_> {
                     }));
                 }
                 self.lengths = lengths;
-                let program_lengths = map.matrix2.inverse() * self.program_lengths;
-                if !program_lengths.is_finite() {
-                    return Err(Refusal::Geometry(GeometryError::NonFinite {
-                        context: "image filter lengths",
-                    }));
-                }
-                self.program_lengths = program_lengths;
                 ImageFilterPass::Resample { map, filter }
             }
             ImageFilter::Program { shader, reach } => {
@@ -193,7 +212,7 @@ impl Lowering<'_> {
                         context: "program image filter shader",
                     }));
                 }
-                let cols = self.program_lengths.to_cols_array();
+                let cols = self.lengths.to_cols_array();
                 let (rx, ry) = reach
                     .mapped_device_reach(cols[0], cols[1], cols[2], cols[3])
                     .ok_or(Refusal::Geometry(GeometryError::NonFinite {
@@ -276,21 +295,23 @@ mod tests {
     use glam::DMat2;
     use smallvec::SmallVec;
 
-    use super::{MAX_DEPTH, MAX_STEPS, Refusal};
+    use super::{DrawnKernels, MAX_DEPTH, MAX_STEPS, Refusal};
     use crate::error::GeometryError;
     use crate::record::command_ir::{ImageFilterPass, MorphOp};
 
-    const IDENTITY: [f64; 16] = [
-        1.0, 0.0, 0.0, 0.0, //
-        0.0, 1.0, 0.0, 0.0, //
-        0.0, 0.0, 1.0, 0.0, //
-        0.0, 0.0, 0.0, 1.0,
-    ];
-
+    /// The passes of `filter` under a map of its space whose linear part is
+    /// `lengths`.
     fn lower(filter: &ImageFilter, lengths: DMat2) -> Result<Vec<ImageFilterPass>, Refusal> {
+        lowered(filter, lengths).map(|(passes, _)| passes)
+    }
+
+    fn lowered(
+        filter: &ImageFilter,
+        lengths: DMat2,
+    ) -> Result<(Vec<ImageFilterPass>, DrawnKernels), Refusal> {
         let mut out: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-        super::lower(filter, lengths, &IDENTITY, &mut out)?;
-        Ok(out.into_vec())
+        let kernels = super::lower(filter, &super::length_map(lengths).m, &mut out)?;
+        Ok((out.into_vec(), kernels))
     }
 
     fn length(length: f64) -> FilterLength {
@@ -319,9 +340,9 @@ mod tests {
     }
 
     /// A blur after a transform step blurs by the lengths that step maps
-    /// to: `Compose(Transform(scale 2), Blur(4))` draws a device sigma of 8,
-    /// on the layer path (base identity) and on the backdrop under a scale
-    /// of 3 alike.
+    /// to: `Compose(Transform(scale 2), Blur(4))` draws a device sigma of 8
+    /// in a space that is the surface's, and of 24 in one a scale of 3 maps
+    /// there.
     #[test]
     fn compose_transform_then_blur_blurs_by_the_composed_scale_on_the_layer_path() {
         let chain = ImageFilter::Compose(vec![magnify(2.0), blur(4.0)]);
@@ -522,11 +543,8 @@ mod tests {
         let filter =
             ImageFilter::try_program(program.shader(), 8.0, 2.0).expect("a reach within bounds");
         let reach_under = |scale: f64| {
-            let mut matrix = IDENTITY;
-            [matrix[0], matrix[5]] = [scale; 2];
-            let mut out: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-            super::lower(&filter, DMat2::IDENTITY, &matrix, &mut out)?;
-            match out.as_slice() {
+            let passes = lower(&filter, DMat2::from_diagonal(glam::DVec2::splat(scale)))?;
+            match passes.as_slice() {
                 [ImageFilterPass::Program(pass)] => Ok(pass.reach),
                 other => panic!("a program lowers to one pass, not {other:?}"),
             }
@@ -563,6 +581,66 @@ mod tests {
                 radius: [7.0, 2.0],
                 op: MorphOp::Dilate
             }
+        );
+    }
+
+    /// The answer names the first kernel of a chain that the device axes do
+    /// not hold, as it is stated in the filter's space and as it is drawn, and
+    /// no kernel that is drawn as it is stated: an uneven scale takes each
+    /// axis by its own, and a turn keeps an even blur.
+    #[test]
+    fn a_chain_says_which_kernel_is_drawn_by_the_one_that_bounds_it() {
+        let kernels = |filter: &ImageFilter, lengths| lowered(filter, lengths).expect("lowers").1;
+        let uneven = DMat2::from_diagonal(glam::DVec2::new(2.0, 0.5));
+        let quarter = DMat2::from_angle(std::f64::consts::FRAC_PI_2);
+        let turned = DMat2::from_angle(0.3);
+        let skew = DMat2::from_cols(glam::DVec2::new(2.0, 0.0), glam::DVec2::new(1.5, 1.0));
+        let square = ImageFilter::dilate(length(3.0));
+        let streak = ImageFilter::blur_directional(length(4.0), length(1.0));
+        for (filter, lengths) in [
+            (&blur(4.0), uneven),
+            (&square, uneven),
+            (&streak, uneven),
+            (&streak, quarter),
+            (&square, quarter),
+            (&blur(4.0), turned),
+            (&ImageFilter::Compose(Vec::new()), skew),
+        ] {
+            assert_eq!(
+                kernels(filter, lengths),
+                DrawnKernels::Stated,
+                "{filter:?} under {lengths:?}"
+            );
+        }
+        let skewed = |length: f64| [3.5 * length, length];
+        for (filter, stated, drawn) in [
+            (blur(2.0), [2.0; 2], [5.0, 2.0]),
+            (square.clone(), [3.0; 2], skewed(3.0)),
+            (
+                ImageFilter::Compose(vec![square.clone(), blur(2.0)]),
+                [3.0; 2],
+                skewed(3.0),
+            ),
+            (
+                ImageFilter::Compose(vec![blur(2.0), square]),
+                [2.0; 2],
+                [5.0, 2.0],
+            ),
+        ] {
+            assert_eq!(
+                kernels(&filter, skew),
+                DrawnKernels::Bounding { stated, drawn },
+                "{filter:?}"
+            );
+        }
+        let after = ImageFilter::Compose(vec![blur(2.0), turn(0.3), streak]);
+        let DrawnKernels::Bounding { stated, .. } = kernels(&after, DMat2::IDENTITY) else {
+            panic!("a streak after a turn is not drawn as stated");
+        };
+        assert_eq!(
+            stated,
+            [4.0, 1.0],
+            "the exact kernel before it is not named"
         );
     }
 

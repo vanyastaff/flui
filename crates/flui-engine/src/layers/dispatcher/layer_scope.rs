@@ -5,9 +5,10 @@
 //! the condition that guards a push is read beside the one that guards its
 //! pop.
 
-use flui_layer::{Layer, OffsetLayer, OpacityLayer};
+use flui_layer::{ImageFilterLayer, Layer, OffsetLayer, OpacityLayer};
 
 use super::LayerDispatcher;
+use crate::record::filter_chain::DrawnKernels;
 
 impl LayerDispatcher<'_> {
     /// Record what `layer` opens before its children: the clip, transform or
@@ -67,12 +68,6 @@ impl LayerDispatcher<'_> {
                     self.push_color_filter(&filter);
                 }
             }
-            Layer::ImageFilter(layer) => {
-                if layer.has_offset() {
-                    self.push_offset(layer.offset());
-                }
-                self.push_image_filter(layer.filter());
-            }
             Layer::Leader(layer) => {
                 if !layer.offset().is_zero() {
                     self.push_offset(layer.offset());
@@ -81,16 +76,29 @@ impl LayerDispatcher<'_> {
             // Nothing to open here. An annotation is metadata only, and
             // `walk::record_scene` records the others itself: a picture's
             // list inside a scope of its own (ADR-0463 §1), a follower's
-            // resolved transform, a backdrop filter's ordered operation, a
-            // shader mask's group and terminal draw, and a mesh surface's
-            // diverted subtree.
+            // resolved transform, an image filter's group
+            // ([`Self::enter_image_filter`]), a backdrop filter's ordered
+            // operation, a shader mask's group and terminal draw, and a mesh
+            // surface's diverted subtree.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
             | Layer::Follower(_)
+            | Layer::ImageFilter(_)
             | Layer::BackdropFilter(_)
             | Layer::ShaderMask(_)
             | Layer::MeshSurface(_) => {}
         }
+    }
+
+    /// Record what an image filter's `layer` opens before its children, its
+    /// offset and the group its filter is drawn from; [`Self::exit_layer`]
+    /// undoes both. Answers how the filter's kernels are drawn, `None` for a
+    /// filter refused.
+    pub(crate) fn enter_image_filter(&mut self, layer: &ImageFilterLayer) -> Option<DrawnKernels> {
+        if layer.has_offset() {
+            self.push_offset(layer.offset());
+        }
+        self.push_image_filter(layer.filter())
     }
 
     /// Undo what [`Self::enter_layer`] opened for `layer`, after its children:

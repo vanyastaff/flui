@@ -127,10 +127,11 @@ pub trait Action<T: Intent> {
     /// enablement follows state outside the widget tree (a page view's
     /// position) returns the notifier that state changes through.
     ///
-    /// What listens is the semantics layer: it offers a gesture's custom
-    /// accessibility action only while its action is enabled, and describes the
-    /// node again on this signal, so the action appears or goes without
-    /// the view rebuilding.
+    /// What listens is a control that performs an intent (a button's `performs`),
+    /// which is built again as enabled or disabled, and the semantics layer: it
+    /// offers a gesture's custom accessibility action only while its action is
+    /// enabled, and describes the node again on this signal, so the action appears
+    /// or goes without the view rebuilding.
     ///
     /// `None`, the default, means enablement never changes after the action is
     /// bound: it is a fact about the action, not a forgotten override. It is

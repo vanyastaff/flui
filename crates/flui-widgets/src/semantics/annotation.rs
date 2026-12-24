@@ -28,8 +28,8 @@ use flui_view::{
 use flui_view::handler::{Handler, value_callback};
 
 use super::actions::{
-    CustomActionHandler, CustomEntry, EventActionHandler, EventActions, SemanticsActionCell,
-    deliver, deliver_assistive_focus,
+    ArgumentsHandler, ClickEntry, CustomEntry, EventActionHandler, EventActions,
+    SemanticsActionCell, deliver, deliver_assistive_focus,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -614,6 +614,24 @@ impl Semantics {
         self.on_plain_action(SemanticsAction::Click, handler)
     }
 
+    /// [`Self::on_click`] for an operation that takes arguments, which the node offers beside the click: an
+    /// agent may give values for them, and `handler` reads them, none where assistive technology asks. A
+    /// value it does not take is refused before anything is done (ADR-0526).
+    #[must_use]
+    #[track_caller]
+    pub fn on_click_with<F>(mut self, arguments: ArgumentForms, handler: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>
+            + 'static,
+    {
+        let handler = Handler::new(handler);
+        self.event_actions.insert_click(ClickEntry {
+            handler: Rc::new(move |ctx, given| handler.enter(ctx)(ctx, given)),
+            arguments,
+        });
+        self
+    }
+
     /// Invoke `handler` when assistive technology asks for this node's context
     /// menu.
     #[must_use]
@@ -1132,6 +1150,10 @@ impl Semantics {
             for action in self.event_actions.actions() {
                 configuration.add_action(action, route.handler().clone());
             }
+            if let Some(click) = &self.event_actions.click {
+                let handler = route.handler().clone().offering(click.arguments.clone());
+                configuration.add_action(SemanticsAction::Click, handler);
+            }
             if self.event_actions.assistive_focus.is_some()
                 && let Some(handler) = route.assistive_focus_handler()
             {
@@ -1296,7 +1318,7 @@ where
 
 /// Keeps the handler of a custom action that takes no arguments: a call that gives any is refused.
 #[track_caller]
-fn argument_free<F, R>(handler: F) -> CustomActionHandler
+fn argument_free<F, R>(handler: F) -> ArgumentsHandler
 where
     F: Fn(&mut EventContext<'_>) -> R + 'static,
     R: EventOutcome,

@@ -67,7 +67,10 @@ pub(crate) fn disclosure_transition(expanded: Option<bool>) -> Option<SemanticsA
 #[non_exhaustive]
 pub enum ActionCall {
     /// See [`SemanticsAction::Click`].
-    Click,
+    Click {
+        /// The fields of its operation to set otherwise, none where a platform asks.
+        arguments: ArgumentValues,
+    },
     /// See [`SemanticsAction::Focus`].
     Focus,
     /// See [`SemanticsAction::Blur`].
@@ -114,16 +117,24 @@ pub enum ActionCall {
     ShowTooltip,
     /// See [`SemanticsAction::HideTooltip`].
     HideTooltip,
-    /// Run the custom action with this id, with these fields of its operation set otherwise.
+    /// Run the custom action with this id.
     CustomAction {
         /// Which of the node's custom actions.
         id: CustomActionId,
-        /// The values given, none where a platform asks.
+        /// The fields of its operation to set otherwise, none where a platform asks.
         arguments: ArgumentValues,
     },
 }
 
 impl ActionCall {
+    /// The click that does what the application filled in, which is what a platform asks for.
+    #[must_use]
+    pub const fn click() -> Self {
+        Self::Click {
+            arguments: ArgumentValues::new(),
+        }
+    }
+
     /// The call that runs the custom action `id` as the application filled it in, which is what a platform
     /// asks for.
     #[must_use]
@@ -139,7 +150,7 @@ impl ActionCall {
     #[must_use]
     pub const fn without_payload(action: SemanticsAction) -> Option<Self> {
         Some(match action {
-            SemanticsAction::Click => Self::Click,
+            SemanticsAction::Click => Self::click(),
             SemanticsAction::Focus => Self::Focus,
             SemanticsAction::Blur => Self::Blur,
             SemanticsAction::Expand => Self::Expand,
@@ -162,7 +173,7 @@ impl ActionCall {
     #[must_use]
     pub const fn action(&self) -> SemanticsAction {
         match self {
-            Self::Click => SemanticsAction::Click,
+            Self::Click { .. } => SemanticsAction::Click,
             Self::Focus => SemanticsAction::Focus,
             Self::Blur => SemanticsAction::Blur,
             Self::Expand => SemanticsAction::Expand,
@@ -188,14 +199,16 @@ impl ActionCall {
         }
     }
 
-    /// Whether the call gives no argument, as every call but a custom action's does.
+    /// Whether the call gives no argument, as every call but a click's and a custom action's does.
     ///
     /// # Errors
     ///
     /// [`WrongArguments`] with each it gives: no operation that is offered none knows one.
-    pub(crate) fn gives_no_arguments(&self) -> Result<(), WrongArguments> {
+    pub fn gives_no_arguments(&self) -> Result<(), WrongArguments> {
         match self {
-            Self::CustomAction { arguments, .. } => arguments.none_is_known::<()>().map(|_| ()),
+            Self::Click { arguments } | Self::CustomAction { arguments, .. } => {
+                arguments.none_is_known::<()>().map(|_| ())
+            }
             _ => Ok(()),
         }
     }
@@ -286,8 +299,8 @@ impl From<()> for ActionOutcome {
 /// Invoked on the UI owner by the semantics-action drain; an accessibility
 /// adapter sends a [`SemanticsActionRequest`], never the handler.
 ///
-/// A custom action's handler may offer arguments beside it: the fields of its operation an agent may set,
-/// each with its bounds and the value the application filled in (ADR-0526).
+/// The handler of a click or of a custom action may offer arguments beside it: the fields of its operation an
+/// agent may set, each with its bounds and the value the application filled in (ADR-0526).
 #[derive(Clone)]
 pub struct SemanticsActionHandler {
     run: Rc<RunAction>,

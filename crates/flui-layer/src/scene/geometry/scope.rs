@@ -1,13 +1,14 @@
 //! What a scope draws and how it crosses the steps around it, with the reach of its blurs and
 //! filters that a box in a local space cannot hold.
 
-use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::geometry::Rect;
+use flui_painting::paint::ImageFilter;
 use smallvec::SmallVec;
 
 use super::links::{Link, Links, Map, layer_links};
-use super::reach::{Reach, Spread, blurred, clipped, filtered, outset, translated, widened};
+use super::reach::{Reach, blurred, clipped, outset, translated, widened};
 use super::to_surface::{ToSurface, keeps_sides, scales_alike};
-use crate::damage::closure::{device_spread, magnification};
+use crate::damage::closure::moved;
 use crate::layer::Layer;
 use crate::scene::version::NodeRecord;
 
@@ -23,8 +24,8 @@ pub(crate) struct Scope {
     /// longer one, so where a map scales the axes apart `local` is short along the other
     /// by what this and the map say ([`blurred`]).
     pub(crate) spread: f64,
-    /// How far its filters spread it, in device pixels, once it is mapped to the
-    /// surface.
+    /// The device pixels its filters and moving translations add to it once it is mapped to the
+    /// surface. What a filter reaches past them is in `local`, as lengths of its space are.
     pub(crate) kernel: f64,
 }
 
@@ -152,8 +153,8 @@ impl Scope {
     }
 
     /// The scope one step further out, across `link` of `links`. A filter
-    /// moves what it takes and adds its spread to the kernel
-    /// (`device_spread`), and a moving translation adds the pixel it carries
+    /// moves and grows what it takes ([`Self::filtered`]), and a moving
+    /// translation adds the pixel it carries to the kernel
     /// (ADR-0425 §3); a clip over a scope with a kernel bounds it by the
     /// clip, its kernel spent, since a local bound cannot hold device pixels
     /// but the clip still bounds all they draw. A clip keeps what a pixel of the
@@ -200,24 +201,7 @@ impl Scope {
                 spread: if to.whole { 0.0 } else { self.spread },
             },
             Link::Clip(clip) => cut_by(clip, self, to),
-            Link::Filter(filter, _) => {
-                let spread = self.spread * magnification(filter);
-                // Magnifiers past what `f64` holds say no reach for the blurs they take.
-                let (local, spread) = if spread.is_finite() {
-                    let kernel = Spread::Kernel;
-                    (
-                        filtered(filter, self.local, &Matrix4::IDENTITY, kernel),
-                        spread,
-                    )
-                } else {
-                    (Reach::Unbounded, 0.0)
-                };
-                Self {
-                    local,
-                    spread,
-                    kernel: device_spread(filter, self.kernel),
-                }
-            }
+            Link::Filter(filter, _) => self.filtered(filter),
             Link::Extent(rect) => Self {
                 local: self.local.union(Reach::rect(rect)),
                 ..self
@@ -227,6 +211,35 @@ impl Scope {
                 ..self
             },
         }
+    }
+
+    /// What `filter` draws of the scope, in the space the filter is in: moved by its
+    /// transforms, and grown by its reach there ([`ImageFilter::local_reach`]), which any map
+    /// further out scales with the rest. Only the device pixels of it join the kernel, and a
+    /// magnifier scales the kernel and the blurs it takes. What a filter no length bounds draws
+    /// has no bound but the nearest clip outside it, and so has what magnifiers past an `f64`
+    /// make of a blur.
+    fn filtered(self, filter: &ImageFilter) -> Self {
+        let bounded = filter.local_reach().and_then(|reach| {
+            let spread = self.spread * reach.magnification();
+            let kernel = self.kernel * reach.magnification() + reach.pixels();
+            let local = match self.local {
+                Reach::Rect(rect) => {
+                    let [x, y] = reach.lengths();
+                    Reach::rect(outset(moved(filter, rect)?, (x, y)))
+                }
+                other => other,
+            };
+            (spread.is_finite() && kernel.is_finite()).then_some(Self {
+                local,
+                spread,
+                kernel,
+            })
+        });
+        bounded.unwrap_or(Self::drawn(match self.local {
+            Reach::Rect(_) => Reach::Unbounded,
+            other => other,
+        }))
     }
 }
 

@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::Geometry;
 use super::links::{Link, Links, Map};
-use super::reach::{Reach, Spread, blurred, clipped, filtered, mapped, meet, pixels_of};
+use super::reach::{Reach, blurred, clipped, filtered, mapped, meet, pixels_of};
 use super::scope::Scope;
 use super::to_surface::ToSurface;
 use crate::layer::Layer;
@@ -65,7 +65,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
                     .expect("BUG: every clip, filter and extent of the chain has its map");
                 match *link {
                     Link::Clip(clip) => clipped(out, pixels_of(mapped(&ctm, clip)).spread(carried)),
-                    Link::Filter(filter, _) => filtered(filter, out, &ctm, Spread::Reach),
+                    Link::Filter(filter, _) => filtered(filter, out, &ctm),
                     Link::Extent(rect) => out.union(mapped(&ctm, rect).spread(carried)),
                     _ => out,
                 }
@@ -206,9 +206,7 @@ impl Chain {
                 Outer::Clip(clip) => clipped(out, clip),
                 Outer::Filter(at, ctm) => {
                     match geometry.record(at.node).content().effect_layer(at.entry) {
-                        Some(Layer::ImageFilter(layer)) => {
-                            filtered(layer.filter(), out, &ctm, Spread::Reach)
-                        }
+                        Some(Layer::ImageFilter(layer)) => filtered(layer.filter(), out, &ctm),
                         _ => unreachable!("BUG: a folded filter step names its image filter entry"),
                     }
                 }

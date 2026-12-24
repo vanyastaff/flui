@@ -9,7 +9,7 @@
   `DisplayDescription::subpixels`, read on Windows, X11 and Wayland;
   `SystemPreferences::text_smoothing`, the user's wish, read on Windows and from GNOME's settings; and
   `WindowDisplay::text_stripes`, which puts them together.
-- **`flui-protocol`** 0.78: a recording holds the stripes of a display (`Display::stripes`) and the wish
+- **`flui-protocol`** 0.79: a recording holds the stripes of a display (`Display::stripes`) and the wish
   for them (`Preferences::text_smoothing`).
 - **`flui-painting`**: `GlyphKey::with_subpixels` asks for a mask with the coverage of each stripe,
   `GlyphContent::Subpixel`, whose middle channel is the grayscale mask.
