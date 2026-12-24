@@ -137,7 +137,7 @@ fn window_screenshot_answers_through_the_runtime() {
             .call::<method::WindowScreenshot>(params)
             .expect("call queued");
         let _ = runtime.drain_commands();
-        reply.try_take().expect("answered").map_err(Box::new)
+        reply.try_take().expect("answered")
     };
     for (region, held) in [
         (

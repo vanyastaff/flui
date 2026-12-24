@@ -63,7 +63,7 @@ use crate::window::Window;
 use map::{Map, Next, Outcome};
 use run::{Came, Opened, Place, Run};
 use screen::{Attempt, Move, Offer, Offered};
-use shrink::Failing;
+use shrink::{Allowed, Failing};
 
 /// One step in this many is taken while what the one before it began still runs.
 const HURRY: u32 = 10;
@@ -109,6 +109,7 @@ pub struct Explore<'a> {
     seed: u64,
     steps: u32,
     lasting: Option<Duration>,
+    shortening: Option<Duration>,
     mix: Mix,
     patience: Duration,
     pause: Duration,
@@ -129,6 +130,7 @@ impl<'a> Explore<'a> {
             seed: 0,
             steps: 300,
             lasting: None,
+            shortening: None,
             mix: Mix::default(),
             patience: PATIENCE,
             pause: Duration::ZERO,
@@ -154,9 +156,17 @@ impl<'a> Explore<'a> {
     }
 
     /// Take no step once `lasting` of the wall clock went by. A failure found is still shortened, by
-    /// the [runs](Self::runs) that takes.
+    /// the [runs](Self::runs) that takes or [for as long](Self::shortening_for) as is allowed.
     pub const fn lasting(mut self, lasting: Duration) -> Self {
         self.lasting = Some(lasting);
+        self
+    }
+
+    /// Shorten a failure for `shortening` of the wall clock at most, and answer the fewest steps found by
+    /// then: for a caller that waits no longer. The last third of it is for seeing how often what is left of the
+    /// steps fails. A run of the app that is under way at the end is cut off after its step and says nothing.
+    pub const fn shortening_for(mut self, shortening: Duration) -> Self {
+        self.shortening = Some(shortening);
         self
     }
 
@@ -523,7 +533,15 @@ impl<'a> Explore<'a> {
     /// any more, as short as it was made until then.
     fn shorten(&mut self, failed: Failed, search: &mut Search) -> Result<()> {
         let mut found = failed.as_it_was(self.patience);
-        let runs = self.runs;
+        let began = Instant::now();
+        let once = |spent: Duration| began.checked_add(spent);
+        // A third of the time is kept to see how what is left of the steps fails.
+        let until = self.shortening.and_then(|all| once(all / 3 * 2));
+        let over = self.shortening.and_then(once);
+        let allowed = Allowed {
+            runs: self.runs,
+            until,
+        };
         let mut others = Vec::new();
         let mut progress = search.progress();
         progress.failures += 1;
@@ -531,27 +549,30 @@ impl<'a> Explore<'a> {
         // What the list held came to when it last failed: another is only tried while it is no longer than that.
         let mut latest = None;
         let mut fails = |steps: &[Step]| -> Result<Option<Failing>> {
-            let came = self.fails_as(&found.violation, steps, &mut others)?;
-            if let Some((failing, _)) = &came {
+            let came = self.run_again(&found.violation, steps, until, &mut others)?;
+            if let Rerun::Failed(failing, _) = &came {
                 progress.shortening = progress.shortening.min(Some(failing.length));
             }
             tell(&mut self.watched, progress);
-            Ok(came.map(|(failing, met)| {
-                latest = Some((failing.idle.clone(), met));
-                failing
-            }))
+            Ok(match came {
+                Rerun::Failed(failing, met) => {
+                    latest = Some((failing.idle.clone(), met));
+                    Some(failing)
+                }
+                Rerun::Otherwise | Rerun::CutOff => None,
+            })
         };
-        let shrunk = shrink::shrink(found.steps.clone(), failed.guess, runs, &mut fails);
+        let shrunk = shrink::shrink(found.steps.clone(), failed.guess, allowed, &mut fails);
         let mut broke = shrunk.broke;
         while broke.is_none() && found.again.runs < AGAIN {
-            match self.fails_as(&found.violation, &shrunk.list, &mut others) {
-                Ok(came) => {
+            match self.run_again(&found.violation, &shrunk.list, over, &mut others) {
+                Ok(Rerun::CutOff) => break,
+                Ok(Rerun::Otherwise) => found.again.runs += 1,
+                Ok(Rerun::Failed(failing, met)) => {
                     found.again.runs += 1;
-                    found.again.failed += u32::from(came.is_some());
+                    found.again.failed += 1;
                     // One that failed before its last step says nothing of the rest.
-                    if let Some((failing, met)) = came
-                        && failing.length == shrunk.list.len()
-                    {
+                    if failing.length == shrunk.list.len() {
                         latest = Some((failing.idle, met));
                     }
                 }
@@ -571,20 +592,23 @@ impl<'a> Explore<'a> {
         broke.map_or(Ok(()), Err)
     }
 
-    /// Whether `steps` fail like `violation` in a fresh run of the app: how far they came, and what they failed
-    /// as. Another failure goes to `others`.
-    fn fails_as(
+    /// What `steps` come to in a fresh run of the app, looked at for a failure like `violation` and cut off
+    /// at `until`. Another failure goes to `others`.
+    fn run_again(
         &mut self,
         violation: &Violation,
         steps: &[Step],
+        until: Option<Instant>,
         others: &mut Vec<Failed>,
-    ) -> Result<Option<(Failing, Violation)>> {
-        let taken = self.take_steps(steps)?;
+    ) -> Result<Rerun> {
+        let Some(taken) = self.take_steps(steps, until)? else {
+            return Ok(Rerun::CutOff);
+        };
         let Some(met) = taken.violation.filter(|_| !taken.is_barred) else {
-            return Ok(None);
+            return Ok(Rerun::Otherwise);
         };
         if met.is_like(violation) {
-            return Ok(Some((taken.steps, met)));
+            return Ok(Rerun::Failed(taken.steps, met));
         }
         others.push(Failed {
             violation: met,
@@ -592,7 +616,7 @@ impl<'a> Explore<'a> {
             idle: taken.steps.idle,
             guess: None,
         });
-        Ok(None)
+        Ok(Rerun::Otherwise)
     }
 
     /// Start the app, take `steps` in it and answer what went wrong, looking after each step as an
@@ -607,7 +631,7 @@ impl<'a> Explore<'a> {
             steps: Failing { length, idle },
             violation,
             ..
-        } = self.take_steps(steps)?;
+        } = self.take_steps(steps, None)?.unwrap_or_default();
         let ran = steps[..length].iter().enumerate();
         Ok(Replayed {
             taken: ran
@@ -618,17 +642,26 @@ impl<'a> Explore<'a> {
         })
     }
 
-    fn take_steps(&mut self, steps: &[Step]) -> Result<Taken> {
+    /// What `steps` come to in a fresh run of the app; nothing when `until` came before the last of them was
+    /// taken.
+    fn take_steps(&mut self, steps: &[Step], until: Option<Instant>) -> Result<Option<Taken>> {
+        let is_late = || until.is_some_and(|until| Instant::now() >= until);
+        if is_late() {
+            return Ok(None);
+        }
         let driver = self.started()?;
         let mut taken = Taken::default();
         let mut run = match Run::open(driver, self.patience, &self.conditions)? {
             Opened::Run(run) => run,
             Opened::Wrong(violation) => {
                 taken.violation = Some(violation);
-                return Ok(taken);
+                return Ok(Some(taken));
             }
         };
         for (at, step) in steps.iter().enumerate() {
+            if is_late() {
+                return Ok(None);
+            }
             taken.steps.length = at + 1;
             let came = run.take(step, at + 1 == steps.len())?;
             if matches!(came, Came::Barred | Came::Missed(_)) {
@@ -644,7 +677,7 @@ impl<'a> Explore<'a> {
                 }
             }
         }
-        Ok(taken)
+        Ok(Some(taken))
     }
 }
 
@@ -755,6 +788,16 @@ impl Failed {
             patience,
         }
     }
+}
+
+/// What a list of steps that failed once came to when it was run again.
+enum Rerun {
+    /// It failed the same way.
+    Failed(Failing, Violation),
+    /// It did not, or it is none to answer.
+    Otherwise,
+    /// Its time was over before its steps were.
+    CutOff,
 }
 
 /// What a list of steps came to in a fresh run of the app.
@@ -931,7 +974,7 @@ pub struct Found {
     /// How many runs of the app shortening it took.
     pub runs: u32,
     /// Whether no step of the list can be left out alone. False when it did not fail again, and when
-    /// the runs allowed ([`Explore::runs`]) were spent first.
+    /// the runs or the time allowed ([`Explore::runs`], [`Explore::shortening_for`]) were spent first.
     pub is_minimal: bool,
     /// How often the list failed when it was run again. Fewer times than it was run means that something
     /// other than the steps decides: a race, the time, a random number.

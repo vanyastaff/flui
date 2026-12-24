@@ -13,17 +13,17 @@ fn a_call_s_failure_is_cannot_verify_only_when_the_target_lacks_something() {
     let table = [
         (
             "lacks a named capability",
-            CallError::failed(lacking),
+            CallError::Failed(lacking),
             Some("os_input"),
         ),
         (
             "lacks an unnamed one",
-            CallError::failed(ErrorObject::new(ErrorCode::NotSupported, "no")),
+            CallError::Failed(ErrorObject::new(ErrorCode::NotSupported, "no")),
             Some("unnamed"),
         ),
         (
             "refused",
-            CallError::failed(ErrorObject::new(ErrorCode::NotFound, "nothing matched")),
+            CallError::Failed(ErrorObject::new(ErrorCode::NotFound, "nothing matched")),
             None,
         ),
         (

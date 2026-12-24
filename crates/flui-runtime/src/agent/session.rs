@@ -464,7 +464,7 @@ impl Session {
     /// Queue `request`, or the line refusing it.
     fn admit(&mut self, request: Request<Value>) {
         if let Err(error) = request.check_run(self.shared.epoch) {
-            self.refuse(&Line::answer(request.id, Err(*error)));
+            self.refuse(&Line::answer(request.id, Err(error)));
             return;
         }
         let Request {

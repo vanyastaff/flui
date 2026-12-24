@@ -305,16 +305,6 @@ pub struct AgentWindow {
     _collecting: Arc<dyn Any + Send + Sync>,
 }
 
-// A refusal is the protocol's error object itself, which the caller answers with: boxing it
-// would add an allocation to each refusal to save moving a few hundred bytes.
-// The error object is under the lint's size only where a pointer is 32 bits.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 impl AgentWindow {
     pub(crate) fn new(
         id: WindowId,
@@ -395,13 +385,6 @@ pub struct WindowLease {
 }
 
 // As `AgentWindow::lease`: a refusal is the protocol's error object.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 impl WindowLease {
     pub(crate) fn new(
         window: WindowId,

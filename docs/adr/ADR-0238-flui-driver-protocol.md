@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-17
 - **Revised:** 2026-12-23 (§4: how the app's generational id is written, `e12.3`), 2026-12-24 (§10:
-  exploration is a type of the driver over its methods, and what it finds is kept as steps)
+  exploration is a type of the driver over its methods, what it finds is kept as steps, and a run
+  serves it as `app.explore`)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -136,7 +137,7 @@ API, a CLI and MCP.
      `explore`, `layout`, `vision`, the last holding coordinate targets).
    - After an action, the reading is a snapshot delta by default (appeared, gone, changed against
      the action's starting revision). The full outline and none are options.
-10. **Checks beyond correctness have the same front ends.** All but exploration are methods.
+10. **Checks beyond correctness have the same front ends.**
     - `perf.start`/`stop`/`expect`: frame times, dropped and janky frames against the refresh
       period, input-to-present latency from the routing of an input to the platform's showing of
       its frame (ADR-0347), the views that took the longest to build and what asked for them
@@ -147,7 +148,8 @@ API, a CLI and MCP.
     - Exploration (`flui_driver::Explore`): steps nobody wrote with what must hold after each, and the
       failing ones shortened to those the failure needs. It starts the app for each of its runs, so it is
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
-      seed. `flui drive explore` runs it over a project's application.
+      seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
+      `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
     - `layout.*` and `audit.layout`: exact geometry facts from the render tree and text layout
       (boxes, clips, ink bounds, baselines, colours), assertions such as `to_be_centered_in`, a lint
       for off-centre text, near-miss alignment, uneven gaps, overlap, truncation and contrast, a

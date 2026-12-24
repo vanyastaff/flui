@@ -149,18 +149,13 @@ impl Rig {
     }
 
     /// The answer to `element.type_text` of `text` into the field `name`, as `mode` says.
-    fn types(
-        &mut self,
-        name: &str,
-        text: &str,
-        mode: TypeMode,
-    ) -> Result<ActOutcome, Box<ErrorObject>> {
+    fn types(&mut self, name: &str, text: &str, mode: TypeMode) -> Result<ActOutcome, ErrorObject> {
         self.type_text(TypeTextParams::new(named(name), text).mode(mode))
     }
 
-    fn type_text(&mut self, params: TypeTextParams) -> Result<ActOutcome, Box<ErrorObject>> {
+    fn type_text(&mut self, params: TypeTextParams) -> Result<ActOutcome, ErrorObject> {
         let mut typed = ask::<method::ElementTypeText>(&self.lease, params);
-        answered(&mut self.host, &mut typed, 60).0.map_err(Box::new)
+        answered(&mut self.host, &mut typed, 60).0
     }
 
     /// The answer to `element.press_keys` of `keys` on `name`, with `options`.
@@ -169,15 +164,13 @@ impl Rig {
         name: &str,
         keys: &[&str],
         options: GestureOptions,
-    ) -> Result<ActOutcome, Box<ErrorObject>> {
+    ) -> Result<ActOutcome, ErrorObject> {
         let keys = keys.iter().map(|key| (*key).to_owned()).collect();
         let mut params = PressKeysParams::new(self.window.id(), keys);
         params.target = Some(named(name));
         params.options = options;
         let mut pressed = ask::<method::ElementPressKeys>(&self.lease, params);
-        answered(&mut self.host, &mut pressed, 500)
-            .0
-            .map_err(Box::new)
+        answered(&mut self.host, &mut pressed, 500).0
     }
 
     /// The kinds of the journal's entries `outcome` names.
@@ -592,7 +585,7 @@ fn text_at_a_point_something_covers_is_not_typed_under_it() {
         let mut params = TypeTextParams::new(Target::Point { window, at }, text);
         params.options.timeout_ms = Some(300);
         let mut typed = ask::<method::ElementTypeText>(&lease, params);
-        answered(&mut host, &mut typed, 60).0.map_err(Box::new)
+        answered(&mut host, &mut typed, 60).0
     };
     types_at(20.0, "Grace").expect("the field shows there");
     assert_eq!(form.0.text(), "Grace");
@@ -811,7 +804,7 @@ fn an_act_types_after_a_frame_moved_the_focus_and_drew_it() {
         let mut params = TypeTextParams::new(named(name), text);
         params.options.timeout_ms = Some(300);
         let mut typed = ask::<method::ElementTypeText>(&lease, params);
-        answered(host, &mut typed, 60).0.map_err(Box::new)
+        answered(host, &mut typed, 60).0
     };
     types(&mut host, "Goes", "gone").expect("the second field takes text");
     let mut removed = ask::<method::ElementPerformAction>(

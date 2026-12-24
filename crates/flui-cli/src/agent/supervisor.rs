@@ -1,5 +1,5 @@
 //! The run endpoint: `flui run --agent` serving the methods the protocol's table marks
-//! `ServedBy::Supervisor` (`app.reload`, ADR-0401, and `app.process`) at an endpoint of its own
+//! `ServedBy::Supervisor` (`app.reload`, ADR-0401, `app.process` and `app.explore`) at an endpoint of its own
 //! ([`super::serving`]), beside the app's.
 //!
 //! The app cannot rebuild itself, and a reload may replace its process, which ends every
@@ -16,23 +16,33 @@
 //! `app.process` is answered at once, to any client, from the [`AppProcesses`] the run's loop,
 //! the thread that watches the app exit and the app's forwarders keep; an endpoint started without
 //! them refuses it `not_supported`.
+//!
+//! `app.explore` starts processes of its own, so it goes to an [`Explorer`] and not to the loop, which
+//! reloads the app meanwhile; an endpoint of a run whose app is not on this desktop has none.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Duration;
 
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
-use flui_protocol::method::{AppProcess, AppReload, Method};
+use flui_protocol::explore::ExploreParams;
+use flui_protocol::method::{AppExplore, AppProcess, AppReload, Method};
 use flui_protocol::reload::{ReloadParams, ReloadReport, ReloadTier};
 use flui_protocol::session::{Capabilities, ClientRole, Epoch, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::Value;
 
 use super::app_process::AppProcesses;
+use super::explorer::{Explorer, Explores};
 use super::serving::{
     Answer, Answering, Answers, Call, GREETING_WAIT, MAX_CLIENTS, Served, Taken, busy, handed_on,
     refused,
 };
 use crate::error::{CliResult, ResultExt as _};
+
+/// Why a client that waits for an answer is given no second one.
+const WAITS_ALREADY: &str =
+    "this connection waits for an answer of the run already; one call runs at a time";
 
 /// A reload a client asked for, which the run's loop applies and answers.
 #[derive(Debug)]
@@ -64,19 +74,24 @@ pub(crate) struct RunEndpoint {
 
 impl RunEndpoint {
     /// Serves a fresh private endpoint, admitting the clients that present `token`, and answering
-    /// `app.process` from `processes`, or refusing it without them.
+    /// `app.process` from `processes` and `app.explore` by `explores`, or refusing it without them.
     ///
     /// # Errors
     ///
     /// The endpoint could not be made or bound, or the thread not started.
-    pub(crate) fn start(token: String, processes: Option<AppProcesses>) -> CliResult<Self> {
-        Self::serve(token, processes, GREETING_WAIT)
+    pub(crate) fn start(
+        token: String,
+        processes: Option<AppProcesses>,
+        explores: Option<Arc<Explores>>,
+    ) -> CliResult<Self> {
+        Self::serve(token, processes, explores, GREETING_WAIT)
     }
 
     /// [`Self::start`], closing a client that sends no hello within `greeting_wait`.
     fn serve(
         token: String,
         processes: Option<AppProcesses>,
+        explores: Option<Arc<Explores>>,
         greeting_wait: Duration,
     ) -> CliResult<Self> {
         let epoch = Epoch::try_new(getrandom::u32).context("could not name this run")?;
@@ -87,6 +102,7 @@ impl RunEndpoint {
             epoch,
             handed,
             processes,
+            explorer: explores.map(Explorer::new),
         };
         let served = Served::start("run", token, greeting_wait, run)?;
         Ok(Self { requests, served })
@@ -117,6 +133,8 @@ struct Run {
     handed: SyncSender<ReloadRequest>,
     /// The app's processes `app.process` reads; none when the run keeps none.
     processes: Option<AppProcesses>,
+    /// What makes the explorations; none when the app is not started on this desktop.
+    explorer: Option<Explorer>,
 }
 
 impl Answers for Run {
@@ -135,8 +153,9 @@ impl Answers for Run {
     fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> Taken {
         let taken = match call.method.as_str() {
             AppProcess::NAME => return self.process_state(&call.params).into(),
+            AppExplore::NAME => self.explore(call.params, role, is_waiting),
             AppReload::NAME => self.reload(call.params, role, is_waiting),
-            other => Err(self.not_here(other, role).into()),
+            other => Err(self.not_here(other, role)),
         };
         taken.unwrap_or_else(Taken::from)
     }
@@ -148,6 +167,9 @@ impl Run {
         let mut methods = Vec::new();
         if self.processes.is_some() {
             methods.push(AppProcess::NAME);
+        }
+        if self.explorer.is_some() && role.may_call(AppExplore::EFFECT) {
+            methods.push(AppExplore::NAME);
         }
         if role.may_call(AppReload::EFFECT) {
             methods.push(AppReload::NAME);
@@ -176,24 +198,52 @@ impl Run {
         )
     }
 
+    /// Begins an exploration; the refusal when it may not.
+    fn explore(
+        &mut self,
+        params: Value,
+        role: ClientRole,
+        is_waiting: bool,
+    ) -> Result<Taken, ErrorObject> {
+        if !role.may_call(AppExplore::EFFECT) {
+            return Err(refused(
+                ErrorCode::NotDriver,
+                "an exploration does what the app's buttons do; connect as a driver",
+            ));
+        }
+        if is_waiting {
+            return Err(busy(WAITS_ALREADY));
+        }
+        let params = if params.is_null() {
+            ExploreParams::default()
+        } else {
+            read::<AppExplore>(params)?
+        };
+        let Some(explorer) = &mut self.explorer else {
+            return Err(refused(
+                ErrorCode::NotSupported,
+                "an app is explored where the run starts it itself, on this desktop, and not on a \
+                 device, in a simulator or in a page",
+            ));
+        };
+        explorer.explore(params)
+    }
+
     /// Hands a reload to the loop; the refusal when it may not go.
     fn reload(
         &self,
         params: Value,
         role: ClientRole,
         is_waiting: bool,
-    ) -> Result<Taken, Box<ErrorObject>> {
+    ) -> Result<Taken, ErrorObject> {
         if !role.may_call(AppReload::EFFECT) {
             return Err(refused(
                 ErrorCode::NotDriver,
                 "a reload replaces the app; connect as a driver",
-            )
-            .into());
+            ));
         }
         if is_waiting {
-            return Err(
-                busy("this connection waits for a reload already; one runs at a time").into(),
-            );
+            return Err(busy(WAITS_ALREADY));
         }
         let params = if params.is_null() {
             ReloadParams::default()
@@ -208,10 +258,10 @@ impl Run {
         match self.handed.try_send(handing) {
             Ok(()) => Ok(Taken::HandedOn(awaited)),
             Err(TrySendError::Full(_)) => {
-                Err(busy("the run has as many reloads waiting as it takes").into())
+                Err(busy("the run has as many reloads waiting as it takes"))
             }
             Err(TrySendError::Disconnected(_)) => {
-                Err(refused(ErrorCode::ShuttingDown, "the run is ending").into())
+                Err(refused(ErrorCode::ShuttingDown, "the run is ending"))
             }
         }
     }
@@ -244,13 +294,12 @@ impl Run {
 }
 
 /// `params` as `M`'s.
-fn read<M: Method>(params: Value) -> Result<M::Params, Box<ErrorObject>>
+fn read<M: Method>(params: Value) -> Result<M::Params, ErrorObject>
 where
     M::Params: serde::de::DeserializeOwned,
 {
-    serde_json::from_value(params).map_err(|error| {
-        refused(ErrorCode::InvalidArgument, format!("{}: {error}", M::NAME)).into()
-    })
+    serde_json::from_value(params)
+        .map_err(|error| refused(ErrorCode::InvalidArgument, format!("{}: {error}", M::NAME)))
 }
 
 #[cfg(test)]
@@ -258,10 +307,11 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::time::Duration;
 
-    use flui_driver::local_name;
+    use flui_driver::{Interrupt, local_name};
     use flui_protocol::act::EffectKind;
     use flui_protocol::endpoint::PolledStream;
     use flui_protocol::error::ErrorCode;
+    use flui_protocol::explore::{ExploreReport, FoundFailure};
     use flui_protocol::overlay::Diagnostics;
     use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
     use flui_protocol::session::ClientRole;
@@ -269,7 +319,7 @@ mod tests {
     use interprocess::local_socket::traits::Stream as _;
     use serde_json::{Value, json};
 
-    use super::RunEndpoint;
+    use super::{Arc, ExploreParams, Explores, RunEndpoint};
     use crate::agent::app_process::{AppProcesses, exited_with};
 
     use crate::agent::listener::polled;
@@ -280,7 +330,8 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     fn serving() -> (RunEndpoint, Credentials) {
-        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
+        let endpoint =
+            RunEndpoint::start(TOKEN.to_owned(), None, None).expect("the endpoint starts");
         let credentials = Credentials {
             endpoint: Endpoint::Local(endpoint.address().to_owned()),
             token: TOKEN.to_owned(),
@@ -330,6 +381,11 @@ mod tests {
         /// The line that answers `line`.
         fn ask(&self, line: &Value) -> Value {
             writeln!(&self.0, "{line}").expect("the line is sent");
+            self.next_line()
+        }
+
+        /// The next line it is sent.
+        fn next_line(&self) -> Value {
             let mut answer = String::new();
             BufReader::new(&self.0)
                 .read_line(&mut answer)
@@ -371,7 +427,7 @@ mod tests {
         let error = refused.to_wire();
         assert_eq!(error.code, ErrorCode::ShuttingDown, "{error:?}");
         assert_eq!(
-            error.effect.map(|effect| effect.kind),
+            error.effect.as_ref().map(|effect| effect.kind),
             Some(EffectKind::MayHaveRun),
             "the loop had taken it"
         );
@@ -432,6 +488,158 @@ mod tests {
         );
     }
 
+    /// An exploration is made beside the loop, one at a time, and answered with its report. A client that
+    /// goes ends the one it asked for, and the next client is given its own.
+    #[test]
+    fn an_exploration_is_made_beside_the_loop_for_as_long_as_its_client_waits() {
+        let (began, beginnings) = std::sync::mpsc::channel();
+        let explores: Arc<Explores> = Arc::new(move |params: &ExploreParams, stop: &Interrupt| {
+            began.send(params.clone()).expect("the test listens");
+            if params.seed == 7 {
+                stop.wait();
+            }
+            let mut report = ExploreReport::default();
+            report.seed = params.seed;
+            Ok(report)
+        });
+        let endpoint =
+            RunEndpoint::start(TOKEN.to_owned(), None, Some(explores)).expect("it starts");
+        let gone = Client::greeting(&endpoint, "driver");
+        writeln!(
+            &gone.0,
+            r#"{{"id":1,"method":"app.explore","params":{{"seed":7}}}}"#
+        )
+        .unwrap();
+        let first = beginnings.recv_timeout(WAIT).expect("it begins");
+        assert_eq!(first.seed, 7);
+
+        let driver = Client::greeting(&endpoint, "driver");
+        let error = driver.refused("app.explore", &json!({}));
+        assert_eq!(error["code"], "busy", "one at a time: {error}");
+        assert_eq!(error["retry"], "soon", "{error}");
+        assert!(
+            endpoint.next_request().is_none(),
+            "the loop has nothing to do with it"
+        );
+
+        drop(gone);
+        let deadline = std::time::Instant::now() + WAIT;
+        let answer = loop {
+            let answer = driver.ask(&json!({ "id": 2, "method": "app.explore" }));
+            if answer["error"]["code"] != "busy" {
+                break answer;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the first one goes on"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(answer["result"]["seed"], 0, "{answer}");
+    }
+
+    /// An exploration that panics is answered as one that failed, by a run that goes on, and the next one is
+    /// taken as soon as the answer is read. The end of the run ends the one under way and waits for it, whether
+    /// or not its client is still there: a client that is reads so, or the failure found by then.
+    #[test]
+    fn an_exploration_that_fails_or_is_ended_is_told_as_what_it_is() {
+        let (began, beginnings) = std::sync::mpsc::channel();
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_over = Arc::clone(&over);
+        let explores: Arc<Explores> = Arc::new(move |params: &ExploreParams, stop: &Interrupt| {
+            assert!(params.seed != 1, "the search lost its way");
+            let mut report = ExploreReport::default();
+            if params.seed >= 2 {
+                began.send(()).expect("the test listens");
+                stop.wait();
+                std::thread::sleep(Duration::from_millis(50));
+                is_over.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if params.seed == 3 {
+                report.found = Some(FoundFailure::default());
+            }
+            Ok(report)
+        });
+        for seed in [2, 3, 4] {
+            over.store(false, std::sync::atomic::Ordering::SeqCst);
+            let endpoint = RunEndpoint::start(TOKEN.to_owned(), None, Some(Arc::clone(&explores)))
+                .expect("it starts");
+            let client = Client::greeting(&endpoint, "driver");
+            let failed = client.refused("app.explore", &json!({ "seed": 1 }));
+            assert_eq!(failed["code"], "platform", "{failed}");
+            assert_eq!(failed["retry"], "never", "{failed}");
+            let why = failed["message"].as_str().unwrap_or_default();
+            assert!(why.contains("the search lost its way"), "{failed}");
+
+            writeln!(
+                &client.0,
+                r#"{{"id":9,"method":"app.explore","params":{{"seed":{seed}}}}}"#
+            )
+            .unwrap();
+            beginnings.recv_timeout(WAIT).expect("it begins at once");
+            // Nobody waits for the last one any more: its end alone does.
+            let client = (seed != 4).then_some(client);
+            drop(endpoint);
+            assert!(
+                over.load(std::sync::atomic::Ordering::SeqCst),
+                "the run went on to its end before the exploration was over"
+            );
+            let Some(client) = client else { continue };
+            let answer = client.next_line();
+            if seed == 3 {
+                assert!(answer["result"]["found"].is_object(), "{answer}");
+            } else {
+                assert_eq!(answer["error"]["code"], "shutting_down", "{answer}");
+                assert_eq!(
+                    answer["error"]["effect"]["kind"], "may_have_run",
+                    "{answer}"
+                );
+            }
+        }
+    }
+
+    /// What no exploration takes is refused before one begins.
+    #[test]
+    fn an_exploration_nobody_can_make_is_refused() {
+        let explores: Arc<Explores> =
+            Arc::new(|_: &ExploreParams, _: &Interrupt| unreachable!("nothing begins"));
+        let endpoint =
+            RunEndpoint::start(TOKEN.to_owned(), None, Some(explores)).expect("it starts");
+        let elsewhere = RunEndpoint::start(TOKEN.to_owned(), None, None).expect("it starts");
+        let too_many = vec![json!({ "role": "button" }); 33];
+        for (endpoint, role, params, code) in [
+            (&endpoint, "observer", json!({}), "not_driver"),
+            (
+                &endpoint,
+                "driver",
+                json!({ "seconds": 0 }),
+                "invalid_argument",
+            ),
+            (
+                &endpoint,
+                "driver",
+                json!({ "seconds": 601 }),
+                "invalid_argument",
+            ),
+            (
+                &endpoint,
+                "driver",
+                json!({ "avoid": [{ "role": "button", "pick": "first" }] }),
+                "invalid_argument",
+            ),
+            (
+                &endpoint,
+                "driver",
+                json!({ "avoid": too_many }),
+                "invalid_argument",
+            ),
+            (&elsewhere, "driver", json!({}), "not_supported"),
+        ] {
+            let error = Client::greeting(endpoint, role).refused("app.explore", &params);
+            assert_eq!(error["code"], code, "{role} {params}: {error}");
+        }
+    }
+
     /// Whether the endpoint ends `stream` (it reads the end of the stream) within `within`. A
     /// named pipe takes no read timeout, so the stream is polled.
     fn closed_within(stream: &PolledStream<Stream>, within: Duration) -> bool {
@@ -451,7 +659,8 @@ mod tests {
     fn the_endpoint_bounds_its_clients() {
         // The refusal is read under the run's own greeting wait: under the short one below a
         // test thread descheduled between its connect and its hello is closed as silent.
-        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
+        let endpoint =
+            RunEndpoint::start(TOKEN.to_owned(), None, None).expect("the endpoint starts");
         let newer = Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect");
         let mut writer = &newer;
         writeln!(
@@ -463,7 +672,7 @@ mod tests {
             serde_json::from_str(&BufReader::new(&newer).lines().next().unwrap().unwrap()).unwrap();
         assert_eq!(refused["error"]["code"], "version", "{refused}");
 
-        let endpoint = RunEndpoint::serve(TOKEN.to_owned(), None, Duration::from_millis(200))
+        let endpoint = RunEndpoint::serve(TOKEN.to_owned(), None, None, Duration::from_millis(200))
             .expect("the endpoint starts");
         let silent =
             polled(Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect"))
@@ -473,7 +682,8 @@ mod tests {
             "a client that sends no hello is closed"
         );
 
-        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
+        let endpoint =
+            RunEndpoint::start(TOKEN.to_owned(), None, None).expect("the endpoint starts");
         let connect = || {
             polled(Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect"))
                 .expect("non-blocking")
@@ -597,7 +807,7 @@ mod tests {
     #[test]
     fn the_process_state_is_answered_to_any_client() {
         let processes = AppProcesses::default();
-        let endpoint = RunEndpoint::start(TOKEN.to_owned(), Some(processes.clone()))
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), Some(processes.clone()), None)
             .expect("the endpoint starts");
         let (stream, hello) = greeted(&endpoint, "observer");
         assert_eq!(

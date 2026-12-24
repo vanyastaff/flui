@@ -696,7 +696,7 @@ fn an_error_is_stated_on_the_wire_as_it_was_read() {
         );
         assert_eq!(wire.message, error.to_string());
         assert_eq!(
-            CallError::failed(wire).is_cannot_verify(),
+            CallError::Failed(wire).is_cannot_verify(),
             code == ErrorCode::NotSupported
         );
     }

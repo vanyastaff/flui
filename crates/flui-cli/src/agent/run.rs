@@ -1,4 +1,4 @@
-//! Calls the `flui run` that started an app: `app.reload` and `app.process` are the run's, not the
+//! Calls the `flui run` that started an app: `app.reload`, `app.process` and `app.explore` are the run's, not the
 //! app's (ADR-0401). They go to the run endpoint the session file names, so they are answered
 //! while the app restarts and after it ended. [`super::supervisor`] is the endpoint's other side.
 
@@ -26,7 +26,7 @@ pub(crate) fn call(
     method: &str,
     params: Value,
     interrupt: &Interrupt,
-) -> Result<Value, Box<ErrorObject>> {
+) -> Result<Value, ErrorObject> {
     let called = run.interruptible(interrupt, |run| run.call_value(method, params));
     called.map_err(|error| match error {
         // The run went before it answered a call that changes nothing: asked again of the next one.
@@ -35,8 +35,8 @@ pub(crate) fn call(
             effect: None,
             message,
             ..
-        } => no_app(message).into(),
-        error => Box::new(error.to_wire()),
+        } => no_app(message),
+        error => error.to_wire(),
     })
 }
 
@@ -50,27 +50,26 @@ pub(crate) fn call(
 pub(crate) fn connect(
     session: Option<&Path>,
     interrupt: &Interrupt,
-) -> Result<Driver, Box<ErrorObject>> {
+) -> Result<Driver, ErrorObject> {
     let mut credentials = Credentials::find(session).map_err(|error| no_app(error.to_string()))?;
     let Some(run) = credentials.run.take() else {
-        return Err(Box::new(ErrorObject::new(
+        return Err(ErrorObject::new(
             ErrorCode::NotSupported,
             "the session names no run endpoint: the app was not started by a `flui run --agent` \
              that rebuilds it, or the environment named the session, which carries none, so \
-             nothing here serves a reload or reads the app's process",
-        )));
+             nothing here serves a reload, reads the app's process or explores the app",
+        ));
     };
     credentials.endpoint = Endpoint::Local(run);
     credentials
         .connect_until(ClientRole::Driver, CONNECT_WAIT, interrupt)
         .map_err(|error| {
             if interrupt.is_raised() {
-                return Box::new(error.to_wire());
+                return error.to_wire();
             }
             no_app(format!(
                 "{error}. Is the app running? Start it with `flui run --agent`."
             ))
-            .into()
         })
 }
 
@@ -93,11 +92,7 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     /// What `method` of the run `session` names comes to.
-    fn called(
-        session: Option<&Path>,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, Box<ErrorObject>> {
+    fn called(session: Option<&Path>, method: &str, params: Value) -> Result<Value, ErrorObject> {
         let interrupt = Interrupt::new();
         call(
             &mut connect(session, &interrupt)?,
@@ -114,7 +109,7 @@ mod tests {
     fn a_reload_goes_to_the_run_the_session_file_names() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let token = TOKEN.to_owned();
-        let endpoint = RunEndpoint::start(token.clone(), None).expect("the run endpoint");
+        let endpoint = RunEndpoint::start(token.clone(), None, None).expect("the run endpoint");
         let session = dir.path().join("flui-agent.json");
         let mut credentials = Credentials {
             endpoint: Endpoint::Local(
@@ -202,7 +197,7 @@ mod tests {
     /// the run's, not the driver's guess of whom it speaks to.
     #[test]
     fn a_run_that_watches_no_process_says_why_it_reads_none() {
-        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the run endpoint");
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None, None).expect("the run endpoint");
         let session = session_of(endpoint.address());
         let refused = called(Some(session.path()), "app.process", json!({}))
             .expect_err("no process is watched");

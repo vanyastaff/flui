@@ -87,25 +87,11 @@ fn record_presented(ui_runtime: &UiRuntime, segment: Duration, submit: Duration)
     );
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn start(ui_runtime: &UiRuntime, lease: &WindowLease) -> Result<(), ErrorObject> {
     start_with(ui_runtime, lease, PerfStartParams::new(lease.window()))
 }
 
 /// `perf.start` asked with `params` through `lease`.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn start_with(
     ui_runtime: &UiRuntime,
     lease: &WindowLease,
@@ -117,13 +103,6 @@ fn start_with(
     answer(ui_runtime, reply).map(|_| ())
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn stop(ui_runtime: &UiRuntime, lease: &WindowLease) -> Result<PerfReport, ErrorObject> {
     let reply = lease
         .call::<method::PerfStop>(WindowParams::new(lease.window()))

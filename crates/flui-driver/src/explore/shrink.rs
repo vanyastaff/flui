@@ -20,6 +20,8 @@
 //! same chunks at every size and starts over when one goes. Following a run from where it starts, as
 //! Hypothesis does, tries each step's surroundings once.
 
+use std::time::Instant;
+
 /// How often the list handed in is run before it counts for one that does not fail again.
 const TRIES: u32 = 3;
 
@@ -33,6 +35,21 @@ pub(super) trait Shrink: Clone {
 
     /// The same with `text` for its own.
     fn with_text(&self, text: String) -> Self;
+}
+
+/// What a search for a shorter list may take.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Allowed {
+    /// Lists run.
+    pub(super) runs: u32,
+    /// When no further list is begun, by the wall clock.
+    pub(super) until: Option<Instant>,
+}
+
+impl From<u32> for Allowed {
+    fn from(runs: u32) -> Self {
+        Self { runs, until: None }
+    }
 }
 
 /// How a list ran that failed.
@@ -52,26 +69,27 @@ pub(super) struct Shrunk<T, E> {
     /// Lists run.
     pub(super) runs: u32,
     /// Whether the search ended by itself: no step of the list can be left out alone. False when
-    /// the list did not fail again, and when the runs allowed were spent first.
+    /// the list did not fail again, and when what was allowed was spent first.
     pub(super) is_minimal: bool,
     /// What kept a list from being run, when that ended the search.
     pub(super) broke: Option<E>,
 }
 
-/// The shortest list found that fails as `list` does, by at most `runs` runs of `fails`.
+/// The shortest list found that fails as `list` does, by the runs of `fails` that are `allowed`.
 ///
 /// `fails` runs the list it is handed and answers how far, or nothing when it did not fail the same
 /// way. `guess` is a list worth trying first.
 pub(super) fn shrink<T: Shrink, E>(
     list: Vec<T>,
     guess: Option<Vec<T>>,
-    runs: u32,
+    allowed: impl Into<Allowed>,
     fails: impl FnMut(&[T]) -> Result<Option<Failing>, E>,
 ) -> Shrunk<T, E> {
+    let allowed = allowed.into();
     let mut search = Search {
         list,
         idle: Vec::new(),
-        left: runs,
+        left: allowed,
         fails,
     };
     let (is_minimal, broke) = match search.run(guess) {
@@ -81,7 +99,7 @@ pub(super) fn shrink<T: Shrink, E>(
     };
     Shrunk {
         list: search.list,
-        runs: runs - search.left,
+        runs: allowed.runs - search.left.runs,
         is_minimal,
         broke,
     }
@@ -89,7 +107,7 @@ pub(super) fn shrink<T: Shrink, E>(
 
 /// Why a search ends before it is through.
 enum Stop<E> {
-    /// The runs allowed are spent.
+    /// What was allowed is spent.
     Spent,
     Broke(E),
 }
@@ -99,8 +117,8 @@ struct Search<T, F> {
     list: Vec<T>,
     /// The steps of it that did nothing, by their places.
     idle: Vec<usize>,
-    /// Runs still allowed.
-    left: u32,
+    /// What is still allowed.
+    left: Allowed,
     fails: F,
 }
 
@@ -108,7 +126,10 @@ impl<T: Shrink, E, F: FnMut(&[T]) -> Result<Option<Failing>, E>> Search<T, F> {
     /// Run `list` and hold it, less what was not run, if it fails and is no longer than the one
     /// held. Whether it took that one's place.
     fn try_out(&mut self, list: &[T]) -> Result<bool, Stop<E>> {
-        self.left = self.left.checked_sub(1).ok_or(Stop::Spent)?;
+        if self.left.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(Stop::Spent);
+        }
+        self.left.runs = self.left.runs.checked_sub(1).ok_or(Stop::Spent)?;
         let ran = (self.fails)(list)
             .map_err(Stop::Broke)?
             .filter(|ran| ran.length <= self.list.len());

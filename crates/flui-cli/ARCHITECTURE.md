@@ -722,7 +722,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   refuses leaves its connection ended when the page's end follows in the same
   events, and closes it otherwise; closing a connection the page already ended
   does nothing there. `flui mcp` does not change. The relay and
-  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`) poll their
+  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`, `app.explore`) poll their
   clients through `flui_protocol::endpoint::PolledStream` (`agent::listener::polled`),
   the one rule the app's agent and the driver read and write a local endpoint
   by on Windows as on Unix. The WebSocket is
@@ -733,7 +733,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   ([its `ARCHITECTURE.md`](../flui-driver/ARCHITECTURE.md)); the command turns its flags
   into the `Grant` of what a model may call and is the server's `Host`: it reads the
   session file at every connection, because the app moves when `flui run` restarts it, and
-  asks the run for `app.reload` and `app.process` (`agent::run`, which `flui drive`
+  asks the run for `app.reload`, `app.process` and `app.explore` (`agent::run`, which `flui drive`
   shares). With `--traces` it says on stderr where the trace of a closed connection is, which
   `flui drive trace` reads as it does a drive session's.
 - **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.

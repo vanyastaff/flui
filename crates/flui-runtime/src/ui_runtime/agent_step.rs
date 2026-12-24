@@ -25,7 +25,7 @@ pub(super) enum Stepped {
     /// A frame has passed since its last input.
     Played(Box<ActOutcome>),
     /// Its input failed with this answer.
-    Failed(Box<ErrorObject>),
+    Failed(ErrorObject),
     /// The act's deadline came first, and nothing more of the step goes out: `sent` says whether
     /// any of it had, and what it had pressed was let go.
     Stopped { sent: bool },
@@ -64,7 +64,7 @@ impl Step {
     pub(super) fn poll(&mut self, ctx: &mut AttemptContext<'_>) -> Stepped {
         match self.answer.try_take() {
             Some(Ok(outcome)) => Stepped::Played(Box::new(outcome)),
-            Some(Err(failed)) => Stepped::Failed(Box::new(failed)),
+            Some(Err(failed)) => Stepped::Failed(failed),
             None if !ctx.last => Stepped::Waiting,
             None => Stepped::Stopped {
                 sent: self.injection.is_some_and(|injection| {

@@ -101,9 +101,9 @@ pub trait Host {
     /// # Errors
     ///
     /// Why there is none, as the call that needed it is answered.
-    fn app(&mut self) -> Result<App, Box<ErrorObject>>;
+    fn app(&mut self) -> Result<App, ErrorObject>;
 
-    /// Calls `method` of the run that started the app (`app.reload`, `app.process`), until `interrupt`
+    /// Calls `method` of the run that started the app (`app.reload`, `app.process`, `app.explore`), until `interrupt`
     /// is raised: nobody waits for the answer from then on.
     ///
     /// # Errors
@@ -114,7 +114,7 @@ pub trait Host {
         method: &str,
         params: Value,
         interrupt: &Interrupt,
-    ) -> Result<Value, Box<ErrorObject>>;
+    ) -> Result<Value, ErrorObject>;
 
     /// Hears what came of the trace of a connection, where [`Grant::traces`] asks for them: once the
     /// connection is closed, or at the first write that fails. A server whose app does not answer in
@@ -392,7 +392,7 @@ impl Server {
 /// The result of a call past [`CALLS_WAITING`].
 fn too_many(call: &Call) -> Value {
     let why = format!("{CALLS_WAITING} calls wait for their turn: ask again once one is answered");
-    let error = Box::new(ErrorObject::new(ErrorCode::Busy, why));
+    let error = ErrorObject::new(ErrorCode::Busy, why);
     result::of(call.row, Err(error), call.budget)
 }
 
@@ -488,7 +488,7 @@ impl Tools {
                 interrupt: Interrupt::new(),
             }),
             Err(why) => {
-                let error = Box::new(ErrorObject::new(ErrorCode::InvalidArgument, why));
+                let error = ErrorObject::new(ErrorCode::InvalidArgument, why);
                 let refusal = result::of(row, Err(error), Budget::default());
                 Err(NoCall::Refused(refusal))
             }
@@ -556,6 +556,12 @@ impl Tools {
                 "app.process",
                 " When the app stops answering, `app_process` says how its process ended and the \
                  last lines it wrote.",
+            ),
+            (
+                "app.explore",
+                " Before you say that a change is done, `app_explore` uses the app as nobody planned to and \
+                 answers with what breaks, the steps to it and a test. It does what the app's buttons do: \
+                 leave out what must not be touched with `avoid`.",
             ),
         ];
         for (method, sentence) in sentences {

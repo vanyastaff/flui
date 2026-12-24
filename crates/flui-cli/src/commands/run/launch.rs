@@ -4,11 +4,13 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use flui_protocol::overlay::Diagnostics;
 
 use crate::build::util::cargo_messages;
+use crate::interrupt::Stop;
+use crate::process_tree::{End, follow_stdout};
 
 /// What a build that succeeded wrote: the executable it selected and the directories its build
 /// scripts link from.
@@ -44,8 +46,12 @@ pub(super) fn command(
 /// (`--bin`, `--example`), and answers it, `None` when the build reported no executable of that
 /// name (a library alone); a build that failed answers its compiler errors, and one that could
 /// not run answers none, having said why.
-pub(super) fn build(cmd: Command, binary: &str) -> Result<Option<BuiltExecutable>, Diagnostics> {
-    let messages = messages(cmd)?;
+pub(super) fn build(
+    cmd: Command,
+    binary: &str,
+    stop: &Stop,
+) -> Result<Option<BuiltExecutable>, Diagnostics> {
+    let messages = messages(cmd, stop)?;
     Ok(
         selected(messages.executables, binary).map(|built| BuiltExecutable {
             path: built.path,
@@ -64,14 +70,17 @@ fn selected(
     executables.into_iter().find(|built| built.name == binary)
 }
 
-/// Runs `cmd`, a cargo build command, and answers what its messages reported; a build that
-/// failed answers its compiler errors, and one that could not run answers none, having said why.
+/// Runs `cmd`, a cargo build command, until `stop`, and answers what its messages reported; a build that
+/// failed or was stopped answers its compiler errors, and one that could not run answers none, having said why.
 ///
 /// Cargo writes its messages as JSON, which the run reads for the errors it shows in the app
 /// and for what the build wrote, and each message's text is written to stderr as cargo
 /// would have written it: in colour on a terminal that takes it.
-pub(super) fn messages(cmd: Command) -> Result<cargo_messages::BuildMessages, Diagnostics> {
-    messages_passing(cmd, &[])
+pub(super) fn messages(
+    cmd: Command,
+    stop: &Stop,
+) -> Result<cargo_messages::BuildMessages, Diagnostics> {
+    messages_passing(cmd, &[], stop)
 }
 
 /// [`messages`] of a `cargo rustc` command `cmd`, which passes `rustc` to the compiler of its one
@@ -83,6 +92,7 @@ pub(super) fn messages(cmd: Command) -> Result<cargo_messages::BuildMessages, Di
 pub(super) fn messages_passing(
     mut cmd: Command,
     rustc: &[std::ffi::OsString],
+    stop: &Stop,
 ) -> Result<cargo_messages::BuildMessages, Diagnostics> {
     // Cargo's own colour switch decides, then the terminal and `NO_COLOR`.
     let colour = match std::env::var("CARGO_TERM_COLOR").as_deref() {
@@ -101,36 +111,26 @@ pub(super) fn messages_passing(
     if !rustc.is_empty() {
         cmd.arg("--").args(rustc);
     }
-    cmd.stdout(Stdio::piped());
 
     let failed = |why: String| {
         let _ = crate::ui::error(why);
         Err(Diagnostics::new())
     };
-    let mut cargo = match cmd.spawn() {
-        Ok(cargo) => cargo,
-        Err(e) => return failed(format!("failed to run cargo build: {e}")),
-    };
-    let stdout = cargo
-        .stdout
-        .take()
-        .expect("BUG: cargo's stdout is piped above");
-    let messages = cargo_messages::read(
-        std::io::BufReader::new(stdout),
-        // Locked per message, not for the whole build: the reporter and the watcher log too.
-        &mut std::io::stderr(),
-    );
-    // A read that stopped early leaves cargo blocked on a full pipe: it is
-    // stopped, and reaped whatever the read came to.
-    if messages.is_err() {
-        let _ = cargo.kill();
-    }
-    let status = cargo.wait();
-    match (messages, status) {
-        (Ok(messages), Ok(status)) if status.success() => Ok(messages),
+    let mut reading = cargo_messages::Reading::default();
+    let mut written = Ok(());
+    let end = follow_stdout(cmd, stop, |bytes| {
+        // What follows a terminal that takes nothing is read and dropped: cargo would wait on a full pipe.
+        if written.is_ok() {
+            // Locked per message, not for the whole build: the reporter and the watcher log too.
+            written = reading.push(bytes, &mut std::io::stderr());
+        }
+    });
+    let read = written.and_then(|()| reading.finish(&mut std::io::stderr()));
+    match (read, end) {
+        (Ok(messages), Ok(End::Ended(status))) if status.success() => Ok(messages),
         (Ok(messages), Ok(_)) => Err(messages.errors),
-        (Err(e), _) => failed(format!("failed to read cargo build's messages: {e}")),
-        (_, Err(e)) => failed(format!("failed to wait for cargo build: {e}")),
+        (Err(e), Ok(_)) => failed(format!("failed to read cargo build's messages: {e}")),
+        (_, Err(e)) => failed(format!("failed to run cargo build: {e}")),
     }
 }
 
@@ -218,7 +218,7 @@ pub(super) fn toolchain_libraries() -> Option<PathBuf> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = Command::new(rustc)
         .args(["--print", "target-libdir"])
-        .stderr(Stdio::null())
+        .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
     if !output.status.success() {
