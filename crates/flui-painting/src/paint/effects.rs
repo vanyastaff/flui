@@ -581,22 +581,20 @@ impl ColorMatrix {
     ///
     /// [`NonFiniteParameter`] for a product whose cell overflows.
     pub fn try_multiply(&self, other: &ColorMatrix) -> Result<Self, NonFiniteParameter> {
-        let mut result = [0.0; 20];
-
-        for row in 0..4 {
-            for col in 0..5 {
-                let mut sum = 0.0;
-                for i in 0..4 {
-                    sum += self.values[row * 5 + i] * other.values[i * 5 + col];
-                }
-                if col == 4 {
-                    sum += self.values[row * 5 + 4];
-                }
-                result[row * 5 + col] = sum;
-            }
-        }
-
-        Self::try_new(result)
+        let cell = |row: usize, col: usize| {
+            // Every finite f32 product and sum of five fits in f64, so terms that
+            // cancel do not overflow before they meet.
+            let sum: f64 = (0..4)
+                .map(|i| f64::from(self.values[row * 5 + i]) * f64::from(other.values[i * 5 + col]))
+                .sum();
+            let own_offset = if col == 4 {
+                f64::from(self.values[row * 5 + 4])
+            } else {
+                0.0
+            };
+            (sum + own_offset) as f32
+        };
+        Self::try_new(std::array::from_fn(|at| cell(at / 5, at % 5)))
     }
 }
 

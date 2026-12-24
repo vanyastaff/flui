@@ -30,6 +30,15 @@ pub(crate) fn a_filter_parameter_that_is_not_finite_is_refused() {
         Err(NonFiniteParameter),
         "a product past the largest number"
     );
+    // Two terms of a cell past an `f32` cancel two others.
+    let mut row = [0.0; 20];
+    row[..4].copy_from_slice(&[f32::MAX, f32::MAX, -f32::MAX, -f32::MAX]);
+    let ones = ColorMatrix::new([1.0; 20]);
+    assert_eq!(
+        ColorMatrix::new(row).try_multiply(&ones),
+        Ok(ColorMatrix::new([0.0; 20])),
+        "a cell whose terms cancel"
+    );
     let half = ColorMatrix::contrast(FilterAmount::new(0.5));
     let product = half.try_multiply(&ColorMatrix::invert());
     assert_eq!(

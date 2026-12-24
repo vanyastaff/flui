@@ -160,6 +160,14 @@ pub(crate) fn a_kernel_is_exact_up_to_rounding() {
     ] {
         assert_eq!(kernel.lengths(), [f64::INFINITY; 2]);
     }
+    // And no length is none under a map past an `f64` too.
+    let boundless = plane([f64::INFINITY, 0.0], [0.0, f64::INFINITY]);
+    for kernel in [
+        ImageFilter::device_sigma(nothing, &boundless),
+        ImageFilter::device_radius(FilterLength::ZERO, &boundless),
+    ] {
+        assert_eq!((kernel.lengths(), kernel.is_exact()), ([0.0; 2], true));
+    }
 }
 
 proptest! {

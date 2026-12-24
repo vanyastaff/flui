@@ -47,6 +47,16 @@ fn steps(map: &Matrix4) -> [[f64; 2]; 2] {
     [[cells[0], cells[1]], [cells[4], cells[5]]]
 }
 
+/// `length` of the steps that are `cell` device pixels each: none of them for a zero length, under a
+/// map with an infinite cell too.
+fn stepped(length: FilterLength, cell: f64) -> f64 {
+    if length == FilterLength::ZERO {
+        0.0
+    } else {
+        length.get() * cell
+    }
+}
+
 impl ImageFilter {
     /// The kernel of a blur stated as `sigma` in a space `map` takes to the surface.
     ///
@@ -58,7 +68,7 @@ impl ImageFilter {
     pub fn device_sigma(sigma: [FilterLength; 2], map: &Matrix4) -> DeviceKernel {
         let steps = steps(map);
         // Each sigma's own step on the device; their squares would overflow before they do.
-        let [of_x, of_y] = [0, 1].map(|at| steps[at].map(|cell| cell * sigma[at].get()));
+        let [of_x, of_y] = [0, 1].map(|at| steps[at].map(|cell| stepped(sigma[at], cell)));
         let lengths = [0, 1].map(|axis| of_x[axis].hypot(of_y[axis]));
         // What is left of the covariance off its diagonal, beside the greatest variance, before
         // anything is multiplied. A turn's sine and cosine leave roundoff at a quarter turn.
@@ -85,7 +95,7 @@ impl ImageFilter {
             - (of_x[1] / halves[1]) * (of_y[0] / halves[0]);
         DeviceKernel {
             lengths: [0, 1]
-                .map(|axis| radius.get() * of_x[axis].abs() + radius.get() * of_y[axis].abs()),
+                .map(|axis| stepped(radius, of_x[axis].abs()) + stepped(radius, of_y[axis].abs())),
             exact: radius == FilterLength::ZERO
                 || halves.contains(&0.0)
                 || filled.abs() >= 1.0 - 16.0 * f64::EPSILON,
