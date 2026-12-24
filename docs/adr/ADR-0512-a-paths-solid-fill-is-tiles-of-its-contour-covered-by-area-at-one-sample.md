@@ -12,7 +12,7 @@
   tiles take is drawn as tiles whatever else its frame draws
 - **Superseded-by:** [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
   for §4 only, and only for the stroke among what it lists as drawn as before
-- **Superseded-by:** [ADR-0521](ADR-0521-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)
+- **Superseded-by:** [ADR-0522](ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)
   for §4 only, and only for a gradient over a path among what it lists as drawn as before
 - **Related:** [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the batch, the instance and the cache entry a fill's tiles reuse),
@@ -160,7 +160,7 @@ The tiles refuse:
 - a fill with no area.
 
 What is refused, an image over a path, a masked or aliased fill and a fill in another mode are drawn as
-before. A stroke is the tiles of its outline (ADR-0520), and a gradient colours tiles (ADR-0521).
+before. A stroke is the tiles of its outline (ADR-0520), and a gradient colours tiles (ADR-0522).
 
 A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles`, in a run of its
 own kind, `DrawRun::PathTiles`. That kind draws no tessellated edge

@@ -8,4 +8,4 @@
   before, at four samples: gradients in a mode other than `SrcOver`, aliased paths, paths under a shear
   past 0.58, those whose paint sets `Paint::shares_edges`, images and fragment programs over a path, and
   all the paths of a frame that draws so many edges that a four-sample pass is cheaper
-  ([ADR-0521](/docs/adr/ADR-0521-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)).
+  ([ADR-0522](/docs/adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)).

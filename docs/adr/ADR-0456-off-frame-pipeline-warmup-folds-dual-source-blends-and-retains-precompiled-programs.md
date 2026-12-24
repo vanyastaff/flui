@@ -44,7 +44,7 @@
   holds the sampled one, and the walked `SrcOver` composites head the deferred list.
   2026-12-23: the worker builds with several threads and stops between two builds (§5, §6, option 3,
   Consequences), and option 11 is weighed.
-- **Revised:** 2026-12-24: the list holds the pipelines of a text (ADR-0509 §5) and of a path (ADR-0521)
+- **Revised:** 2026-12-24: the list holds the pipelines of a text (ADR-0509 §5) and of a path (ADR-0522)
   in a gradient, and its size is read from the code; §1, §4, §5
   and Confirmation state what stands beside ADR-0513; §5 and Consequences state what is kept between runs
   on Direct3D 12 as well, and that a shader is compiled with the first pipeline created from its text
@@ -405,7 +405,7 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   clip masks, the filter passes, the filtered image's `SrcOver` composite and those of an image walked
   texel by texel ([ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) §1), the path
   shadow's mask and blur (ADR-0428), a text in a gradient (ADR-0509 §5), a path
-  in a gradient (ADR-0521), the isolation pipelines and their
+  in a gradient (ADR-0522), the isolation pipelines and their
   composite, the image-shader cache, the shape, the tiles of a fill (ADR-0512) and the gradients under each
   blend state §2 leaves them, the texture composite
   under each fixed-function mode (`PORTER_DUFF_MODES`, `Plus` first), an image shader over a quad,
@@ -498,7 +498,7 @@ Failure paths:
 - Good, because a first frame waits for 23 pipelines instead of 36, and a format's list holds some 400
   pipelines (`UNLIKELY_PIPELINES`, `replay/pipeline_deferred.rs`), up from 174 before ADR-0466's
   instanced resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins; ADR-0501's second
-  route over an image, ADR-0509's text in a gradient, ADR-0512's tiles of a fill and ADR-0521's path in
+  route over an image, ADR-0509's text in a gradient, ADR-0512's tiles of a fill and ADR-0522's path in
   a gradient are among them.
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so
   `pipeline_builds` is a number a perf scenario can hold at zero.

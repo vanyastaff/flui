@@ -1,4 +1,4 @@
-# ADR-0521: A path in a gradient is an instance that names the gradient's header
+# ADR-0522: A path in a gradient is an instance that names the gradient's header
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24

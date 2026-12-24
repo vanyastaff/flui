@@ -1,4 +1,4 @@
-//! A path in a gradient through the painter (ADR-0521 §1): the segments it is recorded into.
+//! A path in a gradient through the painter (ADR-0522 §1): the segments it is recorded into.
 
 use super::clip_frames::Stage;
 use crate::record::{

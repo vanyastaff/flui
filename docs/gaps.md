@@ -1230,7 +1230,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 A solid anti-aliased fill of a path is drawn as tiles of its contour at one sample
 ([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)),
 and a stroke as the tiles of its outline ([ADR-0520](adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)),
-in a colour or a gradient ([ADR-0521](adr/ADR-0521-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)).
+in a colour or a gradient ([ADR-0522](adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)).
 What still draws from `lyon`'s triangles in a four-sample pass, and what the tiles cost:
 
 - a path filled or stroked with an image or a fragment program, or with a gradient in a mode other than

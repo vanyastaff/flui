@@ -899,7 +899,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `gradient_rrect_keeps_per_corner_radii`). A shader on a closed form the rounded box cannot express
   (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`) is one on a path. A gradient under
   `SrcOver` there colours the path's tiles
-  ([ADR-0521](../../docs/adr/ADR-0521-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)):
+  ([ADR-0522](../../docs/adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)):
   the instance names a `GradientHeader` among the segment's stops, as a glyph's does
   (`TileInk`, `record/batches/paths.rs`; `gradient_tiles_readback.rs`). Any other, an image and a path the
   tiles refuse are tessellated in local space and draw one instance over the mesh

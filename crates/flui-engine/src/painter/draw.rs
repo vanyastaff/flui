@@ -419,7 +419,7 @@ impl super::FramePainter {
     /// path, and any other paint of such a path, takes the path route below.
     ///
     /// An anti-aliased fill in a colour or a gradient is drawn as tiles of its
-    /// contour at one sample (ADR-0512, ADR-0521), a stroke as the tiles of its
+    /// contour at one sample (ADR-0512, ADR-0522), a stroke as the tiles of its
     /// outline (ADR-0520). A path the tiles refuse, one whose paint sets
     /// `Paint::shares_edges` and one with an image are cut into triangles by
     /// lyon and drawn at four samples. For `SrcOver` blend mode the mesh

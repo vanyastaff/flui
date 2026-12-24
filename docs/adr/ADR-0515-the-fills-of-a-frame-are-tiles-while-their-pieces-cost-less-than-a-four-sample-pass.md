@@ -100,7 +100,7 @@ fill's anchor in tile units. A draw therefore changes its route and nothing else
 order and the generation stay, copies of one shape stay one draw, and a copy near the origin does not
 take the rounding of a far one that was drawn first. They are flattened for the largest scale of the
 entry's octave, so each scale of it has a finer curve than its own mesh would have. A fill whose copies
-come to 256 vertices, or one in a gradient (ADR-0521 §4), is drawn by instance from the GPU at once, without the wait of ADR-0466; what is
+come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance from the GPU at once, without the wait of ADR-0466; what is
 left is placed on the CPU, less than 256 vertices for each entry, and neighbours of it are one draw. The
 sheets of the tiles are not asked for in such a frame: what waits for them is counted as memory the
 cache holds, and goes with its entry.
