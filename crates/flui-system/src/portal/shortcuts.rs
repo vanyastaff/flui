@@ -210,7 +210,7 @@ async fn session(
     // Subscribed before the session exists, so nothing it says is missed.
     let mut signals = subscribe(&desktop, GLOBAL_SHORTCUTS.name, None, request::PATH).await?;
     let mut closed = subscribe(&desktop, SESSION, Some("Closed"), &session_path).await?;
-    let mut departures = request::subscribe_departures(connection).await?;
+    let mut departures = request::subscribe_departures(connection, request::DESTINATION).await?;
 
     let create = tokens.next();
     let options = Vardict::from([
@@ -284,7 +284,11 @@ async fn session(
     loop {
         let signal = signals.next();
         let session_closed = closed.next();
-        let departed = std::pin::pin!(request::departure(&mut departures, desktop.owner.as_str()));
+        let departed = std::pin::pin!(request::departure(
+            &mut departures,
+            request::DESTINATION,
+            desktop.owner.as_str()
+        ));
         let let_go = std::pin::pin!(ended(dismissal, bus));
         let heard = select(select(signal, session_closed), select(departed, let_go)).await;
         match heard {

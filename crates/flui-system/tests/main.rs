@@ -21,6 +21,13 @@ mod portal;
     reason = "the stand-in portal's `a{sv}` dictionaries are keyed by names the D-Bus peer sends, and zbus's `interface` expansion names std `HashMap`"
 )]
 mod portal_services;
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the attributes and `a{sv}` dictionaries the D-Bus peer sends, and std `HashMap` in the expansion of zbus's `interface`"
+)]
+mod secret_service;
+mod secrets;
 mod services;
 mod shell_services;
 
@@ -30,7 +37,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_platform::Unsupported;
-use flui_platform::capability::{Capability, Plugin};
+use flui_platform::capability::{Abandoned, Capability, Completion, Plugin};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{LifecycleContext, LifecycleContextExt};
 use flui_sdk::widgets::{Column, SizedBox};
@@ -246,4 +253,18 @@ fn turn(host: &mut HeadlessHost) {
 /// A slot a completion's outcome lands in.
 fn outcome_slot<T>() -> Rc<RefCell<Option<T>>> {
     Rc::new(RefCell::new(None))
+}
+
+/// `pending`'s outcome, once the host's turns settled it.
+fn settled<T: 'static>(host: &mut HeadlessHost, pending: Completion<T>) -> Result<T, Abandoned> {
+    let slot = outcome_slot::<Result<T, Abandoned>>();
+    let into = Rc::clone(&slot);
+    pending.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
+    for _ in 0..10 {
+        turn(host);
+        if slot.borrow().is_some() {
+            break;
+        }
+    }
+    slot.borrow_mut().take().expect("settled within ten turns")
 }

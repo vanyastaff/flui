@@ -20,6 +20,8 @@
 //!   documents, downloads and the rest.
 //! - **Jump list**: [`jump_list::JumpList`], Windows only.
 //! - **The OS**: [`os::Os`], what the system is.
+//! - **Secrets**: [`secrets::Secrets`], tokens and passwords the system keeps
+//!   for the application under the user's key.
 //!
 //! An application registers [`SystemPlugin`]; a scenario registers
 //! `testing::ScriptedSystem` instead (feature `testing`).
@@ -55,6 +57,7 @@ mod owner;
 mod portal;
 mod providers;
 pub mod sandbox;
+pub mod secrets;
 pub mod share;
 pub mod shortcuts;
 pub mod taskbar;
@@ -144,5 +147,6 @@ fn platform_providers() -> providers::Providers {
         jump_list: Refused(NotOnThisPlatform),
         os: Refused(NotYetOnThisHost),
         grants: Refused(NotYetOnThisHost),
+        secrets: Refused(NotYetOnThisHost),
     }
 }

@@ -28,6 +28,7 @@ mod launcher;
 mod launcher_entry;
 mod os;
 mod request;
+mod secrets;
 mod shortcuts;
 mod user_dirs;
 
@@ -58,7 +59,9 @@ use crate::dialog::FileDialogs;
 use crate::grant::Grants;
 use crate::off_owner::{OffOwner, Place};
 use crate::os::Os;
-use crate::providers::{Providers, Provision};
+use crate::providers::{NO_APP_ID, Providers, Provision};
+use crate::secrets::Secrets;
+use crate::secrets::lane::LaneSecrets;
 use crate::shortcuts::GlobalShortcuts;
 use crate::taskbar::TaskbarEntry;
 use crate::user_dirs::UserDirs;
@@ -424,7 +427,7 @@ impl Bus {
     pub(crate) async fn desktop(&self) -> Result<Desktop, PortalError> {
         let connection = self.connection().await?;
         let bus = zbus::fdo::DBusProxy::new(&connection).await?;
-        let owner = request::owner(&bus).await?;
+        let owner = request::owner(&bus, request::DESTINATION).await?;
         self.register(&connection, &owner).await;
         Ok(Desktop {
             connection,
@@ -701,6 +704,7 @@ pub(crate) fn providers(reach: Reach) -> Providers {
     let shortcuts = configure.clone();
     let entry = configure.clone();
     let dirs = configure.clone();
+    let secrets = configure.clone();
     let grants = configure;
     Providers {
         launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
@@ -738,6 +742,24 @@ pub(crate) fn providers(reach: Reach) -> Providers {
         }),
         grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Grants::new(grants::PortalGrants::new(grants(ctx)), ctx))
+        }),
+        secrets: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            let portal = secrets(ctx);
+            let app = portal.reach.borrow().app_id.clone();
+            let app = app.ok_or(Unsupported::new(NO_APP_ID))?;
+            Ok::<_, Unsupported>(Secrets::new(
+                LaneSecrets::new(ctx, move |service| {
+                    // No place is free: the service drops unserved, which
+                    // refuses what waits.
+                    if let Ok(place) = portal.reserve() {
+                        let app = app.clone();
+                        portal.spawn_reserved(place, move |bus| {
+                            service.serve(secrets::SecretService::new(bus, app))
+                        });
+                    }
+                }),
+                ctx,
+            ))
         }),
         // No portal shows a message box or a share sheet, and the jump list
         // is Windows': refused for good, never faked.
