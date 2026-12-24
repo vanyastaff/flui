@@ -23,7 +23,7 @@ mod private_bus;
 
 const PORTAL: &str = "/org/freedesktop/portal/desktop";
 const REQUEST: &str = "/org/freedesktop/portal/desktop/request/1_1/t";
-const ANOTHERS_REQUEST: &str = "/org/freedesktop/portal/desktop/request/1_2/t";
+const OTHER_REQUEST: &str = "/org/freedesktop/portal/desktop/request/1_2/t";
 const SCREEN_SAVER: &str = "/org/freedesktop/ScreenSaver";
 const APPLICATION: &str = "dev.flui.film";
 
@@ -71,7 +71,7 @@ impl Portal {
         let options: Vec<String> = options.into_keys().collect();
         self.heard
             .say(format!("portal {flags} {}", options.join(",")));
-        for (request, answer) in [(ANOTHERS_REQUEST, 1), (REQUEST, self.answer)] {
+        for (request, answer) in [(OTHER_REQUEST, 1), (REQUEST, self.answer)] {
             let results = BTreeMap::<String, OwnedVariant>::new();
             connection
                 .emit_signal(
