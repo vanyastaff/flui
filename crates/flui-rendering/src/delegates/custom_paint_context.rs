@@ -1,4 +1,4 @@
-//! The context a [`CustomPainter`](super::CustomPainter) paints through.
+//! The context a [`CustomPainter`] paints through.
 //!
 //! A painter draws on the node's canvas at the node's laid-out size and, when
 //! it draws text, shapes it through the UI runtime's text context, lent for
@@ -14,8 +14,8 @@ use crate::context::{FragmentRecorder, PaintContext};
 use crate::error::{RenderError, RenderResult};
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
 
-/// What a [`CustomPainter::paint`](super::CustomPainter::paint) call draws
-/// with: the canvas, the size to fill and, on demand, the text context.
+/// What a [`CustomPainter::paint`] call draws with: the canvas, the size to fill and, on demand,
+/// the text context.
 ///
 /// A render object that delegates its painting, as `RenderCustomPaint` does, hands its own
 /// [`PaintContext`] to [`Self::paint_with`], so the painter's text loan is the node's: a painter

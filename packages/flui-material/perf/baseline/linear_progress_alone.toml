@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [linear_progress_alone]
-allocations = 11
-bytes = 3129
+allocations = 10
+bytes = 3083
 elements = 2
 reallocations = 1
 render_nodes = 1

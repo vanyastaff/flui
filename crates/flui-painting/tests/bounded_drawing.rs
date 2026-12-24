@@ -691,3 +691,18 @@ pub(crate) fn a_text_states_its_ink_where_its_lines_tell_it() {
     let blank = laid_out(TextSpan::new(""), None, whole).ink_bounds();
     assert!(blank.is_none_or(|bounds| bounds.is_empty()), "{blank:?}");
 }
+
+/// A painter that bounds a blurred shape asks the sigma how far the blur goes past it.
+pub(crate) fn a_blur_leaves_its_shape_by_the_reach_of_its_sigma() {
+    use flui_painting::BlurSigma;
+    use flui_painting::paint::{BlurStyle, MaskFilter};
+
+    for sigma in [0.5, 3.0] {
+        let reach = BlurSigma::try_new(sigma).expect("a finite sigma").reach();
+        assert!(reach > 0.0, "{sigma}");
+        let blur = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite sigma");
+        let list = record(|canvas| canvas.draw_rect(BOUND, &red().with_mask_filter(blur)));
+        let drawn = list.damage_extent().and_then(DamageExtent::covering_rect);
+        assert_eq!(drawn, Some(BOUND.expand(reach)), "{sigma}");
+    }
+}

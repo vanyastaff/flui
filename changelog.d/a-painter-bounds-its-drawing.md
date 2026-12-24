@@ -7,7 +7,7 @@
 - **`flui-rendering`**: `CustomPaintContext::paint_with` runs a `CustomPainter` on a render object's canvas, in a
   save of its own.
 - **`flui-painting`**: `TextPainter::ink_bounds` and `BoxDecoration::ink_bounds` answer how far a text or a
-  decoration draws without painting it.
+  decoration draws without painting it, and `BlurSigma::reach` how far a blur goes past what it blurs.
 
 ### Changed
 

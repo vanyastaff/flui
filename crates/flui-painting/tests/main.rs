@@ -1394,6 +1394,10 @@ fn bounded_drawing_contract() {
                 "a_text_states_its_ink_where_its_lines_tell_it",
                 bounded_drawing::a_text_states_its_ink_where_its_lines_tell_it,
             ),
+            (
+                "a_blur_leaves_its_shape_by_the_reach_of_its_sigma",
+                bounded_drawing::a_blur_leaves_its_shape_by_the_reach_of_its_sigma,
+            ),
         ],
     );
 }
