@@ -65,9 +65,9 @@ impl std::fmt::Debug for DeclaredCustomAction<'_> {
 /// # Example
 ///
 /// ```
-/// use std::rc::Rc;
-///
-/// use flui_semantics::{SemanticsAction, SemanticsConfiguration, SemanticsRole};
+/// use flui_semantics::{
+///     SemanticsAction, SemanticsActionHandler, SemanticsConfiguration, SemanticsRole,
+/// };
 ///
 /// let mut config = SemanticsConfiguration::new();
 /// config.set_label("Submit button");
