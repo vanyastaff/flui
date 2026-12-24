@@ -28,16 +28,25 @@ use crate::resources::memory::{
 /// Metal, and WebGL2 (`min_uniform_buffer_offset_alignment <= 256`).
 const UNIFORM_ALIGN: u64 = 256;
 
-/// Total padded byte size of `array<ClipShape, 64>` (`64 * 80` bytes),
+/// Total padded byte size of `array<ClipShape, 160>` (`160 * 96` bytes),
 /// asserted to equal `record::clip_table::CLIP_TABLE_UNIFORM_BYTES` there.
-pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 64 * 80;
+pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 160 * CLIP_UNIFORM_BYTES;
 
 /// Byte size of a path batch's clip, asserted to equal the size of a
 /// `record::clip_slot::ClipSlot` there.
-pub(crate) const CLIP_UNIFORM_BYTES: u64 = 80;
+pub(crate) const CLIP_UNIFORM_BYTES: u64 = 96;
 
-/// Initial ring capacity (16 KiB = 64 aligned 256-byte slots).
-const INITIAL_RING_CAPACITY: u64 = 16 * 1024;
+/// Size in bytes of `ImageShaderUniforms` (`image_shader.wgsl`), which
+/// `pipelines::fragment_program` lays out and asserts.
+pub(crate) const IMAGE_FILL_UNIFORM_BYTES: u64 = 240;
+
+/// Size in bytes of `FragmentProgramHost` (`fragment_program_host.wgsl`), which
+/// `pipelines::fragment_program` lays out and asserts.
+pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4576;
+
+/// Initial ring capacity (64 KiB = 256 aligned 256-byte slots): four clip tables, each bound
+/// whole.
+const INITIAL_RING_CAPACITY: u64 = 64 * 1024;
 
 /// One 256-byte-aligned slice inside [`UniformPool`]'s ring buffer.
 #[derive(Clone)]
@@ -92,22 +101,29 @@ impl UniformSlice {
 /// dynamic offset of each allocation.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RingBlock {
-    /// A segment's clip table, `array<ClipShape, 64>`.
+    /// A segment's clip table, `array<ClipShape, 160>`.
     ClipTable,
     /// The clip of a tessellated or resident path batch, a `ClipShape`.
     TessellatedClip,
+    /// A fill of an image shader, `ImageShaderUniforms`.
+    ImageFill,
+    /// A draw of a fragment program, `FragmentProgramHost`, of which a draw
+    /// writes the rows its program has.
+    ProgramHost,
     /// The colour a partial frame clears its region to.
     BackgroundClear,
 }
 
 impl RingBlock {
-    const COUNT: usize = 3;
+    const COUNT: usize = 5;
 
     /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
         match self {
             Self::ClipTable => CLIP_TABLE_UNIFORM_BYTES,
             Self::TessellatedClip => CLIP_UNIFORM_BYTES,
+            Self::ImageFill => IMAGE_FILL_UNIFORM_BYTES,
+            Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
         }
     }
@@ -116,6 +132,8 @@ impl RingBlock {
         match self {
             Self::ClipTable => "Dynamic Segment Clip Table Bind Group",
             Self::TessellatedClip => "Dynamic Tessellated Clip Bind Group",
+            Self::ImageFill => "Dynamic Image Fill Bind Group",
+            Self::ProgramHost => "Dynamic Program Host Bind Group",
             Self::BackgroundClear => "Dynamic Background Clear Bind Group",
         }
     }
@@ -522,12 +540,12 @@ mod tests {
         assert_eq!(pool.write_buffer_calls(), 3);
     }
 
-    /// A clip table is bound as the 64 entries its shader declares and takes
+    /// A clip table is bound as the 160 entries its shader declares and takes
     /// the ring by the entries it holds, so a frame of many small segments fits
     /// one ring; every binding still ends inside the buffer it is made on.
     ///
     /// Red-check: with the ring moved on by the binding, the second table
-    /// starts 5120 bytes in; with room looked for by the data alone, the last
+    /// starts 15360 bytes in; with room looked for by the data alone, the last
     /// tables of the first ring are bound past its end.
     #[test]
     fn a_clip_table_takes_the_ring_by_what_it_holds() {

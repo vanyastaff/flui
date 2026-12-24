@@ -156,17 +156,15 @@ impl RoomWait {
 
     /// The frame starts at `now`, in a window of that `pace`, where its display's period is
     /// known. One that waits for no chain, or that starts before its time as those under a menu
-    /// do, says nothing of when the next one follows: they come at each refresh.
+    /// do, does not keep to it: it says nothing of when the next one follows.
     pub(crate) fn starts(&mut self, pace: Option<FramePace>, now: Instant) -> Begun {
-        let paced = self.paced_from.is_some_and(|from| from <= now);
         let overrun = self.until.take().is_some();
         self.unanswered = self.unanswered.saturating_add(u32::from(overrun));
-        let start = self.lead.starts(overrun, pace);
-        let kept = |pace: FramePace| if paced { pace } else { pace.at_each_refresh() };
         Begun {
             overrun,
-            start,
-            pace: pace.map(kept),
+            start: self.lead.starts(overrun, pace),
+            pace,
+            paced: self.paced_from.is_some_and(|from| from <= now),
         }
     }
 }
@@ -185,9 +183,11 @@ pub(crate) struct Begun {
     )]
     pub(crate) overrun: bool,
     pub(crate) start: Option<Start>,
-    /// How often the window's frames follow one another; `None` where its display's period is
-    /// unknown.
+    /// How often the window's frames are to follow one another; `None` where its display's period
+    /// is unknown.
     pub(crate) pace: Option<FramePace>,
+    /// Whether the frame keeps to that pace, and not to no refresh at all.
+    pub(crate) paced: bool,
 }
 
 /// Which steps of a live resize wait until the display shows what a swap chain
@@ -388,19 +388,20 @@ mod tests {
     }
 
     /// On a machine that saves energy, only a frame that waits for its chain and starts at its
-    /// time says that the next one is several refreshes away. One that does not leaves what the
-    /// window's frames taught as it is.
-    /// Red-check: tell the pace as it is, and one that waits for nothing, or starts under a menu
-    /// before its time, says that its next frame is two refreshes away; weigh the lead by the
-    /// pace that is told, and the frame after such a one starts as if none before was known.
+    /// time keeps to the window's pace. One that does not leaves what the window's frames taught
+    /// as it is.
+    /// Red-check: say of each frame that it is paced, and so are one that waits for nothing and
+    /// one that starts under a menu before its time; weigh the lead of those by a pace of each
+    /// refresh, and the frame after such a one starts as if none before was known.
     #[test]
-    fn a_frame_that_keeps_to_no_refresh_tells_no_pace_and_teaches_nothing() {
+    fn a_frame_that_keeps_to_no_refresh_is_not_paced_and_teaches_nothing() {
         let refresh = Duration::from_millis(7);
         let (saving, first) = (FramePace::of(refresh, true), Instant::now());
         let mut wait = RoomWait::default();
         let mut taught = None;
         // The window's frames, one for each two refreshes and of a millisecond each: how long
-        // after a refresh one is to start, and the pace it tells where it starts then or at once.
+        // after a refresh one is to start, and whether it is paced where it starts then or at
+        // once.
         let mut frame = |number: u32, state, at_once: bool| {
             let refreshed = first + refresh * 2 * number;
             let asked = Asked {
@@ -417,8 +418,8 @@ mod tests {
             };
             let begun = wait.starts(Some(saving), if at_once { refreshed } else { time });
             taught = (begun.start).map(|start| (start.ticket, Duration::from_millis(1)));
-            let pace = begun.pace.expect("a display whose period is known");
-            (time - refreshed, pace.shown_for().get())
+            assert_eq!(begun.pace, Some(saving), "the window's own pace");
+            (time - refreshed, begun.paced)
         };
         let empty = ChainState::Holds {
             presents: 0,
@@ -427,15 +428,15 @@ mod tests {
         for number in 0..100 {
             frame(number, empty, false);
         }
-        let (waits, shown_for) = frame(100, empty, false);
-        assert!(waits > refresh && shown_for == 2, "{waits:?}, {shown_for}");
+        let (waits, paced) = frame(100, empty, false);
+        assert!(waits > refresh && paced, "{waits:?}, {paced}");
         let unawaited = frame(101, ChainState::Unawaited, false);
-        assert_eq!(unawaited, (Duration::ZERO, 1));
+        assert_eq!(unawaited, (Duration::ZERO, false));
         frame(102, empty, false); // As after a rest: nothing tells what is on the screen.
-        for (number, at_once, tells) in [(103, true, 1), (104, false, 2)] {
-            let (waits, shown_for) = frame(number, empty, at_once);
+        for (number, at_once) in [(103, true), (104, false)] {
+            let (waits, paced) = frame(number, empty, at_once);
             assert!(waits > refresh / 2, "{number}: {waits:?}");
-            assert_eq!(shown_for, tells, "{number}");
+            assert_eq!(paced, !at_once, "{number}");
         }
     }
 

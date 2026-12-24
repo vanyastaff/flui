@@ -352,14 +352,17 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         "frame_time": { "p50": 4.0, "p90": 7.5, "p95": 8.0, "p99": 11.0, "max": 16.0 },
         "refresh_period_ms": 16.67,
         "dropped": 0,
-        "janky": 0
+        "janky": 0,
+        "track_ticks": { "shown": 640, "passed_over": 3 }
     });
     peer.answer(&id, &report);
     let output = child.wait_with_output().expect("flui perf record ends");
+    let said = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        said.contains("7.50 ms, 640 more drawn from motion tracks alone (3 passed over),"),
+        "{said}"
     );
     let text = fs::read_to_string(&records).expect("the records file");
     let lines: Vec<&str> = text.lines().collect();

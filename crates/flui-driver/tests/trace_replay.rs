@@ -734,6 +734,7 @@ fn a_replay_compares_no_measure_of_a_perf_span() {
                 "refresh_period_ms": 8.3,
                 "dropped": 7,
                 "janky": 3,
+                "track_ticks": { "shown": 40, "passed_over": 2 },
                 "worst": [{ "frame": 4, "ms": 5.0 }],
             });
             reports += 1;

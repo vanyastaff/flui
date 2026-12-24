@@ -22,13 +22,13 @@ struct ClipShape {
     turn_down: vec2<f32>,
     // Where the first axis passes from the corners of its first side to those of its last.
     turn_across: f32,
-    // `CLIP_*` bits, 0 for no clip; from `CLIP_MODE_SHIFT` up the blend mode of a
-    // path batch, read by `foldedBlendMode`.
+    // Bit 0 of any shape at all, the `CLIP_*` bits of its kind, and from
+    // `CLIP_MODE_SHIFT` up the blend mode of a path batch, read by `foldedBlendMode`.
     kind: u32,
+    // The box in which the shape covers each pixel whole (`isInMiddle`).
+    middle: vec4<f32>,
 }
 
-/// Any shape at all.
-const CLIP_ROUNDED: u32 = 1u;
 /// A corner is an `n = 4` superellipse in place of an ellipse.
 const CLIP_SUPERELLIPSE: u32 = 2u;
 /// `Clip::HardEdge`: a pixel is in or out by its centre.

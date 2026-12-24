@@ -169,6 +169,8 @@ pub struct FramePainter {
     /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
     /// batcher, so a [`RecordTarget`] borrows it while the batcher is borrowed.
     segment_pool: SegmentPool,
+    /// The points of the gradients drawn lately.
+    ramps: crate::record::ramps::Ramps,
 
     /// The chunks' recordings kept past their frame. Beside the glyph atlas
     /// and the image cache whose texels they name: a new painter (device
@@ -611,6 +613,7 @@ impl FramePainter {
             fills_to_follow: None,
             fills_drawn: FillRoute::default(),
             segment_pool: SegmentPool::new(),
+            ramps: crate::record::ramps::Ramps::default(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
             splice_glyph_counts: Vec::new(),
@@ -1265,6 +1268,7 @@ impl FramePainter {
                 segment: &mut self.current_segment,
                 order: &mut self.draw_order,
                 pool: &mut self.segment_pool,
+                ramps: &mut self.ramps,
             },
             state: &self.state,
             glyph_atlas: &mut self.glyph_atlas,
@@ -1587,7 +1591,6 @@ impl FramePainter {
                 | DrawItem::AdvancedShape(_)
                 | DrawItem::PathShadow(_)
                 | DrawItem::Filter(_)
-                | DrawItem::ShaderFill(_)
                 | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),
             }
         }

@@ -1,9 +1,10 @@
-//! The locators a trace holds for the elements its commands were aimed at by handle (ADR-0497 §3): a
-//! handle is the run's, and its locator finds the element in another.
+//! What the commands of a trace were aimed at: their window, and the locators a trace holds for the
+//! elements they name by handle (ADR-0497 §3): a handle is the run's, and its locator finds the element
+//! in another.
 
 use std::borrow::Cow;
 
-use flui_protocol::tree::ElementRef;
+use flui_protocol::tree::{ElementRef, WindowId};
 use serde_json::{Value, json};
 
 use super::format::CommandRow;
@@ -23,6 +24,22 @@ pub(crate) fn elements(
             Some((place, element))
         })
         .collect()
+}
+
+/// The window `value` names, itself or by the handle of an element in it: the parameters of a call to
+/// `method`, or its answer where `is_answer`.
+pub(crate) fn window(
+    schema: &WireSchema,
+    method: &str,
+    is_answer: bool,
+    value: &Value,
+) -> Option<WindowId> {
+    let mut handles = schema.handles(method, is_answer, value).into_iter();
+    handles.find_map(|place| {
+        let handle = value.pointer(&place)?.as_str()?;
+        let of_element = || Some(handle.parse::<ElementRef>().ok()?.window);
+        handle.parse().ok().or_else(of_element)
+    })
 }
 
 /// The element `target` names by its handle.

@@ -40,7 +40,8 @@ pub fn frame_request_timed(
 }
 
 /// The request of a frame that starts now as `begun` says, or `otherwise` where that knows no
-/// refresh; with the interval of the window's frames where each is shown for several refreshes.
+/// refresh; with the interval of the window's frames where each is shown for several refreshes,
+/// or of its motion tracks alone where this one keeps to none.
 #[cfg(any(windows, linux_host, test))]
 pub(crate) fn frame_request_of(
     begun: Begun,
@@ -52,7 +53,8 @@ pub(crate) fn frame_request_of(
         .unwrap_or_else(otherwise);
     let several = (begun.pace).filter(|pace| pace.shown_for().get() > 1);
     match several.and_then(|pace| RefreshPeriod::try_from(pace.interval()).ok()) {
-        Some(interval) => request.interval(interval),
+        Some(interval) if begun.paced => request.interval(interval),
+        Some(interval) => request.track_interval(interval),
         None => request,
     }
 }
@@ -318,23 +320,32 @@ mod tests {
     }
 
     /// A window whose frames are shown for several refreshes each says when the next one
-    /// follows; one with a frame a refresh leaves that to its display.
+    /// follows; one with a frame a refresh leaves that to its display. A frame that keeps to no
+    /// refresh says how often the window's tracks are drawn, and nothing of the next one.
+    ///
+    /// Red-check: say nothing with such a frame, and it reads as the end of the saving; say it
+    /// of the frames, and the next one is awaited too late.
     #[test]
     fn a_frame_shown_for_several_refreshes_says_when_the_next_one_follows() {
         let refresh = std::time::Duration::from_nanos(6_944_444);
-        let requested = |pace: Option<FramePace>| {
+        let requested = |pace: Option<FramePace>, paced| {
             let begun = Begun {
                 overrun: false,
                 start: None,
                 pace,
+                paced,
             };
-            let told = frame_request_of(begun, frame_request_now).interval;
-            told.map(RefreshPeriod::get)
+            let told = frame_request_of(begun, frame_request_now);
+            [told.interval, told.track_interval].map(|told| told.map(RefreshPeriod::get))
         };
         let saving = FramePace::of(refresh, true);
-        assert_eq!(requested(Some(saving)), Some(refresh * 2));
-        assert_eq!(requested(Some(FramePace::of(refresh, false))), None);
-        assert_eq!(requested(None), None);
+        assert_eq!(requested(Some(saving), true), [Some(refresh * 2), None]);
+        assert_eq!(requested(Some(saving), false), [None, Some(refresh * 2)]);
+        for paced in [true, false] {
+            let each_refresh = Some(FramePace::of(refresh, false));
+            assert_eq!(requested(each_refresh, paced), [None; 2]);
+            assert_eq!(requested(None, paced), [None; 2]);
+        }
     }
 
     /// Frame `epoch` of presentation `presentation`.

@@ -3,12 +3,13 @@
 use std::{num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use flui_painting::paint::{BlendMode, FragmentProgram};
+use flui_painting::paint::{BlendMode, FragmentProgram, FragmentShader, TileMode};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::{SmallVec, smallvec};
 
 use super::registered::ProgramTable;
 use super::samplers::Tiling;
-use super::variants::blend_state_for;
+use super::variants::{blend_state_for, coverage_must_not_fold, isolation_targets};
 use crate::device::{
     built_once::Found,
     pipeline_descriptor::{PipelineDescriptor, Stage},
@@ -20,10 +21,11 @@ use crate::device::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::Error;
 use crate::error::Result;
-use crate::record::command_ir::TexturedMeshVertex;
+use crate::record::{clip_slot::ClipSlot, command_ir::TexturedMeshVertex};
+use crate::resources::uniform_pool::{IMAGE_FILL_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES};
 use crate::shaders::keys::ShaderGeometryKind;
 
-/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (144 bytes).
+/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (240 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ImageShaderUniforms {
@@ -36,12 +38,15 @@ pub(crate) struct ImageShaderUniforms {
     pub(crate) inv_row1: [f32; 4],
     pub(crate) image_meta: [f32; 4],
     pub(crate) flags: [u32; 4],
+    pub(crate) clip: ClipSlot,
 }
 
-const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 144);
-
+const _: () =
+    assert!(std::mem::size_of::<ImageShaderUniforms>() as u64 == IMAGE_FILL_UNIFORM_BYTES);
 const _: () = assert!(std::mem::size_of::<FragmentProgramSlot>() == 64);
-const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4464);
+const _: () = assert!(
+    std::mem::size_of::<FragmentProgramHostUniforms>() as u64 == PROGRAM_HOST_UNIFORM_BYTES
+);
 
 /// What `ImageShaderUniforms::flags[3]` tells `image_shader.wgsl`, packed by
 /// [`Self::bits`] into the `FLAG_*` bits and the `VERTEX_BLEND_SHIFT` field the
@@ -92,6 +97,16 @@ impl ImageShaderFlags {
     }
 }
 
+/// The number `image_shader.wgsl` and `include/tiled_image.wgsl` know `mode` by.
+pub(crate) const fn tile_code(mode: TileMode) -> u32 {
+    match mode {
+        TileMode::Clamp => 0,
+        TileMode::Repeat => 1,
+        TileMode::Mirror => 2,
+        TileMode::Decal => 3,
+    }
+}
+
 /// Per-slot image metadata in [`FragmentProgramHostUniforms`] (64 bytes, ADR-0467 §1).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -112,7 +127,7 @@ impl FragmentProgramSlot {
     pub(crate) const FLAG_NEAREST: u32 = 4;
 }
 
-/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4464 bytes).
+/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4576 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct FragmentProgramHostUniforms {
@@ -121,11 +136,72 @@ pub(crate) struct FragmentProgramHostUniforms {
     pub(crate) corner_radii_y: [f32; 4],
     pub(crate) transform: [f32; 4],
     pub(crate) transform_translate: [f32; 4],
+    /// The box `uv` spans, from the origin of `bounds`; of a rounded box and of a mask alone.
+    pub(crate) uv_box: [f32; 4],
     pub(crate) paint_meta: [f32; 4],
+    /// `[0, rows, use, 0]`: how many of `rows` are the draw's, and what it draws
+    /// ([`Self::FOR_MESH`] and the like).
     pub(crate) flags: [u32; 4],
+    pub(crate) clip: ClipSlot,
     pub(crate) slots: [FragmentProgramSlot; 4],
-    pub(crate) user_vec4s: [[f32; 4]; 256],
+    rows: [[f32; 4]; FragmentProgramHostUniforms::ROWS],
 }
+
+impl FragmentProgramHostUniforms {
+    /// The most rows a program is given.
+    const ROWS: usize = 256;
+
+    /// A paint over the rounded box of its bounds.
+    pub(crate) const FOR_BOX: u32 = 0;
+    /// A paint over triangles.
+    pub(crate) const FOR_MESH: u32 = 1;
+    /// An image filter.
+    pub(crate) const FOR_FILTER: u32 = 2;
+    /// A shader mask.
+    pub(crate) const FOR_MASK: u32 = 3;
+
+    /// The block of a draw that is `used` this way, with the rows `shader` sets and nothing else.
+    pub(crate) fn of(shader: &FragmentShader, used: u32) -> Self {
+        let mut host = Self::zeroed();
+        let bytes = shader.uniform_bytes();
+        let rows: &mut [u8] = bytemuck::cast_slice_mut(&mut host.rows);
+        let held = bytes.len().min(rows.len());
+        rows[..held].copy_from_slice(&bytes[..held]);
+        host.flags = [0, held.div_ceil(16) as u32, used, 0];
+        host
+    }
+
+    /// The block up to its last row in use: the shader reads no further.
+    pub(crate) fn written(&self) -> &[u8] {
+        let unused = (Self::ROWS - self.flags[1] as usize) * std::mem::size_of::<[f32; 4]>();
+        let block = bytemuck::bytes_of(self);
+        &block[..block.len() - unused]
+    }
+}
+
+/// The textures of a program: at each odd binding one of its four images, then the input of a
+/// filter, and after each the sampler it is read by.
+const PROGRAM_TEXTURES: [wgpu::BindGroupLayoutEntry; 10] = {
+    let mut entries = [wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }; 10];
+    let mut place = 0;
+    while place < entries.len() {
+        entries[place].binding = place as u32 + 1;
+        if place.is_multiple_of(2) {
+            entries[place].ty = wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            };
+        }
+        place += 1;
+    }
+    entries
+};
 
 /// Maximum compiled user `FragmentProgram` pipelines retained before LRU eviction.
 const MAX_FRAGMENT_PIPELINES: usize = 128;
@@ -161,7 +237,7 @@ pub(crate) enum ProgramGeometry {
 }
 
 impl ProgramGeometry {
-    const fn kind(self) -> ShaderGeometryKind {
+    pub(crate) const fn kind(self) -> ShaderGeometryKind {
         match self {
             Self::Quad => ShaderGeometryKind::Quad,
             Self::Mesh | Self::StrokedMesh => ShaderGeometryKind::Mesh,
@@ -220,17 +296,23 @@ struct CachedFragmentPipeline {
 #[derive(Clone)]
 pub(crate) struct FragmentProgramPipelines {
     surface_format: wgpu::TextureFormat,
-    pub(crate) image_shader_layout: GroupLayout,
-    image_shader_pipe_layout: PipelineLayout,
+    /// Group 1 of an image shader: an image's own texture, sampler and range.
+    pub(crate) image_textures: GroupLayout,
+    /// Group 2 of an image shader, [`ImageShaderUniforms`].
+    pub(crate) image_block: GroupLayout,
+    image_pipe_layout: PipelineLayout,
     image_shader_pipelines:
-        FxHashMap<(BlendMode, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
+        FxHashMap<(FillOutput, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
     /// The samplers image shaders were drawn with.
     tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) nearest_sampler: wgpu::Sampler,
 
-    pub(crate) host_layout: GroupLayout,
-    host_pipe_layout: PipelineLayout,
+    /// Group 1 of a program: its four images and the input of a filter.
+    pub(crate) program_textures: GroupLayout,
+    /// Group 2 of a program, [`FragmentProgramHostUniforms`].
+    pub(crate) program_block: GroupLayout,
+    program_pipe_layout: PipelineLayout,
     /// Shared 1×1 transparent RGBA8 texture bound for unbound image slots and
     /// non-filter `flui_input_tex` (ADR-0467 §1).
     pub(crate) transparent_1x1_view: wgpu::TextureView,
@@ -262,28 +344,59 @@ pub enum ProgramUse {
     Mask,
 }
 
-/// A fragment program's pipeline: the program's id, the blend mode it is
-/// drawn under, the geometry it fills, and its use (ADR-0467 §3).
-pub(crate) type ProgramPipelineKey = (u64, BlendMode, ProgramGeometry, ProgramUse);
+/// What the pipeline of a shader fill leaves of a pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FillOutput {
+    /// Its colour with the coverage folded into the alpha, blended onto the target by this mode,
+    /// which a blend state expresses.
+    Folded(BlendMode),
+    /// Its colour and its coverage apart, for the composite that blends them onto a target
+    /// (`replay::portable_coverage`).
+    Isolated,
+}
 
-/// The blend mode an image shader's or a fragment program's own pipeline
-/// draws a paint of `mode` under: a mode the frame composites through an
-/// isolated layer ([`shader_fill_draws_isolated`]) draws the fill under
-/// `SrcOver` into that layer.
-pub(crate) fn shader_fill_draw_mode(mode: BlendMode) -> BlendMode {
-    if shader_fill_draws_isolated(mode) {
-        BlendMode::SrcOver
-    } else {
-        mode
+impl FillOutput {
+    /// What a fill of `mode` leaves.
+    pub(crate) fn of(mode: BlendMode) -> Self {
+        if coverage_must_not_fold(mode) {
+            Self::Isolated
+        } else {
+            Self::of_whole_pixels(mode)
+        }
+    }
+
+    /// What a fill of `mode` leaves where it covers every pixel it writes whole. An advanced
+    /// mode reads its destination in a composite of its own: the fill goes by `SrcOver` into the
+    /// layer that composite takes.
+    pub(crate) fn of_whole_pixels(mode: BlendMode) -> Self {
+        Self::Folded(if mode.is_advanced() {
+            BlendMode::SrcOver
+        } else {
+            mode
+        })
+    }
+
+    /// Everything a fill of `mode` over `geometry` may leave: the pixels a mesh covers are not
+    /// told to be whole.
+    pub(crate) fn all_of(mode: BlendMode, geometry: ShaderGeometryKind) -> SmallVec<[Self; 2]> {
+        let mut outputs = smallvec![Self::of(mode)];
+        if geometry == ShaderGeometryKind::Quad && outputs[0] == Self::Isolated {
+            outputs.push(Self::of_whole_pixels(mode));
+        }
+        outputs
+    }
+
+    const fn entry_point(self) -> &'static str {
+        match self {
+            Self::Folded(_) => "fs_main",
+            Self::Isolated => "fs_isolated",
+        }
     }
 }
 
-/// Whether a shader fill of `mode` is drawn into an isolated layer and
-/// composited under `mode` from there: an advanced mode, or one whose
-/// partial coverage does not fold into its alpha.
-pub(crate) fn shader_fill_draws_isolated(mode: BlendMode) -> bool {
-    mode.is_advanced() || crate::pipelines::variants::coverage_must_not_fold(mode)
-}
+/// A fragment program's pipeline: the program's id, what a draw leaves, the geometry it fills,
+/// and its use (ADR-0467 §3).
+pub(crate) type ProgramPipelineKey = (u64, FillOutput, ProgramGeometry, ProgramUse);
 
 impl FragmentProgramPipelines {
     pub(crate) fn new(
@@ -294,100 +407,43 @@ impl FragmentProgramPipelines {
     ) -> Self {
         let device = gpu.device();
 
-        let [image_map, image_range] =
-            crate::resources::image_range::ImageRangeBinding::layout_entries();
-        let image_shader_layout = gpu.bind_group_layout(
-            "FLUI ImageShader Bind Group Layout",
-            &[
-                wgpu::BindGroupLayoutEntry {
+        // Images and programs bind their textures at group 1, which many draws share, and what
+        // is one draw's own at group 2, a block of the uniform ring (`RingBlock`).
+        let block = |label, size| {
+            gpu.bind_group_layout(
+                label,
+                &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(
-                            std::mem::size_of::<ImageShaderUniforms>() as u64,
-                        ),
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(size),
                     },
                     count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                image_map,
-                image_range,
-            ],
+                }],
+            )
+        };
+        let image_textures = super::textures::texture_bind_group_layout(gpu);
+        let image_block = block("FLUI Image Fill Layout", IMAGE_FILL_UNIFORM_BYTES);
+        let image_pipe_layout = gpu.pipeline_layout(
+            "FLUI ImageShader Pipeline Layout",
+            &[viewport_layout, &image_textures, &image_block].map(Some),
         );
 
-        let image_shader_pipe_layout = gpu.pipeline_layout(
-            "FLUI ImageShader Pipeline Layout",
-            &[viewport_layout, &image_shader_layout].map(Some),
+        let program_textures =
+            gpu.bind_group_layout("FLUI FragmentProgram Textures Layout", &PROGRAM_TEXTURES);
+        let program_block = block(
+            "FLUI FragmentProgram Host Layout",
+            PROGRAM_HOST_UNIFORM_BYTES,
+        );
+        let program_pipe_layout = gpu.pipeline_layout(
+            "FLUI FragmentProgram Pipeline Layout",
+            &[viewport_layout, &program_textures, &program_block].map(Some),
         );
 
         let linear_sampler = device.create_sampler(&super::samplers::LINEAR);
         let nearest_sampler = device.create_sampler(&super::samplers::NEAREST);
-
-        let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let sampler_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None,
-        };
-        let host_layout = gpu.bind_group_layout(
-            "FLUI FragmentProgram Bind Group Layout",
-            &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(std::mem::size_of::<
-                            FragmentProgramHostUniforms,
-                        >() as u64),
-                    },
-                    count: None,
-                },
-                tex_entry(1),
-                sampler_entry(2),
-                tex_entry(3),
-                sampler_entry(4),
-                tex_entry(5),
-                sampler_entry(6),
-                tex_entry(7),
-                sampler_entry(8),
-                tex_entry(9),
-                sampler_entry(10),
-            ],
-        );
-
-        let host_pipe_layout = gpu.pipeline_layout(
-            "FLUI FragmentProgram Pipeline Layout",
-            &[viewport_layout, &host_layout].map(Some),
-        );
 
         let transparent_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("FLUI FragmentProgram Transparent 1x1"),
@@ -409,14 +465,16 @@ impl FragmentProgramPipelines {
 
         Self {
             surface_format,
-            image_shader_layout,
-            image_shader_pipe_layout,
+            image_textures,
+            image_block,
+            image_pipe_layout,
             image_shader_pipelines: FxHashMap::default(),
             tiling_samplers: FxHashMap::default(),
             linear_sampler,
             nearest_sampler,
-            host_layout,
-            host_pipe_layout,
+            program_textures,
+            program_block,
+            program_pipe_layout,
             transparent_1x1_view,
             fragment_pipelines: FxHashMap::default(),
             access_serial: 0,
@@ -438,25 +496,25 @@ impl FragmentProgramPipelines {
             .or_insert_with(|| device.create_sampler(&tiling.sampler()))
     }
 
-    /// The pipeline that draws an image shader under `mode` over `geometry`.
+    /// The pipeline that draws an image shader over `geometry`, leaving `output`.
     pub(crate) fn image_shader(
         &mut self,
         gpu: PipelineDevice<'_>,
-        mode: BlendMode,
+        output: FillOutput,
         geometry: ShaderGeometryKind,
         stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         self.image_shader_pipelines
-            .entry((mode, geometry, stroke_depth))
+            .entry((output, geometry, stroke_depth))
             .or_insert_with(|| {
                 let shader = gpu.shader("FLUI ImageShader Module", crate::shaders::IMAGE_SHADER);
                 gpu.render_pipeline(
-                    &self.image_shader_pipe_layout,
-                    &shader_fill_descriptor(
+                    &self.image_pipe_layout,
+                    &fill_descriptor(
                         "FLUI ImageShader Pipeline",
                         &shader,
-                        &[Some(fill_target(self.surface_format, mode))],
-                        shader_geometry_vertex_buffers(geometry),
+                        output,
+                        &fill_targets(self.surface_format, output),
                         geometry,
                         PassDepth::single_coverage(stroke_depth),
                     ),
@@ -464,10 +522,9 @@ impl FragmentProgramPipelines {
             })
     }
 
-    /// The pipeline that draws `program` under `mode` over `geometry` as
-    /// `program_use`: the one kept with the program's registration, or one of
-    /// this cache's own, which validates the program and lets the least
-    /// recently used go past [`MAX_FRAGMENT_PIPELINES`].
+    /// The pipeline that draws `program` over `geometry` as `program_use`, leaving `output`: the
+    /// one kept with the program's registration, or one of this cache's own, which validates the
+    /// program and lets the least recently used go past [`MAX_FRAGMENT_PIPELINES`].
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`] when `naga` rejects a program nobody
@@ -476,11 +533,11 @@ impl FragmentProgramPipelines {
         &mut self,
         gpu: PipelineDevice<'_>,
         program: &FragmentProgram,
-        mode: BlendMode,
+        output: FillOutput,
         geometry: ProgramGeometry,
         program_use: ProgramUse,
     ) -> Result<&wgpu::RenderPipeline> {
-        let key = (program.id().get(), mode, geometry, program_use);
+        let key = (program.id().get(), output, geometry, program_use);
         if self.find_registered(gpu, key) {
             return Ok(&self.registered[&key]);
         }
@@ -508,7 +565,7 @@ impl FragmentProgramPipelines {
                 &request,
                 program,
                 &shader,
-                &self.host_pipe_layout,
+                &self.program_pipe_layout,
                 self.surface_format,
                 key,
             );
@@ -547,7 +604,7 @@ impl FragmentProgramPipelines {
         }
         let Some(pipeline) =
             self.programs
-                .find(gpu, self.surface_format, &self.host_pipe_layout, key)
+                .find(gpu, self.surface_format, &self.program_pipe_layout, key)
         else {
             return false;
         };
@@ -589,32 +646,39 @@ impl FragmentProgramPipelines {
     }
 }
 
-/// The colour target of a shader fill under `mode`.
-fn fill_target(format: wgpu::TextureFormat, mode: BlendMode) -> wgpu::ColorTargetState {
-    wgpu::ColorTargetState {
-        format,
-        blend: Some(blend_state_for(mode).expect(
-            "BUG: a shader fill with an advanced mode draws SrcOver into an isolated target",
-        )),
-        write_mask: wgpu::ColorWrites::ALL,
+/// The colour targets of a fill that leaves `output`.
+fn fill_targets(
+    format: wgpu::TextureFormat,
+    output: FillOutput,
+) -> SmallVec<[Option<wgpu::ColorTargetState>; 2]> {
+    match output {
+        FillOutput::Folded(mode) => smallvec![Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(
+                blend_state_for(mode)
+                    .expect("BUG: a fill folds its coverage under a fixed-function mode alone"),
+            ),
+            write_mask: wgpu::ColorWrites::ALL,
+        })],
+        FillOutput::Isolated => isolation_targets(format).into_iter().collect(),
     }
 }
 
-/// A pipeline that fills `geometry` with the colour of `shader`'s `fs_main`,
-/// an image shader's or an application's program.
-fn shader_fill_descriptor<'a>(
+/// A pipeline that fills `geometry` with what `shader`, an image shader's or an application's
+/// program, leaves as `output` in `targets`.
+fn fill_descriptor<'a>(
     label: &'a str,
     shader: &'a Shader,
+    output: FillOutput,
     targets: &'a [Option<wgpu::ColorTargetState>],
-    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     geometry: ShaderGeometryKind,
     depth: PassDepth,
 ) -> PipelineDescriptor<'a> {
     PipelineDescriptor {
         label,
         vertex: Stage::new(shader, shader_geometry_entry_point(geometry)),
-        buffers,
-        fragment: Some((Stage::new(shader, "fs_main"), targets)),
+        buffers: shader_geometry_vertex_buffers(geometry),
+        fragment: Some((Stage::new(shader, output.entry_point()), targets)),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: depth.state(),
         multisample: wgpu::MultisampleState::default(),
@@ -634,7 +698,7 @@ pub(super) fn create_program_pipeline(
     shader: &Shader,
     layout: &PipelineLayout,
     format: wgpu::TextureFormat,
-    (_, mode, geometry, program_use): ProgramPipelineKey,
+    (_, output, geometry, program_use): ProgramPipelineKey,
 ) -> wgpu::RenderPipeline {
     match program_use {
         ProgramUse::Filter => request.create(
@@ -658,11 +722,11 @@ pub(super) fn create_program_pipeline(
         ),
         ProgramUse::Paint | ProgramUse::Mask => request.create(
             layout,
-            &shader_fill_descriptor(
+            &fill_descriptor(
                 program.label(),
                 shader,
-                &[Some(fill_target(format, mode))],
-                shader_geometry_vertex_buffers(geometry.kind()),
+                output,
+                &fill_targets(format, output),
                 geometry.kind(),
                 geometry.depth(),
             ),
@@ -723,6 +787,7 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
         ("vs_filter", ShaderStage::Vertex),
         ("fs_filter", ShaderStage::Fragment),
         ("fs_main", ShaderStage::Fragment),
+        ("fs_isolated", ShaderStage::Fragment),
     ];
     if parsed.entry_points.len() != expected_entries.len()
         || parsed
@@ -749,7 +814,7 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
                     }
                     (AddressSpace::Handle, 0, 1) => 1u32 << 1,
                     (AddressSpace::Uniform, 0, 2) => 1u32 << 2,
-                    (AddressSpace::Uniform, 1, 0) => 1u32 << 3,
+                    (AddressSpace::Uniform, 2, 0) => 1u32 << 3,
                     (AddressSpace::Handle, 1, b @ 1..=10) => 1u32 << (3 + b),
                     _ => {
                         return Err(reject(format!(
@@ -775,9 +840,9 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
     }
     // `@group(0) @binding(0)` (`viewport`) has `ShaderStages::VERTEX` visibility only in
     // `PipelineVariants::viewport_bind_group_layout`, so fragment entry points (`fs_filter` at 3,
-    // `fs_main` at 4) must not reference it.
+    // `fs_main` at 4, `fs_isolated` at 5) must not reference it.
     if let Some(vp) = viewport_handle {
-        for idx in [3, 4] {
+        for idx in [3, 4, 5] {
             let fs_info = module_info.get_entry_point(idx);
             if !fs_info[vp].is_empty() {
                 return Err(reject(
@@ -795,8 +860,8 @@ mod tests {
     use flui_painting::paint::{BlendMode, FragmentProgram};
 
     use super::{
-        FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES, ProgramGeometry,
-        ProgramUse,
+        FillOutput, FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES,
+        ProgramGeometry, ProgramUse,
     };
     use crate::device::pipeline_device::{BuildCount, PipelineSource};
     use crate::pipelines::registered::ProgramTable;
@@ -877,7 +942,7 @@ mod tests {
                 .fragment_program(
                     gpu,
                     program,
-                    BlendMode::SrcOver,
+                    FillOutput::Folded(BlendMode::SrcOver),
                     ProgramGeometry::Quad,
                     ProgramUse::Paint,
                 )
@@ -920,12 +985,12 @@ mod tests {
             0,
         )
         .expect("the program is valid");
-        for mode in [BlendMode::SrcOver, BlendMode::Plus] {
+        for mode in [BlendMode::SrcOver, BlendMode::Xor] {
             cache
                 .fragment_program(
                     gpu,
                     &program,
-                    mode,
+                    FillOutput::Folded(mode),
                     ProgramGeometry::Quad,
                     ProgramUse::Paint,
                 )
@@ -969,7 +1034,7 @@ mod tests {
                 let _pipeline = cache.fragment_program(
                     gpu,
                     &program,
-                    BlendMode::SrcOver,
+                    FillOutput::Folded(BlendMode::SrcOver),
                     ProgramGeometry::Quad,
                     ProgramUse::Paint,
                 );

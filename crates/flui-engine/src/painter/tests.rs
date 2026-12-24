@@ -19,7 +19,9 @@ mod glyph_coverage;
 mod glyph_page_growth;
 mod glyph_route;
 mod gradient_path;
+mod gradient_points;
 mod gradient_text;
+mod held_draws;
 mod image_boundary;
 mod image_mip_chain;
 mod image_routes;
@@ -3112,7 +3114,7 @@ fn featureless_direct_aa_refusal_recovers() {
 }
 
 /// A device that binds two uniform buffers a fragment stage draws under a
-/// clip mask, which takes none of its own to resolve.
+/// clip mask, which takes none of its own to resolve, and fills by an image and by a program.
 fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
     use flui_painting::{paint::Clip, paint::Paint, styling::Color};
     let instance =
@@ -3207,6 +3209,48 @@ fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
             );
         }
     }
+
+    // A fill by an image or a program binds its block where a shape binds the table of clips.
+    let texel = flui_painting::paint::Image::from_rgba8(1, 1, vec![0, 0, 255, 255]);
+    let repeat = flui_painting::paint::TileMode::Repeat;
+    let image = flui_painting::paint::Shader::image(flui_painting::paint::ImageShader::from_image(
+        texel, repeat, repeat,
+    ));
+    let program = flui_painting::paint::FragmentProgram::try_new(
+        "red",
+        "fn flui_fragment(_at: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+        }",
+        0,
+    )
+    .expect("a valid program");
+    painter.begin_frame().expect("the filled frame begins");
+    for (left, shader) in [
+        (0.0, image),
+        (
+            16.0,
+            flui_painting::paint::Shader::fragment(program.shader()),
+        ),
+    ] {
+        painter.draw_rect(
+            Rect::from_xywh(left, 0.0, 16.0, 32.0),
+            &Paint::fill(Color::WHITE).with_shader(shader),
+        );
+    }
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("the fills encode with two uniforms");
+    painter
+        .submit_encoder(encoder)
+        .expect("the filled frame submits");
+    painter.finish_frame();
+    let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
+    assert_eq!(
+        [8, 24].map(|x| pixel_at(&frame, 32, x, 16)),
+        [[0, 0, 255, 255], [255, 0, 0, 255]],
+        "a fill by an image, then one by a program"
+    );
 }
 
 /// Binary bounds coverage needs no readable destination: fixed-function
@@ -4694,8 +4738,20 @@ fn reclaim_critical_releases_glyph_bindings_and_replay_scratch() {
     painter.replay.glyph_bindings = Some(painter.glyph_atlas.bindings().clone());
     painter.replay.reserve_scratch_for_test();
     assert!(painter.replay.retained_scratch_capacity() > 0);
+    let shader = flui_painting::paint::Shader::simple_linear(
+        flui_foundation::geometry::Offset::ZERO,
+        flui_foundation::geometry::Offset::new(32.0, 0.0),
+        flui_painting::styling::ColorRamp::from([Color::BLACK, Color::WHITE]),
+    );
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::RED).with_shader(shader),
+    );
+    assert!(painter.ramps.bytes() > 0);
 
     painter.reclaim(MemoryPressureLevel::Critical);
+
+    assert_eq!(painter.ramps.bytes(), 0);
 
     assert!(
         painter.replay.glyph_bindings.is_none(),

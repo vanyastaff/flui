@@ -362,7 +362,7 @@ fn a_texture_coordinate_past_f32_drops_the_mesh() {
 /// frame built for another image is read by the next frame, minified eightfold, as its
 /// colour, and the next frame draws.
 ///
-/// Red-check: write the `image_shader_image_not_loaded` event in `replay_shader_fill`
+/// Red-check: write the `image_shader_image_not_loaded` event in `load_shader_image`
 /// where the load fails, and the panic unwinds the half-recorded frame.
 #[test]
 fn a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working() {
@@ -502,7 +502,7 @@ fn vertex_modes_draw_as_their_triangle_lists() {
 ///
 /// Red-check: swap `color` and `in.vertex_color` in `fs_main`'s vertex-colour
 /// branch, swap two arms of `VertexBlendMode::blend_mode`, or drop `FLAG_VERTEX_COLORS` from
-/// the flags `replay_shader_fill` writes, and the pixels miss.
+/// the flags `prepare_image_fill` writes, and the pixels miss.
 #[test]
 fn vertex_blend_mode_combines_colours_with_the_shader() {
     let image = Image::from_rgba8(2, 2, [0, 0, 255, 64].repeat(4));
@@ -620,7 +620,7 @@ fn expect_inside(pixels: &[u8], case: &str, expected: [f64; 4]) {
 /// A textured mesh of an image past the texture side, which only an image draw tiles, is
 /// refused with an event once the frame is finished, not dropped without a word.
 ///
-/// Red-check: return `Ok(())` without `note_unsampled` in `replay_shader_fill`'s load and the
+/// Red-check: leave `note_unsampled` out of `load_shader_image` and the
 /// count stays `0`.
 #[test]
 fn textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently() {

@@ -1,6 +1,6 @@
 //! Offscreen pass elision for zero-alpha destination-preserving layers and
 //! plain `SrcOver` opacity layers whose recorded primitives are
-//! pairwise-disjoint and stay inside the layer's axis-aligned clip bounds.
+//! pairwise-disjoint and whole in the clip the layer is composited under.
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
@@ -8,7 +8,7 @@ use flui_painting::paint::BlendMode;
 use crate::record::command_ir::{
     DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilterChain, ScissorRect, ScissorRegion,
 };
-use crate::record::ink::{circle_bounds, sdf_box_bounds, transform_quad_aabb};
+use crate::record::ink::{PixelBox, circle_bounds, sdf_box_bounds, transform_quad_aabb};
 
 fn items_recording_ok(items: &[DrawItem]) -> bool {
     items.iter().all(|item| match item {
@@ -21,7 +21,7 @@ fn items_recording_ok(items: &[DrawItem]) -> bool {
             op.input.recording_result().is_ok() && items_recording_ok(&op.items)
         }
         DrawItem::AdvancedShape(op) => op.segment.recording_result().is_ok(),
-        DrawItem::Backdrop(_) | DrawItem::ShaderFill(_) | DrawItem::Spatial(_) => true,
+        DrawItem::Backdrop(_) | DrawItem::Spatial(_) => true,
     })
 }
 
@@ -55,7 +55,8 @@ pub(super) struct OpacityGroup<'a> {
 /// Non-zero `SrcOver` layers without filters or nested items elide by
 /// multiplying `opacity` directly into every instance's alpha when the layer
 /// holds at most 64 pairwise-disjoint `Rect`/`Circle`/`Glyph` draws contained
-/// within `composite_bounds` and any axis-aligned `composite_clip`.
+/// within `composite_bounds` and whole in any `composite_clip`, which is upright
+/// rectangles or is cut by one slot.
 pub(super) fn try_elide_opacity_segment(
     segment: &mut DrawSegment,
     group: OpacityGroup<'_>,
@@ -89,14 +90,21 @@ pub(super) fn try_elide_opacity_segment(
         return false;
     }
 
-    let allowed = match composite_clip {
-        None => composite_bounds,
-        Some(clip) if clip.chain.is_unclipped() => composite_bounds,
+    let (allowed, slot) = match composite_clip {
+        None => (composite_bounds, None),
+        Some(clip) if clip.chain.is_unclipped() => (composite_bounds, None),
         Some(clip) => {
-            let Some(interior) = clip.chain.axis_aligned_interior() else {
-                return false;
+            let (interior, slot) = match (clip.chain.axis_aligned_interior(), clip.chain.slot()) {
+                (Some(interior), _) => (interior, None),
+                // A scissor holds what the slot leaves of the chain.
+                (None, slot @ Some(_)) => match clip.chain.root_pixels() {
+                    Ok(Some(pixels)) => (pixels, slot),
+                    _ => return false,
+                },
+                (None, None) => return false,
             };
-            composite_bounds.intersect(&interior).unwrap_or(Rect::ZERO)
+            let allowed = composite_bounds.intersect(&interior);
+            (allowed.unwrap_or(Rect::ZERO), slot)
         }
     };
 
@@ -132,6 +140,7 @@ pub(super) fn try_elide_opacity_segment(
             || clip_aabb[1] < cb_top
             || clip_aabb[2] > cb_right
             || clip_aabb[3] > cb_bottom
+            || slot.is_some_and(|slot| !slot.holds(PixelBox::from(clip_aabb).rounded_out()))
         {
             return false;
         }
@@ -453,10 +462,7 @@ mod tests {
 
     #[test]
     fn disjoint_rects_under_scroll_clip_and_damage_scissor_allocate_zero_offscreens() {
-        use flui_foundation::geometry::RRect;
-        use flui_layer::{
-            ClipRRectLayer, ClipRectLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene,
-        };
+        use flui_layer::{ClipRectLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene};
         use flui_painting::{Canvas, paint::Clip};
 
         let scroll_rect = Rect::from_xywh(40.0, 60.0, 300.0, 400.0);
@@ -539,28 +545,38 @@ mod tests {
             1
         );
         assert!(declared > 0);
+    }
 
-        // A rounded clip is not an axis-aligned rectangle interior, so it also
-        // keeps its offscreen layer.
-        let mut inside = Canvas::new();
-        inside.draw_rect(
-            Rect::from_xywh(80.0, 100.0, 60.0, 40.0),
-            &Paint::fill(Color::BLUE),
-        );
-        let mut rounded = LayerTree::new(Layer::from(ClipRRectLayer::new(
-            RRect::from_rect_circular(scroll_rect, 16.0),
-            Clip::AntiAlias,
-        )));
-        let opacity_id = rounded.push_child(rounded.root(), Layer::from(OpacityLayer::new(0.5)));
-        rounded.push_child(opacity_id, Layer::from(PictureLayer::new(inside.finish())));
-        let (_, rounded_items, _) = lower_scene_in_4k(&Scene::new(rounded), None);
-        assert_eq!(
-            rounded_items
-                .iter()
-                .filter(|item| matches!(item, DrawItem::OpacityLayer(_)))
-                .count(),
-            1
-        );
+    /// A layer in a rounded clip is drawn without a target where the clip holds its draw, and
+    /// keeps one where a corner cuts it.
+    ///
+    /// Red-check: leave `ClipSlot::holds` out of the box check, and the draw at the corner loses
+    /// its target and shows the corner.
+    #[test]
+    fn a_layer_in_a_rounded_clip_takes_a_target_where_the_clip_cuts_it() {
+        use flui_foundation::geometry::RRect;
+        use flui_layer::{ClipRRectLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene};
+        use flui_painting::{Canvas, paint::Clip};
+
+        let card = RRect::from_rect_circular(Rect::from_xywh(40.0, 60.0, 300.0, 400.0), 16.0);
+        let within = Rect::from_xywh(80.0, 100.0, 60.0, 40.0);
+        let at_a_corner = Rect::from_xywh(42.0, 62.0, 60.0, 40.0);
+        for clip in [Clip::HardEdge, Clip::AntiAlias] {
+            for (drawn, targets) in [(within, 0), (at_a_corner, 1)] {
+                let mut canvas = Canvas::new();
+                canvas.draw_rect(drawn, &Paint::fill(Color::BLUE));
+                let mut tree = LayerTree::new(Layer::from(ClipRRectLayer::new(card, clip)));
+                let opacity = tree.push_child(tree.root(), Layer::from(OpacityLayer::new(0.5)));
+                tree.push_child(opacity, Layer::from(PictureLayer::new(canvas.finish())));
+                let (_, items, (declared, _)) = lower_scene_in_4k(&Scene::new(tree), None);
+                let layers = items
+                    .iter()
+                    .filter(|item| matches!(item, DrawItem::OpacityLayer(_)))
+                    .count();
+                assert_eq!(layers, targets, "{drawn:?} under {clip:?}");
+                assert_eq!(declared > 0, targets > 0, "{drawn:?} under {clip:?}");
+            }
+        }
     }
 
     #[test]

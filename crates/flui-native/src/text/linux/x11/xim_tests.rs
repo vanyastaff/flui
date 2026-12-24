@@ -100,14 +100,19 @@ async fn stand_in(listener: Listener, heard: Heard, mut control: mpsc::Unbounded
     loop {
         let received = tokio::select! {
             control = control.recv() => {
-                match control {
+                let goes = match control {
                     Some(Control::Go) | None => {
                         link.close();
-                        return;
+                        true
                     }
                     Some(Control::Raw(bytes)) => {
                         link.send_raw(b"_XIM_PROTOCOL", bytes);
+                        false
                     }
+                };
+                heard.lock().push("obeyed".to_owned());
+                if goes {
+                    return;
                 }
                 continue;
             }
@@ -541,6 +546,8 @@ fn a_server_gone_or_misbehaving_leaves_keys_typed() {
             return;
         };
         rig.control(control);
+        // A key typed before that is the server's to commit.
+        rig.settle(case, || rig.heard_any("obeyed"));
         rig.settle(case, || {
             rig.press(COMMITS);
             !rig.delivered().is_empty()

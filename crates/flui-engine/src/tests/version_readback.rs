@@ -2160,15 +2160,15 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
                     &Paint::fill(Color::rgba(230, 230, 240, 200)),
                 );
                 canvas.draw_circle(
-                    flui_foundation::geometry::Point::new(100.0, top + 16.0),
+                    flui_foundation::geometry::Point::new(122.0, top + 16.0),
                     6.0,
                     &Paint::fill(Color::rgba(40, 120, 200, 200)),
                 );
-                paint_text(canvas, "Row", Offset::new(12.0, top + 6.0));
+                paint_text(canvas, "Row", Offset::new(-4.0, top + 6.0));
             }
         })
     };
-    let scene = Scene::from_version(publish_root(&mut owner, &[rows], Some((0, 12.0))));
+    let scene = Scene::from_version(publish_root(&mut owner, &[rows], Some((0, 64.0))));
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     apply(
         &mut capture,
@@ -2304,15 +2304,36 @@ fn paint_gradient(canvas: &mut Canvas, rect: Rect<f64>, [from, to]: [Color; 2]) 
 
 /// A small triangle, tessellated.
 fn paint_triangle(canvas: &mut Canvas, at: Offset<f64>) {
-    use flui_foundation::geometry::Point;
-    use flui_painting::paint::Path;
+    canvas.draw_path(
+        &triangle_at(at),
+        &Paint::fill(Color::GREEN).with_shared_edges(true),
+    );
+}
 
-    let mut path = Path::new();
+fn triangle_at(at: Offset<f64>) -> flui_painting::paint::Path {
+    use flui_foundation::geometry::Point;
+
+    let mut path = flui_painting::paint::Path::new();
     path.move_to(Point::new(at.dx, at.dy));
     path.line_to(Point::new(at.dx + 14.0, at.dy));
     path.line_to(Point::new(at.dx + 7.0, at.dy + 12.0));
     path.close();
-    canvas.draw_path(&path, &Paint::fill(Color::GREEN).with_shared_edges(true));
+    path
+}
+
+/// The triangle of [`paint_triangle`] in a gradient, whose mesh lies in the arena a fill by a
+/// shader draws its triangles from.
+fn paint_gradient_triangle(canvas: &mut Canvas, at: Offset<f64>) {
+    use flui_painting::paint::{Shader, TileMode};
+
+    let gradient = Shader::linear_gradient(
+        at,
+        Offset::new(at.dx + 14.0, at.dy),
+        [Color::RED, Color::BLUE],
+        TileMode::Clamp,
+    );
+    let paint = Paint::fill(Color::WHITE).with_shader(gradient);
+    canvas.draw_path(&triangle_at(at), &paint);
 }
 
 /// A 4×4 image of two colours, small enough for the shared atlas.
@@ -2325,10 +2346,145 @@ fn paint_image(canvas: &mut Canvas, rect: Rect<f64>) {
     );
 }
 
-/// The chunks of [`mixed_scene`].
-const MIXED_CHUNKS: u64 = 8;
+fn paint_shadow(canvas: &mut Canvas, card: Rect<f64>) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::{BlurSigma, BoxShadowSide};
 
-/// A root of text, rects, a gradient, a path and an image, then text, a
+    canvas.draw_box_shadow(
+        RRect::from_rect_circular(card, 4.0),
+        BoxShadowSide::Outer,
+        Offset::new(1.0, 2.0),
+        BlurSigma::try_new(3.0).expect("a finite sigma"),
+        Color::BLACK,
+    );
+}
+
+/// What a shader fills in each way it can: a box, a path and a textured mesh by an image, and a
+/// stroke by a program.
+fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{
+        VertexMesh,
+        paint::{
+            FragmentProgram, Image, ImageShader, Path, Shader, TileMode, VertexBlendMode,
+            VertexMode,
+        },
+    };
+
+    let texels = [RED, BLUE].concat();
+    let image = ImageShader::from_image(
+        Image::from_rgba8(2, 1, texels),
+        TileMode::Repeat,
+        TileMode::Repeat,
+    )
+    .with_transform([[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 1.0]]);
+    let tiled = Paint::fill(Color::WHITE).with_shader(Shader::image(image));
+    canvas.draw_rect(Rect::from_xywh(at.dx, at.dy, 14.0, 10.0), &tiled);
+
+    let corner = |x: f64, y: f64| Point::new(at.dx + x, at.dy + y);
+    let mut triangle = Path::new();
+    triangle.move_to(corner(16.0, 0.0));
+    triangle.line_to(corner(30.0, 2.0));
+    triangle.line_to(corner(20.0, 10.0));
+    triangle.close();
+    canvas.draw_path(&triangle, &tiled);
+
+    let quad = VertexMesh::new(
+        VertexMode::TriangleFan,
+        vec![
+            corner(0.0, 12.0),
+            corner(12.0, 12.0),
+            corner(14.0, 22.0),
+            corner(2.0, 22.0),
+        ],
+        Some(vec![Color::WHITE; 4]),
+        Some(
+            [(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)]
+                .map(Point::from)
+                .to_vec(),
+        ),
+        vec![0, 1, 2, 3],
+    );
+    canvas.draw_vertices(quad, VertexBlendMode::Modulate, &tiled);
+
+    let program = FragmentProgram::try_new(
+        "kept_stroke",
+        "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv, 0.5, 0.5);
+        }",
+        0,
+    )
+    .expect("the stroke's program is valid");
+    let mut hook = Path::new();
+    hook.move_to(corner(18.0, 14.0));
+    hook.line_to(corner(30.0, 14.0));
+    hook.line_to(corner(22.0, 22.0));
+    canvas.draw_path(
+        &hook,
+        &Paint::stroke(Color::WHITE, 3.0).with_shader(Shader::fragment(program.shader())),
+    );
+}
+
+/// Fills by images and programs over a green box, in modes that write where a draw covers nothing:
+/// boxes that stand on whole pixels, which a rounded clip at the corner cuts, and a rounded one, with
+/// a fill in the plain mode after the first two.
+fn paint_replacing_fills(canvas: &mut Canvas) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::{BlendMode, FragmentProgram, Image, ImageShader, Shader, TileMode};
+
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 60.0, 60.0),
+        &Paint::fill(Color::GREEN),
+    );
+    let program = FragmentProgram::try_new(
+        "kept_replacing",
+        "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv, 0.5, 0.5);
+        }",
+        0,
+    )
+    .expect("the fill's program is valid");
+    let image = ImageShader::from_image(
+        Image::from_rgba8(2, 1, [RED, BLUE].concat()),
+        TileMode::Repeat,
+        TileMode::Repeat,
+    );
+    let tiled = |mode| {
+        Paint::fill(Color::WHITE)
+            .with_shader(Shader::image(image.clone()))
+            .with_blend_mode(mode)
+    };
+    let programmed = |mode| {
+        Paint::fill(Color::WHITE)
+            .with_shader(Shader::fragment(program.shader()))
+            .with_blend_mode(mode)
+    };
+    canvas.draw_rect(
+        Rect::from_xywh(2.0, 2.0, 12.0, 10.0),
+        &tiled(BlendMode::Src),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 2.0, 12.0, 10.0),
+        &programmed(BlendMode::Plus),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(30.0, 2.0, 12.0, 10.0),
+        &programmed(BlendMode::SrcOver),
+    );
+    canvas.draw_rrect(
+        RRect::from_rect_circular(Rect::from_xywh(2.0, 14.0, 12.0, 10.0), 4.0),
+        &tiled(BlendMode::Src),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 14.0, 12.0, 10.0),
+        &programmed(BlendMode::DstIn),
+    );
+}
+
+/// The chunks of [`mixed_scene`].
+const MIXED_CHUNKS: u64 = 9;
+
+/// A root of text, rects, a gradient, a path, an image and what shaders fill, then text, a
 /// gradient and a path again, one chunk each: the later ones replay onto
 /// arenas the earlier ones filled.
 fn mixed_scene() -> SceneVersion {
@@ -2361,6 +2517,9 @@ fn mixed_scene() -> SceneVersion {
             }),
             chunk_of(&mut writer, 6, |canvas| {
                 paint_image(canvas, Rect::from_xywh(4.0, 70.0, 16.0, 16.0));
+            }),
+            chunk_of(&mut writer, 10, |canvas| {
+                paint_shader_fills(canvas, Offset::new(90.0, 70.0));
             }),
             chunk_of(&mut writer, 7, |canvas| {
                 paint_text(canvas, "again", Offset::new(30.0, 70.0));
@@ -2965,22 +3124,22 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     };
     let text: Painting = |canvas| paint_text(canvas, "ab", Offset::new(10.0, 80.0));
     // (row, first chunk in frame one, in frame two, the kept chunk, its
-    // rounded clip's radius in each frame)
-    type Radii = Option<(f64, f64)>;
-    let rows: [(&str, Painting, Painting, Painting, Radii); 12] = [
+    // rounded clip's radius in each frame, where there is one)
+    type Radii = [Option<f64>; 2];
+    let rows: [(&str, Painting, Painting, Painting, Radii); 18] = [
         (
             "a rect after a path, then after a rect",
             path,
             rect,
             other_rect,
-            None,
+            [None; 2],
         ),
         (
             "a rect after a rect, then after a path",
             rect,
             path,
             other_rect,
-            None,
+            [None; 2],
         ),
         (
             "a path, a rect and a path after a rect, then after a path",
@@ -2994,14 +3153,14 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 );
                 paint_triangle(canvas, Offset::new(90.0, 40.0));
             },
-            None,
+            [None; 2],
         ),
         (
             "a path after a path, then after a rect",
             path,
             rect,
             |canvas| paint_triangle(canvas, Offset::new(40.0, 40.0)),
-            None,
+            [None; 2],
         ),
         (
             "a path, a rect and a path after a path, then after a rect",
@@ -3015,7 +3174,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 );
                 paint_triangle(canvas, Offset::new(90.0, 40.0));
             },
-            None,
+            [None; 2],
         ),
         (
             "a gradient after a rect, then after a gradient",
@@ -3032,7 +3191,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                     &Paint::fill(Color::GREEN),
                 );
             },
-            None,
+            [None; 2],
         ),
         (
             "text after a rect, then after text",
@@ -3045,7 +3204,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                     &Paint::fill(Color::GREEN),
                 );
             },
-            None,
+            [None; 2],
         ),
         (
             "text in a gradient after a rect, then after a gradient",
@@ -3058,7 +3217,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                     &Paint::fill(Color::GREEN),
                 );
             },
-            None,
+            [None; 2],
         ),
         (
             "text in a gradient after text, then after text in a gradient",
@@ -3072,14 +3231,14 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                     [Color::GREEN, Color::BLACK],
                 );
             },
-            None,
+            [None; 2],
         ),
         (
             "a rect after a gradient, then after text",
             gradient,
             text,
             other_rect,
-            None,
+            [None; 2],
         ),
         (
             "a rect under a rounded clip whose radius changes",
@@ -3092,7 +3251,52 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 );
                 paint_triangle(canvas, Offset::new(2.0, 2.0));
             },
-            Some((4.0, 12.0)),
+            [Some(4.0), Some(12.0)],
+        ),
+        (
+            "what shaders fill after a rect, then after fills of its own kind",
+            rect,
+            |canvas| paint_shader_fills(canvas, Offset::new(10.0, 10.0)),
+            |canvas| paint_shader_fills(canvas, Offset::new(60.0, 40.0)),
+            [None; 2],
+        ),
+        (
+            "what shaders fill after a gradient's mesh, under a rounded clip whose radius changes",
+            rect,
+            |canvas| paint_gradient_triangle(canvas, Offset::new(10.0, 60.0)),
+            |canvas| paint_shader_fills(canvas, Offset::new(1.0, 1.0)),
+            [Some(4.0), Some(12.0)],
+        ),
+        (
+            "fills that write where they cover nothing, entered as they were recorded",
+            rect,
+            other_rect,
+            paint_replacing_fills,
+            [None; 2],
+        ),
+        (
+            "fills that write where they cover nothing, entered under a rounded clip",
+            rect,
+            other_rect,
+            paint_replacing_fills,
+            [None, Some(12.0)],
+        ),
+        (
+            "fills that write where they cover nothing, entered from under a rounded clip",
+            rect,
+            other_rect,
+            paint_replacing_fills,
+            [Some(12.0), None],
+        ),
+        (
+            "shadows after a rect, then after a shadow, under a rounded clip whose radius changes",
+            rect,
+            |canvas| paint_shadow(canvas, Rect::from_xywh(80.0, 80.0, 20.0, 20.0)),
+            |canvas| {
+                paint_shadow(canvas, Rect::from_xywh(2.0, 2.0, 30.0, 20.0));
+                paint_shadow(canvas, Rect::from_xywh(40.0, 2.0, 30.0, 20.0));
+            },
+            [Some(4.0), Some(12.0)],
         ),
         (
             "a path, text the clip's scissor hides whole and a path",
@@ -3103,10 +3307,10 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 paint_text(canvas, "cd", Offset::new(60.0, 126.0));
                 paint_triangle(canvas, Offset::new(70.0, 40.0));
             },
-            Some((4.0, 4.0)),
+            [Some(4.0), Some(4.0)],
         ),
     ];
-    for (row, before, after, kept, radius) in rows {
+    for (row, before, after, kept, [radius_one, radius_two]) in rows {
         let mut owner = SceneOwner::new();
         let (first, shared) = {
             let mut writer = owner.writer();
@@ -3116,17 +3320,9 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             )
         };
         let clip = |radius: Option<f64>| radius.map(|radius| (1, radius));
-        let one = publish_root(
-            &mut owner,
-            &[first, Arc::clone(&shared)],
-            clip(radius.map(|(one, _)| one)),
-        );
+        let one = publish_root(&mut owner, &[first, Arc::clone(&shared)], clip(radius_one));
         let second = chunk_of(&mut owner.writer(), 2, after);
-        let two = publish_root(
-            &mut owner,
-            &[second, shared],
-            clip(radius.map(|(_, two)| two)),
-        );
+        let two = publish_root(&mut owner, &[second, shared], clip(radius_two));
 
         let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
         cached.keep_recorded_ir();

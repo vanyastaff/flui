@@ -40,8 +40,13 @@ pub(super) fn print(
         Some((file, shot)) => image_text(file, &shot),
         None => text(row, answer, run),
     };
+    to_stdout(&said)
+}
+
+/// Writes `text` on standard output.
+pub(super) fn to_stdout(text: &str) -> CliResult<()> {
     let mut out = io::stdout().lock();
-    match out.write_all(said.as_bytes()).and_then(|()| out.flush()) {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         // Whoever read it has what they wanted (`flui drive … | head`).
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         written => Ok(written?),
@@ -81,6 +86,11 @@ pub(super) fn unmet(method: &str, answer: &Value) -> Option<String> {
             "this version of flui does not read the answer to `{method}`: {error}"
         ))
     })
+}
+
+/// Whether `method` checks something, so that its answer may be one that did not pass.
+pub(super) fn is_check(method: &str) -> bool {
+    !matches!(judge(method, &Value::Null), Ok(None))
 }
 
 /// The judgement of a method that checks something; an error when its answer does not read

@@ -6,9 +6,10 @@ use std::ops::Range;
 use super::{DrawRun, DrawSegment};
 
 /// The most pixels of draws under no slot that are drawn with the draws under
-/// one beside them. The code that reads a slot slows a fill down where it cuts
-/// nothing too, by about what another draw call costs over this many pixels.
-const MAX_PLAIN_AREA: f32 = 65_536.0;
+/// one beside them. The code that asks for a slot slows a fill down where it names
+/// none too: over this many pixels by 16 us on an integrated card and by under 1 us on a
+/// discrete one, where another draw call costs the processor 2 to 4 us.
+const MAX_PLAIN_AREA: f32 = 262_144.0;
 
 /// Consecutive draws one pipeline draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +111,11 @@ pub(super) fn clip_stretches<'a>(
                 circle.clip_id != 0,
                 scaled(across * across, circle.transform),
             )
+        },
+        DrawRun::Shadow(_) => |segment, at| {
+            let shadow = &segment.shadow_batch.instances[at];
+            let [_, _, width, height] = shadow.bounds;
+            (shadow.clip_id() != 0, width * height)
         },
         DrawRun::Glyph(_) => |segment, at| {
             let glyph = &segment.glyph_batch.instances[at];

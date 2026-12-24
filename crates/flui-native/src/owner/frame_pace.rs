@@ -5,8 +5,10 @@ use std::{num::NonZeroU32, time::Duration};
 /// How often a window's frames follow one another: at each refresh of its display, or at every
 /// second or later one on a machine that saves energy.
 ///
-/// The window's host starts its frames by it, and tells the UI runtime the interval with each
-/// ([`FrameRequest::interval`](flui_platform::FrameRequest::interval)).
+/// The window's host starts its frames by it, and tells the UI runtime the interval with each:
+/// of the frames ([`FrameRequest::interval`](flui_platform::FrameRequest::interval)), or of the
+/// renderer's own draws alone where a frame keeps to no refresh
+/// ([`FrameRequest::track_interval`](flui_platform::FrameRequest::track_interval)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FramePace {
     refresh: Duration,
@@ -27,15 +29,6 @@ impl FramePace {
         Self {
             refresh,
             shown_for: shown_for.filter(|_| saves).unwrap_or(NonZeroU32::MIN),
-        }
-    }
-
-    /// The pace on the same display of frames that nothing holds back to it: one at each refresh.
-    #[cfg(any(windows, x11_host, test))]
-    pub(crate) const fn at_each_refresh(self) -> Self {
-        Self {
-            shown_for: NonZeroU32::MIN,
-            ..self
         }
     }
 

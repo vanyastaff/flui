@@ -444,6 +444,17 @@ impl TrackCadence {
     pub const fn drawn_from(&self, tick: TrackTime) -> TrackTime {
         TrackTime(tick.0.saturating_add(self.held))
     }
+
+    /// The ticks nobody saw of a scene that was drawn at `before` and next at `at`, its last
+    /// track settling at `settles`: one tick lies an interval after another, and a draw stands
+    /// for the tick nearest to it, since a display's refreshes are not on the grid of the anchor.
+    #[must_use]
+    pub const fn passed_over(&self, before: TrackTime, at: TrackTime, settles: TrackTime) -> u64 {
+        let interval = self.interval.get();
+        let steps = (at.0.saturating_sub(before.0)).saturating_add(interval / 2) / interval;
+        let moving = settles.0.saturating_sub(before.0).div_ceil(interval);
+        (if steps < moving { steps } else { moving }).saturating_sub(1)
+    }
 }
 
 /// The raster side drew a scene's last moving track at rest (ADR-0439 §6).
@@ -460,9 +471,65 @@ pub struct TrackSettled {
     pub at: TrackTime,
 }
 
+/// How a window's motion tracks moved on without a scene of its own: a tick is a draw of the
+/// scene the window shows at a later time of its tracks (ADR-0439 §3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrackTicks {
+    /// The ticks the window presented.
+    pub shown: u64,
+    /// The ticks of the cadence between two draws of the window that show tracks, each a tick or
+    /// a frame with a scene of its own, that were not drawn while a track moved.
+    pub passed_over: u64,
+}
+
+impl TrackTicks {
+    /// Both counts together.
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            shown: self.shown.saturating_add(other.shown),
+            passed_over: self.passed_over.saturating_add(other.passed_over),
+        }
+    }
+
+    /// What was counted after `earlier`.
+    #[must_use]
+    pub const fn since(self, earlier: Self) -> Self {
+        Self {
+            shown: self.shown.saturating_sub(earlier.shown),
+            passed_over: self.passed_over.saturating_sub(earlier.passed_over),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red-check: count a tick drawn a little late as one passed over, or none passed over; leave
+    /// the settle time out of [`TrackCadence::passed_over`], and refreshes of a scene at rest
+    /// count as missed.
+    #[test]
+    fn ticks_that_came_between_two_draws_of_a_moving_scene_are_passed_over() {
+        let at = TrackTime::from_nanos;
+        let cadence = TrackCadence::try_new(at(100), Duration::from_nanos(8)).expect("an interval");
+        let passed = |before, now| cadence.passed_over(at(before), at(now), at(160));
+        assert_eq!(passed(100, 108), 0);
+        // A frame's own time, a little after the refresh.
+        assert_eq!(passed(108, 119), 0);
+        assert_eq!(passed(119, 148), 3);
+        assert_eq!(passed(148, 148), 0, "drawn twice at one time");
+        assert_eq!(passed(148, 164), 1, "at 156; it rests from 160 on");
+        assert_eq!(passed(148, 9_000), 1, "none is missed at rest");
+        assert_eq!(cadence.passed_over(at(148), at(9_000), at(164)), 1);
+    }
+
+    #[test]
+    fn a_span_counts_the_ticks_after_its_start() {
+        let ticks = |shown, passed_over| TrackTicks { shown, passed_over };
+        assert_eq!(ticks(5, 4).since(ticks(3, 4)), ticks(2, 0));
+        assert_eq!(ticks(3, 4).and(ticks(2, 1)), ticks(5, 5));
+    }
 
     #[test]
     fn a_time_before_the_anchor_reads_the_first_tick() {

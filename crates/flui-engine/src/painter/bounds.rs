@@ -5,11 +5,9 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, TileMode};
 
 use crate::record::command_ir::{
-    DrawItem, DrawSegment, ImageFilterPass, LayerFilter, LayerFilterChain, ShaderFillMesh,
+    DrawItem, DrawSegment, ImageFilterPass, LayerFilter, LayerFilterChain,
 };
-use crate::record::ink::{
-    Reach, points_aabb, quad_corners_aabb, scaled_unit_rect, sdf_box_bounds, transform_quad_aabb,
-};
+use crate::record::ink::{Reach, quad_corners_aabb};
 
 /// Conservative device-space extent of recorded content inside a layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,23 +36,6 @@ impl ContentBounds {
             }
         }
     }
-}
-
-/// The box a unit-square mesh takes in a box of `size` under the affine.
-fn shader_mesh_bounds(
-    points: impl Iterator<Item = [f32; 2]>,
-    size: [f32; 2],
-    transform: [f32; 4],
-    translate: [f32; 2],
-) -> ContentBounds {
-    let mut points = points.peekable();
-    if points.peek().is_none() {
-        return ContentBounds::Empty;
-    }
-    points_aabb(points)
-        .and_then(|unit| scaled_unit_rect([0.0, 0.0], size, unit))
-        .and_then(|local| transform_quad_aabb(local, transform, translate))
-        .map_or(ContentBounds::Unbounded, box_to_bounds)
 }
 
 /// Union of the boxes `reach` names over every draw of `segment`.
@@ -140,31 +121,6 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
                 op.device_bounds.bottom() + dy + reach_y,
             );
             rect_to_bounds(shadow.union(&op.device_bounds))
-        }
-        DrawItem::ShaderFill(op) => {
-            let translate = [op.transform_translate[0], op.transform_translate[1]];
-            let size = [op.bounds[2], op.bounds[3]];
-            match &op.mesh {
-                None => {
-                    match sdf_box_bounds([0.0, 0.0, size[0], size[1]], op.transform, translate, 0.0)
-                    {
-                        Some(boxes) => box_to_bounds(reach.of(boxes)),
-                        None => ContentBounds::Unbounded,
-                    }
-                }
-                Some(ShaderFillMesh::PastBox(positions)) => {
-                    shader_mesh_bounds(positions.iter().copied(), size, op.transform, translate)
-                }
-                Some(ShaderFillMesh::Positions { positions, .. }) => {
-                    shader_mesh_bounds(positions.iter().copied(), size, op.transform, translate)
-                }
-                Some(ShaderFillMesh::Textured { vertices, .. }) => shader_mesh_bounds(
-                    vertices.iter().map(|vertex| vertex.unit),
-                    size,
-                    op.transform,
-                    translate,
-                ),
-            }
         }
         DrawItem::Spatial(op) => {
             let [ox, oy, xx, xy] = op.origin_and_x;

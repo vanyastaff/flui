@@ -10,7 +10,9 @@ use flui_foundation::memory::MemoryPressureLevel;
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{FragmentProgram, Image, ImagePixels, ImageShader, Paint, Path, Shader, TileMode},
+    paint::{
+        FragmentProgram, Image, ImagePixels, ImageShader, ImageSlot, Paint, Path, Shader, TileMode,
+    },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
 };
@@ -353,6 +355,16 @@ fn shader_fill(painter: &mut crate::painter::FramePainter, row: usize, shader: S
     );
 }
 
+/// An image no other row draws, so that the row's fill shares no group.
+fn tiled_image_of_its_own(row: usize) -> ImageShader {
+    let texel = u8::try_from(row).expect("a row fits a byte");
+    ImageShader::from_image(
+        Image::from_rgba8(2, 2, vec![texel; 16]),
+        TileMode::Repeat,
+        TileMode::Repeat,
+    )
+}
+
 /// Two shapes over one another, so that a layer around them is not folded into one draw.
 fn two_shapes(painter: &mut crate::painter::FramePainter) {
     for left in [0.0, 8.0] {
@@ -366,7 +378,8 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 /// A frame admits what it binds draw by draw before it binds it: Direct3D 12 has room for a fixed
 /// number of bound resources, and a device that runs out of it is lost.
 ///
-/// Red-check: leave `reserve_prepared` out of `GpuReplay::replay_shader_fill`, of
+/// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
+/// `GpuReplay::prepare_program_fill`, of
 /// `GpuReplay::flush_texture_batch_with_filter_binding`, of the filters of `flush_opacity_layer`
 /// or the shadow of `render_path_shadow` at depth 0, or of
 /// `GpuReplay::render_card_scene3d_to_transient`, and the larger frame of its row is drawn.
@@ -374,26 +387,28 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 fn a_frame_admits_what_its_draws_bind() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
 
-    // The kind, a count that fits 64 objects, and one that does not.
+    // The kind, a count that fits 64 objects, and one that does not: a program with its images takes
+    // two of them, since it binds six resources and the device has room for four an object.
     let kinds: [(&str, usize, usize, Draws); 6] = [
         ("fragment programs", 8, 40, |painter, fills| {
             let program = FragmentProgram::try_new(
                 "admitted",
-                "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> \
-                 { return vec4<f32>(1.0); }",
+                "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> \
+                 { return flui_image(0u, uv); }",
                 0,
             )
             .expect("a valid program");
             for row in 0..fills {
-                shader_fill(painter, row, Shader::fragment(program.shader()));
+                let shader = program
+                    .shader()
+                    .try_image(ImageSlot::SLOT_0, tiled_image_of_its_own(row))
+                    .expect("the slot takes an image");
+                shader_fill(painter, row, Shader::fragment(shader));
             }
         }),
-        ("image shaders", 8, 40, |painter, fills| {
-            let image = Image::from_rgba8(2, 2, vec![90; 16]);
+        ("image shaders", 8, 80, |painter, fills| {
             for row in 0..fills {
-                let tiled =
-                    ImageShader::from_image(image.clone(), TileMode::Repeat, TileMode::Repeat);
-                shader_fill(painter, row, Shader::Image(tiled));
+                shader_fill(painter, row, Shader::Image(tiled_image_of_its_own(row)));
             }
         }),
         ("opacity layers", 8, 80, |painter, layers| {

@@ -37,6 +37,19 @@ pub(super) enum GlyphRoute {
     Field { linear: [f32; 4], origin: [f32; 2] },
 }
 
+impl GlyphRoute {
+    /// The device pixels a square unit of the paragraph's own space covers.
+    pub(super) fn pixels_in_a_unit(&self) -> f64 {
+        match *self {
+            Self::Grid(DeviceGrid { scale, .. }) => f64::from(scale).powi(2),
+            Self::Field { linear, .. } => {
+                let [m00, m01, m10, m11] = linear.map(f64::from);
+                (m00 * m11 - m01 * m10).abs()
+            }
+        }
+    }
+}
+
 /// The device grid of a frame at rest up to whole-pixel carriage and
 /// uniformly scaled by `scale`, a paragraph's top-left landing on
 /// `whole + offset` device pixels: `whole` the frame's whole pixels,

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::PresentationAddress;
+use flui_foundation::{ManualClock, MonotonicClock as _, PresentationAddress};
 use flui_interaction::pointer::DEFAULT_SAMPLE_PERIOD;
 use flui_platform::{DisplayKey, DisplayRegistry, PlatformWindow, RefreshPeriod, WindowDisplay};
 use flui_runtime::owner::{
@@ -17,27 +17,17 @@ use flui_runtime::owner::{
 };
 
 use crate::HostInputExt as _;
+use crate::motion_tracks::{Cadences, Slid};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
+use flui_runtime::sink::TracksDrawn;
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, RuntimeHostServices, UiRuntime};
-
-struct Sink;
-impl flui_runtime::sink::FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (160, 80)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
 
 /// An owner whose frames pump the runtime at the instant the test chose.
 struct Effects {
     frame_at: Cell<Option<web_time::Instant>>,
+    /// The cadence of each scene its frames submitted.
+    submitted: RefCell<Cadences>,
 }
 
 impl OwnerEffects for Effects {
@@ -73,7 +63,7 @@ impl OwnerEffects for Effects {
     fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
     fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
         let at = self.frame_at.take().expect("a frame was asked for");
-        let outcome = runtime.pump(&mut SampledClock(at), &mut Sink);
+        let outcome = runtime.pump(&mut SampledClock(at), &mut *self.submitted.borrow_mut());
         assert!(outcome.presented() || !outcome.presented());
     }
     fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
@@ -106,9 +96,13 @@ struct Rig {
 }
 
 fn rig_with(window: PresentationWindow) -> Rig {
+    rig_of(runtime_on(window))
+}
+
+fn rig_of(runtime: UiRuntime) -> Rig {
     let owner = OwnerHost::new();
     let address = owner
-        .publication(owner.prepare_runtime(runtime_on(window)))
+        .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
     let window = owner.presentation_dispatcher(address).expect("window");
@@ -117,6 +111,7 @@ fn rig_with(window: PresentationWindow) -> Rig {
         address,
         effects: Effects {
             frame_at: Cell::new(None),
+            submitted: RefCell::new(Cadences(Vec::new(), TracksDrawn::OnCadence)),
         },
         window,
         displays: DisplayRegistry::new(),
@@ -179,13 +174,18 @@ impl Rig {
 
     /// The same of the frame that the host asks for with `request`.
     fn period_after(&self, request: flui_platform::FrameRequest) -> Duration {
-        self.effects.frame_at.set(Some(web_time::Instant::now()));
+        self.frame(request, web_time::Instant::now());
+        self.read(|runtime, _| runtime.scheduler().frame_interval())
+    }
+
+    /// The host asks for a frame with `request`, which runs at `at`.
+    fn frame(&self, request: flui_platform::FrameRequest, at: web_time::Instant) {
+        self.effects.frame_at.set(Some(at));
         self.owner
             .frame_dispatcher(self.address)
             .expect("frame authority")
             .deliver(request, &self.effects)
             .expect("frame");
-        self.read(|runtime, _| runtime.scheduler().frame_interval())
     }
 }
 
@@ -311,6 +311,28 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
         (slower, slower),
         "what the host told was of the display before"
     );
+}
+
+/// A window that moves to a display of another refresh rate submits its scene again while a track
+/// of it moves, with the interval of the new display: the raster side would go on at the old one.
+///
+/// Red-check: ask for a frame alone as the display changes, and it submits none.
+fn a_moving_track_is_told_of_another_display() {
+    let host = ManualClock::new();
+    let mut before = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let rig = rig_of(Slid::default().sliding(&host, &mut before));
+    let frame = || {
+        host.advance(DEFAULT_REFRESH_PERIOD);
+        let request = flui_platform::FrameRequest::new(crate::event_at(&host, host.now()));
+        rig.frame(request, host.now());
+        let mut submitted = rig.effects.submitted.borrow_mut();
+        let stated = submitted.0.drain(..).flatten();
+        stated.map(|cadence| cadence.interval()).collect::<Vec<_>>()
+    };
+    assert_eq!(frame(), []);
+    rig.deliver(Some(rig.display(1, Some(FAST_US))));
+    assert_eq!(frame(), [Duration::from_micros(FAST_US)]);
+    assert_eq!(frame(), []);
 }
 
 fn unknown_refresh_period_uses_the_60_hz_fallback() {
@@ -461,6 +483,10 @@ fn display_timing_contract() {
             (
                 "an_interval_the_host_told_stands_before_the_display_period",
                 an_interval_the_host_told_stands_before_the_display_period as fn(),
+            ),
+            (
+                "a_moving_track_is_told_of_another_display",
+                a_moving_track_is_told_of_another_display as fn(),
             ),
             (
                 "unknown_refresh_period_uses_the_60_hz_fallback",

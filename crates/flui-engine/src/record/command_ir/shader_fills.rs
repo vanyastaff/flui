@@ -1,0 +1,343 @@
+//! The draws of image shaders and of fragment programs.
+
+use std::ops::Range;
+
+use flui_painting::paint::{
+    BlendMode, CoverageClass, FragmentShader, ImageShader, VertexBlendMode,
+};
+
+use super::{DrawRun, DrawSegment, RecordError, ScissorRect};
+use crate::{
+    device::samples::SingleCoverage,
+    pixel_space::RootRect,
+    record::{
+        budget::{BudgetVec, RecordingBudget},
+        clip_chain::{ClipChain, ClipForm},
+        clip_slot::ClipSlot,
+        ink::{PixelBox, sdf_box_bounds},
+    },
+    shaders::keys::ShaderGeometryKind,
+};
+
+/// What a [`ShaderFill`] is filled with.
+#[derive(Clone, Debug)]
+pub(crate) enum ShaderFillPaint {
+    Image(ImageShader),
+    Program {
+        shader: FragmentShader,
+        /// The box `uv` spans, `[x, y, width, height]` from the origin of the fill's bounds:
+        /// a box is drawn at the edges the device grid gives it, and its program reads where it
+        /// was recorded. The vertices of a mesh hold their `uv`.
+        uv_box: [f32; 4],
+    },
+    /// A program that masks what its target holds (`ProgramUse::Mask`,
+    /// ADR-0467 §2).
+    Mask(FragmentShader),
+}
+
+/// What a [`ShaderFill`] covers.
+#[derive(Clone, Debug)]
+pub(crate) enum ShaderFillGeometry {
+    /// The rounded box of its bounds.
+    Box,
+    /// The triangles these indices of
+    /// [`DrawSegment::gradient_mesh_indices`] draw: positions in the bounds,
+    /// `0..=1` on each axis, whose coverage is the triangles' own.
+    Mesh(Range<u32>),
+    /// The triangles these indices of
+    /// [`DrawSegment::textured_mesh_indices`] draw, whose vertices name the
+    /// point the image is sampled at (ADR-0457 §2); only an image shader has
+    /// one.
+    TexturedMesh {
+        indices: Range<u32>,
+        /// How a vertex colour combines with the sample; `None` for a mesh
+        /// without colours, which draws the sample alone.
+        blend: Option<VertexBlendMode>,
+    },
+}
+
+impl ShaderFillGeometry {
+    /// The pipeline geometry that draws this.
+    pub(crate) const fn kind(&self) -> ShaderGeometryKind {
+        match self {
+            Self::Box => ShaderGeometryKind::Quad,
+            Self::Mesh(_) => ShaderGeometryKind::Mesh,
+            Self::TexturedMesh { .. } => ShaderGeometryKind::TexturedMesh,
+        }
+    }
+
+    /// The geometry with its range `by` each of its ends and the first of the
+    /// two bases for a [`Self::Mesh`], the second for a
+    /// [`Self::TexturedMesh`]; `None` where `by` has no answer.
+    pub(crate) fn rebased(
+        &self,
+        bases: [u32; 2],
+        by: impl Fn(u32, u32) -> Option<u32>,
+    ) -> Option<Self> {
+        let [mesh, textured] = bases;
+        let moved =
+            |indices: &Range<u32>, base| Some(by(indices.start, base)?..by(indices.end, base)?);
+        Some(match self {
+            Self::Box => Self::Box,
+            Self::Mesh(indices) => Self::Mesh(moved(indices, mesh)?),
+            Self::TexturedMesh { indices, blend } => Self::TexturedMesh {
+                indices: moved(indices, textured)?,
+                blend: *blend,
+            },
+        })
+    }
+}
+
+/// The pass a [`ShaderFill`] is drawn in. One run holds fills of one kind.
+///
+/// An image shader or a program has pipelines for one sample alone, so its fills leave a pass
+/// that draws the edges of triangles at four: a pass more costs a frame less than another
+/// pipeline of each program does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FillPass {
+    /// A pass of one sample, beside any run that asks no more of it.
+    Shared,
+    /// A pass with a depth attachment, whose every draw takes a step of its own
+    /// (ADR-0481 §4), beside fills alone.
+    Stepped,
+    /// Passes of its own: its blend keeps its coverage apart or reads the target, or it is a
+    /// mask, which empties its target where it cannot be drawn.
+    Own,
+}
+
+/// One draw of an image shader or of a fragment program.
+#[derive(Clone, Debug)]
+pub(crate) struct ShaderFill {
+    pub(crate) paint: ShaderFillPaint,
+    /// `[x, y, width, height]` in local coordinates.
+    pub(crate) bounds: [f32; 4],
+    pub(crate) corner_radii: [f32; 4],
+    pub(crate) corner_radii_y: [f32; 4],
+    /// The linear part of the local transform, `[m00, m10, m01, m11]`.
+    pub(crate) transform: [f32; 4],
+    /// Where the origin of the bounds lands, in device pixels.
+    pub(crate) translate: [f32; 2],
+    pub(crate) opacity: f32,
+    pub(crate) blend: BlendMode,
+    pub(crate) scissor: ScissorRect,
+    /// The slot that cuts it, which its uniform carries as a tessellated
+    /// batch's does.
+    pub(crate) clip: ClipSlot,
+    pub(crate) geometry: ShaderFillGeometry,
+    /// Whether it covers every pixel it writes whole, so that its colour needs no coverage
+    /// beside it under a blend that keeps the two apart ([`Self::under`]).
+    pub(crate) whole_pixels: bool,
+    /// Whether it is a stroke whose triangles overlap, which takes a depth
+    /// step of its own (ADR-0481 §1).
+    pub(crate) single_coverage: SingleCoverage,
+}
+
+impl ShaderFill {
+    /// The fill under a chain of the form `clip`, by its scissor and its slot: whether it covers
+    /// whole pixels, told of a fill whose blend keeps its coverage apart alone. A mask does, and a
+    /// box with square corners on the device grid, whose scissor is cut to it, each where no clip
+    /// but a scissor cuts it.
+    ///
+    /// Another clip may answer otherwise, so a recording that is entered under one asks again.
+    pub(crate) fn under(mut self, clip: ClipForm) -> Self {
+        self.whole_pixels = false;
+        if !matches!(
+            self.blend.coverage_class(),
+            CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking
+        ) || !matches!(clip, ClipForm::Unclipped | ClipForm::Scissor)
+        {
+            return self;
+        }
+        if self.is_mask() {
+            // Its shader gives it no edge: the clip of the layer it masks is its edge.
+            self.whole_pixels = true;
+        } else if let Some(pixels) = self.pixels_of_its_box() {
+            // The quad reaches past the box, where the blend would write no colour over the target.
+            self.whole_pixels = true;
+            self.scissor = Some(self.scissor.map_or(pixels, |cut| cut.intersection(pixels)));
+        }
+        self
+    }
+
+    /// Its pixels where it is a box with square corners on the device grid, which covers each of
+    /// them whole and no other.
+    fn pixels_of_its_box(&self) -> Option<RootRect> {
+        let square = [self.corner_radii, self.corner_radii_y] == [[0.0; 4]; 2];
+        if !square || !matches!(self.geometry, ShaderFillGeometry::Box) {
+            return None;
+        }
+        let [_, _, width, height] = self.bounds;
+        let local = [0.0, 0.0, width, height];
+        let (geometry, ink) = sdf_box_bounds(local, self.transform, self.translate, 0.0)?;
+        let [left, top, right, bottom] = geometry;
+        (geometry == ink).then(|| {
+            RootRect::new(
+                left as i64,
+                top as i64,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            )
+        })
+    }
+
+    /// The bytes it holds on the heap beside the pixels of its images.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match &self.paint {
+            ShaderFillPaint::Image(_) => 0,
+            ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
+                shader.uniform_bytes().len()
+            }
+        }
+    }
+
+    /// Whether the fill masks its target.
+    pub(crate) const fn is_mask(&self) -> bool {
+        matches!(self.paint, ShaderFillPaint::Mask(_))
+    }
+
+    /// How the fill is drawn.
+    pub(crate) fn pass(&self) -> FillPass {
+        let blends_in_place = match self.blend.coverage_class() {
+            CoverageClass::Absorbing => true,
+            CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking => {
+                self.whole_pixels
+            }
+            CoverageClass::Advanced => false,
+        };
+        if self.is_mask() || !blends_in_place {
+            FillPass::Own
+        } else if self.single_coverage == SingleCoverage::Required {
+            FillPass::Stepped
+        } else {
+            FillPass::Shared
+        }
+    }
+}
+
+/// One vertex of [`ShaderFillGeometry::TexturedMesh`], as `vs_textured_mesh`
+/// of `image_shader.wgsl` reads it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct TexturedMeshVertex {
+    /// Where the vertex lies in the fill's bounds, `0..=1` on each axis.
+    pub(crate) unit: [f32; 2],
+    /// Where the image shader is sampled, in local coordinates relative to the
+    /// bounds' origin.
+    pub(crate) shader_point: [f32; 2],
+    /// The vertex colour, premultiplied; white where the mesh has none.
+    pub(crate) color: [f32; 4],
+}
+
+impl DrawSegment {
+    /// Appends a mesh in unit-square coordinates and returns the range of
+    /// [`Self::gradient_mesh_indices`] that draws it, or `None` when the
+    /// recording budget refused it (the refusal is recorded on the budget).
+    pub(crate) fn append_gradient_mesh(
+        &mut self,
+        vertices: impl ExactSizeIterator<Item = [f32; 2]>,
+        indices: &[u32],
+    ) -> Option<Range<u32>> {
+        let drawn = append_mesh(
+            &mut self.budget,
+            (&mut self.gradient_mesh_vertices, "gradient mesh vertices"),
+            (&mut self.gradient_mesh_indices, "gradient mesh indices"),
+            vertices,
+            indices,
+        );
+        self.note_refusal(drawn)
+    }
+
+    /// [`Self::append_gradient_mesh`] of the vertices of
+    /// [`ShaderFillGeometry::TexturedMesh`].
+    pub(crate) fn append_textured_mesh(
+        &mut self,
+        vertices: impl ExactSizeIterator<Item = TexturedMeshVertex>,
+        indices: &[u32],
+    ) -> Option<Range<u32>> {
+        let drawn = append_mesh(
+            &mut self.budget,
+            (&mut self.textured_mesh_vertices, "textured mesh vertices"),
+            (&mut self.textured_mesh_indices, "textured mesh indices"),
+            vertices,
+            indices,
+        );
+        self.note_refusal(drawn)
+    }
+
+    /// `drawn`, with the budget's error kept as the segment's when it is none.
+    fn note_refusal(&mut self, drawn: Option<Range<u32>>) -> Option<Range<u32>> {
+        if drawn.is_none() && self.record_error.is_none() {
+            self.record_error = self.budget.error();
+        }
+        drawn
+    }
+
+    /// Records the fills `range`, under `clip` already, in a run for each stretch of them that is
+    /// drawn alike: the clip they come from may have told them apart otherwise.
+    pub(crate) fn record_fills(
+        &mut self,
+        range: Range<usize>,
+        clip: &ClipChain,
+        ink: Option<PixelBox>,
+    ) {
+        if self.budget.error().is_some() {
+            return;
+        }
+        let mut rest = range.clone();
+        while !rest.is_empty() {
+            let fills = &self.shader_fills[rest.clone()];
+            let alike = fills
+                .iter()
+                .take_while(|fill| fill.pass() == fills[0].pass())
+                .count();
+            let stretch = rest.start..rest.start + alike;
+            rest.start = stretch.end;
+            // What a part of them reaches is measured as the segment is sealed.
+            let ink = ink.filter(|_| stretch == range);
+            self.record_measured_run(DrawRun::ShaderFill(stretch), clip, ink);
+        }
+    }
+
+    /// How `run` is drawn where it holds fills, which are all drawn alike.
+    pub(crate) fn fill_pass(&self, run: &DrawRun) -> Option<FillPass> {
+        match run {
+            DrawRun::ShaderFill(range) => self.shader_fills.get(range.start).map(ShaderFill::pass),
+            _ => None,
+        }
+    }
+}
+
+/// Appends `vertices` and `indices`, moved past what the arenas hold, and
+/// returns the range the indices take; `None` where the budget refuses them.
+fn append_mesh<V: Copy>(
+    budget: &mut RecordingBudget,
+    (held_vertices, vertices_named): (&mut BudgetVec<V>, &'static str),
+    (held_indices, indices_named): (&mut BudgetVec<u32>, &'static str),
+    vertices: impl ExactSizeIterator<Item = V>,
+    indices: &[u32],
+) -> Option<Range<u32>> {
+    // Indices address the whole arena as `u32`; a mesh past that is refused, not wrapped.
+    let base = held_vertices.len();
+    let start = held_indices.len();
+    let end = start.saturating_add(indices.len());
+    for (resource, requested) in [
+        (vertices_named, base.saturating_add(vertices.len())),
+        (indices_named, end),
+    ] {
+        if u32::try_from(requested).is_err() {
+            budget.record_error(RecordError::Limit {
+                resource,
+                requested,
+                limit: u32::MAX as usize,
+            });
+            return None;
+        }
+    }
+    let base = base as u32;
+    held_vertices.extend(budget, vertices);
+    held_indices.extend(budget, indices.iter().map(|&index| index + base));
+    if budget.error().is_some() {
+        return None;
+    }
+    Some(start as u32..end as u32)
+}

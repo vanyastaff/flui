@@ -1,0 +1,684 @@
+//! The fills of image shaders and of fragment programs: what each binds, and its draw in the
+//! pass a segment's runs share or in passes of its own ([`FillPass`]).
+//!
+//! A fill binds the textures it reads at group 1, which are kept between frames, and a block of
+//! the uniform ring at group 2, which holds what is the one draw's: its box, its transform, its
+//! clip slot, and what its program is given.
+//!
+//! [`FillPass`]: crate::record::command_ir::FillPass
+
+use std::ops::Range;
+
+use flui_foundation::geometry::Rect;
+use flui_painting::paint::{FilterQuality, FragmentShader, ImageShader};
+use smallvec::SmallVec;
+
+use super::{
+    GpuReplay, ImageRangeBinding, OpenPass,
+    coverage::{CoverageCrop, crop, isolation_pass},
+    ordered::PreparedSegment,
+    scissor_texels,
+};
+use crate::{
+    device::{
+        RenderTarget,
+        domain::PreparedCost,
+        samples::{PassDepth, SingleCoverage, StrokeDepth},
+    },
+    error::{Error, Result},
+    filters::program::{program_textures, resolve_program_slots},
+    pipelines::{
+        fragment_program::{
+            FillOutput, FragmentProgramHostUniforms, ImageShaderFlags, ImageShaderUniforms,
+            ProgramGeometry, ProgramUse, tile_code,
+        },
+        samplers::Tiling,
+        textures::texture_bind_group,
+    },
+    record::{
+        command_ir::{
+            DrawRun, DrawSegment, RecordedRun, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
+        },
+        ink::Reach,
+        stage_geometry::invert_3x3_affine,
+    },
+    replay::{
+        ReplayContext, clip::MaskFootprint, composite::GroupCompositeSpec,
+        pipeline_set::PipelineSet, portable_coverage::PreparedCoverage,
+        sample_pass::RenderTargetPass as _,
+    },
+    resources::{
+        generation::Generation,
+        texture_cache::{TexelRoute, TextureKey, TextureLoadError, WholeImageReader},
+        uniform_pool::{DynamicUniformBinding, RingBlock},
+    },
+};
+
+/// What a [`ShaderFill`] binds for its draw.
+pub(crate) enum PreparedFill {
+    /// It draws nothing: an image it reads is missing, or it is a mask whose program does not
+    /// compile.
+    Refused,
+    Drawn {
+        /// Group 1: an image, or the images of a program.
+        textures: wgpu::BindGroup,
+        /// Group 2: what is this draw's own.
+        block: DynamicUniformBinding,
+    },
+}
+
+/// An image placed on the device for an image shader.
+struct ShaderImage {
+    view: wgpu::TextureView,
+    range: Option<ImageRangeBinding>,
+    mip_count: u32,
+    route: TexelRoute,
+    generation: Generation,
+}
+
+/// What `fill` leaves of a pixel.
+fn output_of(fill: &ShaderFill) -> FillOutput {
+    if fill.whole_pixels {
+        FillOutput::of_whole_pixels(fill.blend)
+    } else {
+        FillOutput::of(fill.blend)
+    }
+}
+
+/// Whether `fill` leaves its coverage beside its colour, for
+/// [`PreparedCoverage`] to blend.
+pub(super) fn keeps_coverage_apart(fill: &ShaderFill) -> bool {
+    output_of(fill) == FillOutput::Isolated
+}
+
+/// Whether `fill` is drawn over a region of its target in targets of its own, under a clip bound
+/// for them, and then blended onto the target.
+pub(super) fn draws_over_a_region(fill: &ShaderFill) -> bool {
+    keeps_coverage_apart(fill) || fill.blend.is_advanced()
+}
+
+/// The pipeline that draws `fill` in a pass of `stroke_depth`.
+///
+/// # Errors
+/// [`Error::InvalidFragmentShader`] where the device refuses the program of the fill.
+fn pipeline_of<'p>(
+    pipelines: &'p mut PipelineSet,
+    device: &'p wgpu::Device,
+    fill: &ShaderFill,
+    stroke_depth: StrokeDepth,
+) -> Result<&'p wgpu::RenderPipeline> {
+    let (gpu, pipelines) = pipelines.fragment_programs_on(device);
+    let (output, geometry) = (output_of(fill), fill.geometry.kind());
+    let (program, program_use) = match &fill.paint {
+        ShaderFillPaint::Image(_) => {
+            return Ok(pipelines.image_shader(gpu, output, geometry, stroke_depth));
+        }
+        ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
+        ShaderFillPaint::Mask(shader) => (shader.program(), ProgramUse::Mask),
+    };
+    let geometry = ProgramGeometry::from_kind(geometry, stroke_depth).ok_or_else(|| {
+        Error::InvalidFragmentShader {
+            label: program.label().to_owned(),
+            reason: "a fragment program draws no textured mesh".to_owned(),
+        }
+    })?;
+    pipelines.fragment_program(gpu, program, output, geometry, program_use)
+}
+
+impl GpuReplay {
+    /// Places the images the fills of `segment` read and writes what each binds, one answer a
+    /// fill, into the room of the last segment's ([`Self::finish_shader_fills`]).
+    ///
+    /// # Errors
+    /// The refusal of a hard limit, or of the pipeline of a fill that is no mask: the frame is
+    /// not drawn.
+    pub(super) fn prepare_shader_fills(
+        &mut self,
+        segment: &DrawSegment,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<Vec<PreparedFill>> {
+        let mut prepared = std::mem::take(&mut self.shader_fills);
+        for fill in &segment.shader_fills {
+            // A pass opens whatever its draws answer, so a fill the device has no pipeline for is
+            // told here, before the segment draws any of itself.
+            let stroke_depth =
+                StrokeDepth::from_present(fill.single_coverage == SingleCoverage::Required);
+            if let Err(error) = pipeline_of(ctx.pipelines, ctx.device, fill, stroke_depth) {
+                tracing::warn!(?error, "a shader fill has no pipeline");
+                if !fill.is_mask() {
+                    return Err(error);
+                }
+                prepared.push(PreparedFill::Refused);
+                continue;
+            }
+            let bound = match &fill.paint {
+                ShaderFillPaint::Image(shader) => self.prepare_image_fill(fill, shader, ctx)?,
+                ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
+                    self.prepare_program_fill(fill, shader, ctx)?
+                }
+            };
+            prepared.push(bound.map_or(PreparedFill::Refused, |(textures, block)| {
+                PreparedFill::Drawn { textures, block }
+            }));
+        }
+        if !segment.shader_fills.is_empty() {
+            ctx.resources
+                .texture_cache_mut()
+                .encode_pending_mipmaps(ctx.encoder);
+        }
+        Ok(prepared)
+    }
+
+    /// Lets go of what `prepared` binds and keeps its room for the next segment.
+    pub(super) fn finish_shader_fills(&mut self, mut prepared: Vec<PreparedFill>) {
+        prepared.clear();
+        self.shader_fills = prepared;
+    }
+
+    /// What a fill of the image `shader` binds; `None` where the image is missing, which the
+    /// frame counts.
+    fn prepare_image_fill(
+        &mut self,
+        fill: &ShaderFill,
+        shader: &ImageShader,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<Option<(wgpu::BindGroup, DynamicUniformBinding)>> {
+        let Some(image) = &shader.image else {
+            ctx.resources.record_shader_image_missing();
+            tracing::warn!("image shader draw refused: image missing");
+            return Ok(None);
+        };
+        let quality = shader.filter_quality;
+        let reads_mips = matches!(quality, Some(FilterQuality::Medium | FilterQuality::High));
+        let key = TextureKey::standalone(image, reads_mips);
+        let Some(loaded) = load_shader_image(&key, ctx)? else {
+            ctx.resources.record_shader_image_missing();
+            return Ok(None);
+        };
+        let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
+
+        let (inv_row0, inv_row1) = invert_3x3_affine(shader.transform);
+        let [x, y] = fill.translate;
+        let uniforms = ImageShaderUniforms {
+            bounds: fill.bounds,
+            corner_radii: fill.corner_radii,
+            corner_radii_y: fill.corner_radii_y,
+            transform: fill.transform,
+            transform_translate: [x, y, 0.0, 0.0],
+            inv_row0,
+            inv_row1,
+            image_meta: [
+                image.width() as f32,
+                image.height() as f32,
+                fill.opacity,
+                0.0,
+            ],
+            flags: [
+                tile_code(shader.tile_mode_x),
+                tile_code(shader.tile_mode_y),
+                0,
+                ImageShaderFlags {
+                    // A `KTX2` image keeps its own levels at every quality, so the quality, not
+                    // the level count, decides whether they are read.
+                    mip_levels: if reads_mips { loaded.mip_count } else { 0 },
+                    nearest: quality == Some(FilterQuality::None),
+                    straight: loaded.route == TexelRoute::Walked,
+                    ranged: loaded.range.is_some(),
+                    mesh: !matches!(fill.geometry, ShaderFillGeometry::Box),
+                    bicubic: quality == Some(FilterQuality::High),
+                    vertex_blend: match fill.geometry {
+                        ShaderFillGeometry::TexturedMesh { blend, .. } => {
+                            blend.map(|blend| crate::shaders::blend_mode_number(blend.blend_mode()))
+                        }
+                        ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) => None,
+                    },
+                }
+                .bits(),
+            ],
+            clip: fill.clip,
+        };
+        let block = ctx.resources.uniform_pool_mut().alloc_block(
+            RingBlock::ImageFill,
+            bytemuck::bytes_of(&uniforms),
+            &pipelines.image_block,
+        );
+
+        let read = (key, Tiling::of(shader));
+        if let Some(textures) = self.image_bindings.tiled(&read, loaded.generation) {
+            return Ok(Some((textures, block)));
+        }
+        ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
+        ctx.encoder.count_bind_group_creations(1);
+        let sampler = pipelines.tiling_sampler(ctx.device, read.1).clone();
+        let textures = texture_bind_group(
+            ctx.device,
+            &pipelines.image_textures,
+            "FLUI ImageShader Texture",
+            (&sampler, &loaded.view),
+            loaded
+                .range
+                .as_ref()
+                .unwrap_or_else(|| ctx.resources.texture_cache().sdr_range()),
+        );
+        self.image_bindings
+            .keep_tiled(read, loaded.generation, textures.clone());
+        Ok(Some((textures, block)))
+    }
+
+    /// What a fill of the program `shader` binds; `None` where an image it names is missing,
+    /// which the frame counts.
+    fn prepare_program_fill(
+        &mut self,
+        fill: &ShaderFill,
+        shader: &FragmentShader,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<Option<(wgpu::BindGroup, DynamicUniformBinding)>> {
+        let Some(images) = resolve_program_slots(shader, ctx.resources) else {
+            return Ok(None);
+        };
+        let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
+
+        let used = match (fill.is_mask(), &fill.geometry) {
+            (true, _) => FragmentProgramHostUniforms::FOR_MASK,
+            (false, ShaderFillGeometry::Box) => FragmentProgramHostUniforms::FOR_BOX,
+            (false, _) => FragmentProgramHostUniforms::FOR_MESH,
+        };
+        let [x, y] = fill.translate;
+        let mut host = FragmentProgramHostUniforms::of(shader, used);
+        host.bounds = fill.bounds;
+        host.corner_radii = fill.corner_radii;
+        host.corner_radii_y = fill.corner_radii_y;
+        host.transform = fill.transform;
+        host.transform_translate = [x, y, 0.0, 0.0];
+        host.uv_box = match fill.paint {
+            ShaderFillPaint::Program { uv_box, .. } => uv_box,
+            ShaderFillPaint::Mask(_) | ShaderFillPaint::Image(_) => {
+                [0.0, 0.0, fill.bounds[2], fill.bounds[3]]
+            }
+        };
+        host.paint_meta = [fill.opacity, 0.0, 0.0, 0.0];
+        host.clip = fill.clip;
+        host.slots = images.uniforms();
+        let block = ctx.resources.uniform_pool_mut().alloc_block(
+            RingBlock::ProgramHost,
+            host.written(),
+            &pipelines.program_block,
+        );
+
+        let read = images.key();
+        if let Some(textures) = self.image_bindings.of_program(&read) {
+            return Ok(Some((textures, block)));
+        }
+        // Five views, the widest group a draw binds.
+        ctx.resources.reserve_prepared(PreparedCost::objects(2))?;
+        ctx.encoder.count_bind_group_creations(1);
+        let textures = program_textures(ctx.device, pipelines, &images, None);
+        self.image_bindings.keep_of_program(read, textures.clone());
+        Ok(Some((textures, block)))
+    }
+
+    /// Draws the fills `range` of the segment in `open`, each with a pipeline, a scissor and a
+    /// block of its own; what it leaves bound is no other family's.
+    pub(super) fn replay_shader_fills(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        range: Range<usize>,
+        open: &mut OpenPass<'_, '_>,
+    ) {
+        let OpenPass {
+            pass,
+            size,
+            device,
+            pipelines,
+        } = open;
+        let stroke_depth = pass.stroke_depth();
+        let mut bound_pipeline = None;
+        let mut bound_textures = None;
+        let mut bound_mesh = None;
+        let fills = inputs.segment.shader_fills[range.clone()].iter();
+        for (fill, prepared) in fills.zip(&inputs.shader_fills[range]) {
+            let PreparedFill::Drawn { textures, block } = prepared else {
+                continue;
+            };
+            let Some(scissor) = scissor_texels(fill.scissor, *size, self.attachment_origin) else {
+                continue;
+            };
+            // The mesh of a fill is uploaded with it; one the budget refused was not recorded.
+            let mesh = match &fill.geometry {
+                ShaderFillGeometry::Box => None,
+                ShaderFillGeometry::Mesh(indices) => Some((inputs.gradient_mesh, indices)),
+                ShaderFillGeometry::TexturedMesh { indices, .. } => {
+                    Some((inputs.textured_mesh, indices))
+                }
+            };
+            let pipeline = match pipeline_of(pipelines, device, fill, stroke_depth) {
+                Ok(pipeline) => pipeline,
+                Err(error) => {
+                    tracing::warn!(?error, "a shader fill has no pipeline in this pass");
+                    continue;
+                }
+            };
+            if bound_pipeline.as_ref() != Some(pipeline) {
+                pass.set_pipeline(pipeline);
+                bound_pipeline = Some(pipeline.clone());
+            }
+            if bound_textures != Some(textures) {
+                pass.set_bind_group(1, textures, &[]);
+                bound_textures = Some(textures);
+            }
+            block.bind(2, pass);
+            pass.set_scissor(scissor);
+            if fill.single_coverage == SingleCoverage::Required {
+                pass.step_single_coverage(PassDepth::single_coverage(stroke_depth), *size);
+            }
+            let Some((buffers, indices)) = mesh else {
+                pass.draw(0..6, 0..1);
+                continue;
+            };
+            let buffers = buffers.expect("BUG: a segment with the mesh of a fill uploads it");
+            if bound_mesh != Some(fill.geometry.kind()) {
+                buffers.bind(pass);
+                bound_mesh = Some(fill.geometry.kind());
+            }
+            pass.draw_indexed(indices.clone(), 0, 0..1);
+        }
+    }
+
+    /// Draws the fills `range` of `recorded` in passes of their own
+    /// ([`FillPass::Own`](crate::record::command_ir::FillPass::Own)), whose clip is bound for
+    /// passes over `target`.
+    pub(super) fn flush_fills_apart(
+        &mut self,
+        inputs: &PreparedSegment<'_>,
+        range: Range<usize>,
+        recorded: &RecordedRun,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        for index in range {
+            let fill = &inputs.segment.shader_fills[index];
+            if matches!(inputs.shader_fills[index], PreparedFill::Refused) {
+                if fill.is_mask() {
+                    // It lets through nothing of what its target holds, which must not be
+                    // composited unmasked (ADR-0467 §3).
+                    let _clear = target.begin_single_sample_pass(
+                        ctx.encoder,
+                        "FLUI FragmentMask Refused Clear",
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    );
+                }
+                continue;
+            }
+            if !draws_over_a_region(fill) {
+                self.draw_fill_onto(inputs, index, ctx, target, wgpu::LoadOp::Load);
+                continue;
+            }
+            let drawn = DrawRun::ShaderFill(index..index + 1);
+            let Some(cropped) = self.crop_of(inputs.segment, &drawn, fill, ctx) else {
+                continue;
+            };
+            if fill.blend.is_advanced() {
+                self.blend_advanced_fill(inputs, index, recorded, &cropped, ctx, target)?;
+            } else {
+                self.blend_isolated_fill(inputs, index, recorded, &cropped, ctx, target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The texels of the attachment `drawn`, the run of `fill` alone, may write; `None` where
+    /// there are none.
+    fn crop_of(
+        &self,
+        segment: &DrawSegment,
+        drawn: &DrawRun,
+        fill: &ShaderFill,
+        ctx: &ReplayContext<'_>,
+    ) -> Option<CoverageCrop> {
+        let mut corners = SmallVec::<[[f32; 2]; 2]>::new();
+        let bounded =
+            segment.visit_boxes(drawn, Reach::Ink, &mut |[left, top, right, bottom], _| {
+                corners.extend([[left, top], [right, bottom]]);
+            });
+        if bounded.is_none() {
+            let (width, height) = ctx.viewport_size;
+            let (left, top) = (
+                self.attachment_origin.x as f32,
+                self.attachment_origin.y as f32,
+            );
+            corners.clear();
+            corners.extend([[left, top], [left + width as f32, top + height as f32]]);
+        }
+        crop(
+            corners.into_iter(),
+            ctx.viewport_size,
+            ctx.viewport_size,
+            fill.scissor,
+            self.attachment_origin,
+        )
+    }
+
+    /// Draws fill `index` over the current attachment in a pass of its own.
+    fn draw_fill_onto(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) {
+        let single_coverage = inputs.segment.shader_fills[index].single_coverage;
+        let pass = target.begin_single_sample_pass_with_depth(
+            ctx.encoder,
+            ctx.resources,
+            "Shader Fill",
+            load,
+            StrokeDepth::from_present(single_coverage == SingleCoverage::Required),
+        );
+        self.draw_fill_in(
+            inputs,
+            index,
+            pass,
+            ctx.viewport_size,
+            ctx.device,
+            ctx.pipelines,
+        );
+    }
+
+    /// Draws fill `index` in `pass`, which has just opened over the current attachment, of
+    /// `size` texels.
+    fn draw_fill_in(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
+        mut pass: crate::device::encoder::CountedPass<'_>,
+        size: (u32, u32),
+        device: &wgpu::Device,
+        pipelines: &mut PipelineSet,
+    ) {
+        pass.set_viewport(size);
+        pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        let mut open = OpenPass {
+            pass,
+            size,
+            device,
+            pipelines,
+        };
+        self.replay_shader_fills(inputs, index..index + 1, &mut open);
+    }
+
+    /// Runs `draw` over an attachment that holds `region` of the current one alone, with the
+    /// clip of `recorded` bound for the scissor of fill `index`.
+    fn over_region<R>(
+        &mut self,
+        segment: &DrawSegment,
+        index: usize,
+        recorded: &RecordedRun,
+        cropped: &CoverageCrop,
+        ctx: &mut ReplayContext<'_>,
+        draw: impl FnOnce(&mut Self, &mut ReplayContext<'_>) -> R,
+    ) -> Result<R> {
+        let region = cropped.region;
+        let size = (region.width(), region.height());
+        let origin = self
+            .attachment_origin
+            .offset(i64::from(region.x()), i64::from(region.y()));
+        self.over_attachment(origin, size, ctx, |replay, ctx| {
+            let run = DrawRun::ShaderFill(index..index + 1);
+            let footprint = MaskFootprint::from_run(segment, &run, size, origin);
+            replay.viewport_bind_group =
+                replay.prepare_run_binding(segment, recorded, footprint, ctx)?;
+            Ok(draw(replay, ctx))
+        })
+    }
+
+    /// Draws fill `index` as its colour and its coverage apart, and blends the two onto
+    /// `target`.
+    fn blend_isolated_fill(
+        &mut self,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
+        recorded: &RecordedRun,
+        cropped: &CoverageCrop,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let fill = &inputs.segment.shader_fills[index];
+        let scratch = PreparedCoverage::prepare(
+            ctx.device,
+            ctx.resources,
+            target,
+            cropped.region,
+            ctx.encoder,
+        )?;
+        let drawn = self.over_region(
+            inputs.segment,
+            index,
+            recorded,
+            cropped,
+            ctx,
+            |replay, ctx| {
+                let pass = isolation_pass(
+                    ctx.encoder,
+                    ctx.resources,
+                    &scratch,
+                    cropped,
+                    fill.single_coverage,
+                );
+                let size = ctx.viewport_size;
+                replay.draw_fill_in(inputs, index, pass, size, ctx.device, ctx.pipelines);
+            },
+        );
+        if let Err(error) = drawn {
+            scratch.release(ctx.resources.layer_texture_pool_mut());
+            return Err(error);
+        }
+        scratch.composite(
+            ctx.pipelines.portable_coverage(ctx.device),
+            ctx.device,
+            ctx.resources,
+            ctx.encoder,
+            fill.blend,
+            cropped.scissor,
+        )
+    }
+
+    /// Draws fill `index`, whose blend is an advanced one, into a layer of its own, and blends
+    /// the layer onto `target`.
+    fn blend_advanced_fill(
+        &mut self,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
+        recorded: &RecordedRun,
+        cropped: &CoverageCrop,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let segment = inputs.segment;
+        let fill = &segment.shader_fills[index];
+        let region = cropped.region;
+        let layer = ctx.resources.layer_texture_pool_mut().acquire(
+            region.width(),
+            region.height(),
+            ctx.surface_format,
+        );
+        let drawn = self.over_region(segment, index, recorded, cropped, ctx, |replay, ctx| {
+            replay.draw_fill_onto(
+                inputs,
+                index,
+                ctx,
+                RenderTarget::sampleable(layer.view(), layer.texture()),
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+        });
+        let clip_of_run = self.viewport_bind_group.clone();
+        let blended = drawn.and_then(|()| {
+            let place = |origin: i64, texel: u32| origin as f64 + f64::from(texel);
+            self.composite_group_texture(
+                layer.view(),
+                GroupCompositeSpec {
+                    bounds: Rect::from_xywh(
+                        place(self.attachment_origin.x, region.x()),
+                        place(self.attachment_origin.y, region.y()),
+                        f64::from(region.width()),
+                        f64::from(region.height()),
+                    ),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    foreground_sampling: wgpu::FilterMode::Nearest,
+                    opacity: 1.0,
+                    tint: [1.0; 3],
+                    mode: fill.blend,
+                    // The layer holds the fill as its clip left it.
+                    clip: None,
+                    attachment_to_root: segment.attachment_to_root,
+                    scissor: fill.scissor,
+                    foreground_is_coverage: false,
+                },
+                ctx,
+                target,
+            )
+        });
+        self.viewport_bind_group = clip_of_run;
+        ctx.resources.layer_texture_pool_mut().release(layer);
+        blended
+    }
+}
+
+/// The image of `key` on the device; `None` where it cannot be one texture there, which the
+/// frame's end reports.
+///
+/// # Errors
+/// [`Error::PreparedResourceLimit`] where the memory ledger's hard limit refuses it.
+fn load_shader_image(key: &TextureKey, ctx: &mut ReplayContext<'_>) -> Result<Option<ShaderImage>> {
+    let (cache, ledger) = ctx.resources.texture_cache_and_memory_mut();
+    match cache.load_admitted(key.clone(), ledger) {
+        Ok(entry) => Ok(Some(ShaderImage {
+            view: entry.view.clone(),
+            range: entry.range.clone(),
+            mip_count: entry.mip_count,
+            route: entry.route(),
+            generation: entry.generation,
+        })),
+        // The cache warned once when it stored the refusal.
+        Err(TextureLoadError::Refused(_)) => {
+            tracing::warn!("image shader draw refused: image could not be loaded");
+            Ok(None)
+        }
+        Err(TextureLoadError::HardLimit {
+            resource,
+            requested,
+            limit,
+        }) => Err(Error::PreparedResourceLimit {
+            resource,
+            requested,
+            limit,
+        }),
+        // An image larger than the texture side is tiled only by an image draw; the shader
+        // samples one texture. Reported when the frame is finished.
+        Err(error) => {
+            tracing::warn!(?error, "image shader draw refused: image unavailable");
+            cache.note_unsampled(WholeImageReader::ImageShader, error);
+            Ok(None)
+        }
+    }
+}

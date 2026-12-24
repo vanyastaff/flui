@@ -102,6 +102,15 @@ pub(crate) use shared_host::SharedRasterHost;
 #[cfg(not(target_arch = "wasm32"))]
 use thread_link::{DetachWait, ThreadLink};
 
+/// What a window's slot on a retired executor leaves to its next one.
+#[derive(Default)]
+struct CarriedSlot {
+    /// The textures it kept.
+    textures: flui_layer::TextureUpdates,
+    /// The ticks of its motion tracks, those of the slots before it among them.
+    ticks: flui_layer::TrackTicks,
+}
+
 /// The executor, once placed, and every window's slot on it.
 #[derive(Default)]
 pub(crate) struct RasterHost {
@@ -119,9 +128,9 @@ pub(crate) struct RasterHost {
     /// no inline slot owned it; transferred to [`SharedRasterHost`] once its
     /// borrow is released.
     deferred_panic: FirstPanic,
-    /// The textures each window's slot kept on an executor its owner
-    /// retired, for the slot attached for it next (the web, ADR-0305 §8).
-    carried: rustc_hash::FxHashMap<PresentationAddress, flui_layer::TextureUpdates>,
+    /// What each window's slot leaves of an executor its owner retired, for
+    /// the slot attached for it next (the web, ADR-0305 §8).
+    carried: rustc_hash::FxHashMap<PresentationAddress, CarriedSlot>,
     /// The detaches a raster thread owes, which the shared host waits for
     /// once its borrow is released.
     #[cfg(not(target_arch = "wasm32"))]
@@ -290,6 +299,8 @@ struct HostSlot {
     /// The newest image of each texture the context this slot replaced
     /// kept, given to the slot with its first frame.
     carried: flui_layer::TextureUpdates,
+    /// The ticks of the slots this one replaced.
+    ticks_before: flui_layer::TrackTicks,
     display: Option<DisplayColor>,
     debug_overlays: flui_engine::DebugOverlays,
     swap_mode: flui_foundation::SwapMode,
@@ -380,6 +391,14 @@ impl HostSlot {
                 state,
                 SurfaceState::NeedsRestore | SurfaceState::Rejected | SurfaceState::Released
             )
+    }
+
+    /// The ticks the window drew its motion tracks at, in this slot and in
+    /// those it replaced.
+    fn track_ticks(&self, sender: &RasterSender) -> flui_layer::TrackTicks {
+        let status = sender.slot_status(self.slot);
+        self.ticks_before
+            .and(status.map_or_default(|status| status.ticks))
     }
 
     /// Whether the window's pace, rather than its next frame, brings its

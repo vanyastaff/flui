@@ -148,11 +148,6 @@ pub struct PipelineOwner {
     /// frames.
     local_drained: Vec<super::local_invalidation::DrainedMarks>,
 
-    /// The UI runtime's text context, lent to every measurement in this
-    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0416 §3).
-    /// A constructor argument: no pipeline exists without one.
-    text: crate::pipeline::TextContextHandle,
-
     /// The nodes that measured through `text` since the font collection
     /// last changed: the ones [`Self::apply_font_change`] lays out again.
     text_measurers: crate::pipeline::NodeRecord,
@@ -452,6 +447,12 @@ pub struct PipelineOwner {
     /// `testing`.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) probes: crate::testing::ProbeTotals,
+
+    /// The UI runtime's text context, lent to every measurement in this
+    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0416 §3).
+    /// A constructor argument: no pipeline exists without one. Last to go: it trims the
+    /// context, to which the render objects above give their texts back first.
+    text: super::text_context::PipelineText,
 }
 
 impl std::fmt::Debug for PipelineOwner {

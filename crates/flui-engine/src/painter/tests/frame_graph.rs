@@ -500,7 +500,6 @@ fn item_kind(item: &DrawItem) -> &'static str {
         DrawItem::AdvancedShape(_) => "AdvancedShape",
         DrawItem::PathShadow(_) => "PathShadow",
         DrawItem::Filter(_) => "Filter",
-        DrawItem::ShaderFill(_) => "ShaderFill",
         DrawItem::Spatial(_) => "Spatial",
     }
 }

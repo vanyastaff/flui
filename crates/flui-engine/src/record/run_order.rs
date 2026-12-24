@@ -40,7 +40,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 14;
+const KINDS: usize = 15;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -129,22 +129,35 @@ impl PlacedBoxes {
 pub(crate) struct RunOrder {
     boxes: PlacedBoxes,
     copies: copies::CopyOrder,
+    /// The boxes of one run's draws.
+    drawn: Vec<PixelBox>,
+    /// Leaves [`Self::uncut_held_draws`] out.
+    #[cfg(test)]
+    pub(crate) keeps_every_slot: bool,
 }
 
 impl RunOrder {
-    /// Joins each run of `segment` with the last run of its kind where one of
-    /// the two meets none of the runs drawn between them, so the segment draws
-    /// the same pixels in fewer runs.
-    pub(crate) fn join(&mut self, segment: &mut DrawSegment) {
+    /// Has the draws of `segment` that their clip holds whole name no slot
+    /// ([`DrawSegment::uncut_held_draws`]), while each run is still under one chain.
+    pub(crate) fn uncut_held_draws(&mut self, segment: &mut DrawSegment) {
         debug_assert!(
             segment
                 .runs
                 .iter()
-                .all(|run| run.clip.form() != ClipForm::Slot
-                    || matches!(run.kind, DrawRun::Shadow(_))
-                    || segment.draws_carry_a_slot(&run.kind)),
+                .all(|run| !has_a_slot(run) || segment.draws_carry_a_slot(&run.kind)),
             "BUG: a draw recorded under a chain of the form Slot carries it"
         );
+        #[cfg(test)]
+        if self.keeps_every_slot {
+            return;
+        }
+        segment.uncut_held_draws(&mut self.drawn);
+    }
+
+    /// Joins each run of `segment` with the last run of its kind where one of
+    /// the two meets none of the runs drawn between them, so the segment draws
+    /// the same pixels in fewer runs.
+    pub(crate) fn join(&mut self, segment: &mut DrawSegment) {
         if !repeats_a_kind(&segment.runs) {
             return;
         }
@@ -245,6 +258,7 @@ fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
     first.reach_further(Some(ink));
     if let Some(clip) = slot {
         first.clip = clip;
+        first.uncut = false;
     }
 }
 
@@ -271,6 +285,7 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::ExternalImage(_) => 11,
         DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 12,
         DrawRun::PathTiles(_) => 13,
+        DrawRun::ShaderFill(_) => 14,
     }
 }
 
@@ -294,6 +309,9 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
             .iter()
             .all(|draw| draw.mode == BlendMode::SrcOver && draw.filter.is_none()),
+        DrawRun::ShaderFill(range) => segment.shader_fills[range.clone()]
+            .iter()
+            .all(|fill| fill.blend == BlendMode::SrcOver && !fill.is_mask()),
         DrawRun::Rect(_)
         | DrawRun::EllipticalRect(_)
         | DrawRun::Circle(_)
@@ -307,11 +325,13 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
 
 /// Whether `next` can extend `last`, a run of its kind: the instances after its
 /// own, and no more single-coverage steps than one pass can count
-/// (ADR-0481 §2).
+/// (ADR-0481 §2). The fills of shaders that take a step share no pass with
+/// those that take none ([`FillPass`](super::command_ir::FillPass)).
 fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
+    let [before, after] = [last, next].map(|run| run.single_coverage_steps);
     last.kind.range().end == next.kind.range().start
-        && usize::from(last.single_coverage_steps) + usize::from(next.single_coverage_steps)
-            <= SingleCoverage::MAX_STEPS_PER_PASS
+        && usize::from(before) + usize::from(after) <= SingleCoverage::MAX_STEPS_PER_PASS
+        && (!matches!(next.kind, DrawRun::ShaderFill(_)) || (before > 0) == (after > 0))
 }
 
 /// Whether one run can hold the draws of both: under one chain, or each under
@@ -319,17 +339,14 @@ fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
 /// The run then holds the chain of a draw with a slot, if it has one, which
 /// says that its draws are asked for theirs.
 fn cut_alike(segment: &DrawSegment, last: &RecordedRun, next: &RecordedRun) -> bool {
-    let in_its_draws = |run: &RecordedRun| match run.clip.form_through(segment.attachment_to_root) {
-        ClipForm::Unclipped | ClipForm::Scissor => true,
-        // A shadow has no slot.
-        ClipForm::Slot => !matches!(run.kind, DrawRun::Shadow(_)),
-        ClipForm::Mask => false,
-    };
+    let in_its_draws =
+        |run: &RecordedRun| run.clip.form_through(segment.attachment_to_root) != ClipForm::Mask;
     last.clip == next.clip || (in_its_draws(last) && in_its_draws(next))
 }
 
+/// Whether a draw of `run` may name a slot.
 fn has_a_slot(run: &RecordedRun) -> bool {
-    run.clip.form() == ClipForm::Slot
+    run.clip.form() == ClipForm::Slot && !run.uncut
 }
 
 #[cfg(test)]

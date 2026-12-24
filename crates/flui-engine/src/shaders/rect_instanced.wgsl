@@ -61,6 +61,7 @@ struct VertexOutput {
     @location(5) @interpolate(flat) clip_id: u32,
     @location(6) @interpolate(flat) shape_flags: u32,
     @location(7) @interpolate(flat) stroke_width: f32,
+    @location(8) clip_place: vec2<f32>,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -147,6 +148,7 @@ fn vs_main(
     out.corner_radii = instance.corner_radii;
     // world_pos is the device-pixel position, used by the SDF clip test.
     out.world_pos = device_pos;
+    out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.clip_id = instance.clip_id;
     out.shape_flags = instance.shape_flags;
     out.stroke_width = instance.stroke_width;
@@ -165,10 +167,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let is_superellipse = (in.shape_flags & RECT_FLAG_SUPERELLIPSE) != 0u;
     let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
     let band = in.stroke_width > 0.0;
-    // Screen derivatives and clip evaluation run first in uniform control flow,
-    // before branching on `aliased`, `band` or `is_superellipse`.
+    // Screen derivatives are taken in uniform control flow, before branching on
+    // `aliased`, `band` or `is_superellipse`.
     let derivatives = screenDerivatives(p);
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
 
     let half_raw = in.rect_size * 0.5;
     var alpha = 0.0;

@@ -82,12 +82,7 @@ impl ParagraphLayout {
         let stand = as_high
             && (self.alignment.is_none()
                 || alignment_width.to_bits() == self.alignment_width.to_bits());
-        // Lines nothing cuts to the box are broken at none where the text does not wrap.
-        let width = if self.wrap || self.cutting.is_some() {
-            box_width
-        } else {
-            f32::MAX
-        };
+        let width = self.broken_at(box_width);
         if stand && self.stable_widths.move_to(width) {
             self.alignment_width = alignment_width;
             return Moved::Nothing;
@@ -107,6 +102,22 @@ impl ParagraphLayout {
         } else {
             Moved::Unknown
         }
+    }
+
+    /// The width a box `box_width` wide breaks the lines at: none where the text does not wrap, but
+    /// for lines that are cut to the box.
+    fn broken_at(&self, box_width: f32) -> f32 {
+        if self.wrap || self.cutting.is_some() {
+            box_width
+        } else {
+            f32::MAX
+        }
+    }
+
+    /// Whether a box `max_width` wide is known to end the lines where they end now.
+    pub(in crate::parley_text) fn lines_stand_at(&self, max_width: Option<f32>) -> bool {
+        let width = self.broken_at(break_width(max_width));
+        self.stable_widths.holds(width) || self.widths_it_fits(width).is_some()
     }
 
     /// The widths at which every line ends at a hard break as it does now, `width` among them;
@@ -209,9 +220,7 @@ impl ParagraphLayout {
             None if self.dropped => trim_hard_breaks(text, lines.text_end),
             None => text.len(),
         };
-        self.painting = None;
-        self.placed = OnceLock::new();
-        self.line_layouts = OnceLock::new();
+        self.forget_lines();
     }
 
     /// Where the lines may end. The first width that moves the lines of a shaping reads
@@ -270,6 +279,8 @@ impl ParagraphLayout {
         }
         shaping.lines_moved(parted);
         self.counted = None;
+        // The shaping is its own now, whoever shared it.
+        self.lent = None;
     }
 
     /// The layout that holds the paragraph's lines, for what reads where they

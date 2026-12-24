@@ -10,12 +10,13 @@ use flui_layer::DamageRect;
 use smallvec::SmallVec;
 
 use super::clip_stretch::{ClipStretch, clip_stretches};
-use super::run_clip::run_clip;
+use super::run_clip::{reads_a_mask, run_clip};
 use super::{
-    DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, OpenPass, ScissorRect,
+    DrawRun, DrawSegment, GpuResources, GradientKind, MeshBuffers, OpenPass, ScissorRect,
     coverage::{image_needs_portable, run_needs_portable},
     path_meshes::{PreparedResidentMeshes, PreparedTess},
     scissor_texels,
+    shader_fills::{PreparedFill, keeps_coverage_apart},
 };
 use crate::{
     device::{
@@ -28,7 +29,7 @@ use crate::{
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
-        command_ir::{PathFill, RecordedRun, ResidentMeshDraw, spans_within},
+        command_ir::{FillPass, PathFill, RecordedRun, ResidentMeshDraw, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
         instancing::GlyphInstance,
     },
@@ -105,7 +106,10 @@ pub(super) struct PreparedSegment<'a> {
     cached_images: Option<&'a super::PreparedCachedImages>,
     external_images_buffer: Option<&'a wgpu::Buffer>,
     pub(super) buffers: &'a [Option<wgpu::Buffer>; 9],
-    pub(super) gradient_mesh: Option<&'a super::GradientMesh>,
+    pub(super) gradient_mesh: Option<&'a MeshBuffers>,
+    pub(super) textured_mesh: Option<&'a MeshBuffers>,
+    /// What each fill of a shader binds, by its place in the segment.
+    pub(super) shader_fills: &'a [PreparedFill],
     pub(super) stop_binding: Option<&'a wgpu::BindGroup>,
     /// The glyph atlas and the stops in one group, for a segment that draws
     /// glyphs in gradients.
@@ -152,7 +156,7 @@ impl PreparedSegment<'_> {
 struct RootClips {
     /// One a run once `resolved`; none for a segment that reads no mask.
     bindings: Vec<wgpu::BindGroup>,
-    /// Whether a run reads a coverage mask ([`ClipForm::Mask`]).
+    /// Whether a run reads a coverage mask ([`reads_a_mask`]).
     masked: bool,
     resolved: bool,
 }
@@ -167,7 +171,7 @@ impl RootClips {
         bindings.clear();
         Self {
             bindings,
-            masked: reads_a_mask(device, segment, &segment.runs),
+            masked: (segment.runs.iter()).any(|run| reads_a_mask(device, segment, run)),
             resolved: false,
         }
     }
@@ -177,12 +181,6 @@ impl RootClips {
     fn per_run_from(&self, run: usize) -> Option<&[wgpu::BindGroup]> {
         self.masked.then(|| &self.bindings[run..])
     }
-}
-
-/// Whether one of `runs` is cut by a coverage mask.
-fn reads_a_mask(device: &wgpu::Device, segment: &DrawSegment, runs: &[RecordedRun]) -> bool {
-    runs.iter()
-        .any(|run| run_clip(device, segment, run) == ClipForm::Mask)
 }
 
 /// One distinct clip a segment's runs read a mask for: the attachment pixels
@@ -752,9 +750,10 @@ mod gradient_ramp_tests {
 }
 
 /// The run after the last that the ordered pass opened at `start` draws: the
-/// first run from `start` on that takes the portable isolation, a cached
-/// image run the pass cannot draw (its images unprepared or filtered), or a
-/// run whose `SingleCoverage::Required` draws would push the pass past
+/// first run from `start` on that is drawn in passes of its own, a cached
+/// image run the pass cannot draw (its images unprepared or filtered), one
+/// that asks for another kind of pass than those before it ([`PassKind`]), or
+/// a run whose `SingleCoverage::Required` draws would push the pass past
 /// `u16::MAX` (`65_535`) depth steps (ADR-0481 §2).
 pub(crate) fn pass_end(
     device: &wgpu::Device,
@@ -763,6 +762,7 @@ pub(crate) fn pass_end(
     cached_images_prepared: bool,
 ) -> usize {
     let mut steps = 0_usize;
+    let mut pass = PassKind::Any;
     for (offset, run) in segment.runs[start..].iter().enumerate() {
         let is_barrier = super::coverage::run_needs_portable(device, segment, run)
             || matches!(&run.kind, DrawRun::CachedImage(range)
@@ -773,13 +773,62 @@ pub(crate) fn pass_end(
         if is_barrier {
             return start + offset;
         }
+        let asked = PassKind::of(segment, run);
         let run_steps = usize::from(run.single_coverage_steps);
-        if offset > 0 && steps.saturating_add(run_steps) > SingleCoverage::MAX_STEPS_PER_PASS {
+        let another = if offset == 0 {
+            Some(asked)
+        } else {
+            pass.beside(asked)
+                .filter(|_| steps + run_steps <= SingleCoverage::MAX_STEPS_PER_PASS)
+        };
+        let Some(both) = another else {
             return start + offset;
-        }
-        steps = steps.saturating_add(run_steps);
+        };
+        pass = both;
+        steps += run_steps;
     }
     segment.runs.len()
+}
+
+/// The kind of pass a run asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PassKind {
+    /// Any: its pipelines are there for one sample and for four.
+    Any,
+    /// Four samples, or a step of a depth attachment, for the edges of
+    /// triangles.
+    Edges,
+    /// One sample and no depth attachment, for the fills of shaders
+    /// ([`FillPass::Shared`]).
+    Fills,
+    /// One sample and a depth attachment, for the strokes of shaders
+    /// ([`FillPass::Stepped`]) and for nothing beside them.
+    SteppedFills,
+}
+
+impl PassKind {
+    fn of(segment: &DrawSegment, run: &RecordedRun) -> Self {
+        match segment.fill_pass(&run.kind) {
+            Some(FillPass::Stepped) => Self::SteppedFills,
+            Some(FillPass::Shared | FillPass::Own) => Self::Fills,
+            None if run.single_coverage_steps > 0
+                || segment.run_draws_tessellated_edges(&run.kind) =>
+            {
+                Self::Edges
+            }
+            None => Self::Any,
+        }
+    }
+
+    /// The kind of a pass that serves both; `None` where none does.
+    fn beside(self, next: Self) -> Option<Self> {
+        match (self, next) {
+            (kind, same) if kind == same => Some(kind),
+            (Self::SteppedFills, _) | (_, Self::SteppedFills) => None,
+            (Self::Any, kind) | (kind, Self::Any) => Some(kind),
+            _ => None,
+        }
+    }
 }
 
 /// The shader of a gradient `run` and the place of its instances among
@@ -833,7 +882,7 @@ fn check_coverage_blends(
         Ok(())
     };
     for run in &segment.runs {
-        let antialiased = run.clip.has_antialias();
+        let antialiased = run.is_cut_smoothly();
         match &run.kind {
             DrawRun::CachedImage(range) if antialiased => {
                 for draw in &segment.cached_images[range.clone()] {
@@ -855,6 +904,11 @@ fn check_coverage_blends(
             // A fill is recorded as tiles only under a mode its coverage
             // folds into (`DrawBatcher::draw_path`).
             DrawRun::PathTiles(_) => {}
+            DrawRun::ShaderFill(range) => {
+                for fill in &segment.shader_fills[range.clone()] {
+                    check(fill.blend, keeps_coverage_apart(fill))?;
+                }
+            }
             gradient => {
                 for (_, span) in segment.gradient_spans(gradient) {
                     check(span.blend, needs_portable(device, span.blend))?;
@@ -917,7 +971,8 @@ impl GpuReplay {
         let tess = self.prepare_tessellated_geometry(segment, ctx)?;
         let resident_meshes =
             self.prepare_resident_meshes(segment, (stop_binding.as_ref(), base_stop), ctx)?;
-        let gradient_mesh = GradientMesh::prepare(segment, ctx);
+        let gradient_mesh = MeshBuffers::of_gradients(segment, ctx);
+        let textured_mesh = MeshBuffers::textured(segment, ctx);
         let external_images_buffer = self.prepare_segment_external_images(segment, ctx)?;
         let has_inline_cached_images = segment.runs.iter().any(|run| match &run.kind {
             DrawRun::CachedImage(range) => {
@@ -942,6 +997,7 @@ impl GpuReplay {
                 &ctx.pipelines.clip_table_bind_group_layout,
             )
         };
+        let shader_fills = self.prepare_shader_fills(segment, ctx)?;
         let inputs = PreparedSegment {
             segment,
             tess: tess.as_ref(),
@@ -951,6 +1007,8 @@ impl GpuReplay {
             external_images_buffer: external_images_buffer.as_ref(),
             buffers: &buffers,
             gradient_mesh: gradient_mesh.as_ref(),
+            textured_mesh: textured_mesh.as_ref(),
+            shader_fills: &shader_fills,
             stop_binding: stop_binding.as_ref(),
             glyph_gradient_binding: glyph_gradient_binding.as_ref(),
             effective_clip_table: &effective_clip_table,
@@ -961,6 +1019,7 @@ impl GpuReplay {
             std::mem::take(&mut self.clips.segment_bindings),
         );
         let flushed = self.flush_prepared_runs(&inputs, &mut root, ctx, target, initial_load);
+        self.finish_shader_fills(shader_fills);
         let masked = root.masked;
         root.bindings.clear();
         self.clips.segment_bindings = root.bindings;
@@ -1260,7 +1319,7 @@ impl GpuReplay {
 
     /// The clip binding of each run of `runs_range` for the current
     /// `self.attachment_origin` and `ctx.viewport_size`. Each distinct clip
-    /// whose runs read a mask ([`run_clip`]) is resolved once, over the union
+    /// whose runs read a mask ([`reads_a_mask`]) is resolved once, over the union
     /// of their [`MaskFootprint`]s; every other run draws with none.
     fn compile_run_bindings(
         &mut self,
@@ -1293,7 +1352,7 @@ impl GpuReplay {
                     })?;
             }
             for run in runs {
-                if run_clip(ctx.device, segment, run) != ClipForm::Mask {
+                if !reads_a_mask(ctx.device, segment, run) {
                     continue;
                 }
                 let footprint = MaskFootprint::from_run(
@@ -1306,7 +1365,7 @@ impl GpuReplay {
                 used.footprint = MaskFootprint::union(used.footprint, footprint);
             }
             for run in runs {
-                if run_clip(ctx.device, segment, run) != ClipForm::Mask {
+                if !reads_a_mask(ctx.device, segment, run) {
                     out.push(self.prepare_unclipped_binding(
                         ctx.device,
                         ctx.pipelines,
@@ -1533,7 +1592,7 @@ impl GpuReplay {
     ) -> Result<()> {
         out.clear();
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
-        if reads_a_mask(ctx.device, segment, &segment.runs[runs.clone()]) {
+        if (segment.runs[runs.clone()].iter()).any(|run| reads_a_mask(ctx.device, segment, run)) {
             self.compile_run_bindings(segment, runs, ctx, out)?;
             if let Some(first) = out.first() {
                 self.viewport_bind_group = first.clone();
@@ -1597,6 +1656,11 @@ impl GpuReplay {
                         self.replay_resident_meshes(segment, range.clone(), tiles, &mut open);
                         state = QuadReplayState::default();
                     }
+                }
+                DrawRun::ShaderFill(range) => {
+                    self.replay_shader_fills(inputs, range.clone(), &mut open);
+                    // A fill binds what is its own at every slot but the clip's.
+                    state = QuadReplayState::default();
                 }
                 DrawRun::CachedImage(range) => {
                     if let Some(images) = cached_images {
@@ -1731,7 +1795,10 @@ impl GpuReplay {
                 r,
             ),
             (DrawRun::Arc(r), _) => (RunPipeline::Arc, &segment.arc_scissors, r),
-            (DrawRun::Shadow(r), _) => (RunPipeline::Shadow, &segment.shadow_scissors, r),
+            (DrawRun::Shadow(r), true) => {
+                (RunPipeline::ShadowUnclipped, &segment.shadow_scissors, r)
+            }
+            (DrawRun::Shadow(r), false) => (RunPipeline::Shadow, &segment.shadow_scissors, r),
             (DrawRun::Glyph(r), true) => (RunPipeline::GlyphUnclipped, &segment.glyph_scissors, r),
             (DrawRun::Glyph(r), false) => (RunPipeline::Glyph, &segment.glyph_scissors, r),
             (DrawRun::GradientGlyph(r), _) => {
@@ -1746,7 +1813,7 @@ impl GpuReplay {
             state.gradient_pipeline = None;
         }
         let target_family = match (run, unclipped) {
-            (DrawRun::Rect(_) | DrawRun::Circle(_), false)
+            (DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Shadow(_), false)
             | (DrawRun::Arc(_) | DrawRun::EllipticalRect(_), _) => Some(1),
             (DrawRun::Glyph(_), false) => Some(2),
             (DrawRun::GradientGlyph(_), _) => Some(5),
