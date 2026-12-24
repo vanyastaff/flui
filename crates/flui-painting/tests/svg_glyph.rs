@@ -484,27 +484,25 @@ pub(crate) fn a_vector_colour_glyph_keeps_its_subpixel_offset() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// A glyph of 1 000 paths converts within one 60 Hz frame in the test
-/// profile, the best of seven conversions, each in a registry that has not
-/// read it. This guards against a regression of an order of magnitude on a
-/// CI runner that runs every other test beside it; the bar ADR-0476 sets is
-/// the release figure the `svg_glyph_convert` bench measures for the same
-/// glyph.
-pub(crate) fn an_svg_glyph_converts_within_its_budget() {
-    let font = Arc::new(svg_paths_font(1_000)) as FontBytes;
-    let mut best = Duration::MAX;
+/// A glyph of ten times the paths takes about ten times as long to convert, the best of seven
+/// conversions of each, taken in turn so that a busy machine slows both. The bar is a third of the way
+/// to what work quadratic in the paths would take. How long one takes is the `svg_glyph_convert` bench's
+/// to say (ADR-0476).
+pub(crate) fn an_svg_glyph_converts_in_time_linear_in_its_paths() {
+    let mut few = (Arc::new(svg_paths_font(100)) as FontBytes, Duration::MAX);
+    let mut many = (Arc::new(svg_paths_font(1_000)) as FontBytes, Duration::MAX);
     for _ in 0..7 {
-        let mut registry = FontRegistry::new();
-        registry
-            .register_face(FACE, Arc::clone(&font))
-            .expect("the generated font is a face");
-        let started = Instant::now();
-        let colour = registry.is_color_glyph(FACE, 1);
-        best = best.min(started.elapsed());
-        assert!(colour, "the glyph converts");
+        for (font, best) in [&mut few, &mut many] {
+            let mut registry = FontRegistry::new();
+            registry
+                .register_face(FACE, Arc::clone(font))
+                .expect("the generated font is a face");
+            let started = Instant::now();
+            let colour = registry.is_color_glyph(FACE, 1);
+            *best = (*best).min(started.elapsed());
+            assert!(colour, "the glyph converts");
+        }
     }
-    assert!(
-        best < Duration::from_millis(16),
-        "the best conversion took {best:?}"
-    );
+    let (few, many) = (few.1, many.1);
+    assert!(many < few * 33, "100 paths took {few:?}, 1 000 {many:?}");
 }

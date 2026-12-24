@@ -220,7 +220,7 @@ pub(crate) enum SvgGlyphRefusal { TooLarge, Malformed, TooComplex, Unsupported(S
 | A refused glyph in a frame, and the frame after | counted 1, then 0 | `a_refused_svg_glyph_draws_its_outline_and_is_reported_once` |
 | A face with an SVG glyph and a strike | SVG drawn, subpixel bin kept | `a_vector_colour_glyph_keeps_its_subpixel_offset` |
 | Conversion of a 1 000-path glyph in the release profile | under 2 ms; 1.1 ms measured on a 32-core Windows host | the `svg_glyph_convert` bench |
-| The same conversion in the test profile on a loaded CI runner, a guard against a regression of an order of magnitude | within one 60 Hz frame (16 ms), best of 7 | `an_svg_glyph_converts_within_its_budget` |
+| Conversion of a glyph of 1 000 paths beside one of 100, in the test profile | at most 33 times as long, the best of 7 of each: linear work takes 10 times, quadratic 100 | `an_svg_glyph_converts_in_time_linear_in_its_paths` |
 
 ### Consequences
 
