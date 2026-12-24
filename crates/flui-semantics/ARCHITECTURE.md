@@ -431,8 +431,11 @@ labels an assistive technology offers them under, and `ActionName::Command` name
 It takes the route a screen reader's choice takes (`ActionData::CustomAction` with the node's own id), so a
 row that a swipe archives is archived for an agent by the same binding, with no gesture to aim. A gate that
 says no takes the label out of the list, and a label that is not in it is refused as `action_unsupported`
-before any handler runs. Two commands of one label are listed twice and refused by it, since whoever reads
-them cannot tell which is which. No id is on the wire: it says something to one run alone
+before any handler runs. Two commands of one label are listed twice and refused as `ambiguous`, since whoever
+reads them cannot tell which is which. No id is on the wire: it says something to one run alone. A node that
+is nothing else, with no role and no label, is a `Group` while it offers one (`resolve_role`): the filter
+leaves a `GenericContainer` out, and nobody would be offered what it has. With its last command it is looked
+through again, and a request for it then is refused as one of an element that is gone
 (`a_command_is_read_and_done_by_its_label` in `src/agent/tests.rs`; `commands.rs` in the driver's tests).
 
 **Test.** `every_wire_action_routes_to_a_semantics_action` (one row per `ActionName::ALL`) in
@@ -767,8 +770,8 @@ adapter and desktop sources, and checked to cover every role FLUI publishes),
 `read_honours_max_depth_and_max_nodes_and_says_truncated`,
 `a_read_tree_round_trips_through_json`, `a_read_carries_the_heading_level_the_selection_and_the_context_menu`
 and `a_changed_level_or_selection_is_a_change_of_state`. `every_wire_action_routes_to_a_semantics_action` pins
-`semantics_action_for_wire` to the Windows adapter's route row by row, and `show_context_menu`, which
-that adapter does not route, to AccessKit's `ShowContextMenu`.
+`semantics_action_for_wire` to the Windows adapter's route row by row, and `show_context_menu` and `command`, which
+that adapter does not route, to AccessKit's `ShowContextMenu` and `CustomAction`.
 
 
 ### The coverage matrix reads every attribute back through `accesskit_consumer`

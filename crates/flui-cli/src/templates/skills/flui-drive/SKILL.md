@@ -64,8 +64,8 @@ application does and survives the application restarting.
 13. Before you call a change done, `app_explore` uses the application as nobody planned to, 30 seconds unless
    `seconds` says otherwise, and answers with what breaks, the steps to it and a Rust test that takes them.
    Keep that test: it fails until the failure is mended. Then ask again, for what comes after it. It starts
-   processes of its own from the sources as they are now, and does what the buttons do: name in `avoid` what
-   must not be pressed.
+   processes of its own from the sources as they are now, and does what the buttons and the `commands` do:
+   name in `avoid` what must not be done, a command as a button of its label.
 
 ## Rules
 

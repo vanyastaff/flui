@@ -266,10 +266,11 @@ impl LeftAlone {
     }
 }
 
-/// Whether `avoid` takes what would show the command `label`: the button or the entry of a menu named by it.
+/// Whether `avoid` takes what would show the command `label`: the button, link or menu entry named by it.
 /// A menu that is closed is in no tree, and its commands are offered all the same.
 fn is_avoided_as_shown(label: &str, element: ElementId, avoid: &dyn Fn(&Node) -> bool) -> bool {
-    [Role::Button, Role::MenuItem].into_iter().any(|role| {
+    let roles = [Role::Button, Role::Link, Role::MenuItem];
+    roles.into_iter().any(|role| {
         let mut shown = Node::new(element, role, role.name());
         shown.name = Some(label.to_owned());
         avoid(&shown)
@@ -364,8 +365,12 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Sh
         if node.disabled || !shown || is_left_alone {
             continue;
         }
+        // Of two under one label neither can be asked for.
+        let is_alone =
+            |label: &String| node.commands.iter().filter(|other| *other == label).count() == 1;
         for (nth, label) in node.commands.iter().enumerate() {
-            if left_alone.is_none_or(|left| !left.takes_command(node.id, label)) {
+            if is_alone(label) && left_alone.is_none_or(|left| !left.takes_command(node.id, label))
+            {
                 let called = (!in_row).then(|| without_digits(label));
                 let weight = share(mix.command, node.commands.len());
                 offers.join(on, Offered::Command { nth, called }, weight);
@@ -660,6 +665,36 @@ mod tests {
             few.iter()
                 .map(|(of, _)| of)
                 .eq(many.iter().map(|(of, _)| of))
+        );
+    }
+
+    /// A command of a row is one move on all of them, as a button is. Off a row it is told by its label.
+    #[test]
+    fn the_commands_of_the_rows_are_alike() {
+        let with = |role: Role, commands: &[&str]| {
+            let mut node = node(role, "");
+            node.commands = commands.iter().map(|&label| label.to_owned()).collect();
+            Preorder::leaf(node)
+        };
+        let offered = |shown: Shown| -> Vec<usize> {
+            let offers = shown.offers.into_iter();
+            let commands = offers.filter(|offer| matches!(offer.act, Offered::Command { .. }));
+            commands.map(|offer| offer.elements.len()).collect()
+        };
+        let window = || node(Role::Window, "");
+        let rows = [["Archive Ann", "Mute Ann"], ["Archive Bo", "Mute Bo"]];
+        let rows = rows.map(|commands| with(Role::ListItem, &commands));
+        let list = Preorder::under(node(Role::List, ""), rows);
+        assert_eq!(offered(shown(Preorder::under(window(), [list]))), [2, 2]);
+
+        let groups = ["Undo", "Redo", "Undo"].map(|label| with(Role::Group, &[label]));
+        assert_eq!(offered(shown(Preorder::under(window(), groups))), [2, 1]);
+
+        let twice = with(Role::Group, &["Mute", "Pin", "Mute"]);
+        assert_eq!(
+            offered(shown(Preorder::under(window(), [twice]))),
+            [1],
+            "neither of the two is offered"
         );
     }
 

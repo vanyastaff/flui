@@ -97,6 +97,12 @@ pub(crate) enum AgentError {
         /// The element addressed.
         element: ElementId,
     },
+    /// The element offers several commands of the label asked for, which nothing on the wire tells apart.
+    #[error("element {element} offers several commands of that label")]
+    CommandAmbiguous {
+        /// The element addressed.
+        element: ElementId,
+    },
     /// The element refuses interaction.
     #[error("element {element} is disabled")]
     Disabled {
@@ -346,7 +352,7 @@ impl AgentError {
             Self::Disabled { .. } => ErrorCode::Disabled,
             Self::InvalidArgument { .. } | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
             Self::NoMatch | Self::ScrollEnded => ErrorCode::NotFound,
-            Self::Ambiguous { .. } => ErrorCode::Ambiguous,
+            Self::Ambiguous { .. } | Self::CommandAmbiguous { .. } => ErrorCode::Ambiguous,
             Self::NotSupported { .. } => ErrorCode::NotSupported,
             Self::Malformed
             | Self::HandlerPanicked { .. }
@@ -399,6 +405,7 @@ impl AgentError {
             Self::NodeNotFound { element, .. }
             | Self::ActionUnsupported { element, .. }
             | Self::CommandUnsupported { element }
+            | Self::CommandAmbiguous { element }
             | Self::Disabled { element }
             | Self::HandlerPanicked { element }
             | Self::ResolvePanicked { element }
@@ -493,6 +500,7 @@ impl AgentError {
                 Self::ActionUnsupported { element, action }
             }
             WireActionError::CommandUnsupported { element } => Self::CommandUnsupported { element },
+            WireActionError::CommandAmbiguous { element } => Self::CommandAmbiguous { element },
             WireActionError::InvalidArgument { reason } => Self::InvalidArgument { reason },
             _ => Self::Malformed,
         }

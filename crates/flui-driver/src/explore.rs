@@ -275,8 +275,11 @@ impl<'a> Explore<'a> {
     /// Leave alone what `avoid` takes, and all within it: a button that signs out, a link out of the app.
     /// No pointer is aimed at it, or lands on it by way of what holds it; nothing is tapped twice, as the
     /// second tap falls on whatever the first brought up; and while it holds the focus no key is pressed
-    /// but `Tab`. No command is done of an element that holds it, nor one that `avoid` takes a button or an
-    /// entry of a menu of that name for.
+    /// but `Tab`. No command is done of an element that holds it.
+    ///
+    /// A command has a label and nothing else: it is left alone where `avoid` takes a button, a link or an entry
+    /// of a menu of that name, for a closed menu is in no tree and its commands are offered all the same. One
+    /// that is told by an identifier alone is not known there: name it too.
     ///
     /// It is looked for before every step and at each frame that waits for its element, in what the app shows
     /// then, those that shorten a failure or [replay](Self::replay) one among them: a step that would reach

@@ -12,7 +12,7 @@ use flui_protocol::tree::WindowId;
 use flui_protocol::verdict::Verdict;
 use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::wait::{Condition, Expectation, WaitEnd};
-use flui_protocol::wire::Checked;
+use flui_protocol::wire::{ActionName, Checked};
 use serde_json::Value;
 
 use super::format::Privacy;
@@ -806,7 +806,10 @@ fn gesture(
         _ if method == method::ElementScrollIntoView::NAME && only(&[]) => {
             "scroll_into_view()".to_owned()
         }
-        _ if method == method::ElementPerformAction::NAME && only(&["action", "command"]) => {
+        _ if method == method::ElementPerformAction::NAME
+            && only(&["action", "command"])
+            && fields.get("action")?.as_str()? == ActionName::Command.name() =>
+        {
             format!("command({:?})", fields.get("command")?.as_str()?)
         }
         _ if method == method::ElementTypeText::NAME && only(&["text", "mode"]) => {

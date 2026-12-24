@@ -94,7 +94,7 @@ fn published_role(role: SemanticsRole, label: bool) -> accesskit::Role {
         label: label.then(|| "label".into()),
         ..Default::default()
     };
-    resolve_role(&attrs)
+    resolve_role(&attrs, 0)
 }
 
 /// ADR-0095's "Mapping pinned": every semantics role reads as a wire role
@@ -811,6 +811,11 @@ fn a_command_is_read_and_done_by_its_label() {
     f.add(Some(root), 5, |c| {
         c.add_custom_action("Undo", says("undo"));
     });
+    // Where it offers nothing it is looked through.
+    f.add(Some(root), 6, |c| {
+        c.add_custom_action("Redo", says("redo"));
+        c.set_blocks_user_actions(true);
+    });
 
     let alice = f.only(e(2));
     assert_eq!(
@@ -852,7 +857,14 @@ fn a_command_is_read_and_done_by_its_label() {
             "{request:?}: {answer:?}"
         );
     };
-    refused(ActionRequest::command(e(2), "Mute"));
+    assert_eq!(
+        asked(e(2), "Mute"),
+        Err(WireActionError::CommandAmbiguous { element: e(2) })
+    );
+    assert_eq!(
+        asked(e(6), "Redo"),
+        Err(WireActionError::NotFound { element: e(6) })
+    );
     refused(ActionRequest::new(e(2), ActionName::Command));
     let mut both = ActionRequest::command(e(2), "Archive Alice");
     both.value = Some("now".to_owned());
@@ -1254,18 +1266,19 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
 }
 
 /// A heading whose level changed, and a node of no selection role whose selection changed, are
-/// reported as a change of state.
+/// reported as a change of state, and a command that came as one of its actions.
 #[test]
 fn a_changed_level_or_selection_is_a_change_of_state() {
     use crate::properties::HeadingLevel;
     use flui_protocol::snapshot::ChangedField;
 
     type Configure = fn(&mut SemanticsConfiguration);
-    let rows: [(&str, Configure, Configure); 2] = [
+    let rows: [(&str, Configure, Configure, ChangedField); 3] = [
         (
             "a heading's level",
             |c| c.set_heading_level(HeadingLevel::H1),
             |c| c.set_heading_level(HeadingLevel::H2),
+            ChangedField::State,
         ),
         (
             "a label's selection",
@@ -1277,9 +1290,19 @@ fn a_changed_level_or_selection_is_a_change_of_state() {
                 c.set_label("Home");
                 c.set_selected(true);
             },
+            ChangedField::State,
+        ),
+        (
+            "what a row offers",
+            |c| c.set_label("Alice"),
+            |c| {
+                c.set_label("Alice");
+                c.add_custom_action("Archive", noop());
+            },
+            ChangedField::Actions,
         ),
     ];
-    for (name, before, after) in rows {
+    for (name, before, after, field) in rows {
         let snapshot = |configure: Configure| {
             let mut f = Fixture::new();
             let root = f.add(None, 1, |_| {});
@@ -1294,7 +1317,7 @@ fn a_changed_level_or_selection_is_a_change_of_state() {
             .iter()
             .map(|change| (change.node.id, change.changed.clone()))
             .collect();
-        assert_eq!(changed, [(e(2), vec![ChangedField::State])], "{name}");
+        assert_eq!(changed, [(e(2), vec![field])], "{name}");
     }
 }
 

@@ -146,6 +146,12 @@ pub enum WireActionError {
         /// The element the action addressed.
         element: ElementId,
     },
+    /// The element offers several commands of the label asked for, which nothing on the wire tells apart.
+    #[error("element {element} offers several commands of that label")]
+    CommandAmbiguous {
+        /// The element the action addressed.
+        element: ElementId,
+    },
     /// A value or a command's label that is missing, is no such thing or is given to another action.
     #[error("{reason}")]
     InvalidArgument {
@@ -163,8 +169,8 @@ pub enum WireActionError {
 /// routes to a click-only node's click handler (mapping decision 5);
 /// `set_value` sets text, or the number on a numeric node without a text value
 /// ([`SemanticsOwner::resolve_wire_action`]); `scroll_into_view` is
-/// `ScrollIntoView`; `show_context_menu`, which UI Automation offers no pattern
-/// for, is `ShowContextMenu`.
+/// `ScrollIntoView`; `show_context_menu` and `command`, which UI Automation offers no pattern
+/// for, are `ShowContextMenu` and `CustomAction`.
 ///
 /// `None` for a wire action FLUI has no route for; `ActionName` is
 /// `#[non_exhaustive]`, so a tool added to the vocabulary lands here.
@@ -178,6 +184,7 @@ pub(crate) fn semantics_action_for_wire(action: ActionName) -> Option<SemanticsA
         ActionName::Focus => SemanticsAction::Focus,
         ActionName::ScrollIntoView => SemanticsAction::ScrollIntoView,
         ActionName::ShowContextMenu => SemanticsAction::ShowContextMenu,
+        ActionName::Command => SemanticsAction::CustomAction,
         _ => return None,
     })
 }
@@ -1251,9 +1258,7 @@ fn command_labelled(
         .next()
         .ok_or(WireActionError::CommandUnsupported { element })?;
     if labelled.next().is_some() {
-        return Err(WireActionError::InvalidArgument {
-            reason: "the element offers two commands of that label",
-        });
+        return Err(WireActionError::CommandAmbiguous { element });
     }
     Ok(id)
 }

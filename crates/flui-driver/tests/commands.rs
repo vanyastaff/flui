@@ -13,7 +13,7 @@ use flui_driver::protocol::tree::Node;
 use flui_driver::trace::{self, CodegenOptions, TraceOptions};
 use flui_driver::{Driver, Explore, Launch, Locator, Role};
 use flui_view::prelude::*;
-use flui_view::{Signal, StatefulView, ViewState};
+use flui_view::{EventContext, Signal, StatefulView, ViewState};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Actions, Alternative, CallbackAction, Column, ControlSpec, DismissDirection, Dismissible,
@@ -128,6 +128,47 @@ fn a_command_has_no_other_path() {
         .expect_err("no pointer does it");
     assert_eq!(refused.code(), Some(ErrorCode::NotSupported), "{refused}");
     assert_eq!(commands(&mut driver).len(), 2);
+}
+
+/// Two commands of one label cannot be told apart, so neither is asked for: an exploration goes on past them,
+/// and whoever asks is told why.
+#[test]
+fn two_commands_of_one_label_are_passed_over() {
+    #[derive(Clone, StatelessView)]
+    struct Doubled(Arc<AtomicU32>);
+    impl StatelessView for Doubled {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            let does = |by: u32| {
+                let done = Arc::clone(&self.0);
+                move |_: &mut EventContext<'_>| {
+                    done.fetch_add(by, Ordering::Relaxed);
+                }
+            };
+            // Each `Semantics` has a handler of its own for its labels, and the two are one element.
+            let inner = Semantics::new().custom_action("Mute", does(1));
+            let inner = inner.child(SizedBox::new(200.0, 40.0));
+            let outer = Semantics::new().container(true).label("Alice");
+            let outer = outer.custom_action("Mute", does(1));
+            outer.custom_action("Pin", does(100)).child(inner)
+        }
+    }
+
+    let done = Arc::<AtomicU32>::default();
+    let launch = || {
+        let done = Arc::clone(&done);
+        Driver::launch(Launch::headless(move || Doubled(Arc::clone(&done))))
+    };
+    let mut driver = launch().expect("it starts");
+    assert_eq!(commands(&mut driver), ["Mute", "Pin", "Mute"]);
+    let mut window = driver.main_window().expect("a window");
+    let refused = window.locate(row_of("Alice")).command("Mute");
+    let refused = refused.expect_err("which one is not said");
+    assert_eq!(refused.code(), Some(ErrorCode::Ambiguous), "{refused}");
+
+    let explored = Explore::new(launch).steps(10).run();
+    assert!(explored.expect("it is explored").is_clean());
+    let done = done.load(Ordering::Relaxed);
+    assert!(done > 0 && done % 100 == 0, "{done}");
 }
 
 /// What an exploration does by commands alone, in an inbox whose last message cannot be archived.
