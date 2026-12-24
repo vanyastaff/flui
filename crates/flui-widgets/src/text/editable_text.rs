@@ -14,7 +14,7 @@ use flui_painting::typography::TextSpan;
 #[cfg(doc)]
 use flui_platform::text::store::EnterAction;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 
@@ -36,9 +36,9 @@ use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 
 use crate::interaction::actions::{
-    ActionChain, ActivateIntent, ActivationPressIntent, CopySelectionTextIntent, DismissIntent,
-    EnclosingActions, FocusRecord, PasteTextIntent, SelectAllTextIntent, ShowContextMenuIntent,
-    erased_action, layered_chain,
+    ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
+    CopySelectionTextIntent, DismissIntent, EnclosingActions, FocusRecord, PasteTextIntent,
+    SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action, layered_chain,
 };
 use crate::support::command_modifiers;
 use crate::text::controller::TextEditingController;
@@ -47,6 +47,7 @@ use crate::text::selection_style::SelectionStyle;
 use crate::text::text_store::EditableTextStore;
 use crate::{ScrollController, SelectionHandles};
 use flui_view::handler::ref_callback;
+mod apple_keys;
 mod clipboard;
 mod cursor_area;
 mod edit_commands;
@@ -63,9 +64,10 @@ mod platform_selection;
 mod pointer;
 mod view_state;
 use crate::text::{MagnifierChoice, MenuSettings, ShowSelectionMenu};
+use apple_keys::{AppleTextKeys, Killed};
 use cursor_area::CursorAreaLoop;
 pub(super) use edit_commands::FieldCommands;
-use edit_commands::SelectAllTextAction;
+use edit_commands::{HistoryAction, SelectAllTextAction};
 use input_requests::{CompositionCommit, KeyboardRequest};
 use platform_selection::PlatformSelection;
 
@@ -198,6 +200,14 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 /// clipboard and does not call `on_changed`: selecting leaves the text
 /// unchanged. An active IME composition keeps its own selection, so the
 /// action is disabled until composition ends.
+///
+/// # Undo
+///
+/// The field answers [`TextHistoryIntent`] with
+/// [`TextEditingController::undo`] and [`TextEditingController::redo`], as
+/// the user's edits. An undo while an input method composes commits the
+/// composition and takes it back whole. With nothing to undo the key is left
+/// unconsumed.
 ///
 /// # Clipboard
 ///
@@ -690,6 +700,10 @@ pub struct EditableTextState {
     /// into that object's local space, and a frame phase is not where a
     /// presentation capability may be taken.
     pipeline_owner: Option<PipelineCell>,
+    /// Made once, with the pipeline.
+    key_rules: OnceCell<Rc<KeyRules>>,
+    /// What Ctrl+K took out, kept though the chords' action is recorded anew.
+    killed: Rc<RefCell<Killed>>,
     /// The node this field's node hangs under — the nearest enclosing focus
     /// parent at mount, or the root scope's backing node. Detached from in
     /// `dispose`.
@@ -875,6 +889,8 @@ impl StatefulView for EditableText {
             inner_anchor: flui_objects::SubtreeAnchor::new(),
             press_probe: Rc::new(RefCell::new(None)),
             pipeline_owner: None,
+            key_rules: OnceCell::new(),
+            killed: Rc::default(),
             parent: None,
             controller: Rc::new(RefCell::new(self.controller.clone())),
             controller_listener_id: None,
@@ -980,16 +996,7 @@ impl EditableTextState {
             Rc::clone(&self.on_submitted),
             Rc::clone(&self.text_input),
             self.writer.clone(),
-            KeyRules {
-                platform: Rc::clone(&self.platform),
-                direction: Rc::clone(&self.direction),
-                line_keys: LineKeys::new(
-                    Rc::clone(&self.lines),
-                    self.pipeline_owner.clone(),
-                    self.inner_anchor.clone(),
-                    self.scroll.clone(),
-                ),
-            },
+            self.key_rules(),
         );
         let edits = self.edit_observer();
         let store = self.text_store.clone();
@@ -1061,6 +1068,46 @@ impl EditableTextState {
         SelectAllTextAction {
             controller: Rc::clone(&self.controller),
             focus_node: Rc::clone(&self.observed_focus_node),
+        }
+    }
+
+    /// What the field's keys act by, one for the key handler of each node it
+    /// had and for the chords it answers.
+    fn key_rules(&self) -> Rc<KeyRules> {
+        let rules = self.key_rules.get_or_init(|| {
+            Rc::new(KeyRules {
+                platform: Rc::clone(&self.platform),
+                direction: Rc::clone(&self.direction),
+                line_keys: LineKeys::new(
+                    Rc::clone(&self.lines),
+                    self.pipeline_owner.clone(),
+                    self.inner_anchor.clone(),
+                    self.scroll.clone(),
+                ),
+            })
+        });
+        Rc::clone(rules)
+    }
+
+    /// This field's undo and redo.
+    fn history_action(&self) -> HistoryAction {
+        HistoryAction {
+            controller: Rc::clone(&self.controller),
+            focus_node: Rc::clone(&self.observed_focus_node),
+            edits: self.edit_observer(),
+            commit: self.composition_commit(),
+        }
+    }
+
+    /// This field's Control chords on macOS and iOS.
+    fn apple_text_keys(&self) -> AppleTextKeys {
+        AppleTextKeys {
+            controller: Rc::clone(&self.controller),
+            focus_node: Rc::clone(&self.observed_focus_node),
+            obscure: Rc::clone(&self.obscure),
+            rules: self.key_rules(),
+            edits: self.edit_observer(),
+            killed: Rc::clone(&self.killed),
         }
     }
 
@@ -1141,6 +1188,8 @@ impl EditableTextState {
                 erased_action::<CopySelectionTextIntent>(action.clone()),
                 erased_action::<PasteTextIntent>(action),
                 erased_action::<SelectAllTextIntent>(self.select_all_action()),
+                erased_action::<TextHistoryIntent>(self.history_action()),
+                erased_action::<AppleTextKeyIntent>(self.apple_text_keys()),
                 erased_action::<ActivateIntent>(KeptByTheField),
                 erased_action::<ActivationPressIntent>(KeptByTheField),
                 erased_action::<DismissIntent>(KeptByTheField),

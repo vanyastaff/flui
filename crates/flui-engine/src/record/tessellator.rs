@@ -68,38 +68,21 @@ pub(crate) fn stroke_line_width(stroke_width: f64, max_scale: f32) -> f32 {
     }
 }
 
-/// Cleans finite non-positive corners to `Radius::ZERO` before calling
-/// [`RRect::normalized`], preserving any non-finite input so downstream finiteness
-/// checks reject invalid geometry instead of converting `NaN` into sharp corners.
-pub(crate) fn clean_and_normalize_rrect(rrect: &RRect) -> RRect {
+/// `rrect` with the corners it is drawn with ([`RRect::normalized`]). One with a value that is not
+/// finite stays as it is, for the checks downstream to refuse: `normalized` would square a corner
+/// that is not a number.
+pub(crate) fn fitted_rrect(rrect: &RRect) -> RRect {
     let corners = [
         rrect.top_left,
         rrect.top_right,
         rrect.bottom_right,
         rrect.bottom_left,
     ];
-    if !rrect.rect.is_finite()
-        || !corners
+    let finite = rrect.rect.is_finite()
+        && corners
             .into_iter()
-            .all(|r| r.x.is_finite() && r.y.is_finite())
-    {
-        return *rrect;
-    }
-    let clean = |r: flui_foundation::geometry::Radius<f64>| {
-        if r.x > 0.0 && r.y > 0.0 {
-            r
-        } else {
-            flui_foundation::geometry::Radius::ZERO
-        }
-    };
-    RRect::from_rect_and_corners(
-        rrect.rect,
-        clean(corners[0]),
-        clean(corners[1]),
-        clean(corners[2]),
-        clean(corners[3]),
-    )
-    .normalized()
+            .all(|corner| corner.x.is_finite() && corner.y.is_finite());
+    if finite { rrect.normalized() } else { *rrect }
 }
 
 /// Whether every corner of `rrect` is square.
@@ -902,13 +885,13 @@ impl Tessellator {
             ),
             Err(_between_pixels) => (*outer, *inner),
         };
-        let outer = clean_and_normalize_rrect(&outer);
+        let outer = fitted_rrect(&outer);
         if !(outer.width() > 0.0 && outer.height() > 0.0) {
             self.geometry.vertices.clear();
             self.geometry.indices.clear();
             return Ok((&self.geometry.vertices, &self.geometry.indices));
         }
-        let inner = clean_and_normalize_rrect(&inner);
+        let inner = fitted_rrect(&inner);
         if is_plain_rect(&outer)
             && is_plain_rect(&inner)
             && inner.width() > 0.0
@@ -951,7 +934,7 @@ impl Tessellator {
         rrect: RRect,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
-        let fitted = clean_and_normalize_rrect(&rrect);
+        let fitted = fitted_rrect(&rrect);
         if matches!(paint.style, flui_painting::paint::PaintStyle::Fill)
             && !(fitted.width() > 0.0 && fitted.height() > 0.0)
         {

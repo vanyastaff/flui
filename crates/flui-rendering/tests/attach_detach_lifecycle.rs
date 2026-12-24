@@ -663,3 +663,49 @@ pub(crate) fn a_relocated_subtree_takes_its_new_depth() {
         .collect();
     assert_eq!(depths, [Some(2), Some(3), Some(4)]);
 }
+
+/// A child moved under a parent that lays it out and does not position it stands at the origin:
+/// the offset it kept was decided by the parent it left, in that parent's coordinates. A child
+/// that stays under such a parent keeps its place.
+#[test]
+pub(crate) fn a_relocated_child_leaves_its_old_offset_behind() {
+    use flui_foundation::geometry::{EdgeInsets, Offset};
+    use flui_objects::{RenderColoredBox, RenderFlex, RenderOpacity, RenderPadding};
+    use flui_rendering::testing::inspect::render_offset;
+
+    let mut owner = crate::common::fresh_layout_pipeline();
+    let insert = |owner: &mut PipelineOwner, parent, object: BoxedRenderObject| {
+        owner
+            .insert_child_render_object(parent, object)
+            .expect("live parent")
+    };
+    let root = owner.set_root_render_object(Box::new(RenderFlex::column()) as BoxedRenderObject);
+    let padding = insert(
+        &mut owner,
+        root,
+        Box::new(RenderPadding::new(EdgeInsets::all(10.0))),
+    );
+    let moved = insert(
+        &mut owner,
+        padding,
+        Box::new(RenderColoredBox::red(20.0, 20.0)),
+    );
+    let opacity = insert(&mut owner, root, Box::new(RenderOpacity::new(0.5)));
+    let mut owner = crate::common::laid_out_tight_300x100(owner, root);
+    assert_eq!(
+        render_offset(&owner, moved),
+        Some(Offset::new(10.0, 10.0)),
+        "premise: the padding placed the child"
+    );
+
+    let token = owner
+        .detach_render_subtrees(&[moved])
+        .expect("attached subtree");
+    flui_rendering::testing::append_child(&mut owner, opacity, moved);
+    owner
+        .attach_render_subtrees(token)
+        .expect("same subtree, new position");
+    owner.layout_pass().run_layout().expect("layout succeeds");
+
+    assert_eq!(render_offset(&owner, moved), Some(Offset::ZERO));
+}

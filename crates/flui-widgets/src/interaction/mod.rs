@@ -42,7 +42,7 @@ pub use actions::{
     BackIntent, ButtonActivateIntent, CallbackAction, CopySelectionTextIntent,
     DirectionalFocusAction, DirectionalFocusIntent, DismissIntent, Intent, NextFocusAction,
     NextFocusIntent, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent,
-    SelectAllTextIntent, ShowContextMenuIntent,
+    SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent,
 };
 pub use animated_cross_fade::{AnimatedCrossFade, AnimatedCrossFadeState, CrossFadeState};
 pub use companion::{CompanionGap, CompanionLink, CompanionRegistration};

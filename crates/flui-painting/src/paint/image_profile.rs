@@ -9,18 +9,20 @@ use moxcms::{
     ToneReprCurve, TransferCharacteristics, TransformF32Executor, TransformOptions,
 };
 
+use image::{ImageBuffer, Rgba};
+
 use super::ImageDecodeError;
-use super::half_float;
 use super::image::{Image, ImagePixels};
+use super::image_channels::{self, BLOCK, Linear, Planes, RGBA8_TOLERANCE, Sample};
 use super::image_hdr::Cicp;
 use crate::styling::linear_to_srgb;
 
 /// The largest ICC profile a decode parses: 1 MiB. A larger one decodes as sRGB.
 const MAX_COLOUR_PROFILE_BYTES: usize = 1024 * 1024;
 
-/// How far past `0.0..=1.0` a converted channel may land and still store as RGBA8,
-/// clipped: half a code step.
-const RGBA8_TOLERANCE: f32 = 1.0 / 510.0;
+/// How far the curves read off a conversion may land from the conversion itself, in
+/// linear light: rounding alone. sRGB's darkest code step is 300 millionths of light.
+const CURVES_TOLERANCE: f32 = 1.0e-5;
 
 /// A profile's conversion into linear sRGB, the step before the working encoding.
 pub(super) struct WorkingConversion {
@@ -196,8 +198,7 @@ impl WorkingConversion {
             }
         }
         let mut converted = vec![0.0; probe.len()];
-        self.transform
-            .transform(&self.source_channels(&probe), &mut converted)?;
+        self.transform(&probe, &mut converted)?;
         Ok(probe
             .as_chunks::<4>()
             .0
@@ -214,6 +215,12 @@ impl WorkingConversion {
                     (linear_to_srgb(linear) - source).abs() <= RGBA8_TOLERANCE
                 })
             }))
+    }
+
+    /// Writes the linear RGBA of straight RGBA `pixels`.
+    fn transform(&self, pixels: &[f32], linear: &mut [f32]) -> Result<(), moxcms::CmsError> {
+        self.transform
+            .transform(&self.source_channels(pixels), linear)
     }
 
     /// RGBA `pixels` in the layout the transform reads: grey and alpha pairs for a grey
@@ -238,53 +245,62 @@ impl WorkingConversion {
     /// is refused when it would take more than `limit` bytes.
     ///
     /// The RGBA8 copy is written first and dropped at the first channel outside it, so a
-    /// decode holds the source, then one of the two copies, and one row of each step.
+    /// decode holds the source, then one of the two copies.
     pub(super) fn convert(
         &self,
         source: &SourcePixels,
         limit: u64,
     ) -> Result<Image, ImageDecodeError> {
+        match source {
+            SourcePixels::Rgba8(pixels) => self.convert_samples(pixels, limit),
+            SourcePixels::Rgba16(pixels) => self.convert_samples(pixels, limit),
+        }
+    }
+
+    fn convert_samples<S>(
+        &self,
+        source: &ImageBuffer<Rgba<S>, Vec<S>>,
+        limit: u64,
+    ) -> Result<Image, ImageDecodeError>
+    where
+        S: Sample,
+        Rgba<S>: image::Pixel<Subpixel = S>,
+    {
         let malformed =
             |error: &dyn std::fmt::Display| ImageDecodeError::Malformed(error.to_string());
-        let (width, height) = source.size();
-        let row_channels = width as usize * 4;
-        let mut row = vec![0.0_f32; row_channels];
-        let mut encoded = vec![0.0_f32; row_channels];
-        let mut convert_row = |y: u32, encoded: &mut [f32]| -> Result<(), ImageDecodeError> {
-            source.read_row(y, &mut row);
-            self.transform
-                .transform(&self.source_channels(&row), encoded)
-                .map_err(|error| malformed(&error))?;
-            for pixel in encoded.as_chunks_mut::<4>().0 {
-                for channel in &mut pixel[..3] {
-                    let value = linear_to_srgb(*channel);
-                    // A conversion that leaves a number publishes no NaN.
-                    *channel = if value.is_nan() { 0.0 } else { value };
+        let (width, height) = source.dimensions();
+        let pixels = source.as_raw().as_chunks::<4>().0;
+        let curves = self
+            .curves::<S>(pixels.len())
+            .map_err(|error| malformed(&error))?;
+        let mut encoded = [[0.0; 4]; BLOCK];
+        let mut linear = [[0.0; 4]; BLOCK];
+        let mut read = |block: &[[S; 4]], planes: &mut Planes| -> Result<(), moxcms::CmsError> {
+            if let Some(curves) = &curves {
+                curves.read(block, planes);
+                return Ok(());
+            }
+            for (encoded, pixel) in encoded.iter_mut().zip(block) {
+                *encoded = pixel.map(Sample::unit);
+            }
+            let linear = &mut linear[..block.len()];
+            self.transform(
+                encoded[..block.len()].as_flattened(),
+                linear.as_flattened_mut(),
+            )?;
+            for (channel, plane) in planes.iter_mut().enumerate() {
+                for (light, pixel) in plane.iter_mut().zip(&*linear) {
+                    *light = pixel[channel];
                 }
             }
             Ok(())
         };
 
-        let mut rgba8 = Vec::with_capacity(row_channels * height as usize);
-        let mut wide = false;
-        'rows: for y in 0..height {
-            convert_row(y, &mut encoded)?;
-            for pixel in encoded.as_chunks::<4>().0 {
-                if pixel[..3]
-                    .iter()
-                    .any(|&channel| !(-RGBA8_TOLERANCE..=1.0 + RGBA8_TOLERANCE).contains(&channel))
-                {
-                    wide = true;
-                    break 'rows;
-                }
-                rgba8.extend(pixel.iter().map(|&channel| unit_byte(channel)));
-            }
-        }
-        if !wide {
+        if let Some(rgba8) =
+            image_channels::to_rgba8(pixels, &mut read).map_err(|error| malformed(&error))?
+        {
             return Image::try_from_rgba8(width, height, rgba8).map_err(|error| malformed(&error));
         }
-        drop(rgba8);
-
         let bytes = u64::from(width)
             .checked_mul(u64::from(height))
             .and_then(|pixels| pixels.checked_mul(8))
@@ -295,22 +311,45 @@ impl WorkingConversion {
                 limit,
             });
         }
-        let mut data = Vec::with_capacity(row_channels * 2 * height as usize);
-        for y in 0..height {
-            convert_row(y, &mut encoded)?;
-            for &channel in &encoded {
-                data.extend_from_slice(&half_float::encode(channel).to_le_bytes());
-            }
-        }
+        let data =
+            image_channels::to_rgba16_float(pixels, read).map_err(|error| malformed(&error))?;
         Image::try_from_pixels(width, height, data, ImagePixels::Rgba16Float)
             .map_err(|error| malformed(&error))
+    }
+
+    /// This conversion as curves and a matrix over the codes of `S`, or `None` where an
+    /// image of `pixels` pixels costs less without them, and for a profile whose channels
+    /// act on each other before they are mixed (a table over all three).
+    fn curves<S: Sample>(&self, pixels: usize) -> Result<Option<Linear>, moxcms::CmsError> {
+        // The curves take a ramp of every code for each channel.
+        if pixels < 3 * S::CODES {
+            return Ok(None);
+        }
+        let curves = Linear::of_ramps::<S, _>(|encoded, linear| self.transform(encoded, linear))?;
+        // Colours that fill sRGB's cube, not its edges alone.
+        const SIDE: usize = 6;
+        let colours: Vec<[S; 4]> = (0..SIDE * SIDE * SIDE)
+            .map(|at| {
+                [at, at / SIDE, at / (SIDE * SIDE), SIDE - 1]
+                    .map(|level| S::from_code(level % SIDE * (S::CODES - 1) / (SIDE - 1)))
+            })
+            .collect();
+        let encoded: Vec<[f32; 4]> = colours
+            .iter()
+            .map(|pixel| pixel.map(Sample::unit))
+            .collect();
+        let mut linear = vec![[0.0; 4]; colours.len()];
+        self.transform(encoded.as_flattened(), linear.as_flattened_mut())?;
+        Ok(curves
+            .agrees(&colours, &linear, CURVES_TOLERANCE)
+            .then_some(curves))
     }
 }
 
 /// A decoded image's straight RGBA pixels in its own encoding, before conversion.
 pub(super) enum SourcePixels {
     Rgba8(image::RgbaImage),
-    Rgba16(image::ImageBuffer<image::Rgba<u16>, Vec<u16>>),
+    Rgba16(ImageBuffer<Rgba<u16>, Vec<u16>>),
 }
 
 impl SourcePixels {
@@ -318,26 +357,6 @@ impl SourcePixels {
         match self {
             Self::Rgba8(pixels) => pixels.dimensions(),
             Self::Rgba16(pixels) => pixels.dimensions(),
-        }
-    }
-
-    /// Row `y` as channels in `0.0..=1.0`.
-    pub(super) fn read_row(&self, y: u32, row: &mut [f32]) {
-        match self {
-            Self::Rgba8(pixels) => {
-                let width = pixels.width() as usize * 4;
-                let start = y as usize * width;
-                for (channel, &byte) in row.iter_mut().zip(&pixels.as_raw()[start..start + width]) {
-                    *channel = f32::from(byte) / 255.0;
-                }
-            }
-            Self::Rgba16(pixels) => {
-                let width = pixels.width() as usize * 4;
-                let start = y as usize * width;
-                for (channel, &word) in row.iter_mut().zip(&pixels.as_raw()[start..start + width]) {
-                    *channel = f32::from(word) / 65_535.0;
-                }
-            }
         }
     }
 }
@@ -355,14 +374,4 @@ fn linear_srgb_profile() -> ColorProfile {
     // linear curves.
     profile.cicp = None;
     profile
-}
-
-/// A channel clipped to `0.0..=1.0` and rounded to a byte.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a channel clipped to 0..=1 rounds into 0..=255"
-)]
-fn unit_byte(channel: f32) -> u8 {
-    (channel.clamp(0.0, 1.0) * 255.0).round() as u8
 }

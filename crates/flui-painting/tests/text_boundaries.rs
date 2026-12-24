@@ -2,8 +2,9 @@
 //! (`flui_painting::text_boundaries`, ADR-0416 §6).
 
 use flui_painting::text_boundaries::{
-    grapheme_floor, graphemes, is_grapheme_boundary, next_grapheme_boundary, next_word_start,
-    previous_grapheme_boundary, previous_word_start, word_segments, word_segments_from,
+    grapheme_floor, graphemes, is_grapheme_boundary, next_grapheme_boundary,
+    next_lettered_word_end, next_word_start, previous_grapheme_boundary,
+    previous_lettered_word_start, previous_word_start, word_segments, word_segments_from,
     word_starts,
 };
 
@@ -106,5 +107,41 @@ fn a_word_step_lands_on_the_nearest_published_word_start() {
                 "{text:?} {offset}"
             );
         }
+    }
+}
+
+/// A word ends and starts where its letters and digits do: the space and the punctuation around it
+/// are passed over, an apostrophe and a decimal point inside it are not its end, and with no word
+/// left that way is the text's end.
+#[test]
+fn a_lettered_word_passes_over_punctuation() {
+    let (quoted, russian) = ("(don't) 3.5!", "привет мир");
+    for (text, offset, start, end) in [
+        ("one, two", 0, 0, 3),
+        ("one, two", 1, 0, 3),
+        ("one, two", 3, 0, 8),
+        ("one, two", 5, 0, 8),
+        ("one, two", 8, 5, 8),
+        (quoted, 0, 0, 6),
+        (quoted, 6, 1, 11),
+        (quoted, 11, 8, 12),
+        (quoted, 12, 8, 12),
+        ("a\n\nb", 1, 0, 4),
+        ("a\n\nb", 3, 0, 4),
+        (russian, 1, 0, "привет".len()),
+        ("...", 2, 0, 3),
+        ("ab", 9, 0, 2),
+        ("", 0, 0, 0),
+    ] {
+        assert_eq!(
+            next_lettered_word_end(text, offset),
+            end,
+            "{text:?} {offset}"
+        );
+        assert_eq!(
+            previous_lettered_word_start(text, offset),
+            start,
+            "{text:?} {offset}"
+        );
     }
 }

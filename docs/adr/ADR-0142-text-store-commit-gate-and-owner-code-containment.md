@@ -259,5 +259,5 @@ In place:
 
 Outstanding:
 
-- Item 4, with its tests: undo (the field has none yet), unmount committing a composition and
+- Item 4, with its tests: unmount committing a composition and
   the accepted-close hook.

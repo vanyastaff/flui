@@ -19,7 +19,7 @@ use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::id::NodeKey;
 use super::owner::Placement;
 use super::version::{Address, LeaderPlacement, NodeRecord, VersionInner};
-use crate::damage::closure::{device_spread, footprint, moved};
+use crate::damage::closure::{device_spread, footprint, magnification, moved};
 use crate::layer::{Layer, Motion, TransformLayer};
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::{LayerLink, LeaderClip};
@@ -170,37 +170,46 @@ fn translated(rect: Rect<f64>, offset: Offset) -> Reach {
     ))
 }
 
-/// What a scope draws, in the space that holds it, and how far its filters
-/// spread that in device pixels once mapped to the surface.
+/// What a scope draws, in the space that holds it, and how far that reaches past
+/// it on the surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Scope {
+    /// Everything drawn, a blur's reach in it as a map that scales both axes alike
+    /// takes it.
     pub(crate) local: Reach,
+    /// How far the blurs of its shadows and masks reach, in units of the space. The
+    /// renderer blurs as wide on both axes of the surface as the chain stretches the
+    /// longer one, so where a map scales the axes apart `local` is short along the other
+    /// by what this and the map say ([`blurred`]).
+    pub(crate) spread: f64,
+    /// How far its filters spread it, in device pixels, once it is mapped to the
+    /// surface.
     pub(crate) kernel: f64,
 }
 
 impl Scope {
     pub(crate) const EMPTY: Self = Self {
         local: Reach::Nothing,
+        spread: 0.0,
         kernel: 0.0,
     };
 
     /// What can land anywhere the clips around it allow.
     pub(crate) const ANYWHERE: Self = Self {
         local: Reach::Unbounded,
-        kernel: 0.0,
+        ..Self::EMPTY
     };
 
-    /// What is drawn there alone, spread by no filter.
+    /// What is drawn there alone, with no blur in it and spread by no filter.
     pub(crate) fn drawn(local: Reach) -> Self {
-        Self { local, kernel: 0.0 }
+        Self {
+            local,
+            ..Self::EMPTY
+        }
     }
 
     /// What `layer` makes of a scope inside it, in the space that holds the
-    /// layer, whatever maps that space: a clip that cuts any of the scope away is
-    /// kept whole. A pixel can touch the clip and the scope and none of what they
-    /// share, under a scale as far from it as the scale makes a pixel, and under
-    /// a turn beside its corner. A map that turns the scope grows it by what a pixel
-    /// reaches there where the space around the layer is the surface. `None` for a
+    /// layer, whatever maps that space ([`ToSurface::STORED`]). `None` for a
     /// follower, whose map is its version's to resolve.
     pub(crate) fn out_of(self, layer: &Layer) -> Option<Self> {
         if matches!(layer, Layer::Follower(_)) {
@@ -208,20 +217,25 @@ impl Scope {
         }
         let mut links = Links::new();
         layer_links(layer, None, None, &mut links);
-        let outer = match layer {
-            Layer::Transform(_) => ToSurface::SURFACE,
-            _ => ToSurface::UNKNOWN,
-        };
-        Some(self.through(&links, outer))
+        Some(self.through(&links, ToSurface::STORED))
     }
 
-    /// Both scopes, side by side: the union of what they draw and the
-    /// larger kernel.
+    /// Both scopes, side by side: the union of what they draw, the larger
+    /// blur and the larger kernel.
     pub(crate) fn join(self, other: Self) -> Self {
         Self {
             local: self.local.union(other.local),
+            spread: self.spread.max(other.spread),
             kernel: self.kernel.max(other.kernel),
         }
+    }
+
+    /// Whether `self`, the join of `before` and of scopes not read here, becomes the join of
+    /// those and `after` by joining `after` alone ([`Reach::can_replace`]): how far a blur
+    /// reaches is held as each side is, by another scope or by `after`.
+    pub(crate) fn can_replace(self, before: Self, after: Self) -> bool {
+        self.local.can_replace(before.local, after.local)
+            && (before.spread < self.spread || after.spread >= before.spread)
     }
 
     /// What the boundary `child` draws in the space that slots it, from its
@@ -265,22 +279,34 @@ impl Scope {
     /// them draws, read a sibling at a time.
     ///
     /// `None` where a step mixes them: another turn in the plane or a
-    /// perspective, a filter, and a clip over a scope that draws nothing in it,
-    /// which its siblings' union may still stretch across the clip.
-    pub(crate) fn through_by_side(self, links: &Links<'_>) -> Option<Self> {
+    /// perspective, a filter, and a clip that shows nothing of a scope, whose
+    /// siblings' union may still stretch across the clip and take the scope's
+    /// kernel there. A blur off the clip is not one, since it keeps the clip whole.
+    /// So do two steps where `beside`, the widest blur of the siblings, is any: a
+    /// scale of the axes apart, which grows their union by that blur, and a clip
+    /// that cuts a scope with no blur of its own, which it keeps whole for a blurred
+    /// union.
+    pub(crate) fn through_by_side(self, links: &Links<'_>, beside: f64) -> Option<Self> {
         links.steps.iter().rev().try_fold(self, |scope, link| {
             let by_side = match *link {
                 Link::Translate(_) | Link::Extent(_) | Link::Everywhere | Link::Hidden => true,
                 Link::Matrix(..) | Link::Resolved(_) => match links.map(link) {
-                    Some(Map::Matrix(matrix)) => keeps_sides(&matrix),
+                    Some(Map::Matrix(matrix)) => {
+                        scales_alike(&matrix) || (beside == 0.0 && keeps_sides(&matrix))
+                    }
                     Some(Map::Translate(_)) | None => true,
                 },
-                Link::Clip(clip) => clipped(scope.local, Reach::rect(clip)) != Reach::Nothing,
+                Link::Clip(clip) => {
+                    let shown = clipped(scope.local, Reach::rect(clip));
+                    let whole = shown == scope.local;
+                    let blurs = scope.spread > 0.0 && scope.local != Reach::Nothing;
+                    blurs || (shown != Reach::Nothing && (whole || beside == 0.0))
+                }
                 Link::Filter(..) => false,
             };
-            // No clip here cuts a scope away whole, so no strip of one is
-            // left whose width reads the map to the surface.
-            by_side.then(|| scope.crossing(link, links, ToSurface::SURFACE))
+            // No clip here cuts a scope away whole, and no map turns it, so nothing
+            // kept of one reads the map to the surface.
+            by_side.then(|| scope.crossing(link, links, ToSurface::STORED))
         })
     }
 
@@ -292,37 +318,65 @@ impl Scope {
     /// but the clip still bounds all they draw. A clip keeps what a pixel of the
     /// surface shows of the scope in it (`cut_by`), a pixel its anti-aliased edge
     /// shares with the scope included, by `to`, the map from outside the step to
-    /// the surface. A map that turns what it takes grows it first by what a pixel
-    /// reaches there: a cut inside it kept what two boxes share, which a turned pixel
-    /// that touches both can stand beside ([`ToSurface::reached`]).
+    /// the surface. In a bound that is stored a blur crosses it on, since whether
+    /// siblings hold one is read from their union, whatever clips stand above them ([`Self::through_by_side`]); under a chain
+    /// that is known the cut spends it. A map
+    /// that turns what it takes grows it first by what a pixel reaches there: a cut
+    /// inside it kept what two boxes share, which a turned pixel that touches both can
+    /// stand beside ([`ToSurface::reached`]).
     #[inline]
     fn crossing<'v>(self, link: &Link<'v>, links: &Links<'v>, to: ToSurface) -> Self {
         match *link {
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => Self {
-                local: match (self.local, links.map(link)) {
-                    (Reach::Rect(rect), Some(map)) => map.rect(match map {
-                        Map::Matrix(matrix) if !keeps_sides(&matrix) => {
-                            to.inside(Some(map)).reached(rect)
-                        }
-                        Map::Translate(_) | Map::Matrix(_) => rect,
-                    }),
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+                let map = links.map(link);
+                let local = match (self.local, map) {
+                    (Reach::Rect(rect), Some(Map::Matrix(matrix))) => {
+                        let rect = if keeps_sides(&matrix) {
+                            rect
+                        } else {
+                            to.inside(map).reached(rect)
+                        };
+                        blurred(&matrix, rect, self.spread)
+                    }
+                    (Reach::Rect(rect), Some(map @ Map::Translate(_))) => map.rect(rect),
                     (other, _) => other,
-                },
-                kernel: self.kernel + link.carried(),
-            },
+                };
+                // Whatever the scope draws: what siblings draw is mapped then as their union is.
+                let spread = match map {
+                    Some(Map::Matrix(matrix)) => widened(&matrix, self.spread).unwrap_or(0.0),
+                    Some(Map::Translate(_)) | None => self.spread,
+                };
+                Self {
+                    local,
+                    spread,
+                    kernel: self.kernel + link.carried(),
+                }
+            }
             Link::Hidden => Self::EMPTY,
             Link::Clip(clip) if self.kernel > 0.0 && self.local != Reach::Nothing => Self {
                 local: Reach::rect(clip),
                 kernel: 0.0,
+                spread: if to.whole { 0.0 } else { self.spread },
             },
-            Link::Clip(clip) => Self {
-                local: cut_by(clip, self.local, to),
-                ..self
-            },
-            Link::Filter(filter, _) => Self {
-                local: filtered(filter, self.local, &Matrix4::IDENTITY, Spread::Kernel),
-                kernel: device_spread(filter, self.kernel),
-            },
+            Link::Clip(clip) => cut_by(clip, self, to),
+            Link::Filter(filter, _) => {
+                let spread = self.spread * magnification(filter);
+                // Magnifiers past what `f64` holds say no reach for the blurs they take.
+                let (local, spread) = if spread.is_finite() {
+                    let kernel = Spread::Kernel;
+                    (
+                        filtered(filter, self.local, &Matrix4::IDENTITY, kernel),
+                        spread,
+                    )
+                } else {
+                    (Reach::Unbounded, 0.0)
+                };
+                Self {
+                    local,
+                    spread,
+                    kernel: device_spread(filter, self.kernel),
+                }
+            }
             Link::Extent(rect) => Self {
                 local: self.local.union(Reach::rect(rect)),
                 ..self
@@ -336,30 +390,69 @@ impl Scope {
 }
 
 /// What of `clip` a pixel shows with some of `content` in it, both in one
-/// space, whose map to the surface is `to` ([`Scope::crossing`]). Under a map
-/// that keeps the sides of a rect upright a pixel that touches the two touches
-/// what they share. A turned one can touch each beside a corner of that, and so
-/// can one between the two where they share nothing: what is kept there reaches
-/// a pixel past the part they share, or past the content. A chain that bounds no
-/// distance keeps the clip whole.
-fn cut_by(clip: Rect<f64>, content: Reach, to: ToSurface) -> Reach {
-    let shown = clipped(content, Reach::rect(clip));
-    let within = match (shown, content) {
-        (Reach::Rect(_), _) if shown == content || to.keeps_sides() => return shown,
-        (Reach::Rect(shown), _) => shown,
-        (Reach::Nothing, Reach::Rect(content)) => content,
-        _ => return shown,
+/// space, whose map to the surface is `to` ([`Scope::crossing`]).
+///
+/// The maps above a bound that is stored are not known. A pixel under any that keep
+/// the sides of a rect upright touches what the two share, or the edge of the clip
+/// between them, whatever its size ([`Rect::shown_through`]). Where a turn stands
+/// between the clip and them the clip is kept whole, and so it is where it cuts a
+/// blur: how far that reaches is told on the surface, and neither what the clip and
+/// the box share nor a strip of the clip says what a map that turns and scales the
+/// axes apart brings of it into the clip.
+///
+/// Under a chain that is known the box is grown to all the blur reaches before it is
+/// cut ([`ToSurface::blur`]), and the blur is spent there, as a kernel is at a clip:
+/// no map further out adds what the clip took away. A turned pixel can touch the
+/// clip and the box each beside a corner of what they share, so what is kept reaches a
+/// pixel past that, or past the content, and content a pixel cannot span to is cut
+/// away. A chain that bounds no distance keeps the clip whole.
+fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
+    let clip = Reach::rect(clip);
+    let spent = |local| Scope {
+        local,
+        spread: 0.0,
+        ..content
     };
-    let Some(reach) = to.pixel() else {
-        return Reach::rect(clip);
+    let (ink, open) = match (content.local, clip) {
+        (Reach::Rect(ink), Reach::Rect(open)) => (ink, open),
+        (Reach::Unbounded, Reach::Rect(_)) if to.whole => return spent(clip),
+        (local, clip) => {
+            return Scope {
+                local: clipped(local, clip),
+                ..content
+            };
+        }
     };
-    grown(within, reach)
-        .intersect(&clip)
-        .map_or(Reach::Nothing, Reach::rect)
+    let upright = to.keeps_sides();
+    if !to.whole {
+        let local = if clipped(content.local, clip) == content.local {
+            content.local
+        } else if upright && content.spread == 0.0 {
+            Reach::rect(ink.shown_through(&open))
+        } else {
+            clip
+        };
+        return Scope { local, ..content };
+    }
+    let Some(blur) = to.blur(content.spread) else {
+        return spent(clip);
+    };
+    let ink = outset(ink, blur);
+    let within = match clipped(Reach::Rect(ink), clip) {
+        Reach::Rect(shared) if shared == ink => return content,
+        Reach::Rect(shared) if upright => return spent(Reach::Rect(shared)),
+        Reach::Rect(shared) => shared,
+        _ => ink,
+    };
+    let Some(pixel) = to.pixel() else {
+        return spent(clip);
+    };
+    let kept = outset(within, pixel).intersect(&open);
+    spent(kept.map_or(Reach::Nothing, Reach::rect))
 }
 
 /// `rect` grown by `x` and `y` on both sides of each axis.
-fn grown(rect: Rect<f64>, (x, y): (f64, f64)) -> Rect<f64> {
+fn outset(rect: Rect<f64>, (x, y): (f64, f64)) -> Rect<f64> {
     Rect::from_ltrb(
         rect.min.x - x,
         rect.min.y - y,
@@ -368,19 +461,35 @@ fn grown(rect: Rect<f64>, (x, y): (f64, f64)) -> Rect<f64> {
     )
 }
 
+/// How far, against the length beside it, a map may lean an upright side or scale one
+/// axis past the other and pass for one that does not: no pixel shows it.
+const LEAN: f64 = 1e-9;
+
 /// The linear part of the map from a space to the surface, `[xx, xy, yx, yy]`
-/// by column, as far as its reader knows the chain between them; `None` under a
-/// perspective and for a chain nobody knows, which bound no distance.
+/// by column, as far as its reader knows the chain between them.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ToSurface(Option<[f64; 4]>);
+pub(crate) struct ToSurface {
+    /// `None` under a perspective, which bounds no distance.
+    plane: Option<[f64; 4]>,
+    /// Whether it leads to the surface. A bound a version stores is taken without
+    /// the maps above its space, which only its reader knows: what it keeps holds
+    /// whatever upright scale they are, and the reader adds what a turn of theirs
+    /// needs ([`Self::reached`]).
+    whole: bool,
+}
 
 impl ToSurface {
-    /// The surface's own, which a bound a node stores takes for the maps above
-    /// the node.
-    const SURFACE: Self = Self(Some([1.0, 0.0, 0.0, 1.0]));
+    /// The surface's own.
+    const SURFACE: Self = Self {
+        plane: Some([1.0, 0.0, 0.0, 1.0]),
+        whole: true,
+    };
 
-    /// A chain that is not known.
-    const UNKNOWN: Self = Self(None);
+    /// The space of a bound that is stored.
+    const STORED: Self = Self {
+        whole: false,
+        ..Self::SURFACE
+    };
 
     /// From the space `matrix` maps.
     pub(crate) fn of(matrix: &Matrix4) -> Self {
@@ -400,25 +509,51 @@ impl ToSurface {
         let Some(Map::Matrix(matrix)) = map else {
             return self;
         };
-        let (Some([a, b, c, d]), Some([xx, xy, yx, yy])) = (self.0, plane_part(&matrix)) else {
-            return Self::UNKNOWN;
-        };
-        Self(Some([
-            a * xx + c * xy,
-            b * xx + d * xy,
-            a * yx + c * yy,
-            b * yx + d * yy,
-        ]))
+        let plane = self.plane.zip(plane_part(&matrix));
+        Self {
+            plane: plane.map(|([a, b, c, d], [xx, xy, yx, yy])| {
+                [
+                    a * xx + c * xy,
+                    b * xx + d * xy,
+                    a * yx + c * yy,
+                    b * yx + d * yy,
+                ]
+            }),
+            ..self
+        }
+    }
+
+    /// How far past `spread` a blur that reaches it in the space does along x and along
+    /// y there: the renderer blurs as wide on both axes of the surface as the map stretches
+    /// the longer one ([`Scope::spread`]). `None` where the map collapses a direction or
+    /// bounds no distance.
+    fn blur(self, spread: f64) -> Option<(f64, f64)> {
+        if spread == 0.0 {
+            return Some((0.0, 0.0));
+        }
+        let widest = widened(&self.matrix()?, spread)?;
+        let [xx, xy, yx, yy] = self.plane?;
+        // The inverse takes a circle of the surface to an ellipse, as far along each axis as
+        // the length of its row for the axis.
+        let area = (xx * yy - xy * yx).abs();
+        let past = |row: f64| (widest * row / area - spread).max(0.0);
+        let (along_x, along_y) = (past(yx.hypot(yy)), past(xx.hypot(xy)));
+        (along_x.is_finite() && along_y.is_finite()).then_some((along_x, along_y))
+    }
+
+    /// The map with no translation; `None` under a perspective.
+    fn matrix(self) -> Option<Matrix4> {
+        let [xx, xy, yx, yy] = self.plane?;
+        let mut to = Matrix4::IDENTITY;
+        (to.m[0], to.m[1], to.m[4], to.m[5]) = (xx, xy, yx, yy);
+        Some(to)
     }
 
     /// How far apart along x and along y two points of one device pixel can lie
     /// in the space; `None` where the map collapses a direction or bounds no
     /// distance.
     fn pixel(self) -> Option<(f64, f64)> {
-        let [xx, xy, yx, yy] = self.0?;
-        let mut to = Matrix4::IDENTITY;
-        (to.m[0], to.m[1], to.m[4], to.m[5]) = (xx, xy, yx, yy);
-        to.pixel_reach()
+        self.matrix()?.pixel_reach()
     }
 
     /// What of the space the pixels that show the cut `rect` can stand in. A display list
@@ -432,15 +567,14 @@ impl ToSurface {
         }
         // A map that leaves the plane no area shows nothing, and one that bounds no distance
         // bounds nothing it maps either (`mapped`).
-        self.pixel().map_or(rect, |reach| grown(rect, reach))
+        self.pixel().map_or(rect, |reach| outset(rect, reach))
     }
 
     /// Whether an upright rect in the space is one on the surface, to a lean no pixel shows:
     /// [`Matrix4::rotation_z`] of a quarter turn keeps a rounding of its cosine.
     fn keeps_sides(self) -> bool {
-        const LEAN: f64 = 1e-9;
         let leans_not = |across: f64, along: f64| across.abs() <= LEAN * along.abs();
-        self.0.is_some_and(|[a, b, c, d]| {
+        self.plane.is_some_and(|[a, b, c, d]| {
             (leans_not(b, a) && leans_not(c, d)) || (leans_not(a, b) && leans_not(d, c))
         })
     }
@@ -463,6 +597,15 @@ fn plane_part(matrix: &Matrix4) -> Option<[f64; 4]> {
 /// and a bound taken by side would differ from the folded one in its last bits.
 fn keeps_sides(matrix: &Matrix4) -> bool {
     plane_part(matrix).is_some_and(upright)
+}
+
+/// Whether `matrix` keeps the sides of a rect upright and scales both axes by one
+/// factor, to a difference no pixel shows.
+fn scales_alike(matrix: &Matrix4) -> bool {
+    plane_part(matrix).is_some_and(|plane @ [xx, xy, yx, yy]| {
+        let (x, y) = (xx.abs() + xy.abs(), yx.abs() + yy.abs());
+        upright(plane) && (x - y).abs() <= LEAN * x.max(y)
+    })
 }
 
 /// Whether a linear part takes each axis to an axis.
@@ -584,10 +727,54 @@ fn mapped(matrix: &Matrix4, rect: Rect<f64>) -> Reach {
     }
 }
 
-/// Where the pixels that show the cut `rect` land under `ctm`, the map of a chain to the
-/// surface ([`ToSurface::reached`]), covered by a rect.
-fn landed(ctm: &Matrix4, rect: Rect<f64>) -> Reach {
-    mapped(ctm, ToSurface::of(ctm).reached(rect))
+/// How far a blur that reaches `spread` in the space `matrix` maps does in the one it leads to,
+/// along both axes alike: the renderer widens it by the longest stretch of the map. `None` under a
+/// perspective, which bounds nothing drawn under it.
+fn widened(matrix: &Matrix4, spread: f64) -> Option<f64> {
+    if spread == 0.0 {
+        return Some(0.0);
+    }
+    let blur = DamageExtent::Bounded {
+        rect: Rect::ZERO,
+        spread,
+    };
+    match blur.transformed(matrix) {
+        DamageExtent::Bounded { spread, .. } => Some(spread),
+        DamageExtent::Unbounded => None,
+    }
+}
+
+/// `rect`, which holds what a scope draws with the reach `spread` of its blurs in it
+/// ([`Scope::spread`]), mapped by `matrix` and covered by a rect. The mapped rect holds of a blur
+/// what the map makes of `spread` along each axis: where it scales them apart, the rect grows by
+/// the rest of what the blur reaches there ([`widened`]).
+fn blurred(matrix: &Matrix4, rect: Rect<f64>, spread: f64) -> Reach {
+    let out = mapped(matrix, rect);
+    let Reach::Rect(held) = out else {
+        return out;
+    };
+    if spread == 0.0 || scales_alike(matrix) {
+        return out;
+    }
+    let Some(widest) = widened(matrix, spread) else {
+        return Reach::Unbounded;
+    };
+    let rest = |stretch: f64| (widest - spread * stretch).max(0.0);
+    let m = &matrix.m;
+    let rest = (rest(m[0].abs() + m[4].abs()), rest(m[1].abs() + m[5].abs()));
+    Reach::rect(outset(held, rest))
+}
+
+/// Where the pixels that show `scope` land under `ctm`, the map of a chain to the
+/// surface whose moving translations carry `carried` device pixels: a rect a clip
+/// may have cut ([`ToSurface::reached`]), mapped and covered by a rect, grown by
+/// the scope's kernel and by those pixels.
+fn landed(ctm: &Matrix4, scope: Scope, carried: f64) -> Reach {
+    match scope.local {
+        Reach::Rect(rect) => blurred(ctm, ToSurface::of(ctm).reached(rect), scope.spread)
+            .spread(scope.kernel + carried),
+        other => other,
+    }
 }
 
 /// How a filter on a chain grows what it takes.
@@ -599,14 +786,14 @@ enum Spread {
     Kernel,
 }
 
-/// `reach`, in the innermost space of `links` (listed outermost first),
-/// mapped out through each of them to the surface, grown by `kernel` device
-/// pixels once mapped and before the links' clips and filters: the
-/// device-space spread of the filters inside it, which bounds in a local
-/// space cannot hold. Each moving translation of the chain grows what it
-/// holds by one device pixel more, the clips, filters and extents inside it
+/// `scope`, in the innermost space of `links` (listed outermost first), mapped
+/// out through each of them to the surface, grown by its kernel and by what a
+/// blur in it reaches along the shorter axis once mapped and before the links'
+/// clips and filters: the spread of the filters and blurs inside it, which bounds
+/// in a local space cannot hold. Each moving translation of the chain grows what
+/// it holds by one device pixel more, the clips, filters and extents inside it
 /// with the reach (ADR-0425 §3).
-pub(crate) fn map_out_spread(links: &Links<'_>, reach: Reach, kernel: f64) -> Reach {
+pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     // The map from the space of each step that reads it (a clip, a filter,
     // an extent) into the outermost, in chain order, with the pixels the
     // moving translations outside it carry.
@@ -625,10 +812,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, reach: Reach, kernel: f64) -> Re
             }
         }
     }
-    let mut out = match reach {
-        Reach::Rect(rect) => landed(&ctm, rect).spread(kernel + carried),
-        other => other,
-    };
+    let mut out = landed(&ctm, scope, carried);
     for link in links.steps.iter().rev() {
         out = match *link {
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => out,
@@ -934,7 +1118,8 @@ impl<'v> Geometry<'v> {
     /// paint order keeps the effects open around the entry it reads
     /// ([`Self::fold`]), so a chain of effects of any depth costs no call
     /// stack. `outer` is the map to the surface from the space that holds the
-    /// scope, the surface's own where the caller does not know it.
+    /// scope, or [`ToSurface::STORED`] for a bound a version stores, which holds
+    /// whatever stands above.
     fn scope(
         self,
         key: NodeKey,
@@ -946,22 +1131,9 @@ impl<'v> Geometry<'v> {
         let entries = content.entries();
         let all = content.structural();
         let (structural, first_effect, whole, floor) = match start {
-            None => (
-                all,
-                0,
-                Scope {
-                    local: content.top_chunks(),
-                    kernel: 0.0,
-                },
-                0,
-            ),
+            None => (all, 0, content.top_chunks(), 0),
             Some(entry) => match &entries[entry.get()] {
-                Entry::Chunk { chunk, .. } => {
-                    return Scope {
-                        local: Reach::of(chunk.bounds()),
-                        kernel: 0.0,
-                    };
-                }
+                Entry::Chunk { chunk, .. } => return chunk.scope(),
                 Entry::Slot { node, .. } => return self.slot_scope(node.key()),
                 Entry::Effect { .. } => {
                     let position = content
@@ -994,17 +1166,12 @@ impl<'v> Geometry<'v> {
             key,
             &all[from..to],
             position + 1,
-            Scope {
-                local: scope.level.chunks,
-                kernel: 0.0,
-            },
+            scope.level.chunks,
             entry.get() + 1,
             None,
             // One inside serves both versions, whose chains differ, so it is
-            // folded as on the surface. It cuts no clip: the shared path folds an
-            // inside only when no effect lies under the changed one, since
-            // `effects_damage` counts each of them changed with it.
-            ToSurface::SURFACE,
+            // folded as a bound is stored, for a chain not known.
+            ToSurface::STORED,
         )
     }
 
@@ -1088,10 +1255,7 @@ impl<'v> Geometry<'v> {
                     open.push(OpenEffect {
                         entry: index,
                         layer,
-                        inside: Scope {
-                            local: content.effect_scope(next_effect).level.chunks,
-                            kernel: 0.0,
-                        },
+                        inside: content.effect_scope(next_effect).level.chunks,
                         under: open.last().map_or(outer, |parent| parent.under).inside(map),
                         resolution,
                     });
@@ -1122,14 +1286,12 @@ impl<'v> Geometry<'v> {
     }
 
     /// Whether the child boundary `child` draws the same in its parent's
-    /// space under both versions: its placement, its subtree bounds and its
-    /// kernel, from which its slot's scope is read.
+    /// space under both versions: its placement and what its version stores of its
+    /// subtree, from which its slot's scope is read.
     pub(crate) fn same_slot(self, other: Geometry<'_>, child: NodeKey) -> bool {
         match (self.version.record(child), other.version.record(child)) {
             (Some(one), Some(two)) => {
-                one.placement() == two.placement()
-                    && one.subtree() == two.subtree()
-                    && one.kernel().to_bits() == two.kernel().to_bits()
+                one.placement() == two.placement() && one.scope() == two.scope()
             }
             _ => false,
         }
@@ -1138,7 +1300,7 @@ impl<'v> Geometry<'v> {
     /// What `key`'s content and subtree change, in its own space, from its
     /// children's stored bounds, and its filters' device kernel.
     pub(crate) fn subtree_scope(self, key: NodeKey) -> Scope {
-        self.scope(key, None, None, ToSurface::SURFACE)
+        self.scope(key, None, None, ToSurface::STORED)
     }
 
     /// How many effects and slots [`Self::subtree_scope`] of `key` folds.
@@ -1169,7 +1331,7 @@ impl<'v> Geometry<'v> {
         }
         self.content_links(key, entry, &mut links, 0);
         let scope = self.scope(key, Some(entry), None, ToSurface::through(&links));
-        map_out_spread(&links, scope.local, scope.kernel)
+        map_out_spread(&links, scope)
     }
 
     /// The links from the surface into the space that holds `entry` of
@@ -1197,7 +1359,7 @@ impl<'v> Geometry<'v> {
             self.effect_links(layer, Address { node: key, entry }, &mut own, 0);
         }
         let scope = inside.through(&own, ToSurface::through(chain));
-        map_out_spread(chain, scope.local, scope.kernel)
+        map_out_spread(chain, scope)
     }
 
     /// The node whose content slots `key`.
@@ -1224,8 +1386,7 @@ impl<'v> Geometry<'v> {
         if self.node_links(key, &mut links, 0).is_err() {
             return Reach::Nothing;
         }
-        let record = self.record(key);
-        map_out_spread(&links, Reach::of(record.subtree()), record.kernel())
+        map_out_spread(&links, self.record(key).scope())
     }
 
     /// The map from the space under the effect at `at` (its own map applied)
@@ -1251,18 +1412,14 @@ impl<'v> Geometry<'v> {
     ) -> SmallVec<[(Address, Matrix4, Reach); 4]> {
         let entries = self.record(key).content().entries().len();
         let mut filters = Vec::new();
-        self.scope(key, None, Some(&mut filters), ToSurface::SURFACE);
+        self.scope(key, None, Some(&mut filters), ToSurface::STORED);
         *reads = reads.saturating_add(u64::try_from(entries).unwrap_or(u64::MAX));
         filters
             .into_iter()
             .filter_map(|(entry, inside)| {
                 let at = Address { node: key, entry };
                 let ctm = self.effect_ctm(at)?;
-                let input = match inside.local {
-                    Reach::Rect(rect) => landed(&ctm, rect).spread(inside.kernel),
-                    other => other,
-                };
-                Some((at, ctm, input))
+                Some((at, ctm, landed(&ctm, inside, 0.0)))
             })
             .collect()
     }
@@ -1800,10 +1957,7 @@ impl Chain {
     /// grown by its kernel and the pixels the chain's moving translations
     /// carry, then through the steps outside it.
     pub(crate) fn lands(&self, geometry: Geometry<'_>, steps: &Steps, scope: Scope) -> Reach {
-        let landed = match scope.local {
-            Reach::Rect(rect) => landed(&self.ctm, rect).spread(scope.kernel + self.carried),
-            other => other,
-        };
+        let landed = landed(&self.ctm, scope, self.carried);
         self.outward(geometry, steps, landed)
     }
 
@@ -1886,11 +2040,10 @@ impl Folded {
         Some(inner)
     }
 
-    /// Where `bounds`, in this node's content space with no effect above
-    /// them, land on the surface.
-    fn content_reach(&self, geometry: Geometry<'_>, bounds: Bounds) -> Reach {
-        self.chain
-            .lands(geometry, &self.steps, Scope::drawn(Reach::of(bounds)))
+    /// Where `draws`, in this node's content space with no effect above it, lands on the
+    /// surface.
+    fn content_reach(&self, geometry: Geometry<'_>, draws: Scope) -> Reach {
+        self.chain.lands(geometry, &self.steps, draws)
     }
 }
 
@@ -1938,7 +2091,7 @@ impl ContentLanding<'_> {
             _ => return geometry.entry_reach(key, entry),
         };
         self.space(entry, parent).map_or(Reach::Nothing, |space| {
-            space.content_reach(geometry, chunk.bounds())
+            space.content_reach(geometry, chunk.scope())
         })
     }
 
@@ -2057,7 +2210,14 @@ mod tests {
             let to = ToSurface::of(&matrix);
             assert_eq!(
                 (to, to.pixel(), keeps_sides(&matrix)),
-                (ToSurface::UNKNOWN, None, false),
+                (
+                    ToSurface {
+                        plane: None,
+                        whole: true,
+                    },
+                    None,
+                    false
+                ),
                 "entry {entry} divides by a w that is not 1"
             );
         }
@@ -2141,6 +2301,7 @@ mod tests {
             let drawn = Scope {
                 local: Reach::Rect(Rect::from_ltrb(10.0, 10.0, 20.0, 20.0)),
                 kernel,
+                ..Scope::EMPTY
             };
             let through = drawn.through(&links, ToSurface::SURFACE);
             assert_eq!(
@@ -2151,6 +2312,7 @@ mod tests {
             let empty = Scope {
                 local: Reach::Nothing,
                 kernel,
+                ..Scope::EMPTY
             };
             assert_eq!(
                 empty.through(&links, ToSurface::SURFACE).local,

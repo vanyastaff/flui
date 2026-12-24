@@ -77,6 +77,84 @@ pub(crate) fn each_format_decodes_to_its_pixels() {
     }
 }
 
+/// A JPEG decodes to the pixels the `image` crate reads from it, opaque, at each width a
+/// row of blocks may end in: colour, grey, colour at half the resolution in a progressive
+/// file, and CMYK, which takes another route.
+pub(crate) fn a_jpeg_decodes_to_its_pixels_at_any_width() {
+    let expected = |bytes: &[u8]| {
+        image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
+            .expect("the image crate decodes it")
+            .into_rgba8()
+    };
+    let check = |what: &str, bytes: &[u8]| {
+        let decoded = Image::decode(bytes).expect("the JPEG decodes");
+        let expected = expected(bytes);
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            expected.dimensions(),
+            "{what}"
+        );
+        assert!(
+            pixels(&decoded) == expected.as_raw(),
+            "{what}: its pixels differ"
+        );
+        assert!(
+            pixels(&decoded)
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .all(|&alpha| alpha == 255),
+            "{what}: a JPEG is opaque"
+        );
+    };
+    check(
+        "half-resolution colour",
+        include_bytes!("fixtures/subsampled.jpg"),
+    );
+    check("CMYK", include_bytes!("fixtures/cmyk.jpg"));
+    for width in 1..=35 {
+        for height in [1, 8, 17] {
+            let photo = image::RgbImage::from_fn(width, height, |x, y| {
+                image::Rgb([x * 7, y * 14, (x * y) % 251].map(|level| level.to_le_bytes()[0]))
+            });
+            let grey = image::DynamicImage::ImageRgb8(photo.clone()).into_luma8();
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+                .encode_image(&photo)
+                .expect("a small JPEG encodes");
+            check(&format!("{width}x{height} colour"), &bytes);
+            bytes.clear();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+                .encode_image(&grey)
+                .expect("a small JPEG encodes");
+            check(&format!("{width}x{height} grey"), &bytes);
+        }
+    }
+}
+
+/// A JPEG cut short keeps the rows it has and shows the rest in an opaque grey.
+pub(crate) fn a_jpeg_cut_short_stays_opaque() {
+    let photo = image::RgbImage::from_fn(40, 80, |x, y| {
+        image::Rgb([x * 6, y * 3, (x * y) % 251].map(|level| level.to_le_bytes()[0]))
+    });
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+        .encode_image(&photo)
+        .expect("a small JPEG encodes");
+    bytes.truncate(bytes.len() * 2 / 3);
+    let decoded = Image::decode(&bytes).expect("a JPEG cut short decodes");
+    let last = pixels(&decoded).last_chunk::<4>().expect("it has pixels");
+    assert_eq!(last, &[128, 128, 128, 255], "the last row was cut off");
+    assert!(
+        pixels(&decoded)
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .all(|&alpha| alpha == 255),
+        "a JPEG is opaque"
+    );
+}
+
 /// Each PNG colour type and depth decodes to its straight RGBA8 pixels: a palette
 /// with a `tRNS` alpha per entry, grey below eight bits scaled to eight, a `tRNS`
 /// colour made transparent, sixteen-bit samples read big-endian (a sample whose

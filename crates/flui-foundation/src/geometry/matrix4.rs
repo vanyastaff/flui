@@ -329,6 +329,39 @@ impl Matrix4 {
         )
     }
 
+    /// A rotation around the Z axis by `turns` quarter turns, in the direction of
+    /// [`rotation_z`](Self::rotation_z), with every element exactly 0, 1 or -1. The sine and
+    /// cosine of a multiple of π/2 are not, so a reader that asks whether a matrix keeps
+    /// rectangles upright refuses the rotation `rotation_z` builds.
+    #[inline]
+    #[must_use]
+    pub fn quarter_turns(turns: i32) -> Self {
+        let (sin, cos) = match turns.rem_euclid(4) {
+            0 => (0.0, 1.0),
+            1 => (1.0, 0.0),
+            2 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+        Self::new(
+            cos,
+            sin,
+            0.0,
+            0.0,
+            0.0 - sin,
+            cos,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        )
+    }
+
     /// Creates a rotation matrix around the X axis.
     ///
     /// Angle is in radians. Positive values rotate counter-clockwise when

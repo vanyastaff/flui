@@ -255,6 +255,7 @@ use flui_painting::{
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::{
+    RenderUpdateImpact,
     constraints::BoxConstraints,
     context::BoxIntrinsicsContext,
     delegates::{
@@ -11321,6 +11322,62 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
     }
 }
 
+/// A pinned child stays laid out and announced when the whole sliver is behind the cache band,
+/// with another sliver filling the viewport. The same on every lazy multi-box sliver.
+fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
+    use std::collections::BTreeSet;
+
+    // 2 000 px of rows; the band starts 250 px before the offset, past the last of them.
+    const SCROLLED: f64 = 2500.0;
+    for sliver in [
+        LazySliver::List,
+        LazySliver::FixedExtentList,
+        LazySliver::Grid,
+        LazySliver::Carousel,
+        LazySliver::VariedExtentList,
+        LazySliver::Tree,
+    ] {
+        let count = match sliver {
+            LazySliver::Grid => 240,
+            _ => 40,
+        };
+        let mut revealing = SemanticsConfiguration::new();
+        revealing.add_action(
+            flui_semantics::SemanticsAction::ScrollIntoView,
+            Rc::new(|_| {}),
+        );
+        let slivers = [sliver.mount(count, &BTreeSet::from([0])), filler_sliver()];
+        let mut run = RenderTester::mount(
+            box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+                .child(viewport_multi_with_scroll(0.0, slivers)),
+        )
+        .with_size(Size::new(300.0, 100.0))
+        .with_semantics_enabled()
+        .run_frame();
+        let viewport = run.id("viewport");
+        run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+            let _ = viewport.set_offset(ScrollPosition::fixed(SCROLLED));
+        });
+        run.pump();
+
+        assert_eq!(
+            run.sliver_geometry(run.id("sliver")).paint_extent,
+            0.0,
+            "{sliver:?}: precondition: the sliver is behind the viewport"
+        );
+        assert_eq!(
+            run.offset(run.id("item0")).dy,
+            -SCROLLED,
+            "{sliver:?}: the pinned row is laid out at its own place"
+        );
+        assert!(
+            announced_labels(&run).iter().any(|label| label == "row0"),
+            "{sliver:?}: the pinned row stays in the semantics tree; got {:?}",
+            announced_labels(&run)
+        );
+    }
+}
+
 fn harness_sliver_list_anchor_correction_emits_in_both_scroll_directions() {
     // Two-pass test for the anchor-correction state machine.
     //
@@ -13850,6 +13907,81 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
     );
 }
 
+/// A border and a row decoration take no room: changing them repaints and lays nothing out.
+fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
+    let mut table = RenderTable::new(2);
+    let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
+    let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
+
+    assert_eq!(table.set_border(Some(border)), RenderUpdateImpact::PAINT);
+    assert_eq!(
+        table.set_row_decorations(decorations),
+        RenderUpdateImpact::PAINT
+    );
+}
+
+/// `max_lines` of zero is no limit, so setting it again changes nothing.
+fn harness_paragraph_max_lines_of_zero_changes_nothing() {
+    let mut paragraph = RenderParagraph::new(TextSpan::new("text"), TextDirection::Ltr);
+    assert_eq!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
+    assert_ne!(paragraph.set_max_lines(Some(2)), RenderUpdateImpact::NONE);
+    assert_ne!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
+}
+
+/// A quarter turn keeps rectangles upright to the last bit, which the engine asks for before it
+/// snaps a clip to the pixel grid.
+fn harness_rotated_box_paints_through_an_exact_quarter_turn() {
+    for turns in 0..4 {
+        let run = RenderTester::mount(
+            box_node(RenderRotatedBox::new(turns))
+                .child(box_node(RenderColoredBox::red(60.0, 40.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let matrix = run
+            .layer_tree()
+            .and_then(flui_rendering::testing::inspect::first_transform_matrix)
+            .expect("a turned child is painted through a transform");
+        let linear = [matrix.m[0], matrix.m[1], matrix.m[4], matrix.m[5]];
+        assert!(
+            linear.iter().all(|part| [-1.0, 0.0, 1.0].contains(part)),
+            "{turns} turns: {linear:?}"
+        );
+    }
+}
+
+/// A fraction of zero gives the child nothing whatever the box is, so it asks for no room on its
+/// axis: the intrinsic width is 0, not the infinity a division by the factor answers.
+fn harness_fractionally_sized_box_with_a_zero_factor_asks_for_no_room() {
+    for with_child in [true, false] {
+        let mut fraction = box_node(
+            RenderFractionallySizedBox::new()
+                .with_width_factor(FractionFactor::ZERO)
+                .with_height_factor(FractionFactor::ZERO),
+        );
+        if with_child {
+            fraction = fraction.child(box_node(RenderColoredBox::red(40.0, 30.0)));
+        }
+        let mut run = RenderTester::mount(fraction)
+            .with_constraints(loose(200.0))
+            .run_layout();
+        let root = run.root();
+
+        for extent in [100.0, f64::INFINITY] {
+            assert_eq!(
+                [
+                    run.min_intrinsic_width(root, extent),
+                    run.max_intrinsic_width(root, extent),
+                    run.min_intrinsic_height(root, extent),
+                    run.max_intrinsic_height(root, extent),
+                ],
+                [0.0; 4],
+                "with a child: {with_child}, asked at {extent}"
+            );
+        }
+    }
+}
+
 fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
     // Both cells opt into `Baseline` alignment; the table-wide baseline
     // (`before_baseline`) is the max reported baseline in the row (30, from
@@ -15079,6 +15211,110 @@ fn harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_point
         "trap #4 regression: dropping the second disjunct would leave this \
          at 20.0 (unchanged from step 2) instead of continuing to 50.0"
     );
+}
+
+/// A child that refuses its layout, as a text whose fonts are still being prepared does, while
+/// `refuses` is set.
+#[derive(Debug)]
+struct RefusingLeaf {
+    refuses: Rc<Cell<bool>>,
+}
+
+impl flui_foundation::inspect::Inspect for RefusingLeaf {
+    fn kind(&self) -> &'static str {
+        "RefusingLeaf"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for RefusingLeaf {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        if self.refuses.get() {
+            return Err(flui_rendering::RenderError::TextContextBusy);
+        }
+        Ok(ctx.constraints().biggest())
+    }
+
+    fn paint(&self, _: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {}
+}
+
+/// A layout refused below a floating header and run again reveals the header by the scroll once:
+/// 100 px back shows 100 px of it.
+fn harness_sliver_persistent_header_floating_reveals_once_when_its_layout_is_retried() {
+    let refuses = Rc::new(Cell::new(false));
+    let header: RenderSliverFloatingPersistentHeader =
+        RenderSliverFloatingPersistentHeader::new(40.0, 120.0, None);
+    let mut run = RenderTester::mount(viewport_multi_with_scroll(
+        0.0,
+        [
+            sliver_node(header).label("header").child(
+                box_node(RefusingLeaf {
+                    refuses: Rc::clone(&refuses),
+                })
+                .label("child"),
+            ),
+            filler_sliver(),
+        ],
+    ))
+    .with_size(Size::new(300.0, 400.0))
+    .run_layout();
+    let (header, viewport) = (run.id("header"), run.id("viewport"));
+    let scroll_to = |run: &mut flui_rendering::testing::LayoutRun, pixels, direction| {
+        run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+            let _ = viewport.set_offset(scrolled(pixels, direction));
+        });
+    };
+    scroll_to(&mut run, 300.0, ScrollDirection::Reverse);
+    run.relayout();
+
+    refuses.set(true);
+    scroll_to(&mut run, 200.0, ScrollDirection::Forward);
+    let refused = run.owner_mut().layout_pass().run_layout();
+    assert!(
+        matches!(refused, Err(flui_rendering::RenderError::TextContextBusy)),
+        "premise: the header's child refuses the layout; got {refused:?}"
+    );
+    refuses.set(false);
+    run.relayout();
+
+    assert_eq!(run.sliver_geometry(header).paint_extent, 100.0);
+}
+
+/// A pinned sliver before a stretching header is no over-scroll: scrolled under it, the header
+/// is offered its own extent and runs no stretch trigger.
+fn harness_sliver_persistent_header_scrolling_stretches_by_over_scroll_alone() {
+    let calls = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&calls);
+    let stretching = RenderSliverScrollingPersistentHeader::new(40.0, 120.0)
+        .with_stretch_configuration(OverScrollHeaderStretchConfiguration::new(
+            10.0,
+            Some(StretchTrigger::new(move || counted.set(counted.get() + 1))),
+        ));
+    // The first header paints 60 px and lays out 30 at this offset, so the second starts 30 px
+    // under it.
+    let run = RenderTester::mount(viewport_multi_with_scroll(
+        170.0,
+        [
+            sliver_node(RenderSliverPinnedPersistentHeader::new(60.0, 200.0))
+                .child(box_node(RenderColoredBox::blue(300.0, 1000.0))),
+            sliver_node(stretching)
+                .label("header")
+                .child(box_node(RenderColoredBox::red(300.0, 1000.0)).label("child")),
+            filler_sliver(),
+        ],
+    ))
+    .with_size(Size::new(300.0, 400.0))
+    .run_layout();
+
+    assert_eq!(run.box_geometry(run.id("child")).height, 120.0);
+    assert_eq!(calls.get(), 0, "nothing is over-scrolled");
 }
 
 fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned()
@@ -19125,6 +19361,22 @@ fn family_wrap_flow_table() {
                 harness_table_paints_row_decoration_then_children_then_border_in_order,
             ),
             (
+                "table_paints_a_new_border_and_decoration_without_a_layout",
+                harness_table_paints_a_new_border_and_decoration_without_a_layout,
+            ),
+            (
+                "paragraph_max_lines_of_zero_changes_nothing",
+                harness_paragraph_max_lines_of_zero_changes_nothing,
+            ),
+            (
+                "rotated_box_paints_through_an_exact_quarter_turn",
+                harness_rotated_box_paints_through_an_exact_quarter_turn,
+            ),
+            (
+                "fractionally_sized_box_with_a_zero_factor_asks_for_no_room",
+                harness_fractionally_sized_box_with_a_zero_factor_asks_for_no_room,
+            ),
+            (
                 "table_baseline_alignment_lines_up_cells_on_their_shared_baseline",
                 harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline,
             ),
@@ -19216,6 +19468,7 @@ fn family_sliver_lists() {
         ("sliver_fixed_extent_list_geometry", harness_sliver_fixed_extent_list_geometry),
         ("sliver_list_seeded_residents_laid_out_at_expected_offsets", harness_sliver_list_seeded_residents_laid_out_at_expected_offsets),
         ("lazy_slivers_keep_a_pinned_child_out_of_band", harness_lazy_slivers_keep_a_pinned_child_out_of_band),
+        ("lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past", harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past),
         ("sliver_list_anchor_correction_emits_in_both_scroll_directions", harness_sliver_list_anchor_correction_emits_in_both_scroll_directions),
         ("sliver_list_placement_slides_moved_children_into_place", harness_sliver_list_placement_slides_moved_children_into_place),
         ("sliver_grid_placement_slides_tiles_between_cells", harness_sliver_grid_placement_slides_tiles_between_cells),
@@ -19348,6 +19601,8 @@ fn family_persistent_header() {
         ("sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing", harness_sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing),
         ("sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent", harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent),
         ("sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal", harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal),
+        ("sliver_persistent_header_floating_reveals_once_when_its_layout_is_retried", harness_sliver_persistent_header_floating_reveals_once_when_its_layout_is_retried),
+        ("sliver_persistent_header_scrolling_stretches_by_over_scroll_alone", harness_sliver_persistent_header_scrolling_stretches_by_over_scroll_alone),
         ("sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned", harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned),
         ("floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout", child_sized_header::harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout),
     ]);

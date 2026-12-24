@@ -8,10 +8,10 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 
-use super::content::{BoundaryContent, Bounds, EntryIndex, LinkRole};
+use super::content::{BoundaryContent, EntryIndex, LinkRole};
 use super::cull::{SubtreeCull, SubtreeCullScratch};
 use super::footprint::TextureDamageScratch;
-use super::geometry::{Geometry, Reach, Scope};
+use super::geometry::{Geometry, Scope};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
 use super::table::{Spares, Table, TableCost};
@@ -62,10 +62,7 @@ pub(crate) struct NodeRecord {
     content: Arc<BoundaryContent>,
     /// What the node and its subtree draw, in its own space: its content folded
     /// over its children's, whatever patches led here (ADR-0304 §4).
-    subtree: Bounds,
-    /// How far, in device pixels, the filters in the subtree spread past
-    /// `subtree` once it is mapped to the surface; folded with it.
-    kernel: f64,
+    drawn: Scope,
 }
 
 impl NodeRecord {
@@ -76,8 +73,7 @@ impl NodeRecord {
             depth: 0,
             placement: Placement::ZERO,
             content,
-            subtree: Bounds::Finite(Rect::ZERO),
-            kernel: 0.0,
+            drawn: Scope::EMPTY,
         }
     }
 
@@ -118,25 +114,14 @@ impl NodeRecord {
         self.placement
     }
 
-    pub(crate) fn subtree(&self) -> Bounds {
-        self.subtree
-    }
-
-    pub(crate) fn kernel(&self) -> f64 {
-        self.kernel
-    }
-
     /// What the node and its subtree draw in its own space, as stored.
     pub(crate) fn scope(&self) -> Scope {
-        Scope {
-            local: Reach::of(self.subtree),
-            kernel: self.kernel,
-        }
+        self.drawn
     }
 
-    pub(crate) fn set_subtree(&mut self, subtree: Bounds, kernel: f64) {
-        self.subtree = subtree;
-        self.kernel = kernel;
+    /// Stores what the node and its subtree draw.
+    pub(crate) fn set_scope(&mut self, drawn: Scope) {
+        self.drawn = drawn;
     }
 
     pub(crate) fn set_content(&mut self, content: Arc<BoundaryContent>) {
@@ -187,13 +172,32 @@ impl<'a> SceneNode<'a> {
     }
 
     /// What the node and its subtree draw in its own space, as the version
-    /// stores it for footprints and the cull (ADR-0304 §4), and how far, in
-    /// device pixels, their filters spread that on the surface.
+    /// stores it for footprints and the cull (ADR-0304 §4).
     #[cfg(feature = "testing")]
     #[must_use]
-    pub fn subtree_bounds(self) -> (Bounds, f64) {
-        (self.record.subtree, self.record.kernel)
+    pub fn subtree_bounds(self) -> SubtreeBounds {
+        let drawn = self.record.drawn;
+        SubtreeBounds {
+            bounds: drawn.local.bounds(),
+            spread: drawn.spread,
+            kernel: drawn.kernel,
+        }
     }
+}
+
+/// What a node and its subtree draw, as a version stores it
+/// ([`SceneNode::subtree_bounds`]).
+#[cfg(feature = "testing")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct SubtreeBounds {
+    /// In the node's own space, a blur's reach in it.
+    pub bounds: super::content::Bounds,
+    /// How far a blur in it reaches, in units of the space: past `bounds` where a
+    /// map above scales its axes apart.
+    pub spread: f64,
+    /// How far the filters in it spread it on the surface, in device pixels.
+    pub kernel: f64,
 }
 
 /// The users of one link, each in the order it entered the index.

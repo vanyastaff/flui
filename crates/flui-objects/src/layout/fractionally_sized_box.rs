@@ -227,6 +227,18 @@ impl RenderFractionallySizedBox {
         self.height_factor.map_or(1.0, FractionFactor::value)
     }
 
+    /// The extent the child is asked at on the other axis, `extent` scaled by that axis's
+    /// `factor`: zero collapses an unbounded extent too.
+    fn scaled(extent: f64, factor: f64) -> f64 {
+        if factor == 0.0 { 0.0 } else { extent * factor }
+    }
+
+    /// The extent of this box whose fraction `factor` is `child`. A factor of zero gives the
+    /// child nothing whatever the box is, so the child asks for no room.
+    fn unscaled(child: f64, factor: f64) -> f64 {
+        if factor == 0.0 { 0.0 } else { child / factor }
+    }
+
     fn child_constraints(&self, incoming: BoxConstraints) -> BoxConstraints {
         // Width axis.
         let (min_w, max_w) = match self.width_factor {
@@ -356,7 +368,7 @@ impl RenderBox for RenderFractionallySizedBox {
 
     // The child is probed at the OTHER axis's scaled extent (infinity
     // absorption keeps an unbounded extent unbounded), and the answer is
-    // divided back by this axis's factor.
+    // divided back by this axis's factor; a zero factor collapses both.
 
     fn compute_min_intrinsic_width(
         &self,
@@ -364,7 +376,7 @@ impl RenderBox for RenderFractionallySizedBox {
         ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         let result = if ctx.child_count() > 0 {
-            ctx.child_min_intrinsic_width(0, height * self.height_factor_or_one())?
+            ctx.child_min_intrinsic_width(0, Self::scaled(height, self.height_factor_or_one()))?
         } else {
             0.0
         };
@@ -372,7 +384,7 @@ impl RenderBox for RenderFractionallySizedBox {
             result.is_finite(),
             "child min intrinsic width must be finite"
         );
-        Ok(result / self.width_factor_or_one())
+        Ok(Self::unscaled(result, self.width_factor_or_one()))
     }
 
     fn compute_max_intrinsic_width(
@@ -381,7 +393,7 @@ impl RenderBox for RenderFractionallySizedBox {
         ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         let result = if ctx.child_count() > 0 {
-            ctx.child_max_intrinsic_width(0, height * self.height_factor_or_one())?
+            ctx.child_max_intrinsic_width(0, Self::scaled(height, self.height_factor_or_one()))?
         } else {
             0.0
         };
@@ -389,7 +401,7 @@ impl RenderBox for RenderFractionallySizedBox {
             result.is_finite(),
             "child max intrinsic width must be finite"
         );
-        Ok(result / self.width_factor_or_one())
+        Ok(Self::unscaled(result, self.width_factor_or_one()))
     }
 
     fn compute_min_intrinsic_height(
@@ -398,7 +410,7 @@ impl RenderBox for RenderFractionallySizedBox {
         ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         let result = if ctx.child_count() > 0 {
-            ctx.child_min_intrinsic_height(0, width * self.width_factor_or_one())?
+            ctx.child_min_intrinsic_height(0, Self::scaled(width, self.width_factor_or_one()))?
         } else {
             0.0
         };
@@ -406,7 +418,7 @@ impl RenderBox for RenderFractionallySizedBox {
             result.is_finite(),
             "child min intrinsic height must be finite"
         );
-        Ok(result / self.height_factor_or_one())
+        Ok(Self::unscaled(result, self.height_factor_or_one()))
     }
 
     fn compute_max_intrinsic_height(
@@ -415,7 +427,7 @@ impl RenderBox for RenderFractionallySizedBox {
         ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         let result = if ctx.child_count() > 0 {
-            ctx.child_max_intrinsic_height(0, width * self.width_factor_or_one())?
+            ctx.child_max_intrinsic_height(0, Self::scaled(width, self.width_factor_or_one()))?
         } else {
             0.0
         };
@@ -423,7 +435,7 @@ impl RenderBox for RenderFractionallySizedBox {
             result.is_finite(),
             "child max intrinsic height must be finite"
         );
-        Ok(result / self.height_factor_or_one())
+        Ok(Self::unscaled(result, self.height_factor_or_one()))
     }
 
     fn compute_dry_baseline(

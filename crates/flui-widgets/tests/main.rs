@@ -115,6 +115,8 @@ mod dismissible;
 mod drag_and_drop;
 #[path = "editable_text.rs"]
 mod editable_text;
+#[path = "editable_text_apple_keys.rs"]
+mod editable_text_apple_keys;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
 #[expect(
@@ -123,6 +125,8 @@ mod editable_text_clipboard;
 )]
 #[path = "editable_text_handles.rs"]
 mod editable_text_handles;
+#[path = "editable_text_history.rs"]
+mod editable_text_history;
 #[path = "editable_text_lines.rs"]
 mod editable_text_lines;
 #[expect(
