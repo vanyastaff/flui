@@ -1644,7 +1644,7 @@ fn the_content_sits_at_the_bottom_left_of_its_window_frame() {
 }
 
 #[test]
-fn the_window_under_a_point_is_the_frontmost_that_shows_there() {
+fn a_click_reaches_the_window_the_list_has_first_at_its_point() {
     let windows = [
         WindowInfo::new(
             1,
@@ -1687,27 +1687,75 @@ fn the_window_under_a_point_is_the_frontmost_that_shows_there() {
             "Finder",
         ),
     ];
-    let number = |point: Point| screen::window_at(&windows, point).map(|window| window.number);
-    assert_eq!(number(at(10.0, 10.0)), Some(1), "the menu bar");
-    assert_eq!(number(at(400.0, 850.0)), Some(2), "the Dock");
+    let unasked = || -> Option<i32> { panic!("the list alone answers") };
+    let reached = |point: Point| screen::reaches(&windows, (93, 4), point, unasked);
+    let by = |window: &str| Err(Some(window.to_owned()));
+    assert_eq!(reached(at(150.0, 100.0)), Ok(()), "past a clear overlay");
     assert_eq!(
-        number(at(150.0, 100.0)),
-        Some(4),
-        "the app, past a clear overlay"
+        reached(at(10.0, 10.0)),
+        by("Window Server (window 1)"),
+        "the menu bar"
     );
-    assert_eq!(number(at(1000.0, 500.0)), Some(5), "the desktop's window");
     assert_eq!(
-        number(at(900.0, 100.0)),
-        Some(5),
+        reached(at(400.0, 850.0)),
+        by("Dock (window 2)"),
+        "the Dock, below the app's window"
+    );
+    assert_eq!(
+        reached(at(900.0, 100.0)),
+        by("Finder (window 5)"),
         "the frame's right edge is outside"
     );
-    assert_eq!(number(at(-5.0, 10.0)), None);
+    assert_eq!(reached(at(-5.0, 10.0)), Err(None));
     assert_eq!(
         screen::front_window(&windows).map(|window| window.number),
         Some(4),
         "the frontmost ordinary, visible window"
     );
     assert_eq!(windows[3].describe(), "scenario (window 4)");
+}
+
+/// The Dock of macOS 27 keeps a window of the whole screen above every app's, opaque in the
+/// window list, which only its strip takes the mouse in: the system is asked whose the point is.
+#[test]
+fn a_click_passes_a_window_that_lets_the_mouse_through() {
+    let whole = PointRect::new(0.0, 0.0, 3440.0, 1440.0);
+    let app = PointRect::new(1320.0, 202.0, 800.0, 632.0);
+    let menu = PointRect::new(1400.0, 250.0, 200.0, 300.0);
+    let windows = [
+        WindowInfo::new(51, 1222, 20, whole, 1.0, "Dock"),
+        WindowInfo::new(60, 95, 3, menu, 1.0, "Notes"),
+        WindowInfo::new(43, 93, 0, app, 1.0, "scenario"),
+        WindowInfo::new(59, 94, 0, whole, 1.0, "Finder"),
+    ];
+    let reached = |point, hit| screen::reaches(&windows, (93, 43), point, || hit);
+    let by = |window: &str| Err(Some(window.to_owned()));
+    let (clear, under_the_menu) = (at(1720.0, 259.0), at(1500.0, 300.0));
+    assert_eq!(reached(clear, Some(93)), Ok(()), "the system hits the app");
+    assert_eq!(
+        reached(clear, Some(1222)),
+        by("Dock (window 51)"),
+        "the strip of a Dock over the app"
+    );
+    assert_eq!(
+        reached(under_the_menu, Some(95)),
+        by("Notes (window 60)"),
+        "the window that takes the click is named, not the first listed"
+    );
+    assert_eq!(
+        reached(clear, None),
+        by("Dock (window 51)"),
+        "the system says nothing: the list stands"
+    );
+
+    // Another window of the app: the system would name the app for either.
+    let mut own = windows.clone();
+    own[1] = WindowInfo::new(60, 93, 3, menu, 1.0, "scenario");
+    let unasked = || -> Option<i32> { panic!("the process does not tell the app's windows apart") };
+    assert_eq!(
+        screen::reaches(&own, (93, 43), under_the_menu, unasked),
+        by("scenario (window 60)")
+    );
 }
 
 #[test]

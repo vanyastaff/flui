@@ -258,12 +258,9 @@ mod lane {
             desk.modifiers = modifiers;
             desk.other_key = other_key;
             let landing = aim.map(|aim| {
-                let under = screen::window_at(&on_screen, aim.at);
-                Landing::new(
-                    aim.device,
-                    under.is_some_and(|window| window.number == target.number),
-                    under.map(WindowInfo::describe),
-                )
+                let window = (self.pid, target.number);
+                let reached = screen::reaches(&on_screen, window, aim.at, || ax::hit_pid(aim.at));
+                Landing::new(aim.device, reached.is_ok(), reached.err().flatten())
             });
             safety::check_event(&desk, landing.as_ref()).map_err(Refusal::into_error)?;
             uninterrupted(safety::LANE, &mut self.guard)

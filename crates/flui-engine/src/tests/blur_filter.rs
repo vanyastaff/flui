@@ -403,11 +403,12 @@ mod gpu_tests {
     }
 
     /// An animated sigma draws one width where the blur halves its input
-    /// once more. Each width stays within one 8-bit step of the width of the
-    /// ideal edge rounded to 8 bits, and from one side of a threshold to the
-    /// other the width per sigma moves by less than one 8-bit level where the
-    /// edge moves most: a change `Δ` in width per sigma moves the edge by
-    /// `255 φ(1) Δ` levels there.
+    /// once more. Each width stays within one 8-bit step of the width the
+    /// ideal edge shows at the same pixels, not rounded: rounding alone moves
+    /// a wide edge's width by a third of a step. From one side of a threshold
+    /// to the other the width per sigma moves by less than one 8-bit level
+    /// where the edge moves most: a change `Δ` in width per sigma moves the
+    /// edge by `255 φ(1) Δ` levels there.
     #[test]
     fn an_animated_sigma_draws_one_width_across_each_halving() {
         use flui_painting::paint::{BlurAxis, ImageFilter, TileMode};
@@ -442,7 +443,7 @@ mod gpu_tests {
                 .map(f64::from)
                 .collect();
                 let ideal: Vec<f64> = (0..size.0)
-                    .map(|x| (255.0 * normal_cdf((f64::from(x) + 0.5 - edge) / sigma)).round())
+                    .map(|x| 255.0 * normal_cdf((f64::from(x) + 0.5 - edge) / sigma))
                     .collect();
                 let (drawn_width, ideal_width) = (edge_width(&drawn), edge_width(&ideal));
                 let step = sigma / (255.0 * NORMAL_DENSITY_AT_ONE);
