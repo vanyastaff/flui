@@ -213,6 +213,7 @@ impl FramePainter {
                         segment: &mut self.current_segment,
                         order: &mut self.draw_order,
                         pool: &mut self.segment_pool,
+                        ramps: &mut self.ramps,
                     }
                     .seal();
                 }

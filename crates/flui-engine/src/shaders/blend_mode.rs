@@ -222,12 +222,10 @@ mod tests {
     /// read back wrong.
     #[test]
     fn a_gradients_folded_mode_reads_back_from_its_own_bits_of_the_flags_word() {
-        use flui_painting::paint::TileMode;
-        use flui_painting::styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace};
-
         use crate::record::effects::gradient::{
             GRADIENT_FOLDED_MODE_SHIFT, folded_mode_flags, pack_gradient_flags,
         };
+        use flui_painting::paint::TileMode;
 
         let coverage = include_str!("include/coverage.wgsl");
         assert!(coverage.contains(&format!(
@@ -241,25 +239,11 @@ mod tests {
             TileMode::Mirror,
             TileMode::Decal,
         ] {
-            for (color_space, alpha) in [
-                (GradientColorSpace::Srgb, GradientAlpha::Straight),
-                (GradientColorSpace::Srgb, GradientAlpha::Premultiplied),
-                (GradientColorSpace::LinearSrgb, GradientAlpha::Straight),
-                (GradientColorSpace::LinearSrgb, GradientAlpha::Premultiplied),
-                (GradientColorSpace::Oklab, GradientAlpha::Straight),
-                (GradientColorSpace::Oklab, GradientAlpha::Premultiplied),
-            ] {
-                let ramp = ColorRamp::from([Color::BLACK])
-                    .in_color_space(color_space)
-                    .in_alpha(alpha);
-                let packed = pack_gradient_flags(tile_mode, &ramp);
+            for encoding in crate::record::ramps::StopEncoding::ALL {
+                let packed = pack_gradient_flags(tile_mode, encoding);
                 for mode in crate::shaders::keys::FOLDED_MODES {
                     let word = packed | folded_mode_flags(mode);
-                    assert_eq!(
-                        word & below_the_mode,
-                        packed,
-                        "{tile_mode:?} {color_space:?} {alpha:?}"
-                    );
+                    assert_eq!(word & below_the_mode, packed, "{tile_mode:?} {encoding:?}");
                     assert_eq!(
                         (word >> GRADIENT_FOLDED_MODE_SHIFT) & 31,
                         blend_mode_number(mode),

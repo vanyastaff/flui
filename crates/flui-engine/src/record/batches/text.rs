@@ -142,8 +142,14 @@ impl DrawBatcher {
                 GlyphInk::Silhouette => fill,
             };
             let run_fill = loop {
-                let segment = &mut *target.segment;
-                if let Some(taken) = gradients.run_fill(segment, run_fill, &run_route, font_size) {
+                let taken = gradients.run_fill(
+                    target.segment,
+                    target.ramps,
+                    run_fill,
+                    &run_route,
+                    font_size,
+                );
+                if let Some(taken) = taken {
                     break taken;
                 }
                 // The next segment's stops start over.

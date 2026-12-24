@@ -27,6 +27,17 @@ fn ramp(space: GradientColorSpace, alpha: GradientAlpha) -> ColorRamp {
         .in_alpha(alpha)
 }
 
+/// `ramp` with one stop more, which changes no colour and stands where no even steps meet it, so
+/// it is read by its stops and not by points (ADR-0525).
+fn by_its_stops(ramp: &ColorRamp) -> ColorRamp {
+    let at = 0.300_123_456;
+    let [first, last] = [0, 1].map(|stop| ramp.stops()[stop]);
+    let color = ramp.color_at(at);
+    ColorRamp::from([(first.at, first.color), (at, color), (last.at, last.color)])
+        .in_color_space(ramp.color_space())
+        .in_alpha(ramp.alpha())
+}
+
 /// `color` over white, its channels as they are.
 fn over_white(color: Color) -> [f32; 3] {
     let [red, green, blue, alpha] = color.to_rgba_f32_array();
@@ -165,7 +176,8 @@ fn a_gradient_blends_as_its_ramp_says() {
         }
     }
 
-    for ramp in ramps {
+    let by_stops: Vec<ColorRamp> = ramps.iter().map(by_its_stops).collect();
+    for ramp in ramps.iter().chain(&by_stops) {
         let text =
             letters(TextStyle::new().with_gradient(LinearGradient::horizontal(ramp.clone())));
         let lettered = picture(|canvas| {

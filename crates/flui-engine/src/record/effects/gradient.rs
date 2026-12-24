@@ -2,8 +2,10 @@
 
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::TileMode;
-use flui_painting::styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace};
+use flui_painting::styling::{Color, ColorRamp};
 use glam::Vec2;
+
+use crate::record::ramps::StopEncoding;
 
 // =============================================================================
 // Gradient Types
@@ -27,25 +29,28 @@ pub(crate) struct GradientStop {
 }
 
 impl GradientStop {
-    /// Create a new gradient stop in straight sRGB. `position` is clamped to `0.0..=1.0`.
-    #[must_use]
-    pub(crate) fn new(color: Color, position: f32) -> Self {
-        Self::encoded(color.to_rgba_f32_array(), color, position)
-    }
-
-    /// The stop of `ramp` in `color` at `position`.
+    /// The stop of `ramp` in `color` at `position`, which is clamped to `0.0..=1.0`.
     #[must_use]
     pub(crate) fn of_ramp(ramp: &ColorRamp, color: Color, position: f32) -> Self {
-        Self::encoded(ramp.encoded(color), color, position)
-    }
-
-    /// The stop in `color`, which its gradient encodes as `encoded`.
-    fn encoded(encoded: [f32; 4], color: Color, position: f32) -> Self {
         let [red, green, blue, _] = color.to_rgba_f32_array();
         Self {
-            color: encoded,
+            color: ramp.encoded(color),
             position: position.clamp(0.0, 1.0),
             srgb: [red, green, blue],
+        }
+    }
+
+    /// Two points of a ramp in straight sRGB, which stand in the table where a stop would.
+    #[must_use]
+    pub(crate) fn of_points(points: [[f32; 4]; 2]) -> Self {
+        bytemuck::cast(points)
+    }
+
+    /// Scales the alpha of the two points of [`Self::of_points`] by `opacity`.
+    pub(crate) fn fade_points(&mut self, opacity: f32) {
+        let points: &mut [[f32; 4]; 2] = bytemuck::cast_mut(self);
+        for [_, _, _, alpha] in points {
+            *alpha *= opacity;
         }
     }
 }
@@ -61,27 +66,18 @@ pub(crate) fn folded_mode_flags(blend: flui_painting::paint::BlendMode) -> u32 {
     crate::shaders::keys::folded_mode_number(blend) << GRADIENT_FOLDED_MODE_SHIFT
 }
 
-/// Pack `TileMode` (bits `0..2`) and how the stops of `ramp` are encoded (bits `2..5`: its colour
-/// space, and whether they are premultiplied) into `@location(5).w`.
+/// Pack `TileMode` (bits `0..2`) and how the stops are encoded (bits `2..5`) into
+/// `@location(5).w`.
 #[must_use]
 #[inline]
-pub(crate) fn pack_gradient_flags(tile_mode: TileMode, ramp: &ColorRamp) -> u32 {
+pub(crate) const fn pack_gradient_flags(tile_mode: TileMode, encoding: StopEncoding) -> u32 {
     let tile_bits = match tile_mode {
         TileMode::Clamp => 0,
         TileMode::Repeat => 1,
         TileMode::Mirror => 2,
         TileMode::Decal => 3,
     };
-    let space_bits = match ramp.color_space() {
-        GradientColorSpace::Srgb => 0,
-        GradientColorSpace::LinearSrgb => 1,
-        GradientColorSpace::Oklab => 2,
-    };
-    let alpha_bit = match ramp.alpha() {
-        GradientAlpha::Straight => 0,
-        GradientAlpha::Premultiplied => 1,
-    };
-    tile_bits | (space_bits << 2) | (alpha_bit << 4)
+    tile_bits | (encoding.bits() << 2)
 }
 
 /// Linear gradient instance data for GPU instancing (112 bytes).
