@@ -57,13 +57,15 @@ impl Launch {
         value(EXIT_ON_DISCONNECT).is_some_and(|value| exit_on_disconnect(&value))
     }
 
-    /// Whether `value` reads a launch with an endpoint, of a process that ends when its driver goes.
+    /// Whether `value` reads a launch an agent is served for, of a process that ends when its driver goes.
     #[cfg(all(
         feature = "single-instance",
         not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
     ))]
     pub(crate) fn ends_with_its_driver(value: impl Fn(LaunchKey) -> Option<String>) -> bool {
-        value(ENDPOINT).is_some() && Self::exits(value)
+        value(ENDPOINT).is_some()
+            && value(TOKEN).is_some_and(|token| is_long_enough(&token))
+            && Self::exits(value)
     }
 
     /// A launch at `address` admitting `token`; `None`, with one warning,
@@ -76,7 +78,7 @@ impl Launch {
         token: String,
         exit_on_disconnect: bool,
     ) -> Option<Self> {
-        if token.len() < MIN_TOKEN_LEN {
+        if !is_long_enough(&token) {
             tracing::warn!(
                 min_len = MIN_TOKEN_LEN,
                 "the driver agent's token is missing or too short; the app runs without it"
@@ -165,4 +167,9 @@ fn current_user() -> u32 {
         // No abstract socket is bound here, so no peer is checked against it.
         u32::MAX
     }
+}
+
+/// Whether the agent takes `token`: a shorter one is refused, and nothing is served.
+fn is_long_enough(token: &str) -> bool {
+    token.len() >= MIN_TOKEN_LEN
 }

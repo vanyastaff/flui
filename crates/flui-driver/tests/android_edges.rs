@@ -746,20 +746,17 @@ fn a_plan_refuses_what_input_cannot_carry_whatever_the_order() {
             horizontal: 2.0,
         }])
     );
-    // A key pressed twice before its release is one key.
-    assert_eq!(
-        run(
-            &mut HeldInput::new(),
+    // `input` repeats no key, so a second press of one that is held is refused.
+    assert!(matches!(
+        refused(
             &[
                 OsEvent::KeyDown("a".to_owned()),
                 OsEvent::KeyDown("a".to_owned()),
-                OsEvent::KeyUp("a".to_owned()),
             ],
             &abilities
-        )
-        .map(|commands| commands.len()),
-        Ok(1)
-    );
+        ),
+        Refusal::UnsentInput { .. }
+    ));
     // A key a name has no code for, on its release too.
     assert!(matches!(
         refused(&[OsEvent::KeyUp("Hyper".to_owned())], &abilities),
@@ -890,7 +887,16 @@ fn what_each_part_holds_is_named_and_released_on_its_own() {
         ),
         Ok(vec![Command::Key(keys::SHIFT)])
     );
-    // A modifier pressed twice is held once.
+    // A second press of a modifier is refused, and what was held stays.
+    let mut twice = HeldInput::new();
+    let control = OsEvent::KeyDown("Control".to_owned());
+    run(&mut twice, std::slice::from_ref(&control), &abilities).expect("held here");
+    assert!(matches!(
+        run(&mut twice, &[control], &abilities),
+        Err(Refusal::UnsentInput { .. })
+    ));
+
+    // Pressed once, it makes the chord of the key after it.
     let a = match keys::resolve("a") {
         keys::KeyName::Key(code) => code,
         other => panic!("{other:?}"),
@@ -899,7 +905,6 @@ fn what_each_part_holds_is_named_and_released_on_its_own() {
         run(
             &mut HeldInput::new(),
             &[
-                OsEvent::KeyDown("Control".to_owned()),
                 OsEvent::KeyDown("Control".to_owned()),
                 OsEvent::KeyDown("a".to_owned()),
                 OsEvent::KeyUp("a".to_owned()),
@@ -972,6 +977,7 @@ fn the_rules_name_what_takes_each_refusal() {
     );
     assert_eq!(edge(0, 1200), Some("the back gesture"));
     assert_eq!(edge(1079, 1200), Some("the back gesture"));
+    // Pressed once, it makes the chord of the key after it.
     let a = match keys::resolve("a") {
         keys::KeyName::Key(code) => code,
         other => panic!("{other:?}"),

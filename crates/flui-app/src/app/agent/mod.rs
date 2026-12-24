@@ -276,6 +276,14 @@ mod without_the_agent {
             false,
         );
         assert!(installed.is_none(), "no agent is installed");
+        #[cfg(all(
+            feature = "single-instance",
+            not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+        ))]
+        assert!(!super::is_a_drivers_process(|key| {
+            read.set(read.get() + 1);
+            Some(format!("{key}"))
+        }));
         assert_eq!(read.get(), 0, "no launch value is read");
     }
 }

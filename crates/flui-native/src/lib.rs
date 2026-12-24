@@ -653,7 +653,10 @@ impl CurrentHost {
 
     /// What this process was launched with under `key`, for what is decided before the host starts.
     /// The started host answers the same ([`Platform::launch_value`]).
-    #[cfg(all(feature = "single-instance", not(target_arch = "wasm32")))]
+    #[cfg(all(
+        feature = "single-instance",
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
     #[must_use]
     pub fn launch_value(self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)

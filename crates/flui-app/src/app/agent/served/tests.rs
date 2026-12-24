@@ -1878,23 +1878,31 @@ fn the_launch_is_read_through_its_keys() {
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn a_process_is_its_drivers_own_when_it_ends_with_it() {
+    let agent = Some("/run/user/agent.sock");
+    let token = Some("0123456789abcdef0123456789abcdef");
     let rows = [
-        (Some("/run/user/agent.sock"), Some("1"), true),
-        (Some("/run/user/agent.sock"), Some("0"), false),
-        (Some("/run/user/agent.sock"), None, false),
-        (None, Some("1"), false),
-        (None, None, false),
+        (agent, token, Some("1"), true),
+        (agent, token, Some("0"), false),
+        (agent, token, None, false),
+        (None, token, Some("1"), false),
+        (None, None, None, false),
+        // No agent is served without a token it takes, so the driver has nothing to end.
+        (agent, None, Some("1"), false),
+        (agent, Some("short"), Some("1"), false),
     ];
-    for (endpoint, exit, expected) in rows {
-        let is_own = Launch::ends_with_its_driver(|key| {
+    for (endpoint, token, exit, expected) in rows {
+        let read = |key| {
             let value = if key == super::launch::ENDPOINT {
                 endpoint
+            } else if key == super::launch::TOKEN {
+                token
             } else {
                 exit
             };
             value.map(str::to_owned)
-        });
-        assert_eq!(is_own, expected, "{endpoint:?}, {exit:?}");
+        };
+        let is_own = Launch::ends_with_its_driver(read);
+        assert_eq!(is_own, expected, "{endpoint:?}, {token:?}, {exit:?}");
     }
 }
 

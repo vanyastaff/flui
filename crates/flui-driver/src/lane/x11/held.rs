@@ -257,14 +257,20 @@ impl HeldInput {
     }
 
     /// How the key named `name` goes down: pressed, or repeated where the lane holds it.
-    fn press_or_repeat(&self, code: Keycode, name: &str) -> Result<Keystroke, Refusal> {
+    fn press_or_repeat(
+        &self,
+        code: Keycode,
+        name: &str,
+        keymap: &Keymap,
+    ) -> Result<Keystroke, Refusal> {
         if !self.holds(code) {
             return Ok(Keystroke::Press(code));
         }
-        if self
+        // The repeat may have been turned off since the press.
+        let is_repeated = self
             .repeating
-            .is_some_and(|repeating| repeating.key == code)
-        {
+            .is_some_and(|repeating| repeating.key == code && keymap.repeats(code));
+        if is_repeated {
             return Ok(Keystroke::Repeat(code));
         }
         Err(Refusal::UnsentInput {
@@ -309,7 +315,7 @@ impl HeldInput {
                 let (code, level) = keymap
                     .place(*keysym)
                     .ok_or_else(|| Refusal::UnknownKey { name: name.clone() })?;
-                let press = self.press_or_repeat(code, name)?;
+                let press = self.press_or_repeat(code, name, keymap)?;
                 Ok(match (level, self.held_shift(), shift) {
                     (true, None, Some(shift)) => {
                         vec![Keystroke::Press(shift), press, Keystroke::Release(shift)]

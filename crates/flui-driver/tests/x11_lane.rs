@@ -508,6 +508,12 @@ fn a_second_press_of_a_held_key_waits_for_the_repeat_of_the_server() {
         ]),
         "a capital repeats as one"
     );
+    // The repeat turned off since the press repeats nothing more.
+    let refused = held.plan(&down("A"), &self::keymap());
+    assert!(
+        matches!(refused, Err(Refusal::UnsentInput { .. })),
+        "{refused:?}"
+    );
 }
 
 /// A second press that no repeat of the server's stands for is refused, not sent to be dropped.
