@@ -61,12 +61,7 @@ fn glass(side: u32) -> impl Fn(u32, u32) -> [u8; 4] {
 #[test]
 fn the_sampler_and_the_walk_read_the_same_picture() {
     let (device, queue) = test_device_and_queue();
-    let qualities = [
-        FilterQuality::None,
-        FilterQuality::Low,
-        FilterQuality::Medium,
-        FilterQuality::High,
-    ];
+    use FilterQuality::{High, Low, Medium};
     let placements = |side: f64| {
         let fit = f64::from(SIZE) / side;
         [
@@ -88,9 +83,15 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
             ),
         ]
     };
-    // One side above the atlas's and one below it. Both are odd, so that no pixel of a quad
-    // on whole pixels has its centre between two texels, where the nearest is either.
-    for side in [509, 47] {
+    // One side above the atlas's and two below it. The odd ones have no pixel of a quad on whole
+    // pixels whose centre is between two texels, where the nearest is either. A page of levels
+    // halves an odd side otherwise than a chain of its own does (`packed_levels`), so there the
+    // side is a number of whole cells.
+    for (side, qualities) in [
+        (509, &[FilterQuality::None, Low, Medium, High][..]),
+        (47, &[FilterQuality::None, Low]),
+        (48, &[Medium, High]),
+    ] {
         let extent = f64::from(side);
         let sources = [
             ("whole", Rect::from_xywh(0.0, 0.0, extent, extent)),
@@ -107,7 +108,7 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
         let mut painter = painter(&device, &queue);
         for (placed, placement) in placements(extent) {
             for (cut, src) in sources {
-                for quality in qualities {
+                for &quality in qualities {
                     for (picture, images) in &pictures {
                         let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
                         let [sampled, walked] = images.each_ref().map(|image| {

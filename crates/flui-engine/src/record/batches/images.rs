@@ -229,6 +229,9 @@ struct LoadedImage {
     route: TexelRoute,
     /// Whether the image has a range, which its sample passes through.
     ranged: bool,
+    /// The texels that hold the image from its first one on: its own, and on an atlas page of
+    /// levels the ones after them that repeat its edges (`CachedTexture::texels_held`).
+    held: [u32; 2],
     sampling: ImageSampling,
     tiles: Option<TileLayout>,
 }
@@ -274,16 +277,25 @@ impl LoadedImage {
             let Some(uv) = source_uv(src, image, self.atlas) else {
                 return false;
             };
-            // Whole texels in the atlas page, or in the image's own texture.
+            // Whole texels in the atlas page, or in the image's own texture. A source that
+            // ends with the image ends with the last texel that holds it: an odd last texel
+            // is a part of one at the next level, whose other part repeats it.
             let left = f64::from(self.atlas[0]) * f64::from(self.size[0]);
             let top = f64::from(self.atlas[1]) * f64::from(self.size[1]);
+            let end = |texel: f64, side: u32, held: u32| {
+                if texel >= f64::from(side) {
+                    f64::from(held)
+                } else {
+                    texel
+                }
+            };
             let window = TexelWindow::new(
                 self.size,
                 [
                     left.round() + texels[0],
                     top.round() + texels[1],
-                    left.round() + texels[2],
-                    top.round() + texels[3],
+                    left.round() + end(texels[2], image.width(), self.held[0]),
+                    top.round() + end(texels[3], image.height(), self.held[1]),
                 ],
             );
             return append_image(
@@ -420,6 +432,7 @@ fn load_image(
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         route: cached.route(),
         ranged: cached.range.is_some(),
+        held: cached.texels_held([image.width(), image.height()]),
         sampling: ImageSampling::new(quality, levels),
         tiles: cached.tiles.as_ref().map(|grid| grid.layout()),
     })

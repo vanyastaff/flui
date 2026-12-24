@@ -9,11 +9,11 @@ use flui_painting::{
 
 /// Three times the target: a bilinear or nearest read of level zero at the centre of target
 /// pixel `x` lands on the centre of texel `3x + 1`, so every read of one level is a whole
-/// stripe, never the mean of two.
-const SOURCE: u32 = 192;
-const TARGET: u32 = 64;
-/// `192` halves seven times down to one texel.
-const CHAIN_LEVELS: u32 = 8;
+/// stripe, never the mean of two. An image of this side takes a texture of its own.
+const SOURCE: u32 = 384;
+const TARGET: u32 = 128;
+/// `384` halves eight times down to one texel.
+const CHAIN_LEVELS: u32 = 9;
 
 /// One-pixel vertical stripes: even columns `even`, odd columns `odd`.
 fn stripes(even: [u8; 4], odd: [u8; 4]) -> Image {
@@ -238,7 +238,7 @@ fn two_level_ktx2() -> Image {
     Image::from_ktx2_bytes(&encoded).expect("the KTX2 image parses")
 }
 
-/// The first pixel of `pixels` (in the target's first 63 columns, clear of the clamped last
+/// The first pixel of `pixels` (in the target's first 127 columns, clear of the clamped last
 /// one) that `expected` refuses.
 fn first_refused(pixels: &[u8], expected: impl Fn([u8; 4]) -> bool) -> Option<(usize, [u8; 4])> {
     pixels
