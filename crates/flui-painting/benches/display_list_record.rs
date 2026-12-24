@@ -5,7 +5,7 @@
 //! accumulator, to compare a change to the recorder before and after it.
 //!
 //! One `DrawCommand` per op, each stamped with the canvas's absolute
-//! transform (`Canvas::record`), paints interned per recording, paths shared
+//! transform (`Canvas::record`), equal paints held once, paths shared
 //! by `Arc`. The two shapes bound what a frame's paint walk pays:
 //! - `record_mixed_scene`: a representative run — rects, rounded rects, a
 //!   clip scope, a stroked path, a translated group — per iteration.
@@ -87,11 +87,11 @@ fn bench_record(c: &mut Criterion) {
         b.iter_batched(
             || {
                 let mut accumulator = DisplayList::new();
-                accumulator.append_isolated(picture.clone());
+                accumulator.append_isolated(&mut picture.clone());
                 (accumulator, picture.clone())
             },
             |(mut accumulator, run)| {
-                accumulator.append_isolated(black_box(run));
+                accumulator.append_isolated(&mut black_box(run));
                 accumulator
             },
             BatchSize::SmallInput,

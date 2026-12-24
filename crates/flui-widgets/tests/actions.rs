@@ -132,3 +132,19 @@ pub(crate) fn a_refused_write_in_a_callback_action_is_reported_not_panicked() {
     harness.tick();
     assert_eq!(probe.value(), Ok(0), "other state is intact");
 }
+
+/// A closure that answers that it did not do it leaves its key unconsumed, for the platform; one that says nothing
+/// about it, or that it did, has taken it.
+#[test]
+fn a_callback_action_that_did_nothing_leaves_its_key_unconsumed() {
+    use flui_widgets::ActionOutcome;
+
+    for did in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
+        let field = FocusNode::with_debug_label("answering-field");
+        let harness = mount(
+            Actions::new(invoker(1, &field))
+                .action(CallbackAction::new(move |_, _: &AddToCounter| did)),
+        );
+        assert_eq!(press(&harness, &field), did == ActionOutcome::Performed);
+    }
+}

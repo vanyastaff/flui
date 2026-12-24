@@ -1240,7 +1240,7 @@ impl UiRuntime {
             None => presentation.dispatch_semantics_action(decoded),
         };
         let handled = match dispatched {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(error) => {
                 tracing::trace!(
                     { flui_foundation::diagnostics::PRESENTATION_ID } = presentation_id.as_u64(),

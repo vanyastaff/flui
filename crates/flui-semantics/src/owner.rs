@@ -17,7 +17,10 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::{
-    action::{ActionCall, Reveal, SemanticsAction, SemanticsActionHandler, SemanticsActionRequest},
+    action::{
+        ActionCall, ActionOutcome, HandlerIdentity, Reveal, SemanticsAction,
+        SemanticsActionHandler, SemanticsActionRequest,
+    },
     identity::AccessibilityNodeId,
     node::SemanticsNode,
     relation::SemanticsAnchor,
@@ -198,26 +201,30 @@ impl SemanticsActionInvocation {
         self.render_object
     }
 
-    /// Invoke the cloned handler.
+    /// Invoke the cloned handler, and answer what came of it. A reveal is performed where every scroll view on
+    /// the way shows the element, by a move or as it stood: one that does not hides it from whoever looks.
     ///
     /// No semantics-tree borrow is held while user code runs.
-    pub fn invoke(mut self) {
+    pub fn invoke(mut self) -> ActionOutcome {
         match self
             .delivery
             .take()
             .expect("BUG: action delivery is consumed once")
         {
-            ActionDelivery::Direct { call, handler } => handler(call),
+            ActionDelivery::Direct { call, handler } => handler.run(call),
             ActionDelivery::Reveal { path, steps } => {
                 let mut first = FirstPanic::new();
                 let unwinding = std::thread::panicking();
+                let mut shown = !steps.is_empty();
                 for (handler, reveal) in steps {
-                    if !unwinding && path.iter().all(|member| member.strong_count() != 0) {
-                        first.contain(|| handler(ActionCall::ScrollIntoView(Some(reveal))));
-                    }
+                    let live = !unwinding && path.iter().all(|member| member.strong_count() != 0);
+                    let call = ActionCall::ScrollIntoView(Some(reveal));
+                    let did = live.then(|| first.contain(|| handler.run(call))).flatten();
+                    shown &= did == Some(ActionOutcome::Performed);
                     first.contain(|| drop(handler));
                 }
                 finish_reveal(first, unwinding);
+                ActionOutcome::performed_if(shown)
             }
         }
     }
@@ -481,9 +488,7 @@ fn inapplicable_of(node: &SemanticsNode) -> impl Iterator<Item = InapplicableAtt
 /// One custom action as the last delivered update offered it, kept so a
 /// request is checked against the action's identity rather than its label.
 struct PublishedCustomAction {
-    /// The handler's allocation, held weakly: identity without keeping the
-    /// handler's captures alive, and without letting its address be reused.
-    handler: std::rc::Weak<dyn Fn(ActionCall)>,
+    handler: HandlerIdentity,
     own_id: crate::CustomActionId,
     label: smol_str::SmolStr,
 }
@@ -494,7 +499,7 @@ impl PublishedCustomAction {
     fn is(&self, declared: &crate::DeclaredCustomAction<'_>) -> bool {
         self.own_id == declared.own_id
             && self.label == declared.label
-            && std::ptr::addr_eq(self.handler.as_ptr(), Rc::as_ptr(declared.handler))
+            && self.handler.is(declared.handler)
     }
 }
 
@@ -517,7 +522,7 @@ impl OfferRecord {
             custom: config
                 .offered_custom_actions()
                 .map(|declared| PublishedCustomAction {
-                    handler: Rc::downgrade(declared.handler),
+                    handler: HandlerIdentity::of(declared.handler),
                     own_id: declared.own_id,
                     label: declared.label.into(),
                 })
@@ -1406,7 +1411,7 @@ impl SemanticsOwner {
                 {
                     let viewport_rect = self.tree.window_reveal_rect(id).unwrap_or(Rect::ZERO);
                     steps.push((
-                        Rc::clone(handler),
+                        handler.clone(),
                         Reveal {
                             target_rect,
                             viewport_rect,
@@ -1486,12 +1491,12 @@ impl SemanticsOwner {
             // The handler hears the id its own configuration gave the action,
             // not the one a merge published it under.
             call = ActionCall::CustomAction(declared.own_id);
-            Rc::clone(declared.handler)
+            declared.handler.clone()
         } else {
             let Some(handler) = (actions & routed.value() != 0)
                 .then(|| config.action_handler(routed))
                 .flatten()
-                .map(Rc::clone)
+                .cloned()
             else {
                 return Err(unsupported);
             };
@@ -2720,7 +2725,7 @@ mod tests {
         let mut orphan = SemanticsNode::new().with_source_render_id(orphan_render_id);
         orphan
             .config_mut()
-            .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+            .add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
         let _orphan = owner.insert(orphan);
         owner.set_root(Some(root));
 
@@ -3036,7 +3041,7 @@ mod tests {
             let counter = Rc::clone(&counter);
             node.config_mut().add_action(
                 SemanticsAction::Click,
-                Rc::new(move |_| *counter.borrow_mut() += 1),
+                SemanticsActionHandler::new(move |_| *counter.borrow_mut() += 1),
             );
             node
         };
@@ -3111,7 +3116,7 @@ mod tests {
         let ran = Rc::new(std::cell::RefCell::new(Vec::new()));
         let handler = |name: &'static str| -> crate::SemanticsActionHandler {
             let ran = Rc::clone(&ran);
-            Rc::new(move |_| ran.borrow_mut().push(name))
+            SemanticsActionHandler::new(move |_| ran.borrow_mut().push(name))
         };
         let mut owner = SemanticsOwner::new(Rc::new(|_: &crate::TreeUpdate| {}));
         let render = RenderId::new(3);
@@ -3188,7 +3193,7 @@ mod tests {
             for id in [crate::CustomActionId::at(1), crate::CustomActionId::at(0)] {
                 let declared = config.custom_action(id).expect("declared");
                 node.config_mut()
-                    .add_custom_action(declared.label, Rc::clone(declared.handler));
+                    .add_custom_action(declared.label, declared.handler.clone());
             }
             node
         };
@@ -3242,7 +3247,7 @@ mod tests {
         let mut doomed = SemanticsNode::new().with_source_render_id(removed_render);
         doomed
             .config_mut()
-            .add_custom_action("Archive", Rc::new(|_| {}));
+            .add_custom_action("Archive", SemanticsActionHandler::new(|_| {}));
         let doomed_sid = owner.insert(doomed);
         owner.add_child(root, doomed_sid);
 

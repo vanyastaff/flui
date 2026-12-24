@@ -501,7 +501,8 @@ Its frame driver is `HeadlessHost`, which pumps a
 - **An action by name and an audit are the protocol's.**
   `Tester::semantics_action`, `set_value` and `command` are `element.perform_action`, which the
   window answers from the actions the element's semantics published
-  (`a_semantics_action_reaches_the_handler_an_element_published`), and
+  (`a_semantics_action_reaches_the_handler_an_element_published`) and which fails as
+  `TestError::Declined` where the element did not do it, and
   `Tester::audit` and `Settled::audit` are `audit.accessibility` with the rules the
   test names: the kit judges nothing itself, and a verdict other than a pass
   (a finding, or a rule that did not run) is `TestError::AuditFailed` with

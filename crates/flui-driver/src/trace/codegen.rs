@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use flui_protocol::act::EffectKind;
 use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::method::{self, Leaves, Method as _};
@@ -65,8 +66,8 @@ impl CodegenOptions {
 /// A command that cannot be written, or that did not do in the trace what the test would claim,
 /// is a `// not generated:` line where it was sent, with why, and the file's header counts them:
 ///
-/// - one that failed, that the trace holds no answer to, or a check that did not hold; the line
-///   quotes the statement it would be, when that is one line;
+/// - one that failed, that the app answered it did not do, that the trace holds no answer to, or a
+///   check that did not hold; the line quotes the statement it would be, when that is one line;
 /// - one whose text the trace redacted, typed or in the name of the element it acts on;
 /// - one that names an element by a handle the trace holds no locator for, acts in a window other
 ///   than the main one, or stops what the test does not start: these names are the run's, and the
@@ -575,11 +576,23 @@ impl Run {
             code.lines.push(format!(
                 "assert_eq!(answer[{field:?}], {held:?}, \"{{answer}}\");"
             ));
+        } else if may_be_declined(method) {
+            code.lines.push(format!("let answer = {call}"));
+            code.lines.push(format!(
+                "assert_ne!(answer[\"effect\"][\"kind\"], {:?}, \"{{answer}}\");",
+                EffectKind::Declined.name()
+            ));
         } else {
             code.lines.push(call);
         }
         Ok(code)
     }
+}
+
+/// Whether `method` is an act on an element, which the app may be asked for by the element's own action and
+/// answer that it did not do.
+fn may_be_declined(method: &str) -> bool {
+    method::find(method).is_some_and(|row| row.group() == "element" && row.effect.changes_app())
 }
 
 /// How a call that repeats says in its answer whether something held, which is what the test
@@ -633,7 +646,7 @@ fn started_by(method: &str, step: &Step<'_>) -> Option<HeldAs> {
 }
 
 /// Why `step` did not do in the trace what its statement would claim, if it did not: it was not
-/// answered, it failed, or what it checked did not hold.
+/// answered, it failed, the app did not do it, or what it checked did not hold.
 fn shortfall(step: &Step<'_>, check: Option<Check>) -> Option<Cow<'static, str>> {
     let Some(result) = step.result else {
         return Some("the trace holds no answer to it".into());
@@ -643,6 +656,10 @@ fn shortfall(step: &Step<'_>, check: Option<Check>) -> Option<Cow<'static, str>>
             Some(code) => format!("it failed in the trace with `{code}`").into(),
             None => "it failed in the trace".into(),
         });
+    }
+    let kind = result.ok.as_ref().and_then(|ok| ok.pointer("/effect/kind"));
+    if kind.and_then(Value::as_str) == Some(EffectKind::Declined.name()) {
+        return Some("the app was asked in the trace and did not do it".into());
     }
     let Check { field, held } = check?;
     let said = result.ok.as_ref().and_then(|ok| ok.get(field));

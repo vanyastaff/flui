@@ -13,16 +13,21 @@ use crate::wire::{Checked, Role};
 
 /// How a locator's text criterion compares with a node's text.
 ///
-/// `{"match": "exact", "text": "Save"}`; `ignore_case` folds both sides by Unicode case
+/// `"Save"`, or in full `{"match": "exact", "text": "Save"}`: a bare string is the whole text,
+/// case-sensitive, and reads the same. `ignore_case` folds both sides by Unicode case
 /// first. There is no regular expression, so no regex engine enters a debug app (ADR-0238,
 /// "Alternatives").
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(tag = "match", rename_all = "snake_case")
+    serde(tag = "match", rename_all = "snake_case", remote = "Self")
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schemars",
+    derive(schemars::JsonSchema),
+    schemars(transform = or_the_whole_text)
+)]
 #[non_exhaustive]
 pub enum TextMatch {
     /// The whole text.
@@ -58,6 +63,62 @@ pub enum TextMatch {
         )]
         ignore_case: bool,
     },
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for TextMatch {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, s)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TextMatch {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Whole;
+
+        impl<'de> serde::de::Visitor<'de> for Whole {
+            type Value = TextMatch;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "the text, or {\"match\": \"exact\" | \"contains\" | \"prefix\", \"text\": …}",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<TextMatch, E> {
+                Ok(TextMatch::exact(text))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, text: String) -> Result<TextMatch, E> {
+                Ok(TextMatch::exact(text))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<TextMatch, A::Error> {
+                TextMatch::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        d.deserialize_any(Whole)
+    }
+}
+
+/// The schema of a [`TextMatch`] with the bare string it also reads: one more of the forms it is one of, so
+/// that what an older schema said of the others still stands.
+#[cfg(feature = "schemars")]
+fn or_the_whole_text(schema: &mut schemars::Schema) {
+    let text = schemars::json_schema!({
+        "type": "string",
+        "description": "The whole text, case-sensitive.",
+    });
+    schema
+        .get_mut("oneOf")
+        .and_then(|forms| forms.as_array_mut())
+        .expect("BUG: a tagged enum is one of its variants")
+        .push(text.into());
 }
 
 impl TextMatch {

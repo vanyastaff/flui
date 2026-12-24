@@ -5,7 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use flui_protocol::act::{ActionabilityCheck, Effect, EffectKind};
+use flui_protocol::act::{ActOutcome, ActionabilityCheck, Effect, EffectKind};
 use flui_protocol::error::{ErrorCode, ErrorFields, ErrorObject, HandleKind, Retry};
 use flui_protocol::version::ProtocolVersion;
 
@@ -326,6 +326,15 @@ pub enum Error {
     Protocol {
         /// For people.
         message: String,
+    },
+    /// The app was asked for a semantics action and did not do it: it was off, had nowhere left to go
+    /// (a scroll at its end), or was gone. The wire answers it as an outcome of
+    /// [`EffectKind::Declined`], which the acts of an element refuse, so that a test does not go on
+    /// past an act that was not done.
+    #[error("the app was asked and did not do it{}", outcome.effect.detail.as_deref().map_or_default(|detail| format!(": {detail}")))]
+    Declined {
+        /// The app's answer, with the snapshot that was asked for.
+        outcome: Box<ActOutcome>,
     },
     /// An expectation did not hold within its timeout: expected against what was last seen.
     #[error("expected {expected}, last saw {actual}")]
@@ -708,6 +717,7 @@ impl Error {
             | Self::ReleaseFailed { .. }
             | Self::PartlySent { .. }
             | Self::Protocol { .. }
+            | Self::Declined { .. }
             | Self::Expectation { .. }
             | Self::Unreadable { .. }
             | Self::Io(_) => return None,
@@ -724,6 +734,7 @@ impl Error {
             Self::Lane { .. } => "lane",
             Self::ReleaseFailed { .. } => "release_failed",
             Self::Protocol { .. } => "protocol",
+            Self::Declined { .. } => "declined",
             Self::Expectation { .. } => "expectation",
             Self::Unreadable { .. } => "unreadable",
             Self::Io(_) => "io",
@@ -762,6 +773,7 @@ impl Error {
             | Self::Lane { .. }
             | Self::ReleaseFailed { .. }
             | Self::Protocol { .. }
+            | Self::Declined { .. }
             | Self::Expectation { .. }
             | Self::Unreadable { .. }
             | Self::Io(_) => Retry::Never,
@@ -780,6 +792,7 @@ impl Error {
             | Self::NotFound { effect, .. }
             | Self::InputHeld { effect, .. }
             | Self::NotActionable { effect, .. } => effect.as_ref(),
+            Self::Declined { outcome } => Some(&outcome.effect),
             Self::PartlySent { effect, .. } => Some(effect),
             Self::ReleaseFailed {
                 first: Some(first), ..
@@ -788,11 +801,15 @@ impl Error {
         }
     }
 
-    /// Whether the call may have run: its effect is anything but nothing.
+    /// Whether the call may have run: its effect is anything but nothing, or the app's word that it
+    /// did not do it.
     #[must_use]
     pub fn may_have_run(&self) -> bool {
-        self.effect()
-            .is_some_and(|effect| effect.kind != EffectKind::Partial || effect.sent != Some(0))
+        self.effect().is_some_and(|effect| match effect.kind {
+            EffectKind::Partial => effect.sent != Some(0),
+            EffectKind::Declined => false,
+            _ => true,
+        })
     }
 
     /// Whether this failure means the check could not be made rather than that it failed: a

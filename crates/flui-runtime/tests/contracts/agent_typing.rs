@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use flui_foundation::Listenable as _;
 use flui_interaction::events::{Code, Key, NamedKey};
-use flui_interaction::focus::FocusNode;
+use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_painting::styling::Color;
 use flui_platform::PlatformInput;
 use flui_protocol::act::{
     ActOutcome, ActParams, ActionabilityCheck, ActionabilityParams, EffectKind,
@@ -30,7 +31,8 @@ use flui_view::Signal;
 use flui_view::dev_agent::{AgentWindow, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
-    Column, EditableText, Positioned, RawButton, SizedBox, Stack, Text, TextEditingController,
+    ActionOutcome, ColoredBox, Column, EditableText, Focus, Positioned, RawButton, Semantics,
+    SizedBox, Stack, Text, TextEditingController,
 };
 
 use crate::agent_gesture_composition::{answered, ask, shown};
@@ -837,4 +839,73 @@ fn an_act_types_after_a_frame_moved_the_focus_and_drew_it() {
     );
     types(&mut host, "Stays", "Ada").expect("the first field takes text");
     assert_eq!(view.0.text(), "Ada");
+}
+
+/// An element that refuses the focus when it is asked is asked again until the act's time is over, and the act
+/// answers that the focus never reached it, with nothing sent; one that takes it later gets the keys.
+#[test]
+fn an_element_that_refuses_the_focus_is_asked_until_it_takes_it() {
+    #[derive(Clone, StatelessView)]
+    #[view(always_rebuild)]
+    struct Reluctant {
+        focus: Rc<FocusNode>,
+        /// How many times it is asked before it takes the focus.
+        refuses: u32,
+        asked: Rc<Cell<u32>>,
+        keys: Rc<Cell<u32>>,
+    }
+
+    impl StatelessView for Reluctant {
+        fn build(&self, _: &dyn BuildContext) -> impl IntoView {
+            let (focus, refuses) = (Rc::clone(&self.focus), self.refuses);
+            let (asked, keys) = (Rc::clone(&self.asked), Rc::clone(&self.keys));
+            Semantics::new()
+                .label("Reluctant")
+                .on_focus(move |_| {
+                    asked.set(asked.get() + 1);
+                    if asked.get() <= refuses {
+                        return ActionOutcome::NotPerformed;
+                    }
+                    let _outcome = focus.request_focus();
+                    ActionOutcome::Performed
+                })
+                .child(
+                    Focus::new(SizedBox::new(40.0, 20.0).child(ColoredBox::new(Color::RED)))
+                        .focus_node(Rc::clone(&self.focus))
+                        .on_key_event(move |_, _| {
+                            keys.set(keys.get() + 1);
+                            KeyEventResult::Handled
+                        }),
+                )
+        }
+    }
+
+    for (refuses, takes) in [(3, true), (u32::MAX, false)] {
+        let view = Reluctant {
+            focus: FocusNode::with_debug_label("reluctant"),
+            refuses,
+            asked: Rc::default(),
+            keys: Rc::default(),
+        };
+        let (mut host, _agent, window, lease) = shown(HeadlessWindow::new(240, 240), &view);
+        let mut params = PressKeysParams::new(window.id(), vec!["Enter".to_owned()]);
+        params.target = Some(named("Reluctant"));
+        params.options.timeout_ms = Some(300);
+        let mut pressed = ask::<method::ElementPressKeys>(&lease, params);
+        let answer = answered(&mut host, &mut pressed, 500).0;
+        assert!(
+            view.asked.get() > 3,
+            "asked {} times: {answer:?}",
+            view.asked.get()
+        );
+        if takes {
+            answer.expect("it takes the focus");
+            assert_eq!(view.keys.get(), 2, "Enter went down and up");
+        } else {
+            let refused = answer.expect_err("it never takes the focus");
+            assert_eq!(refused.failed, Some(ActionabilityCheck::Focused));
+            assert_eq!(refused.effect, None, "nothing was done: {refused:?}");
+            assert_eq!(view.keys.get(), 0);
+        }
+    }
 }

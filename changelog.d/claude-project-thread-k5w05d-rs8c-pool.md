@@ -1,6 +1,6 @@
 ### Added
 
-- `SceneWriter::chunk` writes a repainted run into a chunk the scene owner reclaimed and hands back that chunk's emptied command list; `Canvas::record_into` records the next run into it. `DisplayList::clear` and `DisplayList::room` empty a list and report its capacity.
+- `SceneWriter::chunk` writes a repainted run into a chunk the scene owner reclaimed and leaves the list it was recorded in empty with its room; `Canvas::record_into` records the next run into it. `DisplayList::clear` and `DisplayList::room` empty a list and report its capacity.
 
 ### Changed
 

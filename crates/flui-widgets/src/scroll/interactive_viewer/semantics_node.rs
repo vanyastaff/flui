@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Matrix4, Vec2};
-use flui_semantics::{NumericRange, ScrollUnit as SemanticsScrollUnit};
+use flui_semantics::{ActionOutcome, NumericRange, ScrollUnit as SemanticsScrollUnit};
 use flui_view::prelude::*;
 
 use super::boundary::uniform_scale;
@@ -11,6 +11,9 @@ use super::types::ZoomIntent;
 use super::viewer_core::ViewerCore;
 use super::{ViewerConfig, ZOOM_STEP};
 use crate::Semantics;
+
+/// How far apart, as a share of the scale, two scales are the same one: a zoom to a scale lands a rounding off it.
+const SAME_SCALE: f64 = 1e-6;
 
 /// The viewer's semantics node: its scale as a numeric range that
 /// increment, decrement and set-value adjust, and the scroll actions that pan.
@@ -27,14 +30,12 @@ pub(super) fn viewer_semantics(
     };
     let zoom = |intent: ZoomIntent| {
         let core = Rc::clone(core);
-        move |_ctx: &mut EventContext<'_>| {
-            let _ = core.zoom_step(intent);
-        }
+        move |_ctx: &mut EventContext<'_>| ActionOutcome::performed_if(core.zoom_step(intent))
     };
     let pan = |direction: Vec2| {
         let core = Rc::clone(core);
         move |_ctx: &mut EventContext<'_>, unit: SemanticsScrollUnit| {
-            core.assistive_pan(direction, unit);
+            ActionOutcome::performed_if(core.assistive_pan(direction, unit))
         }
     };
     let mut semantics = Semantics::new()
@@ -59,9 +60,15 @@ pub(super) fn viewer_semantics(
             semantics
                 .numeric_range(range)
                 .on_set_numeric_value(move |_ctx, target: f64| {
+                    if !target.is_finite() {
+                        return ActionOutcome::NotPerformed;
+                    }
+                    let target = target.clamp(min, max);
                     let current = set_core.scale();
                     set_core.interrupt();
-                    let _ = set_core.zoom_by(target / current, None);
+                    let zoomed = set_core.zoom_by(target / current, None);
+                    let there = (target - current).abs() <= current * SAME_SCALE;
+                    ActionOutcome::performed_if(zoomed || there)
                 });
     }
     semantics

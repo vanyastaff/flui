@@ -1,19 +1,9 @@
 //! The `draw_*` methods, each recording one [`DrawOp`] under the current
 //! transform (`Canvas::record`).
 //!
-//! # Allocation hot path
-//!
-//! `Paint` is now interned through `Canvas::intern_paint` (crate-private).
-//! On the second-and-later draw of an identical paint, the call
-//! returns an `Arc::clone` (single atomic refcount bump) instead of
-//! a full `Paint::clone` (~80–200 bytes incl. optional `Box<Shader>`
-//! payload). First-use still allocates one `Arc::new(paint.clone())`
-//! to seed the pool; subsequent uses are O(1) refcount bumps
-//! amortised across the recording.
-//!
-//! `Path` clones are O(1): its command buffer is copy-on-write
-//! (an `Arc`-shared geometry buffer), so `draw_path`, `draw_shadow`, and `clip_path`
-//! share the caller's buffer until either side mutates.
+//! Each paint goes through `Canvas::intern_paint`: a draw with a paint the canvas has met
+//! shares its allocation. A `Path` shares the caller's commands, which are copied when either
+//! side changes them.
 
 use std::sync::Arc;
 

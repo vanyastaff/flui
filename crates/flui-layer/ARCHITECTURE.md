@@ -333,9 +333,11 @@ apply's version takes an emptied record, `with_effects` writes into an emptied c
 only layer room (of the newest `LAYER_SPARES_READ`, the tightest with room for its layers, else the
 newest; one that kept a stream only when none is held), `SceneWriter::content_builder` starts a
 repainted boundary's content over one that kept a stream (else one that kept only layer room),
-and `SceneWriter::chunk` writes a repainted run into an emptied chunk and hands back its emptied
-command list for the next recording, so a steady layer update and a steady repaint reuse the same
-buffers each frame, in one frame or apart. A painter hands what it gives up to `SceneWriter::discard`:
+and `SceneWriter::chunk` moves a repainted run into an emptied chunk (`DisplayList::refill`) and
+leaves the canvas the buffers it recorded into, so a steady layer update and a steady repaint of
+runs within `KEPT_CHUNK_ROOM` reuse the same buffers each frame, in one frame or apart. A chunk that
+has to grow, and one made for a longer run, takes the room of what it draws and no more.
+A painter hands what it gives up to `SceneWriter::discard`:
 a content it recorded for a patch never applied, what a walk of a hidden subtree read (ADR-0490 §4),
 and a chunk `SceneWriter::truncate` takes back whose drop can run a caller's code. The owner drops
 them outside the painter's borrows, with what the next apply or completion releases, or when `writer`

@@ -81,7 +81,7 @@ impl TextLinkRoute {
         self.key == other.key
             && self.pointer == other.pointer
             && self.activation.target() == other.activation.target()
-            && std::rc::Rc::ptr_eq(self.activation.handler(), other.activation.handler())
+            && self.activation.handler().is(other.activation.handler())
     }
 }
 
@@ -473,8 +473,8 @@ impl SpanRuns {
                 config.set_role(SemanticsRole::Link);
                 config.set_focusable(true);
                 config.set_focused(focused == Some(link));
-                config.add_action(SemanticsAction::Click, std::rc::Rc::clone(handler));
-                config.add_action(SemanticsAction::Focus, std::rc::Rc::clone(handler));
+                config.add_action(SemanticsAction::Click, handler.clone());
+                config.add_action(SemanticsAction::Focus, handler.clone());
             }
             spans.push(range);
             let mut region = SemanticsRegion::new(key, rect, config);

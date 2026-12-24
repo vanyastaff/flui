@@ -32,11 +32,13 @@ fn owner_local_values_fit_hit_metadata_and_semantics_actions() {
     let clicks = shared.clone();
     configuration.add_action(
         SemanticsAction::Click,
-        Rc::new(move |_call: ActionCall| clicks.set(clicks.get() + 1)),
+        flui_semantics::SemanticsActionHandler::new(move |_call: ActionCall| {
+            clicks.set(clicks.get() + 1);
+        }),
     );
     let handler = configuration
         .action_handler(SemanticsAction::Click)
         .expect("the handler just added");
-    handler(ActionCall::Click);
+    handler.run(ActionCall::Click);
     assert_eq!(shared.get(), 1);
 }

@@ -40,7 +40,7 @@ use flui_protocol::{
 use flui_rendering::constraints::GrowthDirection;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_semantics::{
-    FocusReading, Placement, SemanticsActionError, SemanticsOwner, WireActionError,
+    ActionOutcome, FocusReading, Placement, SemanticsActionError, SemanticsOwner, WireActionError,
     WireLocateError, WireReadError,
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
@@ -1550,7 +1550,7 @@ pub(super) fn act(
     let element = request.element;
     if_panics.set(AgentError::HandlerPanicked { element });
     let trail = ActTrail::begin(state);
-    state
+    let did = state
         .dispatch_semantics_action(resolved)
         .map_err(|error| match error {
             SemanticsActionError::PresentationClosed => AgentError::PresentationGone,
@@ -1562,7 +1562,12 @@ pub(super) fn act(
             SemanticsActionError::Disabled { .. } => AgentError::Disabled { element },
             _ => AgentError::NodeNotFound { element, issued },
         })?;
-    let mut outcome = ActOutcome::new(InputPath::Semantic, Effect::new(EffectKind::Ran));
+    let effect = match did {
+        ActionOutcome::Performed => Effect::new(EffectKind::Ran),
+        ActionOutcome::NotPerformed => Effect::new(EffectKind::Declined)
+            .detail("the element was asked and did not do it: read the tree for the reason"),
+    };
+    let mut outcome = ActOutcome::new(InputPath::Semantic, effect);
     outcome.element = Some(ElementRef::new(window, element));
     Ok(match snapshot {
         Snapshot::Delta | Snapshot::Full => {

@@ -409,12 +409,12 @@ mod tests {
             Some(S::Activation),
             "an expanded state nothing clicks is not a click-only disclosure"
         );
-        disclosure.add_action(A::Click, std::rc::Rc::new(|_| {}));
+        disclosure.add_action(A::Click, crate::SemanticsActionHandler::new(|_| {}));
         assert_eq!(
             ActionSubject::of(A::Click, &disclosure),
             Some(S::Disclosure)
         );
-        disclosure.add_action(A::Expand, std::rc::Rc::new(|_| {}));
+        disclosure.add_action(A::Expand, crate::SemanticsActionHandler::new(|_| {}));
         assert_eq!(
             ActionSubject::of(A::Click, &disclosure),
             Some(S::Activation),

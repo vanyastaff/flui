@@ -550,9 +550,9 @@ boundary's content into an emptied one
 layer vector and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
 kept a stream of its own (each emptied content keeps bounded room; `flui-layer`'s
 `ARCHITECTURE.md` names the caps), and writes each run into an emptied chunk
-(`SceneWriter::chunk`), which hands the run's buffer the chunk's emptied command list for the
-canvas to record the next run into (`Canvas::record_into`); a chunk someone else still
-holds is dropped, never emptied.
+(`SceneWriter::chunk`): the run is moved into the chunk's own command list and leaves the canvas its
+buffers (`DisplayList::refill`), which records the next run into them (`Canvas::record_into`); a
+chunk someone else still holds is dropped, never emptied.
 Buffers come back with the completion while only the `Copy` id crosses up (ADR-0045 §1). A refused
 submit changes nothing: the next publication's damage still starts at `acked`.
 

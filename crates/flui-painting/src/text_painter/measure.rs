@@ -11,10 +11,9 @@ use flui_foundation::geometry::Size;
 
 use super::constraints::ShapedBox;
 use super::decor::SpanDecor;
-use super::{
-    LayoutMetrics, LayoutSlot, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
-};
-use crate::parley_text::GlyphFills;
+use super::probe::NextShaping;
+use super::{LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter};
+use crate::parley_text::{Dropped, GlyphFills};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -53,7 +52,14 @@ impl TextPainter {
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        let before = self.layout_cache.take_dropped();
+        let before = match self.layout_cache.take() {
+            // Another box alone: its shaping is broken into lines again.
+            Some(cache) if cache.fonts.matches(&fonts) && cache.sizing.matches(&sizing) => {
+                Some(Dropped::Shaping(cache.layout))
+            }
+            _ => self.next_shaping.take(&fonts, &sizing),
+        };
+        self.next_shaping = NextShaping::default();
 
         let spec = self.paragraph_spec(&resolved, shaped);
         let layout = text_ctx.relayout(&spec, before)?;
@@ -64,9 +70,9 @@ impl TextPainter {
             self.ellipsis_style(resolved.default_style.as_ref()),
         );
 
-        self.layout_cache = LayoutSlot::Current(TextLayoutCache {
+        self.layout_cache = Some(TextLayoutCache {
             fonts,
-            sizing,
+            sizing: sizing.0,
             answers: super::sizing::leased(resolved.answers),
             constraints,
             size: metrics.size,
@@ -79,25 +85,15 @@ impl TextPainter {
         Ok(())
     }
 
-    /// Shapes resolved typography on Parley through `text_ctx`, with the
-    /// layout's metrics read once from its lines. Every span
-    /// carries its merged style; the root's style, scaled as a span's is, is
+    /// The paragraph resolved typography is laid out from in the box `shaped`.
+    ///
+    /// Every span carries its merged style; the root's style, scaled as a span's is, is
     /// the paragraph default, so a paragraph with no run (empty text)
     /// measures the line its style would, family and line height included.
     ///
     /// `max_lines` and the ellipsis cut it, so a dry probe measures what `layout`
     /// paints; its content widths are the whole text's all the same (#1085).
-    pub(super) fn parley_paragraph(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-        shaped: ShapedBox,
-    ) -> Result<crate::parley_text::ParagraphLayout, TextLayoutError> {
-        text_ctx.shape(&self.paragraph_spec(text, shaped))
-    }
-
-    /// What [`Self::parley_paragraph`] shapes.
-    fn paragraph_spec<'a>(
+    pub(super) fn paragraph_spec<'a>(
         &'a self,
         text: &'a ResolvedText,
         shaped: ShapedBox,
@@ -130,21 +126,6 @@ impl TextPainter {
         }
     }
 
-    /// `(min, max)` intrinsic widths: the widest unbreakable run, or the ellipsis
-    /// where one may be shown and is wider, and the single-line width.
-    pub(super) fn intrinsic_widths(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-    ) -> Result<(f64, f64), TextLayoutError> {
-        let any = ShapedBox {
-            min_width: 0.0,
-            max_width: None,
-            max_height: None,
-        };
-        Ok(self.parley_paragraph(text_ctx, text, any)?.content_widths())
-    }
-
     // ===== Metrics =====
 
     /// Returns the computed size after layout.
@@ -159,7 +140,7 @@ impl TextPainter {
     )]
     pub fn size(&self) -> Size<f64> {
         self.layout_cache
-            .current()
+            .as_ref()
             .expect("layout() must be called before accessing size")
             .size
     }
@@ -189,7 +170,7 @@ impl TextPainter {
     pub fn compute_distance_to_actual_baseline(&self, baseline: TextBaseline) -> f64 {
         let metrics = self
             .layout_cache
-            .current()
+            .as_ref()
             .expect("layout() must be called before accessing baseline")
             .layout
             .metrics();
@@ -219,7 +200,7 @@ impl TextPainter {
     pub fn first_glyph_drop(&self) -> f64 {
         let cache = self
             .layout_cache
-            .current()
+            .as_ref()
             .expect("layout() must be called before accessing first_glyph_drop");
         f64::from(cache.layout.first_glyph_drop())
     }
@@ -237,7 +218,7 @@ impl TextPainter {
     )]
     pub fn did_exceed_max_lines(&self) -> bool {
         self.layout_cache
-            .current()
+            .as_ref()
             .expect("layout() must be called before accessing did_exceed_max_lines")
             .layout
             .metrics()
@@ -263,7 +244,7 @@ impl TextPainter {
     pub fn overflows(&self, size: Size<f64>) -> bool {
         let cache = self
             .layout_cache
-            .current()
+            .as_ref()
             .expect("layout() must be called before accessing overflows");
         let painted = cache.decor.as_deref().is_some_and(SpanDecor::fills);
         !cache.layout.stands_in(size, painted)
@@ -271,9 +252,9 @@ impl TextPainter {
 
     // ===== Intrinsic dimensions =====
     //
-    // Transient measurements that do NOT touch `layout_cache`, so a
+    // Transient measurements: they leave the committed layout alone, so a
     // parent may probe intrinsics without disturbing the painter's
-    // committed layout. The widths are the whole text's, whatever `max_lines` keeps,
+    // layout. The widths are the whole text's, whatever `max_lines` keeps,
     // the least with room for an ellipsis; height and dry probes are cut as a layout is.
     // Returns 0 when no text is set.
 
@@ -322,7 +303,7 @@ impl TextPainter {
     }
 
     /// The size the text would take under the given width constraints,
-    /// without committing to `layout_cache` (a dry layout). Returns `Size::ZERO` when no text
+    /// without committing to one (a dry layout). Returns `Size::ZERO` when no text
     /// is set.
     pub fn dry_size(
         &self,
@@ -335,8 +316,7 @@ impl TextPainter {
     }
 
     /// Where the first baseline of the given kind would sit after a dry
-    /// layout under the width constraints, without touching
-    /// `layout_cache`.
+    /// layout under the width constraints, leaving the committed layout alone.
     pub fn dry_baseline(
         &self,
         text_ctx: &mut TextContext,

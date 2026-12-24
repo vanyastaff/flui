@@ -86,6 +86,9 @@ vocabulary! {
         Partial => "partial",
         /// Something else ran as a side effect, such as focus moving first.
         Incidental => "incidental",
+        /// It was asked for and not done: what it stands for was off, had nowhere left to go or was gone by
+        /// then. Read the tree for the reason: the same call is answered so until that changes.
+        Declined => "declined",
     }
 }
 

@@ -51,6 +51,7 @@ pub use draggable::{DragAnchor, DragCommands, Draggable, DraggableState};
 pub use drop_target::{DropCommands, DropHover, DropTarget, DropTargetState};
 pub use first_click::FirstClick;
 pub use focus::{ExcludeFocus, Focus, FocusChangeHandler, FocusScope, FocusScopeState, FocusState};
+pub(crate) use focus_host::focus_as_asked;
 pub use focus_ring::{DefaultFocusRingStyle, FocusRing};
 pub use focus_traversal_group::{FocusTraversalGroup, FocusTraversalGroupState};
 pub use gesture_alternatives::{
