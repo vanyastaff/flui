@@ -358,6 +358,26 @@ fn triangles_there_is_no_memory_for_leave_the_frame_its_tiles() {
     assert_eq!(work.uploaded_bytes, u64::from(MANY) * 40);
     assert_eq!(bench.painter.batcher.path_cache.resident_count(), 0);
 
+    // Room for the triangles of one shape of two is not taken: the tiles may
+    // need it.
+    let two = [star(40, 9.5, 21.25, 6.0), star(41, 9.5, 21.25, 6.0)];
+    let (work, _) = bench.frame(|painter| {
+        for copy in 0..MANY {
+            painter.save();
+            painter.translate(place(copy));
+            painter.draw_path(&two[(copy % 2) as usize], &Paint::fill(Color::WHITE));
+            painter.restore();
+        }
+        let ledger = painter.memory_mut();
+        let mut budget = 0;
+        while !ledger.has_room(2000) {
+            budget += 64;
+            ledger.set_explicit_budget(Some(budget));
+        }
+    });
+    assert_eq!(work.multisample_passes, 0, "{work:?}");
+    assert_eq!(bench.painter.batcher.path_cache.resident_count(), 0);
+
     bench.painter.memory_mut().set_explicit_budget(None);
     let (work, _) = bench.frame(|painter| draw(painter, MANY, false));
     assert_eq!(work.multisample_passes, 1, "{work:?}");

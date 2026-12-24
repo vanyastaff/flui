@@ -104,7 +104,7 @@ sheets of the tiles are not asked for in such a frame: what waits for them is co
 cache holds, and goes with its entry.
 
 The step is all or nothing. A frame stays tiles when `lyon` fails on one of its fills, when the memory
-ledger refuses a mesh that is to be drawn by instance, and when the device has no four samples for the
+ledger has no room for all the meshes that are to be drawn by instance, and when the device has no four samples for the
 format of its target. A pass that is refused its attachment later, at replay, draws these triangles at
 one sample, as it draws a stroke (ADR-0454).
 
@@ -116,6 +116,9 @@ fills lie beside pixels it leaves alone. It draws them by the route of the image
 (`FillRoute`): `RetainedTarget::commit` keeps the route with the image, and `FrameProtocol::run` hands
 it to the painter (`FramePainter::follow_fills`). A scene that passes the bound in partial frames
 changes its route with the next frame that draws the whole image.
+
+A partial frame whose triangles cannot be had, because `lyon` fails or the ledger has no room, draws tiles into an
+image of triangles: its edges have finer levels than those beside it until the next whole frame.
 
 ### §3 A fill is refused only for what a sheet cannot hold
 

@@ -219,18 +219,15 @@ impl DrawBatcher {
                 return (FillRoute::Tiles, 0);
             };
             if vertices.saturating_mul(copies) >= RESIDENT_MESH_VERTICES {
-                by_instance.push((slot, generation));
+                by_instance.push(slot);
             }
         }
-        for &(slot, _) in &by_instance {
-            self.path_cache.keep_tile_mesh_on_gpu(slot);
-        }
-        let uploaded = self.path_cache.prepare_resident_meshes(device, ledger);
-        let on_gpu =
-            |&(slot, generation)| self.path_cache.resident_mesh(slot, generation).is_some();
-        if !by_instance.iter().all(on_gpu) {
-            return (FillRoute::Tiles, uploaded);
-        }
+        let Some(uploaded) = self
+            .path_cache
+            .keep_tile_meshes_on_gpu(&by_instance, device, ledger)
+        else {
+            return (FillRoute::Tiles, 0);
+        };
         for_each_segment(items, &mut |segment| segment.draw_tiles_as_meshes());
         (FillRoute::Triangles, uploaded)
     }
