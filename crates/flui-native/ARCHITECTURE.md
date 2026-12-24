@@ -3859,10 +3859,10 @@ drift apart.
 - The estimator table's `measures_until_a_window_and_again_after_a_restart`.
 - The wasm32 suite's `web_frames_run_only_while_one_is_asked_for`.
 
-### A frame starts once its window's swap chain has room for it
+### A frame starts once its window's swap chain is ready for it
 
 **Rule:** a desktop host whose swap chain would make a frame wait asks for no frame until the chain
-takes its present (ADR-0495), so the owner thread sleeps in its loop, where input, a wake and the
+has what the window's frames wait for (ADR-0495, ADR-0508), so the owner thread sleeps in its loop, where input, a wake and the
 other windows end the sleep, and a frame shows the input read right before it. The rule and its times
 are one module, `owner::frame_hold`: `RoomWait` holds a frame back and lets it go ahead after a grace,
 `CountedRoom` counts a signal that takes room as it is waited for, and `deadline_wake` keeps a wake
@@ -3873,13 +3873,24 @@ the thread also presents what ends no frame, a tick of an animation it draws alo
 present of one frame. It asks before a tick (`SurfaceTarget::tick_has_room`), which then holds room as
 a frame on its way does. `CountedRoom::tick_has_room` refuses it while a frame of the window comes, which
 shows the animation too, until that frame is late, by a tick once it started and by two after it last
-asked for room in vain: the window's thread is busy then, and the ticks go on with the room. While a step
+asked for room in vain: the window's thread is busy then, and the ticks go on with the room. It refuses it
+too for a refresh after the start of a frame that presented, which is seen where the tick would be, and an
+eighth longer while that frame is in the chain: the tick then tells whether the frame fitted its refresh
+(`Ticked`), since the window's thread no longer sees the chain run empty. While a step
 of a resize waits for the display it refuses too, or the chain would never be empty. A frame or a tick
 that ends without a present gives its room back with no signal, so the target sends the window a message,
 which ends the wait in its procedure.
 
+What a frame awaits of the chain is each window's own (`owner::frame_lead::FrameLead`, ADR-0508): that it
+is empty, so the frame is seen at the next refresh, and room for one present more once a frame started so
+is still in it half a refresh after that. When the refreshes begin is what the window's own chain told last, by
+DXGI's frame statistics on Win32 and the server's completions on X11, so a frame behind another window's on the
+same thread is due when it would be alone, and another display's refreshes are not taken for the window's. The
+window tries an empty chain again after a wait that grows only while the tries do not pay, and a frame seen a
+refresh sooner is weighed against a refresh without a new frame at one rate, `FrameLead::WORTH`.
+
 - **X11** counts the presents of the chain `SurfaceTarget::swap_chain_notify` named that the server has
-  not completed (`presented::PresentsInFlight::has_room`). The redraw flag stays set, and the
+  not completed (`presented::PresentsInFlight::chain_state`). The redraw flag stays set, and the
   completion wakes the loop, which looks again.
 - **Win32** waits on DXGI's waitable object (`owner::windows::room::SwapChainRoom`). What the window has
   to paint stays the system's to keep, as its invalid region, where every loop on the thread finds it.
@@ -3904,8 +3915,9 @@ as the chain is full.
 - `x11_presented::a_frame_starts_once_the_swap_chain_has_room_for_it` and
   `a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain`, on a real X server.
 - `window::windows::frame_tests`, real windows over a semaphore in place of the chain's object.
-- `owner::frame_hold::tests`, where `the_ticks_of_an_animation_leave_a_frame_its_room` runs frames and
-  ticks over a display and a chain of its own, and `owner::windows::room::tests`.
+- `owner::frame_lead::tests`, `owner::windows::room::tests` and `owner::frame_hold::tests`, where
+  `the_ticks_of_an_animation_leave_a_frame_its_room` runs frames and ticks over a display and a chain of
+  its own.
 
 ### A Win32 window composes its swap chains from a thread of its own
 

@@ -345,7 +345,8 @@ this one path (ADR-0151 §9).
   calls before each present. `swap_chain_notify`, which most hosts ignore, tells it
   of each swap chain before the chain's first present, and of a surface left with
   none, so an X11 or Win32 host
-  counts the chain's room and starts a frame once there is some (ADR-0495).
+  counts the chain's room and starts a frame once the chain is empty, or has some for a window
+  whose frames take longer than a refresh (ADR-0495, ADR-0508).
   `layers`, which only the Win32 host answers, gives the presenter layers the
   window can be composed of, so it makes a swap chain beside the one on the
   screen and shows it once it holds a frame (ADR-0500).

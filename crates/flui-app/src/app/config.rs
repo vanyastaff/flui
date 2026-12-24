@@ -544,11 +544,13 @@ impl AppConfig {
     }
 
     /// Set how many frames each window's swapchain holds ahead of the display
-    /// (ADR-0347).
+    /// at the most (ADR-0347).
     ///
-    /// [`FrameLatency::Balanced`] by default; [`FrameLatency::Low`] trades
-    /// throughput for the newest frame on screen, for drawing and games. Every
-    /// window the application opens starts with it.
+    /// [`FrameLatency::Balanced`] by default: a window has the second one only
+    /// while its frames take longer than a refresh. With [`FrameLatency::Low`] it
+    /// never has, which keeps the newest frame on screen, for drawing and games,
+    /// and shows frames that long at half the rate. Every window the application
+    /// opens starts with it.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn frame_latency(mut self, latency: FrameLatency) -> Self {
         self.frame_latency = latency;

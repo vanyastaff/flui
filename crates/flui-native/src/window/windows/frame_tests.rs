@@ -177,9 +177,10 @@ fn run<T: Send + 'static>(
     }
 }
 
-/// A frame another thread is to present keeps the room it started with: an
-/// animated window over a chain of two sends two and no third, until one of them
-/// presented and left the chain, or ended without a present.
+/// A frame another thread is to present keeps the room it started with. An animated
+/// window over a chain of two, whose first frame is still on its way two refreshes
+/// later, sends a second (ADR-0508) and no third, until one of them presented and
+/// left the chain, or ended without a present.
 ///
 /// Red-check: leave `Win32Surface::frame_sent_notify` to its default, and every
 /// paint starts with the room of the first.
@@ -222,6 +223,112 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
             std::thread::sleep(PROMPT / 2);
             assert_eq!(sent.count(), 4, "one frame for each room given back");
         },
+    );
+}
+
+/// An animated window whose frames fit a refresh has one of them in its chain of
+/// two at a time (ADR-0508), on a display whose period the system names, and two on
+/// another.
+///
+/// Red-check: start the frame without the display's period, and every frame finds
+/// the one before it in the chain.
+#[test]
+fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
+    let (drawn, presented) = (Drawn::default(), Drawn::default());
+    let chain = StandInChain::new(FrameLatency::Balanced);
+    run(
+        {
+            let presented = presented.clone();
+            move |_, owner| {
+                let told = chain.told(FrameLatency::Balanced);
+                let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                    target.pre_present_notify(None, SwapChainStatistics::None);
+                    presented.0.fetch_add(1, Ordering::SeqCst);
+                    redraw.request_redraw();
+                });
+                let displays = owner.display_snapshot().expect("the displays");
+                let on = window
+                    .state()
+                    .outer
+                    .position()
+                    .map(flui_platform::WindowPosition::display);
+                let period = on.and_then(|on| displays.get(on)?.refresh_period);
+                (chain, period.is_some())
+            }
+        },
+        move |(chain, period): (StandInChain, bool)| {
+            // A machine that stands still for a frame makes the window take the
+            // chain's room for a while: ten frames without that are looked for.
+            let mut in_a_row = 0;
+            presented.wait_for(1);
+            for shown in 0..500 {
+                std::thread::sleep(Duration::from_millis(2));
+                let made = presented.count();
+                in_a_row = if made - shown == 1 { in_a_row + 1 } else { 0 };
+                if in_a_row == 10 {
+                    break;
+                }
+                chain.shows_one();
+                presented.wait_for(made + 1);
+            }
+            assert_eq!(in_a_row == 10, period, "{in_a_row} frames in a row");
+        },
+    );
+}
+
+/// The refresh a window's frames are due after is one its own swap chain showed a
+/// present at: another display's come at other times. Another chain has told none, nor
+/// has one whose statistics start anew, as they do where its window moves to a display.
+///
+/// Red-check: hand what the statistics name to the presentation reports alone, and the
+/// window knows of no refresh; or keep the last one through a disjoint read.
+#[test]
+fn a_chains_own_statistics_tell_when_a_refresh_began() {
+    use flui_platform::{DxgiFrameStatistics, DxgiShown, DxgiStatistics};
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+    run(
+        |_, owner| {
+            let window = open(owner, "shown", &Drawn::default(), || {});
+            let (target, hwnd) = (window.surface_target(), hwnd_of(window.as_ref()));
+            let told = || {
+                super::proc::with_window_context(hwnd, "a refresh", |context| {
+                    context.frame_room.refreshed()
+                })
+                .flatten()
+            };
+            let chains = [FrameLatency::Balanced; 2].map(StandInChain::new);
+            target.swap_chain_notify(Some(chains[0].told(FrameLatency::Balanced)));
+            let presents = |number, shown| {
+                let made = u32::try_from(number - 1).expect("a few frames");
+                let read = SwapChainStatistics::Dxgi(DxgiStatistics::new(made, shown));
+                target.pre_present_notify(Some(frame(number)), read);
+            };
+            presents(1, DxgiShown::Nothing);
+            assert_eq!(told(), None, "no present was shown");
+
+            let (mut now, mut frequency) = (0, 0);
+            // SAFETY: each call writes one `i64` through a pointer to a live local.
+            unsafe {
+                QueryPerformanceCounter(&raw mut now).expect("the counter");
+                QueryPerformanceFrequency(&raw mut frequency).expect("its rate");
+            }
+            let shown = (Instant::now().checked_sub(Duration::from_secs(2)))
+                .expect("the machine runs for longer");
+            let first = DxgiFrameStatistics::new(1, 100, now - 2 * frequency);
+            presents(2, DxgiShown::Present(first));
+            let at = told().expect("the first present was shown");
+            assert!(at.max(shown) - at.min(shown) < PROMPT, "two seconds ago");
+            presents(3, DxgiShown::Disjoint);
+            assert_eq!(told(), None, "the statistics start anew");
+            let next = DxgiFrameStatistics::new(3, 200, now - frequency);
+            presents(4, DxgiShown::Present(next));
+            assert!(told().is_some(), "a present was shown there");
+
+            target.swap_chain_notify(Some(chains[1].told(FrameLatency::Balanced)));
+            assert_eq!(told(), None, "another chain");
+        },
+        |()| {},
     );
 }
 

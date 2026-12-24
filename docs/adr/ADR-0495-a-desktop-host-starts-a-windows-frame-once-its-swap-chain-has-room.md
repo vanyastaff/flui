@@ -5,6 +5,9 @@
 - **Supersedes:** [ADR-0353](ADR-0353-production-is-paced-by-the-platform-and-a-frame-that-showed-nothing-waits-for-the-fallback.md)'s
   "Per-backend facts" only, its X11 and Windows row (the `Fifo` acquire does the pacing): the host's
   wait for room paces them.
+- **Superseded-by:** [ADR-0508](ADR-0508-a-windows-frame-starts-one-refresh-ahead-and-a-refresh-earlier-only-while-its-frames-need-it.md)
+  for §2 only, what a frame on X11 and Win32 waits for: an empty chain, and room in it only while the
+  window's frames take longer than a refresh
 - **Related:** [ADR-0356](ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)
   (the same rule on Wayland, by the frame callback), [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §5 (the slot configures the surface and notifies its target) and §10 (where the executor runs),
@@ -118,10 +121,10 @@ animation (ADR-0439 §3), and it takes no room the window's next frame needs
 tick, since that frame shows the animation too, and sooner without a tick before it in the chain. A frame
 that started longer ago than a tick lasts has missed its refresh, and one that waits and did not ask for
 room for two ticks belongs to a thread that is busy: the ticks go on in its place, or the animation would
-stop with the owner. A step of a resize that waits for the display (ADR-0500 §5) holds the ticks back in
-the same way. A tick holds the room it got until its present, as a frame does, or gives it back
-(`tick_settled_notify`). Of a chain that is gone nothing is waited for: a present it left uncompleted
-takes no room of the next one.
+stop with the owner. A tick refused is asked for again within its refresh (ADR-0439 §3). A step of a resize
+that waits for the display (ADR-0500 §5) holds the ticks back in the same way. A tick holds the room it got
+until its present, as a frame does, or gives it back (`tick_settled_notify`). Of a chain that is gone nothing
+is waited for: a present it left uncompleted takes no room of the next one.
 
 §3. **What a Win32 window has to paint stays the system's to keep**, as its invalid region: every loop
 on the thread asks for it there. The main loop hides a paint without room (`ValidateRect`) while it asks

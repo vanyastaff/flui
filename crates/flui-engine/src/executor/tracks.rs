@@ -22,20 +22,37 @@ pub(super) struct TrackedScene {
     pub(super) cadence: TrackCadence,
     /// When the scene's last track settles.
     pub(super) settles: TrackTime,
-    /// The last tick the slot drew, or left to the window's next frame.
+    /// The last tick the slot drew.
     pub(super) passed: TrackTime,
+    /// When the window is asked again for the room it refused a tick.
+    pub(super) asks_again: Option<TrackTime>,
 }
 
 impl TrackedScene {
-    /// The first tick after the one passed.
+    /// How often the window is asked between two ticks for the room it refused one. It
+    /// refuses while its chain is full or shows a frame of its own yet to be seen, and
+    /// for one about to come, which may turn out to have nothing to draw: the refresh
+    /// would show nothing new.
+    const ASKS_PER_TICK: u32 = 4;
+
+    /// When a tick is next due.
     pub(super) const fn next_tick(&self) -> TrackTime {
-        self.cadence.tick_after(self.passed)
+        match self.asks_again {
+            Some(at) => at,
+            None => self.cadence.tick_after(self.passed),
+        }
     }
 
     /// The tick to draw when the clock reads `now`, if it is later than the one passed.
     fn due(&self, now: TrackTime) -> Option<TrackTime> {
         let tick = self.cadence.tick_at_or_before(now);
-        (tick > self.passed).then_some(tick)
+        (tick > self.passed && self.asks_again.is_none_or(|at| at <= now)).then_some(tick)
+    }
+
+    /// The window refused at `now` the tick that was due.
+    fn refused(&mut self, now: TrackTime) {
+        let soon = now.saturating_add(self.cadence.interval() / Self::ASKS_PER_TICK);
+        self.asks_again = Some(soon.min(self.cadence.tick_after(now)));
     }
 }
 
@@ -148,7 +165,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
             retire(Some(tracked.frame), None, first);
             return Ticked::default();
         }
-        let Some(at) = track_now(&**clock, first).and_then(|now| tracked.due(now)) else {
+        let now = track_now(&**clock, first);
+        let Some((now, at)) = now.and_then(|now| Some((now, tracked.due(now)?))) else {
             slot.tracked = Some(tracked);
             return Ticked::default();
         };
@@ -169,7 +187,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 };
             };
             if !room {
-                tracked.passed = at;
+                tracked.refused(now);
                 slot.tracked = Some(tracked);
                 return Ticked::default();
             }
@@ -224,6 +242,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 if at < tracked.settles {
                     slot.tracked = Some(TrackedScene {
                         passed: at,
+                        asks_again: None,
                         ..tracked
                     });
                     return Ticked {
