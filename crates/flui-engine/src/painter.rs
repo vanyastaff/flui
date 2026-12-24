@@ -1591,7 +1591,6 @@ impl FramePainter {
                 | DrawItem::AdvancedShape(_)
                 | DrawItem::PathShadow(_)
                 | DrawItem::Filter(_)
-                | DrawItem::ShaderFill(_)
                 | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),
             }
         }

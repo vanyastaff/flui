@@ -2,12 +2,14 @@
 //! warm-up asks for them ahead of the frames (ADR-0513 §4).
 
 use flui_painting::paint::BlendMode;
+use smallvec::SmallVec;
 
 use crate::{
     device::samples::{PassDepth, Samples, StrokeDepth},
     filters::pass_set::FilterKind,
     pipelines::{
         effects::GradientKind,
+        fragment_program::FillOutput,
         runs::{EarlyZPipeline, RunPipeline},
         textures::TextureCompositeKey,
         variants::{BlendKey, ShapeGeometry, folds_porter_duff},
@@ -38,10 +40,10 @@ pub(crate) enum DeferredPipeline {
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at this count and stroke
     /// depth.
     ExternalYuv(Samples, StrokeDepth),
-    /// An image shader under this blend mode, geometry and stroke depth.
+    /// An image shader over this geometry, in a pass of this stroke depth.
     ImageShader {
-        /// The blend mode of the draw.
-        mode: BlendMode,
+        /// What the draw leaves of a pixel.
+        output: FillOutput,
         /// What the draw covers: its rounded box, a mesh or a textured mesh.
         geometry: ShaderGeometryKind,
         /// Whether this draw uses single-coverage `Depth16Unorm`.
@@ -88,7 +90,7 @@ impl DeferredPipeline {
     /// What a plain first frame draws with, the cheapest to compile first: rectangles, rounded
     /// boxes, text and circles without a clip, the same under one, an icon, then what takes a
     /// driver a quarter of a second.
-    pub(crate) const LIKELY: [Self; 22] = {
+    pub(crate) const LIKELY: [Self; 23] = {
         use EarlyZPipeline as Z;
         use RunPipeline as R;
 
@@ -118,7 +120,7 @@ impl DeferredPipeline {
                 PassDepth::None,
             ),
             Self::composite(BlendMode::SrcOver, TexelRoute::Sampled, PASSES[0]),
-            run(R::Shadow),
+            run(R::ShadowUnclipped),
             Self::EarlyZ(Z::Shadow),
             Self::EarlyZ(Z::LinearGradient),
             gradient(GradientKind::Linear),
@@ -126,6 +128,7 @@ impl DeferredPipeline {
             run(R::Arc),
             gradient(GradientKind::Radial),
             gradient(GradientKind::Sweep),
+            run(R::Shadow),
         ]
     };
 
@@ -146,9 +149,11 @@ impl DeferredPipeline {
     /// the same answer differ in the state of their pipelines alone.
     pub(crate) fn shaders(self) -> Self {
         match self {
-            Self::EarlyZ(EarlyZPipeline::Shadow) => {
-                Self::Run(RunPipeline::Shadow, Samples::One, StrokeDepth::Absent)
-            }
+            Self::EarlyZ(EarlyZPipeline::Shadow) => Self::Run(
+                RunPipeline::ShadowUnclipped,
+                Samples::One,
+                StrokeDepth::Absent,
+            ),
             Self::Run(kind, ..) => Self::Run(kind, Samples::One, StrokeDepth::Absent),
             Self::SampleSeed(_) => Self::SampleSeed(StrokeDepth::Absent),
             Self::Shape(geometry, ..) => Self::Shape(
@@ -166,7 +171,7 @@ impl DeferredPipeline {
             Self::FilteredComposite(_, route) => Self::FilteredComposite(BlendMode::SrcOver, route),
             Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, StrokeDepth::Absent),
             Self::ImageShader { .. } => Self::ImageShader {
-                mode: BlendMode::SrcOver,
+                output: FillOutput::Folded(BlendMode::SrcOver),
                 geometry: ShaderGeometryKind::Quad,
                 stroke_depth: StrokeDepth::Absent,
             },
@@ -310,25 +315,27 @@ impl DeferredPipeline {
                 list.push(Self::FilteredComposite(mode, TexelRoute::Sampled));
             }
         }
-        if crate::replay::pipeline_set::draws_fragment_programs(device) {
-            for mode in PORTER_DUFF_MODES {
-                if crate::pipelines::variants::coverage_must_not_fold(mode) {
-                    continue;
+        for (geometry, stroke_depth) in [
+            (ShaderGeometryKind::Quad, StrokeDepth::Absent),
+            (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
+            (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
+            (ShaderGeometryKind::Mesh, StrokeDepth::Present),
+        ] {
+            let mut outputs = SmallVec::<[FillOutput; 16]>::new();
+            for output in PORTER_DUFF_MODES
+                .into_iter()
+                .flat_map(|mode| FillOutput::all_of(mode, geometry))
+            {
+                let drawn = can_isolate || output != FillOutput::Isolated;
+                if drawn && !outputs.contains(&output) {
+                    outputs.push(output);
                 }
-                list.extend(
-                    [
-                        (ShaderGeometryKind::Quad, StrokeDepth::Absent),
-                        (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
-                        (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
-                        (ShaderGeometryKind::Mesh, StrokeDepth::Present),
-                    ]
-                    .map(|(geometry, stroke_depth)| Self::ImageShader {
-                        mode,
-                        geometry,
-                        stroke_depth,
-                    }),
-                );
             }
+            list.extend(outputs.into_iter().map(|output| Self::ImageShader {
+                output,
+                geometry,
+                stroke_depth,
+            }));
         }
         list.extend(PASSES.map(|(samples, stroke_depth)| Self::ExternalYuv(samples, stroke_depth)));
         list.push(Self::Scene3d);
@@ -447,13 +454,12 @@ impl PipelineSet {
                 _ = self.external_yuv(device, samples, stroke_depth);
             }
             DeferredPipeline::ImageShader {
-                mode,
+                output,
                 geometry,
                 stroke_depth,
             } => {
-                if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-                    _ = programs.image_shader(gpu, mode, geometry, stroke_depth);
-                }
+                let (gpu, programs) = self.fragment_programs_on(device);
+                _ = programs.image_shader(gpu, output, geometry, stroke_depth);
             }
             DeferredPipeline::BackgroundClear => _ = self.background_clear(device),
             DeferredPipeline::ClipMasks => _ = self.clip_mask().find(self.frame_device(device)),
@@ -593,8 +599,8 @@ mod tests {
     /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, its folded modes
     /// sharing one: its only ones more are the shape's four-sample `SingleCoverage` pipelines of
     /// `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 397;
-    const UNLIKELY_PIPELINES: u32 = 415;
+    const UNLIKELY_ENTRIES: usize = 411;
+    const UNLIKELY_PIPELINES: u32 = 429;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
@@ -704,12 +710,12 @@ mod tests {
     }
 
     /// The shaders [`DeferredPipeline::LIKELY`] draws with.
-    const LIKELY_SHADERS: usize = 21;
+    const LIKELY_SHADERS: usize = 22;
 
-    /// The likely pipelines are drawn with a shader each but for the shadow's, which serves its
-    /// early-Z twin, and the shape's, which serves both of its blends, as its instanced twin's
-    /// does; a frame of plain content may wait for any of them, so those only another pipeline
-    /// uses are left to the rest.
+    /// The likely pipelines are drawn with a shader each but for the unclipped shadow's, which
+    /// serves its early-Z twin, and the shape's, which serves both of its blends, as its
+    /// instanced twin's does; a frame of plain content may wait for any of them, so those only
+    /// another pipeline uses are left to the rest.
     ///
     /// Red-check: ask for a gradient's isolation shader in `GradientPipelines::get` and the
     /// gradients bring it.

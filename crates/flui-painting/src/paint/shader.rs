@@ -728,6 +728,9 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "clipMaskAlpha"
             | "clipAlpha"
             | "clipAlphaFromTable"
+            | "clipShapeCoverage"
+            | "LineCut"
+            | "cutByLine"
             | "ShadedFragment"
             | "premultipliedSource"
             | "GRADIENT_MESH_BIT"
@@ -772,6 +775,8 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "shadeFragment"
             | "fs_main"
             | "fs_filter"
+            | "IsolatedFill"
+            | "fs_isolated"
     )
 }
 
@@ -781,7 +786,7 @@ fn validate_user_wgsl_naga(source: &str) -> Result<(), FragmentShaderError> {
 
     const HOST_VALIDATION_PREFIX: &str = "\
 struct FragmentProgramHost { user_vec4s: array<vec4<f32>, 256>, }
-@group(1) @binding(0) var<uniform> flui_host: FragmentProgramHost;
+@group(2) @binding(0) var<uniform> flui_host: FragmentProgramHost;
 @group(1) @binding(1) var flui_slot_tex_0: texture_2d<f32>;
 @group(1) @binding(2) var flui_slot_sampler_0: sampler;
 @group(1) @binding(3) var flui_slot_tex_1: texture_2d<f32>;

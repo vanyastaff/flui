@@ -2,8 +2,9 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-24: §1 gives the textures of a program and its uniform block a group each (ADR-0524).
 - **Supersedes:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
-  §1 for `ProgramDraws`' fields and per-program twelve-pipeline cap only: `ProgramDraws` and
+  §1 for `ProgramDraws`' fields only: `ProgramDraws` and
   `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`)
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (§1, a program registered and built off the frame: its `ProgramDraws` gains the program's use),
@@ -72,9 +73,12 @@ under it changes. Option 5 gives up the one layout.
 
 ### §1. Image slots
 
-The host group gains, after the uniform, four `texture_2d<f32>` slots and their samplers, and the
-host block grows by one 64-byte record per slot (its atlas `uv_rect`, its inverse 2×3 transform,
-the two tile modes and the filter quality): 4464 bytes, held by a `const` size assertion. A slot is an `ImageShader`, the
+A program binds four `texture_2d<f32>` slots, their samplers and the input of §2 at group 1, which is kept
+while they stand, and its host block at group 2, at an offset of the frame's uniform ring
+([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §1).
+The block holds one 64-byte record per slot (its atlas `uv_rect`, its inverse 2×3 transform,
+the two tile modes and the filter quality): 4560 bytes, held by a `const` size assertion, of which a draw
+writes those up to the last uniform its program was given. A slot is an `ImageShader`, the
 type an image paint already uses, so a slot has per-axis tile modes, a transform and a filter
 quality, and is placed in the atlas as a small image draw is.
 

@@ -143,6 +143,13 @@ pub(crate) fn farthest<T: Shift>(items: impl IntoIterator<Item = T>) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GridExtent(pub(crate) [f32; 4]);
 
+/// Where a draw lands, in device pixels.
+impl Shift for [f32; 2] {
+    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
+        visit(self);
+    }
+}
+
 impl Shift for GridExtent {
     fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         visit(&mut self.0);

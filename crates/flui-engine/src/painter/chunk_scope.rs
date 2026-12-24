@@ -347,7 +347,7 @@ impl FramePainter {
         let _ = self.compositor.replace_floor(entry.floor);
         if self.draw_order.len() > entry.items {
             // A seal moved the entry's segment into the draw order: a full
-            // clip table, a shader fill, a draw item of the scope's own.
+            // clip table, a draw item of the scope's own.
             let marked = self.draw_order[entry.items..].iter().position(|item| {
                 matches!(item, DrawItem::Segment(sealed)
                     if std::ptr::eq::<DrawSegment>(&raw const **sealed, entry.segment))

@@ -8,7 +8,10 @@ use flui_painting::{paint::Path, paint::Shader, styling::Color};
 
 use super::{
     super::{
-        command_ir::{DrawItem, DrawSegment, GroupClip, PathShadowOp},
+        command_ir::{
+            DrawItem, DrawSegment, GroupClip, PathShadowOp, ShaderFillGeometry, ShaderFillPaint,
+            TexturedMeshVertex,
+        },
         path_cache::TileHit,
         path_tiles::TileScale,
         state_stack::{GpuStateStack, NotSnapped},
@@ -16,6 +19,7 @@ use super::{
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
     gradients::{HeaderRamp, MAX_GRADIENT_STOPS, packed_geometry, place_header},
+    shader_fills::ShaderFillShape,
 };
 
 /// The blur, offset, style, blend mode and colour of a path shadow or mask
@@ -239,12 +243,7 @@ impl DrawBatcher {
                 return;
             }
             if Self::try_draw_analytic_elevation(
-                target.segment,
-                state,
-                &rrect,
-                shape_flag,
-                color,
-                elevation,
+                target, state, &rrect, shape_flag, color, elevation,
             ) {
                 return;
             }
@@ -355,7 +354,7 @@ impl DrawBatcher {
     /// invertible 2D affine CTM (`inv_linear`), preserving all four independent elliptical
     /// corner radii and `n = 4` superellipse silhouettes.
     fn try_draw_analytic_elevation(
-        segment: &mut DrawSegment,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         rrect: &flui_foundation::geometry::RRect,
         shape_flag: u32,
@@ -410,20 +409,7 @@ impl DrawBatcher {
             shape_flag,
             &params,
         );
-        let _ = segment
-            .shadow_batch
-            .add_budgeted(&mut segment.budget, instance);
-        segment.record_run(
-            super::super::command_ir::DrawRun::Shadow(
-                segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
-        DrawSegment::push_scissor_region(
-            &mut segment.budget,
-            &mut segment.shadow_scissors,
-            state.current_scissor(),
-        );
+        Self::push_shadow(target, state, instance);
         true
     }
 
@@ -438,7 +424,7 @@ impl DrawBatcher {
     /// anisotropic scale or a shear falls through to the path coverage blur
     /// (`device_mask_sigma`).
     pub(super) fn try_draw_analytic_mask_blur(
-        segment: &mut DrawSegment,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         rrect: &flui_foundation::geometry::RRect,
         shape_flag: u32,
@@ -506,13 +492,25 @@ impl DrawBatcher {
             shape_flag | mask_flag,
             &params,
         );
+        Self::push_shadow(target, state, instance);
+        true
+    }
+
+    /// Records the shadow `instance` under the clip of `state`.
+    fn push_shadow(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        instance: crate::record::instancing::ShadowInstance,
+    ) {
+        // Named before the segment is borrowed: a full table seals it.
+        let instance = instance.with_clip_id(Self::intern_state_clip(target, state));
+        let segment = &mut *target.segment;
+        let index = segment.shadow_batch.len();
         let _ = segment
             .shadow_batch
             .add_budgeted(&mut segment.budget, instance);
         segment.record_run(
-            super::super::command_ir::DrawRun::Shadow(
-                segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
-            ),
+            super::super::command_ir::DrawRun::Shadow(index..segment.shadow_batch.len()),
             state.clip_chain_ref(),
         );
         DrawSegment::push_scissor_region(
@@ -520,7 +518,6 @@ impl DrawBatcher {
             &mut segment.shadow_scissors,
             state.current_scissor(),
         );
-        true
     }
 
     /// `rrect` with the corners it is drawn with, `None` where one is not finite.
@@ -751,21 +748,7 @@ impl DrawBatcher {
             flags,
             &params,
         );
-        let segment = &mut *target.segment;
-        let _ = segment
-            .shadow_batch
-            .add_budgeted(&mut segment.budget, instance);
-        segment.record_run(
-            super::super::command_ir::DrawRun::Shadow(
-                segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
-        DrawSegment::push_scissor_region(
-            &mut segment.budget,
-            &mut segment.shadow_scissors,
-            state.current_scissor(),
-        );
+        Self::push_shadow(target, state, instance);
     }
 
     fn try_draw_sdf_line(
@@ -1096,7 +1079,7 @@ impl DrawBatcher {
                     && rrect.rect.width() > 0.0
                     && rrect.rect.height() > 0.0
                     && Self::try_draw_analytic_mask_blur(
-                        target.segment,
+                        target,
                         state,
                         &rrect,
                         shape_flag,
@@ -1623,56 +1606,41 @@ impl DrawBatcher {
             return;
         }
         let bounds = Rect::from_ltrb(left, top, right, bottom);
-        let payload = crate::record::command_ir::ShaderFillPayload::Image(image_shader.clone());
-        Self::push_shader_fill(target, state, bounds, paint, payload, |target, bounds| {
-            use crate::record::command_ir::{ShaderFillMesh, TexturedMeshVertex};
-            let bytes = vertices
-                .len()
-                .saturating_mul(std::mem::size_of::<TexturedMeshVertex>())
-                .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
-            if !target
-                .segment
-                .budget
-                .charge(bytes, vertices.len().saturating_add(indices.len()))
-            {
-                return None;
-            }
-            let (width, height) = (bounds.width(), bounds.height());
-            let mesh_vertices = vertices
-                .iter()
-                .zip(shader_points)
-                .enumerate()
-                .map(|(index, (position, shader_point))| {
-                    let color =
-                        colors
-                            .and_then(|colors| colors.get(index))
-                            .map_or([1.0; 4], |color| {
+        let fill = ShaderFillPaint::Image(image_shader.clone());
+        Self::push_shader_fill(
+            target.segment,
+            state,
+            bounds,
+            paint,
+            fill,
+            |segment, bounds| {
+                let (width, height) = (bounds.width(), bounds.height());
+                let place =
+                    |(index, (position, shader_point)): (usize, (&Point<f64>, &Point<f64>))| {
+                        let color = colors.and_then(|colors| colors.get(index));
+                        TexturedMeshVertex {
+                            unit: [
+                                ((position.x - bounds.left()) / width) as f32,
+                                ((position.y - bounds.top()) / height) as f32,
+                            ],
+                            shader_point: [
+                                (shader_point.x - bounds.left()) as f32,
+                                (shader_point.y - bounds.top()) as f32,
+                            ],
+                            color: color.map_or([1.0; 4], |color| {
                                 let [r, g, b, a] = color.to_rgba_f32_array();
                                 [r * a, g * a, b * a, a]
-                            });
-                    TexturedMeshVertex {
-                        unit: [
-                            ((position.x - bounds.left()) / width) as f32,
-                            ((position.y - bounds.top()) / height) as f32,
-                        ],
-                        shader_point: [
-                            (shader_point.x - bounds.left()) as f32,
-                            (shader_point.y - bounds.top()) as f32,
-                        ],
-                        color,
-                    }
-                })
-                .collect::<Vec<TexturedMeshVertex>>();
-            Some((
-                [0.0; 4],
-                [0.0; 4],
-                Some(ShaderFillMesh::Textured {
-                    vertices: mesh_vertices,
-                    indices: indices.to_vec(),
+                            }),
+                        }
+                    };
+                let placed = vertices.iter().zip(shader_points).enumerate().map(place);
+                let drawn = segment.append_textured_mesh(placed, indices)?;
+                Some(ShaderFillShape::mesh(ShaderFillGeometry::TexturedMesh {
+                    indices: drawn,
                     blend: colors.map(|_| blend_mode),
-                }),
-            ))
-        });
+                }))
+            },
+        );
     }
 }
 

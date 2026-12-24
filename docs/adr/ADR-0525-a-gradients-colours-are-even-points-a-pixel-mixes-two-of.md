@@ -99,7 +99,7 @@ its rounding error averages to at most 1/16 of a step.
 - Bad, because there are two ways to read a gradient, and a pixel that searches its stops costs what it
   did but for the dither.
 - Bad, because a gradient whose colours change each frame is laid out in each, by the processor.
-  CPUCOST
+  An indigo to a pink takes 3.4 µs of a cloud machine's core, black to white 13 and red to blue 49.
 
 ### Confirmation
 

@@ -111,6 +111,11 @@ pub(super) fn clip_stretches<'a>(
                 scaled(across * across, circle.transform),
             )
         },
+        DrawRun::Shadow(_) => |segment, at| {
+            let shadow = &segment.shadow_batch.instances[at];
+            let [_, _, width, height] = shadow.bounds;
+            (shadow.clip_id() != 0, width * height)
+        },
         DrawRun::Glyph(_) => |segment, at| {
             let glyph = &segment.glyph_batch.instances[at];
             let [_, _, width, height] = glyph.dst_rect;

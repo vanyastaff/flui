@@ -13,7 +13,7 @@ use std::{
 use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{BlendMode, FragmentProgram};
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     device::{
@@ -22,8 +22,8 @@ use crate::{
     },
     error::{Error, Result},
     pipelines::fragment_program::{
-        ProgramGeometry, ProgramPipelineKey, ProgramUse, create_program_pipeline, program_shader,
-        shader_fill_draw_mode,
+        FillOutput, ProgramGeometry, ProgramPipelineKey, ProgramUse, create_program_pipeline,
+        program_shader,
     },
 };
 
@@ -33,10 +33,10 @@ use crate::{
 /// and which uses (`Paint`, `Filter`, `Mask`) it serves (ADR-0456 §1,
 /// ADR-0467 §3, ADR-0481 §4).
 ///
-/// The context builds one pipeline for each blend mode a draw of the
-/// program uses: a mode the frame composites through an isolated layer (an
-/// advanced mode, or one whose coverage does not fold into its alpha) draws
-/// the program under `SrcOver`, so it shares that pipeline.
+/// The context builds one pipeline for each blend mode a draw of the program uses, but for the
+/// modes that share one: an advanced mode reads its destination in a composite of its own, so the
+/// program is drawn under `SrcOver`, and every mode whose coverage does not fold into the alpha
+/// is drawn with the two kept apart.
 #[derive(Clone, Debug)]
 pub struct ProgramDraws {
     program: FragmentProgram,
@@ -56,7 +56,7 @@ impl ProgramDraws {
     pub fn new(program: FragmentProgram) -> Self {
         Self {
             program,
-            blend_modes: smallvec::smallvec![BlendMode::SrcOver],
+            blend_modes: smallvec![BlendMode::SrcOver],
             quad: true,
             mesh: false,
             stroked_mesh: false,
@@ -147,37 +147,48 @@ impl ProgramDraws {
         &self.program
     }
 
-    /// Every pipeline the draws ask for: each blend mode as a frame draws
-    /// it, under each geometry and use, without repeats.
-    pub(crate) fn pipelines(&self) -> SmallVec<[(BlendMode, ProgramGeometry, ProgramUse); 4]> {
+    /// Every pipeline the draws ask for: what a frame leaves of each blend mode, under each
+    /// geometry and use, without repeats.
+    pub(crate) fn pipelines(&self) -> SmallVec<[(FillOutput, ProgramGeometry, ProgramUse); 4]> {
         let geometries = [
             (self.quad, ProgramGeometry::Quad),
             (self.mesh, ProgramGeometry::Mesh),
             (self.stroked_mesh, ProgramGeometry::StrokedMesh),
         ];
         let mut keys = SmallVec::new();
+        let mut add = |outputs: SmallVec<[FillOutput; 2]>, geometry, program_use| {
+            for output in outputs {
+                let key = (output, geometry, program_use);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        };
         if self.paint {
-            for mode in self.blend_modes.iter().copied().map(shader_fill_draw_mode) {
+            for &mode in &self.blend_modes {
                 for (wanted, geometry) in geometries {
-                    let key = (mode, geometry, ProgramUse::Paint);
-                    if wanted && !keys.contains(&key) {
-                        keys.push(key);
+                    if wanted {
+                        add(
+                            FillOutput::all_of(mode, geometry.kind()),
+                            geometry,
+                            ProgramUse::Paint,
+                        );
                     }
                 }
             }
         }
         if self.filter {
-            let key = (BlendMode::Src, ProgramGeometry::Quad, ProgramUse::Filter);
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
+            let replaced = smallvec![FillOutput::Folded(BlendMode::Src)];
+            add(replaced, ProgramGeometry::Quad, ProgramUse::Filter);
         }
         if self.mask {
-            for mode in self.blend_modes.iter().copied().map(shader_fill_draw_mode) {
-                let key = (mode, ProgramGeometry::Quad, ProgramUse::Mask);
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
+            for &mode in &self.blend_modes {
+                // The layer a mask lies in cuts it, so it covers whole pixels.
+                add(
+                    smallvec![FillOutput::of_whole_pixels(mode)],
+                    ProgramGeometry::Quad,
+                    ProgramUse::Mask,
+                );
             }
         }
         keys
@@ -457,7 +468,7 @@ mod tests {
     use super::{MAX_REGISTERED_PROGRAMS, ProgramDraws, Programs};
     use crate::{
         error::Error,
-        pipelines::fragment_program::{ProgramGeometry, ProgramUse},
+        pipelines::fragment_program::{FillOutput, ProgramGeometry, ProgramUse},
     };
 
     fn program(label: &str) -> flui_painting::paint::FragmentProgram {
@@ -469,21 +480,20 @@ mod tests {
         .expect("the program is valid")
     }
 
-    /// The draws ask for one pipeline per blend mode as a frame draws it,
-    /// under each geometry they name: an advanced mode or one whose coverage
-    /// does not fold draws under `SrcOver`, so it adds none of its own.
+    /// The draws ask for one pipeline per output a frame draws their modes with, under each
+    /// geometry they name: an advanced mode goes by `SrcOver` into a layer, so it adds none of
+    /// its own beside that mode, and the modes whose coverage does not fold share one.
     ///
     /// Red-check: ignore `blend_modes`, swap the geometries or drop the
     /// dedup in `ProgramDraws::pipelines` and the keys differ.
     #[test]
-    fn draws_ask_for_one_pipeline_per_drawn_mode_and_geometry() {
-        // `Plus` saturates and `Multiply` is advanced: both draw isolated,
-        // under `SrcOver`.
+    fn draws_ask_for_one_pipeline_per_output_and_geometry() {
         let draws = ProgramDraws::new(program("draws"))
             .blend_modes([
                 BlendMode::Xor,
                 BlendMode::Plus,
                 BlendMode::Multiply,
+                BlendMode::Src,
                 BlendMode::SrcOver,
             ])
             .quad(false)
@@ -491,13 +501,19 @@ mod tests {
         assert_eq!(
             draws.pipelines().as_slice(),
             [
-                (BlendMode::Xor, ProgramGeometry::Mesh, ProgramUse::Paint),
-                (BlendMode::SrcOver, ProgramGeometry::Mesh, ProgramUse::Paint),
-            ],
+                FillOutput::Folded(BlendMode::Xor),
+                FillOutput::Isolated,
+                FillOutput::Folded(BlendMode::SrcOver),
+            ]
+            .map(|output| (output, ProgramGeometry::Mesh, ProgramUse::Paint)),
         );
         assert_eq!(
             ProgramDraws::new(program("default")).pipelines().as_slice(),
-            [(BlendMode::SrcOver, ProgramGeometry::Quad, ProgramUse::Paint)],
+            [(
+                FillOutput::Folded(BlendMode::SrcOver),
+                ProgramGeometry::Quad,
+                ProgramUse::Paint
+            )],
         );
     }
 
@@ -527,7 +543,7 @@ mod tests {
             narrow.pipeline_keys().into_iter().collect::<Vec<_>>(),
             [(
                 id,
-                BlendMode::SrcOver,
+                FillOutput::Folded(BlendMode::SrcOver),
                 ProgramGeometry::Quad,
                 ProgramUse::Paint
             )],

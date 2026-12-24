@@ -204,7 +204,6 @@ impl GpuReplay {
                     pool.park_path_shadow_buffers(op.vertices, op.indices);
                 }
             }
-            DrawItem::ShaderFill(op) => self.replay_shader_fill(&op, ctx, target)?,
             DrawItem::Spatial(mut op) => {
                 let prepared = run
                     .ahead
@@ -229,7 +228,6 @@ enum ItemGroup {
     Layer(BlendMode),
     AdvancedBlend(BlendMode),
     PathShadow,
-    ShaderFill,
     Scene3d,
     Filter,
 }
@@ -242,7 +240,6 @@ impl ItemGroup {
             DrawItem::OpacityLayer(layer) => Self::Layer(layer.blend),
             DrawItem::AdvancedShape(op) => Self::AdvancedBlend(op.mode),
             DrawItem::PathShadow(_) => Self::PathShadow,
-            DrawItem::ShaderFill(_) => Self::ShaderFill,
             DrawItem::Spatial(_) => Self::Scene3d,
             DrawItem::Filter(_) => Self::Filter,
         }
@@ -257,7 +254,6 @@ impl std::fmt::Display for ItemGroup {
             Self::Layer(blend) => write!(f, "FLUI Layer {blend:?}"),
             Self::AdvancedBlend(blend) => write!(f, "FLUI Advanced Blend {blend:?}"),
             Self::PathShadow => f.write_str("FLUI Path Shadow"),
-            Self::ShaderFill => f.write_str("FLUI Shader Fill"),
             Self::Scene3d => f.write_str("FLUI 3D Scene"),
             Self::Filter => f.write_str("FLUI Filter"),
         }

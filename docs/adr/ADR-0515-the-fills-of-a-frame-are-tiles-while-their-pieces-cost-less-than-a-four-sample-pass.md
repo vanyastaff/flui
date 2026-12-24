@@ -4,6 +4,7 @@
 - **Date:** 2026-12-24
 - **Revised:** 2026-12-24 (§2: triangles cut in an earlier frame stay on the GPU from 16 vertices on, where
   only those of 256 did)
+- **Revised:** 2026-12-24 (an image over a path is named no more among the draws at four samples: it has always been at one)
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only (that a fill of more than eight pieces to a tile of its box is refused, and that a fill
   the tiles take is drawn as tiles whatever else its frame draws)
@@ -153,7 +154,7 @@ capacity of the largest sheet, and cutting stops there.
   would make the image depend on the frames before.
 - Bad, because a frame past the bound has cut the tiles it does not draw, once for each shape, and
   holds triangles beside them.
-- Bad, because a frame with another draw at four samples, an image over a path or an advanced blend, has that pass anyway, and its
+- Bad, because a frame with another draw at four samples, as an advanced blend is, has that pass anyway, and its
   tiles are weighed as if they saved it. Taking that into account would change the edges of every
   icon while such a draw is on screen.
 - Neutral, because a fill of a few pixels with many edges is tiles in a small frame, exact at a cost

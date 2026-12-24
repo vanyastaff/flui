@@ -3,6 +3,8 @@
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-20
 - **Revised:** 2026-12-24: §4 names the warm-up's list of ADR-0513 in place of a set's deferred pipelines.
+- **Revised:** 2026-12-24: the strokes of images and programs are fills of a segment (ADR-0524), several to a
+  pass of §4, where each had a pass of its own.
 - **Supersedes:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
     for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
@@ -129,11 +131,11 @@ pub(crate) enum SingleCoverage {
 }
 ```
 
-- **Stroked `Shader::Image` and stroked `Shader::Fragment` (`ShaderFillMesh::Positions` recorded
-  from a stroke):** always `SingleCoverage::Required`, because sampled image texels and fragment
-  program outputs can carry `alpha < 1.0` at any fragment (`ShaderFillOp` quads, filled-path
-  `ShaderFillMesh::Positions` and `draw_vertices` `ShaderFillMesh::Textured` are not strokes and
-  stay `SingleCoverage::NotNeeded`).
+- **Stroked `Shader::Image` and stroked `Shader::Fragment` (a `ShaderFill` of
+  `ShaderFillGeometry::Mesh` recorded from a stroke):** always `SingleCoverage::Required`, because sampled
+  image texels and fragment program outputs can carry `alpha < 1.0` at any fragment. Boxes, filled paths and
+  the meshes of `draw_vertices` (`ShaderFillGeometry::TexturedMesh`) are not strokes and
+  stay `SingleCoverage::NotNeeded`.
 - **Solid and gradient strokes:** `SingleCoverage::NotNeeded` holds when all three hold:
   1. No antialiased clip covers the draw (`!state.clip_chain_ref().has_antialias()`), so clip
      coverage is `0.0` or `1.0` at every sample (under an antialiased clip, `0.0 < clipAlpha < 1.0`
@@ -170,8 +172,8 @@ For `Canvas::draw_points(PointMode::Lines, points, paint)`:
 
 ### §2. Monotonic pass-local depth steps, run bounds, and `CountedPass::stroke_depth`
 
-`TessellatedBatch` (`record/command_ir.rs`), `GradientRun` (when `mesh.is_some()`), `ShaderFillOp`
-(`Required` only for stroked `ShaderFillMesh::Positions`), and `ADR-0466`'s `ResidentMeshDraw`
+`TessellatedBatch` (`record/command_ir.rs`), `GradientRun` (when `mesh.is_some()`), `ShaderFill`
+(`Required` only for the mesh of a stroke), and `ADR-0466`'s `ResidentMeshDraw`
 carry `single_coverage: SingleCoverage`:
 
 - Two draws merge into one `TessellatedBatch` (or one multi-instance `ResidentMeshDraw` range) only
@@ -210,7 +212,7 @@ answers `Absent` and replay binds depth-free pipelines (`depth_stencil: None`) i
 
 Inside a pass where `pass.stroke_depth() == StrokeDepth::Present` (with the pass's viewport extent
 `(pass_w, pass_h)` within its attachment's pixel dimensions: `viewport_size` on content passes,
-`pass_vp` in `replay_shader_fill`, `crop.region` in `isolation_pass`), the pass itself counts its
+`crop.region` in `isolation_pass`), the pass itself counts its
 steps from `0`, so every route that draws in it takes the next one:
 
 - Before encoding a `SingleCoverage::Required` batch, replay calls `pass.step_single_coverage`,
@@ -267,12 +269,11 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
 - `EarlyZState` (`replay/flush/early_z.rs`) keeps its single-sample `Depth32Float` LRU unchanged:
   `EarlyZ` never admits a segment with tessellated geometry (`early_z.rs:572,714`), so the two
   mechanisms never share a pass.
-- **Shader-fill strokes (`replay_shader_fill`, `replay.rs:766-865`):** when
-  `op.single_coverage == SingleCoverage::Required`, `replay_shader_fill` opens its one-sample pass
-  on `pass_target` requesting `(Samples::One, StrokeDepth::Present)` at `pass_target`'s backing
-  texture dimensions (`pass_target.view.texture().width(), height()`) from `SampleAttachments`; when
-  `pass.stroke_depth() == StrokeDepth::Present`, it takes
-  the pass's first step over `pass_vp` (`z = 1.0 / 65535.0`).
+- **Strokes of images and programs (`FillPass::Stepped`,
+  [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2):**
+  a run of them is drawn in a pass requesting `(Samples::One, StrokeDepth::Present)`, beside other such runs
+  alone, where each takes the next step; one that keeps its coverage apart takes the first step of its
+  isolation pass.
 - **Portable coverage isolation (`isolation_pass`, `replay/flush/coverage.rs:202-231`):** when an
   isolated `Tess` or `Gradient` mesh batch has `SingleCoverage::Required`, `isolation_pass`
   requests a `(crop.region.width(), crop.region.height(), Depth16Unorm, Samples::One)` attachment
@@ -306,8 +307,8 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
   - `ShapeIsolation` and `GradientIsolation` at `Samples::One` (`isolation_pass`);
   - `ImageShader` with `ShaderGeometryKind::Mesh` at `Samples::One` for every `mode` in
     `PORTER_DUFF_MODES` where `!coverage_must_not_fold(mode)` (`SrcOver`, `Dst`, `DstOver`,
-    `DstOut`, `SrcAtop`, `Xor`; modes diverted by `shader_fill_draw_mode` draw into an isolated
-    `BlendMode::SrcOver` offscreen pass, `FragmentProgramPipelines`, `pipelines/deferred.rs:172-181`);
+    `DstOut`, `SrcAtop`, `Xor`; an advanced mode draws by `SrcOver` into a layer, and any other by the one
+    pipeline that leaves colour and coverage apart, `FillOutput`, `pipelines/fragment_program.rs`);
   - `FragmentProgram` stroked-mesh draws at `Samples::One`: `ProgramPipelineKey` and
     `ProgramDraws` (`pipelines/registered.rs:25`, gaining `ProgramDraws::stroked_mesh(self, stroked: bool) -> Self`)
     distinguish a stroked mesh (`StrokeDepth::Present`) from a filled mesh (`StrokeDepth::Absent`).
