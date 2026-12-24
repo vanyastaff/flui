@@ -236,7 +236,7 @@ mod tests {
     /// drawn as the shape and under the scissor it was recorded with.
     fn drawn(segment: &DrawSegment, recorded: &DrawSegment) -> Vec<usize> {
         let mut places = Vec::new();
-        for batch in segment.resident_mesh_batches.iter() {
+        for batch in &segment.resident_mesh_batches {
             for instance in segment.mesh_instances(batch) {
                 let place = instance.color[0] as usize;
                 let was = recorded
@@ -332,7 +332,7 @@ mod tests {
         let copies = [copy(0, 0), copy(1, 20), copy(0, 40), copy(1, 60)];
         let mut segment = recorded(&copies, PathGeometry::Tiles);
         let mesh = recorded(&copies, PathGeometry::Mesh);
-        for batch in mesh.resident_mesh_batches.iter() {
+        for batch in &mesh.resident_mesh_batches {
             let instance_start = segment.resident_mesh_instances.len() as u32;
             segment
                 .resident_mesh_instances

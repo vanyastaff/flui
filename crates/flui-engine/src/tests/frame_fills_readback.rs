@@ -1,4 +1,4 @@
-//! Which way the fills of a frame are drawn (ADR-0514): all as tiles while
+//! Which way the fills of a frame are drawn (ADR-0515): all as tiles while
 //! their pieces cost less than a four-sample pass, all from triangles past
 //! that, and the image of the triangles is the one a fill recorded as a mesh
 //! gives.
@@ -174,5 +174,54 @@ fn a_kept_recording_in_a_layer_is_settled_in_every_frame() {
             );
         }
         assert!(hit, "{points} points: the recording is kept");
+    }
+}
+
+/// A partial frame weighs only what it redraws, so it draws its fills as the
+/// frame that drew the whole image did: a scene redrawn in part keeps every
+/// pixel, on either route.
+#[test]
+fn a_partial_frame_draws_its_fills_as_the_image_was_drawn() {
+    use crate::frame::damage::FramePlan;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for copies in [FEW, MANY] {
+        let star = star(40, 9.5, 21.25, 6.0);
+        let mut canvas = Canvas::new();
+        for copy in 0..copies {
+            canvas.save();
+            let Offset { dx, dy } = place(copy);
+            canvas.translate(dx, dy);
+            canvas.draw_path(&star, &Paint::fill(Color::rgb(230, 40, 60)));
+            canvas.restore();
+        }
+        let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+        let root = tree.root();
+        tree.push_child(root, Layer::from(PictureLayer::new(canvas.finish())));
+        let scene = Scene::new(tree);
+
+        let mut capture = renderer.retained_capture((128, 128)).expect("capture");
+        // The second frame is the first drawn into the retained image.
+        for _ in 0..2 {
+            capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
+            capture.render_scene(&scene).expect("a whole frame renders");
+        }
+        assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
+        let whole = capture.read_rgba().expect("readback");
+        let passes = capture.counters().gpu.multisample_passes;
+        assert_eq!(passes > 0, copies == MANY, "{copies} copies");
+
+        capture.mark_dirty(Rect::from_ltrb(4.0, 16.0, 40.0, 40.0));
+        capture
+            .render_scene(&scene)
+            .expect("a partial frame renders");
+        assert!(
+            matches!(capture.last_plan(), Some(FramePlan::RetainedPartial(_))),
+            "{:?}",
+            capture.last_plan()
+        );
+        let after = capture.read_rgba().expect("readback");
+        assert!(after == whole, "{copies} copies: the redrawn part changed");
     }
 }

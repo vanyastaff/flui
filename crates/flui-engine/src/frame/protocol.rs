@@ -607,6 +607,11 @@ impl FrameProtocol {
         let mut error_scopes = (measure.error_scopes.is_some() && domain.uses_error_scopes())
             .then(|| crate::device::error_scopes::ErrorScopes::push(domain.device()));
         let cleanup = FrameCleanup(steps);
+        // A partial frame weighs only what it redraws, and has to match the
+        // pixels it leaves alone (ADR-0515 §2).
+        cleanup.0.painter().follow_fills(
+            matches!(plan, FramePlan::RetainedPartial(_)).then(|| self.retained.fills()),
+        );
         let drawn = draw_frame(
             &mut self.retained,
             plan,
@@ -635,7 +640,7 @@ impl FrameProtocol {
         }
         let ((mut recorded, wrote_retained, gpu, drawn_overlay, drew_recorded), _timed) = drawn?;
         if wrote_retained {
-            self.retained.commit();
+            self.retained.commit(cleanup.0.painter().fills_drawn());
         }
         if drew_recorded {
             self.recorded_tint_phase = self.recorded_tint_phase.wrapping_add(1);

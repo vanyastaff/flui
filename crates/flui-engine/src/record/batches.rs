@@ -54,6 +54,7 @@ mod bands;
 pub(crate) mod corners;
 mod elliptical_rings;
 mod frame_fills;
+pub(crate) use frame_fills::FillRoute;
 mod gradients;
 use gradients::ShaderGeometry;
 pub(crate) use gradients::{

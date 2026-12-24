@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::{
-    record::batches::{DrawBatcher, RecordTarget, SegmentPool},
+    record::batches::{DrawBatcher, FillRoute, RecordTarget, SegmentPool},
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
     record::state_stack::GpuStateStack,
@@ -155,6 +155,12 @@ pub struct FramePainter {
     /// clear colour and the slice of `draw_order` items recorded for it
     /// (ADR-0454 §3, ADR-0464 §4).
     partial_rects: Vec<crate::replay::items::PartialRectRun>,
+
+    /// How the frame being recorded has to draw its fills: as the image it
+    /// redraws a part of. `None` for a frame that draws its whole target.
+    fills_to_follow: Option<FillRoute>,
+    /// How the last frame drew its fills.
+    fills_drawn: FillRoute,
 
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
     /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
@@ -322,6 +328,17 @@ impl FramePainter {
     /// pass took holds the previous frame's pixels where this one draws.
     pub(crate) fn begin_region_pass(&mut self, pass: u32) {
         self.region_pass = pass;
+    }
+
+    /// Has the next frame draw its fills by `route`, or, for `None`, by what
+    /// they cost (ADR-0515).
+    pub(crate) fn follow_fills(&mut self, route: Option<FillRoute>) {
+        self.fills_to_follow = route;
+    }
+
+    /// How the last frame drew its fills.
+    pub(crate) fn fills_drawn(&self) -> FillRoute {
+        self.fills_drawn
     }
 
     /// Closes the current partial-frame region pass, sealing its segment so
@@ -606,6 +623,8 @@ impl FramePainter {
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             partial_rects: Vec::new(),
+            fills_to_follow: None,
+            fills_drawn: FillRoute::default(),
             segment_pool: SegmentPool::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
@@ -881,7 +900,8 @@ impl FramePainter {
         self.finish_current_segment();
         encoder.count_work(self.send_glyphs()?);
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
-        self.batcher.settle_fills(&mut items, self.size);
+        let follow = self.fills_to_follow.take();
+        self.fills_drawn = self.batcher.settle_fills(&mut items, self.size, follow);
         self.segment_pool.join_runs(&mut items);
 
         self.resources.uniform_pool_mut().begin_batch();

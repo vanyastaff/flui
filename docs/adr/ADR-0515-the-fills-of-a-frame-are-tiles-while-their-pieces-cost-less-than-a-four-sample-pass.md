@@ -44,8 +44,9 @@ Which fills of a frame are drawn as tiles?
 - A frame does not pay for both routes for the sake of a few fills.
 - The slowest GPU the engine is measured on decides: there a route taken wrongly costs milliseconds,
   on a fast one tenths.
-- The same frame gives the same image: what came before it, or how long a GPU took, does not choose
-  its route. Golden images and a replayed scene depend on it.
+- The same scene drawn whole gives the same image: what came before it, or how long a GPU took, does
+  not choose its route. Golden images and a replayed scene depend on it. A frame that redraws a part
+  of an image leaves no trace of where the part ends.
 - A recording kept between frames stays valid whichever way a frame draws it.
 
 ## Considered options
@@ -87,6 +88,12 @@ A kept recording was taken before that step, so it holds tiles, and each frame i
 decides for itself. A run whose mesh cannot be had, for a full cache or a path `lyon` fails on, stays
 tiles.
 
+A partial frame records only what its damage reaches, so its sum says nothing of the scene, and its
+fills lie beside pixels it leaves alone. It draws them by the route of the image it redraws a part of
+(`FillRoute`): `RetainedTarget::commit` keeps the route with the image, and `FrameProtocol::run` hands
+it to the painter (`FramePainter::follow_fills`). A scene that passes the bound in partial frames
+changes its route with the next frame that draws the whole image.
+
 ### §3 A fill is refused only for what a sheet cannot hold
 
 The rule of eight pieces a tile goes. The tiles refuse a fill of more than 262,144 pieces, the
@@ -98,7 +105,7 @@ capacity of the largest sheet, and cutting stops there.
   16 px take 1214 microseconds on the UHD 770 in place of 2359.
 - Good, because letters in the hundreds and thousands, and any scene whose tiles list more than the
   bound, cost no more than they did from triangles.
-- Good, because the route is a function of the frame's own content and size.
+- Good, because the route is a function of the content and size of the frame that drew the image whole.
 - Bad, because on a fast GPU, whose tiles stay ahead for longer, a frame past the bound is drawn the
   slower way: 0.13 to 0.27 ms more on the RTX 3070 Ti in the scenes of letters. The adapter that
   decides loses 1 to 3 ms by the other choice.
@@ -122,6 +129,8 @@ capacity of the largest sheet, and cutting stops there.
 - `a_fill_the_scissor_hides_does_not_count` holds the count of §1.
 - `a_kept_recording_in_a_layer_is_settled_in_every_frame` holds §2 for a layer's fills and a recording
   kept over five frames, with the mesh on the GPU and without.
+- `a_partial_frame_draws_its_fills_as_the_image_was_drawn` redraws a part of a window's retained image
+  on either route and compares every pixel with the image before.
 - `a_stroke_and_a_fill_past_a_sheet_are_drawn_from_triangles` and
   `a_path_no_tile_can_hold_is_refused` hold §3.
 

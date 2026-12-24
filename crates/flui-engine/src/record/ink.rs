@@ -489,7 +489,11 @@ impl DrawSegment {
                 copies += area(drawn.within(scissor)) / whole;
             }
         });
-        known.map_or(f64::from(batch.instance_count), |()| copies)
+        if known.is_some() {
+            copies
+        } else {
+            f64::from(batch.instance_count)
+        }
     }
 
     /// Whether `ink`, kept for `run` since it was recorded, still holds every
