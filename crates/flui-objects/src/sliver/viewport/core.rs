@@ -693,30 +693,6 @@ fn try_cached_sliver_geometry(
     {
         return None;
     }
-    cached_clean_sliver_geometry(ctx, index, constraints)
-}
-
-fn cached_clean_sliver_geometry(
-    ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
-    index: usize,
-    constraints: SliverConstraints,
-) -> Option<SliverGeometry> {
-    if ctx.sliver_child_needs_layout(index) {
-        return None;
-    }
-    // A child whose geometry came from a degraded pass is laid out again
-    // rather than served from the cache: the walk must reach the broken
-    // descendant, which is what tells this viewport its own pass is degraded.
-    // For a poisoned descendant that re-layout is the skip that serves its
-    // stand-in — cheap, and the only thing that keeps the scroll position
-    // from being published off collapsed content on every later frame.
-    if ctx.sliver_child_geometry_degraded(index) {
-        return None;
-    }
-    let (cached_constraints, cached_geometry) = ctx.cached_sliver_child_layout(index)?;
-    if cached_constraints == constraints && cached_geometry.scroll_offset_correction.is_none() {
-        Some(cached_geometry)
-    } else {
-        None
-    }
+    let (settled, geometry) = ctx.settled_sliver_child(index)?;
+    (settled == constraints && geometry.scroll_offset_correction.is_none()).then_some(geometry)
 }
