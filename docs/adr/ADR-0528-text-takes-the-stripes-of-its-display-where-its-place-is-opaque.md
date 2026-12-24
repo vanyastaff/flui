@@ -99,7 +99,7 @@ same. What a later draw of the same target reads is asked first: a glyph that me
 filter other than a plain blur, or of a shape in one of those four modes, is grayscale. The reach of a filter
 is what it writes and what its chain reads to write it, so a magnifier reaches the text under its lens and the
 text it shows there. A plain blur keeps each stripe's share of the light and spreads it over pixels, so text
-under it may keep its stripes.
+under it may keep its stripes, unless a draw that mixes channels reads in turn what the blur wrote.
 
 A kept recording holds the glyphs with stripes and no choice: each frame that splices it chooses anew.
 `AmbientKey` says whether a recording was made for stripes, so a window that moves to another kind of
@@ -165,7 +165,8 @@ snapshot of a window is a copy of the image it shows, stripes and all.
 - Bad, because ADR-0103's rule now has an exception, which that record names.
 - Neutral, because a partial frame may cut a glyph that stands half on an opaque box, and may meet fewer boxes
   than the whole frame keeps: it can draw stripes where the whole frame draws grays. Both are right for their
-  pixels, and neither happens in a window with an opaque background.
+  pixels. In a window with an opaque background it takes a hole, or a draw that mixes channels, that meets
+  only the part of the glyph outside the damage.
 
 ### Confirmation
 

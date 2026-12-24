@@ -730,6 +730,14 @@ fn other_places() -> Vec<Case> {
             ]);
             frost(page, filter, BlendMode::SrcOver, beside);
         }),
+        case("text a blur carries to a matrix", opaque(), Grays, |page| {
+            page.picture(|canvas, text| text(canvas));
+            let glass = Rect::from_ltrb(28.0, 0.0, 96.0, 96.0);
+            let blur = ImageFilter::blur(FilterLength::new(4.0));
+            frost(page, blur, BlendMode::SrcOver, glass);
+            let beside = Rect::from_ltrb(50.0, 0.0, 96.0, 96.0);
+            frost(page, shifted_hues(), BlendMode::SrcOver, beside);
+        }),
         case("text a magnifier reads", opaque(), Grays, |page| {
             page.picture(|canvas, text| text(canvas));
             // It shows at its left edge what lies thirty pixels further left.

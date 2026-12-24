@@ -78,10 +78,14 @@ impl StripedText {
         } else {
             OpaquePlace::default()
         };
-        self.mixed
-            .extend(items.iter().rev().filter_map(reach_of_mixed_channels));
+        for item in items.iter().rev() {
+            if let Some(reached) = reach_of_mixed_channels(item, &self.mixed) {
+                self.mixed.push(reached);
+            }
+        }
         for item in items {
-            if reach_of_mixed_channels(item).is_some() {
+            // Whether there is a reach does not depend on what is drawn after the item.
+            if reach_of_mixed_channels(item, &[]).is_some() {
                 self.mixed.pop();
             }
             match item {
@@ -129,8 +133,10 @@ impl StripedText {
 
 /// The pixels under `item` that it shows elsewhere or whose channels it makes one from another
 /// of, as a colour matrix over a backdrop does: stripes under it would come out as colours.
-/// `None` for one that reads none or, like a plain blur, keeps each channel apart.
-fn reach_of_mixed_channels(item: &DrawItem) -> Option<PixelBox> {
+/// `None` for one that reads none. A plain blur keeps each channel apart, but spreads them to where
+/// something of `later`, the reaches of what is drawn after it, may mix them; its reach is empty
+/// where nothing does.
+fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelBox> {
     let of_mode = |mode, reached| mixes_channels(mode).then_some(reached);
     match item {
         DrawItem::OpacityLayer(layer) => of_mode(layer.blend, whole_pixels(layer.bounds)),
@@ -146,10 +152,11 @@ fn reach_of_mixed_channels(item: &DrawItem) -> Option<PixelBox> {
                 | ImageFilterPass::Projective(_)
                 | ImageFilterPass::Program(_) => false,
             };
-            if !mixes_channels(op.blend) && op.chain.iter().all(keeps_apart) {
-                return None;
-            }
             let written = written_by(op)?;
+            let mixes = mixes_channels(op.blend) || !op.chain.iter().all(keeps_apart);
+            if !mixes && !later.iter().any(|read| read.meets(whole_pixels(written))) {
+                return Some(PixelBox::EMPTY);
+            }
             let read = (op.chain.iter().rev())
                 .try_fold(written, |output, pass| pass.required_input(output));
             // A chain that reads what no number holds is refused when it is drawn.
