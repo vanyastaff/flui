@@ -93,10 +93,10 @@ impl RenderBlendGroup {
         }
         let was_hidden = self.is_hidden();
         self.group = group;
-        if was_hidden == self.is_hidden() {
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-        } else {
-            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
+        match (was_hidden, self.is_hidden()) {
+            (true, true) => RenderUpdateImpact::NONE,
+            (false, false) => RenderUpdateImpact::COMPOSITED_LAYER_UPDATE,
+            _ => RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
         }
     }
 

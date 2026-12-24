@@ -142,6 +142,9 @@ pub(super) fn harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_
         "a hidden child is hit"
     );
 
+    let (asked, _) = updated(&mut run, |group| group.set_blend_mode(BlendMode::Screen));
+    assert_eq!(asked, RenderUpdateImpact::NONE, "hidden in both modes");
+
     let (asked, _) = updated(&mut run, |group| group.set_blend_mode(BlendMode::DstIn));
     assert_eq!(
         asked,

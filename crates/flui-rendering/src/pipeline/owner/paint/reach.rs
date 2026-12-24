@@ -415,10 +415,14 @@ impl FragmentReach {
                 // A scope the scene reads shows though nothing is drawn in it.
                 shown: match scope {
                     ScopeReach::Pinned => Some(Reach::Pinned),
-                    ScopeReach::Everywhere => Reach::Unbounded
-                        .shows_through(cull)
-                        .then_some(Reach::Unbounded)
-                        .or(inside.shown.map(|shown| scope.close(shown))),
+                    // It shows wherever its clips do, whatever shows of what is in it.
+                    ScopeReach::Everywhere => {
+                        let whole = Reach::Unbounded.shows_through(cull);
+                        inside
+                            .shown
+                            .map(|shown| scope.close(shown))
+                            .or(whole.then_some(Reach::Unbounded))
+                    }
                     _ => inside.shown.map(|shown| scope.close(shown)),
                 },
             });
@@ -1104,6 +1108,43 @@ mod tests {
         });
         fragment.close();
         assert_eq!(fragment.finish(false).shown, Some(Reach::Nothing));
+    }
+
+    #[test]
+    fn a_group_that_erases_around_itself_keeps_what_the_scene_reads_in_it() {
+        use crate::traits::PaintOpacity;
+        use flui_painting::paint::BlendMode;
+
+        let group = FragmentScope::Opacity(PaintOpacity::new(1.0).with_blend(BlendMode::DstIn));
+        assert_eq!(
+            ScopeReach::of(&group, Offset::ZERO, EDGE),
+            ScopeReach::Everywhere
+        );
+        let clips = FragmentScope::Clip(PaintClip::Rect {
+            rect: rect(0.0, 0.0, 20.0, 20.0),
+            behavior: Clip::HardEdge,
+        });
+        // A mask: the group in the clip that bounds it, with `part` in the group.
+        let masked = |cull: Cull, part: Reach| {
+            let mut fragment = FragmentReach::new(cull, EDGE, OwnEffects::NONE);
+            fragment.open_scope(&clips, Offset::ZERO);
+            fragment.open_scope(&group, Offset::ZERO);
+            fragment.add(part);
+            fragment.close();
+            fragment.close();
+            fragment.finish(false)
+        };
+        let ink = Reach::Within(rect(0.0, 0.0, 5.0, 5.0));
+        let whole = Some(Reach::Within(rect(-1.0, -1.0, 21.0, 21.0)));
+        let far = clip(rect(100.0, 100.0, 200.0, 200.0));
+        for (cull, part, shown, why) in [
+            (Cull::Open, ink, whole, "it erases around its ink"),
+            (Cull::Open, Reach::Pinned, Some(Reach::Pinned), "in view"),
+            (far, Reach::Pinned, Some(Reach::Pinned), "out of view"),
+            (far, ink, None, "ink out of view"),
+        ] {
+            assert_eq!(masked(cull, part).shown, shown, "{why}");
+        }
     }
 
     #[test]
