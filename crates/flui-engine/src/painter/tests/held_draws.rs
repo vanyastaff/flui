@@ -26,7 +26,7 @@ fn draw_any(painter: &mut FramePainter, random: &mut Numbers, image: &Image) {
         0 => painter.draw_rect(area, &fill),
         1 => painter.draw_rrect(RRect::from_rect_circular(area, 5.0), &fill),
         2 => painter.draw_rrect(RRect::from_rect_elliptical(area, 2.0, 1.0), &fill),
-        3 => painter.draw_circle(area.center(), area.width() / 2.0, &fill),
+        3 => painter.draw_circle(area.center(), (area.width() / 2.0) as f32, &fill),
         4 => painter.draw_rect(area, &Paint::stroke(color, 3.0)),
         5 => painter.draw_image(image, area, BlendMode::SrcOver),
         6 => {

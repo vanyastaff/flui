@@ -140,6 +140,13 @@ impl RunOrder {
     /// Has the draws of `segment` that their clip holds whole name no slot
     /// ([`DrawSegment::uncut_held_draws`]), while each run is still under one chain.
     pub(crate) fn uncut_held_draws(&mut self, segment: &mut DrawSegment) {
+        debug_assert!(
+            segment
+                .runs
+                .iter()
+                .all(|run| !has_a_slot(run) || segment.draws_carry_a_slot(&run.kind)),
+            "BUG: a draw recorded under a chain of the form Slot carries it"
+        );
         #[cfg(test)]
         if self.keeps_every_slot {
             return;
@@ -151,13 +158,6 @@ impl RunOrder {
     /// the two meets none of the runs drawn between them, so the segment draws
     /// the same pixels in fewer runs.
     pub(crate) fn join(&mut self, segment: &mut DrawSegment) {
-        debug_assert!(
-            segment
-                .runs
-                .iter()
-                .all(|run| !has_a_slot(run) || segment.draws_carry_a_slot(&run.kind)),
-            "BUG: a draw recorded under a chain of the form Slot carries it, but one the clip holds"
-        );
         if !repeats_a_kind(&segment.runs) {
             return;
         }
