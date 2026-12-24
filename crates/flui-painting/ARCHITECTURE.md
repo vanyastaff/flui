@@ -21,7 +21,8 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,bounded,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
-| Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
+| App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (the one writer of its fallback lists); constructed by the composition root |
+| Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
@@ -520,7 +521,7 @@ preparation debt and their `TextPainter` remain owner-local. `Canvas` and
 `TextPainter` are mutated through `&mut self` by one owner.
 The text path takes no lock: the crate's `clippy.toml` disallows `Mutex` and
 `RwLock`, and its one `#[expect]`ed site is the host face cache off that path
-(`text_layout/context.rs`, a `parking_lot::Mutex`, ADR-0408). It declares no process-global font
+(`text_layout/collection/host_face_cache.rs`, a `CrossThreadMutex`, ADR-0418). It declares no process-global font
 state.
 
 The Parley path takes no FLUI lock. A `TextContext` is `Send` and used
@@ -747,7 +748,7 @@ characters. A symbol shown alone has no neighbour to share a baseline with, so `
 
 Locked by `a_listed_family_supplies_the_letters_those_before_it_lack` (`tests/font_registration.rs`),
 which reads the faces a mixed text is painted in, and the table `family_resolution`
-(`src/text_layout/context.rs`). Its row `a_style_resolves_by_the_family_rule` pins the rule's answers. Its
+(`src/text_layout/collection/tests.rs`). Its row `a_style_resolves_by_the_family_rule` pins the rule's answers. Its
 row `a_missing_family_never_takes_its_space_from_an_emoji_face`
 shapes `"Ao Bo"` styled `CupertinoSystemText` on Parley over a collection fed from a host whose
 fallback order puts an emoji face first, and asserts letters and space in one face with the space
@@ -898,7 +899,7 @@ all, for the app to answer a registration made before its first window.
 Locked by `two_ui_runtimes_shape_in_parallel` and
 `a_face_registered_after_the_fork_shapes_in_every_ui_runtime`
 (`tests/text_context.rs`), and `registration_contract`
-(`src/text_layout/context.rs`).
+(`src/text_layout/collection/tests.rs`).
 
 
 ### 12. Explicit direction is the bidi base direction and resolves alignment
@@ -1145,7 +1146,7 @@ Locked by the default-family, monospace and bold rows of
 `parley_metrics_round_to_todays_baseline` (`tests/parley_metrics_oracle.rs`),
 which fail when a row measures in another face than the bundled Roboto
 Regular; by `a_host_face_joins_a_bundled_family_with_a_weight_it_lacks`
-(`src/text_layout/context.rs`), which feeds a host "Roboto" at 300, 400, 500,
+(`src/text_layout/collection/tests.rs`), which feeds a host "Roboto" at 300, 400, 500,
 700 twice and as a variable face and fails when 300, 400 or 500 measures in a
 host face or 700 is not shaped on the first host Bold; by
 `only_a_family_this_build_embeds_takes_a_host_face` (same file); and by
@@ -1164,7 +1165,7 @@ The feed keeps what it delivered in its `HostFaceCache`: a development restart
 builds the later application's fresh collection from it, with no second scan,
 and one built before the feed lands is the collection the feed then feeds
 (ADR-0393 §4; `a_collection_from_the_cache_holds_the_hosts_faces_alone`,
-`a_collection_from_a_waiting_cache_is_the_one_fed` and, in `context.rs`,
+`a_collection_from_a_waiting_cache_is_the_one_fed` and, in `collection/tests.rs`,
 `a_collection_from_the_cache_holds_the_hosts_answer`). That build reads each
 source on a scratch collection first, as the feed does, since it may register
 a source the feed skipped (its family was held then); a rebuild that panics
@@ -1254,7 +1255,7 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
   of that name.
 - The feed adds one file per registration, so fontique's lock is held for
   one file at a time, and reads each source on a scratch collection inside
-  `catch_unwind` first: a source that panics or holds no family is skipped
+  `flui_foundation::panic::catch` first: a source that panics or holds no family is skipped
   instead of poisoning the shared lock. The generation rises once when the
   feed ends, even on unwind.
 - A face registered after the feed reaches the collection alone, through
@@ -1273,12 +1274,12 @@ host names exactly among them, never are),
 `a_platform_chain_picks_han_by_locale` (`src/text_layout/fallback_chain.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
 (`src/parley_text/shape.rs`),
-the table `family_resolution` (`src/text_layout/context.rs`: the rule's
+the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
 answers over a collection, and the emoji face a host fallback order puts
 first kept out of a Latin run),
 `a_missing_path_is_skipped_and_the_feed_completes` and
 `a_source_that_panics_is_skipped_and_the_collection_stays_usable`
-(`src/text_layout/context.rs`), and the table `host_feed_contract`
+(`src/text_layout/collection/tests.rs`), and the table `host_feed_contract`
 (`tests/font_registration.rs`: one generation step per feed, no host
 face added to a family held when the feed starts, the host's answer reaching
 a script no table names, and a rescan swapping the order once per change).

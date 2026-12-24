@@ -18,7 +18,7 @@ use super::{
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
-    gradients::{MAX_GRADIENT_STOPS, packed_geometry, place_header},
+    gradients::{HeaderRamp, MAX_GRADIENT_STOPS, packed_geometry, place_header},
     shader_fills::ShaderFillShape,
 };
 
@@ -78,6 +78,7 @@ fn place_in_gradient(
     opacity: f32,
     tiles: &TileHit,
     scale: TileScale,
+    linear: [f32; 4],
 ) -> Option<GradientPlace> {
     let colors = shader.ramp()?.stops().len();
     if colors == 0 || colors > MAX_GRADIENT_STOPS {
@@ -92,11 +93,15 @@ fn place_in_gradient(
         return None;
     }
     let packed = packed_geometry(shader, bounds).ok()??;
-    let stops = DrawBatcher::shader_to_gradient_stops(shader, opacity);
+    let [m00, m01, m10, m11] = linear.map(f64::from);
+    let pixels = bounds.width() * bounds.height() * (m00 * m11 - m01 * m10).abs();
+    let budget = &target.segment.budget;
+    let ramp = target.ramps.pack(shader, opacity, pixels, budget)?;
     let box_size = [bounds.width() as f32, bounds.height() as f32];
     let to_box = scale.units().recip() as f32;
     let place = |target: &mut RecordTarget<'_>| {
-        place_header(target.segment, &stops, None, &packed, box_size, to_box)
+        let ramp = HeaderRamp::New(&ramp);
+        place_header(target.segment, &ramp, &packed, box_size, to_box)
     };
     let placed = place(target).or_else(|| {
         target.seal();
@@ -519,15 +524,7 @@ impl DrawBatcher {
     fn fit_shadow_rrect(
         rrect: &flui_foundation::geometry::RRect,
     ) -> Option<flui_foundation::geometry::RRect> {
-        [
-            rrect.top_left,
-            rrect.top_right,
-            rrect.bottom_right,
-            rrect.bottom_left,
-        ]
-        .into_iter()
-        .all(|corner| corner.x.is_finite() && corner.y.is_finite())
-        .then(|| rrect.normalized())
+        rrect.is_finite().then(|| rrect.normalized())
     }
 
     /// The radii of `fitted` along x and along y, `[top_left, top_right, bottom_right,
@@ -1305,7 +1302,8 @@ impl DrawBatcher {
             }
             TileInk::Gradient(shader) => {
                 let opacity = paint.color.alpha_f32();
-                let Some(place) = place_in_gradient(target, shader, opacity, &tiles, scale) else {
+                let Some(place) = place_in_gradient(target, shader, opacity, &tiles, scale, linear)
+                else {
                     return false;
                 };
                 let draw = ResidentMeshDraw::in_gradient(affine, place.header, place.origin);
@@ -1874,10 +1872,12 @@ mod tests {
         let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let state = GpuStateStack::new();
         let paint = Paint::fill(Color::RED);
@@ -1923,10 +1923,12 @@ mod tests {
         segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, 2 * STRIP);
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let state = GpuStateStack::new();
         let vertices: Vec<Point<f64>> = (0..STRIP)
@@ -1982,10 +1984,12 @@ mod tests {
         let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let state = GpuStateStack::new();
         let paint = Paint::fill(Color::RED);
@@ -2052,10 +2056,12 @@ mod tests {
         let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let state = GpuStateStack::new();
         // BlendMode::Plus bypasses `try_draw_sdf_line` and goes to `draw_path`,
@@ -2101,10 +2107,12 @@ mod tests {
         let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let mut state = GpuStateStack::new();
         state.scale(scale, scale);
@@ -2154,10 +2162,12 @@ mod tests {
         segment.budget = budget;
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         batcher.draw_path(&mut target, state, path, paint);
         (
@@ -2238,10 +2248,12 @@ mod tests {
             let mut segment = Box::new(DrawSegment::new());
             let mut draw_order = Vec::new();
             let mut pool = SegmentPool::new();
+            let mut ramps = crate::record::ramps::Ramps::default();
             let mut target = RecordTarget {
                 segment: &mut segment,
                 order: &mut draw_order,
                 pool: &mut pool,
+                ramps: &mut ramps,
             };
             batcher.draw_shadow(&mut target, &state, path, Color::BLACK, 4.0);
             (
@@ -2327,10 +2339,12 @@ mod tests {
         segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         batcher.draw_shadow(&mut target, &state, &path, Color::BLACK, 4.0);
         assert!(matches!(
@@ -2353,10 +2367,12 @@ mod tests {
         let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
         let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = RecordTarget {
             segment: &mut segment,
             order: &mut draw_order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let state = GpuStateStack::new();
         let mut path = Path::new();

@@ -8,6 +8,8 @@
   [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md) for §2 only in
   the pair `WideGamut` takes, and for §4 only in the PQ white. ADR-0256's request, working space,
   blit and tone mapping stay.
+- **Superseded-by:** [ADR-0525](ADR-0525-a-gradients-colours-are-even-points-a-pixel-mixes-two-of.md) for §4
+  only in the pattern of the dither
 - **Related:** [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
   (external surfaces keep their own conversion),
   [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)

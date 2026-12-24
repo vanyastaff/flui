@@ -148,6 +148,7 @@ bind_java_type! {
     pub Window => "android.view.Window",
     methods {
         fn get_decor_view() -> "android.view.View",
+        fn set_flags(arg0: jint, arg1: jint),
     },
 }
 

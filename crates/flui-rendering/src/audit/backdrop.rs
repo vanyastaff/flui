@@ -282,14 +282,15 @@ impl Region {
         Self { may, sure, exact }
     }
 
-    /// `rrect` under `transform`: the box may be touched, and the two bands clear of the
-    /// corners are surely covered.
+    /// `rrect` under `transform`: the box may be touched, and the two bands clear of the corners it
+    /// is drawn with ([`RRect::normalized`]) are surely covered.
     fn of_rrect(transform: &Matrix4, rrect: &RRect) -> Self {
         let rect = rrect.rect;
         let may = transform.transform_rect(&rect);
         let exact = keeps_rects(transform);
         let mut sure = SmallVec::new();
         if exact {
+            let rrect = rrect.normalized();
             let left = rrect.top_left.x.max(rrect.bottom_left.x).max(0.0);
             let right = rrect.top_right.x.max(rrect.bottom_right.x).max(0.0);
             let top = rrect.top_left.y.max(rrect.top_right.y).max(0.0);
@@ -1093,7 +1094,7 @@ mod tests {
             ],
         );
 
-        // Radii wider than the rectangle leave no band between left and right.
+        // Radii wider than the rectangle are fitted to it, which leaves no band between left and right.
         let narrow = RRect::from_rect_and_corners(
             Rect::from_ltrb(0.0, 0.0, 10.0, 100.0),
             Radius::new(8.0, 5.0),
@@ -1104,10 +1105,10 @@ mod tests {
         let region = Region::of_rrect(&Matrix4::IDENTITY, &narrow);
         assert_eq!(
             region.sure.to_vec(),
-            [Rect::from_ltrb(0.0, 5.0, 10.0, 95.0)]
+            [Rect::from_ltrb(0.0, 3.125, 10.0, 96.875)]
         );
 
-        // Radii taller than the rectangle leave no band between top and bottom.
+        // Radii taller than the rectangle are fitted to it, which leaves no band between top and bottom.
         let short = RRect::from_rect_and_corners(
             Rect::from_ltrb(0.0, 0.0, 100.0, 10.0),
             Radius::new(5.0, 8.0),
@@ -1118,8 +1119,19 @@ mod tests {
         let region = Region::of_rrect(&Matrix4::IDENTITY, &short);
         assert_eq!(
             region.sure.to_vec(),
-            [Rect::from_ltrb(5.0, 0.0, 95.0, 10.0)]
+            [Rect::from_ltrb(3.125, 0.0, 96.875, 10.0)]
         );
+
+        // A corner without a radius on both axes is square, whatever it states on one.
+        let square = RRect::from_rect_and_corners(
+            Rect::from_ltrb(0.0, 0.0, 100.0, 40.0),
+            Radius::new(200.0, 0.0),
+            Radius::ZERO,
+            Radius::ZERO,
+            Radius::ZERO,
+        );
+        let region = Region::of_rrect(&Matrix4::IDENTITY, &square);
+        assert_eq!(region.sure.to_vec(), [square.rect; 2]);
 
         // A transform that does not keep rectangles leaves nothing surely covered.
         let region = Region::of_rrect(&Matrix4::rotation_z(0.3), &rrect);

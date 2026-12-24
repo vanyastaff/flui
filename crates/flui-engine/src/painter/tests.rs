@@ -19,7 +19,9 @@ mod glyph_coverage;
 mod glyph_page_growth;
 mod glyph_route;
 mod gradient_path;
+mod gradient_points;
 mod gradient_text;
+mod held_draws;
 mod image_boundary;
 mod image_mip_chain;
 mod image_routes;
@@ -4736,8 +4738,20 @@ fn reclaim_critical_releases_glyph_bindings_and_replay_scratch() {
     painter.replay.glyph_bindings = Some(painter.glyph_atlas.bindings().clone());
     painter.replay.reserve_scratch_for_test();
     assert!(painter.replay.retained_scratch_capacity() > 0);
+    let shader = flui_painting::paint::Shader::simple_linear(
+        flui_foundation::geometry::Offset::ZERO,
+        flui_foundation::geometry::Offset::new(32.0, 0.0),
+        flui_painting::styling::ColorRamp::from([Color::BLACK, Color::WHITE]),
+    );
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::RED).with_shader(shader),
+    );
+    assert!(painter.ramps.bytes() > 0);
 
     painter.reclaim(MemoryPressureLevel::Critical);
+
+    assert_eq!(painter.ramps.bytes(), 0);
 
     assert!(
         painter.replay.glyph_bindings.is_none(),

@@ -22,6 +22,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use super::record::{Configure, ToplevelRecord};
 use crate::owner::linux::wayland::activation::ActivationToken;
 use crate::owner::linux::wayland::{OutputName, WaylandState};
+use crate::window::linux::wayland::activation::TokenPurpose;
 use crate::window::linux::wayland::configure::{GeometryConfigure, ToplevelStates, WmCapabilities};
 use crate::window::linux::wayland::decoration::FrameDrawer;
 
@@ -149,14 +150,14 @@ impl Dispatch<XdgToplevel, Arc<ToplevelRecord>> for WaylandState {
     }
 }
 
-impl Dispatch<XdgActivationTokenV1, Arc<ToplevelRecord>> for WaylandState {
+impl Dispatch<XdgActivationTokenV1, (Arc<ToplevelRecord>, TokenPurpose)> for WaylandState {
     /// The token the compositor answered with is the window's to hand
     /// back as it settles; the object is done once it came.
     fn event(
         _: &mut Self,
         token: &XdgActivationTokenV1,
         event: xdg_activation_token_v1::Event,
-        record: &Arc<ToplevelRecord>,
+        (record, purpose): &(Arc<ToplevelRecord>, TokenPurpose),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -166,7 +167,8 @@ impl Dispatch<XdgActivationTokenV1, Arc<ToplevelRecord>> for WaylandState {
                 let mut counted = record.tokens_counted.lock();
                 counted.0 = counted.0.saturating_add(1);
             }
-            record.tokens.lock().grant(ActivationToken::new(granted));
+            let granted = ActivationToken::new(granted);
+            record.tokens.lock().answered(*purpose, granted);
             token.destroy();
         }
     }

@@ -74,8 +74,8 @@ fn centre(pixels: &[u8]) -> [u8; 4] {
     ]
 }
 
-/// Red-check: pass `1.0` for the opacity in `dispatch_shader`'s call to
-/// `shader_to_gradient_stops` and every case reads pure blue.
+/// Red-check: pass `1.0` for the opacity in `dispatch_shader`'s call to `Ramps::pack` and every
+/// case reads pure blue.
 #[test]
 fn a_gradient_paint_draws_at_its_paint_alpha() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

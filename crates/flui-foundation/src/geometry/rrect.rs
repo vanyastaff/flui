@@ -40,6 +40,13 @@ impl<T: CoordinateSpace> Radius<T> {
 impl Radius<f64> {
     /// A zero radius constant.
     pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    /// Whether both radii are finite (not infinity or NaN).
+    #[inline]
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 // ============================================================================
@@ -340,6 +347,17 @@ impl RRect {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rect.is_empty()
+    }
+
+    /// Whether the box and the corners are finite (not infinity or NaN).
+    #[inline]
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.rect.is_finite()
+            && self.top_left.is_finite()
+            && self.top_right.is_finite()
+            && self.bottom_right.is_finite()
+            && self.bottom_left.is_finite()
     }
 
     /// Returns the maximum radius value across all corners.

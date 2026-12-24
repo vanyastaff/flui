@@ -271,6 +271,14 @@ this one path (ADR-0151 §9).
   `SetIcon(Some)`/`SetIcon(None)` are admitted against `sets_icon`; without an icon a window
   shows the application's own (the executable's, the desktop entry's). The icon is no snapshot
   fact: no window system changes it under the application.
+- **A request that is taken back needs no capability.** `RequestAttention(Some)` points the user
+  at a window and never moves the focus, which `Activate` asks for; it is admitted against
+  `requests_attention`, and the window the user is in asks for nothing. `ExcludeFromCapture(true)`
+  is admitted against `excludes_from_capture`, which a host answers for the running system: a
+  capability that the system no longer honours is an absence, since an application that shows a
+  password must know that a recording sees it. `RequestAttention(None)` and
+  `ExcludeFromCapture(false)` ask for what every window already is, so every host admits them.
+  Neither is a snapshot fact.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no

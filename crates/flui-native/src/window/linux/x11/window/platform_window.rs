@@ -147,6 +147,13 @@ impl PlatformWindow for X11Window {
                 self.record.borrow_mut().aspect_ratio = ratio;
                 self.write_size_hints(None);
             }
+            // The window manager marks the window in one way, until it is
+            // seen; the window the user is in asks for nothing.
+            WindowCommand::RequestAttention(attention) => {
+                self.ask_attention(attention.is_some() && !state.focus.is_focused());
+            }
+            // Admission passes `false` alone: no window is kept out.
+            WindowCommand::ExcludeFromCapture(false) => {}
             // `admit` refused the material: its capability is unavailable.
             other => return Err(not_carried_out(&other)),
         }

@@ -2061,6 +2061,53 @@ mod tests {
         assert_eq!(pages.bytes(), 0);
     }
 
+    /// A mesh whose indices fill more than a page takes no page for its positions.
+    #[test]
+    fn a_mesh_no_page_holds_leaves_nothing_placed() {
+        let mut pages = super::MeshPages::default();
+        let mut dropped = super::DroppedBytes::default();
+        let past = crate::record::gpu_pages::Held::Indices.largest_capacity() as usize + 1;
+        let refused = pages.place(&[[0.0; 2]; 3], &vec![0; past], &mut dropped);
+        assert!(refused.is_none());
+        assert_eq!((pages.bytes(), pages.to_make()), (0, 0));
+        assert_eq!(pages.free_bytes(), 0);
+
+        let mesh = pages.place(&[[0.0; 2]; 3], &[0, 1, 2], &mut dropped);
+        assert!(mesh.is_some());
+        assert_eq!(pages.to_make(), 4096 * 8 + 8192 * 4);
+        assert_eq!(pages.free_bytes(), pages.to_make() - 3 * 8 - 3 * 4);
+    }
+
+    /// An entry that took the place of one waiting for the GPU does not go
+    /// there in its stead.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn an_evicted_mesh_leaves_its_turn_to_no_other() {
+        use super::RESIDENT_MESH_VERTICES;
+        use crate::resources::memory::DrawTick;
+
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut ledger = MemoryLedger::new(None);
+        let mut cache = PathCache::new(1);
+        let paint = Paint::default();
+        let (waits, comes) = (triangle(5.0), triangle(6.0));
+        cache.begin_draw(DrawTick::from_count(1));
+        let key = cache.key(&waits, &paint, 1.0);
+        cache.insert(&key, &[[0.0; 2]; RESIDENT_MESH_VERTICES], &[0, 1, 2]);
+        cache.begin_draw(DrawTick::from_count(2));
+        assert!(cache.get_for_solid(&key).is_some());
+        cache.begin_draw(DrawTick::from_count(4));
+        let key = cache.key(&comes, &paint, 1.0);
+        cache.insert(&key, &[[0.0; 2]; 3], &[0, 1, 2]);
+        assert!(cache.find(&key).is_some(), "it took the only place");
+        let uploaded = cache.prepare_resident_meshes(&mut PageUploads {
+            device: &device,
+            queue: &queue,
+            ledger: &mut ledger,
+        });
+        assert_eq!((uploaded, cache.resident_count()), (0, 0));
+    }
+
     /// The triangle each `apex` names, looked up and, on a miss, inserted, as
     /// a draw of it does; answers how many hit.
     fn draw_each(cache: &mut PathCache, paths: &[Path]) -> usize {

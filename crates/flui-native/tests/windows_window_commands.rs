@@ -31,9 +31,10 @@ use flui_native::{HostWindow, Platform as _, WindowsPlatform};
 use crate::Opened;
 use crate::placement::{self, Place};
 use flui_platform::{
-    ApplyError, DispatchEventResult, DisplayId, IconImage, MAX_SURFACE_EXTENT, NormalGeometry,
-    PlatformFailure, PlatformWindow, SizeConstraints, WindowCommand, WindowExtent, WindowIcon,
-    WindowInteraction, WindowMode, WindowOptions, WindowPosition, WindowReveal, WindowState,
+    ApplyError, CapabilityAbsence, DispatchEventResult, DisplayId, IconImage, MAX_SURFACE_EXTENT,
+    NormalGeometry, PlatformFailure, PlatformWindow, SizeConstraints, WindowCapability,
+    WindowCommand, WindowExtent, WindowIcon, WindowInteraction, WindowMode, WindowOptions,
+    WindowPosition, WindowReveal, WindowState,
 };
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
 use windows::Win32::{
@@ -46,6 +47,7 @@ use windows::Win32::{
             MonitorFromWindow,
         },
     },
+    System::LibraryLoader::{GetModuleHandleA, GetProcAddress},
     UI::{
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Input::KeyboardAndMouse::{
@@ -54,20 +56,22 @@ use windows::Win32::{
         WindowsAndMessaging::{
             CWPSTRUCT, CallNextHookEx, DispatchMessageW, GUI_INMOVESIZE, GUITHREADINFO,
             GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
-            GetIconInfo, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HICON,
-            HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, IsWindowVisible, IsZoomed, MSG,
-            PM_REMOVE, PeekMessageW, PostMessageW, SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON,
-            SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
-            ShowWindow, TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE,
-            WH_CALLWNDPROC, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-            WM_GETICON, WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE,
-            WS_CAPTION, WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
-            WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+            GetIconInfo, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, HHOOK, HICON, HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICONINFO,
+            IsIconic, IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+            SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos,
+            SetWindowTextW, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+            WA_ACTIVE, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_CALLWNDPROC,
+            WH_GETMESSAGE, WINDOW_DISPLAY_AFFINITY, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE,
+            WM_DPICHANGED, WM_GETICON, WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER,
+            WM_WTSSESSION_CHANGE, WS_CAPTION, WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT,
+            WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+            WTS_SESSION_UNLOCK,
         },
     },
 };
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, s, w};
 
 const CONTENT: Size<f64> = Size::new(640.0, 480.0);
 
@@ -1638,6 +1642,59 @@ fn a_window_shows_its_icon_at_the_sizes_of_its_dpi() {
     assert_eq!(shown(), (None, None), "no icon comes back with a scale");
     apply(&window, WindowCommand::SetIcon(Some(picture(128))));
     assert_eq!(shown(), sizes(144));
+}
+
+/// Whether the test runs on Wine and not on Windows.
+fn under_wine() -> bool {
+    // SAFETY: both names are NUL-terminated constants, and the address found
+    // is only compared with none.
+    unsafe {
+        GetModuleHandleA(s!("ntdll.dll"))
+            .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
+    }
+}
+
+/// Kept out of captures from before it is first seen, and as commanded after;
+/// a window the system does not keep out says so.
+///
+/// Red-check: leave the option to the command, ask for a black place, keep the
+/// capability of a window that was refused, or have Wine undo what it refused.
+fn a_window_is_kept_out_of_captures() {
+    let platform = platform();
+    let affinity = |window: &Rc<dyn HostWindow>| {
+        let mut affinity = 0;
+        // SAFETY: writes one `u32` that outlives the call.
+        unsafe { GetWindowDisplayAffinity(hwnd_of(window), &raw mut affinity) }
+            .expect("the window's display affinity");
+        WINDOW_DISPLAY_AFFINITY(affinity)
+    };
+    let plain = open(&platform, options());
+    assert_eq!(affinity(&plain), WDA_NONE);
+
+    let window = open(&platform, options().excluded_from_capture(true));
+    if under_wine() {
+        // Wine refuses every affinity, and each window says so once it was refused.
+        let excludes =
+            |window: &Rc<dyn HostWindow>| window.state().capabilities.excludes_from_capture();
+        let refused = WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE);
+        assert_eq!(
+            (excludes(&window), excludes(&plain)),
+            (refused, WindowCapability::Native)
+        );
+        let asked = plain.admit_and_apply(WindowCommand::ExcludeFromCapture(true));
+        assert!(asked.is_err(), "{asked:?}");
+        assert_eq!(excludes(&plain), refused);
+        // Neither was ever kept out, so there is nothing to undo.
+        for window in [&window, &plain] {
+            apply(window, WindowCommand::ExcludeFromCapture(false));
+        }
+        return;
+    }
+    assert_eq!(affinity(&window), WDA_EXCLUDEFROMCAPTURE, "as it opens");
+    apply(&window, WindowCommand::ExcludeFromCapture(false));
+    assert_eq!(affinity(&window), WDA_NONE);
+    apply(&window, WindowCommand::ExcludeFromCapture(true));
+    assert_eq!(affinity(&window), WDA_EXCLUDEFROMCAPTURE);
 }
 
 fn a_fullscreen_window_covers_its_monitor_through_a_dpi_change() {
@@ -4403,6 +4460,10 @@ fn native_window_commands() {
             a_dpi_change_that_keeps_the_client_size_still_delivers_the_scale,
         ),
         (
+            "a_window_is_kept_out_of_captures",
+            a_window_is_kept_out_of_captures,
+        ),
+        (
             "a_fullscreen_window_covers_its_monitor_through_a_dpi_change",
             a_fullscreen_window_covers_its_monitor_through_a_dpi_change,
         ),
@@ -4552,7 +4613,6 @@ fn limits(
 
 #[test]
 fn win32_covering_tracks_opaque_windows_and_uncovers_on_topmost_raise() {
-    use flui_platform::WindowCapability;
     use windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST;
 
     let platform = platform();

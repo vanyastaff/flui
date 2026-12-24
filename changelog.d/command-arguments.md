@@ -8,7 +8,7 @@
 - **`flui-protocol`**: `Node::forms` says which arguments an element's commands take, each with its kind, bounds, doc
   comment and present value, and `ActParams::arguments` gives them. An outline line shows them behind the label:
   `[commands="Add Apples"(count: 1..=12 = 1)]`. Wrong ones are refused all at once with `invalid_argument`, before anything
-  is done, and `ErrorObject::arguments` has what is wrong and what the command takes. Protocol 0.76.
+  is done, and `ErrorObject::arguments` has what is wrong and what the command takes. Protocol 0.77.
 - **`flui-driver`, `flui-testing`**: `Element::command` and `Tester::command` take a label or
   `CommandCall::new("Add Apples").with("count", 12)`; a trace's test gives the arguments again.
 

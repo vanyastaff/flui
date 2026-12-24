@@ -23,6 +23,7 @@ struct VertexOutput {
     @location(2) @interpolate(flat) page: u32,
     @location(3) world_pos: vec2<f32>,
     @location(4) @interpolate(flat) clip_id: u32,
+    @location(5) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -49,6 +50,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let page = u32(instance.atlas_z.z);
     out.uv = (instance.atlas_z.xy + world_pos - instance.dst_rect.xy) / glyphPageSize(page);
     out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.clip_id, world_pos);
     out.clip_id = instance.clip_id;
     out.page = page;
     out.color = instance.color;
@@ -58,7 +60,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv_fwidth = fwidth(in.uv);
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     let ink = glyphInColor(in.page, in.uv, uv_fwidth, 0.0, in.color);
     return vec4<f32>(ink.rgb, ink.a * clip_alpha);
 }

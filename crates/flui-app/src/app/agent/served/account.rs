@@ -154,6 +154,7 @@ fn read(config: &AppConfig) -> Option<wire::AppConfigReading> {
         // The renderer's and the host's own settings, which have no wire type.
         icon: _,
         position: _,
+        excluded_from_capture: _,
         os_options: _,
         debug_overlays: _,
         frame_latency: _,

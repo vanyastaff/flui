@@ -608,8 +608,10 @@ impl SealedSegment {
         self.0
     }
 
-    /// Joins the segment's runs, which nothing recorded after may name.
+    /// Has its draws read no clip that holds them whole, then joins its runs, which
+    /// nothing recorded after may name.
     pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
+        order.uncut_held_draws(&mut self.0);
         order.join(&mut self.0);
         order.gather_copies(&mut self.0);
     }
@@ -654,11 +656,20 @@ pub(crate) struct RecordedRun {
     pub(crate) single_coverage_steps: u16,
     /// The pixels the run may change, where the recordings it was spliced
     /// from hold them; `None` for a run whose draws were recorded here,
-    /// measured when the segment is sealed.
+    /// measured once the frame is recorded.
     pub(crate) ink: Option<PixelBox>,
+    /// Whether the clip holds each of its draws whole, so that none names a slot
+    /// though the chain is of the form [`ClipForm::Slot`](crate::record::clip_chain::ClipForm::Slot)
+    /// ([`DrawSegment::uncut_held_draws`]).
+    pub(crate) uncut: bool,
 }
 
 impl RecordedRun {
+    /// Whether the clip may leave a part of a pixel its draws cover.
+    pub(crate) fn is_cut_smoothly(&self) -> bool {
+        !self.uncut && self.clip.has_antialias()
+    }
+
     /// Takes `ink` into what the run may change, as draws are added to it:
     /// not known once either is not.
     pub(crate) fn reach_further(&mut self, ink: Option<PixelBox>) {
@@ -1313,6 +1324,7 @@ impl DrawSegment {
                     single_coverage_steps: incoming_steps.min(SingleCoverage::MAX_STEPS_PER_PASS)
                         as u16,
                     ink,
+                    uncut: false,
                 },
             );
         }

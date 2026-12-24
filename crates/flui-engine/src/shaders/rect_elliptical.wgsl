@@ -64,6 +64,7 @@ struct VertexOutput {
     @location(9) @interpolate(flat) inner_radii_x: vec4<f32>,
     @location(10) @interpolate(flat) inner_radii_y: vec4<f32>,
     @location(11) @interpolate(flat) stroke_width: f32,
+    @location(12) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -105,6 +106,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.radii_x = instance.radii_x;
     out.radii_y = instance.radii_y;
     out.world_pos = device_pos;
+    out.clip_place = placeInClip(instance.clip_and_flags.x, device_pos);
     out.clip_id = instance.clip_and_flags.x;
     out.shape_flags = instance.clip_and_flags.y;
     let insets = instance.inner_insets;
@@ -154,7 +156,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             - CIRCLE_CORNER_CUT * dot(in.inner_radii_x, in.inner_radii_y),
         false,
     );
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     let field = ellipticalRoundedBoxField(
         p,
         select(shape.grown, half, aliased || stroked),

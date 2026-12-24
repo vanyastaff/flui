@@ -89,9 +89,6 @@
         "action": {
           "$ref": "#/$defs/ActionName"
         },
-        "arguments": {
-          "$ref": "#/$defs/ArgumentValues"
-        },
         "command": {
           "type": [
             "string",
@@ -336,30 +333,6 @@
           "type": "object"
         }
       ]
-    },
-    "ActionForm": {
-      "properties": {
-        "action": {
-          "$ref": "#/$defs/ActionName"
-        },
-        "arguments": {
-          "items": {
-            "$ref": "#/$defs/ArgumentForm"
-          },
-          "type": "array"
-        },
-        "command": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "action",
-        "arguments"
-      ],
-      "type": "object"
     },
     "ActionName": {
       "oneOf": [
@@ -834,211 +807,6 @@
           "type": "string"
         }
       ]
-    },
-    "ArgumentForm": {
-      "properties": {
-        "default": {
-          "$ref": "#/$defs/ArgumentValue"
-        },
-        "description": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/ArgumentKind"
-        },
-        "name": {
-          "type": "string"
-        },
-        "nullable": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "name",
-        "kind",
-        "default"
-      ],
-      "type": "object"
-    },
-    "ArgumentKind": {
-      "oneOf": [
-        {
-          "properties": {
-            "type": {
-              "const": "flag",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "least": {
-              "type": "integer"
-            },
-            "most": {
-              "type": "integer"
-            },
-            "type": {
-              "const": "integer",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "least",
-            "most"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "least": {
-              "type": [
-                "number",
-                "null"
-              ]
-            },
-            "most": {
-              "type": [
-                "number",
-                "null"
-              ]
-            },
-            "type": {
-              "const": "number",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "least_chars": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "most_chars": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "type": {
-              "const": "text",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "most_chars"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "least": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "like": {
-              "type": "string"
-            },
-            "most": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "type": {
-              "const": "parsed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "like"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "names": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "type": {
-              "const": "variant",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "names"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "more": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "type": {
-              "const": "choice",
-              "type": "string"
-            },
-            "values": {
-              "items": {
-                "$ref": "#/$defs/ArgumentValue"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "type",
-            "values"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "type": {
-              "const": "unknown",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "ArgumentValue": {
-      "type": [
-        "boolean",
-        "number",
-        "string",
-        "null"
-      ]
-    },
-    "ArgumentValues": {
-      "additionalProperties": {
-        "$ref": "#/$defs/ArgumentValue"
-      },
-      "type": "object"
     },
     "AttachParams": {
       "properties": {
@@ -3046,16 +2814,6 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ProtocolVersion"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "arguments": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WrongArguments"
             },
             {
               "type": "null"
@@ -7044,6 +6802,9 @@
         "enters_fullscreen": {
           "$ref": "#/$defs/Capability"
         },
+        "excludes_from_capture": {
+          "$ref": "#/$defs/Capability"
+        },
         "frame_rate_hint": {
           "$ref": "#/$defs/NativeAvailability"
         },
@@ -7087,6 +6848,9 @@
           "$ref": "#/$defs/Capability"
         },
         "reports_system_gestures": {
+          "$ref": "#/$defs/Capability"
+        },
+        "requests_attention": {
           "$ref": "#/$defs/Capability"
         },
         "sets_aspect_ratio": {
@@ -8260,12 +8024,6 @@
         "focused": {
           "type": "boolean"
         },
-        "forms": {
-          "items": {
-            "$ref": "#/$defs/ActionForm"
-          },
-          "type": "array"
-        },
         "gone": {
           "type": "boolean"
         },
@@ -8439,12 +8197,6 @@
         },
         "focused": {
           "type": "boolean"
-        },
-        "forms": {
-          "items": {
-            "$ref": "#/$defs/ActionForm"
-          },
-          "type": "array"
         },
         "gone": {
           "type": "boolean"
@@ -15063,57 +14815,6 @@
         "windows"
       ],
       "type": "object"
-    },
-    "WrongArgument": {
-      "properties": {
-        "detail": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "expected": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ArgumentKind"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "name": {
-          "type": "string"
-        },
-        "value": {
-          "$ref": "#/$defs/ArgumentValue"
-        }
-      },
-      "required": [
-        "name",
-        "value"
-      ],
-      "type": "object"
-    },
-    "WrongArguments": {
-      "properties": {
-        "forms": {
-          "items": {
-            "$ref": "#/$defs/ArgumentForm"
-          },
-          "type": "array"
-        },
-        "wrong": {
-          "items": {
-            "$ref": "#/$defs/WrongArgument"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "wrong"
-      ],
-      "type": "object"
     }
   },
   "ActionRequest": {
@@ -15162,20 +14863,6 @@
           }
         ]
       },
-      "ArgumentValue": {
-        "type": [
-          "boolean",
-          "number",
-          "string",
-          "null"
-        ]
-      },
-      "ArgumentValues": {
-        "additionalProperties": {
-          "$ref": "#/$defs/ArgumentValue"
-        },
-        "type": "object"
-      },
       "ElementId": {
         "pattern": "^e[1-9][0-9]*r?(\\.[1-9][0-9]*)?$",
         "type": "string"
@@ -15185,9 +14872,6 @@
     "properties": {
       "action": {
         "$ref": "#/$defs/ActionName"
-      },
-      "arguments": {
-        "$ref": "#/$defs/ArgumentValues"
       },
       "command": {
         "type": [
@@ -15389,30 +15073,6 @@
   },
   "Node": {
     "$defs": {
-      "ActionForm": {
-        "properties": {
-          "action": {
-            "$ref": "#/$defs/ActionName"
-          },
-          "arguments": {
-            "items": {
-              "$ref": "#/$defs/ArgumentForm"
-            },
-            "type": "array"
-          },
-          "command": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "action",
-          "arguments"
-        ],
-        "type": "object"
-      },
       "ActionName": {
         "oneOf": [
           {
@@ -15455,205 +15115,6 @@
             "const": "command",
             "type": "string"
           }
-        ]
-      },
-      "ArgumentForm": {
-        "properties": {
-          "default": {
-            "$ref": "#/$defs/ArgumentValue"
-          },
-          "description": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/$defs/ArgumentKind"
-          },
-          "name": {
-            "type": "string"
-          },
-          "nullable": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "name",
-          "kind",
-          "default"
-        ],
-        "type": "object"
-      },
-      "ArgumentKind": {
-        "oneOf": [
-          {
-            "properties": {
-              "type": {
-                "const": "flag",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least": {
-                "type": "integer"
-              },
-              "most": {
-                "type": "integer"
-              },
-              "type": {
-                "const": "integer",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "least",
-              "most"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "most": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "type": {
-                "const": "number",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least_chars": {
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "most_chars": {
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "text",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "most_chars"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "like": {
-                "type": "string"
-              },
-              "most": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "type": {
-                "const": "parsed",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "like"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "names": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "type": {
-                "const": "variant",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "names"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "more": {
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "choice",
-                "type": "string"
-              },
-              "values": {
-                "items": {
-                  "$ref": "#/$defs/ArgumentValue"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "type",
-              "values"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "type": {
-                "const": "unknown",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "ArgumentValue": {
-        "type": [
-          "boolean",
-          "number",
-          "string",
-          "null"
         ]
       },
       "Checked": {
@@ -15936,12 +15397,6 @@
       "focused": {
         "type": "boolean"
       },
-      "forms": {
-        "items": {
-          "$ref": "#/$defs/ActionForm"
-        },
-        "type": "array"
-      },
       "gone": {
         "type": "boolean"
       },
@@ -16093,30 +15548,6 @@
   },
   "Tree": {
     "$defs": {
-      "ActionForm": {
-        "properties": {
-          "action": {
-            "$ref": "#/$defs/ActionName"
-          },
-          "arguments": {
-            "items": {
-              "$ref": "#/$defs/ArgumentForm"
-            },
-            "type": "array"
-          },
-          "command": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "action",
-          "arguments"
-        ],
-        "type": "object"
-      },
       "ActionName": {
         "oneOf": [
           {
@@ -16159,205 +15590,6 @@
             "const": "command",
             "type": "string"
           }
-        ]
-      },
-      "ArgumentForm": {
-        "properties": {
-          "default": {
-            "$ref": "#/$defs/ArgumentValue"
-          },
-          "description": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/$defs/ArgumentKind"
-          },
-          "name": {
-            "type": "string"
-          },
-          "nullable": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "name",
-          "kind",
-          "default"
-        ],
-        "type": "object"
-      },
-      "ArgumentKind": {
-        "oneOf": [
-          {
-            "properties": {
-              "type": {
-                "const": "flag",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least": {
-                "type": "integer"
-              },
-              "most": {
-                "type": "integer"
-              },
-              "type": {
-                "const": "integer",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "least",
-              "most"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "most": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "type": {
-                "const": "number",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least_chars": {
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "most_chars": {
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "text",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "most_chars"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "least": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "like": {
-                "type": "string"
-              },
-              "most": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "type": {
-                "const": "parsed",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "like"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "names": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "type": {
-                "const": "variant",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "names"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "more": {
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "choice",
-                "type": "string"
-              },
-              "values": {
-                "items": {
-                  "$ref": "#/$defs/ArgumentValue"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "type",
-              "values"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "type": {
-                "const": "unknown",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "ArgumentValue": {
-        "type": [
-          "boolean",
-          "number",
-          "string",
-          "null"
         ]
       },
       "Checked": {
@@ -16438,12 +15670,6 @@
           },
           "focused": {
             "type": "boolean"
-          },
-          "forms": {
-            "items": {
-              "$ref": "#/$defs/ActionForm"
-            },
-            "type": "array"
           },
           "gone": {
             "type": "boolean"

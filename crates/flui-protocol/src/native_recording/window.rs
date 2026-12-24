@@ -204,6 +204,26 @@ pub struct Capabilities {
         )
     )]
     pub sets_icon: Capability,
+    /// Pointing the user at a window that is not in front; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub requests_attention: Capability,
+    /// Keeping the window out of captures of the screen; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub excludes_from_capture: Capability,
     /// Reporting that its frames reached the screen.
     pub reports_presentation: Capability,
     /// Reporting where the soft keyboard covers it; a recording made before

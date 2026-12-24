@@ -9,8 +9,9 @@
 - **Supersedes:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §7 only (its
   `parking_lot` line: the contract locks with `parking_lot`, names none of its types in a public
   signature and no longer lists it in its `reach-forbid`; the contract still does not log), and
-  [ADR-0092](ADR-0092-per-realm-text-over-parley.md) step 6a only (its "`parking_lot` leaves
-  flui-painting": the host face cache, off the text path, locks with it)
+  [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §10 step 6a only (its "`parking_lot` leaves
+  flui-painting": the host face cache, off the text path, locks; with a `CrossThreadMutex` since
+  ADR-0418)
 - **Related:** [ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) and
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (a caught panic is
   contained and the next operation runs),

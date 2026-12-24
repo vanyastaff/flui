@@ -79,17 +79,11 @@ pub(super) fn ring_path(
 /// finite stays as it is, for the checks downstream to refuse: `normalized` would square a corner
 /// that is not a number.
 pub(super) fn fitted_rrect(rrect: &RRect) -> RRect {
-    let corners = [
-        rrect.top_left,
-        rrect.top_right,
-        rrect.bottom_right,
-        rrect.bottom_left,
-    ];
-    let finite = rrect.rect.is_finite()
-        && corners
-            .into_iter()
-            .all(|corner| corner.x.is_finite() && corner.y.is_finite());
-    if finite { rrect.normalized() } else { *rrect }
+    if rrect.is_finite() {
+        rrect.normalized()
+    } else {
+        *rrect
+    }
 }
 
 /// Conservative `O(1)` check that `inner` lies strictly inside `outer` (`inner ⊆ outer`),

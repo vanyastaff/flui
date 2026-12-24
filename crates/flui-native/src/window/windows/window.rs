@@ -36,10 +36,10 @@ use windows::{
 };
 
 use flui_platform::{
-    AdmittedCommand, ApplyError, CapabilityAbsence, Cursor, CursorError, PlatformFailure,
-    PlatformWindow, SizeConstraints, Unsupported, UnsupportedReason, WindowCapabilities,
-    WindowCommand, WindowFrame, WindowId, WindowMaterial, WindowMode, WindowOptions,
-    WindowPosition, WindowReveal, WindowState,
+    AdmittedCommand, ApplyError, Attention, CapabilityAbsence, Cursor, CursorError,
+    PlatformFailure, PlatformWindow, SizeConstraints, Unsupported, UnsupportedReason,
+    WindowCapabilities, WindowCommand, WindowFrame, WindowId, WindowMaterial, WindowMode,
+    WindowOptions, WindowPosition, WindowReveal, WindowState,
 };
 
 use flui_platform::window::os_options::WindowsCornerPreference;
@@ -227,6 +227,8 @@ pub(crate) const fn window_capabilities(
     capabilities.sets_resize_increments = Emulated;
     capabilities.sets_aspect_ratio = Emulated;
     capabilities.sets_icon = Native;
+    capabilities.requests_attention = Native;
+    capabilities.excludes_from_capture = Native;
     capabilities.cursor_image = Availability::Native;
     // From the frame statistics of the swap chain the renderer presents
     // through, which it hands the surface target before each present.
@@ -600,7 +602,7 @@ impl WindowsWindow {
             });
             let context = Box::new(WindowContext {
                 window_id,
-                capabilities: windows.capabilities(),
+                capabilities: Cell::new(windows.capabilities()),
                 windows: Rc::downgrade(&windows),
                 window_state: Rc::downgrade(&state),
                 snapshot: Arc::clone(&snapshot),
@@ -646,6 +648,8 @@ impl WindowsWindow {
                 visibility: super::visibility::Visibility::new(),
                 in_size_move: std::cell::Cell::new(false),
                 next_size: std::cell::Cell::default(),
+                flash: super::attention::TaskbarFlash::default(),
+                out_of_captures: std::cell::Cell::new(false),
                 in_system_command: std::cell::Cell::new(false),
                 in_app_command: std::cell::Cell::new(false),
                 last_resize: std::cell::Cell::new(None),
@@ -743,6 +747,14 @@ impl WindowsWindow {
                 let shown = this.with_context("icon", |ctx| ctx.show_icon(hwnd, Some(icon)));
                 if let Some(Err(error)) = shown {
                     tracing::warn!(handle = ?hwnd, %error, "the window opens without its icon");
+                }
+            }
+            // Before the window is first seen, so no capture has a frame of
+            // it.
+            if options.excluded_from_capture {
+                let set = this.with_context("captures", |ctx| ctx.exclude_from_capture(hwnd, true));
+                if let Some(Err(error)) = set {
+                    tracing::warn!(handle = ?hwnd, %error, "the window opens where captures see it");
                 }
             }
             // The window is still hidden, at the place it opens at, which
@@ -1299,6 +1311,7 @@ impl WindowsWindow {
     /// Hide the window. A window whose first show was still to come stays
     /// hidden until it is shown explicitly.
     fn hide_native(&self) {
+        super::proc::with_window_context(self.hwnd, "hide", |ctx| ctx.flash.end(self.hwnd));
         self.show_native(SW_HIDE);
         self.state.update(|record| WindowRecord {
             visible: false,
@@ -1697,6 +1710,22 @@ impl PlatformWindow for WindowsWindow {
                 .ok_or(ApplyError::Closed)?
                 .map_err(ApplyError::Platform);
             }
+            // Neither is a fact of the snapshot.
+            WindowCommand::RequestAttention(attention) => {
+                self.ask_attention(attention);
+                return Ok(());
+            }
+            WindowCommand::ExcludeFromCapture(excluded) => {
+                return super::proc::with_window_context(self.hwnd, "captures", |ctx| {
+                    let set = ctx.exclude_from_capture(self.hwnd, excluded);
+                    if set.is_err() {
+                        ctx.publish_window_state(self.hwnd);
+                    }
+                    set
+                })
+                .ok_or(ApplyError::Closed)?
+                .map_err(ApplyError::Platform);
+            }
             other => return Err(crate::window::state::not_carried_out(&other)),
         }
         super::proc::with_window_context(self.hwnd, "apply", |ctx| {
@@ -1921,8 +1950,14 @@ impl WindowsWindow {
             return;
         }
         if request_foreground(self.hwnd) == Foreground::Refused {
-            ask_attention(self.hwnd);
+            self.ask_attention(Some(Attention::UntilSeen));
         }
+    }
+
+    fn ask_attention(&self, attention: Option<Attention>) {
+        super::proc::with_window_context(self.hwnd, "attention", |ctx| {
+            ctx.flash.ask(self.hwnd, attention);
+        });
     }
 
     /// Close the window without asking the veto: a close command is not a
@@ -1990,28 +2025,6 @@ fn request_foreground(hwnd: HWND) -> Foreground {
     } else {
         Foreground::Refused
     }
-}
-
-/// Ask for the user's attention to `hwnd`, which the foreground rules kept
-/// in the background: its taskbar button flashes until the window comes to
-/// the foreground.
-fn ask_attention(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
-    };
-
-    let flash = FLASHWINFO {
-        cbSize: u32::try_from(std::mem::size_of::<FLASHWINFO>())
-            .expect("BUG: FLASHWINFO is a few bytes"),
-        hwnd,
-        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
-        uCount: 0,
-        dwTimeout: 0,
-    };
-    // SAFETY: the pointer is to a live, initialised `FLASHWINFO` whose
-    // `cbSize` matches its type, which Win32 reads only for the call. The
-    // return value is the caption's state before the call, not a failure.
-    let _ = unsafe { FlashWindowEx(&raw const flash) };
 }
 
 /// A Win32 window's surface target and redraw requester (ADR-0254 §5): what

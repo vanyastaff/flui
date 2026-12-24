@@ -425,9 +425,9 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         tess_work.bind_group_binds
     );
 
-    // Distinct rounded clips (`radius = 0.0` vs `radius = 14.0`) keep distinct clip
-    // bind groups (verified by pixel readback at the unclipped vs rounded-out corner!), and
-    // `> 8` (`10`) distinct rounded clips promote cleanly to the SipHash slot index.
+    // Distinct rounded clips (`radius = 0.0` vs `radius = 14.0`) keep distinct clip bind groups
+    // (verified by pixel readback at the unclipped vs rounded-out corner!), and so do ten clips
+    // that each cut the corners of what is drawn in them.
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::Clip;
     crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
@@ -488,7 +488,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             Clip::HardEdge,
         );
         painter.draw_path(
-            &square(15.0, 15.0, 18.0),
+            &square(0.0, 0.0, 60.0),
             &Paint::fill(Color::rgb(80, 200, 120)).with_shared_edges(true),
         );
         painter.restore();
@@ -500,7 +500,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             wgpu::LoadOp::Clear(wgpu::Color::BLACK),
             &mut ten_enc,
         )
-        .expect("render 10 distinct rounded-clip tess batches past CLIP_INDEX_THRESHOLD");
+        .expect("render 10 distinct rounded-clip tess batches");
     let ten_work = ten_enc.work();
     painter.submit_encoder(ten_enc).expect("submit 10-clip");
     painter.finish_frame();

@@ -3,7 +3,9 @@
 // Stops live in one `rgba32float` texture, `gradient_stops`, which `gradient_lookup!`
 // (`shaders.rs`) binds where the including shader has room, two texels per stop: the
 // stop colour as its ramp encodes it (`ColorRamp::encoded`), followed by the normalized stop
-// position in `.x` and the stop colour in straight sRGB in `.yzw`.
+// position in `.x` and the stop colour in straight sRGB in `.yzw`; or a texel per point, under
+// `EVEN_POINTS`. A gradient's first stop is counted in stops either way, and its count is that of
+// what it has.
 const GRADIENT_STOP_ROW_TEXELS: u32 = 1024u;
 
 struct GradientStop {
@@ -55,9 +57,13 @@ fn oklabToLinearSrgb(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// A gradient whose stops are points of straight sRGB at even steps from 0 to 1, one a texel
+// (ADR-0525).
+const EVEN_POINTS: u32 = 3u;
+
 // How a gradient's stops are encoded, of its flags word (`pack_gradient_flags`): the colour
 // space in the low two bits, sRGB `0`, linear sRGB `1` and Oklab `2`, and whether the colour
-// is multiplied by its alpha above them.
+// is multiplied by its alpha above them; or `EVEN_POINTS`.
 fn gradientEncoding(flags: u32) -> u32 {
     return (flags >> 2u) & 7u;
 }
@@ -140,25 +146,26 @@ fn interpolateGradientRaw(t: f32, stop_count: u32, stop_offset: u32) -> Gradient
     return gradientMix(before, after, select(0.0, (t - before.position) / range, range > 0.0));
 }
 
-// `color` with an 8x8 ordered dither of amplitude `±0.5/255` added to its encoded channels
-// at the fragment `fragment` (ADR-0470 §4). The dither does not depend on the target's
-// format. It is sign-preserving (a channel never crosses zero) and not clamped above, so an
-// extended stop keeps its range.
+// The colour at `t` of `count` points, two or more, the first of them where the stop
+// `first_stop` would stand.
+fn mixGradientPoints(t: f32, count: u32, first_stop: u32) -> vec4<f32> {
+    let steps = f32(count - 1u);
+    let place = clamp(t, 0.0, 1.0) * steps;
+    let before = min(floor(place), steps - 1.0);
+    let texel = first_stop * 2u + u32(before);
+    return mix(gradientStopTexel(texel), gradientStopTexel(texel + 1u), place - before);
+}
+
+// `color` with noise of up to half a step of eight bits added to its encoded channels at the
+// fragment `fragment` (ADR-0525 §4), the same in each: interleaved gradient noise (J. Jimenez,
+// "Next Generation Post Processing in Call of Duty: Advanced Warfare", 2014), whose neighbours
+// are far apart. It does not depend on the target's format. No channel crosses zero, and none
+// is clamped above, so an extended stop keeps its range.
 fn ditherGradientColor(color: vec4<f32>, fragment: vec2<f32>) -> vec4<f32> {
-    // The 8x8 Bayer threshold of the cell, from the bits of `x ^ y` and `y` interleaved.
-    let x = u32(fragment.x) & 7u;
-    let y = u32(fragment.y) & 7u;
-    let v = x ^ y;
-    let threshold = ((v & 1u) << 5u) | ((y & 1u) << 4u) | ((v & 2u) << 2u)
-        | ((y & 2u) << 1u) | ((v & 4u) >> 1u) | ((y & 4u) >> 2u);
-    let offset = ((f32(threshold) + 0.5) / 64.0 - 0.5) / 255.0;
-    let dithered = color.rgb + vec3<f32>(offset);
-    let kept = select(
-        min(dithered, vec3<f32>(0.0)),
-        max(dithered, vec3<f32>(0.0)),
-        color.rgb >= vec3<f32>(0.0),
-    );
-    return vec4<f32>(kept, color.a);
+    let along = dot(fragment, vec2<f32>(0.06711056, 0.00583715));
+    let noise = (fract(52.9829189 * fract(along)) - 0.5) / 255.0;
+    let kept = max(abs(color.rgb) + vec3<f32>(noise), vec3<f32>(0.0));
+    return vec4<f32>(select(-kept, kept, color.rgb >= vec3<f32>(0.0)), color.a);
 }
 
 // The straight sRGB-encoded colour of a gradient at `t`, dithered at the fragment `fragment`.
@@ -169,6 +176,11 @@ fn interpolateGradientInSpace(
     encoding: u32,
     fragment: vec2<f32>,
 ) -> vec4<f32> {
-    let raw = interpolateGradientRaw(t, stop_count, stop_offset);
-    return ditherGradientColor(decodeGradientColor(raw, encoding), fragment);
+    var color: vec4<f32>;
+    if (encoding == EVEN_POINTS) {
+        color = mixGradientPoints(t, stop_count, stop_offset);
+    } else {
+        color = decodeGradientColor(interpolateGradientRaw(t, stop_count, stop_offset), encoding);
+    }
+    return ditherGradientColor(color, fragment);
 }

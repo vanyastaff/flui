@@ -45,6 +45,7 @@ struct VertexOutput {
     @location(7) @interpolate(flat) flags: u32,
     @location(8) @interpolate(flat) shadow_color: vec4<f32>,
     @location(9) world_pos: vec2<f32>,
+    @location(10) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -320,6 +321,7 @@ fn vs_main(
     out.flags = instance.flags_and_depth.x;
     out.shadow_color = instance.shadow_color;
     out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.flags_and_depth.x >> SHADOW_CLIP_SHIFT, world_pos);
 
     return out;
 }
@@ -330,6 +332,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         in.clip_position.xy,
         in.world_pos,
         in.flags >> SHADOW_CLIP_SHIFT,
+        in.clip_place,
     );
     let inv_m = mat2x2<f32>(in.inv_linear.xy, in.inv_linear.zw);
     let is_inset = (in.flags & SHADOW_FLAG_INSET) != 0u;

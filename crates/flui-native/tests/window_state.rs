@@ -21,8 +21,9 @@ use flui_native::testing::{
 };
 use flui_native::{HostWindow, Platform as _};
 use flui_platform::{
-    AdmissionError, ApplyError, DisplayId, InvalidGeometry, NormalGeometry, WindowCapabilities,
-    WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition, WindowState,
+    AdmissionError, ApplyError, Attention, DisplayId, InvalidGeometry, NormalGeometry,
+    WindowCapabilities, WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
+    WindowState,
 };
 
 /// What a window answers for a command its capabilities leave out.
@@ -896,6 +897,82 @@ fn a_window_shows_the_icon_it_was_last_given() {
     );
 }
 
+/// A window behind asks for its user until it has the focus or takes the
+/// request back; one with the focus asks for nothing, and the request is no
+/// fact of the snapshot.
+///
+/// Red-check: keep the request of a focused window, past the focus, or past a
+/// `Hide`; take a hidden window that had the focus for one the user is in.
+fn a_window_asks_for_attention_until_it_has_the_focus() {
+    let platform = HeadlessPlatform::new();
+    let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
+    let asked = || mock(&window).window_system().attention;
+    let once = WindowCommand::RequestAttention(Some(Attention::Once));
+    let until_seen = WindowCommand::RequestAttention(Some(Attention::UntilSeen));
+
+    applied(&window, until_seen.clone());
+    assert_eq!(asked(), None, "the user is in it");
+    applied(&window, WindowCommand::Hide);
+    applied(&window, until_seen.clone());
+    assert_eq!(asked(), Some(Attention::UntilSeen), "nobody is in it");
+    applied(&window, WindowCommand::Show);
+    assert_eq!(asked(), None, "the user is back in it");
+    mock(&window).simulate_focus(false);
+    let (before, after) = applied(&window, once);
+    assert_eq!(before.revision, after.revision);
+    assert_eq!(asked(), Some(Attention::Once));
+    applied(&window, until_seen.clone());
+    assert_eq!(asked(), Some(Attention::UntilSeen));
+    applied(&window, WindowCommand::RequestAttention(None));
+    assert_eq!(asked(), None);
+    applied(&window, until_seen.clone());
+    applied(&window, WindowCommand::Hide);
+    applied(&window, WindowCommand::Show);
+    assert_eq!(asked(), None, "it was hidden meanwhile");
+    applied(&window, until_seen);
+    mock(&window).simulate_focus(true);
+    assert_eq!(asked(), None, "seen");
+}
+
+/// A window is out of captures from its opening on where its platform keeps
+/// windows out, and as commanded after; elsewhere the option is left out and
+/// the command refused, but for the one that asks for nothing.
+///
+/// Red-check: take the option for granted without the capability.
+fn a_window_is_kept_out_of_captures_where_its_platform_can() {
+    let opened = |platform: &HeadlessPlatform| {
+        Opened::on(
+            platform,
+            WindowOptions::default().excluded_from_capture(true),
+        )
+        .expect("a headless window opens")
+    };
+    let excluded = |window: &Opened| mock(window).window_system().excluded_from_capture;
+    let window = opened(&HeadlessPlatform::new());
+    assert!(excluded(&window));
+    for given in [false, true] {
+        let (before, after) = applied(&window, WindowCommand::ExcludeFromCapture(given));
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(excluded(&window), given);
+    }
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.excludes_from_capture = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let window =
+        opened(&HeadlessPlatform::new().with_window_capabilities(without.into_capabilities()));
+    assert!(!excluded(&window));
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::ExcludeFromCapture(true)),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::ExcludeFromCapture(false)),
+        Ok(())
+    );
+}
+
 /// Record the snapshot read inside every `state_changed` of `window`'s handler
 /// from here on.
 fn listen(window: &Opened) -> Arc<CrossThreadMutex<Vec<WindowState>>> {
@@ -1141,6 +1218,14 @@ fn window_state_contract() {
             (
                 "a_window_shows_the_icon_it_was_last_given",
                 a_window_shows_the_icon_it_was_last_given as fn(),
+            ),
+            (
+                "a_window_asks_for_attention_until_it_has_the_focus",
+                a_window_asks_for_attention_until_it_has_the_focus,
+            ),
+            (
+                "a_window_is_kept_out_of_captures_where_its_platform_can",
+                a_window_is_kept_out_of_captures_where_its_platform_can,
             ),
             (
                 "window_facts_arrive_only_in_the_snapshot",

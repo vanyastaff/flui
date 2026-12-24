@@ -25,7 +25,7 @@ use crate::record::{clip_slot::ClipSlot, command_ir::TexturedMeshVertex};
 use crate::resources::uniform_pool::{IMAGE_FILL_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES};
 use crate::shaders::keys::ShaderGeometryKind;
 
-/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (224 bytes).
+/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (240 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ImageShaderUniforms {
@@ -127,7 +127,7 @@ impl FragmentProgramSlot {
     pub(crate) const FLAG_NEAREST: u32 = 4;
 }
 
-/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4560 bytes).
+/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4576 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct FragmentProgramHostUniforms {

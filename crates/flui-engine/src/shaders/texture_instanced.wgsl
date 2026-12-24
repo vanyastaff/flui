@@ -30,6 +30,7 @@ struct VertexOutput {
     // The viewport's headroom, handed on so the fragment stage binds no uniform
     // buffer for it: a device may allow only two per stage.
     @location(7) @interpolate(flat) headroom: f32,
+    @location(8) clip_place: vec2<f32>,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -83,6 +84,7 @@ fn vertexStage(
     // The clip is evaluated in device pixels, so hand the fragment the same
     // world position the vertex was placed at, before viewport projection.
     out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.clip_and_read.x, world_pos);
     out.clip_id = instance.clip_and_read.x;
     out.read = instance.clip_and_read.y;
     out.near = instance.near;
@@ -101,7 +103,7 @@ fn vertexStage(
 // source left transparent. A second `discard` on the lookup's answer would also be an
 // internal error of FXC, which optimises a release build's shaders on Direct3D 12.
 fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
-    return source * clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    return source * clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
 }
 
 @vertex
