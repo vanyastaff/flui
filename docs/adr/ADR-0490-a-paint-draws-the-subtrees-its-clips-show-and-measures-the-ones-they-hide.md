@@ -7,7 +7,10 @@
   record states their rule whole, with §4 new: a hidden subtree that owes a paint is no longer
   painted to learn that a clip hides it.
 - **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
-  §8 for §3's edge at a content's root and the Consequences bullet on a scale below 1 only
+  §8 for §3's edge at a content's root and the Consequences bullet on a scale below 1 only;
+  [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §6 for
+  what a node's own effects make of its reach and of the cull below it (§1, §2, §3), the maps above a
+  node blurred by its own filter (§3) and when a refused patch is known (§7) only
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   (the scene a paint writes, and the engine walk that skips what damage cannot reach),
   [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)

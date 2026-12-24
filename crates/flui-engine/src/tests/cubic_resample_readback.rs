@@ -5,8 +5,8 @@ use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, SceneBuild
 use flui_painting::{
     Canvas,
     paint::{
-        BlendMode, CubicResampler, Image, ImageFilter, ImageSampling, ImageTransform, Paint,
-        TileMode,
+        BlendMode, CubicResampler, FilterLength, Image, ImageFilter, ImageSampling, ImageTransform,
+        Paint, TileMode,
     },
     styling::Color,
 };
@@ -472,8 +472,8 @@ fn periodic_blur_without_transform_keeps_viewport_bounded_offscreen() {
     let huge_w = f64::from(renderer.max_texture_dimension()) * 2.0;
     let mut builder = SceneBuilder::new();
     builder.push_image_filter(ImageFilter::Blur {
-        sigma_x: 4.0,
-        sigma_y: 4.0,
+        sigma_x: FilterLength::new(4.0),
+        sigma_y: FilterLength::new(4.0),
         tile_mode: TileMode::Repeat,
     });
     let mut canvas = Canvas::new();

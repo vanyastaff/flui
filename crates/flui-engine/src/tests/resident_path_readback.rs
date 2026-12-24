@@ -640,7 +640,9 @@ fn a_layer_is_sized_to_the_resident_paths_in_it() {
         (
             "blur",
             Layer::from(flui_layer::ImageFilterLayer::new(
-                flui_painting::paint::ImageFilter::blur(2.0),
+                flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
+                    2.0,
+                )),
             )),
         ),
     ];

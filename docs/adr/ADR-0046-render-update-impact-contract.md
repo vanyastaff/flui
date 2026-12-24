@@ -4,7 +4,7 @@
 - **Date:** 2026-08-10
 - **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
   for §2 only, what computes the impact: the comparison a derive writes, in place of setters
-- **Superseded-by:** [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md) for §1 and §3 only, the
+- **Superseded-by:** [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md) for §1 and §3 only, the
   compositing-bits impact and the mark that applies it: a change of layers is `PAINT`
 - **Amended:** 2026-11-03 (the value carries a fifth effect, `COMPOSITED_LAYER_UPDATE` (bit `1 << 4`, no paint bit), applied after paint and refused when paint is requested; the application order has five steps; and the same value travels through `LocalRenderInvalidationHandle::request_update` ([ADR-0190](ADR-0190-owner-local-render-invalidation.md)). The decision is unchanged: setters return the impact and the owner applies it once)
 - **Revised:** 2026-12-23 (§4: the first build creates the render object and runs no update, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md); an update of an element that owns none is a no-op)

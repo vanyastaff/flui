@@ -10,7 +10,7 @@
   former lane-specific driver. `UiRuntime::pump` retains the transaction; its background arm
   calls `finish_async_pump()` then `OwnerFrame::poll_ready()`.
 - **Date:** 2026-09-25
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Revised:** 2026-10-11 — the current animation clock and complete-turn owner APIs are distinguished from migration-era scheduler signatures.
 - **Supersedes:** [ADR-0041](ADR-0041-workspace-topology-contract.md)
   for the paragraph "No `flui-runtime` without two consumers" only

@@ -7,21 +7,24 @@
 //! radius) map to the device through the lengths map in force at that leaf:
 //! the caller's base map composed with every `Transform` leaf before it, so a
 //! blur after a magnifier blurs the magnified content by the magnified
-//! amount. A layer filter's base is the identity, since its lengths are
-//! device pixels until ADR-0447 §5 is built; a backdrop's is its
+//! amount. A layer filter's base is the identity: its lengths are device
+//! pixels until the rest of ADR-0447 §5 is built. A backdrop's is its
 //! transform's linear part.
 //!
-//! A kernel the map does not keep axis-aligned has no device pass yet: a blur
-//! whose device covariance is not diagonal, and a morphology whose box the map
-//! turns or shears, are refused, never drawn axis-snapped.
+//! A pass filters along the device axes. A kernel the map turns or shears off
+//! them is drawn by the one whose box bounds it
+//! ([`ImageFilter::device_sigma`], [`ImageFilter::device_radius`]), so no
+//! length and no transform refuses a kernel.
 
-use flui_painting::paint::ImageFilter;
+use flui_foundation::geometry::Matrix4;
+use flui_painting::paint::{
+    BlurAxis, DeviceKernel, FilterLength, ImageFilter, MAX_MORPHOLOGY_RADIUS,
+};
 use glam::DMat2;
 use smallvec::SmallVec;
 
 use crate::{
     error::{Error, GeometryError},
-    record::clip_geometry::axis_roundoff,
     record::command_ir::{ImageFilterPass, MorphOp, RecordError},
     record::resample::{ResampleFilter, device_map},
 };
@@ -33,19 +36,13 @@ pub(crate) const MAX_STEPS: usize = 16;
 /// The most `Compose` levels one filter nests.
 pub(crate) const MAX_DEPTH: usize = 8;
 
-/// The refusal of a kernel the lengths map turns or shears.
-pub(crate) const TURNED_KERNEL: &str =
-    "a filter kernel under a rotation or shear needs a directional kernel";
-
 /// Why a filter has no device chain.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Refusal {
-    /// A length the filter states that [`stated_length`] refuses.
-    Length(GeometryError),
     /// A device value the passes cannot hold.
     Geometry(GeometryError),
-    /// A filter the host draws no pass for: a turned kernel, a sampling
-    /// without a lowering, a chain past [`MAX_STEPS`] or [`MAX_DEPTH`].
+    /// A filter the host draws no pass for: a sampling without a lowering, a
+    /// chain past [`MAX_STEPS`] or [`MAX_DEPTH`].
     Unsupported(&'static str),
 }
 
@@ -53,50 +50,18 @@ impl Refusal {
     /// The recording failure of a layer filter refused for this.
     pub(crate) fn into_record_error(self) -> RecordError {
         match self {
-            Self::Length(error) | Self::Geometry(error) => RecordError::Geometry(error),
+            Self::Geometry(error) => RecordError::Geometry(error),
             Self::Unsupported(reason) => RecordError::ImageFilter(reason),
         }
     }
 
-    /// The frame error of a backdrop filter refused for this. A stated
-    /// length the host cannot draw is a host floor of the backdrop, as its
-    /// sampling and its surface format are.
+    /// The frame error of a backdrop filter refused for this.
     pub(crate) fn into_backdrop_error(self) -> Error {
         match self {
-            Self::Length(_) => Error::UnsupportedBackdropFilter {
-                reason: "a filter length must be finite, nonnegative and an f32",
-            },
             Self::Geometry(error) => Error::from(error),
             Self::Unsupported(reason) => Error::UnsupportedBackdropFilter { reason },
         }
     }
-}
-
-/// A blur sigma or morphology radius as a filter states it, checked once for
-/// a lone layer filter and for every leaf a chain lowers: finite, not
-/// negative, and an `f32` that keeps a nonzero value nonzero. A device pass
-/// caps what it draws (a morphology at its largest radius, a blur at its
-/// largest sigma), so no upper bound is refused here.
-pub(crate) fn stated_length(value: f64) -> Result<f64, GeometryError> {
-    if !value.is_finite() {
-        return Err(GeometryError::NonFinite {
-            context: "image filter parameter",
-        });
-    }
-    if value < 0.0 {
-        return Err(GeometryError::InvalidRadius);
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the packed value is checked against the f64 it came from"
-    )]
-    let packed = value as f32;
-    if !packed.is_finite() || (value > 0.0 && packed == 0.0) {
-        return Err(GeometryError::Unrepresentable {
-            context: "image filter parameter",
-        });
-    }
-    Ok(value)
 }
 
 /// Appends the device passes of `filter` to `out`, in the order they run.
@@ -160,6 +125,12 @@ impl Lowering<'_> {
         Ok(())
     }
 
+    /// The half sides of the box a morphology of `radius` draws.
+    fn device_radii(&self, radius: FilterLength) -> [f32; 2] {
+        let kernel = ImageFilter::device_radius(radius, &length_map(self.lengths));
+        pass_lengths(kernel, MAX_MORPHOLOGY_RADIUS)
+    }
+
     fn leaf(&mut self, filter: &ImageFilter) -> Result<ImageFilterPass, Refusal> {
         Ok(match filter {
             ImageFilter::Blur {
@@ -167,7 +138,9 @@ impl Lowering<'_> {
                 sigma_y,
                 tile_mode,
             } => {
-                let [sigma_x, sigma_y] = device_sigmas(*sigma_x, *sigma_y, self.lengths)?;
+                let kernel =
+                    ImageFilter::device_sigma([*sigma_x, *sigma_y], &length_map(self.lengths));
+                let [sigma_x, sigma_y] = pass_lengths(kernel, BlurAxis::MAX_SIGMA);
                 ImageFilterPass::Blur {
                     sigma_x,
                     sigma_y,
@@ -175,16 +148,16 @@ impl Lowering<'_> {
                 }
             }
             ImageFilter::Dilate { radius } => ImageFilterPass::Morph {
-                radius: device_radii(*radius, self.lengths)?,
+                radius: self.device_radii(*radius),
                 op: MorphOp::Dilate,
             },
             ImageFilter::Erode { radius } => ImageFilterPass::Morph {
-                radius: device_radii(*radius, self.lengths)?,
+                radius: self.device_radii(*radius),
                 op: MorphOp::Erode,
             },
-            ImageFilter::Matrix(matrix) => ImageFilterPass::ColorMatrix(matrix.values),
+            ImageFilter::Matrix(matrix) => ImageFilterPass::ColorMatrix(*matrix),
             ImageFilter::ColorAdjust(adjustment) => {
-                ImageFilterPass::ColorMatrix(adjustment.to_color_matrix().values)
+                ImageFilterPass::ColorMatrix(adjustment.to_color_matrix())
             }
             ImageFilter::ColorLut(lut) => ImageFilterPass::Lut(lut.clone()),
             ImageFilter::Transform {
@@ -254,31 +227,12 @@ impl Lowering<'_> {
             ImageFilter::Compose(_) => {
                 unreachable!("BUG: a composition is walked, not lowered as a leaf")
             }
-            #[cfg(debug_assertions)]
-            ImageFilter::OverflowIndicator {
-                overflow_h,
-                overflow_v,
-                ..
-            } => {
-                // Kept as a pass so the indices of its siblings stand.
-                tracing::debug!(
-                    overflow_h,
-                    overflow_v,
-                    "an overflow indicator inside a filter chain lowers to an identity pass"
-                );
-                ImageFilterPass::Identity
-            }
         })
     }
 }
 
-/// A stated length of a leaf, refused as the leaf's.
-fn leaf_length(value: f64) -> Result<f64, Refusal> {
-    stated_length(value).map_err(Refusal::Length)
-}
-
 /// A device `value` packed into a pass's `f32`, refused when packing loses
-/// it: a length the lengths map takes past `f32` or rounds to zero.
+/// it.
 fn packed(value: f64, context: &'static str) -> Result<f32, Refusal> {
     #[expect(
         clippy::cast_possible_truncation,
@@ -293,65 +247,38 @@ fn packed(value: f64, context: &'static str) -> Result<f32, Refusal> {
     Ok(packed)
 }
 
-/// The device sigmas of a Gaussian of `sigma_x` and `sigma_y` under
-/// `lengths`.
-///
-/// The device covariance is `L · diag(σx², σy²) · Lᵀ`. A separable pass draws
-/// it exactly when it is diagonal: under a map that keeps or swaps the axes,
-/// and for equal sigmas under a rotation with a uniform scale. Anything else
-/// needs a directional kernel and is refused.
-fn device_sigmas(sigma_x: f64, sigma_y: f64, lengths: DMat2) -> Result<[f32; 2], Refusal> {
-    let variance = [leaf_length(sigma_x)?.powi(2), leaf_length(sigma_y)?.powi(2)];
-    let (column_x, column_y) = (lengths.x_axis, lengths.y_axis);
-    let across = column_x.x.powi(2) * variance[0] + column_y.x.powi(2) * variance[1];
-    let down = column_x.y.powi(2) * variance[0] + column_y.y.powi(2) * variance[1];
-    let mixed = column_x.x * column_x.y * variance[0] + column_y.x * column_y.y * variance[1];
-    if !across.is_finite() || !down.is_finite() || !mixed.is_finite() {
-        return Err(Refusal::Geometry(GeometryError::Unrepresentable {
-            context: "image filter sigma",
-        }));
-    }
-    // Public rotation matrices keep sin/cos roundoff at a quarter turn.
-    if mixed.abs() > 16.0 * f64::EPSILON * (across + down) {
-        return Err(Refusal::Unsupported(TURNED_KERNEL));
-    }
-    Ok([
-        packed(across.sqrt(), "image filter sigma")?,
-        packed(down.sqrt(), "image filter sigma")?,
-    ])
+/// The lengths of `kernel` as a pass holds them. One past `greatest`, which a
+/// pass draws as `greatest`, is that already here, and one too small for an
+/// `f32` is zero, which filters nothing: a value at the end of an animation
+/// refuses no layer.
+fn pass_lengths(kernel: DeviceKernel, greatest: f64) -> [f32; 2] {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "each length is at most `greatest`, a small whole number"
+    )]
+    kernel.lengths().map(|length| length.min(greatest) as f32)
 }
 
-/// The device radii of a morphology box of half side `radius` under
-/// `lengths`: the box stays a box only under a map that keeps or swaps the
-/// axes.
-fn device_radii(radius: f64, lengths: DMat2) -> Result<[f32; 2], Refusal> {
-    let radius = leaf_length(radius)?;
-    let (column_x, column_y) = (lengths.x_axis, lengths.y_axis);
-    let keeps = axis_roundoff(column_x.y, column_x.x) && axis_roundoff(column_y.x, column_y.y);
-    let swaps = axis_roundoff(column_x.x, column_x.y) && axis_roundoff(column_y.y, column_y.x);
-    if !keeps && !swaps {
-        return Err(Refusal::Unsupported(TURNED_KERNEL));
-    }
-    // A row of the map sums what each column sends along its axis.
-    let across = radius * (column_x.x.abs() + column_y.x.abs());
-    let down = radius * (column_x.y.abs() + column_y.y.abs());
-    Ok([
-        packed(across, "image filter radius")?,
-        packed(down, "image filter radius")?,
-    ])
+/// `lengths` as the map `ImageFilter::device_sigma` and `device_radius` read.
+fn length_map(lengths: DMat2) -> Matrix4 {
+    let mut cells = [0.0; 16];
+    [cells[0], cells[1], cells[4], cells[5]] = lengths.to_cols_array();
+    [cells[10], cells[15]] = [1.0; 2];
+    Matrix4::from(cells)
 }
 
 #[cfg(test)]
 mod tests {
-    use flui_painting::paint::{ImageFilter, ImageSampling, ImageTransform, TileMode};
+    use flui_painting::paint::{
+        BlurAxis, FilterLength, FragmentProgram, ImageFilter, ImageSampling, ImageTransform,
+        MAX_MORPHOLOGY_RADIUS,
+    };
     use glam::DMat2;
     use smallvec::SmallVec;
 
-    use super::{MAX_DEPTH, MAX_STEPS, Refusal, TURNED_KERNEL};
-    use crate::{
-        error::GeometryError,
-        record::command_ir::{ImageFilterPass, MorphOp},
-    };
+    use super::{MAX_DEPTH, MAX_STEPS, Refusal};
+    use crate::error::GeometryError;
+    use crate::record::command_ir::{ImageFilterPass, MorphOp};
 
     const IDENTITY: [f64; 16] = [
         1.0, 0.0, 0.0, 0.0, //
@@ -364,6 +291,14 @@ mod tests {
         let mut out: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
         super::lower(filter, lengths, &IDENTITY, &mut out)?;
         Ok(out.into_vec())
+    }
+
+    fn length(length: f64) -> FilterLength {
+        FilterLength::new(length)
+    }
+
+    fn blur(sigma: f64) -> ImageFilter {
+        ImageFilter::blur(length(sigma))
     }
 
     fn magnify(scale: f64) -> ImageFilter {
@@ -389,7 +324,7 @@ mod tests {
     /// of 3 alike.
     #[test]
     fn compose_transform_then_blur_blurs_by_the_composed_scale_on_the_layer_path() {
-        let chain = ImageFilter::Compose(vec![magnify(2.0), ImageFilter::blur(4.0)]);
+        let chain = ImageFilter::Compose(vec![magnify(2.0), blur(4.0)]);
         let layer = lower(&chain, DMat2::IDENTITY).expect("a layer chain lowers");
         assert!(
             matches!(layer[1], ImageFilterPass::Blur { sigma_x, sigma_y, .. }
@@ -405,7 +340,7 @@ mod tests {
         );
         // A blur before the transform keeps the base lengths.
         let before = lower(
-            &ImageFilter::Compose(vec![ImageFilter::blur(4.0), magnify(2.0)]),
+            &ImageFilter::Compose(vec![blur(4.0), magnify(2.0)]),
             DMat2::IDENTITY,
         )
         .expect("lowers");
@@ -422,8 +357,8 @@ mod tests {
         let stretch = DMat2::from_diagonal(glam::DVec2::new(2.0, 0.5));
         let passes = lower(
             &ImageFilter::Compose(vec![
-                ImageFilter::blur_directional(3.0, 4.0),
-                ImageFilter::dilate(6.0),
+                ImageFilter::blur_directional(length(3.0), length(4.0)),
+                ImageFilter::dilate(length(6.0)),
             ]),
             stretch,
         )
@@ -441,7 +376,11 @@ mod tests {
             }
         );
         let quarter = DMat2::from_angle(std::f64::consts::FRAC_PI_2);
-        let turned = lower(&ImageFilter::blur_directional(3.0, 4.0), quarter).expect("lowers");
+        let turned = lower(
+            &ImageFilter::blur_directional(length(3.0), length(4.0)),
+            quarter,
+        )
+        .expect("lowers");
         let ImageFilterPass::Blur {
             sigma_x, sigma_y, ..
         } = turned[0]
@@ -451,17 +390,29 @@ mod tests {
         assert!((sigma_x - 4.0).abs() < 1e-5 && (sigma_y - 3.0).abs() < 1e-5);
     }
 
-    /// An anisotropic blur after a turning transform step is refused; an
-    /// isotropic one, whose covariance a turn keeps, lowers to its own sigma.
+    /// An anisotropic blur after a turning transform step is drawn by the
+    /// even blur its box bounds; an isotropic one, whose covariance a turn
+    /// keeps, by its own sigma.
     #[test]
-    fn a_blur_after_a_rotating_transform_step_is_refused_not_axis_snapped() {
-        let refused = lower(
-            &ImageFilter::Compose(vec![turn(0.3), ImageFilter::blur_directional(4.0, 1.0)]),
+    fn a_blur_after_a_rotating_transform_step_is_drawn_by_the_kernel_that_bounds_it() {
+        let turned = lower(
+            &ImageFilter::Compose(vec![
+                turn(std::f64::consts::FRAC_PI_4),
+                ImageFilter::blur_directional(length(4.0), length(0.0)),
+            ]),
             DMat2::IDENTITY,
-        );
-        assert_eq!(refused, Err(Refusal::Unsupported(TURNED_KERNEL)));
+        )
+        .expect("a turned kernel is drawn");
+        let ImageFilterPass::Blur {
+            sigma_x, sigma_y, ..
+        } = turned[1]
+        else {
+            panic!("a blur lowers to a blur: {turned:?}");
+        };
+        let half = 4.0 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((sigma_x - half).abs() < 1e-5 && (sigma_y - half).abs() < 1e-5);
         let round = lower(
-            &ImageFilter::Compose(vec![turn(0.3), ImageFilter::blur(4.0)]),
+            &ImageFilter::Compose(vec![turn(0.3), blur(4.0)]),
             DMat2::IDENTITY,
         )
         .expect("a round Gaussian is the same under a turn");
@@ -474,41 +425,41 @@ mod tests {
         assert!((sigma_x - 4.0).abs() < 1e-5 && (sigma_y - 4.0).abs() < 1e-5);
     }
 
-    /// A morphology box under a turn is refused as a blur is, and a quarter
-    /// turn keeps it a box.
+    /// A morphology under a turn draws the box around its turned square, and
+    /// under a quarter turn that is the square itself.
     #[test]
-    fn a_morphology_under_a_turn_is_refused_like_a_blur() {
-        assert_eq!(
-            lower(&ImageFilter::erode(2.0), DMat2::from_angle(0.01)),
-            Err(Refusal::Unsupported(TURNED_KERNEL))
-        );
-        let quarter = lower(
-            &ImageFilter::erode(2.0),
+    fn a_morphology_under_a_turn_draws_the_box_around_it() {
+        let radii = |lengths| {
+            let passes = lower(&ImageFilter::erode(length(2.0)), lengths).expect("lowers");
+            let ImageFilterPass::Morph { radius, .. } = passes[0] else {
+                panic!("a morphology lowers to a morphology: {passes:?}");
+            };
+            radius
+        };
+        let turned = radii(DMat2::from_angle(std::f64::consts::FRAC_PI_4));
+        let half = 2.0 * std::f32::consts::SQRT_2;
+        assert!((turned[0] - half).abs() < 1e-5 && (turned[1] - half).abs() < 1e-5);
+        let quarter = radii(
             DMat2::from_angle(std::f64::consts::FRAC_PI_2)
                 * DMat2::from_diagonal(glam::DVec2::new(3.0, 1.0)),
-        )
-        .expect("a quarter turn keeps the box");
-        let ImageFilterPass::Morph { radius, .. } = quarter[0] else {
-            panic!("a morphology lowers to a morphology: {quarter:?}");
-        };
-        assert!((radius[0] - 2.0).abs() < 1e-5 && (radius[1] - 6.0).abs() < 1e-5);
+        );
+        assert!((quarter[0] - 2.0).abs() < 1e-5 && (quarter[1] - 6.0).abs() < 1e-5);
     }
 
-    /// The chain's length and nesting are bounded before anything walks it,
-    /// and a length the user states that is not finite is a host floor.
+    /// The chain's length and nesting are bounded before anything walks it.
     #[test]
-    fn a_chain_past_its_bounds_or_with_a_nonfinite_length_is_refused() {
-        let long = ImageFilter::Compose(vec![ImageFilter::blur(1.0); MAX_STEPS + 1]);
+    fn a_chain_past_its_bounds_is_refused() {
+        let long = ImageFilter::Compose(vec![blur(1.0); MAX_STEPS + 1]);
         assert!(matches!(
             lower(&long, DMat2::IDENTITY),
             Err(Refusal::Unsupported(_))
         ));
-        let full = ImageFilter::Compose(vec![ImageFilter::blur(1.0); MAX_STEPS]);
+        let full = ImageFilter::Compose(vec![blur(1.0); MAX_STEPS]);
         assert_eq!(
             lower(&full, DMat2::IDENTITY).map(|passes| passes.len()),
             Ok(MAX_STEPS)
         );
-        let mut deep = ImageFilter::blur(1.0);
+        let mut deep = blur(1.0);
         for _ in 0..=MAX_DEPTH {
             deep = ImageFilter::Compose(vec![deep]);
         }
@@ -516,108 +467,102 @@ mod tests {
             lower(&deep, DMat2::IDENTITY),
             Err(Refusal::Unsupported(_))
         ));
-        for (filter, error) in [
-            (
-                ImageFilter::blur(f64::NAN),
-                GeometryError::NonFinite {
-                    context: "image filter parameter",
-                },
-            ),
-            (
-                ImageFilter::dilate(f64::INFINITY),
-                GeometryError::NonFinite {
-                    context: "image filter parameter",
-                },
-            ),
-            (
-                ImageFilter::blur_with_tile_mode(-1.0, 1.0, TileMode::Clamp),
-                GeometryError::InvalidRadius,
-            ),
-            (
-                ImageFilter::erode(1e300),
-                GeometryError::Unrepresentable {
-                    context: "image filter parameter",
-                },
-            ),
+    }
+
+    /// No length refuses a filter: one past the greatest a pass draws, an
+    /// `f32` or an `f64` is that greatest, stated or once its map scales it,
+    /// and one too small for an `f32` filters nothing.
+    #[test]
+    fn a_length_past_what_a_pass_draws_is_the_greatest_it_draws() {
+        const GREATEST: ([f32; 2], [f32; 2]) = (
+            [BlurAxis::MAX_SIGMA as f32; 2],
+            [MAX_MORPHOLOGY_RADIUS as f32; 2],
+        );
+        for (stated, scale, drawn) in [
+            (2_000_000.0, 1.0, GREATEST),
+            (1e300, 1.0, GREATEST),
+            (f64::MAX, 10.0, GREATEST),
+            (1e37, 100.0, GREATEST),
+            (1e-30, 1e-20, ([0.0; 2], [0.0; 2])),
+            (f64::MIN_POSITIVE, 1.0, ([0.0; 2], [0.0; 2])),
         ] {
+            let passes = lower(
+                &ImageFilter::Compose(vec![blur(stated), ImageFilter::dilate(length(stated))]),
+                DMat2::from_diagonal(glam::DVec2::splat(scale)),
+            )
+            .expect("no length refuses a filter");
+            assert!(
+                matches!(passes[0], ImageFilterPass::Blur { sigma_x, sigma_y, .. }
+                    if [sigma_x, sigma_y] == drawn.0),
+                "{stated} by {scale}: {passes:?}"
+            );
             assert_eq!(
-                lower(&ImageFilter::Compose(vec![filter.clone()]), DMat2::IDENTITY),
-                Err(Refusal::Length(error)),
-                "{filter:?}"
+                passes[1],
+                ImageFilterPass::Morph {
+                    radius: drawn.1,
+                    op: MorphOp::Dilate
+                },
+                "{stated} by {scale}"
             );
         }
     }
 
-    /// A Compose step takes what a lone layer filter takes: a length past
-    /// any device cap lowers, and the pass caps what it draws.
+    /// A program reads as far as its reach maps to, so a reach no `f32` holds
+    /// has no length to stand for it: past the greatest, or lost to zero.
     #[test]
-    fn a_composed_length_is_held_to_the_lone_filters_rule() {
-        let large = ImageFilter::Compose(vec![
-            ImageFilter::blur(2_000_000.0),
-            ImageFilter::dilate(2_000_000.0),
-        ]);
-        let passes = lower(&large, DMat2::IDENTITY).expect("a lone filter's lengths lower");
+    fn a_program_reach_packing_loses_is_refused() {
+        let program = FragmentProgram::try_new(
+            "flat",
+            "fn flui_fragment(_at: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(1.0);
+            }",
+            0,
+        )
+        .expect("a valid program");
+        let filter =
+            ImageFilter::try_program(program.shader(), 8.0, 2.0).expect("a reach within bounds");
+        let reach_under = |scale: f64| {
+            let mut matrix = IDENTITY;
+            [matrix[0], matrix[5]] = [scale; 2];
+            let mut out: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
+            super::lower(&filter, DMat2::IDENTITY, &matrix, &mut out)?;
+            match out.as_slice() {
+                [ImageFilterPass::Program(pass)] => Ok(pass.reach),
+                other => panic!("a program lowers to one pass, not {other:?}"),
+            }
+        };
+        assert_eq!(reach_under(2.0), Ok([16.0, 4.0]));
+        for scale in [1e40, 1e-60] {
+            assert_eq!(
+                reach_under(scale),
+                Err(Refusal::Geometry(GeometryError::Unrepresentable {
+                    context: "program image filter reach"
+                })),
+                "{scale}"
+            );
+        }
+    }
+
+    /// Each device length takes in the shear beside its axis.
+    #[test]
+    fn a_kernel_under_a_shear_is_drawn_by_the_kernel_that_bounds_it() {
+        let skew = DMat2::from_cols(glam::DVec2::new(2.0, 0.0), glam::DVec2::new(1.5, 1.0));
+        let passes = lower(
+            &ImageFilter::Compose(vec![blur(2.0), ImageFilter::dilate(length(2.0))]),
+            skew,
+        )
+        .expect("a sheared kernel is drawn");
+        assert!(
+            matches!(passes[0], ImageFilterPass::Blur { sigma_x, sigma_y, .. }
+                if sigma_x == 5.0 && sigma_y == 2.0),
+            "{passes:?}"
+        );
         assert_eq!(
             passes[1],
             ImageFilterPass::Morph {
-                radius: [2_000_000.0; 2],
+                radius: [7.0, 2.0],
                 op: MorphOp::Dilate
             }
-        );
-    }
-
-    /// A device length the lengths map takes past `f32` or rounds to zero
-    /// is refused at packing, though each stated length is an `f32`.
-    #[test]
-    fn a_device_length_packing_loses_is_refused() {
-        let unrepresentable = |context| {
-            Err(Refusal::Geometry(GeometryError::Unrepresentable {
-                context,
-            }))
-        };
-        assert_eq!(
-            lower(
-                &ImageFilter::blur(1e38),
-                DMat2::from_diagonal(glam::DVec2::splat(10.0))
-            ),
-            unrepresentable("image filter sigma")
-        );
-        assert_eq!(
-            lower(
-                &ImageFilter::blur(1e-30),
-                DMat2::from_diagonal(glam::DVec2::splat(1e-20))
-            ),
-            unrepresentable("image filter sigma")
-        );
-        assert_eq!(
-            lower(
-                &ImageFilter::dilate(1e37),
-                DMat2::from_diagonal(glam::DVec2::splat(100.0))
-            ),
-            unrepresentable("image filter radius")
-        );
-        assert_eq!(
-            lower(
-                &ImageFilter::dilate(1e-30),
-                DMat2::from_diagonal(glam::DVec2::splat(1e-20))
-            ),
-            unrepresentable("image filter radius")
-        );
-    }
-
-    /// A shear is refused for a morphology even where the other column's
-    /// scale would hide it, and for a blur whose covariance it skews.
-    #[test]
-    fn a_kernel_under_a_shear_is_refused() {
-        let hidden = DMat2::from_cols(glam::DVec2::new(1e15, 0.0), glam::DVec2::new(1.0, 1.0));
-        assert_eq!(
-            lower(&ImageFilter::dilate(1.0), hidden),
-            Err(Refusal::Unsupported(TURNED_KERNEL))
-        );
-        let skew = DMat2::from_cols(glam::DVec2::new(2.0, 0.0), glam::DVec2::new(0.5, 1.0));
-        assert_eq!(
-            lower(&ImageFilter::blur(3.0), skew),
-            Err(Refusal::Unsupported(TURNED_KERNEL))
         );
     }
 
@@ -638,7 +583,7 @@ mod tests {
             &ImageFilter::Compose(vec![
                 quarter.clone(),
                 stretch.clone(),
-                ImageFilter::blur_directional(3.0, 1.0),
+                ImageFilter::blur_directional(length(3.0), length(1.0)),
             ]),
             DMat2::IDENTITY,
         )
@@ -659,7 +604,7 @@ mod tests {
             &ImageFilter::Compose(vec![
                 stretch,
                 quarter,
-                ImageFilter::blur_directional(3.0, 1.0),
+                ImageFilter::blur_directional(length(3.0), length(1.0)),
             ]),
             DMat2::IDENTITY,
         )
@@ -676,7 +621,11 @@ mod tests {
         );
         // Two magnifiers multiply.
         let twice = lower(
-            &ImageFilter::Compose(vec![magnify(2.0), magnify(3.0), ImageFilter::dilate(1.0)]),
+            &ImageFilter::Compose(vec![
+                magnify(2.0),
+                magnify(3.0),
+                ImageFilter::dilate(length(1.0)),
+            ]),
             DMat2::IDENTITY,
         )
         .expect("lowers");

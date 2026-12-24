@@ -182,9 +182,11 @@ impl GpuContext {
             return;
         };
         let changed = record.formats.replace(formats) != Some(formats);
-        let (is_window, overlays) = match &record.target {
-            ContextSlot::Window(window) => (true, window.debug_overlays()),
-            ContextSlot::Offscreen(entry) => (false, entry.debug_overlays()),
+        let (is_window, has_stripes, overlays) = match &record.target {
+            ContextSlot::Window(window) => {
+                (true, window.stripes().is_some(), window.debug_overlays())
+            }
+            ContextSlot::Offscreen(entry) => (false, false, entry.debug_overlays()),
         };
         let has_overlays = !overlays.is_empty();
         let programs = Order::Programs(formats.working, self.programs.version());
@@ -197,6 +199,7 @@ impl GpuContext {
         self.order(
             std::iter::once(programs)
                 .chain(of_window.into_iter().filter(|_| is_window))
+                .chain(has_stripes.then_some(Order::Stripes(formats.working)))
                 .chain(has_overlays.then_some(overlays)),
         );
         if changed {
@@ -308,8 +311,9 @@ impl GpuContext {
             "injected panic in a frame's painter setup"
         );
         painter.retarget(format);
-        // A window frame sets its window's headroom; any other frame has none.
+        // A window frame sets its window's headroom and stripes; any other frame has none.
         painter.sample_images_for(1.0);
+        painter.draw_text_for(None);
         self.painter
             .take()
             .expect("BUG: the painter was put in place above")

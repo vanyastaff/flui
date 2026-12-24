@@ -20,7 +20,7 @@ use flui_objects::{
     RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
     RenderLeaderLayer, RenderOpacity, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, Paint, Shader};
+use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Shader};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DrawOp};
 use flui_rendering::{
@@ -1711,7 +1711,11 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
         ),
         (
             "a backdrop filter",
-            || box_node(RenderBackdropFilter::new(ImageFilter::blur(2.0))),
+            || {
+                box_node(RenderBackdropFilter::new(ImageFilter::blur(
+                    FilterLength::new(2.0),
+                )))
+            },
             Some("BackdropFilter"),
         ),
     ];

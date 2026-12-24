@@ -167,6 +167,10 @@ mod bitmap_strike;
 mod blur_kernel;
 #[path = "bounded_drawing.rs"]
 mod bounded_drawing;
+#[path = "device_kernel.rs"]
+mod device_kernel;
+#[path = "filter_parameters.rs"]
+mod filter_parameters;
 #[path = "fragment_program.rs"]
 mod fragment_program;
 #[path = "glyph_key.rs"]
@@ -175,10 +179,17 @@ mod glyph_key;
 mod glyph_mask;
 
 /// Every non-colour glyph mask the rasterizer draws has one channel
-/// (`GlyphContent::Mask`, `data.len() == width * height`, ADR-0475).
+/// (`GlyphContent::Mask`, `data.len() == width * height`) without stripes, and is
+/// the middle one of three with them (ADR-0528 §1).
 #[test]
 fn glyph_masks_are_one_channel() {
     glyph_mask::glyph_masks_are_one_channel();
+}
+
+/// Red is the coverage of the left stripe of an LCD pixel, blue of the right one (ADR-0528 §1).
+#[test]
+fn the_left_stripe_covers_what_lies_left() {
+    glyph_mask::the_left_stripe_covers_what_lies_left();
 }
 
 /// What a glyph key holds and how the rasterizer draws it: a key's size
@@ -1442,6 +1453,63 @@ fn recording_contract() {
             (
                 "a_balanced_recording_is_silent_at_the_default_filter",
                 recording::a_balanced_recording_is_silent_at_the_default_filter,
+            ),
+        ],
+    );
+}
+
+/// The numbers a filter holds are finite, however they reach it (ADR-0447 §8).
+#[test]
+fn filter_parameters_contract() {
+    run_cases(
+        "filter_parameters",
+        &[
+            (
+                "a_filter_parameter_that_is_not_finite_is_refused",
+                filter_parameters::a_filter_parameter_that_is_not_finite_is_refused,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_filter_parameter_that_is_not_finite_fails_its_read",
+                filter_parameters::a_filter_parameter_that_is_not_finite_fails_its_read,
+            ),
+            (
+                "a_negative_length_filters_nothing",
+                filter_parameters::a_negative_length_filters_nothing,
+            ),
+            (
+                "a_unit_amount_past_an_end_is_that_end",
+                filter_parameters::a_unit_amount_past_an_end_is_that_end,
+            ),
+            (
+                "every_adjustment_of_a_finite_amount_gives_a_finite_matrix",
+                filter_parameters::every_adjustment_of_a_finite_amount_gives_a_finite_matrix,
+            ),
+            (
+                "a_filter_parameter_built_from_nan_panics_naming_try_new",
+                filter_parameters::a_filter_parameter_built_from_nan_panics_naming_try_new,
+            ),
+        ],
+    );
+}
+
+/// The kernel a blur and a morphology are drawn with under a map (ADR-0447 §5).
+#[test]
+fn device_kernel_contract() {
+    run_cases(
+        "device_kernel",
+        &[
+            (
+                "a_kernel_is_mapped_axis_by_axis",
+                device_kernel::a_kernel_is_mapped_axis_by_axis,
+            ),
+            (
+                "a_kernel_is_exact_up_to_rounding",
+                device_kernel::a_kernel_is_exact_up_to_rounding,
+            ),
+            (
+                "the_drawn_kernel_bounds_the_stated_one",
+                device_kernel::the_drawn_kernel_bounds_the_stated_one,
             ),
         ],
     );

@@ -244,7 +244,9 @@ mod tests {
 
     #[test]
     fn set_enabled_asks_for_a_paint_only_when_it_changes() {
-        let mut filter = RenderBackdropFilter::new(ImageFilter::blur(4.0));
+        let mut filter = RenderBackdropFilter::new(ImageFilter::blur(
+            flui_painting::paint::FilterLength::new(4.0),
+        ));
         filter.has_child = true;
 
         assert_eq!(

@@ -583,7 +583,7 @@ chunk replays it instead of recording again.
   no draw item, layer or clip of its own, every glyph placed, recorded under a finite affine
   transform whose translation is below `TRANSLATION_LIMIT` (2²³).
 - **The key.** `RecordingKey` holds the chunk's `ContentVersion`, `RasterKey` (the linear part
-  and the fraction of the translation), `AmbientKey` (the target size) and the painter's
+  and the fraction of the translation), `AmbientKey` (the target size, and whether text is recorded with stripes) and the painter's
   `ResourceEpoch`. The scissor, SDF clip, clip chain and opacity the chunk enters under are not
   in it (ADR-0306 §2). The whole pixels of the translation are the recording's `PixelOrigin`: a
   chunk moved by whole device pixels hits, and the splice shifts every device position it holds
@@ -1174,7 +1174,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`, read the
   interpolated sample with its alpha divided out, before the tint, and batch only when
   texture, scissor, blend, route and filter agree. `color_filter.wgsl` owns the arithmetic layer effects
-  share; a non-finite matrix omits the draw. A filtered pipeline needs four bind groups, admitted
+  share. A filtered pipeline needs four bind groups, admitted
   before creation, so a three-group device refuses it with `PreparedResourceLimit` and still draws
   an unfiltered image next frame.
 - **Image regions** ([ADR-0115](../../docs/adr/ADR-0115-image-source-affine-paint-boundary.md))
@@ -1226,6 +1226,15 @@ and a glyph run is a primitive family of the segment.
   In the order of the runs it is a glyph run like a plain one, and the two join, so a list with prices in
   gradients among its labels is one draw. A segment with such a run takes no early depth pass, as one with
   a radial gradient takes none.
+- **Stripes**
+  ([ADR-0528](../../docs/adr/ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md),
+  `record/frame_text.rs`, `record/opaque_place.rs`). For a window whose display has stripes a glyph on the
+  grid is a mask of three coverages with the grayscale one in the middle. Once the frame is recorded and
+  before `join_runs`, `StripedText::settle` walks each target in painting order and gives stripes to a glyph
+  whose place is opaque and shown pixel for pixel; any other draws the middle coverage. A segment with
+  stripes draws all its glyphs by the striped twins of their pipelines, which blend by two sources, so a run
+  stays one draw. A device without them draws grays (`text_takes_stripes_where_its_place_is_opaque`,
+  `each_glyph_shader_draws_the_stripes`).
 - **Two routes**
   ([ADR-0430](../../docs/adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md),
   `record/batches/text/route.rs`). Under a `Direct` grid with equal scales, a run of at most
@@ -1402,17 +1411,16 @@ and a glyph run is a primitive family of the segment.
   for both paths: a backdrop's lengths map to the device through its transform, a layer's are
   device pixels, and a transform step maps the lengths of the steps after it
   (`a_blur_after_a_magnifier_blurs_by_the_magnified_sigma`,
-  `transform_steps_compose_lengths_in_their_order`). A length a step states is held to
-  `filter_chain::stated_length`, the rule of a lone layer filter
-  (`a_composed_length_is_held_to_the_lone_filters_rule`). On both paths a kernel the device axes
-  do not hold under that map and a chain past 16 steps or 8 nested compositions are refused, a
-  layer's as a recording error and a backdrop's as `Error::UnsupportedBackdropFilter`, as is a
-  backdrop target outside RGBA8, BGRA8 and Rgba16Float, and each leaves its layer out of the
-  frame (ADR-0463 §2)
-  (`quarter_turn_backdrops_match_baked_axes`,
-  `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
-  `a_kernel_under_a_shear_is_refused`,
-  `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`).
+  `transform_steps_compose_lengths_in_their_order`). A kernel the device axes do not hold under that
+  map is drawn by the one on them that bounds it (`ImageFilter::device_sigma` and `device_radius` of
+  `flui-painting`, ADR-0447 §5; `quarter_turn_backdrops_match_baked_axes`,
+  `a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it`), and a length past the
+  greatest a pass draws as that one (`a_length_past_what_a_pass_draws_is_the_greatest_it_draws`). On
+  both paths a chain past 16 steps or 8 nested compositions is refused, a layer's as a recording
+  error and a backdrop's as `Error::UnsupportedBackdropFilter`, as is a backdrop target outside
+  RGBA8, BGRA8 and Rgba16Float. A chain whose transform steps take the map of the lengths after them
+  past the finite range is a geometry error. Each leaves its layer out of the frame (ADR-0463 §2)
+  (`a_backdrop_compose_past_the_step_limit_is_refused_before_planning`).
   `backdrop::Geometry::plan` (`painter/backdrop/plan.rs`) walks the chain backwards from the
   output, cuts the read to the viewport and the live backing, and sizes each step's frame, at
   lowering and at replay (`backdrop_resize_attachment_coordinates`,

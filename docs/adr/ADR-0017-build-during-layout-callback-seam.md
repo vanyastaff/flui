@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-07-09)
 - **Date:** 2026-07-08
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Amended:** 2026-10-11 — the implemented between-pass boundary uses `PipelineCell` checkout, not the former shared pipeline lock; fixpoint semantics remain unchanged.
 - **Revised:** 2026-09-26 (a LayoutCallbackScope spike; the decision stands)
 - **Revised:** 2026-12-23 (§3: the element registers in its first build, where its render object is

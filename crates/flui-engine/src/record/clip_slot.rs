@@ -320,6 +320,30 @@ impl ClipSlot {
                 .all(|corner| self.holds_point(corner))
     }
 
+    /// A box of `drawn`, one of whole pixels, that the shape covers whole: all of it where the
+    /// shape [`holds`](Self::holds) it, else, of an upright shape, what lies between the middles
+    /// of the corners' curves. `None` where there is none or it is not told.
+    pub(crate) fn part_held(&self, drawn: PixelBox) -> Option<PixelBox> {
+        if self.holds(drawn) {
+            return Some(drawn);
+        }
+        if self.axes != [1.0, 0.0, 0.0, 1.0] {
+            return None;
+        }
+        let inset = |radii: [f32; 4]| {
+            radii.into_iter().fold(0.0, f32::max) * (1.0 - std::f32::consts::FRAC_1_SQRT_2)
+        };
+        let (inset_x, inset_y) = (inset(self.radii_x), inset(self.radii_y));
+        let between = PixelBox {
+            left: self.first[0] + inset_x,
+            top: self.first[1] + inset_y,
+            right: self.last[0] - inset_x,
+            bottom: self.last[1] - inset_y,
+        };
+        let part = between.rounded_in().cut_to(drawn);
+        (!part.is_empty() && self.holds(part)).then_some(part)
+    }
+
     /// Whether the whole of `drawn` lies in [`Self::middle`], as most draws under a clip do: asked
     /// first, since it takes a sixth of what the four corners do.
     fn has_in_its_middle(&self, drawn: PixelBox) -> bool {

@@ -14,7 +14,6 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use super::box_shadow::BoxShadowSide;
 use super::command::DrawOp;
 use super::payload::StoredPayload;
-use crate::paint::ColorFilter;
 use crate::paint::{ClipOp, DashPattern, ImageShader, Paint, Shader};
 use crate::styling::Color;
 
@@ -402,15 +401,6 @@ fn shader_finite(shader: &Shader) -> bool {
     }
 }
 
-fn color_filter_finite(filter: &ColorFilter) -> bool {
-    match filter {
-        ColorFilter::Matrix(matrix) => matrix.values.iter().all(|value| value.is_finite()),
-        ColorFilter::Mode { .. }
-        | ColorFilter::LinearToSrgbGamma
-        | ColorFilter::SrgbToLinearGamma => true,
-    }
-}
-
 fn point_finite(point: &Point<f64>) -> bool {
     point.x.is_finite() && point.y.is_finite()
 }
@@ -426,7 +416,6 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
             rect_finite(&region.src)
                 && rect_finite(&region.dst)
                 && region.tile.as_ref().is_none_or(rect_finite)
-                && region.filter.as_ref().is_none_or(color_filter_finite)
         }
         StoredPayload::ImageNineSlice(slice) => {
             rect_finite(&slice.center_slice) && rect_finite(&slice.dst)
@@ -446,7 +435,8 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
         StoredPayload::Atlas(atlas) => {
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
-        StoredPayload::ColorFilter(filter) => color_filter_finite(filter),
+        // No filter is built from a number that is not finite.
+        StoredPayload::ColorFilter(_) => true,
         StoredPayload::Spatial(spatial) => match spatial {
             super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
             super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Superseded-by:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) for §4 (where
   parallel work leaves the owner thread).
 - **Supersedes:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md), the verdict's sentence "Multiple

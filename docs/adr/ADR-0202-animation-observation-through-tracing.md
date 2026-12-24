@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-12)
 - **Date:** 2026-10-12
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Related:** ADR-0178, ADR-0199, ADR-0088
 
 ## Context

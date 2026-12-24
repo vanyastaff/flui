@@ -13,7 +13,7 @@
 
 use flui_foundation::geometry::{Matrix4, Rect, cover};
 use flui_painting::DamageExtent;
-use flui_painting::paint::{BlurAxis, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
+use flui_painting::paint::{BlurAxis, DeviceKernel, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -267,59 +267,6 @@ fn contains(outer: DamageRect, inner: DamageRect) -> bool {
         && outer.bottom() >= inner.bottom()
 }
 
-/// How far past its input rect `filter` reads, in local units.
-fn filter_reach(filter: &ImageFilter) -> f64 {
-    match filter {
-        ImageFilter::Blur {
-            sigma_x, sigma_y, ..
-        } => {
-            if !sigma_x.is_finite() || !sigma_y.is_finite() {
-                return f64::INFINITY;
-            }
-            3.0 * sigma_x.abs().max(sigma_y.abs())
-        }
-        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
-            if !radius.is_finite() {
-                return f64::INFINITY;
-            }
-            radius.abs().min(MAX_MORPHOLOGY_RADIUS)
-        }
-        ImageFilter::Program { reach, .. } => reach.x().max(reach.y()),
-        ImageFilter::Compose(filters) => filters.iter().map(filter_reach).sum(),
-        ImageFilter::Matrix(_)
-        | ImageFilter::ColorAdjust(_)
-        | ImageFilter::ColorLut(_)
-        | ImageFilter::Transform { .. } => 0.0,
-        #[cfg(debug_assertions)]
-        ImageFilter::OverflowIndicator { .. } => 0.0,
-    }
-}
-
-/// How far past its input `filter` reaches in surface pixels under
-/// `transform`: the larger of its local reach scaled by the transform and the
-/// growth the GPU renderer gives it.
-///
-/// The renderer takes a filter's sigma and radius as physical pixels
-/// whatever the transform, and grows its output by the kernel's reach:
-/// [`BlurAxis::reach`] for a blur, `ceil(radius)` up to
-/// [`MAX_MORPHOLOGY_RADIUS`] for a morphology, summed through a composition.
-/// Under a shrinking transform that exceeds the scaled local reach; under a
-/// magnifying one the scaled reach is larger. Damage takes whichever is
-/// further, so it covers either reading of the sigma.
-fn device_reach(filter: &ImageFilter, transform: &Matrix4, tiled: TiledBlur) -> f64 {
-    let reach = filter_reach(filter);
-    let scale = max_scale(transform);
-    let growth = transform_renderer_growth(filter, transform, tiled);
-    if !reach.is_finite() || !scale.is_finite() || !growth.is_finite() {
-        return f64::INFINITY;
-    }
-    let scaled = reach * scale;
-    if !scaled.is_finite() {
-        return f64::INFINITY;
-    }
-    scaled.max(growth)
-}
-
 type Quad = [(f64, f64); 4];
 
 /// The leaves of `filter` in the order they run, each with the map its
@@ -349,8 +296,6 @@ fn leaves_with_lengths<'f>(
         | ImageFilter::ColorAdjust(_)
         | ImageFilter::ColorLut(_)
         | ImageFilter::Program { .. } => out.push((filter, *lengths)),
-        #[cfg(debug_assertions)]
-        ImageFilter::OverflowIndicator { .. } => out.push((filter, *lengths)),
     }
     Some(())
 }
@@ -374,7 +319,7 @@ fn backdrop_step(
         | ImageFilter::Dilate { .. }
         | ImageFilter::Erode { .. }
         | ImageFilter::Program { .. } => {
-            let reach = device_reach(filter, lengths, TiledBlur::ReadsItsReach);
+            let reach = kernel_reach(filter, lengths, TiledBlur::ReadsItsReach);
             let next_pad = pad + reach;
             next_pad.is_finite().then_some((quad, next_pad))
         }
@@ -433,8 +378,6 @@ fn backdrop_step(
         ImageFilter::Matrix(_) | ImageFilter::ColorAdjust(_) | ImageFilter::ColorLut(_) => {
             Some((quad, pad))
         }
-        #[cfg(debug_assertions)]
-        ImageFilter::OverflowIndicator { .. } => Some((quad, pad)),
         ImageFilter::Compose(_) => {
             unreachable!("BUG: leaves_with_lengths flattens ImageFilter::Compose")
         }
@@ -533,7 +476,7 @@ fn spread_after(filter: &ImageFilter, inner: f64, scale: &mut f64) -> f64 {
     }
     match filter {
         ImageFilter::Blur { .. } | ImageFilter::Dilate { .. } | ImageFilter::Erode { .. } => {
-            let growth = transform_renderer_growth(
+            let growth = kernel_reach(
                 filter,
                 &Matrix4::scaling(*scale, *scale, 1.0),
                 TiledBlur::FillsTheDemand,
@@ -565,8 +508,6 @@ fn spread_after(filter: &ImageFilter, inner: f64, scale: &mut f64) -> f64 {
         | ImageFilter::Matrix(_)
         | ImageFilter::ColorAdjust(_)
         | ImageFilter::ColorLut(_) => inner,
-        #[cfg(debug_assertions)]
-        ImageFilter::OverflowIndicator { .. } => inner,
     }
 }
 
@@ -589,83 +530,55 @@ enum TiledBlur {
     ReadsItsReach,
 }
 
-/// The growth the GPU renderer gives `filter`, in physical pixels, with its
-/// lengths mapped to the device by `transform`.
+/// How far, in surface pixels, one kernel leaf reads and draws past its input
+/// with its lengths mapped to the surface by `lengths`: what `flui-engine`
+/// plans its passes by, along the device axis it reaches furthest.
 ///
-/// A blur grows by [`BlurAxis::reach`], the rule `flui-engine` plans its
-/// passes by, of its widest sigma: the engine scales each by `transform`
-/// before it plans, and a tiled blur reaches as `tiled` says.
-fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4, tiled: TiledBlur) -> f64 {
-    let m = &transform.m;
-    let col_x = m[0].hypot(m[1]);
-    let col_y = m[4].hypot(m[5]);
-    if !col_x.is_finite() || !col_y.is_finite() {
+/// A blur reaches [`BlurAxis::reach`] of the sigma
+/// [`ImageFilter::device_sigma`] gives it, and a morphology `ceil` of the
+/// radius [`ImageFilter::device_radius`] gives it, up to
+/// [`MAX_MORPHOLOGY_RADIUS`]. A tiled blur reaches as `tiled` says.
+fn kernel_reach(kernel: &ImageFilter, lengths: &Matrix4, tiled: TiledBlur) -> f64 {
+    let m = &lengths.m;
+    if ![m[0], m[1], m[4], m[5]].iter().all(|cell| cell.is_finite()) {
         return f64::INFINITY;
     }
-    match filter {
+    let furthest = |kernel: DeviceKernel| {
+        let [across, down] = kernel.lengths();
+        across.max(down)
+    };
+    match kernel {
+        ImageFilter::Blur { tile_mode, .. }
+            if *tile_mode != TileMode::Decal && tiled == TiledBlur::FillsTheDemand =>
+        {
+            f64::INFINITY
+        }
         ImageFilter::Blur {
-            sigma_x,
-            sigma_y,
-            tile_mode,
+            sigma_x, sigma_y, ..
         } => {
-            if !sigma_x.is_finite()
-                || !sigma_y.is_finite()
-                || (*tile_mode != TileMode::Decal && tiled == TiledBlur::FillsTheDemand)
-            {
-                return f64::INFINITY;
-            }
-            // Each device axis takes both sigmas through its row of the map:
-            // a scale along one axis over a turn widens the blur by its
-            // whole, where a column of the map holds half of it.
-            let across = (m[0] * sigma_x).hypot(m[4] * sigma_y);
-            let down = (m[1] * sigma_x).hypot(m[5] * sigma_y);
-            if !across.is_finite() || !down.is_finite() {
-                return f64::INFINITY;
-            }
-            // A reach never falls as sigma grows, so the widest sigma holds
-            // the others. The engine maps it to the device by other
+            // A reach never falls as sigma grows, so the widest axis holds the
+            // other. The engine composes the map of a chain by other
             // arithmetic, whose last bits can land past a halving's threshold
             // where these do not.
             const ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
-            let widest = [sigma_x.abs(), sigma_y.abs(), across, down]
-                .into_iter()
-                .fold(0.0_f64, f64::max);
-            BlurAxis::of(widest * (1.0 + ROUNDING)).reach()
+            let sigma = furthest(ImageFilter::device_sigma([*sigma_x, *sigma_y], lengths));
+            BlurAxis::of(sigma * (1.0 + ROUNDING)).reach()
         }
         ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
-            // The engine maps the box's half side by the lengths per axis and
-            // caps the device radius (ADR-0468 §1).
-            let device = radius.abs() * col_x.max(col_y);
-            if !device.is_finite() {
-                return f64::INFINITY;
-            }
-            device.min(MAX_MORPHOLOGY_RADIUS).ceil()
+            let radius = furthest(ImageFilter::device_radius(*radius, lengths));
+            radius.min(MAX_MORPHOLOGY_RADIUS).ceil()
         }
         ImageFilter::Program { reach, .. } => reach
             .mapped_device_reach(m[0], m[1], m[4], m[5])
-            .map_or(f64::INFINITY, |(rx, ry)| rx.max(ry)),
-        ImageFilter::Compose(filters) => filters
-            .iter()
-            .map(|step| transform_renderer_growth(step, transform, tiled))
-            .sum(),
+            .map_or(f64::INFINITY, |(across, down)| across.max(down)),
         ImageFilter::Matrix(_)
         | ImageFilter::ColorAdjust(_)
         | ImageFilter::ColorLut(_)
         | ImageFilter::Transform { .. } => 0.0,
-        #[cfg(debug_assertions)]
-        ImageFilter::OverflowIndicator { .. } => 0.0,
+        ImageFilter::Compose(_) => {
+            unreachable!("BUG: a composition is walked, not reached as a leaf")
+        }
     }
-}
-
-/// The largest factor `transform` stretches a local length by.
-fn max_scale(transform: &Matrix4) -> f64 {
-    let m = &transform.m;
-    let sx = m[0].hypot(m[1]);
-    let sy = m[4].hypot(m[5]);
-    if !sx.is_finite() || !sy.is_finite() {
-        return f64::INFINITY;
-    }
-    sx.max(sy)
 }
 
 /// Whether `transform` maps the plane projectively; see
@@ -725,8 +638,6 @@ pub(crate) fn moved(
         | ImageFilter::ColorAdjust(_)
         | ImageFilter::ColorLut(_)
         | ImageFilter::Program { .. } => Some(input),
-        #[cfg(debug_assertions)]
-        ImageFilter::OverflowIndicator { .. } => Some(input),
     }
 }
 
@@ -789,12 +700,15 @@ fn footprint_after(
             Some(input.inflate(rx, ry)).filter(Rect::is_finite)
         }
         ImageFilter::Blur { .. } | ImageFilter::Dilate { .. } | ImageFilter::Erode { .. } => {
-            // A layer's lengths are device pixels, which a transform before
-            // the kernel scales as it scales the content.
-            let mut reach = device_reach(filter, transform, TiledBlur::FillsTheDemand);
-            if *lengths != Matrix4::IDENTITY {
-                reach = reach.max(device_reach(filter, lengths, TiledBlur::FillsTheDemand));
-            }
+            // The renderer takes a layer's lengths as device pixels, which a
+            // transform before the kernel scales as it scales the content. The
+            // reach they have in the layer's own space (ADR-0447 §5) is covered
+            // too.
+            let reach = kernel_reach(filter, lengths, TiledBlur::FillsTheDemand).max(kernel_reach(
+                filter,
+                transform,
+                TiledBlur::FillsTheDemand,
+            ));
             reach
                 .is_finite()
                 .then(|| input.expand(reach))
@@ -803,8 +717,6 @@ fn footprint_after(
         ImageFilter::Matrix(_) | ImageFilter::ColorAdjust(_) | ImageFilter::ColorLut(_) => {
             Some(input)
         }
-        #[cfg(debug_assertions)]
-        ImageFilter::OverflowIndicator { .. } => Some(input),
     }
 }
 
@@ -813,7 +725,7 @@ mod tests {
     use super::*;
     use crate::BackdropFilterLayer;
     use flui_foundation::geometry::Point;
-    use flui_painting::paint::{BlendMode, TileMode};
+    use flui_painting::paint::{BlendMode, FilterLength};
 
     /// A layer kernel after a 2x magnifier blurs the magnified content by
     /// twice its sigma (ADR-0468 §1), so the footprint and the spread reach
@@ -825,16 +737,16 @@ mod tests {
         // The engine draws each kernel by the lengths the 2x magnifier leaves:
         // a sigma of 8, a box of half side 8.
         for kernel in [
-            ImageFilter::blur(4.0),
-            ImageFilter::dilate(4.0),
-            ImageFilter::erode(4.0),
+            ImageFilter::blur(FilterLength::new(4.0)),
+            ImageFilter::dilate(FilterLength::new(4.0)),
+            ImageFilter::erode(FilterLength::new(4.0)),
         ] {
             let chain = ImageFilter::Compose(vec![
                 ImageFilter::try_magnify(Point::new(120.0, 120.0), 2.0).expect("valid 2x scale"),
                 kernel.clone(),
             ]);
-            let magnified = device_reach(&kernel, &doubled, TiledBlur::FillsTheDemand);
-            let stated = device_reach(&kernel, &Matrix4::IDENTITY, TiledBlur::FillsTheDemand);
+            let magnified = kernel_reach(&kernel, &doubled, TiledBlur::FillsTheDemand);
+            let stated = kernel_reach(&kernel, &Matrix4::IDENTITY, TiledBlur::FillsTheDemand);
             assert!(
                 magnified > stated + 3.0,
                 "{kernel:?}: {magnified} against {stated}"
@@ -844,17 +756,10 @@ mod tests {
                 shown.right() >= 160.0 + magnified,
                 "{kernel:?}: the footprint {shown:?} reaches the magnified kernel ({magnified})"
             );
-            let growth = transform_renderer_growth(&kernel, &doubled, TiledBlur::FillsTheDemand);
-            let unmagnified =
-                transform_renderer_growth(&kernel, &Matrix4::IDENTITY, TiledBlur::FillsTheDemand);
-            assert!(
-                growth >= 2.0 * unmagnified - 1.0,
-                "{kernel:?}: growth {growth} under 2x against {unmagnified}"
-            );
             let spread = device_spread(&chain, 0.0);
             assert!(
-                spread >= growth,
-                "{kernel:?}: the spread {spread} covers the magnified kernel's growth {growth}"
+                spread >= magnified,
+                "{kernel:?}: the spread {spread} covers the magnified kernel's reach {magnified}"
             );
         }
     }
@@ -862,7 +767,7 @@ mod tests {
     #[test]
     fn composed_and_non_finite_backdrop_filters_report_sound_closures() {
         let bounds = Rect::from_xywh(100.0, 100.0, 40.0, 40.0);
-        let blur = ImageFilter::blur(20.0);
+        let blur = ImageFilter::blur(FilterLength::new(20.0));
         let shift = ImageFilter::try_magnify(Point::ZERO, 0.5).expect("valid 0.5x scale");
 
         let Closure::Bounded {
@@ -921,12 +826,11 @@ mod tests {
         );
 
         // Reverse composition `[magnify(0.5), blur(20)]` blurs the 0.5x-shrunk image by a sigma of
-        // 10 device pixels (ADR-0468 §1). The reach under a shrink covers either reading of the
-        // sigma, so 60 px of reach on the shrunk image maps back to `2 * 60 = 120` px around
-        // `[200..280]` (`right >= 400`).
+        // 10 device pixels (ADR-0468 §1), whose reach on the shrunk image maps back at twice its
+        // width around `[200..280]`.
         let reverse_composed = ImageFilter::Compose(vec![
             ImageFilter::try_magnify(Point::ZERO, 0.5).expect("valid 0.5x scale"),
-            ImageFilter::blur(20.0),
+            ImageFilter::blur(FilterLength::new(20.0)),
         ]);
         let Closure::Bounded {
             reads: reverse_reads,
@@ -944,15 +848,15 @@ mod tests {
             panic!("finite reverse composed backdrop must be bounded");
         };
         assert!(
-            reverse_reads.right() >= 400.0,
-            "transform-then-blur backdrop right edge ({}) must cover 400.0",
+            reverse_reads.right() >= 280.0 + 2.0 * BlurAxis::of(10.0).reach(),
+            "transform-then-blur backdrop right edge ({}) covers the shrunk blur",
             reverse_reads.right()
         );
 
         // `[magnify(2) about (300, 120), blur(4)]` blurs the doubled image by a sigma of 8 device
         // pixels, whose reach maps back at half its width around `[200..220]`, right of the
         // bounds: past the reach of a sigma of 4.
-        let small_blur = ImageFilter::blur(4.0);
+        let small_blur = ImageFilter::blur(FilterLength::new(4.0));
         let magnifier = ImageFilter::Compose(vec![
             ImageFilter::try_magnify(Point::new(300.0, 120.0), 2.0).expect("valid 2x scale"),
             small_blur.clone(),
@@ -972,76 +876,18 @@ mod tests {
         else {
             panic!("finite magnified backdrop must be bounded");
         };
-        let magnified = device_reach(
+        let magnified = kernel_reach(
             &small_blur,
             &Matrix4::scaling(2.0, 2.0, 1.0),
             TiledBlur::ReadsItsReach,
         );
-        let stated = device_reach(&small_blur, &Matrix4::IDENTITY, TiledBlur::ReadsItsReach);
+        let stated = kernel_reach(&small_blur, &Matrix4::IDENTITY, TiledBlur::ReadsItsReach);
         assert!(magnified > stated + 4.0, "{magnified} against {stated}");
         assert!(
             magnified_reads.right() >= 220.0 + 0.5 * magnified,
             "blur-after-magnifier backdrop right edge ({}) covers the magnified reach ({magnified})",
             magnified_reads.right()
         );
-
-        // NaN sigma on one axis (`sigma_x = NaN, sigma_y = 2.0`) must NOT be swallowed by `f64::max`!
-        let nan_blur = ImageFilter::Blur {
-            sigma_x: f64::NAN,
-            sigma_y: 2.0,
-            tile_mode: TileMode::Decal,
-        };
-        assert_eq!(
-            read_closure(
-                &Layer::from(BackdropFilterLayer::new(
-                    nan_blur.clone(),
-                    BlendMode::SrcOver,
-                    bounds,
-                )),
-                &Matrix4::IDENTITY,
-                bounds,
-            ),
-            Closure::Unbounded,
-            "NaN sigma_x with finite sigma_y must produce Closure::Unbounded"
-        );
-        assert_eq!(
-            read_closure(
-                &Layer::from(crate::ImageFilterLayer::new(nan_blur)),
-                &Matrix4::IDENTITY,
-                bounds,
-            ),
-            Closure::Unbounded,
-            "foreground ImageFilterLayer with NaN sigma_x must produce Closure::Unbounded"
-        );
-
-        // NaN morphology radius (`Dilate` and `Erode`) and single-edge NaN content must produce `Closure::Unbounded`.
-        for nan_morph in [
-            ImageFilter::Dilate { radius: f64::NAN },
-            ImageFilter::Erode { radius: f64::NAN },
-        ] {
-            assert_eq!(
-                read_closure(
-                    &Layer::from(BackdropFilterLayer::new(
-                        nan_morph.clone(),
-                        BlendMode::SrcOver,
-                        bounds,
-                    )),
-                    &Matrix4::IDENTITY,
-                    bounds,
-                ),
-                Closure::Unbounded,
-                "NaN morphology radius on backdrop must produce Closure::Unbounded"
-            );
-            assert_eq!(
-                read_closure(
-                    &Layer::from(crate::ImageFilterLayer::new(nan_morph)),
-                    &Matrix4::IDENTITY,
-                    bounds,
-                ),
-                Closure::Unbounded,
-                "NaN morphology radius on foreground ImageFilterLayer must produce Closure::Unbounded"
-            );
-        }
 
         let nan_edge_content = Rect::from_ltrb(f64::NAN, 0.0, 10.0, 10.0);
         assert_eq!(
@@ -1066,7 +912,10 @@ mod tests {
         ] {
             let Closure::Bounded { reads, writes } = read_closure(
                 &Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::blur_directional(sigma.0, sigma.1),
+                    ImageFilter::blur_directional(
+                        FilterLength::new(sigma.0),
+                        FilterLength::new(sigma.1),
+                    ),
                     BlendMode::SrcOver,
                     Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
                 )),
@@ -1093,7 +942,7 @@ mod tests {
                 .expect("finite non-singular transform"),
                 sampling: flui_painting::paint::ImageSampling::Linear,
             },
-            ImageFilter::blur(1e-200),
+            ImageFilter::blur(FilterLength::new(1.0)),
         ]);
         assert_eq!(
             read_closure(

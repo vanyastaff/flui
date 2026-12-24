@@ -163,8 +163,8 @@ pub use display::{
     ColorGamut, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
     DisplayIdsExhausted, DisplayKey, DisplayParts, DisplayRegistry, DisplayRevision,
     DisplayRevisionExhausted, DisplaySnapshot, DynamicRange, FrameRateHint, Headroom,
-    InvalidDisplayBounds, InvalidHeadroom, InvalidRefreshPeriod, RefreshPeriod, SurfaceColorSpace,
-    WindowDisplay,
+    InvalidDisplayBounds, InvalidHeadroom, InvalidRefreshPeriod, RefreshPeriod, SubpixelOrder,
+    SurfaceColorSpace, WindowDisplay,
 };
 pub use environment::{Environment, OsRelease};
 pub use haptics::feedback::HapticFeedback;

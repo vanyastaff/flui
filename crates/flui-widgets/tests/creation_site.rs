@@ -8,7 +8,7 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Size};
 use flui_interaction::focus::FocusNode;
 use flui_objects::ClipSourceToken;
-use flui_painting::paint::{Image as PixelImage, ImageFilter, Path, TextureId};
+use flui_painting::paint::{FilterLength, Image as PixelImage, ImageFilter, Path, TextureId};
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_rendering::delegates::CenterLayoutDelegate;
@@ -352,7 +352,8 @@ fn every_backdrop_filter_constructor_records_its_caller() {
     if !CreationSite::KEPT {
         return;
     }
-    assert_caller(line!(), &BackdropFilter::new(ImageFilter::blur(1.0)));
+    let blur = ImageFilter::blur(FilterLength::new(1.0));
+    assert_caller(line!(), &BackdropFilter::new(blur));
 }
 
 #[test]

@@ -15,9 +15,7 @@ use smallvec::SmallVec;
 
 use super::{LayerDispatcher, clip_is_disabled};
 use crate::painter::{ClipFrame, TransformScope, WalkScope};
-use crate::record::command_ir::{
-    GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, RecordError,
-};
+use crate::record::command_ir::{GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter};
 use crate::record::filter_chain;
 
 // Layer scopes operate on the ambient CTM. Each push and pop flushes the
@@ -236,7 +234,7 @@ impl LayerDispatcher<'_> {
                 // built from bit-exact 0.0/1.0 literals, so a transitive equality
                 // check correctly skips the GPU pass without ULP slop.
                 let identity = flui_painting::paint::ColorMatrix::identity();
-                if m.values == identity.values {
+                if *m == identity {
                     self.painter.save_layer(None, &Paint::fill(Color::WHITE));
                     tracing::trace!("push_color_filter: identity matrix — no-op layer");
                     return;
@@ -244,9 +242,9 @@ impl LayerDispatcher<'_> {
                 // Real color-matrix: open a filter layer.  The GPU shader applies the
                 // full 5×4 matrix per-pixel (unpremul → matrix → clamp → repremul).
                 self.painter
-                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(m.values));
+                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(*m));
                 tracing::trace!(
-                    matrix = ?m.values,
+                    matrix = ?m,
                     "push_color_filter: GPU color-matrix filter layer"
                 );
             }
@@ -281,22 +279,7 @@ impl LayerDispatcher<'_> {
                     .save_layer_with_filter(None, LayerFilter::Gamma(GammaDirection::SrgbToLinear));
                 tracing::trace!("push_color_filter: GPU SrgbToLinear gamma filter layer");
             }
-            // `ColorFilter` is `#[non_exhaustive]`; a wildcard arm is required by
-            // the compiler.
-            _ => self.refuse_color_filter(filter),
         }
-    }
-
-    /// Refuses `filter`, a variant this engine has no lowering for, as an
-    /// image filter: the effect's entry scope leaves the layer and its
-    /// subtree out (ADR-0463 §2), and nothing is opened.
-    pub(crate) fn refuse_color_filter(&mut self, filter: &flui_painting::paint::ColorFilter) {
-        tracing::warn!(
-            ?filter,
-            "push_color_filter: no lowering for this ColorFilter variant; the layer is left out"
-        );
-        self.painter
-            .reject_image_filter(RecordError::ImageFilter("unknown color filter variant"));
     }
 
     /// Pop the most recent color filter from the effect stack.
@@ -323,9 +306,9 @@ impl LayerDispatcher<'_> {
             return;
         }
         match passes.as_slice() {
-            // Empty Compose or debug OverflowIndicator alone: open a plain
-            // group so save/restore stays balanced with no filter pass.
-            [] | [ImageFilterPass::Identity] => {
+            // An empty Compose: open a plain group, so that save and restore stay
+            // balanced with no filter pass.
+            [] => {
                 self.painter.save_layer(None, &Paint::fill(Color::WHITE));
             }
             // One or more color matrices fuse into the compositor's layer-filter

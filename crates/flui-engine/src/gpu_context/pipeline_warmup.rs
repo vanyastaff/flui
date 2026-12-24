@@ -39,6 +39,8 @@ use crate::{
 pub(crate) enum Order {
     /// What the frames of a window draw into its working format with.
     Frames(wgpu::TextureFormat),
+    /// What the glyphs of a window whose display has stripes are drawn with into this format.
+    Stripes(wgpu::TextureFormat),
     /// What puts a finished frame on a surface of this format.
     Presentation(wgpu::TextureFormat),
     /// What draws the debug overlays on a surface of this format.
@@ -51,6 +53,7 @@ impl Order {
     fn format(self) -> wgpu::TextureFormat {
         match self {
             Self::Frames(format)
+            | Self::Stripes(format)
             | Self::Presentation(format)
             | Self::Overlays(format)
             | Self::Programs(format, _) => format,
@@ -586,6 +589,13 @@ impl PipelineWarmup {
                         .map(entry),
                 );
                 (Vec::new(), likely, rest)
+            }
+            Order::Stripes(format) => {
+                let mut likely = DeferredPipeline::stripes(self.shared.domain.device()).into_iter();
+                let first = likely.by_ref().take(DeferredPipeline::STRIPES_LIKELY);
+                let entry = |which| Entry::Frame(format, which);
+                let first = first.map(entry).collect();
+                (Vec::new(), first, likely.map(entry).collect())
             }
             Order::Presentation(format) => (
                 Vec::new(),

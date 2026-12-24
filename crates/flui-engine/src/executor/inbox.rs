@@ -16,7 +16,7 @@ use flui_foundation::{
 use flui_layer::{SceneSnapshot, TrackSettled, TrackTicks};
 use parking_lot::{Mutex, MutexGuard};
 
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
 
 use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
 use super::snapshot::SnapshotAnswers;
@@ -131,6 +131,12 @@ pub(crate) struct InboxState {
     pub(crate) visibility: Option<SlotVisibility>,
     /// The latest display colour reported and not applied yet.
     pub(crate) color: Option<DisplayColor>,
+    /// The latest order of stripes told and not applied yet.
+    #[expect(
+        clippy::option_option,
+        reason = "no change waits, or one to a display without stripes, or one to an order"
+    )]
+    pub(crate) subpixels: Option<Option<SubpixelOrder>>,
     /// The latest frame latency asked for and not applied yet.
     pub(crate) latency: Option<FrameLatency>,
     /// The latest swap mode asked for and not applied yet.
@@ -202,6 +208,7 @@ impl SlotInbox {
                 surface: SlotSurface::attached(size),
                 visibility: None,
                 color: None,
+                subpixels: None,
                 latency: None,
                 swap_mode: None,
                 debug_overlays: None,

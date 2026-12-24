@@ -53,7 +53,7 @@ impl PixelBox {
         bottom: f32::NEG_INFINITY,
     };
     /// The box of a run with an edge that is not finite: it meets every other.
-    const EVERYWHERE: Self = Self {
+    pub(crate) const EVERYWHERE: Self = Self {
         left: f32::NEG_INFINITY,
         top: f32::NEG_INFINITY,
         right: f32::INFINITY,
@@ -99,6 +99,16 @@ impl PixelBox {
         }
     }
 
+    /// The whole pixels inside the box.
+    pub(crate) fn rounded_in(self) -> Self {
+        Self {
+            left: self.left.ceil(),
+            top: self.top.ceil(),
+            right: self.right.floor(),
+            bottom: self.bottom.floor(),
+        }
+    }
+
     /// The part of the box a draw under `scissor` may write.
     pub(crate) fn within(self, scissor: ScissorRect) -> Self {
         let Some(scissor) = scissor else {
@@ -126,6 +136,25 @@ impl PixelBox {
         } else {
             Self::EMPTY
         }
+    }
+
+    /// Whether the box holds no pixel.
+    pub(crate) fn is_empty(self) -> bool {
+        self.left >= self.right || self.top >= self.bottom
+    }
+
+    /// The pixels the box holds.
+    pub(crate) fn area(self) -> f64 {
+        (f64::from(self.right) - f64::from(self.left)).max(0.0)
+            * (f64::from(self.bottom) - f64::from(self.top)).max(0.0)
+    }
+
+    /// Whether `other` lies inside the box.
+    pub(crate) fn contains(self, other: Self) -> bool {
+        self.left <= other.left
+            && self.top <= other.top
+            && self.right >= other.right
+            && self.bottom >= other.bottom
     }
 
     /// Whether the two share a pixel.
@@ -544,14 +573,10 @@ impl DrawSegment {
         target: PixelBox,
         visit: &mut impl FnMut(PixelBox, f64),
     ) {
-        let area = |held: PixelBox| {
-            (f64::from(held.right) - f64::from(held.left)).max(0.0)
-                * (f64::from(held.bottom) - f64::from(held.top)).max(0.0)
-        };
         let _finite = self.visit_resident_mesh_boxes(batch, &mut |copy, scissor| {
             let copy = PixelBox::from(copy);
             let drawn = copy.within(scissor).cut_to(target);
-            let (whole, drawn_area) = (area(copy), area(drawn));
+            let (whole, drawn_area) = (copy.area(), drawn.area());
             if drawn_area > 0.0 {
                 visit(drawn, drawn_area / whole);
             }

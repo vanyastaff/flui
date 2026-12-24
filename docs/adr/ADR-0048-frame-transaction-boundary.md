@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-08-18)
 - **Date:** 2026-08-18
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Revised:** 2026-12-23 (§2 and the residuals: the first build of a render element creates its
   render object, not its mount; what fails below an error view takes the error view out; a render
   object without its parent data is created again, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md))

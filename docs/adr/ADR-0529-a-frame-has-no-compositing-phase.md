@@ -1,4 +1,4 @@
-# ADR-0528: A frame has no compositing phase, and no node answers whether it needs compositing
+# ADR-0529: A frame has no compositing phase, and no node answers whether it needs compositing
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24

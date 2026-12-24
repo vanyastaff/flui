@@ -1,7 +1,9 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_painting::Canvas;
-use flui_painting::paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTransform, Paint};
+use flui_painting::paint::{
+    BlendMode, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform, Paint,
+};
 use flui_painting::styling::Color;
 
 use super::{DamageMode, LayerDiffer};
@@ -505,7 +507,10 @@ fn damage_meeting_a_foreground_blur_takes_its_footprint() {
         let node = LayerNode::new(Layer::from(OffsetLayer::new(Offset::ZERO)))
             .with_boundary(id(3), blurred.clone());
         let boundary = frame.tree.push_child(parent, node);
-        let filter = frame.push(boundary, crate::ImageFilterLayer::blur(4.0));
+        let filter = frame.push(
+            boundary,
+            crate::ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(4.0))),
+        );
         frame.push(filter, picture(Rect::from_xywh(100.0, 100.0, 50.0, 50.0)));
         frame.boundary(parent, 2, moving, at, Size::new(6.0, 6.0));
         frame.scene()
@@ -580,7 +585,10 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
         ))))
         .with_boundary(id(3), blurred.clone());
         let boundary = frame.tree.push_child(parent, node);
-        let filter = frame.push(boundary, crate::ImageFilterLayer::blur(8.0));
+        let filter = frame.push(
+            boundary,
+            crate::ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(8.0))),
+        );
         // Device rect (100, 100)-(150, 150).
         frame.push(filter, picture(Rect::from_xywh(400.0, 400.0, 200.0, 200.0)));
         frame.boundary(parent, 2, moving, at, Size::new(4.0, 4.0));
@@ -769,7 +777,11 @@ fn a_leader_move_damages_its_follower() {
 }
 
 fn backdrop_scene(tokens: &[ContentToken; 2], changed_at: Offset<f64>) -> StampedTree {
-    filtered_backdrop_scene(tokens, changed_at, ImageFilter::blur(2.0))
+    filtered_backdrop_scene(
+        tokens,
+        changed_at,
+        ImageFilter::blur(FilterLength::new(2.0)),
+    )
 }
 
 fn filtered_backdrop_scene(
@@ -835,8 +847,12 @@ fn damage_meeting_one_grouped_backdrop_takes_the_whole_group() {
         ] {
             frame.push(
                 parent,
-                BackdropFilterLayer::new(ImageFilter::blur(2.0), BlendMode::SrcOver, bounds)
-                    .with_group(Some(group.clone())),
+                BackdropFilterLayer::new(
+                    ImageFilter::blur(FilterLength::new(2.0)),
+                    BlendMode::SrcOver,
+                    bounds,
+                )
+                .with_group(Some(group.clone())),
             );
         }
         frame.boundary(
@@ -868,7 +884,7 @@ fn a_member_leaving_its_group_damages_the_member_left() {
         frame.push(
             boundary,
             BackdropFilterLayer::new(
-                ImageFilter::blur(2.0),
+                ImageFilter::blur(FilterLength::new(2.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(20.0, 20.0, 40.0, 40.0),
             )
@@ -877,7 +893,7 @@ fn a_member_leaving_its_group_damages_the_member_left() {
         frame.push(
             parent,
             BackdropFilterLayer::new(
-                ImageFilter::blur(2.0),
+                ImageFilter::blur(FilterLength::new(2.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(150.0, 20.0, 40.0, 40.0),
             )

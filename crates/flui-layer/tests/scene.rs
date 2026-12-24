@@ -12,7 +12,7 @@ use flui_layer::{
     LayerLink, LeaderLayer, OpacityLayer, Placement, ResyncReason, SceneError, SceneNode,
     SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey,
 };
-use flui_painting::paint::{BlendMode, FilterQuality, ImageFilter, TextureId};
+use flui_painting::paint::{BlendMode, FilterLength, FilterQuality, ImageFilter, TextureId};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
@@ -553,7 +553,7 @@ pub(crate) fn the_indexes_follow_publish_and_retire() {
     content.pop_effect();
     content.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(4.0),
+            ImageFilter::blur(FilterLength::new(4.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(0.0, 0.0, 9.0, 9.0),
         )),

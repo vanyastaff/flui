@@ -21,7 +21,7 @@ use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, RelativeRect, Size}
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::LayerLink;
 use flui_objects::*;
-use flui_painting::paint::{Clip, FilterQuality, ImageFilter, Shader, TextureId};
+use flui_painting::paint::{Clip, FilterLength, FilterQuality, ImageFilter, Shader, TextureId};
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintRecord, PaintValue};
@@ -324,7 +324,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderShaderMask::new(Shader::solid(Color::WHITE))).child(leaf())
     }),
     ("RenderBackdropFilter", || {
-        box_node(RenderBackdropFilter::new(ImageFilter::blur(5.0))).child(leaf())
+        box_node(RenderBackdropFilter::new(ImageFilter::blur(
+            FilterLength::new(5.0),
+        )))
+        .child(leaf())
     }),
     ("RenderAnnotatedRegion", || {
         box_node(RenderAnnotatedRegion::new(Arc::new("toolbar"))).child(leaf())

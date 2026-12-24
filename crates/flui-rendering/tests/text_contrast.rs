@@ -18,7 +18,7 @@ use flui_objects::{
 };
 use flui_painting::BoxShadowSide;
 use flui_painting::paint::{
-    BlendMode, Clip, ClipOp, Image, ImageFilter, Paint, Path, PointMode, Shader,
+    BlendMode, Clip, ClipOp, FilterLength, Image, ImageFilter, Paint, Path, PointMode, Shader,
 };
 use flui_painting::styling::{Color, LinearGradient, linear_to_srgb};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
@@ -618,7 +618,10 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a backdrop filter over the fill behind the text",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderBackdropFilter::new(ImageFilter::blur(4.0))).child(leaf(nothing)),
+                box_node(RenderBackdropFilter::new(ImageFilter::blur(
+                    FilterLength::new(4.0),
+                )))
+                .child(leaf(nothing)),
                 write_black,
             ),
             unresolved,
@@ -1280,8 +1283,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             around(
                 move |ctx| fill(ctx, white),
                 box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
-                    box_node(RenderBackdropFilter::new(ImageFilter::blur(4.0)))
-                        .child(leaf(nothing)),
+                    box_node(RenderBackdropFilter::new(ImageFilter::blur(
+                        FilterLength::new(4.0),
+                    )))
+                    .child(leaf(nothing)),
                 ),
                 write_black,
             ),

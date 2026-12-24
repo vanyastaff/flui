@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-09-07)
 - **Date:** 2026-09-07
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 
 *A frame that fails partway keeps its queue and loses its flags. So anything a
 later pass must know lives in the queue entry — including WHY a boundary is

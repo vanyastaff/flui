@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-11-10)
 - **Date:** 2026-11-10
+- **Superseded-by:** [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §3 for the
+  factors §1's `opacity` is the product of only
 - **Related:** [ADR-0243](ADR-0243-one-testing-kit-per-layer.md) (the gate is part of the
   widget-level kit, time and frames come from it); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md)
   (a recorded frame is `UiRuntime::pump`); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)

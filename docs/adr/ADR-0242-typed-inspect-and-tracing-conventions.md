@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-18
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Superseded-by:** [ADR-0398](ADR-0398-the-release-build-mode-leaves-trace-and-debug-events-out.md)
   for §7's bullet on `max_level_*` features (the CLI's release mode sets `tracing`'s ceiling)
 - **Amends:** [ADR-0040](ADR-0040-tree-observation-seam.md) (consumers of the observer seam join

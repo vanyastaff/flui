@@ -69,7 +69,7 @@
 
 ### Removed
 
-- **`flui-rendering`**: the compositing phase of a frame (ADR-0528): `FramePass::into_compositing`,
+- **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,
   `run_compositing` and the `Compositing` marker, so `into_paint` follows layout;
   `RenderUpdateImpact::COMPOSITING_BITS`, in place of which a setter returns `PAINT`; the hook
   `always_needs_compositing` of a render object, which is deleted from an implementation with nothing

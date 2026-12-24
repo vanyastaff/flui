@@ -9,6 +9,8 @@
   reach that the paint walk keeps),
   [ADR-0468](ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md)
   (a backdrop's chain is planned backwards from its output)
+- **Revised:** 2026-12-24: "Failure paths" draws a sigma past the greatest a pass draws as that greatest and names
+  no other refusal, since a filter's lengths are finite and not negative by their type (ADR-0447 §8)
 - **Sources:** `google/skia@a6d4367a961e`, `flutter/flutter@5aa48fd726ce` (`engine/src/flutter/impeller`),
   `linebender/vello@b14c41d4efb5`; Bjørge, "Bandwidth-Efficient Rendering" (SIGGRAPH 2015); Nehab, Maximo, Lima
   and Hoppe, "GPU-Efficient Recursive Filtering and Summed-Area Tables" (SIGGRAPH Asia 2011); Sigg and Hadwiger,
@@ -125,8 +127,8 @@ times its sigma.
   the blur's reach, keeps the middle of its texels, and its clamped edge stands for the rest. An output or an input
   past the limit is refused before a blur is planned: `RecordError::Limit` for a layer and
   `Error::PreparedResourceLimit` for a backdrop (ADR-0463 §2).
-- *A sigma that is not finite or is negative* is refused before a plan is made; `BlurAxis::of` takes one that is not
-  positive as no blur along that axis.
+- *A sigma past the greatest a pass draws* is drawn as that greatest (`BlurAxis::MAX_SIGMA`, ADR-0468 §1), and
+  `BlurAxis::of` takes one that is not positive as no blur along that axis.
 
 ### Consequences
 

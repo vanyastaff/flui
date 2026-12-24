@@ -17,7 +17,8 @@ use flui_layer::{
     close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
-    BlendMode, BlurStyle, Clip, ImageFilter, ImageSampling, ImageTransform, MaskFilter,
+    BlendMode, BlurStyle, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform,
+    MaskFilter,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
@@ -318,7 +319,7 @@ pub(crate) fn damage_under_one_backdrop_group_member_takes_every_member() {
         let filter = |x: f64, grouped: bool| {
             Effect::from(
                 BackdropFilterLayer::new(
-                    ImageFilter::blur(2.0),
+                    ImageFilter::blur(FilterLength::new(2.0)),
                     BlendMode::SrcOver,
                     Rect::from_ltrb(x, 10.0, x + 40.0, 50.0),
                 )
@@ -678,7 +679,9 @@ pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_device_kernel() {
     let version = writer.next_content_version().expect("a version");
     let mut content = BoundaryContent::builder();
     content.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::Dilate { radius: 20.0 })),
+        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+            FilterLength::new(20.0),
+        ))),
         RenderId::new(1),
         0,
     );
@@ -778,7 +781,9 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
         1,
     );
     content.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::Dilate { radius: 20.0 })),
+        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+            FilterLength::new(20.0),
+        ))),
         RenderId::new(1),
         2,
     );
@@ -841,7 +846,9 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
     let version = writer.next_content_version().expect("a version");
     let mut filtered = BoundaryContent::builder();
     filtered.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::Dilate { radius: 20.0 })),
+        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+            FilterLength::new(20.0),
+        ))),
         RenderId::new(2),
         0,
     );
@@ -880,7 +887,9 @@ pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
         let mut content = BoundaryContent::builder();
         for ordinal in 0..FILTERS {
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(2.0))),
+                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    2.0,
+                )))),
                 RenderId::new(1),
                 ordinal,
             );
@@ -998,8 +1007,8 @@ pub(crate) fn sibling_followers_pair_in_one_pass_over_their_links() {
 /// span given, and moving the boundary by one device pixel damages both
 /// ends of it.
 pub(crate) fn nested_filter_kernels_add_along_the_chain() {
-    let dilate = || ImageFilter::Dilate { radius: 20.0 };
-    let blur = || ImageFilter::blur(5.0);
+    let dilate = || ImageFilter::dilate(FilterLength::new(20.0));
+    let blur = || ImageFilter::blur(FilterLength::new(5.0));
     let magnify = || {
         ImageFilter::try_magnify(Point::new(10_050.0, 10_050.0), 2.0).expect("a finite magnifier")
     };
@@ -1172,7 +1181,7 @@ pub(crate) fn damage_under_a_backdrop_takes_what_it_reads() {
     top.slot(a);
     top.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(2.0),
+            ImageFilter::blur(FilterLength::new(2.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(200.0, 200.0, 100.0, 100.0),
         )),
@@ -1249,7 +1258,7 @@ pub(crate) fn a_texture_frame_damages_the_footprint_of_its_users() {
     top.slot(b);
     top.push_effect(
         Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur(2.0),
+            ImageFilter::blur(FilterLength::new(2.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(290.0, 290.0, 60.0, 60.0),
         )),
@@ -1611,7 +1620,7 @@ pub(crate) fn effect(rng: &mut Rng) -> Effect {
         }
         2 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
         _ => Effect::from(BackdropFilterLayer::new(
-            ImageFilter::blur([1.0, 3.0][rng.below(2)]),
+            ImageFilter::blur(FilterLength::new([1.0, 3.0][rng.below(2)])),
             BlendMode::SrcOver,
             rng.rect(),
         )),
@@ -3208,12 +3217,14 @@ pub(crate) fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
         );
         let filtered = tree.push_child(
             clipped,
-            LayerNode::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(2.0)))),
+            LayerNode::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(
+                FilterLength::new(2.0),
+            )))),
         );
         let _backdrop = tree.push_child(
             filtered,
             LayerNode::new(Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(1.5),
+                ImageFilter::blur(FilterLength::new(1.5)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 120.0, 120.0),
             ))),

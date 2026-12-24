@@ -52,7 +52,7 @@ impl ImageSourceFilter {
             && limits.max_buffer_size >= uniform_bytes
     }
 
-    pub(crate) fn from_filter(filter: ColorFilter) -> Option<Self> {
+    pub(crate) fn from_filter(filter: ColorFilter) -> Self {
         let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
         match filter {
             ColorFilter::Mode { color, blend_mode } => {
@@ -60,15 +60,13 @@ impl ImageSourceFilter {
                 value.mode = crate::shaders::blend_mode_number(blend_mode);
             }
             ColorFilter::Matrix(matrix) => {
-                if !matrix.values.iter().all(|value| value.is_finite()) {
-                    return None;
-                }
+                let matrix = matrix.values();
                 value.kind = 1;
                 for row in 0..4 {
                     for column in 0..4 {
-                        value.matrix[column][row] = matrix.values[row * 5 + column];
+                        value.matrix[column][row] = matrix[row * 5 + column];
                     }
-                    value.offset[row] = matrix.values[row * 5 + 4];
+                    value.offset[row] = matrix[row * 5 + 4];
                 }
             }
             ColorFilter::SrgbToLinearGamma => {
@@ -78,9 +76,8 @@ impl ImageSourceFilter {
                 value.kind = 2;
                 value.mode = 1;
             }
-            _ => return None,
         }
-        Some(Self(value))
+        Self(value)
     }
 
     /// Combines an interpolated premultiplied image sample (the source) with

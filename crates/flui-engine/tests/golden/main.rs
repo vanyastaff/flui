@@ -22,8 +22,8 @@ use flui_layer::{
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, DrawOp, FontCollection, TextContext, TextPainter,
     paint::{
-        BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, Image, ImageFilter, ImageRepeat,
-        MaskFilter, Paint, Path, PointMode, Shader, StrokeCap, StrokeJoin, TileMode,
+        BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, Image, ImageFilter,
+        ImageRepeat, MaskFilter, Paint, Path, PointMode, Shader, StrokeCap, StrokeJoin, TileMode,
     },
     scene3d::{
         Camera3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
@@ -202,7 +202,7 @@ fn backdrop_blur_scene() -> Scene {
     builder.add_picture(background.finish());
     builder.push_clip_rrect(RRect::from_rect_circular(panel, 14.0), Clip::AntiAlias);
     builder.push(BackdropFilterLayer::new(
-        ImageFilter::blur(13.0),
+        ImageFilter::blur(FilterLength::new(13.0)),
         BlendMode::SrcOver,
         panel,
     ));
@@ -466,11 +466,11 @@ fn images_and_filters_scene() -> Scene {
 
     builder.push_clip_rect(Rect::from_xywh(8.0, 96.0, 240.0, 56.0), Clip::HardEdge);
 
-    builder.push_image_filter(ImageFilter::dilate(2.0));
+    builder.push_image_filter(ImageFilter::dilate(FilterLength::new(2.0)));
     builder.add_picture(cross_picture(16.0, 104.0, Color::rgb(220, 60, 60)));
     builder.pop();
 
-    builder.push_image_filter(ImageFilter::erode(1.5));
+    builder.push_image_filter(ImageFilter::erode(FilterLength::new(1.5)));
     builder.add_picture(cross_picture(72.0, 104.0, Color::rgb(40, 140, 220)));
     builder.pop();
 
@@ -479,7 +479,7 @@ fn images_and_filters_scene() -> Scene {
     builder.pop();
 
     builder.push_image_filter(ImageFilter::Compose(vec![
-        ImageFilter::blur(2.0),
+        ImageFilter::blur(FilterLength::new(2.0)),
         ImageFilter::matrix(ColorMatrix::invert()),
     ]));
     builder.add_picture(cross_picture(184.0, 104.0, Color::rgb(230, 140, 30)));

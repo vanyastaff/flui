@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-11-24)
 - **Date:** 2026-11-24
-- **Superseded-by:** [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md) for §1 only, the `Compositing`
+- **Superseded-by:** [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md) for §1 only, the `Compositing`
   pass: `FramePass<Layout>::into_paint` hands the borrow to paint
 - **Related:** [ADR-0048](ADR-0048-frame-transaction-boundary.md) (a frame that unwinds leaves the
   presentation's owner in its `PipelineCell`, which this decision holds by a borrow instead of a

@@ -3,7 +3,7 @@
 use super::*;
 use flui_foundation::geometry::Point;
 use flui_painting::{
-    paint::{BlendMode, Paint, Path},
+    paint::{BlendMode, ColorMatrix, FilterAmount, Paint, Path},
     styling::Color,
 };
 
@@ -38,14 +38,6 @@ fn star() -> Path {
     path
 }
 
-fn identity_matrix() -> [f32; 20] {
-    let mut matrix = [0.0; 20];
-    for row in 0..4 {
-        matrix[row * 5 + row] = 1.0;
-    }
-    matrix
-}
-
 /// The filter chain both siblings record: a blur, a dilation and a colour
 /// matrix.
 fn chain() -> ImageFilterSpec {
@@ -59,7 +51,7 @@ fn chain() -> ImageFilterSpec {
             radius: [2.0; 2],
             op: MorphOp::Dilate,
         },
-        ImageFilterPass::ColorMatrix(identity_matrix()),
+        ImageFilterPass::ColorMatrix(ColorMatrix::identity()),
     ])
 }
 
@@ -438,7 +430,7 @@ fn a_layer_filter_chain_binds_two_textures_of_its_size() {
     let attachment = builder.import_attachment("Frame Attachment");
     let content = builder.filter_input((40, 40));
     let filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        LayerFilter::ColorMatrix(identity_matrix()),
+        LayerFilter::ColorMatrix(ColorMatrix::identity()),
         LayerFilter::Mode {
             color: [1.0, 0.0, 0.0, 0.5],
             blend_mode: BlendMode::Multiply,
@@ -460,7 +452,7 @@ fn a_layer_filter_chain_binds_two_textures_of_its_size() {
     let content = builder.filter_input((40, 40));
     let mut long_filters: crate::record::command_ir::LayerFilterChain = smallvec::SmallVec::new();
     for _ in 0..17 {
-        long_filters.push(LayerFilter::ColorMatrix(identity_matrix()));
+        long_filters.push(LayerFilter::ColorMatrix(ColorMatrix::identity()));
     }
     let stage = builder.layer_chain(content, &long_filters, (40, 40), attachment);
     frame
@@ -513,7 +505,7 @@ fn grouped_backdrop(
     painter
         .record_backdrop_filter(
             bounds,
-            &flui_painting::paint::ImageFilter::blur(3.0),
+            &flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Some(group),
         )
@@ -671,7 +663,9 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
         painter
             .record_backdrop_filter(
                 Rect::from_xywh(18.0, 18.0, 33.0, 33.0),
-                &flui_painting::paint::ImageFilter::blur(3.0),
+                &flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
+                    3.0,
+                )),
                 BlendMode::SrcOver,
                 None,
             )
@@ -826,12 +820,12 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
     src_painter.release_frame_graph_for_test();
 
     // 3. Per-pixel filters that keep transparent black transparent size to 24x24.
-    let mut sepia = identity_matrix();
+    let mut sepia = *ColorMatrix::identity().values();
     sepia[0] = 0.393;
     sepia[1] = 0.769;
     sepia[2] = 0.189;
     for filter in [
-        ColorFilter::Matrix(ColorMatrix { values: sepia }),
+        ColorFilter::Matrix(ColorMatrix::new(sepia)),
         ColorFilter::Mode {
             color: Color::rgba(255, 128, 0, 200),
             blend_mode: BlendMode::SrcIn,
@@ -862,7 +856,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
     }
     let transparent_preserving_lut = ColorLut::try_from_1d_rgba8(lut_bytes).expect("valid 1D LUT");
     for img_filter in [
-        ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.1)),
+        ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.1))),
         ImageFilter::ColorLut(transparent_preserving_lut),
     ] {
         let mut tree = LayerTree::new(Layer::from(ImageFilterLayer::new(img_filter.clone())));
@@ -880,12 +874,10 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
     }
 
     // 4. Per-pixel filters that turn transparent black visible keep the full 4K region.
-    let mut alpha_offset = identity_matrix();
+    let mut alpha_offset = *ColorMatrix::identity().values();
     alpha_offset[19] = 0.25;
     for modifying in [
-        ColorFilter::Matrix(ColorMatrix {
-            values: alpha_offset,
-        }),
+        ColorFilter::Matrix(ColorMatrix::new(alpha_offset)),
         ColorFilter::Mode {
             color: Color::rgba(10, 20, 30, 128),
             blend_mode: BlendMode::SrcOver,
@@ -911,7 +903,7 @@ fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() 
     use flui_layer::{ImageFilterLayer, Layer, LayerTree, PictureLayer, Scene};
     use flui_painting::{
         Canvas,
-        paint::{ImageFilter, ImageSampling, ImageTransform},
+        paint::{FilterLength, ImageFilter, ImageSampling, ImageTransform},
     };
 
     let damage = Rect::from_xywh(100.0, 100.0, 80.0, 80.0);
@@ -923,7 +915,9 @@ fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() 
         Rect::from_xywh(120.0, 120.0, 24.0, 24.0),
         &Paint::fill(Color::RED),
     );
-    let mut blur_tree = LayerTree::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(4.0))));
+    let mut blur_tree = LayerTree::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(
+        FilterLength::new(4.0),
+    ))));
     blur_tree.push_child(
         blur_tree.root(),
         Layer::from(PictureLayer::new(small.finish())),
@@ -961,8 +955,10 @@ fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() 
             transform: translate,
             sampling: ImageSampling::Linear,
         },
-        ImageFilter::Dilate { radius: 3.0 },
-        ImageFilter::blur(4.0),
+        ImageFilter::Dilate {
+            radius: FilterLength::new(3.0),
+        },
+        ImageFilter::blur(FilterLength::new(4.0)),
     ]);
     let mut composed_tree = LayerTree::new(Layer::from(ImageFilterLayer::new(composed)));
     composed_tree.push_child(
