@@ -1,11 +1,13 @@
 //! `flui test`: cargo builds the project's test programs, and each test runs in a process of its
 //! own, those that failed last time first.
 
+mod app_sources;
 mod built_of;
-mod covered;
+mod coverage;
 mod harness_args;
 mod harness_report;
 mod host_runner;
+mod instrumented;
 mod junit;
 mod last_failed;
 mod narration;
@@ -15,6 +17,7 @@ mod pool;
 mod programs;
 mod run;
 mod sources;
+mod up_to_date;
 mod watch;
 
 use std::ffi::OsString;
@@ -28,7 +31,7 @@ use crate::interrupt::{self, Stop};
 use crate::runner::CargoCommand;
 use crate::ui;
 use console::style;
-use covered::Covered;
+use coverage::Coverage;
 use harness_args::HarnessArgs;
 use harness_report::Totals;
 use last_failed::TestName;
@@ -36,7 +39,9 @@ use programs::{Project, Scope};
 use run::Run;
 use serde::Serialize;
 use serde_json::json;
+use up_to_date::UpToDate;
 
+pub(crate) use instrumented::stand_in_for_the_compiler;
 pub(crate) use programs::{COLLECT_VARIABLE, collect};
 
 /// The variable that names the root a scenario tester writes the capture of a failed step under
@@ -80,6 +85,27 @@ pub(crate) struct TestOptions {
     pub(crate) watch: bool,
     /// The file the run is reported to as JUnit's XML.
     pub(crate) junit: Option<PathBuf>,
+    /// Count the lines of the project the tests run.
+    pub(crate) coverage: Option<CoverageReport>,
+}
+
+/// Where the lines the tests run are reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CoverageReport {
+    /// In the directory cargo builds into.
+    WithTheBuild,
+    To(PathBuf),
+}
+
+impl From<OsString> for CoverageReport {
+    /// The report `--coverage=FILE` names; no name is that of `--coverage` alone.
+    fn from(file: OsString) -> Self {
+        if file.is_empty() {
+            Self::WithTheBuild
+        } else {
+            Self::To(file.into())
+        }
+    }
 }
 
 /// One part of the tests, so several machines run all of them: `2/3` is the second of three.
@@ -125,8 +151,12 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
     if args.asks {
         return ask(options, args, &Project::at(directory)?, scope);
     }
-    if let Some(report) = &options.junit {
-        junit::remove_earlier(report)?;
+    let coverage = match &options.coverage {
+        Some(CoverageReport::To(file)) => Some(file),
+        _ => None,
+    };
+    for report in options.junit.iter().chain(coverage) {
+        remove_earlier(report)?;
     }
     interrupt::listen();
     ui::intro(style(" flui test ").on_yellow().black())?;
@@ -149,7 +179,16 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
         (project, revision.join().unwrap_or_default())
     });
     let project = project?;
-    let told = request.run(&project, revision.as_ref(), &Stop::default(), None);
+    let coverage = options.coverage.as_ref();
+    let coverage = coverage
+        .map(|report| Coverage::try_of(&project, report))
+        .transpose()?;
+    let of = Of {
+        project: &project,
+        revision: revision.as_ref(),
+        coverage: coverage.as_ref(),
+    };
+    let told = request.run(of, &Stop::default(), None);
     match &told.end {
         Ok(()) if told.passed == 0 => ui::outro("No test ran")?,
         Ok(()) => ui::outro(style("All tests passed").green())?,
@@ -159,9 +198,27 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
             ui::outro_cancel("No test ran")?;
         }
         Err(CliError::TestsNotBuilt) => ui::outro_cancel("The tests do not build")?,
-        Err(_) => ui::outro_cancel("Tests failed")?,
+        Err(CliError::TestsFailed) => ui::outro_cancel("Tests failed")?,
+        Err(_) => ui::outro_cancel("The run failed")?,
     }
     told.end
+}
+
+/// Removes the report of an earlier run: a run that comes to no end would leave it as its own.
+///
+/// # Errors
+///
+/// When it cannot be removed, as the new one could not be written either.
+fn remove_earlier(file: &Path) -> CliResult<()> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(CliError::command_failed(
+                format!("failed to replace the report {}: {error}", file.display()),
+                None,
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The tests a user asked for.
@@ -170,6 +227,16 @@ struct Request<'a> {
     options: &'a TestOptions,
     args: HarnessArgs,
     scope: Scope,
+}
+
+/// What a run is of.
+#[derive(Debug, Clone, Copy)]
+struct Of<'a> {
+    project: &'a Project,
+    /// What its tree is at.
+    revision: Option<&'a Revision>,
+    /// What reports the lines the tests run.
+    coverage: Option<&'a Coverage<'a>>,
 }
 
 /// What came of one run.
@@ -182,15 +249,14 @@ struct Told {
 }
 
 impl Request<'_> {
-    /// Runs the tests of `project`, whose tree is at `revision`, until `stop`: all of them, or in a
-    /// watch those `covered` does not hold.
-    fn run(
-        &self,
-        project: &Project,
-        revision: Option<&Revision>,
-        stop: &Stop,
-        covered: Option<&mut Covered>,
-    ) -> Told {
+    /// Runs the tests of a project until `stop`: all of them, or in a watch those `up_to_date` does
+    /// not hold.
+    fn run(&self, of: Of<'_>, stop: &Stop, up_to_date: Option<&mut UpToDate>) -> Told {
+        let Of {
+            project,
+            revision,
+            coverage,
+        } = of;
         let options = self.options;
         // A root the caller set wins; otherwise the root is the project's, named for its commit.
         let (root, is_set) = match std::env::var_os(CAPTURE_ROOT) {
@@ -201,7 +267,7 @@ impl Request<'_> {
             "test.start",
             &json!({ "captures": root.to_string_lossy(), "every_step": options.capture }),
         );
-        if covered.is_none() {
+        if up_to_date.is_none() {
             let _ = ui::info(format!("Captures: {}", style(root.display()).cyan()));
         }
         let cargo = || {
@@ -212,12 +278,18 @@ impl Request<'_> {
             if options.capture {
                 cargo = cargo.env(CAPTURE_EVERY, "1");
             }
-            cargo
+            match coverage {
+                Some(coverage) => coverage.counted(cargo),
+                None => cargo,
+            }
         };
 
         let mut run = Run::new(project, options, &self.args, stop);
-        if let Some(covered) = covered {
-            run = run.after(covered);
+        if let Some(up_to_date) = up_to_date {
+            run = run.after(up_to_date);
+        }
+        if let Some(coverage) = coverage {
+            run = run.reporting_to(coverage);
         }
         let mut end = run.execute(self.scope, &cargo);
         if let Some(file) = &options.junit
@@ -264,10 +336,11 @@ fn cargo_test(options: &TestOptions) -> CargoCommand {
 /// Has the harness say what it is asked for, its list or its help, as `cargo test` does.
 fn ask(options: &TestOptions, args: HarnessArgs, project: &Project, scope: Scope) -> CliResult<()> {
     let is_of_a_run = options.failed || options.shard.is_some() || options.watch;
-    if ui::is_json() || is_of_a_run || options.junit.is_some() {
+    let has_a_report = options.junit.is_some() || options.coverage.is_some();
+    if ui::is_json() || is_of_a_run || has_a_report {
         return Err(CliError::Usage(
             "the harness answers `--list` and `--help` as text and of every test: they go without \
-             `--json`, `--failed`, `--shard`, `--watch` and `--junit`"
+             `--json`, `--failed`, `--shard`, `--watch`, `--junit` and `--coverage`"
                 .to_owned(),
         ));
     }

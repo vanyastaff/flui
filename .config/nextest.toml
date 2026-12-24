@@ -62,7 +62,8 @@ setup = 'build-hot-reload-fixture'
 # Nested-cargo tests: each runs a real `cargo` of its own on a project it
 # generates. The trybuild suites push every compile_fail case through rustc;
 # the flui-cli template tests (`cli_create::generated_*`) build or test a
-# generated project; `flui::facade_it`'s `facade_consumer` module checks external consumer
+# generated project, and those of `flui test --coverage` that count (`cli_test_coverage::counted_*`)
+# need the component `llvm-tools`; `flui::facade_it`'s `facade_consumer` module checks external consumer
 # crates against the facade; `ios_cargo_artifact_fixtures` drives the iOS
 # builder's real `cargo` over 14 generated fixtures. They own the run's wall-clock: in a cold local
 # run of the whole suite 21 of them took 83-305 s each (2026-09-22, e9a5456d, jobs=6),
@@ -182,7 +183,7 @@ priority = 100
 test-group = 'trybuild'
 
 [[profile.default.overrides]]
-filter = '(binary_id(flui-cli::cli_it) & test(/^cli_create::generated_/)) | (binary_id(flui::facade_it) & test(/^facade_consumer::/)) | (binary_id(flui-cli::bin/flui) & test(=build::tests::ios_artifacts::ios_cargo_artifact_fixtures))'
+filter = '(binary_id(flui-cli::cli_it) & test(/^cli_(create::generated|test_coverage::counted)_/)) | (binary_id(flui::facade_it) & test(/^facade_consumer::/)) | (binary_id(flui-cli::bin/flui) & test(=build::tests::ios_artifacts::ios_cargo_artifact_fixtures))'
 slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'

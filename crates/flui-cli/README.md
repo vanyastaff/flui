@@ -99,7 +99,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
-| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
+| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches, `--coverage` tells the lines no test ran. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
@@ -636,6 +636,7 @@ flui test --shard 1/3           # the first of three parts, one per machine
 flui test cart -- --nocapture   # what follows `--` goes to the test harness
 flui test --watch               # after each save, the tests it reaches; key a runs all, q ends
 flui test --junit report.xml    # the run as JUnit's XML too, for a CI service
+flui test --coverage            # which lines of the project no test ran
 ```
 
 - A test that hangs is stopped at its limit with the processes it started, and the rest go on. One
@@ -664,6 +665,41 @@ flui test --junit report.xml    # the run as JUnit's XML too, for a CI service
   stopped, holds an `<error>`, so that no CI service shows it as a pass. The report of an earlier run
   is removed at the start.
 
+### Lines no test runs
+
+`flui test --coverage` tells how many of the project's lines the tests ran, and in which files the
+others are:
+
+```text
+◇  The tests ran 75.0% of the app's 24 lines
+│   85.7%  src/lib.rs   13-15
+│    0.0%  src/main.rs  3-5
+│  Report: /home/me/counter/target/flui-coverage/lcov.info
+```
+
+The report is in the format of `lcov`, which editors and coverage services read. It names files from
+the root of the workspace; `--coverage=FILE` writes it elsewhere.
+
+- It needs the toolchain's own LLVM tools: `rustup component add llvm-tools`. `LLVM_PROFDATA` and
+  `LLVM_COV` name others.
+- The packages of the workspace are built to count, beside their ordinary build. What they depend
+  on, FLUI included, is not built again, and is not in the report. Until the next build the
+  project's program in `target/debug` is the one that counts: started by hand, it writes a
+  `.profraw` file where it runs. A profile's `lto` is off for the run, so where `--release` sets
+  one, what the packages depend on is built for it once.
+- A file that no test comes near is in the report with none of its lines run.
+- What a program that a test starts runs is counted, where the program is the project's.
+- Code for tests alone is left out: what is under `#[cfg(test)]` or `#[test]`, the modules declared
+  so, and the files in `tests/`. So is what a build script writes into cargo's directory.
+- Documentation examples run and are not counted. A procedural macro counts where its own package's
+  tests run it, not where the compiler does. A test that aborts, or is stopped at its limit, counts
+  nothing, since the counts are written as a process ends.
+- With a filter, `--unit`, `--shard` or `--failed` the lines are those of the tests that ran. A run
+  with failed tests reports too, and keeps its exit code; that of a report that cannot be written is
+  1 where the tests passed.
+- `--json` tells `test.coverage`, with the lines of each file that did not run.
+- Tests for another target (`build.target`) are refused.
+
 ### Running tests as you edit
 
 `flui test --watch` runs every test, then waits. A save builds the tests, and those of the programs
@@ -689,7 +725,7 @@ filter and the other options hold for each run.
 - Without a terminal it takes no keys, nor on Windows, where Ctrl-C ends it.
 - `--json` tells `test.watch` when it waits and `test.change` when a save starts a run.
 - The tests for another target (`build.target`) all run after each save, since cargo runs them.
-- It goes with neither `--failed`, `--shard` nor `--junit`.
+- It goes with neither `--failed`, `--shard`, `--junit` nor `--coverage`.
 
 ## Building
 
@@ -1083,7 +1119,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
-| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
+| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
 | `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
 | `drive.answer {method, result, file?}` (`file`: where a screenshot went), `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
