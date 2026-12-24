@@ -812,14 +812,16 @@ mod tests {
         let stranger = tree.insert_box(make_leaf());
 
         let lease = tree.lease();
-        assert!(lease.parent(child) == Some(root));
-        assert!(
-            lease.parent(grandchild) != Some(root),
+        assert_eq!(lease.parent(child), Some(root));
+        assert_ne!(
+            lease.parent(grandchild),
+            Some(root),
             "a grandchild is not a child"
         );
-        assert!(lease.parent(stranger) != Some(root));
-        assert!(
-            lease.parent(root) != Some(child),
+        assert_ne!(lease.parent(stranger), Some(root));
+        assert_ne!(
+            lease.parent(root),
+            Some(child),
             "a parent is not its child's child"
         );
 
@@ -829,8 +831,9 @@ mod tests {
             Some(EnterRefusal::InFlight),
             "a second enter is refused"
         );
-        assert!(
-            lease.parent(grandchild) == Some(child),
+        assert_eq!(
+            lease.parent(grandchild),
+            Some(child),
             "headers read while the node is entered"
         );
         drop(entered);
@@ -886,8 +889,8 @@ mod tests {
         let _ = tree.set_children(b, &[moved]);
 
         let lease = tree.lease();
-        assert!(lease.parent(moved) == Some(b));
-        assert!(lease.parent(moved) != Some(a));
+        assert_eq!(lease.parent(moved), Some(b));
+        assert_ne!(lease.parent(moved), Some(a));
     }
 
     #[test]
@@ -906,9 +909,9 @@ mod tests {
             Some(EnterRefusal::Missing),
             "the old id fails resolution"
         );
-        assert!(lease.parent(child) != Some(root));
+        assert_ne!(lease.parent(child), Some(root));
         assert!(lease.enter(reused).is_ok());
-        assert!(lease.parent(reused) == Some(root));
+        assert_eq!(lease.parent(reused), Some(root));
     }
 
     #[test]
@@ -930,7 +933,7 @@ mod tests {
             Some(EnterRefusal::Missing),
             "the last id names no node and claims nothing"
         );
-        assert!(lease.parent(last) != Some(parent));
+        assert_ne!(lease.parent(last), Some(parent));
         assert_eq!(
             lease.enter(last).err(),
             Some(EnterRefusal::Missing),

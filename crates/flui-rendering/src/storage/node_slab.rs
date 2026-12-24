@@ -583,7 +583,6 @@ mod tests {
         let mut held = lease.enter(a).expect("BUG: a is live");
         let _live: &mut RenderNode = held.node_mut();
         assert_eq!(lease.parent(b), Some(a));
-        assert!(lease.parent(b) == Some(a));
         assert_eq!(lease.enter(a).err(), Some(EnterRefusal::InFlight));
         drop(held);
     }
@@ -624,7 +623,6 @@ mod tests {
             let lease = slab.lease();
             assert_eq!(lease.enter(last).err(), Some(EnterRefusal::Missing));
             assert_eq!(lease.parent(last), None);
-            assert!(lease.parent(last) != Some(parent));
         }
         slab.slots[last.index() as usize].parent.set(None);
 

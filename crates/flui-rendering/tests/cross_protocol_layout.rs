@@ -186,11 +186,14 @@ pub(crate) fn cross_protocol_layout_sliver_child_on_box_child_returns_zero_and_p
     );
 }
 
+/// What a sliver child answers of its last layout.
+type Settled = Option<(SliverConstraints, SliverGeometry)>;
+
 /// Asks for its sliver child's last layout before it lays the child out, which it does only
 /// without an answer, and records both answers of each pass.
 #[derive(Debug)]
 struct AsksBeforeLayout {
-    answers: Rc<RefCell<Vec<[Option<(SliverConstraints, SliverGeometry)>; 2]>>>,
+    answers: Rc<RefCell<Vec<[Settled; 2]>>>,
 }
 
 impl flui_foundation::inspect::Inspect for AsksBeforeLayout {
