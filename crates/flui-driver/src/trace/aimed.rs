@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 use super::format::CommandRow;
 use super::handles::WireSchema;
+use super::reader::Trace;
+use super::step::Step;
 
 /// The elements a call to `method` with `params` acts on by their handles, each with the place of
 /// its target in `params`, as a JSON pointer.
@@ -42,7 +44,7 @@ pub(crate) fn window(
     })
 }
 
-/// The element `target` names by its handle.
+/// The element that `target`, or the answer of an act, names by its handle.
 fn element(target: &Value) -> Option<ElementRef> {
     target.get("element")?.as_str()?.parse().ok()
 }
@@ -69,5 +71,20 @@ impl CommandRow {
             }
         }
         params
+    }
+}
+
+impl Trace {
+    /// The element `step` was about: the one its answer says it found, or else the one the command
+    /// names by its handle. None for a command of a window, and for a locator that found none.
+    #[must_use]
+    pub fn element_of(&self, step: &Step<'_>) -> Option<ElementRef> {
+        let CommandRow { method, params, .. } = step.command;
+        let answer = step.result.and_then(|result| result.ok.as_ref());
+        answer.and_then(element).or_else(|| {
+            let schema = WireSchema::of_the_protocol();
+            let named = elements(schema, method, params).into_iter().next()?;
+            Some(named.1)
+        })
     }
 }

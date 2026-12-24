@@ -801,8 +801,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   `flui_driver::Driver`'s: `Driver::observe` for a row an
   observer may call, `Driver::attach` for the rest. A call that would only set,
   make or release a hold is refused before it is sent, since the hold ends with
-  the connection (ADR-0421 §7), unless a drive session keeps one. `drive::answer` reads each answer as its method's
-  output type and says whether the check it answers passed; one it cannot read
+  the connection (ADR-0421 §7), unless a drive session keeps one. `flui_driver::rows::unmet` reads each answer as its
+  method's output type and says whether the check it answers passed; one it cannot read
   passes nothing. Elements are printed as the driver writes them (`Row::text`), with no budget. A Ctrl-C
   withdraws the call (`interrupt::for_calls`, `Driver::interruptible`, ADR-0421 §4); the command says
   whether it had begun and exits 130, also when the answer crossed it.

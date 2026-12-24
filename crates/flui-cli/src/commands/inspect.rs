@@ -1,8 +1,9 @@
-//! `flui inspect`: open the inspector's window beside a running app.
+//! `flui inspect`: open the inspector's window beside a running app, or with a trace of a session.
 //!
 //! The inspector (`tools/flui-inspector`) is a FLUI application, so it is built from the sources of
 //! the FLUI that the project depends on: it then speaks the protocol of the project's app.
 
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,14 +22,38 @@ pub(crate) struct InspectArgs {
     /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
     #[arg(long, value_name = "FILE")]
     session: Option<PathBuf>,
+
+    /// Go through the steps of this trace in place of a running app: the window before and after
+    /// each, and what the step changed
+    #[arg(long, value_name = "DIR", conflicts_with = "session")]
+    trace: Option<PathBuf>,
 }
 
 /// Builds the inspector and shows it until its window is closed.
 pub(crate) fn execute(args: &InspectArgs) -> CliResult<()> {
-    // An app that is not there is said before minutes of compiling, not after.
+    // What is not there is said before minutes of compiling, not after.
+    if let Some(dir) = &args.trace {
+        super::drive::trace::open(dir)?;
+        let dir = std::path::absolute(dir).context("no working directory")?;
+        return show("--trace", dir.as_os_str(), None);
+    }
     let app = crate::agent::find(args.session.as_deref())?;
-    let inspector = Inspector::of_project(Path::new("."))?;
+    let file = Credentials::file(args.session.as_deref())
+        .map(std::path::absolute)
+        .transpose()
+        .context("no working directory")?;
+    // A file is read anew by the inspector as the app is started again. What the environment names
+    // is not told on the command line, which every user of the machine can read.
+    match file {
+        Some(file) => show("--session", file.as_os_str(), None),
+        None => show("--session", OsStr::new("-"), Some(&app)),
+    }
+}
 
+/// Builds the inspector of the project around the working directory and shows it with the `value` of
+/// its option `flag`; `told` is what it reads from its standard input.
+fn show(flag: &str, value: &OsStr, told: Option<&Credentials>) -> CliResult<()> {
+    let inspector = Inspector::of_project(Path::new("."))?;
     let mut command = Command::new("cargo");
     command
         .args(["run", "--manifest-path"])
@@ -43,25 +68,17 @@ pub(crate) fn execute(args: &InspectArgs) -> CliResult<()> {
     if inspector.is_locked {
         command.arg("--locked");
     }
-    command.args(["--", "--session"]);
-    // A file is read anew by the inspector as the app is started again.
-    let file = Credentials::file(args.session.as_deref())
-        .map(std::path::absolute)
-        .transpose()
-        .context("no working directory")?;
-    if let Some(file) = &file {
-        command.arg(file);
-    } else {
-        // Not on the command line, which every user of the machine can read.
-        command.arg("-").stdin(Stdio::piped());
+    command.args(["--", flag]).arg(value);
+    if told.is_some() {
+        command.stdin(Stdio::piped());
     }
     ui::step("Opening the inspector; the first time builds it")?;
     ui::debug(format!("running: {command:?}"));
     let mut child = command.spawn().context("cargo did not start")?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let session = serde_json::to_vec(&app).context("the session is no JSON")?;
+    if let Some((mut stdin, told)) = child.stdin.take().zip(told) {
+        let told = serde_json::to_vec(told).context("the session is no JSON")?;
         // An inspector that ended before it read this has said why.
-        let _ = stdin.write_all(&session);
+        let _ = stdin.write_all(&told);
     }
     let status = child.wait().context("the inspector was lost")?;
     if status.success() {

@@ -39,7 +39,7 @@
 | FD15 | iOS Simulator lane | partly | `crates/flui-driver/tests/ios_simulator_lane.rs`, and the tree read against DeviceHub's recorded windows (`ios_simulator_recorded`, Xcode 27.1); `ios_simulator::the_ios_roles_scenario_runs_through_the_simulators_window` and `ios_simulator::the_ios_accessibility_scenario_runs_through_the_simulators_window` passed on DeviceHub (2026-12-23); sends no input (no go on the HID spike), and Simulator.app's runs and recordings are owed: `docs/gaps.md` |
 | FD16 | Linux lanes (X11, Wayland) | done | `crates/flui-driver/tests/x11_lane.rs`, `wayland_lane.rs`; device runs: `docs/gaps.md` |
 | FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) and §5 (run identity) built, the handles of the front ends as ADR-0502 has them; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), `flui drive session` (`src/agent/drive_session.rs`) without `launch`, and `flui drive trace codegen` and `replay` (`src/commands/drive/trace.rs`) without `pack`; `flui mcp` serves the adapter (`crates/flui-driver/src/mcp.rs`, `tests/mcp.rs`), whose missing parts `docs/gaps.md` lists under ADR-0421; R16's `boxes` waits for a node's bounds in the window's points, which are surface pixels now |
-| FD18 | Inspector app and `flui inspect` | partly | `tools/flui-inspector/tests/inspecting.rs`, `crates/flui-cli/tests/cli_inspect.rs`; the trace player is missing |
+| FD18 | Inspector app and `flui inspect` | done | `tools/flui-inspector/tests/inspecting.rs`, `tools/flui-inspector/tests/playing.rs`, `crates/flui-cli/tests/cli_inspect.rs` |
 | FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
 | FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `audit.alternatives` in the driver and the `a11y-audit` scenario are missing |
@@ -188,23 +188,6 @@ graph LR
   6. The performance overlay's live state has no read; `app.config` answers what was
      configured. With the `overlay` rows. (third read 16)
 
-### FD18. Inspector
-
-- **Changes:** `tools/flui-inspector`, a FLUI app with material widgets, built on `flui-driver`:
-  - linked tree panes for semantics, widgets, render and layers;
-  - a presented-frame view with pick and highlight;
-  - a properties pane;
-  - a timeline of frames, journal entries and arena decisions;
-  - a trace player.
-
-  `flui inspect` launches it. `docs/testing.md` documents the CLI as the fallback when FLUI itself is
-  broken.
-- **Built:** the panes, the picture with pick and highlight, the timeline, `flui inspect` and the
-  documents.
-- **Left:** the trace player over `flui_driver::trace`.
-- **Done when:** its own scenario suite covers picking a node, linking trees and scrubbing a trace.
-  It runs headless: the inspector draws with FLUI alone, so what a host adds is the gallery's to test.
-
 ### FD19. Gallery suite, deletions, docs (IC)
 
 - **Changes:**
@@ -324,7 +307,7 @@ graph LR
 
 - **Changes:**
   - `baseline.list|accept|reject` and `flui drive baselines review` (list-only under `CI`); the
-    inspector's Review view (built in FD18 on these methods);
+    inspector's Review view (added to the inspector of FD18 on these methods);
   - `report.write`: a self-contained `report.html` with inline assets under a size cap,
     `junit.xml` (`cannot_verify` as `skipped` with its reason, `flaky` marked), and
     `findings.sarif` with rule ids, node refs and creation sites where recorded;

@@ -291,22 +291,27 @@ fn native_streams_past_their_total_budget_are_refused_before_any_is_read() {
 }
 
 #[test]
-fn a_command_numbered_twice_is_refused() {
+fn a_command_whose_number_is_not_past_the_last_one_is_refused() {
     let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = root.path().join("twice.flui-trace");
+    let dir = root.path().join("numbers.flui-trace");
     std::fs::create_dir_all(&dir).expect("the directory");
-    let command = r#"{"command":{"seq":1,"t_ms":0,"method":"window.list","params":{}}}"#;
-    std::fs::write(
-        dir.join("trace.jsonl"),
-        format!("{NATIVE_HEADER}\n{command}\n{command}\n"),
-    )
-    .expect("the rows");
-    let refused = Trace::open(&dir).expect_err("two commands numbered 1");
-    let Error::Unreadable { message, line, .. } = &refused else {
-        panic!("{refused:?}");
-    };
-    assert!(message.contains("second command numbered 1"), "{message}");
-    assert_eq!(*line, Some(3));
+    for (first, second) in [(1, 1), (5, 3)] {
+        let [first_row, second_row] = [first, second].map(|seq| {
+            serde_json::json!({ "command": { "seq": seq, "t_ms": 0, "method": "window.list", "params": {} } })
+        });
+        std::fs::write(
+            dir.join("trace.jsonl"),
+            format!("{NATIVE_HEADER}\n{first_row}\n{second_row}\n"),
+        )
+        .expect("the rows");
+        let refused = Trace::open(&dir).expect_err("the numbers do not grow");
+        let Error::Unreadable { message, line, .. } = &refused else {
+            panic!("{refused:?}");
+        };
+        let why = format!("a command numbered {second} after {first}");
+        assert!(message.contains(&why), "{message}");
+        assert_eq!(*line, Some(3));
+    }
 }
 
 #[test]

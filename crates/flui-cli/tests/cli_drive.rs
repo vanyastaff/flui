@@ -441,7 +441,7 @@ fn a_reload_is_asked_of_the_run_that_builds_the_app() {
     assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
     let said = events(&output);
     assert_eq!(said[0]["event"], "drive.answer");
-    assert_eq!(said[1]["message"], "the build failed; the errors are above");
+    assert_eq!(said[1]["message"], "the build failed");
 
     let refused = reload();
     let mut peer = Peer::serving(&run, &["app.reload"]);

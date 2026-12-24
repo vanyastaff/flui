@@ -92,7 +92,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui run` | Build and run with hot reload; hot-keys while running. |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. See [From the command line](#from-the-command-line). |
-| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click. See [Looking into a running app](#looking-into-a-running-app). |
+| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step. See [Looking into a running app](#looking-into-a-running-app). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
@@ -551,6 +551,20 @@ frames, and what the app tells a screen reader while the semantics are listed, u
 widget that was rebuilt and draws the same is read with the next frame. An app that was closed stays on
 the screen, and its next run is looked into by itself. A web page, a phone and an emulator are looked
 into the same way: the window is on this machine.
+
+`flui inspect --trace DIR` opens a trace in place of an app: the one that `flui drive session start
+--trace`, `flui mcp --traces` or a test left, here or on another machine. It starts at the first step that
+failed.
+
+- **The steps** on the left, each in words with how long it took and why it failed. "Readings" adds those
+  that only read the app, and "Elements" lists the elements of the window in their place.
+- **The window** in the middle as it was before the step or after it, the element the step was about
+  outlined. A trace holds the picture where it was recorded with `--keep-text` or `--keep-captures`; of
+  any other the boxes of the elements are drawn.
+- **The step** on the right: what the app answered, and a line for each element it changed, which leads to
+  that element.
+- **All the steps** at the bottom, as bars that are as high as the step was long, the failed ones in red. A
+  click, a drag or the arrow keys go through them, from before a step to after it and on to the next.
 
 The inspector is built from the FLUI sources the project depends on, so the first call takes as long as
 building an app, into `target/flui-inspector`. A FLUI from a registry has no sources of it. Where no

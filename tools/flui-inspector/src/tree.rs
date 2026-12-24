@@ -7,12 +7,12 @@
 
 use std::sync::Arc;
 
-use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect, LogicalSize};
 use flui_driver::protocol::inspect::{
     InspectHandle, InspectNode, InspectReading, InspectShown, InspectValue,
 };
 use flui_driver::protocol::session::Epoch;
-use flui_driver::protocol::tree::{ElementId, Node, Tree as Snapshot, WindowId};
+use flui_driver::protocol::tree::{ElementId, ElementRef, Node, Tree as Snapshot, WindowId};
 use rustc_hash::FxHashMap;
 
 /// One of the trees an app answers with.
@@ -64,7 +64,8 @@ pub(crate) enum Listed {
 /// own from the start, and so does the app once it is started again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Stage {
-    pub(crate) run: Epoch,
+    /// None for a trace, which is of one run.
+    pub(crate) run: Option<Epoch>,
     pub(crate) window: WindowId,
 }
 
@@ -96,6 +97,23 @@ pub(crate) struct Pick {
 }
 
 impl Pick {
+    /// `element` of the window that a trace holds.
+    pub(crate) const fn recorded(element: ElementRef) -> Self {
+        Self {
+            stage: Stage {
+                run: None,
+                window: element.window,
+            },
+            handle: Handle::Element(element.element),
+            object: None,
+        }
+    }
+
+    /// The window it is in.
+    pub(crate) const fn window(&self) -> WindowId {
+        self.stage.window
+    }
+
     /// Its name on its stage.
     pub(crate) const fn handle(&self) -> &Handle {
         &self.handle
@@ -340,6 +358,35 @@ impl Tree {
         )
     }
 
+    /// The accessibility tree of `snapshot`, which a trace holds of the window of `stage` with no other
+    /// tree beside it: a node says itself where it is, in pixels of which `scale` are one of the
+    /// window's, itself of `size`.
+    pub(crate) fn recorded(
+        stage: Stage,
+        snapshot: Snapshot,
+        size: LogicalSize,
+        scale: f64,
+    ) -> Self {
+        let nodes = snapshot.nodes.into_nodes_at_depths();
+        Self::planted(
+            stage,
+            nodes.zip(0..).map(|((depth, node), order)| {
+                let shown = node.surface_rect.map(|rect| {
+                    let rect = LogicalRect {
+                        x: f64::from(rect.x) / scale,
+                        y: f64::from(rect.y) / scale,
+                        width: f64::from(rect.width) / scale,
+                        height: f64::from(rect.height) / scale,
+                    };
+                    let mut shown = InspectShown::new(rect, order);
+                    shown.visible = in_window(rect, size);
+                    shown
+                });
+                (depth, announced(node, None, shown))
+            }),
+        )
+    }
+
     /// Where the window shows `object`, one of this render tree.
     fn shows(&self, object: Option<&InspectHandle>) -> Option<InspectShown> {
         self.get(&Handle::Inspected(object?.clone()))?.shown
@@ -450,6 +497,20 @@ fn holds(rect: &LogicalRect, point: LogicalPoint) -> bool {
         && point.y < rect.y + rect.height
 }
 
+/// The part of `rect` inside a window of `size`, where there is one.
+fn in_window(rect: LogicalRect, size: LogicalSize) -> Option<LogicalRect> {
+    let (left, top) = (rect.x.max(0.0), rect.y.max(0.0));
+    let right = (rect.x + rect.width).min(size.width);
+    let bottom = (rect.y + rect.height).min(size.height);
+    let part = LogicalRect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    };
+    (right > left && bottom > top).then_some(part)
+}
+
 /// Why the app gave none of a part that was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
@@ -494,6 +555,17 @@ pub(crate) struct Forest {
 }
 
 impl Forest {
+    /// The forest of a trace, `elements` alone: its nodes say themselves where they are, as render
+    /// objects do.
+    pub(crate) fn recorded(elements: Tree) -> Self {
+        let elements = Arc::new(elements);
+        Self {
+            widgets: Arc::new(Tree::empty(elements.stage)),
+            render: Arc::clone(&elements),
+            other: Some((TreeKind::Semantics, Ok(elements))),
+        }
+    }
+
     /// Where the nodes of its trees have their names.
     pub(crate) fn stage(&self) -> Stage {
         self.render.stage

@@ -2,3 +2,5 @@
 
 mod app;
 mod inspecting;
+mod playing;
+mod window;

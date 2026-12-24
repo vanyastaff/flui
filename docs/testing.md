@@ -1614,6 +1614,11 @@ frame marked. A click on one, or the arrow keys, tells what its build, layout an
 led to it: the input, what came of the gestures, and the app's code that ran, by file and line. The
 bars stand still under the pointer and while `Live` is off.
 
+**A session that failed, here or in CI.** `flui inspect --trace DIR` opens the trace it left at the step
+that failed: the window before the step and after it, what the step changed, and all the steps before it
+to go back through. It needs neither the app nor the machine it ran on. `flui drive trace show DIR` prints
+the same.
+
 The inspector is drawn by FLUI, so a defect of FLUI can break it as well. These read the same with
 none of FLUI's drawing:
 

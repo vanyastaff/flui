@@ -1585,6 +1585,37 @@ fn an_element_that_did_nothing_fails_the_step() {
     t.finish();
 }
 
+/// An error names what it is about as a person writes it, and never as its fields.
+#[test]
+fn an_error_says_in_words_what_it_was_about() {
+    use flui_protocol::wire::ActionName;
+    use flui_widgets::{ActionOutcome, Semantics};
+
+    let mut t = Tester::mount(
+        Semantics::new()
+            .label("Alice")
+            .on_click(|_| ActionOutcome::NotPerformed)
+            .child(SizedBox::new(80.0, 48.0)),
+    );
+    let alice = find::text("Alice");
+    let errors = [
+        t.try_semantics_action(&alice, ActionName::Invoke)
+            .expect_err("nothing was done"),
+        t.try_expect(&alice, matcher::value("Bob"))
+            .expect_err("it has no value"),
+    ];
+    let starts = [
+        "element \"Alice\" offers it and did not do it when asked",
+        "expected element \"Alice\" matches 1 element and element \"Alice\" has value \"Bob\": ",
+    ];
+    for (error, start) in errors.into_iter().zip(starts) {
+        let said = error.to_string();
+        assert!(said.starts_with(start), "{said}");
+        assert!(!said.contains("Locator {"), "{said}");
+    }
+    t.finish();
+}
+
 /// An audit in the middle of a test judges the frame shown by the rules it names: a named
 /// button of the minimum size passes and the report lists the rules that ran; a target under
 /// the minimum size is a finding of its rule, carried by the error with the whole report; a

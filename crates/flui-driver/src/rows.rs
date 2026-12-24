@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::trace::HANDLES;
 
 mod arguments;
+mod judgement;
 pub mod schema;
 mod text;
 
@@ -24,6 +25,7 @@ pub(crate) use arguments::COVERED_BY;
 #[cfg(all(feature = "mcp", any(unix, windows)))]
 pub(crate) use arguments::SINCE;
 pub use arguments::{Arguments, qualify_refusal};
+pub use judgement::{is_check, unmet};
 use schema::{Property, Shape};
 
 /// One method of the table.

@@ -351,7 +351,10 @@ mod tests {
             let window = WindowId::from_u64(1 << 32).expect("a window");
             let recording = RecordingNumber::new(NonZeroU32::MIN);
             let run = Epoch::try_new(|| Ok::<_, ()>(1)).expect("a run");
-            let mut timeline = Timeline::of(Stage { run, window });
+            let mut timeline = Timeline::of(Stage {
+                run: Some(run),
+                window,
+            });
             timeline.recording = GestureRecording::Runs(recording, Some(RECORDED_AS));
             Self {
                 window,

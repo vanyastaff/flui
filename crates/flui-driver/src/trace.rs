@@ -21,6 +21,7 @@
 
 mod aimed;
 mod codegen;
+mod difference;
 mod format;
 mod handles;
 mod lines;
@@ -29,11 +30,13 @@ pub mod native;
 mod reader;
 mod redact;
 mod replay;
+mod step;
 mod words;
 mod writer;
 
 pub use codegen::{CodegenOptions, codegen, is_test_name};
 pub(crate) use codegen::{TestLine, test_of_lines};
+pub use difference::{Difference, DifferenceLine, Sign};
 pub use format::{
     CommandRow, EndRow, EventRow, FORMAT_VERSION, Fidelity, GapReason, GapRow, Header, Positions,
     Privacy, ResultRow, Row, Shown, TraceError, TraceTarget, TraceWindow,
@@ -42,9 +45,10 @@ pub(crate) use handles::{HANDLES, WireSchema, kind_of};
 pub(crate) use look::acts;
 pub use reader::{
     MAX_NATIVE_INDEX_BYTES, MAX_NATIVE_STREAMS, MAX_NATIVE_TOTAL_BYTES, MAX_TRACE_BYTES,
-    MAX_TRACE_LINE, MAX_TRACE_ROWS, Step, Trace,
+    MAX_TRACE_LINE, MAX_TRACE_ROWS, Trace,
 };
 pub use redact::{ARGUMENT_FIELDS, KEY_FIELDS, NAMED_KEYS, TEXT_FIELDS};
 pub use replay::{Divergence, ReplayReport, Skipped, replay};
+pub use step::Step;
 pub(crate) use writer::TraceWriter;
 pub use writer::{DEFAULT_EVIDENCE_BUDGET, TraceMode, TraceOptions, TraceSummary};
