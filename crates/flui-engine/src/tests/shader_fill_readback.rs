@@ -64,8 +64,10 @@ fn flat_gradient(color: Color) -> Shader {
 }
 
 fn far_apart(a: &[u8], b: &[u8], by: u8) -> Vec<(usize, usize)> {
-    a.chunks_exact(4)
-        .zip(b.chunks_exact(4))
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
         .enumerate()
         .filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > by))
         .map(|(at, _)| (at % SIDE as usize, at / SIDE as usize))
@@ -182,7 +184,7 @@ fn fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups
     };
     let image = flat_image(Color::GREEN);
     let program = flat_program(Color::BLUE);
-    let mut list = |painter: &mut FramePainter| {
+    let list = |painter: &mut FramePainter| {
         painter.save();
         painter.clip_rrect(
             RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 48.0, 48.0), 12.0),
@@ -206,7 +208,7 @@ fn fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups
         }
         painter.restore();
     };
-    let (first, pixels) = frames.draw(&mut list);
+    let (first, pixels) = frames.draw(list);
     for y in [6, 18, 30, 42] {
         for (x, color) in [
             (8, Color::RED),
@@ -220,7 +222,7 @@ fn fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups
     assert_eq!(at(&pixels, 1, 1), [255; 4], "the clip cuts the corner");
     assert_eq!((first.render_passes, first.clip_masks), (1, 0), "{first:?}");
 
-    let (second, again) = frames.draw(&mut list);
+    let (second, again) = frames.draw(list);
     assert!(again == pixels, "the second frame draws what the first did");
     assert_eq!(
         (

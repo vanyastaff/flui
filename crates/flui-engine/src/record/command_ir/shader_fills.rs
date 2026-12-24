@@ -317,7 +317,6 @@ fn append_mesh<V: Copy>(
     indices: &[u32],
 ) -> Option<Range<u32>> {
     // Indices address the whole arena as `u32`; a mesh past that is refused, not wrapped.
-    const LIMIT: usize = u32::MAX as usize;
     let base = held_vertices.len();
     let start = held_indices.len();
     let end = start.saturating_add(indices.len());
@@ -325,11 +324,11 @@ fn append_mesh<V: Copy>(
         (vertices_named, base.saturating_add(vertices.len())),
         (indices_named, end),
     ] {
-        if requested > LIMIT {
+        if u32::try_from(requested).is_err() {
             budget.record_error(RecordError::Limit {
                 resource,
                 requested,
-                limit: LIMIT,
+                limit: u32::MAX as usize,
             });
             return None;
         }
