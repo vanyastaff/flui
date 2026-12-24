@@ -25,7 +25,7 @@ pub(super) struct Waits {
 }
 
 impl Waits {
-    /// The waits that tell `events` once the app was asked, and what they came to.
+    /// The waits that tell `events` as the app is asked, and what they came to.
     pub(super) fn new(events: SyncSender<Event>) -> Self {
         let (ends, ended) = mpsc::channel();
         Self {

@@ -130,7 +130,7 @@ fn a_wait_holds_up_no_call_after_it() {
 }
 
 /// The calls before a wait may be what makes it false: an agent that acts and then waits means the
-/// window as the act left it. Those after it are made once the app was asked to wait, and not while it
+/// window as the act left it. Those after it are made once the app is asked to wait, and not while it
 /// is only connected to.
 #[test]
 fn a_wait_is_asked_for_in_its_turn() {
@@ -241,6 +241,25 @@ fn a_wait_goes_over_the_connection_that_acts_where_it_is_the_only_one() {
     answered(&client, wait);
 }
 
+/// Such a wait whose app goes is made anew over a connection that reads: the seat of the next run is a
+/// person's to take.
+#[test]
+fn a_wait_that_lost_the_connection_that_acts_takes_no_seat() {
+    let full = ErrorObject::new(ErrorCode::Busy, "it serves as many as it takes");
+    let full = ScriptedAgent::start_refusing(full).expect("it binds its endpoint");
+    let (acts, held) = Held::app();
+    let mut client = Client::start(Grant::default(), vec![acts, full, app(|_, _| satisfied())]);
+    let tap = client.send("tools/call", &tap());
+    held.is_asked("element.tap");
+    held.answer(tapped());
+    answered(&client, tap);
+    let wait = client.send("tools/call", &wait());
+    held.is_asked("wait.until");
+    held.answer(Reply::Close);
+    answered(&client, wait);
+    assert_eq!(client.role_of(2), Some(ClientRole::Observer));
+}
+
 /// An app in `run` whose next wait ends by `reply`; and what it was asked for.
 fn once(run: Epoch, reply: Reply) -> (ScriptedAgent, Receiver<String>) {
     let (asks, asked) = mpsc::channel();
@@ -315,21 +334,28 @@ fn a_wait_that_finds_another_run_leaves_no_connection_to_the_one_before() {
 fn a_wait_made_anew_is_made_before_the_calls_after_it() {
     let ((waits, wait_ends), (acts, act), (again, anew)) = (Held::app(), Held::app(), Held::app());
     let mut client = Client::start(Grant::default(), vec![waits, acts, again]);
-    let wait = client.send("tools/call", &wait());
+    let wait = client.send("tools/call", &with_token(wait(), json!("wait")));
     wait_ends.is_asked("wait.until");
     let first = client.send("tools/call", &tap());
     act.is_asked("element.tap");
     let second = client.send("tools/call", &tap());
     wait_ends.answer(Reply::Close);
-    act.is_asked_nothing(&mut client);
+    // It waits for its turn again once the client is told that it is behind a call.
+    let is_behind = |line: &Value| {
+        let said = line["params"]["message"].as_str();
+        said.is_some_and(|said| said.starts_with("wait_until, behind element_tap"))
+    };
+    let mut lines = std::iter::repeat_with(|| client.answer());
+    assert!(lines.any(|line| is_behind(&line)));
     act.answer(tapped());
-    answered(&client, first);
+    assert!(lines.any(|line| line["id"] == first));
     anew.is_asked("wait.until");
     act.is_asked("element.tap");
     act.answer(tapped());
-    answered(&client, second);
+    assert!(lines.any(|line| line["id"] == second));
     anew.answer(satisfied());
-    answered(&client, wait);
+    let answer = lines.find(|line| line["id"] == wait);
+    assert_eq!(answer.expect("an answer")["result"]["isError"], false);
 }
 
 /// A server whose client leaves withdraws the waits, and answers one that ends soon.

@@ -293,9 +293,9 @@ impl<H: Host> Session<H> {
         } else {
             None
         };
-        let role = role.unwrap_or_else(|| self.role(row));
+        let mut role = role.unwrap_or_else(|| self.role(row));
         let asked = Instant::now();
-        let answer = self.call_as(role, row, arguments);
+        let answer = self.call_as(&mut role, row, arguments);
         self.give_up_a_lost_trace(role);
         let seat = self.seats.of(role);
         // `call` adds the time since.
@@ -417,16 +417,18 @@ impl<H: Host> Session<H> {
     /// Makes the call over the connection of `role`, opening it first where it is not open. One
     /// that broke is replaced, and the call goes again when it repeats, or when the app that
     /// answered was another run and did not look at it. A call meant for another run than the one
-    /// that answers is not sent.
-    fn call_as(&mut self, role: ClientRole, row: &Row, arguments: &Arguments) -> Outcome {
+    /// that answers is not sent. `role` is that of the one that answered in the end: a wait goes over
+    /// the one that acts only while it is open, and takes no seat of a person's in the next run.
+    fn call_as(&mut self, role: &mut ClientRole, row: &Row, arguments: &Arguments) -> Outcome {
         let mut again = true;
         loop {
             // Asked first, so that a call never goes to a connection already gone: one that acts
             // could not go again.
-            if !self.is_open(role) {
-                self.dial(role, row.name)?;
+            if !self.is_open(*role) {
+                *role = self.role(row);
+                self.dial(*role, row.name)?;
             }
-            let connection = self.seats.of(role).connection.as_mut();
+            let connection = self.seats.of(*role).connection.as_mut();
             let connection = connection.expect("BUG: it is open or was dialed above");
             let run = connection.hello().epoch.mark();
             let params = arguments.for_run(Some(run))?;
@@ -443,7 +445,7 @@ impl<H: Host> Session<H> {
             };
             let has_lost_it = has_lost_the_app(&error);
             if has_lost_it {
-                self.lose(role);
+                self.lose(*role);
             }
             // A run that refused the call because it is another did not look at it.
             let may_go_again = has_lost_it && (arguments.repeats() || error.is_of_another_run());
