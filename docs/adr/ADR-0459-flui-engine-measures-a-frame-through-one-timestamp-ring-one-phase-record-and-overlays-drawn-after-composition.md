@@ -198,7 +198,7 @@ describe the frame itself, so they stay out of it.
   `a_submission_the_domain_refuses_returns_its_entry`;
   `a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own` (the frame's last command
   buffer, then the resolve's, then the copy's); `the_ticks_are_the_second_stamp_less_the_first`
-  and `a_readback_with_an_unwritten_first_stamp_publishes_nothing` (the discard);
+  (the span and its discard are ADR-0516's);
   `a_readback_of_an_earlier_arm_delivers_no_pass_scopes`;
   `two_armed_slots_each_read_only_their_own_passes`;
   `a_renderer_armed_before_its_first_frame_times_that_frame`.
