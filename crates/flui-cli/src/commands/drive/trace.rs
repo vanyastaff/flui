@@ -17,6 +17,8 @@ use crate::build::util::cargo;
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::ui;
 
+mod show;
+
 /// The trace a drive session keeps, as `flui drive session start` was asked for it.
 #[derive(Debug, Clone, clap::Args)]
 pub(super) struct Kept {
@@ -99,6 +101,12 @@ pub(super) enum TraceTask {
     /// Each act is written against `flui-driver`, on the element it was done to, and each check that
     /// held is an assertion. What cannot be written is a comment that says why.
     Codegen(Codegen),
+    /// Show what a trace did, step by step
+    ///
+    /// Each command is a line: when it was sent, how long it took, what it did and to which element,
+    /// and why it failed where it did. With `--step`, what the window held before one of them and what
+    /// it changed.
+    Show(show::Show),
     /// Do what a trace did again in the running app, and say where it answers otherwise
     ///
     /// Exits 1 at the first answer that is not the trace's. Start the app again first: a replay
@@ -137,6 +145,7 @@ pub(super) struct Codegen {
 pub(super) fn execute(task: TraceTask, session: Option<&Path>) -> CliResult<()> {
     match task {
         TraceTask::Codegen(codegen) => codegen.write(),
+        TraceTask::Show(show) => show.execute(),
         TraceTask::Replay { trace } => replay(&trace, session),
     }
 }

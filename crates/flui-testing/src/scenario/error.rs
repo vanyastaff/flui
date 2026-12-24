@@ -267,10 +267,10 @@ impl TestError {
 
     fn headline(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound { find, .. } => write!(f, "nothing matches {find:?}"),
+            Self::NotFound { find, .. } => write!(f, "nothing matches {find}"),
             Self::Ambiguous { find, matched, .. } => write!(
                 f,
-                "{matched} elements match {find:?}, which names one; narrow it, or pick one with \
+                "{matched} elements match {find}, which names one; narrow it, or pick one with \
                  `.all().first()`, `.nth(..)` or `.last()`"
             ),
             Self::NotActionable {
@@ -279,7 +279,7 @@ impl TestError {
                 covered_by,
                 ..
             } => {
-                write!(f, "{find:?} did not become actionable")?;
+                write!(f, "{find} did not become actionable")?;
                 if let Some(check) = check {
                     write!(f, ": not {}", check.name())?;
                 }
@@ -344,7 +344,7 @@ impl TestError {
             }
             Self::NoRenderObject { find, .. } => write!(
                 f,
-                "no render object forms the element {find:?} names: a read in process starts at one"
+                "no render object forms the element {find} names: a read in process starts at one"
             ),
             Self::RenderObjectCount {
                 render_type,
@@ -353,7 +353,7 @@ impl TestError {
                 ..
             } => {
                 match find {
-                    Some(find) => write!(f, "{found} `{render_type}` at or under {find:?}")?,
+                    Some(find) => write!(f, "{found} `{render_type}` at or under {find}")?,
                     None => write!(f, "{found} `{render_type}` in the frame")?,
                 }
                 f.write_str(", where the read takes exactly one")

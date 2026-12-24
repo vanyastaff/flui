@@ -29,6 +29,7 @@ pub mod native;
 mod reader;
 mod redact;
 mod replay;
+mod words;
 mod writer;
 
 pub use codegen::{CodegenOptions, codegen, is_test_name};

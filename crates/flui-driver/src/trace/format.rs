@@ -239,6 +239,12 @@ impl TraceError {
         }
     }
 
+    /// Whether the trace left the failure's message out, as one that keeps no text does.
+    #[must_use]
+    pub fn is_redacted(&self) -> bool {
+        self.message == REDACTED
+    }
+
     /// Whether `actual`, a replay's failure, has this recorded one's cause. A trace that names no
     /// cause, as one written before `failure` was, says only that the failure was the driver's own.
     pub(crate) fn same_cause(&self, actual: &Self) -> bool {
