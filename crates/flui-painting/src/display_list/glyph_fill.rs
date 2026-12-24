@@ -40,9 +40,9 @@ impl GlyphFill {
         };
         bounds()
             .and_then(|bounds| PlacedGradient::try_new(gradient, bounds))
-            .map(|placed| Self::Gradient(Arc::new(placed)))
-            .or_else(|| fill.flat().map(Self::Color))
-            .unwrap_or(Self::Color(UNFILLED))
+            .map_or(Self::Color(fill.flat()), |placed| {
+                Self::Gradient(Arc::new(placed))
+            })
     }
 
     /// The colour, where it is one.
@@ -114,7 +114,7 @@ impl FromIterator<GlyphFill> for PlacedFills {
 
 /// A gradient over the box of the text it fills, in the coordinates of its paragraph.
 ///
-/// It can be drawn: its geometry is finite in the box, and its stops are in order, finite and
+/// It can be drawn: its geometry is finite in the box, and its stops are
 /// no more than one draw takes. Ink that leaves the box takes the colour of the nearest place
 /// in it.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,20 +127,16 @@ pub struct PlacedGradient {
 impl PlacedGradient {
     /// `gradient` over `bounds`; `None` where it cannot be drawn there.
     pub(crate) fn try_new(gradient: &Gradient, bounds: Rect<f64>) -> Option<Self> {
-        let stops = gradient.stops().unwrap_or_default();
-        if gradient.colors().len() > MAX_STOPS
-            || !stops.iter().copied().all(f64::is_finite)
+        if gradient.ramp().stops().len() > MAX_STOPS
             || !bounds.is_finite()
             || !valid_bounds(gradient, bounds, bounds)
         {
             return None;
         }
-        let flat = gradient.most_opaque_color()?;
-        let shader = resolve_gradient(gradient, bounds);
-        shader.check_stops().is_ok().then_some(Self {
-            shader,
+        Some(Self {
+            shader: resolve_gradient(gradient, bounds),
             bounds,
-            flat,
+            flat: gradient.ramp().most_opaque_color(),
         })
     }
 
@@ -180,10 +176,7 @@ impl PlacedGradient {
             }
             Shader::SweepGradient { center, .. } => at(center),
             // `resolve_gradient` makes none of these.
-            Shader::Solid { .. }
-            | Shader::Image(_)
-            | Shader::InColorSpace { .. }
-            | Shader::Fragment(_) => {}
+            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => {}
         }
         shader
     }

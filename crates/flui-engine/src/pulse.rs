@@ -65,7 +65,7 @@ impl Pulse {
     }
 
     /// Whether the thread has beaten since `asked`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn beat_since(&self, asked: Instant) -> bool {
         self.last_beat() > asked
     }
@@ -83,16 +83,6 @@ pub(crate) fn beat() {
             own.last.store(now, Ordering::Relaxed);
         }
     });
-}
-
-/// `work`, a part of this thread's own, for another thread: what that one gets done
-/// is a beat of this one.
-pub(crate) fn beating_as_this_thread<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
-    let own = OWN.with_borrow(Clone::clone);
-    move || {
-        OWN.set(own);
-        work()
-    }
 }
 
 /// Answer `wait`, in which this thread stands still for the thread of `other`:

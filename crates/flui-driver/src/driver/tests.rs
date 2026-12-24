@@ -10,15 +10,15 @@ use flui_protocol::error::Retry;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::session::{Capabilities, Epoch, HelloReply, Isolation};
 use flui_protocol::version::PROTOCOL_VERSION;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Driver;
 use crate::connection::{Call, Reply, Transport, unanswered};
 use crate::error::{Error, Result};
 use crate::launch::AppProcess;
 
-/// The calls a [`Silent`] transport was sent: each one's method and whether it repeats.
-type Sent = Arc<CrossThreadMutex<Vec<(&'static str, bool)>>>;
+/// The calls a [`Silent`] transport was sent.
+type Sent = Arc<CrossThreadMutex<Vec<Call>>>;
 
 /// A transport whose agent serves `methods` and answers no call: each call fails as one whose
 /// budget ran out, by the `repeats` it was sent with.
@@ -28,8 +28,9 @@ struct Silent {
 
 impl Transport for Silent {
     fn call(&mut self, call: Call) -> Result<Reply> {
-        self.sent.lock().push((call.method, call.repeats));
-        Err(unanswered(&call))
+        let answer = Err(unanswered(&call));
+        self.sent.lock().push(call);
+        answer
     }
 
     fn ended(&mut self) -> Option<String> {
@@ -117,7 +118,10 @@ fn a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats() {
     assert_eq!(unanswered_as(tap), ran, "a gesture the agent serves");
 
     assert_eq!(
-        *sent.lock(),
+        sent.lock()
+            .iter()
+            .map(|call| (call.method, call.repeats))
+            .collect::<Vec<_>>(),
         [
             (method::WindowSnapshot::NAME, true),
             (method::PerfStart::NAME, false),
@@ -127,6 +131,32 @@ fn a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats() {
             (method::ElementTap::NAME, false),
         ],
         "each call is sent once, with its row's `repeats`"
+    );
+}
+
+/// A call the run of the app holds is waited for as long as a build takes, and an exploration for as long
+/// again as its client has it look and shorten: the run answers within that.
+#[test]
+fn an_exploration_is_waited_for_as_long_as_it_takes() {
+    let (mut driver, sent) = silent(&[method::AppReload::NAME, method::AppExplore::NAME]);
+    for (method, params) in [
+        (method::AppReload::NAME, json!({})),
+        (method::AppExplore::NAME, json!({})),
+        (method::AppExplore::NAME, Value::Null),
+        (method::AppExplore::NAME, json!({ "seconds": 600 })),
+    ] {
+        let _ = unanswered_as(driver.call_value(method, params));
+    }
+    let build = Duration::from_mins(10) + Duration::from_millis(5);
+    let waited: Vec<_> = sent
+        .lock()
+        .iter()
+        .map(|call| call.budget.checked_sub(build))
+        .collect();
+    assert_eq!(
+        waited,
+        [0, 30 + 60, 30 + 60, 600 + 60].map(|seconds| Some(Duration::from_secs(seconds))),
+        "past the build"
     );
 }
 

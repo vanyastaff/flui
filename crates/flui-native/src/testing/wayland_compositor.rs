@@ -7,7 +7,8 @@
 //! touchpad's pinch, swipe and hold on a gestures global of the version a test
 //! picks, touches on a seat that offers them, a pen on a tablet it offers
 //! (sent only while the client holds the pen's tablet, as wlroots does), a
-//! connection it closes in the middle of a request.
+//! screen whose refreshes it says the times of, a connection it closes in the
+//! middle of a request.
 //!
 //! It runs on a thread of its own. A test connects the host to
 //! [`ScriptedCompositor::socket`] (`WaylandPlatform::try_new_at`), plays it
@@ -66,6 +67,8 @@ use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gesture_sw
 use wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gestures_v1::{
     self, ZwpPointerGesturesV1,
 };
+use wayland_protocols::wp::presentation_time::server::wp_presentation::WpPresentation;
+use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::WpPresentationFeedback;
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::{self, ZwpTabletManagerV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
@@ -101,6 +104,11 @@ use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
     Resource,
 };
+
+mod screen;
+
+use screen::{Commit, Screen};
+pub use screen::{Refreshes, Shown};
 
 /// A state a toplevel configure names (`xdg_toplevel.state`). The kit's own
 /// type, so a test names no type of the Wayland protocol crate (ADR-0089).
@@ -203,6 +211,7 @@ pub struct Offer {
     exporter: bool,
     tablet: bool,
     icon_sizes: Option<Vec<i32>>,
+    refreshes: Option<Refreshes>,
 }
 
 impl Default for Offer {
@@ -222,6 +231,7 @@ impl Default for Offer {
             exporter: false,
             tablet: false,
             icon_sizes: None,
+            refreshes: None,
         }
     }
 }
@@ -304,6 +314,16 @@ impl Offer {
     #[must_use]
     pub fn withhold_frame_callbacks(mut self) -> Self {
         self.withhold_frame_callbacks = true;
+        self
+    }
+
+    /// Show the toplevel on a screen that refreshes, and offer `wp_presentation`, which says
+    /// when: a commit's frame callback is answered as the screen takes it, a commit that
+    /// another replaced before that is never seen, and [`Heard::shown`] lists those that were.
+    /// Without it every callback is answered at once.
+    #[must_use]
+    pub fn refreshes(mut self, refreshes: Refreshes) -> Self {
+        self.refreshes = Some(refreshes);
         self
     }
 
@@ -638,6 +658,9 @@ pub struct Heard {
     /// The pictures of the icon the toplevel's last commit left it with, in
     /// the order they were added; none while it shows its desktop entry's.
     pub icon: Vec<IconPicture>,
+    /// The toplevel's buffers a screen that refreshes showed, in order
+    /// ([`Offer::refreshes`]).
+    pub shown: Vec<Shown>,
 }
 
 /// What the test thread and the compositor's thread share.
@@ -754,10 +777,10 @@ fn serve(
         return;
     };
     let mut state = Compositor::new(offer, &display.handle(), Arc::clone(shared));
-    let Ok(timeout) = rustix::time::Timespec::try_from(TURN) else {
-        return;
-    };
     loop {
+        let Ok(timeout) = rustix::time::Timespec::try_from(state.waits()) else {
+            return;
+        };
         let (accept, requests, woken) = {
             let mut fds = [
                 PollFd::new(listening, PollFlags::IN),
@@ -799,6 +822,7 @@ fn serve(
                 Err(TryRecvError::Empty) => break,
             }
         }
+        state.refresh();
         state.hang_up_if_asked();
         let _ = display.flush_clients();
     }
@@ -857,6 +881,7 @@ struct SurfaceState {
     pending_destination: Pending<Option<(i32, i32)>>,
     destination: Option<(i32, i32)>,
     frames: Vec<WlCallback>,
+    feedbacks: Vec<WpPresentationFeedback>,
 }
 
 impl SurfaceState {
@@ -959,6 +984,7 @@ struct Compositor {
     /// Each pen told a client, with the tablet it is on and its tablet seat.
     pens: Vec<HeldPen>,
     withheld: Vec<WlCallback>,
+    screen: Option<Screen>,
     icons: Vec<ClientIcon>,
     /// Each surface's fractional-scale object.
     fractional: Vec<(WlSurface, WpFractionalScaleV1)>,
@@ -990,6 +1016,9 @@ impl Compositor {
         if offer.exporter {
             display.create_global::<Self, ZxdgExporterV2, ()>(1, ());
         }
+        if offer.refreshes.is_some() {
+            display.create_global::<Self, WpPresentation, ()>(1, ());
+        }
         let outputs = offer
             .outputs
             .iter()
@@ -1019,6 +1048,7 @@ impl Compositor {
             holds: Vec::new(),
             pens: Vec::new(),
             withheld: Vec::new(),
+            screen: offer.refreshes.map(Screen::new),
             icons: Vec::new(),
             fractional: Vec::new(),
         }
@@ -1031,6 +1061,23 @@ impl Compositor {
 
     fn time(&self) -> u32 {
         u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// How long to wait for something to read: until the screen's next refresh at most.
+    fn waits(&self) -> Duration {
+        self.screen.as_ref().map_or(TURN, |screen| {
+            TURN.min((screen.next()).saturating_duration_since(Instant::now()))
+        })
+    }
+
+    /// Carry out what the screen has to do by now.
+    fn refresh(&mut self) {
+        let time = self.time();
+        if let Some(screen) = &mut self.screen {
+            screen.turn(Instant::now(), time, |shown| {
+                self.shared.note(|heard| heard.shown.push(shown));
+            });
+        }
     }
 
     fn icon_mut(&mut self, icon: &XdgToplevelIconV1) -> Option<&mut ClientIcon> {
@@ -1400,6 +1447,7 @@ impl Compositor {
             .as_ref()
             .and_then(|buffer| Some(buffer.data::<ShmBuffer>()?.size));
         let frames = std::mem::take(&mut held.frames);
+        let feedbacks = std::mem::take(&mut held.feedbacks);
         if let Some(old) = replaced
             && held.buffer.as_ref().is_none_or(|now| now.id() != old.id())
             && old.is_alive()
@@ -1441,10 +1489,12 @@ impl Compositor {
             return;
         }
         let asked = u32::try_from(frames.len()).unwrap_or(u32::MAX);
+        let mut answered = frames;
         if withhold {
-            self.withheld.extend(frames);
-        } else {
-            for callback in frames {
+            self.withheld.append(&mut answered);
+        }
+        if role != Role::Toplevel || self.screen.is_none() {
+            for callback in answered.drain(..) {
                 callback.done(time);
             }
         }
@@ -1482,6 +1532,13 @@ impl Compositor {
                         heard.buffer = size.map(|size| (size.width, size.height));
                     }
                 });
+                if let Some(screen) = &mut self.screen {
+                    screen.commit(Commit {
+                        frame: self.shared.heard.lock().frames,
+                        callbacks: answered,
+                        feedbacks,
+                    });
+                }
                 if new_buffer && self.offer.hang_up == Some(HangUp::OnFirstFrame) {
                     self.offer.hang_up = None;
                     self.hang_up_now = true;
@@ -1545,6 +1602,7 @@ impl Dispatch<WlCompositor, ()> for Compositor {
                     pending_destination: Pending::Unchanged,
                     destination: None,
                     frames: Vec::new(),
+                    feedbacks: Vec::new(),
                 });
             }
             wl_compositor::Request::CreateRegion { id } => {

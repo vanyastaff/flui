@@ -18,7 +18,6 @@
 #[cfg(feature = "testing")]
 use std::sync::Arc;
 
-use flui_foundation::sync::CrossThreadMutex;
 #[cfg(feature = "testing")]
 use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
 
@@ -176,74 +175,37 @@ pub(crate) fn noop_device() -> Arc<wgpu::Device> {
     noop_device_and_queue().0
 }
 
-/// The library a painter of a test starts with: the set a first frame draws with, copied from
-/// the [`KeptLibraries`] of the process and creating its later pipelines through `source`.
-///
-/// A software rasterizer compiles a pipeline in 15 ms and more, a first set holds 25, and a table
-/// of cases makes a painter for each of its rows on one device. The copy compiles no shader: a
-/// test that counts the modules of a domain builds its own library.
-pub(crate) fn first_library(
+/// Asks `device` for a texture of no texels, which wgpu refuses as a
+/// `Validation` error handed to the device's handler.
+pub(crate) fn refused_allocation(device: &wgpu::Device) {
+    let _refused = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("refused allocation"),
+        size: wgpu::Extent3d {
+            width: 0,
+            height: 0,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+}
+
+/// The pipelines of `format` on `device`, found through a table of their own.
+#[cfg(feature = "testing")]
+pub(crate) fn pipeline_set(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    source: &crate::device::pipeline_device::PipelineSource,
-) -> crate::replay::pipeline_library::PipelineLibrary {
-    // A static, so that nothing drops the last device when a thread ends: a driver called from
-    // a destructor there ends the process if it panics.
-    static OF_THE_PROCESS: KeptLibraries = KeptLibraries::new();
-    OF_THE_PROCESS.library(device, format, source)
-}
-
-/// One device's libraries, one for each target format asked of it: those of the last device a
-/// library was asked for. A process that runs many tests keeps no device but that one.
-pub(crate) struct KeptLibraries(CrossThreadMutex<Option<Kept>>);
-
-struct Kept {
-    device: wgpu::Device,
-    libraries: Vec<(
-        wgpu::TextureFormat,
-        crate::replay::pipeline_library::PipelineLibrary,
-    )>,
-}
-
-impl KeptLibraries {
-    pub(crate) const fn new() -> Self {
-        Self(CrossThreadMutex::new(None))
-    }
-
-    /// A library over `format`: built when none is kept for it on `device`, else a copy that
-    /// names the same pipelines. What one library builds later, no other holds.
-    pub(crate) fn library(
-        &self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        source: &crate::device::pipeline_device::PipelineSource,
-    ) -> crate::replay::pipeline_library::PipelineLibrary {
-        let copy = self
-            .0
-            .lock()
-            .as_ref()
-            .filter(|kept| kept.device == *device)
-            .and_then(|kept| kept.libraries.iter().find(|(of, _)| *of == format))
-            .map(|(_, library)| library.copied_through(source));
-        copy.unwrap_or_else(|| {
-            let library =
-                crate::replay::pipeline_library::PipelineLibrary::new(source.ahead(device), format);
-            let copy = library.copied_through(source);
-            let replaced = match &mut *self.0.lock() {
-                Some(kept) if kept.device == *device => {
-                    kept.libraries.push((format, copy));
-                    None
-                }
-                kept => kept.replace(Kept {
-                    device: device.clone(),
-                    libraries: vec![(format, copy)],
-                }),
-            };
-            // Another device's last pipelines go here, in a test's own body, with nothing locked.
-            drop(replaced);
-            library
-        })
-    }
+) -> crate::replay::pipeline_set::PipelineSet {
+    crate::replay::pipeline_set::PipelineSet::new(
+        crate::device::pipeline_device::PipelineSource::default().ahead(device),
+        format,
+        &crate::pipelines::registered::ProgramTable::default(),
+    )
 }
 
 /// Acquires the shared test device + queue, panicking when no adapter exists.
@@ -813,6 +775,16 @@ pub(crate) fn half_float_image(
         flui_painting::paint::ImagePixels::Rgba16Float,
     )
     .expect("finite half floats")
+}
+
+/// `ramp` blended in the encoded sRGB channels with straight alpha, for an oracle
+/// that predicts that blend.
+pub(crate) fn straight_srgb(
+    ramp: impl Into<flui_painting::styling::ColorRamp>,
+) -> flui_painting::styling::ColorRamp {
+    ramp.into()
+        .in_color_space(flui_painting::styling::GradientColorSpace::Srgb)
+        .in_alpha(flui_painting::styling::GradientAlpha::Straight)
 }
 
 #[cfg(test)]

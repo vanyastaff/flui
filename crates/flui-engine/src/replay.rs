@@ -21,7 +21,7 @@
 //! pipeline whose layout at its index is group-equivalent (the same entries),
 //! so it also binds under the sets the painter builds for other target
 //! formats; a layout with other entries is a validation error. See
-//! `PipelineLibrary` in `pipelines/library.rs` and `pipelines/set.rs`.
+//! [`pipeline_library::PipelineLibrary`] and [`pipeline_set`].
 //!
 //! ## No `Matrix4` in this module
 //!
@@ -903,12 +903,8 @@ impl GpuReplay {
                         requested_depth,
                     );
                     let stroke_depth = pass.stroke_depth();
-                    let render_pipe = frag_pipes.get_or_build_image_shader(
-                        gpu_dev,
-                        draw_mode,
-                        geometry,
-                        stroke_depth,
-                    );
+                    let render_pipe =
+                        frag_pipes.image_shader(gpu_dev, draw_mode, geometry, stroke_depth);
                     pass.step_single_coverage(
                         crate::device::samples::PassDepth::single_coverage(stroke_depth),
                         pass_vp,
@@ -1018,7 +1014,7 @@ impl GpuReplay {
                             reason: "a fragment program draws no textured mesh".to_owned(),
                         });
                     };
-                    let render_pipe = match frag_pipes.ensure_fragment_program(
+                    let render_pipe = match frag_pipes.fragment_program(
                         gpu_dev,
                         frag.program(),
                         draw_mode,
@@ -1194,8 +1190,6 @@ pub(crate) mod path_shadow;
 pub(crate) mod pipeline_deferred;
 pub(crate) mod pipeline_library;
 pub(crate) mod pipeline_set;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod pipeline_warmup;
 pub(crate) mod portable_coverage;
 pub(crate) mod resources;
 pub(crate) use resources::ReplayResources;
@@ -1213,10 +1207,8 @@ mod tests {
         else {
             return;
         };
-        let pipelines = PipelineSet::new(
-            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
+        let pipelines =
+            crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8Unorm);
         let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);
         let mut pool =
             crate::resources::texture_pool::TexturePool::with_capacity(Arc::clone(&device), 8);

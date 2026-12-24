@@ -18,6 +18,7 @@ use super::notation;
 use super::trace::{printable, test_name, write_new};
 use crate::build::platform::BuildUnit;
 use crate::commands::mcp;
+use crate::commands::run::BuildOf;
 use crate::commands::run::built_app::BuiltApp;
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::{interrupt, ui};
@@ -115,7 +116,11 @@ pub(super) fn execute(asked: Exploring, session: Option<&Path>) -> CliResult<()>
         (None, Some(package)) => BuildUnit::Package(package.clone()),
         (None, None) => BuildUnit::DefaultBinary,
     };
-    let app = BuiltApp::build(&unit, ui::policy().verbosity == ui::Verbosity::Verbose)?;
+    let app = BuiltApp::build(
+        &unit,
+        ui::policy().verbosity == ui::Verbosity::Verbose,
+        &BuildOf::Run,
+    )?;
     let names_a_binary = asked.launch.is_none() && !matches!(unit, BuildUnit::Example(_));
     if let Some(tests) = &tests
         && !tests.is_run(names_a_binary.then(|| app.directory()))

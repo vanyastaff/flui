@@ -405,10 +405,6 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
     assert_eq!(instances() - before, 1, "one instance serves every slot");
     assert_eq!(first.devices, 1, "one device serves every slot");
     assert_eq!(first.glyph_atlases, 1, "one glyph atlas serves every slot");
-    assert_eq!(
-        first.pipeline_sets, 2,
-        "one pipeline set per target format, two formats"
-    );
 
     draw_all(&mut executor);
     draw_all(&mut executor);
@@ -454,7 +450,7 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
 }
 
 /// A slot's frames are timed on the GPU where the device writes
-/// timestamps: a later frame of the slot reads an earlier one's two
+/// timestamps: a later frame of the slot reads an earlier one's
 /// timestamps back, and the owner drains a time that names that frame's
 /// epoch. A device without timestamp queries times no frame, and that is
 /// no error (ADR-0388).
@@ -554,9 +550,9 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
 /// opens no timed pass reads none, from the same painter. A device without
 /// timestamps arms nothing and reads nothing.
 ///
-/// Red-check: lend one context-wide seat of pass scopes instead of the
-/// slot's own (`GpuTimestamps::begin` handing back scopes of the first ring
-/// armed) and the plain slot reads the blurred slot's passes.
+/// Red-check: publish the pass times of both rings into one list shared by the
+/// context instead of each ring's own (`GpuTimestamps::publish_stamps`)
+/// and the plain slot reads the blurred slot's passes.
 #[cfg(feature = "testing")]
 #[test]
 fn two_armed_slots_each_read_only_their_own_passes() {
@@ -635,8 +631,8 @@ fn two_armed_slots_each_read_only_their_own_passes() {
 /// again.
 ///
 /// Red-check: drop the pipelines with the painter in
-/// `GpuContext::keep_pipelines` and the next painter builds its pipeline
-/// set again; submit the clear on its own before the frame records and
+/// `GpuContext::drop_torn_painter` (`PipelineTable::forget`) and the next
+/// painter builds them again; submit the clear on its own before the frame records and
 /// the panicking frame leaves its target cleared.
 #[test]
 fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
@@ -727,7 +723,7 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
     );
     let after = executor.backend().builds();
     assert_eq!(
-        after.pipeline_sets, built.pipeline_sets,
+        after.pipelines, built.pipelines,
         "no pipeline is built again"
     );
     assert!(
@@ -983,9 +979,8 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     assert_eq!(draw(&mut executor, current()), [FrameStatus::Presented; 2]);
     let drawn = executor.backend().builds();
     assert_eq!(
-        drawn.pipeline_sets,
-        built.pipeline_sets + 1,
-        "the new device's pipelines are built once"
+        drawn.pipelines, built.pipelines,
+        "the new device builds each pipeline once, as the lost one did"
     );
     assert_eq!(drawn.glyph_atlases, built.glyph_atlases + 1);
     for ((slot, _), committed) in slots.into_iter().zip(committed) {
@@ -1199,11 +1194,7 @@ fn a_frame_unwound_with_lent_textures_leaves_the_slot_its_images() {
     // What an unwind between the lend and the take-back leaves.
     let context = executor.backend_mut();
     context.prepare_textures(slot, (32, 32));
-    let mut painter = context.take_painter(
-        wgpu::TextureFormat::Rgba8Unorm,
-        (8, 8),
-        crate::pipelines::WarmupScope::FirstFrame,
-    );
+    let mut painter = context.take_painter(wgpu::TextureFormat::Rgba8Unorm, (8, 8));
     let own = context.lend_textures(slot, &mut painter);
     assert!(own.is_some(), "the slot has textures to lend");
     drop(painter);
@@ -1432,8 +1423,8 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
     );
     let after = executor.backend().builds();
     assert_eq!(
-        (after.glyph_atlases, after.pipeline_sets),
-        (builds.glyph_atlases, builds.pipeline_sets),
+        (after.glyph_atlases, after.pipelines),
+        (builds.glyph_atlases, builds.pipelines),
         "the unwound setup left the painter and its pipelines for the next frame"
     );
 }
@@ -1444,7 +1435,7 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
 /// next turn draws the slot (ADR-0305 §7, ADR-0281).
 ///
 /// Red-check: drop the torn painter outside `caught` in
-/// `GpuContext::keep_pipelines` and the cleanup's panic unwinds out of
+/// `GpuContext::drop_torn_painter` and the cleanup's panic unwinds out of
 /// the frame, discarding the frame's: the record holds the cleanup's.
 #[test]
 fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
@@ -1678,21 +1669,17 @@ fn noop_context_with_a_wide_gamut_window(
     (context, slot, wide)
 }
 
-/// A window that changes the formats it draws in is ordered its working
-/// format's whole key space and has the two presentation pipelines of its
-/// swapchain format built, neither counted as a frame's build.
+/// A window that changes the formats it draws in is ordered what its frames draw with in its
+/// working format, and what puts them on a surface of its swapchain's.
 ///
-/// Red-check: drop the `warm_slot` call from
-/// `GpuContext::set_display_color` and nothing is ordered; swap `working`
-/// and `presented` in `GpuContext::order_slot` and the swapchain format is
-/// ordered a key space; drop `SurfaceBlitter::warm_format` and the blit
-/// holds no pipeline; build them through `Asked::ByFrame` and the next
-/// frame's report counts two.
+/// Red-check: drop the `warm_slot` call from `GpuContext::set_display_color` and nothing is
+/// ordered; swap `working` and `presented` in `GpuContext::order_formats` and each is ordered
+/// for the other format.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipelines() {
     use crate::executor::RasterBackend;
-    use crate::pipelines::WarmupScope;
+    use crate::gpu_context::pipeline_warmup::Order;
 
     let (mut context, slot, wide) = noop_context_with_a_wide_gamut_window((32, 16));
     RasterBackend::set_display_color(&mut context, slot, wide)
@@ -1706,40 +1693,49 @@ fn a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipeli
         "a wide-gamut window draws in a working format"
     );
 
-    let warmup = context.warmup.as_ref().expect("the worker started");
-    assert!(warmup.covers(formats.working, WarmupScope::EveryKey));
+    let warmup = context.warmup.as_ref().expect("the warm-up started");
+    assert!(warmup.has_ordered(Order::Frames(formats.working)));
+    assert!(warmup.has_ordered(Order::Presentation(formats.presented)));
     assert!(
-        !warmup.covers(formats.presented, WarmupScope::FirstFrame),
+        !warmup.has_ordered(Order::Frames(formats.presented)),
         "no frame draws in the swapchain's format"
     );
-    let blit = context.blit.as_ref().expect("the blit is made");
-    assert!(blit.holds(formats.presented));
-    assert!(!blit.holds(formats.working));
-    assert_eq!(
-        blit.take_pipeline_builds(),
-        0,
-        "pipelines built at the colour change are no frame's build"
-    );
+    assert!(!warmup.has_ordered(Order::Presentation(formats.working)));
+    assert!(!warmup.has_ordered(Order::Overlays(formats.presented)));
+
+    RasterBackend::set_debug_overlays(&mut context, slot, flui_foundation::DebugOverlays::ALL)
+        .expect("the slot is attached");
+    let warmup = context.warmup.as_ref().expect("the warm-up goes on");
+    assert!(warmup.has_ordered(Order::Overlays(formats.presented)));
 }
 
-/// A panic while a slot's pipelines are warmed (a tracing subscriber as the
-/// presentation pipelines are created) is no failure of the operation that
-/// warmed them: the colour change answers what its configure answered, and
-/// the next order is given as if nothing happened.
+/// A panic while a slot's pipelines are ordered is no failure of the
+/// operation that ordered them: the colour change answers what its configure
+/// answered, and the next order is given as if nothing happened.
 ///
 /// A configure refused for the window's size still leaves the window
 /// holding its surface and its new colour, so its pipelines are ordered.
 ///
-/// Red-check: call `GpuContext::order_slot` in place of `warm_slot` and the
-/// colour change unwinds; order only after a configure that succeeded in
-/// `GpuContext::set_display_color` and the refused window is ordered
-/// nothing.
+/// Red-check: call `order_formats` outside `warm_contained` in
+/// `GpuContext::warm_slot` and the colour change unwinds; order only after a
+/// configure that succeeded in `GpuContext::set_display_color` and the
+/// refused window is ordered nothing.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn warming_a_window_decides_no_operations_outcome() {
     use crate::executor::RasterBackend;
-    use crate::pipelines::WarmupScope;
+    use crate::gpu_context::pipeline_warmup::Order;
 
+    let is_ordered = |context: &mut GpuContext, slot| {
+        let formats = context
+            .window_slot(slot)
+            .and_then(|(window, gpu)| window.expected_formats(&gpu))
+            .expect("the window holds a surface");
+        context
+            .warmup
+            .as_ref()
+            .is_some_and(|warmup| warmup.has_ordered(Order::Frames(formats.working)))
+    };
     let (mut context, slot, wide) = noop_context_with_a_wide_gamut_window((32, 16));
     context.panic_in_next_slot_warmup();
     RasterBackend::set_display_color(&mut context, slot, wide)
@@ -1749,17 +1745,7 @@ fn warming_a_window_decides_no_operations_outcome() {
         "the warm-up that panicked gave no order"
     );
     context.warm_slot(slot);
-    let formats = context
-        .window_slot(slot)
-        .and_then(|(window, gpu)| window.expected_formats(&gpu))
-        .expect("the window holds a surface");
-    assert!(
-        context
-            .warmup
-            .as_ref()
-            .is_some_and(|warmup| warmup.covers(formats.working, WarmupScope::EveryKey)),
-        "the next warm-up orders the window's pipelines"
-    );
+    assert!(is_ordered(&mut context, slot), "the next one does");
 
     let over_the_limit = (u32::MAX, 16);
     let (mut context, slot, wide) = noop_context_with_a_wide_gamut_window(over_the_limit);
@@ -1768,10 +1754,7 @@ fn warming_a_window_decides_no_operations_outcome() {
         "the device makes no surface of that size"
     );
     assert!(
-        context
-            .warmup
-            .as_ref()
-            .is_some_and(|warmup| warmup.covers(formats.working, WarmupScope::EveryKey)),
+        is_ordered(&mut context, slot),
         "the window holds its surface and its colour, so it is ordered"
     );
 }
@@ -1780,7 +1763,7 @@ fn warming_a_window_decides_no_operations_outcome() {
 /// the installation: what the new device refused still reaches the slots'
 /// owners, and the device is in use.
 ///
-/// Red-check: call `GpuContext::order_slot` in place of `warm_slot` in
+/// Red-check: call `order_formats` outside `warm_contained` in
 /// `GpuContext::install` and the installation unwinds with the refusals
 /// untaken.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
@@ -1852,7 +1835,6 @@ fn a_failed_window_frame_keeps_the_shared_caches() {
         1,
         "the failed frame left the painter for the next one"
     );
-    assert_eq!(context.builds().pipeline_sets, 1);
 }
 
 /// A frame the submission ledger refuses writes no texture image, on a
@@ -3604,11 +3586,7 @@ fn a_change_of_headroom_drops_the_slots_copies() {
 
     // The next frame that takes the painter outside a window (an offscreen slot,
     // a headless frame) samples for no headroom, not the window's 4.
-    let painter = context.take_painter(
-        wgpu::TextureFormat::Rgba8Unorm,
-        (16, 16),
-        crate::pipelines::WarmupScope::FirstFrame,
-    );
+    let painter = context.take_painter(wgpu::TextureFormat::Rgba8Unorm, (16, 16));
     assert_eq!(painter.sampled_image_headroom(), 1.0);
 }
 
@@ -3656,101 +3634,14 @@ fn draw_once(
     settled[0].status
 }
 
-/// The first slot's attach orders its format's pipeline library from the
-/// context's worker, and the first frame takes that library instead of
-/// building another (ADR-0456 §6).
+/// A painter that a panic tore takes no pipeline with it: they are the device's, and the
+/// painter of the next frame finds them.
 ///
-/// Red-check: drop the `warm_pipelines` call from `attach_offscreen` and
-/// no warm-up is under way after the attach.
-#[test]
-#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-fn the_first_slots_attach_builds_its_pipelines_on_a_worker_once() {
-    let (context, _factory) = noop_context();
-    let (mut executor, sender) = RasterExecutor::new(
-        context,
-        std::rc::Rc::new(flui_foundation::SystemClock),
-        || {},
-        || {},
-    );
-    let slot = attach_rgba(&sender);
-    // The executor applies the attach on its turn.
-    let _ = executor.step();
-    assert!(
-        executor.backend().is_warming_up(),
-        "the attach starts the warm-up"
-    );
-    assert_eq!(executor.backend().builds().pipeline_sets, 1);
-
-    assert_eq!(
-        draw_once(&mut executor, &sender, slot),
-        FrameStatus::Presented
-    );
-    assert!(!executor.backend().is_warming_up(), "the frame took it");
-    assert_eq!(
-        executor.backend().builds().pipeline_sets,
-        1,
-        "the frame built no second library"
-    );
-    // A second slot of the same format starts nothing.
-    let _second = attach_rgba(&sender);
-    let _ = executor.step();
-    assert!(!executor.backend().is_warming_up());
-}
-
-/// A warm-up whose worker panics resumes that panic on the frame that
-/// joins it, so the slot settles `Retry` and keeps the panic; the next
-/// frame builds the library itself and presents.
-///
-/// Red-check: discard the worker's payload in `PipelineWarmup::wait`
-/// instead of resuming it and the first frame has no library to draw with.
+/// Red-check: give each painter's sets a table of their own and the frame after the panic
+/// reports the pipelines it built again.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline() {
-    use crate::executor::SlotFailure;
-
-    let Some(mut context) = context_or_skip() else {
-        return;
-    };
-    context.panic_in_next_warmup();
-    let (mut executor, sender) = RasterExecutor::new(
-        context,
-        std::rc::Rc::new(flui_foundation::SystemClock),
-        || {},
-        || {},
-    );
-    let slot = attach_rgba(&sender);
-    assert_eq!(draw_once(&mut executor, &sender, slot), FrameStatus::Retry);
-    let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot.0) else {
-        panic!("the slot's record holds the worker's panic");
-    };
-    assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"injected panic in a pipeline warm-up")
-    );
-    flui_foundation::panic::discard_payload(payload);
-    assert!(!executor.backend().is_warming_up(), "the join took it");
-
-    assert_eq!(
-        draw_once(&mut executor, &sender, slot),
-        FrameStatus::Presented
-    );
-    assert_eq!(
-        executor.backend().builds().pipeline_sets,
-        2,
-        "the worker's attempt and the frame's own build"
-    );
-}
-
-/// A library that went with a torn painter whose drop panicked is ordered
-/// again by the next frame, and the worker answers that order with a
-/// library although it has built the format before: the frame waits for
-/// it, builds nothing and reports nothing of what the worker built.
-///
-/// Red-check: order nothing in `GpuContext::take_painter` and the frame
-/// builds its library itself and reports it.
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn a_library_lost_with_a_torn_painter_is_ordered_and_answered_again() {
+fn the_frame_after_a_torn_painter_builds_no_pipeline_again() {
     use crate::executor::SlotFailure;
     let Some(context) = context_or_skip() else {
         return;
@@ -3784,63 +3675,64 @@ fn a_library_lost_with_a_torn_painter_is_ordered_and_answered_again() {
     sender.drain_outcomes(id, &mut settled);
     assert_eq!(settled.len(), 1, "the frame settles once");
     assert_eq!(settled[0].status, FrameStatus::Presented);
-    assert!(
-        !executor.backend().is_warming_up(),
-        "the frame took the library"
-    );
     assert_eq!(
         settled[0]
             .counters
             .expect("a GPU frame reports its counters")
             .pipeline_builds,
         0,
-        "the worker built the library and every pipeline in it"
+        "the torn painter's frame left every pipeline in the table"
     );
 }
 
-/// A device rebuild drops a warm-up still under way, whose library is the
-/// lost device's, and orders the new device's pipelines, which the next
-/// frame draws with.
+/// A device rebuild ends the warm-up of the lost device and orders on the new one what the
+/// slots draw with, which their first frame there finds built.
 ///
-/// Red-check: keep the warm-up across `GpuContext::install` and it is still
-/// under way after the lost device's, the rebuild orders nothing, and the
-/// context has ordered one set, not two.
+/// Red-check: keep the warm-up across `GpuContext::request` and it still serves the lost
+/// device; order nothing in `GpuContext::install` and the frame builds the program itself.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices() {
-    let Some(context) = context_or_skip() else {
-        return;
-    };
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+fn a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines() {
+    let (mut context, _factory) = noop_context();
+    let program = flui_painting::paint::FragmentProgram::try_new(
+        "registered_before_the_loss",
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+        }",
+        0,
+    )
+    .expect("a constant colour is a valid fragment program");
+    context
+        .register_fragment_program(crate::ProgramDraws::new(program))
+        .expect("the program compiles");
     let (mut executor, sender) = RasterExecutor::new(
         context,
         std::rc::Rc::new(flui_foundation::SystemClock),
         || {},
         || {},
     );
-    let (slot, address, _generation) = attach_rgba(&sender);
+    let _slot = attach_rgba(&sender);
     let _ = executor.step();
-    assert!(executor.backend().is_warming_up());
+    assert!(executor.backend().warmup.is_some());
     executor.backend().lose_device();
     let _ = executor.step();
     assert!(
-        !executor.backend().is_warming_up(),
+        executor.backend().warmup.is_none(),
         "the warm-up is joined before the new device is asked for"
     );
     executor.backend_mut().await_device_request();
     let _ = executor.step();
-    assert!(
-        executor.backend().is_warming_up(),
+    let context = executor.backend_mut();
+    assert_eq!(context.builds().devices, 2);
+    context.finish_warmup();
+    assert_eq!(
+        context
+            .programs
+            .built(wgpu::TextureFormat::Rgba8Unorm)
+            .len(),
+        1,
         "the rebuild ordered the new device's pipelines"
     );
-    let generation = sender
-        .slot_status(slot)
-        .expect("the owner holds the slot")
-        .required_generation;
-    assert_eq!(
-        draw_once(&mut executor, &sender, (slot, address, generation)),
-        FrameStatus::Presented
-    );
-    assert_eq!(executor.backend().builds().pipeline_sets, 2);
 }
 
 /// A context whose pipeline cache `storage` keeps, with its adapter's
@@ -3934,18 +3826,20 @@ fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
     );
 }
 
-/// The worker saves the pipeline cache once a format's first set is built,
-/// while the context still runs, as an envelope for this adapter's key.
+/// The warm-up's threads save the pipeline cache once they have built what
+/// was ordered, while the context still runs, as an envelope for this
+/// adapter's key.
 ///
-/// Red-check: drop the save from the worker `warm_pipelines` starts and
-/// nothing is stored.
+/// Red-check: answer `Next::End` in place of `Next::Save` in the warm-up's
+/// `Queue::next` and nothing is stored.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
+    use super::pipeline_warmup::Order;
     use crate::pipelines::store::{PIPELINE_CACHE, decode};
 
     let storage = flui_platform::testing::MemoryStorage::new();
-    let Some((context, key)) = cached_context_or_skip(&storage) else {
+    let Some((mut context, key)) = cached_context_or_skip(&storage) else {
         return;
     };
     assert_eq!(
@@ -3953,20 +3847,8 @@ fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
         None,
         "nothing stored yet"
     );
-    let (mut executor, sender) = RasterExecutor::new(
-        context,
-        std::rc::Rc::new(flui_foundation::SystemClock),
-        || {},
-        || {},
-    );
-    let slot = attach_rgba(&sender);
-    // The frame takes the warm-up's library; the worker saves after
-    // handing it over.
-    assert_eq!(
-        draw_once(&mut executor, &sender, slot),
-        FrameStatus::Presented
-    );
-    executor.backend_mut().join_warmup();
+    context.order([Order::Presentation(wgpu::TextureFormat::Rgba8Unorm)]);
+    context.finish_warmup();
     let stored = storage
         .contents(&PIPELINE_CACHE)
         .expect("the warm-up saved the cache");
@@ -3977,7 +3859,6 @@ fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
         !payload.is_empty(),
         "wgpu's cache data has a header at least"
     );
-    drop(executor);
 }
 
 /// The data one context saved seeds the next context's cache.
@@ -3987,8 +3868,10 @@ fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_saved_pipeline_cache_seeds_the_next_context() {
+    use super::pipeline_warmup::Order;
+
     let storage = flui_platform::testing::MemoryStorage::new();
-    let Some((first, _)) = cached_context_or_skip(&storage) else {
+    let Some((mut first, _)) = cached_context_or_skip(&storage) else {
         return;
     };
     assert_eq!(
@@ -3996,18 +3879,9 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
         Some(false),
         "nothing stored yet"
     );
-    let (mut executor, sender) = RasterExecutor::new(
-        first,
-        std::rc::Rc::new(flui_foundation::SystemClock),
-        || {},
-        || {},
-    );
-    let slot = attach_rgba(&sender);
-    assert_eq!(
-        draw_once(&mut executor, &sender, slot),
-        FrameStatus::Presented
-    );
-    drop(executor);
+    first.order([Order::Presentation(wgpu::TextureFormat::Rgba8Unorm)]);
+    first.finish_warmup();
+    drop(first);
 
     let Some((next, _)) = cached_context_or_skip(&storage) else {
         panic!("the second context is on the same adapter as the first");
@@ -4018,7 +3892,7 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
 /// A device rebuild reseeds the new device's pipeline cache from the last
 /// valid payload when the adapter's cache key matches, so the rebuilt
 /// context keeps what earlier runs or warm-ups compiled instead of
-/// overwriting the stored cache with a cold first set.
+/// overwriting the stored cache with a cold one.
 ///
 /// Red-check: start `PipelineStore::restart` cold and
 /// `is_pipeline_cache_seeded` is `Some(false)`.
@@ -4030,10 +3904,9 @@ fn a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter() {
         return;
     };
     // The first context's warm-up saves the cache the second is seeded from.
-    first.warm_pipelines(
+    first.order([crate::gpu_context::pipeline_warmup::Order::Presentation(
         wgpu::TextureFormat::Rgba8Unorm,
-        crate::pipelines::WarmupScope::FirstFrame,
-    );
+    )]);
     first.join_warmup();
     drop(first);
     let Some((context, _)) = cached_context_or_skip(&storage) else {
@@ -4651,7 +4524,7 @@ pub(super) fn draw_settled(
 /// failed frame settles as a retry and reports nothing.
 ///
 /// Red-check: drop the painter's pipeline count when a frame fails (on the
-/// `Err` arm of `GpuContext::draw_slot`, or before `keep_pipelines` on its
+/// `Err` arm of `GpuContext::draw_slot`, or before `drop_torn_painter` on its
 /// unwound path) and the other slot's report counts no build.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -4725,7 +4598,7 @@ fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
 /// that drew another owner evicted the recordings of the first, and the
 /// next report, after another slot's frame panicked, carries them.
 ///
-/// Red-check: drop the `gather` in `GpuContext::keep_pipelines` and the
+/// Red-check: drop the `gather` in `GpuContext::drop_torn_painter` and the
 /// eviction goes with the torn cache.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]

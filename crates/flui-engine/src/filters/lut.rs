@@ -5,7 +5,7 @@ use flui_foundation::MemoryHolderKind;
 use flui_painting::paint::{ColorLut, ColorLutKind};
 
 use crate::{
-    device::pipeline_device::PipelineDevice,
+    device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
     filters::pass::{FilterSamplers, FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
     graph::PassTarget,
     resources::GpuResources,
@@ -154,8 +154,8 @@ impl MemoryHolder for LutCache {
 pub(crate) struct LutPipeline {
     pub(crate) pipeline_1d: wgpu::RenderPipeline,
     pub(crate) pipeline_3d: wgpu::RenderPipeline,
-    pub(crate) layout_1d: wgpu::BindGroupLayout,
-    pub(crate) layout_3d: wgpu::BindGroupLayout,
+    pub(crate) layout_1d: GroupLayout,
+    pub(crate) layout_3d: GroupLayout,
     pub(crate) sampler: wgpu::Sampler,
 }
 
@@ -165,12 +165,10 @@ impl LutPipeline {
         surface_format: wgpu::TextureFormat,
         samplers: &FilterSamplers,
     ) -> Self {
-        let device = gpu.device();
-
         let make_layout = |label: &'static str, view_dimension: wgpu::TextureViewDimension| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some(label),
-                entries: &[
+            gpu.bind_group_layout(
+                label,
+                &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
                         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -208,7 +206,7 @@ impl LutPipeline {
                         count: None,
                     },
                 ],
-            })
+            )
         };
 
         let layout_1d = make_layout("LUT 1D Bind Group Layout", wgpu::TextureViewDimension::D2);
@@ -396,7 +394,7 @@ pub(crate) fn apply_lut(
         encoder,
     } = env;
     let cached_lut = luts.get_or_upload(device, queue, lut);
-    let (uniform_pool, profiler) = resources.pools_mut();
+    let uniform_pool = resources.uniform_pool_mut();
 
     let uniform_slice = if cached_lut.is_3d {
         let u = Lut3dUniforms {
@@ -450,20 +448,22 @@ pub(crate) fn apply_lut(
         ],
     });
 
-    let ts = profiler.pass_writes(label);
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &target.view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: target.ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: ts,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let mut pass = encoder.begin_named_pass(
+        label,
+        &wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: target.ops,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    );
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[]);
     pass.draw(0..3, 0..1);

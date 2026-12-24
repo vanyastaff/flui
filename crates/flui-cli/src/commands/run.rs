@@ -30,6 +30,7 @@ use crate::build::web_page::WebPage;
 use crate::build::{BuilderContextBuilder, Platform, Profile, WebBuilder};
 use crate::config::FluiConfig;
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::interrupt::Stop;
 use crate::keys::KeyReader;
 use crate::serve::DevServer;
 use crate::ui;
@@ -52,6 +53,7 @@ use flui_foundation::sync::CrossThreadMutex;
 
 pub(super) mod built_app;
 mod dev_dylib;
+mod exploring;
 pub(crate) use dev_dylib::image_compile;
 mod app_output;
 mod image_session;
@@ -325,24 +327,25 @@ fn start_build_reporter(session: &Session) -> CliResult<Option<BuildReporter>> {
 }
 
 /// The run endpoint where `flui mcp` asks this run for reloads (`app.reload`, ADR-0401) and, when
-/// the run `watches_process` (an app on this desktop), for the app's process (`app.process`),
-/// named as `run` in `session`'s file; none, with a warning, when it cannot start: the run goes on
-/// without it.
+/// the run `watches_process` (an app on this desktop), for the app's process (`app.process`) and for
+/// an exploration of it (`app.explore`), named as `run` in `session`'s file; none, with a warning, when
+/// it cannot start: the run goes on without it.
 fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Option<RunEndpoint>> {
     let processes = watches_process.then(AppProcesses::default);
-    let endpoint = match RunEndpoint::start(session.credentials().token.clone(), processes.clone())
-    {
+    let explores = watches_process.then(exploring::explorer);
+    let token = session.credentials().token.clone();
+    let endpoint = match RunEndpoint::start(token, processes.clone(), explores) {
         Ok(endpoint) => endpoint,
         Err(why) => {
             ui::warning(format!(
-                "an agent cannot ask this run for reloads or the app's process: {why}"
+                "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
             ))?;
             return Ok(None);
         }
     };
     if let Err(why) = session.name_run(endpoint.address(), processes) {
         ui::warning(format!(
-            "an agent cannot ask this run for reloads or the app's process: {why}"
+            "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
         ))?;
         return Ok(None);
     }
@@ -1241,7 +1244,13 @@ fn drive(
                         strategy.restart(child)?
                     }
                 };
-                request.answer(&report_reload(reloaded, &Cause::Requested, started));
+                let is_cut_off = matches!(reloaded.outcome, Reloaded::Failed(_))
+                    && crate::interrupt::is_ending();
+                let report = report_reload(reloaded, &Cause::Requested, started);
+                // A build the end of the run cut off did not fail: the call let go, its client is told that.
+                if !is_cut_off {
+                    request.answer(&report);
+                }
             }
             LoopEvent::Key(HotKey::Clear) => {
                 let _ = console::Term::stderr().clear_screen();
@@ -1434,18 +1443,47 @@ fn describe_exit(status: ExitStatus) -> String {
     )
 }
 
-/// Wrap a build in `run.build.start` / `run.build.done` events and a timing line.
+/// Whose build it is: a run that explores its app for a client builds beside its own reloads, and who reads
+/// the events takes neither for the other.
+#[derive(Debug, Clone)]
+pub(super) enum BuildOf {
+    Run,
+    /// Ended by the word, once nobody waits for it.
+    Exploration(Stop),
+}
+
+impl BuildOf {
+    /// What ends it beside the user.
+    fn stop(&self) -> Stop {
+        match self {
+            Self::Run => Stop::default(),
+            Self::Exploration(stop) => stop.clone(),
+        }
+    }
+}
+
+/// Wrap a build of the run in `run.build.start` / `run.build.done` events and a timing line.
 fn timed_build(build: impl FnOnce() -> bool) -> bool {
-    ui::emit("run.build.start", &serde_json::json!({}));
+    timed_build_of(&BuildOf::Run, build)
+}
+
+/// [`timed_build`] of whoever it is `of`: an exploration's is told by `run.explore.build.*`.
+fn timed_build_of(of: &BuildOf, build: impl FnOnce() -> bool) -> bool {
+    let (start, done, built) = match of {
+        BuildOf::Run => ("run.build.start", "run.build.done", "Built"),
+        BuildOf::Exploration(_) => (
+            "run.explore.build.start",
+            "run.explore.build.done",
+            "Built to explore",
+        ),
+    };
+    ui::emit(start, &serde_json::json!({}));
     let started = Instant::now();
     let ok = build();
     let seconds = started.elapsed().as_secs_f64();
-    ui::emit(
-        "run.build.done",
-        &serde_json::json!({ "ok": ok, "seconds": seconds }),
-    );
+    ui::emit(done, &serde_json::json!({ "ok": ok, "seconds": seconds }));
     if ok {
-        let _ = ui::success(format!("Built in {seconds:.1}s"));
+        let _ = ui::success(format!("{built} in {seconds:.1}s"));
     }
     ok
 }

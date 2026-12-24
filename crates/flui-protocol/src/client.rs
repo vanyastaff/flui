@@ -104,7 +104,7 @@ pub enum FrameCaptureWrite {
 pub enum CallError {
     /// The application, or the connection on its behalf, refused the call or failed it: the
     /// error says which code, whether to retry, and how much of an action reached the app.
-    Failed(Box<ErrorObject>),
+    Failed(ErrorObject),
     /// The call's answer did not arrive. The connection has asked the agent to release the
     /// input its lease holds; `released` says whether the agent answered that it did, never
     /// assumed.
@@ -115,14 +115,6 @@ pub enum CallError {
         /// Whether the agent answered that it released what the lease holds.
         released: bool,
     },
-}
-
-impl CallError {
-    /// The error `object`, refused or failed.
-    #[must_use]
-    pub fn failed(object: ErrorObject) -> Self {
-        Self::Failed(Box::new(object))
-    }
 }
 
 impl fmt::Display for CallError {

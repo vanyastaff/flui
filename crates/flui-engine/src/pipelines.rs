@@ -1,9 +1,10 @@
-//! Render pipelines: the per-key variants of the shape pipeline, the set of
-//! pipelines a painter owns, the gradient and shadow pipelines, the device
-//! they are created on, and the driver's pipeline cache that is stored between
-//! runs and warmed on a worker.
+//! What the pipelines of each kind of draw are made from: the shape's per
+//! blend mode, geometry and sample count, the runs', the gradients', the
+//! textures', an application's programs' with the table of the registered
+//! ones, and the driver's pipeline cache kept between runs. The set a painter
+//! finds them through is `replay`'s, the device's table `device`'s, and the
+//! threads that build ahead `gpu_context`'s.
 
-pub(crate) mod build_pool;
 pub(crate) mod effects;
 pub(crate) mod external_yuv;
 pub(crate) mod fragment_program;
@@ -16,17 +17,6 @@ pub(crate) mod textures;
 pub(crate) mod unit_quad;
 pub(crate) mod variants;
 
-/// How much of a format's key space a warm-up builds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum WarmupScope {
-    /// The set a first frame draws with; what it leaves to first use is
-    /// built by the frame that draws it. An offscreen slot's scope: a test
-    /// or a capture draws a few frames and pays for what they use.
-    FirstFrame,
-    /// The set and every pipeline it leaves to first use, so no frame of a
-    /// window builds one.
-    EveryKey,
-}
 /// Logs a caught panic that nobody resumes and discards its payload.
 ///
 /// The text is copied and the payload discarded before the event, and the

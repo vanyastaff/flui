@@ -297,6 +297,34 @@ fn a_window_starts_its_frames_as_late_as_what_they_take_allows() {
     }
 }
 
+/// The windows an application left open are gone with the loop that ran them: another loop on
+/// the same thread hears nothing of them.
+#[test]
+fn a_window_is_gone_with_its_loop() {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    let drawn = Drawn::default();
+    let handle = Arc::new(AtomicUsize::new(0));
+    run(
+        {
+            let (drawn, handle) = (drawn.clone(), Arc::clone(&handle));
+            move |_, owner| {
+                let chain = StandInChain::new(FrameLatency::Balanced);
+                let window = open_animated(owner, &drawn, &chain);
+                handle.store(hwnd_of(window.as_ref()).0 as usize, Ordering::SeqCst);
+                chain
+            }
+        },
+        move |_chain| {
+            drawn.wait_for(1);
+        },
+    );
+    let hwnd = HWND(handle.load(Ordering::SeqCst) as *mut _);
+    // SAFETY: a query, which a handle of no window answers false.
+    let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+    assert!(!alive, "the window outlived its loop");
+}
+
 /// How long after the chain let go of a frame a window starts its next one, once the frames
 /// before taught it, and the refresh period of its display: a window without work of its own,
 /// whose GPU takes half a refresh for each frame where it is `timed`.

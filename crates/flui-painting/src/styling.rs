@@ -16,6 +16,7 @@ mod box_decoration_paint;
 mod box_shadow_paint;
 mod circle_ring;
 mod color;
+mod color_ramp;
 mod decoration;
 mod gradient;
 mod hsl_hsv;
@@ -35,11 +36,10 @@ pub(crate) use box_decoration_paint::resolve_gradient;
 pub use color::{
     Color, LinearRgba, Oklab, ParseColorError, PremultipliedOklab, linear_to_srgb, srgb_to_linear,
 };
+pub use color_ramp::{ColorRamp, ColorStop, EmptyColorRamp, GradientAlpha, GradientColorSpace};
 pub use decoration::{BoxDecoration, Decoration, DecorationImage};
 pub(crate) use gradient::valid_bounds;
-pub use gradient::{
-    Gradient, GradientRotation, GradientTransform, LinearGradient, RadialGradient, SweepGradient,
-};
+pub use gradient::{Gradient, LinearGradient, RadialGradient, SweepGradient};
 pub use hsl_hsv::{HslColor, HsvColor};
 pub use opaque_color::{OpaqueColor, TranslucentColor};
 pub use physical_model::{Elevation, MaterialType, PhysicalShape};

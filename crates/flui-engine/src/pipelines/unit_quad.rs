@@ -6,7 +6,9 @@
 
 use std::borrow::Cow;
 
-use crate::device::{pipeline_device::PipelineDevice, samples::Samples};
+use crate::device::{
+    pipeline_device::PipelineDevice, pipeline_table::PipelineLayout, samples::Samples,
+};
 
 fn instanced_quad_primitive_state() -> wgpu::PrimitiveState {
     wgpu::PrimitiveState {
@@ -94,38 +96,41 @@ pub(crate) fn blended_target(
 /// early-Z's, which takes one sample only (ADR-0454 §1, ADR-0481 §4).
 pub(crate) fn create_unit_quad_pipeline(
     gpu: PipelineDevice<'_>,
-    layout: &wgpu::PipelineLayout,
+    layout: &PipelineLayout,
     targets: &[Option<wgpu::ColorTargetState>],
     spec: QuadPipelineSpec<'_>,
     samples: Samples,
     depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
     let shader = gpu.shader_module(spec.shader_label, spec.shader_source);
-    gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(spec.pipeline_label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some(spec.vertex_entry),
-            buffers: &[
-                Some(unit_quad_vertex_buffer_layout()),
-                Some(spec.instance_layout),
-            ],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets,
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: spec.constants,
-                ..Default::default()
+    gpu.render_pipeline(
+        layout,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some(spec.pipeline_label),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(spec.vertex_entry),
+                buffers: &[
+                    Some(unit_quad_vertex_buffer_layout()),
+                    Some(spec.instance_layout),
+                ],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
-        }),
-        primitive: instanced_quad_primitive_state(),
-        depth_stencil,
-        multisample: multisample_state(samples),
-        multiview_mask: None,
-        cache: None,
-    })
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets,
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: spec.constants,
+                    ..Default::default()
+                },
+            }),
+            primitive: instanced_quad_primitive_state(),
+            depth_stencil,
+            multisample: multisample_state(samples),
+            multiview_mask: None,
+            cache: None,
+        },
+    )
 }

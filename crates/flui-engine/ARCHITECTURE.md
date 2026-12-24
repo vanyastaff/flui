@@ -82,19 +82,19 @@ the same row do not import each other.
 | Row | Modules | What lives there |
 |---|---|---|
 | 0 | `error`, `pixel_space`, `pulse` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces, the signs of life a thread gives an owner that waits for it |
-| 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `ShaderModules`, readback helpers, slot/request ids |
+| 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `PipelineTable` and `ShaderModules` (ADR-0513), readback helpers, slot/request ids |
 | 2 | `resources` | `GpuResources`, `MemoryLedger`, texture/buffer/uniform pools, image `TextureCache`, KTX2 uploads, external textures and imported surfaces, glyph atlas, `SampleAttachments` |
 | 3 | `record` | Command IR (`DrawItem`, `DrawSegment`, `StageId`), `DrawBatcher`, `GpuStateStack` and `Ctm`, clip chains, `RecordingCache`, `PathCache`, `LayerCompositor`, backdrop and blur/shadow stage geometry, `IsolatedSurface` / `SpatialOp` |
-| 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, stored pipeline cache, fragment programs, external YUV pipelines |
+| 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, stored pipeline cache, fragment programs and the table of the registered ones (`ProgramTable`), external YUV pipelines |
 | 5 | `graph` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429) |
 | 6 | `filters` | Blur, morphology, resample, colour matrices, `LutCache`, destination-reading blends, fragment-program filter passes |
-| 7 | `replay` | `GpuReplay` (Command IR to wgpu encoding), `ReplayResources` (owning `FrameGraph`, `LutCache`, `Scene3dResources` and `SceneImageHolder`), `PipelineSet`, `PipelineLibrary`, stepped warm-up (`PipelineWarmup`, ADR-0456), `RenderTargetPass`, filter/layer/backdrop/path-shadow replay, 3D scene replay (`replay/scene3d/`, ADR-0432, ADR-0434, ADR-0435, ADR-0473) |
+| 7 | `replay` | `GpuReplay` (Command IR to wgpu encoding), `ReplayResources` (owning `FrameGraph`, `LutCache`, `Scene3dResources` and `SceneImageHolder`), `PipelineSet`, `PipelineLibrary`, the list of what a warm-up builds (`DeferredPipeline`, ADR-0513), `RenderTargetPass`, filter/layer/backdrop/path-shadow replay, 3D scene replay (`replay/scene3d/`, ADR-0432, ADR-0434, ADR-0435, ADR-0473) |
 | 8 | `painter` | `FramePainter` (owning `GpuResources` and `ReplayResources` side by side), `WalkScratch`, `OverlayMarks` and overlay pass descriptors, backdrop/projective/3D/mesh-surface recording |
 | 9 | `layers` | Iterative scene traversal (`layers/walk.rs`), `LayerDispatcher` per-variant lowering of `Layer`, `DrawCommand` routing |
 | 10 | `frame`, `blit` | `frame`: `DamageTracker`, `FramePlan`, `RetainedTarget`, `FrameProtocol`, `PresentOutcome`, `PresentDamage`, `PainterReports`. `blit`: `SurfaceBlitter` presentation copy, colour transform and post-composition debug overlays (ADR-0459 §4) |
 | 11 | `surface` | `SurfaceFactory`, `PendingSurface`, `WindowSlot`, `SurfaceState`, `FontReset`, `SurfaceLease`, `FrameLatency`, acquire-and-present protocol, scripted acquire helpers (`testing` feature) |
 | 12 | `executor` | `RasterExecutor` (ADR-0305 §3-§8): closed commands, per-slot inboxes and settlements, inline step and raster thread, `RasterBackend`, motion-track ticks (ADR-0439) |
-| 13 | `gpu_context` | `GpuContext` (shared device, painter and blitter across every slot), `SlotTable`, `OffscreenSlot`, `DeviceProbe`, kept 3D scene images per slot (ADR-0473) |
+| 13 | `gpu_context` | `GpuContext` (shared device, painter and blitter across every slot), the queue and the threads of the pipeline warm-up (`PipelineWarmup`, ADR-0513 §4), `SlotTable`, `OffscreenSlot`, `DeviceProbe`, kept 3D scene images per slot (ADR-0473) |
 | 14 | `headless` | `HeadlessRenderer` and retained offscreen capture |
 | 15 | `testing`, `tests` | The `testing` feature kit (`ScriptedSlots`, `noop_surface_factory`, `FramePainter` bench helpers) and internal GPU readback suites |
 
@@ -106,7 +106,7 @@ One text of each shader serves every backend, so each is written for the narrowe
 and WebGL2: no query of a texture's level count (the instance or the uniform carries it) and uniform
 blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
 several targets gives them all one blend state and write mask for the same reason, which
-`PipelineDevice::create_render_pipeline` asserts in a debug build on every backend. The
+`PipelineDevice::create` asserts in a debug build on every backend. The
 second-source texts are apart: only a device with dual-source blending builds them.
 
 ## The frame path
@@ -201,13 +201,13 @@ present                           the pre-present hook runs only for a frame tha
 
 ## Ownership and threads
 
-The engine runs on the render thread. One worker, with up to seven builders beside it, builds each
-format's pipelines ahead of the frames (ADR-0456 §6), one asks for a lost device's replacement
+The engine runs on the render thread. Up to eight threads build a window's pipelines ahead of its frames and
+end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 (ADR-0305 §8), and the encode worker records 3D scenes (ADR-0432).
 
 | Site | Type | Ownership |
 |---|---|---|
-| `GpuContext::domain` | `Arc<DeviceDomain>` over wgpu's `Device` and `Queue` | Shared with the painter, the blit and the warm-up worker |
+| `GpuContext::domain` | `Arc<DeviceDomain>` over wgpu's `Device` and `Queue` | Shared with the painter, the blit and the warm-up's threads |
 | `GpuContext::painter` | `Option<Box<FramePainter>>` | Owned; every slot records and replays with it, one at a time |
 | `GpuContext::slots` | `SlotTable` of `SlotRecord`s, indexed by the owner's `SlotId` | Owned. A record holds the slot's target, kept external textures, frame GPU timer and unread counters, reached only under the id's generation. A detach takes the record out, drops its target first and runs every later step when one unwinds, resuming the first panic at the end (`a_detach_that_unwinds_has_released_the_slots_surface`) |
 | `GpuContext::_one_mutator` | `PhantomData<Cell<()>>` | Makes `GpuContext: !Sync` by declaration, asserted beside `GpuContext: Send` |
@@ -216,10 +216,10 @@ format's pipelines ahead of the frames (ADR-0456 §6), one asks for a lost devic
 | `GlyphAtlas::_one_mutator` | `PhantomData<Cell<()>>` | Makes the glyph atlas `!Sync` by declaration; `TextAtlas` is pinned `Send` and not `Sync` beside it, and `TextureAtlas` likewise (it is `!Sync` through its `IdMint`), so one thread uses each atlas at a time (ADR-0091 §4) |
 | `TexturePool` | a `Vec` of idle textures | A single-mutator inventory with no lock; a `PooledTexture` returns through `TexturePool::release` |
 | `GpuContext::requested` | `Option<DeviceWorker<…>>` over an `mpsc::Receiver` | The worker hands its device, or its panic, over once and is not joined, so a hung driver holds no owner; dropping the request leaves the worker to drop a device nobody takes |
-| `GpuContext::warmup` | `Option<PipelineWarmup>` | The worker holds its own `Arc<DeviceDomain>`, takes orders (a format, a `WarmupScope`, a `WarmupStart`) and answers with a `PipelineLibrary` or a copy of its `PipelineSet`, which `PipelineSet::absorb` merges. Each frame orders what the context lacks before it takes its painter. The worker builds a first set and a list's entries side by side with scoped threads (`pipelines::build_pool::BuildPool`), which it has joined before its next order. Dropping the warm-up sets the flag they read before each build (a pipeline of a first set, an entry of a list), closes the channel and joins the worker, so no build outlives the device and none starts for a context that has gone. A panicked worker stays ended and takes no order, and from the moment its thread has finished it no longer serves: `GpuContext::step_warmup` then builds the sets' deferred lists on the caller's thread, in budgeted calls, as it does on wasm32 and where the OS refused the thread (ADR-0456 §4) |
-| `GpuContext::programs` | `registered::Programs`, an `Arc<[ProgramDraws]>` of at most `MAX_REGISTERED_PROGRAMS` | Owned by the context and replaced whole on each registration or unregistration; every order, the painter's library and each set hold a clone, compared by pointer. A set keeps the pipelines of the keys the list's draws ask for apart from its bounded program cache, through a trim and a device rebuild, and lets go of a key the list no longer asks for (ADR-0456 §1) |
-| `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through `PipelineDevice::create_render_pipeline`, the one caller of wgpu's method (ADR-0456 §5). The worker (or `step_warmup` when no worker serves) saves the cache after each set it hands over and on completion; a rebuild reseeds the new device's cache from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
-| `DeviceDomain::shader_modules` | `ShaderModules`, a `CrossThreadMutex` over the modules by source text | Shared by the warm-up worker, the painters' pipeline sets and the presentation blit, so each of the engine's shaders is compiled once a device (`PipelineDevice::shader_module`, ADR-0456 §5). The lock is held for a lookup, never while a source compiles: a thread waits for the one source it asked for. A frame out of memory empties it, and a rebuilt device starts with a new one; an application's program compiles outside it |
+| `GpuContext::warmup` | `Option<PipelineWarmup>` over an `Arc` of its queue (`CrossThreadMutex`, `CrossThreadCondvar`) | The context orders what a slot's frames can ask for, at its attach and with each frame, and the threads take one entry at a time and ask a `PipelineSet` of their own for it, which leaves the pipeline in the device's table: nothing is handed over. The queue's lock is held for a look at the lists, never while a pipeline is built. A dropped warm-up empties the queue and joins its threads, so no build outlives the device and none starts for a context that has gone. A panic in a build costs that entry. Where the system refused every thread, and on wasm32, `GpuContext::step_warmup` takes entries of the same queue on the caller's thread, in budgeted calls (ADR-0456 §4) |
+| `GpuContext::programs` | `ProgramTable`: an `Arc` over a `CrossThreadMutex` of the list, at most `MAX_REGISTERED_PROGRAMS`, and what the device built of it, with an atomic version | One table for the context, the painter's sets and the warm-up's threads. A pipeline is found by the target's format and the program's key; a set keeps the handles it found and drops them when the version moved. A key the list no longer asks for goes at once, the rest stay through a trim; a rebuilt device starts with the same list and nothing built (ADR-0513 §5) |
+| `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through it by `PipelineDevice`, the one caller of wgpu's method (ADR-0456 §5). The warm-up saves the cache after the likely pipelines, after each 64 and when nothing is left; a rebuild reseeds the new device's cache from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
+| `DeviceDomain::pipeline_table` | `PipelineTable`: shader modules by source text, bind group layouts by entries, pipeline layouts by groups and pipelines by state, each an `Interned` table behind a `CrossThreadMutex` | Shared by the warm-up's threads, the painters' pipeline sets and the presentation blit, so each object is made once a device, whoever asks first (ADR-0513 §1). A lock is held for a lookup, never while something is built: a thread waits for the one object it asked for (`BuiltOnce`). What the device refused is not kept. A set keeps the handles it found, so a warm frame takes no lock; an application's program is outside, in `GpuContext::programs` or the painter's bounded cache |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
 - **Five production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
@@ -320,17 +320,21 @@ format's pipelines ahead of the frames (ADR-0456 §6), one asks for a lost devic
   unshown re-present and a lent scene report nothing. A painter an unwound frame tears down hands
   its counts over first, and a rebuild starts the record again. A re-present after a suboptimal
   present is a second pass of the same frame (`FrameProtocol::begin_frame`).
-- **GPU time.** Where the device has `TIMESTAMP_QUERY`, a slot's `GpuTimestamps` brackets each
-  frame with two empty timestamp passes from a ring of three entries, resolves them in a command
-  buffer after the frame's and copies them in another of the same submission, reads them back at
-  the slot's next frame and hands the time over by `RasterSender::drain_gpu_times` (ADR-0388,
+- **GPU time.** Where the device has `TIMESTAMP_QUERY`, a slot's `GpuTimestamps` lends each
+  frame's encoder an entry of a ring of three, and every render pass the encoder begins stamps its
+  begin and its end. The frame's time runs from the earliest begin to the latest end, and is absent
+  when a stamp it rests on is missing (ADR-0516; `every_pass_of_a_timed_frame_carries_a_pair`,
+  `a_frames_time_is_the_span_of_its_stamps`). The stamps are resolved in a command
+  buffer after the frame's and copied in another of the same submission, read back at
+  the slot's next frame and handed over by `RasterSender::drain_gpu_times` (ADR-0388,
   ADR-0459 §1; `a_slot_frame_is_timed_on_the_gpu_under_its_epoch`,
   `a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own`). An entry is free,
   encoded or submitted, and only an admitted submission makes it submitted: a frame that never
   submits returns it (`frames_that_never_submit_give_their_entries_back`,
-  `a_submission_the_domain_refuses_returns_its_entry`). The same entry holds 64 pass scopes,
-  written only while the `testing` kit (`arm_pass_scopes`) or a Tracy viewer arms them, and a
-  readback delivers them only under the arm it was encoded in
+  `a_submission_the_domain_refuses_returns_its_entry`). A pass begun by
+  `FrameEncoder::begin_named_pass` is a pass scope: while the `testing` kit (`arm_pass_scopes`) or a
+  Tracy viewer arms them, a readback delivers the times of the frame's named passes,
+  only under the arm it was encoded in
   (`a_readback_of_an_earlier_arm_delivers_no_pass_scopes`).
 - **Phases.** `GpuContext::draw_slot` makes a `PhaseClock` for each draw, the frame's steps add
   to it (`plan`, `record`, `lower`, `replay`, `blit`, `overlay`, `submit`, `present`), and the delivered
@@ -352,7 +356,7 @@ format's pipelines ahead of the frames (ADR-0456 §6), one asks for a lost devic
   (`owed_overlay_rectangles_persist_across_not_shown_and_expand_past_region_max`).
 - **GPU work is counted at one seam.** Every render pass, bind, draw, copy and clip mask is
   tallied into `GpuWork` through `FrameEncoder` and `CountedPass`; `begin_render_pass` and
-  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timestamp ring's passes
+  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timestamp ring's resolve
   and post-composition debug overlays go through `FrameEncoder::untallied` and
   `FrameEncoder::encode_isolated_untallied_pass`. A pass that resolves a four-sample attachment ends with
   its scissor over the whole attachment (`CountedPass`'s `Drop`): wgpu's GLES backend resolves
@@ -638,7 +642,7 @@ chunk replays it instead of recording again.
   the last lease drops: after every submission that sampled the surface, or at once for a surface
   replaced or refused before a frame drew it. A slot that imports writes nothing to the queue
   (`KeptTextures::prepare` answers `false`). A two-plane Y'CbCr surface draws through one
-  pipeline (`pipelines/external_yuv.rs`, `shaders/texture_yuv.wgsl`), a deferred entry of the
+  pipeline (`pipelines/external_yuv.rs`, `shaders/texture_yuv.wgsl`), an entry of the
   warm-up list, converting its matrix, primaries (`Bt601`, `Bt709`, `Bt2020`) and transfer
   function (`Sdr`, `Pq`, `Hlg`) into the extended-range sRGB working space for the frame's
   headroom (`p010_bt2020_pq_and_hlg_planes_render_to_hdr_and_sdr_targets`).
@@ -885,8 +889,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **One lowering.** A gradient is `Paint::shader` on a fill or stroke; `DrawBatcher::dispatch_shader`
   carries the paint's blend mode, `anti_alias`, the transform and the four corner radii, and scales
   each gradient stop's alpha by `Paint::color`'s alpha (`a_gradient_paint_draws_at_its_paint_alpha`;
-  `Shader::Solid` keeps its own RGBA). Every gradient passes `gradient_rule` (`Shader::check_stops`,
-  finite stops, valid radial circles and sweep angles) before any route draws it
+  `Shader::Solid` keeps its own RGBA). A gradient's stops are a `ColorRamp`, in order and one or more
+  by its type; `gradient_rule` (valid radial circles and sweep angles) passes before any route draws it
   ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md);
   `gradient_rrect_keeps_per_corner_radii`). A shader on a path, and on every closed form the
   rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`),
@@ -901,6 +905,15 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
   §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
   colour.
+- **A gradient blends as its ramp says.** A stop is stored in two texels: as `ColorRamp::encoded`
+  gives it, its components in the ramp's colour space, multiplied by the alpha where the ramp is
+  premultiplied, and then its place with its colour in straight sRGB. The fragment mixes two stops
+  and `decodeGradientColor` (`stops.wgsl`) turns the mix into straight sRGB, by the space in bits 2
+  and 3 of the gradient's flags and the alpha in bit 4 (`pack_gradient_flags`). An Oklab mix is
+  clipped to sRGB joined with the range of the two stops, as `ColorRamp::color_at` clips it
+  (`a_gradient_leaves_srgb_no_further_than_its_colors`); the mix of the other two spaces lies between
+  its stops. A box, a glyph and a mask read the same ramp the same way
+  (`a_gradient_blends_as_its_ramp_says`).
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
   fragment storage buffers), searched by a bounded binary search (`stops.wgsl`). A draw takes at
   most `MAX_GRADIENT_STOPS`; more is `PreparedResourceLimit`, never truncation, and a segment
@@ -1014,7 +1027,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **A path's shadow no analytic instance fits** is a `DrawItem::PathShadow`
   ([ADR-0428](../../docs/adr/ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md)):
   a silhouette blurred over a tile padded by three sigma and a pixel, at a coarser texel past
-  `MAX_SIGMA_TEXELS`, composited under the recorded clip; its pipelines are a deferred warm-up
+  `MAX_SIGMA_TEXELS`, composited under the recorded clip; its pipelines are one warm-up
   entry (`DeferredPipeline::PathShadow`;
   `a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant`,
   `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`).
@@ -1079,8 +1092,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **Colour encoding.** The contract is extended-range sRGB encoding blended in encoded space: an
   image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8 atlas
   (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a downsample
-  pipeline of its own, as straight bytes and one-channel gain maps have; the worker builds the
-  first two after a format's first set, and the wide one only for an adapter that renders and
+  pipeline of its own, as straight bytes and one-channel gain maps have; the warm-up builds the
+  first two after the likely pipelines, and the wide one only for an adapter that renders and
   filters `Rgba16Float` (`a_wide_image_with_a_mip_chain_keeps_its_range`). sRGB views,
   linear-light and HDR inputs are refused. A CPU frame of an external texture is RGBA8: an
   `Rgba16Float` frame is refused with `UnsupportedFormat`
@@ -1166,7 +1179,7 @@ and a glyph run is a primitive family of the segment.
   hold its place in the box of the text and the index of a header, which stands among the segment's
   gradient stops after the ones it names. A paragraph with a gradient in it is one
   `DrawRun::GradientGlyph`, its plain runs included, drawn in the order and the pass of the others through
-  a deferred pipeline that reads the atlas and the stops in one bind group (`gradient_text_reads_back`).
+  a pipeline of its own that reads the atlas and the stops in one bind group (`gradient_text_reads_back`).
   In the order of the runs it is a glyph run like a plain one, and the two join, so a list with prices in
   gradients among its labels is one draw. A segment with such a run takes no early depth pass, as one with
   a radial gradient takes none.

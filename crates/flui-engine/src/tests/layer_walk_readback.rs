@@ -65,8 +65,7 @@ fn faulting_list(kind: LayerFault) -> DisplayList {
             paint.shader = Some(Shader::radial_gradient(
                 Offset::new(16.0, 16.0),
                 1e100,
-                vec![Color::RED, Color::BLUE],
-                None,
+                [Color::RED, Color::BLUE],
                 TileMode::Clamp,
                 None,
                 None,

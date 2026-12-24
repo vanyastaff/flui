@@ -21,17 +21,22 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod cases {
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::mpsc::{RecvTimeoutError, Sender};
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::Size;
+    use flui_foundation::{
+        FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration,
+        UiRuntimeId, event_epoch,
+    };
     use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::wayland::{
         MAX_BUFFER_SCALE, compositor_report, cursor_report, present, run_for,
     };
     use flui_native::testing::wayland_compositor::{
-        Configure, HangUp, Heard, KEY_A, Offer, OutputOffer, ScriptedCompositor, Step,
+        Configure, HangUp, Heard, KEY_A, Offer, OutputOffer, Refreshes, ScriptedCompositor, Step,
         ToplevelState,
     };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
@@ -39,7 +44,8 @@ mod cases {
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
-        Availability, IconImage, PlatformInput, WindowCommand, WindowIcon, WindowOptions,
+        Availability, FrameRequest, IconImage, PlatformInput, SwapChainStatistics, WindowCommand,
+        WindowIcon, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -81,6 +87,10 @@ mod cases {
                 a_moving_wake_deadline_polls_no_window_the_compositor_never_draws,
             ),
             (
+                "a_frame_starts_as_late_as_the_compositor_takes_it",
+                a_frame_starts_as_late_as_the_compositor_takes_it,
+            ),
+            (
                 "a_window_the_compositor_never_configures_holds_nothing",
                 a_window_the_compositor_never_configures_holds_nothing,
             ),
@@ -111,6 +121,10 @@ mod cases {
             (
                 "a_configure_no_frame_takes_up_is_committed_without_one",
                 a_configure_no_frame_takes_up_is_committed_without_one,
+            ),
+            (
+                "a_configure_waits_for_the_frame_on_its_way",
+                a_configure_waits_for_the_frame_on_its_way,
             ),
             (
                 "a_frame_that_presents_nothing_holds_no_configure_back",
@@ -370,7 +384,7 @@ mod cases {
         fn draw(&self) {
             self.window
                 .surface_target()
-                .pre_present_notify(None, flui_platform::SwapChainStatistics::None);
+                .pre_present_notify(None, SwapChainStatistics::None);
             let _ = present(self.window.as_ref());
         }
 
@@ -1366,7 +1380,7 @@ mod cases {
                 if let Some(window) = target.borrow().as_ref() {
                     window
                         .surface_target()
-                        .pre_present_notify(None, flui_platform::SwapChainStatistics::None);
+                        .pre_present_notify(None, SwapChainStatistics::None);
                     let _ = present(window.as_ref());
                     drawn.set(drawn.get() + 1);
                 }
@@ -1405,6 +1419,108 @@ mod cases {
             "the loop turned {asked} times in three seconds for a window whose frame \
              callback is withheld"
         );
+    }
+
+    /// An animated window on a screen of 25 Hz, whose compositor takes what a
+    /// refresh shows 10 ms before it: each frame takes 5 ms and is taken, so
+    /// it starts some 20 ms before the refresh that shows it, not at the frame
+    /// callback of the commit before, 50 ms before it. None is lost to that:
+    /// each refresh shows the next one, whose animations moved on by one. A
+    /// frame asked for after a rest starts at once.
+    fn a_frame_starts_as_late_as_the_compositor_takes_it() {
+        const EVERY: Duration = Duration::from_millis(40);
+        const TAKES_BEFORE: Duration = Duration::from_millis(10);
+        const WORK: Duration = Duration::from_millis(5);
+        /// The first frames start as if they took most of a refresh, until some 45 took less;
+        /// and a busy machine makes some take that long, which the window allows for. So the
+        /// last frames are looked at again and again, until they are as they are on a quiet one.
+        const LEARNS: usize = 60;
+        const LAST: usize = 20;
+        const MOST: usize = 240;
+
+        let session = Session::open(
+            Offer::default().refreshes(Refreshes::new(EVERY, TAKES_BEFORE)),
+            WindowOptions::default().title("late"),
+        );
+        let animates = Rc::new(Cell::new(true));
+        let starts: Rc<RefCell<Vec<(Instant, FrameRequest)>>> = Rc::default();
+        session.handler.react_to_frame({
+            let window = Rc::downgrade(&session.window);
+            let (animates, starts) = (Rc::clone(&animates), Rc::clone(&starts));
+            move |request| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                starts.borrow_mut().push((Instant::now(), request));
+                std::thread::sleep(WORK);
+                let epoch = u64::try_from(starts.borrow().len()).expect("a few frames");
+                window
+                    .surface_target()
+                    .pre_present_notify(Some(frame(epoch)), SwapChainStatistics::None);
+                assert!(present(window.as_ref()), "the frame has a buffer");
+                if animates.get() {
+                    window.request_redraw();
+                }
+            }
+        });
+        session.window.request_redraw();
+        // Each shows the frame after the last, whose animations moved on by a refresh, and
+        // which was told the refresh it is seen at.
+        let near = |one: Duration, other: Duration| one.abs_diff(other) < Duration::from_millis(1);
+        let in_step = |two: &[(Instant, (Instant, FrameRequest))]| {
+            let [(before, (_, last)), (at, (_, request))] = two else {
+                return false;
+            };
+            let moved = request.vsync.saturating_duration_since(last.vsync);
+            let due = (request.target_present).map(|due| Duration::from_nanos(due.as_nanos()));
+            *at - *before == EVERY
+                && near(moved, EVERY)
+                && due.is_some_and(|due| near(due, *at - event_epoch()))
+        };
+        for frames in (LEARNS..=MOST).step_by(LAST) {
+            let heard = session.heard_until("frames shown", |heard| heard.shown.len() >= frames);
+            let seen: Vec<(Instant, (Instant, FrameRequest))> = heard.shown[frames - LAST..frames]
+                .iter()
+                .map(|shown| (shown.at, starts.borrow()[shown.frame as usize - 1]))
+                .collect();
+            let mut ages: Vec<Duration> = seen.iter().map(|(at, start)| *at - start.0).collect();
+            ages.sort_unstable();
+            let in_step = seen.windows(2).filter(|two| in_step(two)).count();
+            if ages[LAST / 2] < EVERY && in_step * 4 >= (LAST - 1) * 3 {
+                break;
+            }
+            assert!(
+                frames < MOST,
+                "{in_step} of {LAST} frames were in step with a screen of {EVERY:?} for each \
+                 refresh, and they started so long before they were seen: {ages:?}"
+            );
+        }
+
+        animates.set(false);
+        run_for(&session.platform, EVERY * 8).expect("the loop turns");
+        let drawn = starts.borrow().len();
+        let asked = Instant::now();
+        session.window.request_redraw();
+        session.heard_until("the frame after the rest", |_| {
+            starts.borrow().len() > drawn
+        });
+        let waited = starts.borrow()[drawn].0 - asked;
+        assert!(
+            waited < EVERY / 2,
+            "the frame after a rest waited {waited:?}"
+        );
+    }
+
+    /// The stamp of a window's `epoch`th frame.
+    fn frame(epoch: u64) -> FrameStamp {
+        FrameStamp::new(
+            PresentationAddress {
+                ui_runtime_id: UiRuntimeId::new(1),
+                presentation_id: PresentationId::new(1),
+            },
+            FrameEpoch::from_raw(epoch),
+            SurfaceGeneration::ZERO.next(),
+        )
     }
 
     /// A window the compositor never configures opens and holds nothing: the
@@ -1830,6 +1946,70 @@ mod cases {
         );
     }
 
+    /// A configure waits for the frame on its way, whose present would commit
+    /// it with a buffer of the old size: it is acknowledged once that frame
+    /// has presented, for the next one, whose present commits it.
+    fn a_configure_waits_for_the_frame_on_its_way() {
+        // Without a viewport only a frame commits it, however late.
+        let session = Session::open(
+            Offer::default().viewporter(false),
+            WindowOptions::default().title("a frame on its way"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let before = session.compositor.heard().configures_without_frame;
+        // A renderer that has not presented yet.
+        let window = Rc::downgrade(&session.window);
+        let started = Rc::new(Cell::new(0_u64));
+        session.handler.react_to_frame({
+            let started = Rc::clone(&started);
+            move |_| {
+                started.set(started.get() + 1);
+                if let Some(window) = window.upgrade() {
+                    (window.surface_target()).frame_sent_notify(frame(started.get()));
+                }
+            }
+        });
+        session.window.request_redraw();
+        session.heard_until("the frame started", |_| started.get() == 1);
+        // The resize asks for the next frame, then its configure comes.
+        session.window.request_redraw();
+        let sent = session.compositor.heard().configures.len();
+        session.compositor.play(Step::Configure(
+            Configure::default()
+                .size(520, 380)
+                .state(ToplevelState::Activated),
+        ));
+        let heard =
+            session.heard_until("the configure sent", |heard| heard.configures.len() > sent);
+        let serial = heard.configures[sent];
+        run_for(&session.platform, Duration::from_millis(150)).expect("the loop turns");
+        let heard = session.compositor.heard();
+        assert!(
+            !heard.acknowledged.contains(&serial) && started.get() == 1,
+            "the frame on its way would commit it at the old size: {heard:?}"
+        );
+        let presents = |epoch| {
+            (session.window.surface_target())
+                .pre_present_notify(Some(frame(epoch)), SwapChainStatistics::None);
+            assert!(present(session.window.as_ref()), "the frame has a buffer");
+        };
+        presents(1);
+        session.heard_until("the configure acknowledged", |heard| {
+            heard.acknowledged.contains(&serial)
+        });
+        assert_eq!(started.get(), 2, "for the frame drawn at its size");
+        presents(2);
+        let heard = session.heard_until("the frame at the configured size", |heard| {
+            heard.buffer == Some((520, 380))
+        });
+        assert_eq!(
+            heard.configures_without_frame, before,
+            "the configure took effect with its frame: {heard:?}"
+        );
+    }
+
     /// A frame that presents nothing holds back no configure that follows it:
     /// once the app runner says no frame is on its way to a present
     /// (`SurfaceTarget::frames_settled_notify`), the frame drawn at the
@@ -1857,7 +2037,9 @@ mod cases {
         let window = Rc::downgrade(&session.window);
         session.handler.react_to_frame(move |_| {
             if let Some(window) = window.upgrade() {
-                window.surface_target().frames_settled_notify(None);
+                let target = window.surface_target();
+                target.frame_sent_notify(frame(1));
+                target.frames_settled_notify(Some(frame(1)));
             }
         });
         let delivered = frames(&session);
@@ -1885,8 +2067,7 @@ mod cases {
             );
             run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
         }
-        // The empty frame held the next for `frame::CONFIGURE_COMMIT_GRACE`
-        // before the fix.
+        // It is not given up at a grace, nor committed without a frame at its own.
         assert!(
             empty_at.elapsed() < Duration::from_millis(100),
             "the empty frame held the configure back for {:?}",

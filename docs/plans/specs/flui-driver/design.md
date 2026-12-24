@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.69","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.69","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.70","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.70","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 → {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
@@ -901,7 +901,7 @@ composed from public methods, so it works on every target:
 - leaving the app is excluded by `Explore::stay_within`, and an element that must not be touched by
   `Explore::avoid`, which holds before every step, those that shorten or replay a failure included.
 
-`flui drive explore` runs it over a project's application; the MCP tool is not built.
+`flui drive explore` runs it over a project's application, and a run with an agent serves it as `app.explore`.
 
 ### Reports (R34)
 

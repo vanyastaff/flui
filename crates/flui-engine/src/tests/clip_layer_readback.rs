@@ -700,7 +700,7 @@ fn every_canvas_clip_shape_refuses_difference_rather_than_inverting() {
 #[test]
 fn clip_layers_read_back_as_the_clip_contract_specifies() {
     #[cfg(feature = "testing")]
-    lazy_pipeline_admission_recovers();
+    a_mask_refused_for_room_draws_once_there_is_some();
     clip_failures_and_singular_membership_recover();
     grouped_clip_prefix_and_destructive_coverage();
     path_clip_fill_rules_and_implicit_close();
@@ -1478,7 +1478,7 @@ fn a_full_hd_frame_under_nested_hard_clips_is_covered() {
 // A private quota seam exercises failure before driver object creation; the
 // public painter intentionally does not expose device-domain limits.
 #[cfg(feature = "testing")]
-fn lazy_pipeline_admission_recovers() {
+fn a_mask_refused_for_room_draws_once_there_is_some() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
     use crate::device::{encoder::FrameEncoder, pipeline_device::PipelineSource};
     use crate::replay::clip_mask::{ClipMaskPipeline, tiles::MaskTiles};
@@ -1489,12 +1489,12 @@ fn lazy_pipeline_admission_recovers() {
     else {
         return;
     };
-    // Room for a mask and its tiles, and for the pipeline that draws them.
+    // Room for a mask and its tiles, and nothing beside them.
     let domain = DeviceDomain::with_limits(
         Arc::clone(&device),
         Arc::clone(&queue),
         PreparedIrLimits {
-            cost: PreparedCost::objects(3),
+            cost: PreparedCost::objects(2),
             ..Default::default()
         },
     );
@@ -1519,7 +1519,7 @@ fn lazy_pipeline_admission_recovers() {
                 draw(&mut resources, &mut encoder),
                 Err(Error::PreparedResourceLimit { .. })
             ),
-            "no pipeline is built under competing occupancy {occupied}"
+            "no mask is drawn under competing occupancy {occupied}"
         );
         drop((encoder, resources, blocker));
     }
@@ -1535,14 +1535,6 @@ fn lazy_pipeline_admission_recovers() {
         })
         .expect("the mask completes");
     drop((mask, resources));
-    // A pipeline that stands is not charged again.
-    let blocker = domain
-        .reserve(PreparedCost::objects(1))
-        .expect("competing allocation fits after completion");
-    let mut resources = GpuResources::new(Arc::clone(&domain));
-    let mut encoder = FrameEncoder::new(&device, None);
-    draw(&mut resources, &mut encoder).expect("a second mask builds no pipeline");
-    drop((encoder, resources, blocker));
 }
 
 /// A list holding a NaN rectangle beside a finite one draws the finite one:

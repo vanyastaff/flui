@@ -47,13 +47,6 @@ fn observer(ui_runtime: &UiRuntime, window: &LeasedWindow) -> WindowLease {
 }
 
 /// Subscribes `lease` to `kinds` of its window.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn subscribe_through(
     ui_runtime: &UiRuntime,
     lease: &WindowLease,
@@ -67,13 +60,6 @@ fn subscribe_through(
 }
 
 /// A new observer's lease on `window`, subscribed to `kinds`: its stream is the subscriber's.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 fn subscribe(
     ui_runtime: &UiRuntime,
     window: &LeasedWindow,

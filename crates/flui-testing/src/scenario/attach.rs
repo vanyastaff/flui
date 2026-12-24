@@ -241,7 +241,7 @@ mod tests {
     /// own error, which says the attach failed and where.
     #[test]
     fn a_connection_without_a_window_is_refused_with_its_own_error() {
-        let refusal = |code| CallError::failed(ErrorObject::new(code, "no window"));
+        let refusal = |code| CallError::Failed(ErrorObject::new(code, "no window"));
         let attach = |error| {
             Tester::try_attach(WindowlessConnection::new(error), WindowSpec::default())
                 .expect_err("there is no window to drive")

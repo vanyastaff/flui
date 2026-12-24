@@ -274,8 +274,9 @@ pub struct RasterCounters {
     /// The engine's memory once the frame's maintenance pass ran: a snapshot,
     /// so adding two counters keeps the later one.
     pub memory: EngineMemory,
-    /// Render pipelines compiled synchronously on the frame path (`0` when
-    /// every pipeline was warmed ahead): context-wide work since the previous
+    /// Render pipelines that were not ready when a frame asked for them (`0`
+    /// when every pipeline was warmed ahead): the frame built each, or waited
+    /// for the thread that was building it. Context-wide work since the previous
     /// report the executor delivered on a settlement of this GPU context,
     /// from any window. A frame that fails, is skipped or is not shown, and a
     /// scene drawn outside a frame, add to the next report; a settlement its

@@ -264,8 +264,7 @@ fn a_fault_inside_a_mesh_surface_is_left_out_and_its_sibling_draws() {
     fault_paint.shader = Some(flui_painting::paint::Shader::radial_gradient(
         Offset::new(8.0, 8.0),
         1e100,
-        vec![Color::RED, Color::BLUE],
-        None,
+        [Color::RED, Color::BLUE],
         flui_painting::paint::TileMode::Clamp,
         None,
         None,

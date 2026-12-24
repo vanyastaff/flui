@@ -975,6 +975,5 @@ fn not_meant_for(epoch: Epoch, request: &Request<Value>) -> Option<ErrorObject> 
     request
         .check_run(epoch)
         .err()
-        .map(|refusal| *refusal)
         .or_else(|| request.epoch.is_none().then(unmeant))
 }

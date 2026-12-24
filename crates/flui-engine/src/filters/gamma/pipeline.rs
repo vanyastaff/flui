@@ -38,6 +38,7 @@
 use std::mem;
 
 use super::generated::gamma;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 use crate::record::command_ir::GammaDirection;
 
 // ── Byte-identity gate ────────────────────────────────────────────────────────
@@ -86,7 +87,7 @@ pub(crate) struct GammaPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached bind-group layout for group 0 (uniform + source texture + sampler).
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     /// Shared nearest `ClampToEdge` sampler reused across draws.
     pub(crate) sampler: wgpu::Sampler,
 }
@@ -94,11 +95,14 @@ pub(crate) struct GammaPipeline {
 impl GammaPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout = gamma::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let bind_group_layout = gpu.bind_group_layout(
+            "gamma layout",
+            gamma::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {

@@ -176,7 +176,7 @@ fn mesh_linear_gradients(size: (i32, i32), quads: usize) -> DisplayList {
     let paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(w, h),
-        vec![Color::rgba(220, 80, 60, 32), Color::rgba(60, 120, 220, 32)],
+        [Color::rgba(220, 80, 60, 32), Color::rgba(60, 120, 220, 32)],
     ));
     for i in 0..quads {
         let skew = 6.0 + f64::from((i % 8) as u32) * 0.5;

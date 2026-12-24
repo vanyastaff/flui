@@ -21,7 +21,6 @@ use crate::{
         clear::ClearColor,
         encoder::FrameEncoder,
         phases::PhaseClock,
-        pipeline_device::PipelineSource,
         samples::{Samples, SingleCoverage, StrokeDepth},
     },
     frame::{
@@ -30,10 +29,7 @@ use crate::{
     },
     painter::FramePainter,
     record::command_ir::{DrawSegment, TessellatedBatch},
-    replay::{
-        pipeline_set::PipelineSet,
-        sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
-    },
+    replay::sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
     resources::GpuResources,
     shaders::keys::PipelineKey,
     surface::{color::OutputEncoding, present::SwapchainFrame},
@@ -147,8 +143,7 @@ fn self_looping_path() {
     let grad_paint = Paint::stroke(Color::WHITE, 20.0).with_shader(Shader::linear_gradient(
         Offset::new(0.0, 0.0),
         Offset::new(f64::from(SIDE), 0.0),
-        vec![Color::rgba(255, 0, 0, 128), Color::rgba(255, 0, 0, 128)],
-        None,
+        [Color::rgba(255, 0, 0, 128), Color::rgba(255, 0, 0, 128)],
         TileMode::Clamp,
     ));
     let pixels = render_pixels(
@@ -731,7 +726,7 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
     };
     let domain = crate::device::domain::DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
     let mut resources = GpuResources::new(domain);
-    let mut pipelines = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
+    let mut pipelines = crate::tests::support::pipeline_set(&device, FORMAT);
     let (target_tex, target_view) = crate::tests::support::create_sampleable_target(
         &device,
         "hard limit target",

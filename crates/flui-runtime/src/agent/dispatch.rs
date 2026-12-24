@@ -15,17 +15,6 @@
 //! until its answer comes or its deadline passes; the waker a poll registers is woken when the
 //! owner answers.
 
-// Every refusal here becomes the reply line itself, written once per request, so the error
-// object is returned by value: boxing it would add an allocation to each refusal to save a copy
-// of a few hundred bytes. The lint fires only where `ErrorObject` is over its size limit.
-#![cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "an error object is the reply, returned once per request"
-    )
-)]
-
 use std::collections::BTreeMap;
 use std::task::Waker;
 use std::time::Duration;

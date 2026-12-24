@@ -204,13 +204,6 @@ impl Rig {
 
 impl Rig {
     /// A lease on `window`, one of the rig's runtime's, in `role`, delivered by one drain.
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the window's own error object is the answer, returned once per lease"
-        )
-    )]
     pub(crate) fn lease_on(
         &mut self,
         window: &AgentWindow,

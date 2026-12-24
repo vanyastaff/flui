@@ -59,6 +59,11 @@ application does and survives the application restarting.
    so wait for what the act should show. `flui drive trace replay login.flui-trace` does it again in
    a freshly started application and says where the answers differ. A server started with
    `--traces` keeps such a trace of what you do with its tools: its instructions say where.
+13. Before you call a change done, `app_explore` uses the application as nobody planned to, 30 seconds unless
+   `seconds` says otherwise, and answers with what breaks, the steps to it and a Rust test that takes them.
+   Keep that test: it fails until the failure is mended. Then ask again, for what comes after it. It starts
+   processes of its own from the sources as they are now, and does what the buttons do: name in `avoid` what
+   must not be pressed.
 
 ## Rules
 

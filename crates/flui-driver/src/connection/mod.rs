@@ -252,10 +252,10 @@ impl PendingReply {
             ServerLine::Failed {
                 id: Some(id),
                 error,
-            } if waited(&id) => Heard::Answer(Err(Error::from_wire(*error))),
+            } if waited(&id) => Heard::Answer(Err(Error::from_wire(error))),
             // A refusal that answers no request: of the hello, or of a line that was not a
             // request, which while a request is out is that request.
-            ServerLine::Failed { id: None, error } => Heard::Answer(Err(Error::from_wire(*error))),
+            ServerLine::Failed { id: None, error } => Heard::Answer(Err(Error::from_wire(error))),
             _ => Heard::Other,
         })
     }

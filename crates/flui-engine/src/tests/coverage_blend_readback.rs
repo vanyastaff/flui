@@ -45,7 +45,7 @@ use flui_layer::SceneBuilder;
 use flui_painting::{Canvas, paint::BlendMode, paint::Paint};
 use flui_painting::{
     paint::{Clip, ClipOp, Shader, TileMode},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 
 use crate::{
@@ -56,6 +56,7 @@ use crate::{
         SIDE, assert_pixel, coverage_correct as coverage_correct_for,
         coverage_folded as coverage_folded_for, premultiplied, sample_the_clip_edge, to_rgba8,
     },
+    tests::support::straight_srgb,
 };
 
 /// The destination every oracle blends into: opaque, and distinct in all three
@@ -112,30 +113,26 @@ fn gradient_through_an_anti_aliased_clip(
     mode: BlendMode,
     kind: GradientKind,
 ) -> EdgeSamples {
-    let colors = vec![SOURCE, SOURCE];
-    let stops = Some(vec![0.0, 1.0]);
+    let ramp = ColorRamp::from([SOURCE, SOURCE]);
     let centre = Offset::new(f64::from(SIDE) / 2.0, f64::from(SIDE) / 2.0);
     let shader = match kind {
         GradientKind::Linear => Shader::LinearGradient {
             from: Offset::new(0.0, 0.0),
             to: Offset::new(f64::from(SIDE), 0.0),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
         },
         GradientKind::Radial => Shader::RadialGradient {
             center: centre,
             radius: f64::from(SIDE),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         },
         GradientKind::Sweep => Shader::SweepGradient {
             center: centre,
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: f64::from(std::f32::consts::TAU),
@@ -540,8 +537,7 @@ fn portable_fractional_src_gradient_preserves_destination(
             .with_shader(Shader::LinearGradient {
                 from: Offset::new(0.0, 0.0),
                 to: Offset::new(0.0, 8.0),
-                colors: vec![Color::rgba(255, 0, 0, 0), Color::rgba(255, 0, 0, 255)],
-                stops: Some(vec![0.0, 1.0]),
+                ramp: straight_srgb([Color::rgba(255, 0, 0, 0), Color::rgba(255, 0, 0, 255)]),
                 tile_mode: TileMode::Clamp,
             }),
     );
@@ -580,29 +576,25 @@ fn portable_intrinsic_gradient_clear_ignores_source_alpha(
                 Clip::HardEdge,
             );
         }
-        let colors = vec![color, color];
-        let stops = Some(vec![0.0, 1.0]);
+        let ramp = ColorRamp::from([color, color]);
         let shader = match family {
             0 => Shader::LinearGradient {
                 from: Offset::ZERO,
                 to: Offset::new(16.0, 0.0),
-                colors,
-                stops,
+                ramp,
                 tile_mode: TileMode::Clamp,
             },
             1 => Shader::RadialGradient {
                 center: Offset::new(8.0, 8.0),
                 radius: 16.0,
-                colors,
-                stops,
+                ramp,
                 tile_mode: TileMode::Clamp,
                 focal: None,
                 focal_radius: None,
             },
             _ => Shader::SweepGradient {
                 center: Offset::new(8.0, 8.0),
-                colors,
-                stops,
+                ramp,
                 tile_mode: TileMode::Clamp,
                 start_angle: 0.0,
                 end_angle: std::f64::consts::TAU,
@@ -688,8 +680,7 @@ fn cropped_gradient_clear_runs_preserve_barrier_and_order(
         .with_shader(Shader::LinearGradient {
             from: Offset::ZERO,
             to: Offset::new(32.0, 0.0),
-            colors: vec![Color::rgba(0, 0, 0, 0), Color::rgba(0, 0, 0, 0)],
-            stops: Some(vec![0.0, 1.0]),
+            ramp: ColorRamp::from([Color::rgba(0, 0, 0, 0), Color::rgba(0, 0, 0, 0)]),
             tile_mode: TileMode::Clamp,
         });
     let bounds = RRect::from_rect_circular(Rect::from_xywh(2.5, 2.0, 20.0, 28.0), 1.0);
@@ -732,30 +723,26 @@ fn cropped_fragment_clip_origin_matches_attachment(
     portable: &HeadlessRenderer,
 ) {
     let color = Color::rgba(0, 0, 255, 128);
-    let colors = vec![color, color];
-    let stops = Some(vec![0.0, 1.0]);
+    let ramp = ColorRamp::from([color, color]);
     let shaders = [
         None,
         Some(Shader::LinearGradient {
             from: Offset::ZERO,
             to: Offset::new(32.0, 0.0),
-            colors: colors.clone(),
-            stops: stops.clone(),
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
         }),
         Some(Shader::RadialGradient {
             center: Offset::new(16.0, 16.0),
             radius: 32.0,
-            colors: colors.clone(),
-            stops: stops.clone(),
+            ramp: ramp.clone(),
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         }),
         Some(Shader::SweepGradient {
             center: Offset::new(16.0, 16.0),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: std::f64::consts::TAU,

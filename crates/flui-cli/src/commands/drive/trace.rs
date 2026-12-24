@@ -282,7 +282,8 @@ fn this_binary() -> CliResult<String> {
 
 fn replay(dir: &Path, session: Option<&Path>) -> CliResult<()> {
     let trace = open(dir)?;
-    let live = drive_session::find(session).map_err(|error| CliError::Refused(error.message))?;
+    let live = drive_session::find(session)
+        .map_err(|error| CliError::Refused(error.into_fields().message))?;
     if live.is_some_and(|live| live.drives_the_app()) {
         return Err(CliError::Refused(
             "a drive session drives the app, and what it holds is not the trace's: `flui drive \

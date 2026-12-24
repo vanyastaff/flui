@@ -149,7 +149,7 @@ impl SwapChainRoom {
     /// The window's thread is done with the frame it started, or with a wait
     /// ([`CountedRoom::window_rests`]).
     pub(crate) fn window_rests(&self) {
-        self.0.lock().count.window_rests();
+        self.0.lock().count.turns.window_rests();
     }
 
     /// What holds back, by the `wait` of the window's frames, one asked for at `now` and
@@ -171,24 +171,25 @@ impl SwapChainRoom {
             chain,
             refreshed: kept.refreshed,
             left: kept.woke.take(),
+            taken_before: Duration::ZERO,
             wanted,
-            drawn_between: kept.count.ticked(),
+            drawn_between: kept.count.turns.ticked(),
         };
-        let hold = wait.hold(asked, kept.count.frames_took(), now);
+        let hold = wait.hold(asked, kept.count.turns.frames_took(), now);
         if chain == ChainState::Unawaited {
             return hold;
         }
         if hold == FrameHold::Free {
-            kept.count.frame_may_start(now);
+            kept.count.turns.frame_may_start(now);
         } else {
-            kept.count.frame_waits(wait.due(), now);
+            kept.count.turns.frame_waits(wait.due(), now);
         }
         hold
     }
 
     /// How long the GPU took for a frame.
     pub(crate) fn gpu(&self, time: GpuFrameTime) {
-        self.0.lock().count.gpu(time);
+        self.0.lock().count.turns.gpu(time);
     }
 
     /// The chain's statistics tell of a present shown at the refresh that `began` then,
@@ -217,7 +218,7 @@ impl SwapChainRoom {
         let empty = self
             .answers(|count, holds, take| {
                 let empty = count.is_empty(holds, take);
-                count.step_asks(empty, now);
+                count.turns.step_asks(empty, now);
                 empty
             })
             .unwrap_or(true);

@@ -300,36 +300,6 @@ pub(crate) fn motion_alpha_floor_sits_on_the_samplers_grid() {
     }
 }
 
-/// Stops at 0.25 / 0.75 / 1.0 (exact in binary, so the local t is too):
-/// outside the range clamps to the end colors, on a stop gives that stop,
-/// and between two stops lerps locally.
-pub(crate) fn lerp_multi_stop_brackets_and_clamps() {
-    let (red, blue, green) = (Color::RED, Color::BLUE, Color::GREEN);
-    let stops = [(red, 0.25), (blue, 0.75), (green, 1.0)];
-    for (t, expected) in [
-        (-1.0, red),
-        (0.0, red),
-        (0.25, red),
-        (0.5, Color::lerp(red, blue, 0.5)),
-        (0.75, blue),
-        (0.875, Color::lerp(blue, green, 0.5)),
-        (1.0, green),
-        (1.5, green),
-    ] {
-        assert_eq!(Color::lerp_multi_stop(&stops, t), expected, "t = {t}");
-    }
-    // Stops that end before 1.0 hold the last color past the end.
-    assert_eq!(
-        Color::lerp_multi_stop(&[(red, 0.0), (blue, 0.5)], 0.9),
-        blue
-    );
-    // A hard stop (two stops at one position) switches to the later color.
-    let hard = [(red, 0.0), (blue, 0.5), (green, 0.5), (Color::WHITE, 1.0)];
-    assert_eq!(Color::lerp_multi_stop(&hard, 0.5), green);
-    assert_eq!(Color::lerp_multi_stop(&[], 0.5), Color::TRANSPARENT);
-    assert_eq!(Color::lerp_multi_stop(&[(blue, 0.3)], 0.9), blue);
-}
-
 const MIRRORS: [(BlendMode, BlendMode); 7] = [
     (SrcOver, DstOver),
     (SrcIn, DstIn),

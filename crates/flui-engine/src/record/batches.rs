@@ -36,6 +36,7 @@
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
+use flui_painting::styling::ColorStop;
 
 use crate::{
     record::budget::RecordingBudget,
@@ -412,11 +413,8 @@ impl DrawBatcher {
         if effective_paint.mask_filter.is_some() {
             return SingleCoverage::NotNeeded;
         }
-        if let Some(raw) = &effective_paint.shader {
-            let (shader, _) = raw.unwrap_color_space();
-            if matches!(shader, Shader::Image(_) | Shader::Fragment(_)) {
-                return SingleCoverage::Required;
-            }
+        if let Some(Shader::Image(_) | Shader::Fragment(_)) = &effective_paint.shader {
+            return SingleCoverage::Required;
         }
         if state.clip_chain_ref().has_antialias() {
             return SingleCoverage::Required;
@@ -627,53 +625,25 @@ impl DrawBatcher {
     /// each gradient colour's alpha scaled by `opacity`, the paint's alpha. A solid
     /// shader supplies its whole colour, its alpha included, so `opacity` leaves it.
     ///
-    /// Called by `DrawBatcher::dispatch_shader` once the gradient rule admitted the
-    /// shader, so `stops`, when given, holds one position per colour.
+    /// Called by `DrawBatcher::dispatch_shader` once the gradient rule admitted the shader.
     pub(crate) fn shader_to_gradient_stops(
         shader: &flui_painting::paint::Shader,
         opacity: f32,
     ) -> smallvec::SmallVec<[crate::record::effects::GradientStop; 8]> {
-        let (base, color_space) = shader.unwrap_color_space();
-        let scaled = |color: flui_painting::styling::Color| {
-            color.with_opacity(f64::from(color.alpha_f32() * opacity))
-        };
-        let (colors, stops) = match base {
-            flui_painting::paint::Shader::LinearGradient { colors, stops, .. }
-            | flui_painting::paint::Shader::RadialGradient { colors, stops, .. }
-            | flui_painting::paint::Shader::SweepGradient { colors, stops, .. } => {
-                (colors.as_slice(), stops.as_deref())
-            }
-            flui_painting::paint::Shader::Solid { color } => {
-                let mut values = smallvec::SmallVec::new();
-                values.extend_from_slice(&[
-                    crate::record::effects::GradientStop::new(*color, 0.0),
-                    crate::record::effects::GradientStop::new(*color, 1.0),
-                ]);
-                return values;
-            }
-            _ => return smallvec::SmallVec::new(),
-        };
-
-        let count = colors.len();
-        let stop = |color: flui_painting::styling::Color, position: f32| {
-            crate::record::effects::GradientStop::new_in_space(scaled(color), position, color_space)
-        };
-        let mut values = smallvec::SmallVec::with_capacity(count);
-        match stops {
-            Some(stops) => values.extend(
-                colors
-                    .iter()
-                    .zip(stops)
-                    .map(|(&color, &position)| stop(color, position.clamp(0.0, 1.0) as f32)),
-            ),
-            None => values.extend(
-                colors
-                    .iter()
-                    .enumerate()
-                    .map(|(index, &color)| stop(color, index as f32 / (count - 1).max(1) as f32)),
-            ),
+        if let flui_painting::paint::Shader::Solid { color } = shader {
+            return smallvec::smallvec![
+                crate::record::effects::GradientStop::new(*color, 0.0),
+                crate::record::effects::GradientStop::new(*color, 1.0),
+            ];
         }
-        values
+        let Some(ramp) = shader.ramp() else {
+            return smallvec::SmallVec::new();
+        };
+        let stops = ramp.stops().iter().map(|&ColorStop { at, color }| {
+            let color = color.with_opacity(f64::from(color.alpha_f32() * opacity));
+            crate::record::effects::GradientStop::of_ramp(ramp, color, at as f32)
+        });
+        stops.collect()
     }
 }
 
@@ -730,12 +700,12 @@ fn stroke_source_is_opaque(paint: &flui_painting::paint::Paint) -> bool {
     let Some(raw) = &paint.shader else {
         return paint.color.is_opaque();
     };
-    match raw.unwrap_color_space().0 {
+    match raw {
         Shader::Solid { color } => color.is_opaque(),
-        Shader::LinearGradient { colors, .. }
-        | Shader::RadialGradient { colors, .. }
-        | Shader::SweepGradient { colors, .. } => {
-            paint.color.is_opaque() && colors.iter().all(flui_painting::styling::Color::is_opaque)
+        Shader::LinearGradient { ramp, .. }
+        | Shader::RadialGradient { ramp, .. }
+        | Shader::SweepGradient { ramp, .. } => {
+            paint.color.is_opaque() && ramp.stops().iter().all(|stop| stop.color.is_opaque())
         }
         _ => false,
     }

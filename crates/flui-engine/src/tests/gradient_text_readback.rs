@@ -5,7 +5,9 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{GpuWork, TextDirection};
 use flui_layer::SceneBuilder;
 use flui_painting::paint::{BlendMode, Paint, TileMode};
-use flui_painting::styling::{Color, Gradient, LinearGradient, RadialGradient, SweepGradient};
+use flui_painting::styling::{
+    Color, ColorRamp, Gradient, LinearGradient, RadialGradient, SweepGradient,
+};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui_painting::{Canvas, DrawOp, FontCollection, GlyphFill, TextContext, TextPainter};
 
@@ -83,8 +85,8 @@ fn placed(painter: &TextPainter) -> Vec<(flui_painting::paint::Shader, Rect<f64>
     placed
 }
 
-fn spectrum() -> Vec<Color> {
-    vec![Color::RED, Color::GREEN, Color::BLUE]
+fn spectrum() -> [Color; 3] {
+    [Color::RED, Color::GREEN, Color::BLUE]
 }
 
 /// At each pixel a glyph covers whole, the text shows what its gradient drawn as a box shows
@@ -95,8 +97,8 @@ fn each_place_shows_the_gradient_under_it(renderer: &HeadlessRenderer) {
             flui_painting::Alignment::TOP_LEFT,
             flui_painting::Alignment::CENTER,
         );
-        let stops = Some(vec![0.0, 0.3, 1.0]);
-        Gradient::from(LinearGradient::new(from, to, spectrum(), stops, tile_mode))
+        let ramp = [(0.0, Color::RED), (0.3, Color::GREEN), (1.0, Color::BLUE)];
+        Gradient::from(LinearGradient::new(from, to, ramp).tile_mode(tile_mode))
     };
     let kinds: [(&str, Gradient); 6] = [
         ("linear", LinearGradient::horizontal(spectrum()).into()),
@@ -190,10 +192,8 @@ fn ink_past_the_box_takes_its_nearest_colour(renderer: &HeadlessRenderer) {
         TileMode::Mirror,
         TileMode::Decal,
     ] {
-        let gradient = LinearGradient {
-            tile_mode,
-            ..LinearGradient::horizontal(vec![Color::RED, Color::RED, Color::BLUE])
-        };
+        let gradient =
+            LinearGradient::horizontal([Color::RED, Color::RED, Color::BLUE]).tile_mode(tile_mode);
         let painter = laid_out(
             &fonts,
             TextSpan::styled("H", close.clone().with_gradient(gradient)),
@@ -269,7 +269,7 @@ fn a_colour_glyph_keeps_its_colours(renderer: &HeadlessRenderer) {
         laid_out(&fonts, TextSpan::styled("H", style).with_child(glyph))
     };
     let clear = Color::rgba(0, 255, 0, 0);
-    let filled = heavy(48.0).with_gradient(LinearGradient::horizontal(vec![Color::GREEN, clear]));
+    let filled = heavy(48.0).with_gradient(LinearGradient::horizontal([Color::GREEN, clear]));
     let place: Place = |canvas| canvas.translate(12.0, 10.0);
     let [black, filled] = [text(heavy(48.0)), text(filled)].map(|painter| {
         drawn(renderer, place, 1.0, |canvas| {
@@ -316,7 +316,7 @@ fn a_glyph_that_reads_the_texts_colour_reads_one(renderer: &HeadlessRenderer) {
             .with_font_size(48.0)
             .with_font_family("ColrForeground")
     };
-    let gradient = LinearGradient::horizontal(vec![Color::rgba(255, 0, 0, 128), Color::BLUE]);
+    let gradient = LinearGradient::horizontal([Color::rgba(255, 0, 0, 128), Color::BLUE]);
     let filled = laid_out(
         &fonts,
         TextSpan::styled("A", style().with_gradient(gradient)),
@@ -348,12 +348,12 @@ fn a_glyph_that_reads_the_texts_colour_reads_one(renderer: &HeadlessRenderer) {
 /// its own whose stops stand after those of the one before, show what they show alone.
 fn texts_in_two_segments_read_the_stops_of_their_own(renderer: &HeadlessRenderer) {
     let fonts = FontCollection::new();
-    let text = |colors: Vec<Color>| {
-        let style = heavy(48.0).with_gradient(LinearGradient::horizontal(colors));
+    let text = |ramp: ColorRamp| {
+        let style = heavy(48.0).with_gradient(LinearGradient::horizontal(ramp));
         laid_out(&fonts, TextSpan::styled("HMEW", style))
     };
-    let above = text(vec![Color::RED, Color::GREEN]);
-    let below = text(vec![Color::BLUE, Color::WHITE, Color::BLACK]);
+    let above = text(ColorRamp::from([Color::RED, Color::GREEN]));
+    let below = text(ColorRamp::from([Color::BLUE, Color::WHITE, Color::BLACK]));
     let place: Place = |canvas| canvas.translate(12.0, 10.0);
     let show = |texts: &[(&TextPainter, f64)], cut: bool| {
         drawn(renderer, place, 1.0, |canvas| {
@@ -401,7 +401,7 @@ fn a_list_with_prices_in_gradients_is_drawn_as_one_in_colours(renderer: &Headles
     let label = laid_out(&fonts, TextSpan::styled("Item", heavy(20.0)));
     let price = |fill: TextStyle| laid_out(&fonts, TextSpan::styled("12.50", fill));
     let plain = price(heavy(20.0).with_color(Color::RED));
-    let one = price(heavy(20.0).with_gradient(LinearGradient::horizontal(vec![Color::RED; 2])));
+    let one = price(heavy(20.0).with_gradient(LinearGradient::horizontal([Color::RED; 2])));
     let list = |price: &TextPainter| {
         let place: Place = |canvas| canvas.translate(4.0, 4.0);
         let mut shown = Vec::new();
@@ -438,7 +438,7 @@ fn a_list_with_prices_in_gradients_is_drawn_as_one_in_colours(renderer: &Headles
 /// A text of three gradients takes the render passes and the draws a plain one does.
 fn a_gradient_text_adds_no_pass_and_no_draw(renderer: &HeadlessRenderer) {
     let fonts = FontCollection::new();
-    let word = |word: &str, colors: Vec<Color>| {
+    let word = |word: &str, colors: [Color; 2]| {
         let style = TextStyle::new().with_gradient(LinearGradient::horizontal(colors));
         TextSpan::styled(word.to_owned(), style)
     };
@@ -450,7 +450,7 @@ fn a_gradient_text_adds_no_pass_and_no_draw(renderer: &HeadlessRenderer) {
             ("four", Color::BLUE),
         ] {
             text = text.with_child(if filled {
-                word(name, vec![first, Color::BLACK])
+                word(name, [first, Color::BLACK])
             } else {
                 TextSpan::styled(name.to_owned(), TextStyle::new().with_color(first))
             });

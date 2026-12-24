@@ -1,7 +1,7 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
 use super::{
     GpuReplay, GradientMesh, OpenPass,
-    ordered::{PreparedSegment, QuadReplayState, ensure_gradients, gradient_arena, gradient_run},
+    ordered::{PreparedSegment, QuadReplayState, gradient_arena, gradient_run},
     path_meshes::ResidentGeometry,
     scissor_texels,
 };
@@ -12,7 +12,7 @@ use crate::{
     },
     error::Result,
     pipelines::effects::GradientKind,
-    pipelines::variants::needs_portable,
+    pipelines::variants::{ShapeGeometry, needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
     replay::{
@@ -418,9 +418,7 @@ impl GpuReplay {
                 )?;
                 let mapping = mapping_binding(
                     ctx.device,
-                    ctx.pipelines
-                        .shape_cache_mut()
-                        .isolation_bind_group_layout(),
+                    ctx.pipelines.shape_isolation_bind_group_layout(),
                     region,
                     ctx.viewport_size,
                     ctx.resources,
@@ -434,9 +432,11 @@ impl GpuReplay {
                         batch.single_coverage,
                     );
                     let stroke_depth = pass.stroke_depth();
-                    ctx.pipelines
-                        .ensure_shape_isolation(ctx.device, stroke_depth);
-                    pass.set_pipeline(ctx.pipelines.shape_cache_mut().isolation(stroke_depth));
+                    pass.set_pipeline(ctx.pipelines.shape_isolation(
+                        ctx.device,
+                        ShapeGeometry::Baked,
+                        stroke_depth,
+                    ));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     tess.clips.bind(index, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
@@ -503,13 +503,9 @@ impl GpuReplay {
                     region,
                     ctx.encoder,
                 )?;
-                let shapes = match geometry {
-                    ResidentGeometry::Mesh { .. } => ctx.pipelines.resident_shape_cache_mut(),
-                    ResidentGeometry::Baked { .. } => ctx.pipelines.shape_cache_mut(),
-                };
                 let mapping = mapping_binding(
                     ctx.device,
-                    shapes.isolation_bind_group_layout(),
+                    ctx.pipelines.shape_isolation_bind_group_layout(),
                     region,
                     ctx.viewport_size,
                     ctx.resources,
@@ -523,20 +519,15 @@ impl GpuReplay {
                         batch.single_coverage,
                     );
                     let stroke_depth = pass.stroke_depth();
-                    pass.set_pipeline(match geometry {
-                        ResidentGeometry::Mesh { .. } => {
-                            ctx.pipelines
-                                .ensure_resident_shape_isolation(ctx.device, stroke_depth);
-                            ctx.pipelines
-                                .resident_shape_cache_mut()
-                                .isolation(stroke_depth)
-                        }
-                        ResidentGeometry::Baked { .. } => {
-                            ctx.pipelines
-                                .ensure_shape_isolation(ctx.device, stroke_depth);
-                            ctx.pipelines.shape_cache_mut().isolation(stroke_depth)
-                        }
-                    });
+                    let drawn = match geometry {
+                        ResidentGeometry::Mesh { .. } => ShapeGeometry::Resident,
+                        ResidentGeometry::Baked { .. } => ShapeGeometry::Baked,
+                    };
+                    pass.set_pipeline(ctx.pipelines.shape_isolation(
+                        ctx.device,
+                        drawn,
+                        stroke_depth,
+                    ));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     resident.clips.bind(index, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
@@ -617,11 +608,9 @@ impl GpuReplay {
                     region,
                     ctx.encoder,
                 )?;
-                ctx.pipelines
-                    .ensure_gradient_isolation(ctx.device, kind, StrokeDepth::Absent);
                 let mapping = mapping_binding(
                     ctx.device,
-                    ctx.pipelines.gradients.isolation_bind_group_layout(),
+                    ctx.pipelines.gradient_isolation_bind_group_layout(),
                     region,
                     ctx.viewport_size,
                     ctx.resources,
@@ -635,9 +624,11 @@ impl GpuReplay {
                         run.single_coverage,
                     );
                     let stroke_depth = pass.stroke_depth();
-                    ctx.pipelines
-                        .ensure_gradient_isolation(ctx.device, kind, stroke_depth);
-                    pass.set_pipeline(ctx.pipelines.gradients.isolation(kind, stroke_depth));
+                    pass.set_pipeline(ctx.pipelines.gradient_isolation(
+                        ctx.device,
+                        kind,
+                        stroke_depth,
+                    ));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, stops, &[]);
                     pass.set_bind_group(2, &mapping, &[]);
@@ -795,14 +786,6 @@ impl GpuReplay {
                 let Some(buffer) = &inputs.buffers[slot] else {
                     return;
                 };
-                ensure_gradients(
-                    open.device,
-                    segment,
-                    gradient,
-                    open.pipelines,
-                    open.pass.samples(),
-                    open.pass.stroke_depth(),
-                );
                 self.bind_unit_quad(&mut open.pass);
                 open.pass.set_vertex_buffer(1, buffer.slice(..));
                 self.replay_gradient_run(

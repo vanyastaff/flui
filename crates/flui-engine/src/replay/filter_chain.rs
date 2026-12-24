@@ -102,7 +102,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 support,
                 input.origin,
                 input.dim,
-                &pipelines.filters().morphology,
+                pipelines.filters(device).morphology(),
                 [&targets[0], &targets[1]],
                 resources.uniform_pool_mut(),
                 device,
@@ -114,7 +114,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
             sigma_y,
             tile_mode,
         } => {
-            let (uniform_pool, profiler) = resources.pools_mut();
+            let uniform_pool = resources.uniform_pool_mut();
             let plan = BlurPlan::new(
                 [*sigma_x, *sigma_y],
                 *tile_mode,
@@ -126,9 +126,8 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 source,
                 targets,
                 BlurEncoder {
-                    pipeline: &pipelines.filters().blur,
+                    pipeline: pipelines.filters(device).blur(),
                     uniform_pool,
-                    profiler,
                     device,
                     encoder,
                 },
@@ -139,7 +138,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 lut,
                 source,
                 &targets[0],
-                &pipelines.filters().lut,
+                pipelines.filters(device).lut(),
                 LutGpuEnv {
                     luts: replay_resources.luts_mut(),
                     resources,
@@ -154,7 +153,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 *matrix,
                 source,
                 &targets[0],
-                &pipelines.filters().color_matrix,
+                pipelines.filters(device).color_matrix(),
                 resources.uniform_pool_mut(),
                 device,
                 encoder,
@@ -168,7 +167,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 input.dim,
                 decal(pass.filter.reach()),
                 &targets[0],
-                &pipelines.filters().resample,
+                pipelines.filters(device).resample(),
                 resources.uniform_pool_mut(),
                 device,
                 encoder,
@@ -185,7 +184,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 input.dim,
                 decal(filter.reach()),
                 &targets[0],
-                &pipelines.filters().resample,
+                pipelines.filters(device).resample(),
                 resources.uniform_pool_mut(),
                 device,
                 encoder,

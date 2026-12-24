@@ -124,6 +124,7 @@ impl FrameRoom {
             chain: ChainState::Unawaited,
             refreshed: None,
             left: None,
+            taken_before: Duration::ZERO,
             wanted,
             drawn_between: false,
         };

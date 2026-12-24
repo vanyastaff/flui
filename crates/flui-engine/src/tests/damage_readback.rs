@@ -2708,8 +2708,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
         Shader::linear_gradient(
             Offset::new(960.0, 960.0),
             Offset::new(1024.0, 1024.0),
-            vec![Color::RED, Color::BLUE],
-            None,
+            [Color::RED, Color::BLUE],
             TileMode::Clamp,
         )
     };
@@ -2756,8 +2755,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
                 let shader = Shader::radial_gradient(
                     Offset::new(1000.0, 1000.0),
                     40.0,
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                     None,
                     None,
@@ -2770,8 +2768,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
             Box::new(move |canvas: &mut Canvas| {
                 let shader = Shader::sweep_gradient(
                     Offset::new(1000.0, 1000.0),
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                     0.0,
                     std::f64::consts::TAU,

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Lerp as _, Offset, Rect};
 use flui_painting::paint::Shader;
-use flui_painting::styling::{Color, Gradient, LinearGradient, RadialGradient, SweepGradient};
+use flui_painting::styling::{
+    Color, ColorRamp, Gradient, LinearGradient, RadialGradient, SweepGradient,
+};
 use flui_painting::testing::{record, text_context_shapings};
 use flui_painting::typography::{
     TextAlign, TextDecoration, TextDecorationLines, TextDecorationStyle, TextFill, TextOverflow,
@@ -27,11 +29,11 @@ fn style() -> TextStyle {
 }
 
 fn red_to_blue() -> LinearGradient {
-    LinearGradient::horizontal(vec![Color::RED, Color::BLUE])
+    LinearGradient::horizontal([Color::RED, Color::BLUE])
 }
 
 fn green_to_white() -> LinearGradient {
-    LinearGradient::horizontal(vec![Color::GREEN, Color::WHITE])
+    LinearGradient::horizontal([Color::GREEN, Color::WHITE])
 }
 
 fn painter(text: TextSpan) -> TextPainter {
@@ -469,7 +471,7 @@ pub(crate) fn each_word_has_the_fill_of_its_own() {
     let mut set = |mut parent: TextSpan, words: Words, inherited: Color| {
         for (word, fill) in words {
             let is_gradient = matches!(fill, Some(TextFill::Gradient(_)));
-            let flat = fill.as_ref().and_then(TextFill::flat);
+            let flat = fill.as_ref().map(TextFill::flat);
             let painted = (is_gradient, flat.unwrap_or(inherited));
             if is_gradient || expected.last() != Some(&painted) {
                 expected.push(painted);
@@ -502,7 +504,7 @@ pub(crate) fn each_word_has_the_fill_of_its_own() {
     let lines = list.iter().filter_map(|command| match &command.op {
         DrawOp::Rect { paint, .. } => Some(match &paint.shader {
             None => (false, paint.color),
-            Some(Shader::LinearGradient { colors, .. }) => (true, colors[0]),
+            Some(Shader::LinearGradient { ramp, .. }) => (true, ramp.stops()[0].color),
             Some(other) => panic!("{other:?}"),
         }),
         _ => None,
@@ -589,43 +591,21 @@ pub(crate) fn a_decoration_takes_the_gradient_of_its_glyphs() {
 }
 
 /// A gradient that cannot be drawn over its text is drawn as its most opaque colour, the first
-/// of equals, and one without a colour as a text without a fill.
+/// of equals.
 pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
     let clear = Color::rgba(255, 0, 0, 0);
-    let with_stops = |colors: Vec<Color>, stops: Vec<f64>| LinearGradient {
-        stops: Some(stops),
-        ..LinearGradient::horizontal(colors)
-    };
-    let two = || vec![Color::RED, Color::BLUE];
-    let sweep = |start_angle, end_angle| SweepGradient {
-        start_angle,
-        end_angle,
-        ..SweepGradient::centered(two())
-    };
+    let two = [Color::RED, Color::BLUE];
+    let sweep = |start, end| SweepGradient::centered(two).angles(start, end);
+    let too_many = ColorRamp::try_even(vec![Color::GREEN; 4097]).expect("4097 colours");
     let endless = LinearGradient {
         end: flui_painting::Alignment::new(f64::INFINITY, 0.0),
         ..red_to_blue()
     };
     let rows: Vec<(&str, Gradient, Color)> = vec![
-        ("no finite geometry", endless.into(), Color::RED),
-        (
-            "no colour",
-            LinearGradient::horizontal(vec![]).into(),
-            Color::BLACK,
-        ),
-        (
-            "stops out of order",
-            with_stops(two(), vec![0.8, 0.2]).into(),
-            Color::RED,
-        ),
-        (
-            "a stop that is no number",
-            with_stops(two(), vec![0.0, f64::NAN]).into(),
-            Color::RED,
-        ),
+        ("no finite geometry", endless.clone().into(), Color::RED),
         (
             "more stops than a draw takes",
-            LinearGradient::horizontal(vec![Color::GREEN; 4097]).into(),
+            LinearGradient::horizontal(too_many).into(),
             Color::GREEN,
         ),
         (
@@ -647,14 +627,18 @@ pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
             "a circle whose radius is no number",
             RadialGradient {
                 radius: f64::NAN,
-                ..RadialGradient::centered(1.0, two())
+                ..RadialGradient::centered(1.0, two)
             }
             .into(),
             Color::RED,
         ),
         (
             "a clear first stop",
-            with_stops(vec![clear, Color::BLUE, Color::RED], vec![0.8, 0.5, 0.2]).into(),
+            LinearGradient {
+                ramp: ColorRamp::from([clear, Color::BLUE, Color::RED]),
+                ..endless
+            }
+            .into(),
             Color::BLUE,
         ),
     ];
@@ -675,8 +659,11 @@ pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
         assert_eq!(fill, GlyphFill::Color(flat), "{name}: a span's");
     }
     // As many as a draw takes are drawn.
-    let most = LinearGradient::horizontal(vec![Color::GREEN; 4096]);
-    let root = TextSpan::styled("Aurora", style().with_gradient(most));
+    let most = ColorRamp::try_even(vec![Color::GREEN; 4096]).expect("4096 colours");
+    let root = TextSpan::styled(
+        "Aurora",
+        style().with_gradient(LinearGradient::horizontal(most)),
+    );
     assert_eq!(
         gradients(&laid_out(painter(root), &mut context, 400.0)).len(),
         1
@@ -688,17 +675,9 @@ pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
 pub(crate) fn fills_are_interpolated() {
     let (red, blue) = (Color::RED, Color::BLUE);
     let half = |from: Color, to: Color| from.lerp_to(&to, 0.5);
-    let linear =
-        |from: Color, to: Color| TextFill::from(LinearGradient::horizontal(vec![from, to]));
-    // A blend names the places its stops are at.
-    let blended = |from: Color, to: Color| {
-        TextFill::from(LinearGradient {
-            stops: Some(vec![0.0, 1.0]),
-            ..LinearGradient::horizontal(vec![from, to])
-        })
-    };
-    let radial = || TextFill::from(RadialGradient::centered(0.5, vec![red, blue]));
-    let sweep = || TextFill::from(SweepGradient::centered(vec![red, blue]));
+    let linear = |from: Color, to: Color| TextFill::from(LinearGradient::horizontal([from, to]));
+    let radial = || TextFill::from(RadialGradient::centered(0.5, [red, blue]));
+    let sweep = || TextFill::from(SweepGradient::centered([red, blue]));
     let green = TextFill::Color(Color::GREEN);
     let rows = [
         (
@@ -713,28 +692,28 @@ pub(crate) fn fills_are_interpolated() {
             linear(red, blue),
             linear(blue, red),
             0.5,
-            blended(half(red, blue), half(blue, red)),
+            linear(half(red, blue), half(blue, red)),
         ),
         (
             "a colour into a gradient",
             green.clone(),
             linear(red, blue),
             0.5,
-            blended(half(Color::GREEN, red), half(Color::GREEN, blue)),
+            linear(half(Color::GREEN, red), half(Color::GREEN, blue)),
         ),
         (
             "a gradient into a colour",
             linear(red, blue),
             green.clone(),
             0.5,
-            blended(half(red, Color::GREEN), half(blue, Color::GREEN)),
+            linear(half(red, Color::GREEN), half(blue, Color::GREEN)),
         ),
         (
             "a gradient, at its start",
             linear(red, blue),
             green,
             0.0,
-            blended(red, blue),
+            linear(red, blue),
         ),
         (
             "other kinds before the half",
@@ -757,7 +736,10 @@ pub(crate) fn fills_are_interpolated() {
     // A gradient of a text's own, and no fill before it: it is there from the half on.
     let filled = TextStyle::new().with_gradient(red_to_blue());
     assert_eq!(TextStyle::new().lerp_to(&filled, 0.5).fill, filled.fill);
-    assert_eq!(Gradient::from(red_to_blue()).colors(), [red, blue]);
+    assert_eq!(
+        Gradient::from(red_to_blue()).ramp(),
+        &ColorRamp::from([red, blue])
+    );
 }
 
 /// A long text paints the blocks in view from the gradient of the whole of it, which an edit
@@ -852,7 +834,7 @@ pub(crate) fn a_long_text_is_filled_from_its_top_however_far_down() {
     let lines: Vec<String> = (0..400).map(|line| format!("line {line}")).collect();
     let filled = style()
         .with_font_size(400.0)
-        .with_gradient(LinearGradient::vertical(vec![Color::RED, Color::BLUE]));
+        .with_gradient(LinearGradient::vertical([Color::RED, Color::BLUE]));
     let mut painter = LongTextPainter::new(lines.join("\n"), filled, TextDirection::Ltr);
     let mut context = TextContext::new(&FontCollection::new());
     let sizing = TextSizing::fixed();

@@ -9,7 +9,7 @@
 //! - transparent pixels and non-transparent-preserving filters,
 //! - all 29 Porter-Duff and W3C blend modes,
 //! - out-of-gamut / HDR `Rgba16Float` inputs, and
-//! - zero mid-frame pipeline builds after `DeferredPipeline::Filters` warm-up.
+//! - no pipeline built in a frame whose filters were found ahead of it.
 
 use std::sync::Arc;
 
@@ -23,7 +23,6 @@ use crate::{
     device::encoder::{FrameEncoder, GpuWork},
     painter::FramePainter,
     record::command_ir::{GammaDirection, LayerFilter, LayerFilterChain},
-    replay::pipeline_deferred::DeferredPipeline,
 };
 
 const SIDE: u32 = 32;
@@ -503,51 +502,6 @@ fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
             "HDR {len}-stage fused chain must use fewer render passes than unfused"
         );
     }
-}
-
-#[test]
-fn fused_chain_warmup_causes_zero_mid_frame_pipeline_builds() {
-    let (device, queue) = crate::tests::support::test_device_and_queue("ColorChain Warmup");
-    let mut painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        FORMAT,
-        (SIDE, SIDE),
-    );
-    // Warm up DeferredPipeline::Filters ahead of the frame (ADR-0456 §3).
-    let built = painter
-        .pipelines_mut()
-        .current_mut()
-        .build_deferred(&device, DeferredPipeline::Filters);
-    assert!(
-        built > 0,
-        "DeferredPipeline::Filters must build filter pipelines"
-    );
-    let _ = painter.pipelines_mut().take_pipeline_builds();
-
-    let full = ten_stage_mixed_chain();
-    let _ = render_chain_rgba8(
-        &mut painter,
-        &device,
-        &queue,
-        &full[..4],
-        true,
-        draw_test_quadrants,
-    );
-    let _ = render_chain_rgba8(
-        &mut painter,
-        &device,
-        &queue,
-        &full,
-        true,
-        draw_test_quadrants,
-    );
-
-    assert_eq!(
-        painter.pipelines_mut().take_pipeline_builds(),
-        0,
-        "warmed-up multi-stage LayerFilterChain must incur zero mid-frame pipeline builds"
-    );
 }
 
 fn render_scene_rgba8(

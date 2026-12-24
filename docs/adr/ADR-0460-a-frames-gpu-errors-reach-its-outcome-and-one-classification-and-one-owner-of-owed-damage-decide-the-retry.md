@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-24: the Confirmation says what a fault leaves of the pipelines (ADR-0513, Failure paths).
 - **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   for the retained candidate and spare in §1 and §2 only: a fault leaves the single retained image
   invalid (ADR-0464 §2), and streak 1 drops that one image.
@@ -246,9 +247,9 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
   (`a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds`).
 - **The backend:** a faulted window frame is neither presented nor committed, its painter is let
   go and the next frame repaints in full (`a_faulted_window_frame_is_neither_presented_nor_committed`,
-  `a_faulted_frame_drops_its_retained_candidate_and_spare`); an out-of-memory frame gives back
-  the presentation blitter's pipelines on the error and the unwind exits, and another fault keeps
-  them (`an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit`); an upload wgpu
+  `a_faulted_frame_drops_its_retained_candidate_and_spare`); a fault leaves the pipelines that were built
+  (`a_fault_of_a_native_frame_leaves_the_built_pipelines`), but one the device refused goes with its frame
+  (`a_presentation_pipeline_the_device_refused_does_not_outlive_its_frame`); an upload wgpu
   refuses fails its frame on the window and the offscreen path and its textures leave the device
   (`an_upload_the_device_refuses_fails_its_frame_on_each_path`,
   `an_upload_that_runs_out_of_memory_settles_as_out_of_memory`); a painter setup wgpu refuses

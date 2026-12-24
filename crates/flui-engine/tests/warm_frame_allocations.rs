@@ -104,7 +104,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     let gradient_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 500.0),
         Offset::new(800.0, 600.0),
-        vec![Color::RED, Color::GREEN, Color::BLUE],
+        [Color::RED, Color::GREEN, Color::BLUE],
     ));
     let stroke_rect_paint = Paint::stroke(Color::rgb(220, 180, 60), 2.0);
     let mut star_path = Path::new();
@@ -947,13 +947,13 @@ fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
 }
 
 /// A warm slot frame read back from its timestamp ring allocates nothing of
-/// the ring's own, with pass scopes disarmed and with 64 of them armed: the
-/// ring's entries, its published times and its pass times are fixed arrays
-/// built with the ring (ADR-0459 §1, ADR-0328). The no-op backend offers
+/// the ring's own, with pass scopes disarmed and with a full entry of them armed: the
+/// ring's entries, its published times and its pass times have their room from
+/// the start (ADR-0516, ADR-0328). The no-op backend offers
 /// timestamp queries, so this runs on a host without a GPU.
 ///
-/// Red-check: collect a frame's pass times into a `Vec` in
-/// `GpuTimestamps::read` and the armed step allocates.
+/// Red-check: collect a frame's pass times into a new `Vec` in
+/// `GpuTimestamps::publish_stamps` and the armed step allocates.
 #[test]
 fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
     let _guard = HEAP_LOCK.lock();
@@ -975,7 +975,7 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
         ..Default::default()
     }))
     .expect("a no-op device with timestamp queries");
-    for (armed, passes) in [(false, 0), (true, 64)] {
+    for (armed, passes) in [(false, 1), (true, 128)] {
         let spent = flui_engine::testing::measure_warm_timestamp_readback(
             &device,
             &queue,
@@ -1181,22 +1181,18 @@ fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
     painter.finish_frame();
 }
 
-/// Once `GpuContext::step_warmup` has drained every held set's deferred key
-/// space, subsequent calls (such as `end_turn`'s post-frame 2 ms slice on
-/// wasm32) perform zero heap allocations and build zero pipelines; registering
-/// a new fragment program or selecting a new target format wakes `step_warmup`
-/// back up, after which post-completion calls return to zero allocations.
+/// Once `GpuContext::step_warmup` has built the queue, a further call (the slice after a frame
+/// on wasm32) allocates nothing and answers that nothing is left; a registered program and a
+/// new target format wake it, and after what they queued is built it allocates nothing again.
 ///
-/// Red-check: omit `deferred_complete` fast-path checking in `step_warmup` and
-/// every post-completion call allocates `Vec`s inside `PipelineSet::deferred`.
+/// Red-check: name each call with a `format!` in `PipelineWarmup::step` and a call on an empty
+/// queue allocates.
 #[test]
 fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
     let _guard = HEAP_LOCK.lock();
     use flui_engine::{
         ProgramDraws,
-        testing::{
-            noop_context_for_step_warmup, select_context_format, take_context_pipeline_builds,
-        },
+        testing::{noop_context_for_step_warmup, order_context_format},
         wgpu,
     };
     use flui_painting::paint::FragmentProgram;
@@ -1208,7 +1204,6 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
         assert!(slices < 1_000, "deferred warmup is bounded");
     }
     assert!(slices > 1, "initial warmup spans multiple slices");
-    assert_eq!(take_context_pipeline_builds(&mut context), 0);
 
     let (spent, more) =
         HeapCounts::during(|| context.step_warmup(web_time::Duration::from_secs(60)));
@@ -1222,7 +1217,6 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
         (0, 0, 0),
         "completed step_warmup must perform 0 heap allocations, got {spent:?}"
     );
-    assert_eq!(take_context_pipeline_builds(&mut context), 0);
 
     // Registering a new fragment program invalidates completion once, wakes
     // `step_warmup` on a newly selected target format, and returns to 0
@@ -1256,9 +1250,9 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
     );
 
     // Adding a second target format (`Bgra8Unorm`) wakes `step_warmup` to build
-    // the registered program and deferred list for that format, then returns to
+    // the registered program and the queue for that format, then returns to
     // 0 allocations again.
-    select_context_format(&mut context, wgpu::TextureFormat::Bgra8Unorm);
+    order_context_format(&mut context, wgpu::TextureFormat::Bgra8Unorm);
     assert!(
         context.step_warmup(web_time::Duration::ZERO),
         "new target format wakes step_warmup back up"
@@ -1606,7 +1600,7 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
             let gradient = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
                 Offset::new(x, y),
                 Offset::new(x + 52.0, y + 180.0),
-                vec![c0, c1, Color::WHITE],
+                [c0, c1, Color::WHITE],
             ));
 
             let mut tri = Path::new();

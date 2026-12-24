@@ -761,9 +761,10 @@ impl<S: BuildHasher> PathCache<S> {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        sheet_layout: &wgpu::BindGroupLayout,
         ledger: &mut MemoryLedger,
     ) -> crate::error::Result<u64> {
-        self.tile_pages.prepare(device, queue, ledger)
+        self.tile_pages.prepare(device, queue, sheet_layout, ledger)
     }
 
     /// What a draw of the tiles at `(slot, generation)` binds, if the slot

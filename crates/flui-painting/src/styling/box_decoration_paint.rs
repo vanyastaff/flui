@@ -272,8 +272,7 @@ impl BoxDecoration {
             // One shader paint for every silhouette, handed to whichever
             // rect/rrect/circle draw the shape needs.
             // The fill colour is opaque: its alpha scales the shader's
-            // colours. A gradient without colours is refused when it is
-            // recorded (`Shader::check_stops`), so no colour stands in for it.
+            // colours.
             //
             // Deliberately NOT `options.anti_alias`: the flag is a `ColoredBox`
             // parameter and a `ColoredBox` has no gradient, so it has no
@@ -483,15 +482,13 @@ pub(crate) fn resolve_gradient(gradient: &Gradient, rect: Rect<f64>) -> Shader {
         Gradient::Linear(linear) => Shader::LinearGradient {
             from: at(linear.begin),
             to: at(linear.end),
-            colors: linear.colors.clone(),
-            stops: linear.stops.clone(),
+            ramp: linear.ramp.clone(),
             tile_mode: linear.tile_mode,
         },
         Gradient::Radial(radial) => Shader::RadialGradient {
             center: at(radial.center),
             radius: radial.radius * half_w.min(half_h) * 2.0,
-            colors: radial.colors.clone(),
-            stops: radial.stops.clone(),
+            ramp: radial.ramp.clone(),
             tile_mode: radial.tile_mode,
             focal: radial.focal.map(at),
             focal_radius: radial
@@ -500,8 +497,7 @@ pub(crate) fn resolve_gradient(gradient: &Gradient, rect: Rect<f64>) -> Shader {
         },
         Gradient::Sweep(sweep) => Shader::SweepGradient {
             center: at(sweep.center),
-            colors: sweep.colors.clone(),
-            stops: sweep.stops.clone(),
+            ramp: sweep.ramp.clone(),
             tile_mode: sweep.tile_mode,
             start_angle: sweep.start_angle,
             end_angle: sweep.end_angle,

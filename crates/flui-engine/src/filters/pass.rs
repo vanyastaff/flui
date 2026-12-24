@@ -2,7 +2,11 @@
 //! for vertex-less fullscreen `BlendState::REPLACE` filter passes.
 
 use crate::{
-    device::{encoder::FrameEncoder, pipeline_device::PipelineDevice},
+    device::{
+        encoder::FrameEncoder,
+        pipeline_device::PipelineDevice,
+        pipeline_table::{GroupLayout, PipelineLayout},
+    },
     graph::PassTarget,
     resources::uniform_pool::UniformPool,
 };
@@ -44,7 +48,7 @@ impl FilterSamplers {
 #[derive(Clone, Copy)]
 pub(crate) struct FullscreenPipelineSpec<'a> {
     pub(crate) label: &'static str,
-    pub(crate) bind_group_layouts: &'a [Option<&'a wgpu::BindGroupLayout>],
+    pub(crate) bind_group_layouts: &'a [Option<&'a GroupLayout>],
     pub(crate) wgsl: &'static str,
     pub(crate) surface_format: wgpu::TextureFormat,
     pub(crate) constants: &'a [(&'a str, f64)],
@@ -54,53 +58,56 @@ pub(crate) struct FullscreenPipelineSpec<'a> {
 /// `fs_entry`) from an already-created `PipelineLayout` and `ShaderModule`.
 pub(crate) fn create_fullscreen_replace_pipeline_from_module(
     gpu: PipelineDevice<'_>,
-    layout: &wgpu::PipelineLayout,
+    layout: &PipelineLayout,
     shader: &wgpu::ShaderModule,
     surface_format: wgpu::TextureFormat,
     label: &'static str,
     fs_entry: &'static str,
     constants: &[(&str, f64)],
 ) -> wgpu::RenderPipeline {
-    gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(fs_entry),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
-                ..Default::default()
+    gpu.render_pipeline(
+        layout,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None,
-            polygon_mode: wgpu::PolygonMode::Fill,
-            unclipped_depth: false,
-            conservative: false,
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(fs_entry),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview_mask: None,
+            cache: None,
         },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState {
-            count: 1,
-            mask: !0,
-            alpha_to_coverage_enabled: false,
-        },
-        multiview_mask: None,
-        cache: None,
-    })
+    )
 }
 
 /// Create the `PipelineLayout` and `ShaderModule` for `spec` and compile its
@@ -109,12 +116,7 @@ pub(crate) fn create_fullscreen_replace_pipeline(
     gpu: PipelineDevice<'_>,
     spec: FullscreenPipelineSpec<'_>,
 ) -> wgpu::RenderPipeline {
-    let device = gpu.device();
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(spec.label),
-        bind_group_layouts: spec.bind_group_layouts,
-        immediate_size: 0,
-    });
+    let pipeline_layout = gpu.pipeline_layout(spec.label, spec.bind_group_layouts);
     let shader = gpu.shader_module(spec.label, spec.wgsl);
     create_fullscreen_replace_pipeline_from_module(
         gpu,
@@ -130,15 +132,15 @@ pub(crate) fn create_fullscreen_replace_pipeline(
 /// Inputs for encoding a vertex-less fullscreen filter pass with the canonical
 /// 3-binding group-0 layout (`0`: uniform block, `1`: source 2D texture view,
 /// `2`: sampler).
+#[derive(Clone, Copy)]
 pub(crate) struct SingleSourceFilterPass<'a> {
     pub(crate) label: &'static str,
     pub(crate) pipeline: &'a wgpu::RenderPipeline,
-    pub(crate) bind_group_layout: &'a wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: &'a GroupLayout,
     pub(crate) sampler: &'a wgpu::Sampler,
     pub(crate) uniform_bytes: &'a [u8],
     pub(crate) source: &'a wgpu::TextureView,
     pub(crate) target: &'a PassTarget,
-    pub(crate) timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
 }
 
 /// Allocate `pass.uniform_bytes` from `uniform_pool`, bind group 0, and encode a
@@ -169,19 +171,22 @@ pub(crate) fn encode_single_source_filter(
             },
         ],
     });
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(pass.label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &pass.target.view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: pass.target.ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: pass.timestamp_writes,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let mut render_pass = encoder.begin_named_pass(
+        pass.label,
+        &wgpu::RenderPassDescriptor {
+            label: Some(pass.label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &pass.target.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: pass.target.ops,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    );
     render_pass.set_pipeline(pass.pipeline);
     render_pass.set_bind_group(0, &bind_group, &[]);
     render_pass.draw(0..3, 0..1);
@@ -192,29 +197,22 @@ mod tests {
     #[cfg(feature = "testing")]
     #[test]
     fn pipeline_set_shares_clamped_filter_samplers() {
-        use crate::device::pipeline_device::PipelineSource;
-        use crate::replay::pipeline_set::PipelineSet;
-
         let device = crate::tests::support::noop_device();
-        let mut set = PipelineSet::new(
-            PipelineSource::default().ahead(&device),
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-        );
-        set.ensure_filters(&device);
-        let pipelines = set.filters();
+        let set = crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let filters = set.filters(&device);
 
-        let nearest = &pipelines.color_matrix.sampler;
-        assert_eq!(nearest, &pipelines.color_chain.sampler);
-        assert_eq!(nearest, &pipelines.mode.sampler);
-        assert_eq!(nearest, &pipelines.gamma.sampler);
-        assert_eq!(nearest, &pipelines.morphology.sampler);
-        assert_eq!(nearest, &pipelines.resample.nearest_sampler);
-        assert_eq!(nearest, &pipelines.advanced_blend.nearest_sampler);
+        let nearest = &filters.color_matrix().sampler;
+        assert_eq!(nearest, &filters.color_chain().sampler);
+        assert_eq!(nearest, &filters.mode().sampler);
+        assert_eq!(nearest, &filters.gamma().sampler);
+        assert_eq!(nearest, &filters.morphology().sampler);
+        assert_eq!(nearest, &filters.resample().nearest_sampler);
+        assert_eq!(nearest, &filters.advanced_blend().nearest_sampler);
 
-        let linear = &pipelines.blur.sampler;
-        assert_eq!(linear, &pipelines.lut.sampler);
-        assert_eq!(linear, &pipelines.resample.linear_sampler);
-        assert_eq!(linear, &pipelines.advanced_blend.linear_sampler);
+        let linear = &filters.blur().sampler;
+        assert_eq!(linear, &filters.lut().sampler);
+        assert_eq!(linear, &filters.resample().linear_sampler);
+        assert_eq!(linear, &filters.advanced_blend().linear_sampler);
         assert_ne!(nearest, linear);
     }
 

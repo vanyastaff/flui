@@ -8,7 +8,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
 use flui_platform::{EventTime, FramePresented, FrameRequest};
 
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(windows, linux_host, test))]
 use super::frame_lead::Start;
 
 /// A frame request for a backend whose platform reports no frame timestamp: the vsync is this
@@ -39,7 +39,7 @@ pub fn frame_request_timed(
 
 /// The request of a frame that starts now as `start` says: at the refresh its animations
 /// follow, to be shown at the one it is for. `None` where neither is known, or that is past.
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) fn frame_request_of(start: Option<Start>) -> Option<FrameRequest> {
     let start = start?;
     let (follows, due) = (start.follows?, start.due?);
@@ -80,7 +80,7 @@ pub(crate) fn rebased(platform_now: std::time::Duration, stamp: std::time::Durat
 
 /// The instant of a stamp as [`rebased`] places it, and now for one still to come;
 /// `None` for one an instant does not reach.
-#[cfg(any(windows, x11_host))]
+#[cfg(any(windows, linux_host))]
 pub(crate) fn instant_of(
     platform_now: std::time::Duration,
     stamp: std::time::Duration,

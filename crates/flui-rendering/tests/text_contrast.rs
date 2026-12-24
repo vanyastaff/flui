@@ -131,7 +131,7 @@ fn write_black(ctx: &mut CustomPaintContext<'_>) {
 
 /// A gradient of a text both ends of which stand out on white.
 fn dark_to_darker() -> LinearGradient {
-    LinearGradient::horizontal(vec![Color::rgb(40, 40, 40), Color::BLACK])
+    LinearGradient::horizontal([Color::rgb(40, 40, 40), Color::BLACK])
 }
 
 /// Fills the whole box with `color`.
@@ -356,7 +356,7 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
                 paint.shader = Some(Shader::simple_linear(
                     Offset::ZERO,
                     Offset::new(area.width(), 0.0),
-                    vec![Color::WHITE, Color::BLACK],
+                    [Color::WHITE, Color::BLACK],
                 ));
                 ctx.canvas().draw_rect(area, &paint);
                 write_black(ctx);
@@ -983,7 +983,7 @@ fn a_fill_is_the_colour_behind_a_text_only_where_it_surely_covers_the_whole_box(
         paint.shader = Some(Shader::simple_linear(
             Offset::ZERO,
             Offset::new(300.0, 0.0),
-            vec![Color::WHITE, Color::BLACK],
+            [Color::WHITE, Color::BLACK],
         ));
         paint
     };
@@ -1241,7 +1241,7 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                 box_node(RenderShaderMask::new(Shader::simple_linear(
                     Offset::ZERO,
                     Offset::new(100.0, 0.0),
-                    vec![Color::WHITE, Color::BLACK],
+                    [Color::WHITE, Color::BLACK],
                 )))
                 .child(leaf(write_black)),
                 nothing,
