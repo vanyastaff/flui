@@ -7,7 +7,7 @@ use std::ops::Range;
 use crate::typography::{
     LineMetrics, TextBox, TextDecoration, TextLineBounds, TextLineLayout, TextPosition, TextRange,
 };
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Rect};
 
 use super::decoration::{self, Drawn, Pass};
 use super::footprint::Footprint;
@@ -173,6 +173,22 @@ impl TextPainter {
     }
 
     // ===== Painting =====
+
+    /// The rect, from the text's top left, that [`paint`](Self::paint) stays in: its box and the
+    /// ink its glyphs put outside it. It is read off the lines, and nothing is built for it.
+    ///
+    /// `None` before a layout and where only the painting tells: a span has a background, a
+    /// shadow or a decoration, a line is cut or was taken over from a layout at another width, or
+    /// a face gives no bounds.
+    #[must_use]
+    pub fn ink_bounds(&self) -> Option<Rect<f64>> {
+        let cache = self.layout_cache.current()?;
+        if cache.decor.is_some() || !cache.layout.knows_ink() {
+            return None;
+        }
+        let outline = Footprint::of(&cache.layout).glyphs_at(Offset::ZERO)?;
+        outline.extent.covering_rect()
+    }
 
     /// Paints the text onto the canvas at the given offset: each span's
     /// background, then the shadows spans cast in list order, then the

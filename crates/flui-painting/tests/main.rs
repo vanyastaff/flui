@@ -165,6 +165,8 @@ fn caret_contract() {
 mod bitmap_strike;
 #[path = "blur_kernel.rs"]
 mod blur_kernel;
+#[path = "bounded_drawing.rs"]
+mod bounded_drawing;
 #[path = "fragment_program.rs"]
 mod fragment_program;
 #[path = "glyph_key.rs"]
@@ -1357,6 +1359,58 @@ fn damage_extent_contract() {
     );
 }
 
+/// What a drawing with a stated bound reaches, leaves and is refused for.
+#[test]
+fn bounded_drawing_contract() {
+    run_cases(
+        "bounded_drawing",
+        &[
+            (
+                "a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured",
+                bounded_drawing::a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured,
+            ),
+            (
+                "a_bounded_drawing_is_a_scope_of_its_canvas",
+                bounded_drawing::a_bounded_drawing_is_a_scope_of_its_canvas,
+            ),
+            (
+                "a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leaves_it_so",
+                bounded_drawing::a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leaves_it_so,
+            ),
+            (
+                "a_count_after_a_bounded_drawing_is_in_doubt",
+                bounded_drawing::a_count_after_a_bounded_drawing_is_in_doubt,
+            ),
+            (
+                "a_bound_adds_no_volatile_part_and_no_empty_drawing",
+                bounded_drawing::a_bound_adds_no_volatile_part_and_no_empty_drawing,
+            ),
+            #[cfg(debug_assertions)]
+            (
+                "a_bound_its_ink_leaves_is_refused",
+                bounded_drawing::a_bound_its_ink_leaves_is_refused,
+            ),
+            #[cfg(debug_assertions)]
+            (
+                "each_side_a_shape_leaves_its_bound_by_is_told",
+                bounded_drawing::each_side_a_shape_leaves_its_bound_by_is_told,
+            ),
+            (
+                "a_bound_that_holds_is_never_refused",
+                bounded_drawing::a_bound_that_holds_is_never_refused,
+            ),
+            (
+                "a_text_states_its_ink_where_its_lines_tell_it",
+                bounded_drawing::a_text_states_its_ink_where_its_lines_tell_it,
+            ),
+            (
+                "a_blur_leaves_its_shape_by_the_reach_of_its_sigma",
+                bounded_drawing::a_blur_leaves_its_shape_by_the_reach_of_its_sigma,
+            ),
+        ],
+    );
+}
+
 /// What a recording's own clips cut of its damage extent.
 #[test]
 fn clipped_extent_contract() {
@@ -1507,6 +1561,10 @@ fn decoration_contract() {
             (
                 "decoration_image_filter_quality_propagates_to_display_list",
                 decoration_unit::decoration_image_filter_quality_propagates_to_display_list,
+            ),
+            (
+                "a_decoration_stays_in_the_bounds_it_states",
+                decoration_unit::a_decoration_stays_in_the_bounds_it_states,
             ),
         ],
     );

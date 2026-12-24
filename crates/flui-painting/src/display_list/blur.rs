@@ -41,7 +41,7 @@ impl BlurSigma {
 
     /// How far past the edge of what it blurs it draws, in logical pixels.
     #[must_use]
-    pub(crate) fn reach(self) -> f64 {
+    pub fn reach(self) -> f64 {
         if self == Self::ZERO {
             return 0.0;
         }

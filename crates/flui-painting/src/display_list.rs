@@ -22,6 +22,8 @@ mod command;
 mod command_ops;
 pub(crate) mod fingerprint;
 mod finite;
+#[cfg(debug_assertions)]
+mod inked;
 mod paragraph;
 mod payload;
 
@@ -35,6 +37,8 @@ pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
 pub(crate) use finite::{PaintVerdict, TransformRefusal};
 use finite::{RefusalReason, Replacement, payload_finite};
+#[cfg(debug_assertions)]
+pub(crate) use inked::Inked;
 pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS};
@@ -329,6 +333,9 @@ impl DisplayList {
     /// is built from: a rect that misses a pixel the list changed leaves that
     /// pixel stale.
     ///
+    /// A drawing its painter bounded ([`Canvas::draw_within`](crate::Canvas::draw_within))
+    /// counts as the bound it stated, not as what it drew: there the extent is as true as the bound.
+    ///
     /// A cut extent is what a draw and its clips share, or a strip of the clip where they
     /// share nothing, so it meets every pixel that touches both while the pixels stand
     /// upright in the list's space. One that a transform outside the list turns touches the
@@ -489,9 +496,28 @@ impl DisplayList {
         extent: DamageExtent,
     ) {
         accumulate_bounds(&mut self.bounds, ctm.transform_rect(&bounds));
+        self.note_extent(ctm, clip, extent);
+    }
+
+    /// [`Self::note`] of a draw whose box is not told.
+    pub(crate) fn note_extent(&mut self, ctm: &Matrix4, clip: ClipBox, extent: DamageExtent) {
         if let Some(extent) = clip.cut(extent.transformed(ctm)) {
             accumulate_damage(&mut self.damage, extent);
         }
+    }
+
+    /// Puts the commands from `first` on in a save of their own, so that a clip among them ends
+    /// with them. They are balanced.
+    pub(crate) fn isolate_from(&mut self, first: usize) {
+        self.make_room(2);
+        self.commands.insert(
+            first,
+            RecordedOp {
+                transform: TransformId::IDENTITY,
+                op: DrawOp::Save,
+            },
+        );
+        self.push(IDENTITY, DrawOp::Restore);
     }
 
     /// Counts a draw refused before constructing its op (for instance, a shadow
@@ -631,15 +657,7 @@ impl DisplayList {
             // list's: splicing it allocates nothing while the run has room
             // for the two scope commands. The markers hold no geometry, so
             // they move no cached extent.
-            other.make_room(2);
-            other.commands.insert(
-                0,
-                RecordedOp {
-                    transform: TransformId::IDENTITY,
-                    op: DrawOp::Save,
-                },
-            );
-            other.push(IDENTITY, DrawOp::Restore);
+            other.isolate_from(0);
             other.refused = other.refused.saturating_add(self.refused);
             *self = other;
             return;

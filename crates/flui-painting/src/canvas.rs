@@ -10,6 +10,7 @@
 //! - `clipping`  — clip_rect/clip_rrect/clip_rsuperellipse/clip_path.
 //! - `drawing`   — the `draw_*` methods, one per `DrawOp` variant.
 //! - `scoped`    — `with_*` helpers that pair a `save` with its `restore`.
+//! - `bounded`: [`Canvas::draw_within`], a drawing whose painter states how far it reaches.
 //! - `recording`: [`RecordingCanvas`], which lends a painter a canvas and keeps what it draws.
 //! - `measuring`: [`MeasuringCanvas`], which lends one and keeps only how far the drawing reaches.
 
@@ -27,6 +28,9 @@ use crate::display_list::{
 };
 use crate::paint::Shader;
 
+#[cfg(debug_assertions)]
+mod bound_check;
+mod bounded;
 mod clipping;
 mod drawing;
 mod measuring;
@@ -79,6 +83,10 @@ pub struct Canvas {
     /// Save/restore stack (stores previous states).
     pub(crate) save_stack: Vec<CanvasState>,
 
+    /// While a bounded drawing of this recording is made ([`Canvas::draw_within`]), how many
+    /// saves were open when it began: a `restore` in it reaches none of them.
+    bounded_from: Option<usize>,
+
     /// Per-recording paint interning pool, each paint with whether its values
     /// are finite, checked once when it was interned.
     ///
@@ -105,16 +113,18 @@ pub struct Canvas {
     mode: Mode,
 
     /// Whether the recording being made is a lent one ([`Canvas::lend_at`]) that a start at
-    /// another origin would have made the same, moved: its painter neither set the transform
-    /// outright nor read where the canvas is or what is on it.
+    /// another origin would have made the same, moved: outside a bounded drawing
+    /// ([`Canvas::draw_within`]) its painter neither set the transform outright nor read where the
+    /// canvas is or what is on it.
     moves_with_start: Cell<bool>,
 
-    /// Whether the recording being made is a lent one whose painter has not read back the commands
-    /// it drew.
+    /// Whether the recording being made is a lent one whose painter has not read back, outside a
+    /// bounded drawing, the commands it drew.
     drawn_blind: Cell<bool>,
 
-    /// Whether a draw of the recording may have recorded nothing, which a canvas that only
-    /// measures does not find out ([`Self::draw_or_measure_in_doubt`]).
+    /// Whether the recording holds a draw a canvas that only measures cannot count: one that may
+    /// have recorded nothing ([`Self::draw_or_measure_in_doubt`]), or a bounded drawing
+    /// ([`Self::draw_within`]).
     count_in_doubt: bool,
 }
 
@@ -192,6 +202,7 @@ impl Canvas {
             transform_refusal: None,
             clip: ClipBox::default(),
             save_stack: Vec::new(),
+            bounded_from: None,
             paint_pool: SmallVec::new(),
             last_paint_index: 0,
             paint_index: None,
@@ -347,6 +358,7 @@ impl Canvas {
         self.moves_with_start.set(false);
         self.drawn_blind.set(false);
         self.count_in_doubt = false;
+        self.bounded_from = None;
         self.save_stack.clear();
         self.paint_pool
             .retain(|interned| interned.paint.shader.is_none());
@@ -385,10 +397,10 @@ impl Canvas {
         &self.display_list
     }
 
-    /// Before an answer that counts what is drawn: where a draw may have recorded nothing, what
-    /// a canvas that only measures answers is not what a drawing does, so the painter is one
-    /// that read back. A canvas that draws tells of it too, or a paint would say of the painter
-    /// that a measure answers for it.
+    /// Before an answer that counts what is drawn: where a draw may have recorded nothing, or any
+    /// number of commands, what a canvas that only measures answers is not what a drawing does, so
+    /// the painter is one that read back. A canvas that draws tells of it too, or a paint would say
+    /// of the painter that a measure answers for it.
     fn tell_of_doubt(&self) {
         if self.count_in_doubt {
             self.drawn_blind.set(false);
@@ -448,8 +460,9 @@ impl Canvas {
     /// Returns a reference to the inner display list without consuming
     /// the canvas.
     ///
-    /// A render object out of view may be painted only to learn how far it draws: the list
-    /// then lacks the texts it drew, though [`Self::len`] and [`Self::bounds`] count them.
+    /// A render object out of view may be painted only to learn how far it draws. The list then
+    /// lacks the texts it drew, though [`Self::len`] and [`Self::bounds`] count them, and the
+    /// commands of its bounded drawings ([`Self::draw_within`]), which neither counts.
     pub fn display_list(&self) -> &DisplayList {
         self.read_back()
     }
@@ -473,6 +486,7 @@ impl Canvas {
         self.moves_with_start.set(false);
         self.drawn_blind.set(false);
         self.count_in_doubt = false;
+        self.bounded_from = None;
         self.save_stack.clear();
         drop(paint_index);
         drop(paints);

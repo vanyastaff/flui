@@ -312,12 +312,12 @@ impl PipelineOwner {
             own_effect_layers(effects, origin, own_effects);
             (start, transforms)
         });
-        let poisoned = self.paint_poison.contains(node_id);
         // Whether the node draws under a transform of its own, which a
         // composited-layer update replaces without a paint.
         let (start, own_transform) = match painted {
             Ok(recorded) => {
-                if poisoned {
+                // Of a paint: a measure calls no poisoned node.
+                if self.paint_poison.contains(node_id) {
                     composer.work.caught.recover(node_id);
                 }
                 recorded
@@ -334,11 +334,6 @@ impl PipelineOwner {
                     let site = PaintPanicSite::Paint;
                     composer.work.caught.catch(self, node_id, kind, site, panic);
                 } else {
-                    // The paint that follows calls a poisoned node again, though this walk spent
-                    // the invalidation that asks for it.
-                    if poisoned {
-                        composer.work.caught.recover(node_id);
-                    }
                     // The payload's destructor runs contained as it drops.
                     drop(panic);
                     tracing::debug!(

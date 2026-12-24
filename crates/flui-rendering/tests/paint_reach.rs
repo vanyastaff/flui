@@ -20,9 +20,9 @@ use flui_objects::{
     RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
     RenderLeaderLayer, RenderOpacity, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
-use flui_painting::DrawOp;
-use flui_painting::paint::{Clip, ImageFilter, Paint, Shader};
+use flui_painting::paint::{BlendMode, Clip, ImageFilter, Paint, Shader};
 use flui_painting::styling::Color;
+use flui_painting::{Canvas, DrawOp};
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -212,6 +212,8 @@ pub(crate) struct Strip {
     pub(crate) fails: bool,
     /// Whether the strip rises by 30 px for each unit of the pixel ratio above 1.
     pub(crate) by_ratio: bool,
+    /// The rise it states the bound of its drawing by, right or wrong.
+    pub(crate) stated: Option<f64>,
 }
 
 impl flui_foundation::inspect::Inspect for Strip {
@@ -248,18 +250,24 @@ impl RenderBox for Strip {
         } else {
             self.rise
         } + (ctx.size().height - STRIP_HEIGHT);
-        if self.clipped {
-            ctx.canvas()
-                .clip_rect(Rect::from_ltrb(0.0, 0.0, 100.0, STRIP_HEIGHT));
-        }
-        if self.flood {
-            ctx.canvas().draw_paint(&paint);
+        let risen =
+            |rise: f64| Rect::from_ltrb(0.0, self.sunk - rise, 100.0, self.sunk + STRIP_HEIGHT);
+        let draw = |canvas: &mut Canvas, paint: &Paint| {
+            if self.clipped {
+                canvas.clip_rect(Rect::from_ltrb(0.0, 0.0, 100.0, STRIP_HEIGHT));
+            }
+            if self.flood {
+                canvas.draw_paint(paint);
+            } else {
+                canvas.draw_rect(risen(rise), paint);
+            }
+        };
+        if let Some(stated) = self.stated {
+            // A blend mode whose ink a debug build does not judge, so that a wrong bound stands.
+            let paint = paint.with_blend_mode(BlendMode::Src);
+            ctx.draw_within(risen(stated), |canvas| draw(canvas, &paint));
         } else {
-            let sunk = self.sunk;
-            ctx.canvas().draw_rect(
-                Rect::from_ltrb(0.0, sunk - rise, 100.0, sunk + STRIP_HEIGHT),
-                &paint,
-            );
+            draw(ctx.canvas(), &paint);
         }
     }
 
@@ -290,6 +298,7 @@ impl Strips {
             clipped: false,
             fails: false,
             by_ratio: false,
+            stated: None,
         })
         .label(label)
     }
@@ -316,6 +325,16 @@ impl Stage {
             root = root.child(strip(i, strips.next()));
         }
         Self::of(root, strips)
+    }
+
+    /// Mounts `window` over [`STRIPS`] rows that hold no strip, row `i` given by `row(i)` and
+    /// labelled by [`ROW_LABELS`].
+    pub(crate) fn of_rows(window: Window, row: impl Fn(usize) -> TreeNode) -> Self {
+        let mut root = box_node(window).label("window");
+        for (i, label) in ROW_LABELS.into_iter().enumerate() {
+            root = root.child(row(i).label(label));
+        }
+        Self::of(root, Strips::default())
     }
 
     /// Mounts `root`, whose window is labelled `window`, over the strips `strips` handed out.
@@ -1063,6 +1082,7 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
         clipped: false,
         fails: false,
         by_ratio: false,
+        stated: None,
     }));
     Stage::of(root, strips)
 }
@@ -1829,6 +1849,7 @@ fn loose_strip() -> TreeNode {
         clipped: false,
         fails: false,
         by_ratio: false,
+        stated: None,
     })
 }
 

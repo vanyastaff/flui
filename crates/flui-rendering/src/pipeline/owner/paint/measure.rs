@@ -73,13 +73,14 @@ impl PipelineOwner {
     }
 
     /// What a paint of `node_id` at `site` would learn, [`Reach::Pinned`] where only a paint
-    /// can tell: the subtree holds a repaint boundary, a node whose paint panics or reads back
-    /// what it drew, or anything else that is painted whatever the clips are.
+    /// can tell: the subtree holds a repaint boundary, a node whose paint panics, now or the
+    /// last time, or reads back what it drew, or anything else that is painted whatever the
+    /// clips are.
     ///
     /// The box may be wider than the ink of a paint, never narrower
-    /// ([`MeasuringCanvas`](flui_painting::MeasuringCanvas)). Every node it reaches is taken as
-    /// painted: its flags are cleared, its consumed layer updates, its text loans and the
-    /// order of its children are recorded.
+    /// ([`MeasuringCanvas`](flui_painting::MeasuringCanvas)). Every node it reaches, but for one
+    /// whose last paint panicked, is taken as painted: its flags are cleared, its consumed layer
+    /// updates, its text loans and the order of its children are recorded.
     fn measure_subtree(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
@@ -108,6 +109,12 @@ impl PipelineOwner {
         let Some(render_node) = self.render_tree.get(node_id) else {
             return Walked::of(Reach::Nothing, cull);
         };
+        // A node whose last paint panicked is called again by a paint alone, which runs all of
+        // what it draws, and only for a mark of its own (ADR-0478 §3): the mark is left for the
+        // paint that follows to find.
+        if self.paint_poison.contains(node_id) {
+            return pinned;
+        }
         match self.enter_node(composer, node_id, render_node, inputs) {
             Entered::Passed(reach) => return Walked::of(reach, cull),
             Entered::Hole => return pinned,

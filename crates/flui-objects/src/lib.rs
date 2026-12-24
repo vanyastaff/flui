@@ -44,6 +44,7 @@
 #![deny(missing_docs)]
 
 mod animation_sample;
+mod decoration_paint;
 mod decoration_position;
 mod dynamic_type;
 mod image;

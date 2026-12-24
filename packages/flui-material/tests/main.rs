@@ -1105,6 +1105,10 @@ fn progress_indicator_variants() {
             progress_variants::linear_gap_and_stop,
         ),
         (
+            "linear states its bound",
+            progress_variants::linear_states_its_bound,
+        ),
+        (
             "circular determinate arcs",
             progress_variants::circular_determinate_arcs,
         ),

@@ -40,6 +40,7 @@ use flui_rendering::parent_data::TableCellVerticalAlignment;
 use smallvec::SmallVec;
 
 use super::tracks::{self, IntrinsicQuery, TrackSize};
+use crate::decoration_paint::paint_decoration;
 
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -900,8 +901,7 @@ impl RenderBox for RenderTable {
                     self.table_width,
                     self.row_tops[y + 1],
                 );
-                let ratio = ctx.device_pixel_ratio();
-                decoration.paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
+                paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
             }
         }
 

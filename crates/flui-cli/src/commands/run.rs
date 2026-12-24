@@ -30,9 +30,10 @@ use crate::build::web_page::WebPage;
 use crate::build::{BuilderContextBuilder, Platform, Profile, WebBuilder};
 use crate::config::FluiConfig;
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::keys::KeyReader;
 use crate::serve::DevServer;
 use crate::ui;
-use crate::watch::SourceWatcher;
+use crate::watch::{SourceWatcher, canonical_or_given};
 use console::style;
 use flui_protocol::overlay::Diagnostics;
 use flui_protocol::reload::{
@@ -44,12 +45,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
 
-mod dep_info;
 mod dev_dylib;
 pub(crate) use dev_dylib::image_compile;
 mod app_output;
@@ -965,13 +965,9 @@ mod env {
 
 /// What the loop can be told to do by a key press.
 ///
-/// Only [`KeyReader`] constructs these, and it reads keys on Unix alone;
-/// the loop still matches every variant so there is one dev loop, not two.
+/// [`KeyReader`] reads keys on Unix alone; the loop still matches every one, so there is one dev
+/// loop, not two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "only the Unix key reader constructs a key")
-)]
 enum HotKey {
     /// `r`: apply the cheapest reload the strategy offers.
     Reload,
@@ -987,7 +983,6 @@ enum HotKey {
 
 impl HotKey {
     /// The key bound to each action; anything else is ignored.
-    #[cfg(unix)]
     fn from_byte(byte: u8) -> Option<Self> {
         match byte {
             b'r' => Some(Self::Reload),
@@ -1143,7 +1138,7 @@ trait ReloadStrategy {
 /// The endpoint goes after it, answering what it still owes `shutting_down`.
 fn dev_loop(strategy: &mut dyn ReloadStrategy, endpoint: Option<RunEndpoint>) -> CliResult<()> {
     let interrupted = crate::interrupt::listen();
-    let keys = KeyReader::start();
+    let keys = KeyReader::start(HotKey::from_byte);
 
     ui::step("Building project...")?;
     let mut child = None;
@@ -1181,7 +1176,7 @@ fn dev_loop(strategy: &mut dyn ReloadStrategy, endpoint: Option<RunEndpoint>) ->
 /// What the loop waits on.
 struct Sources<'a> {
     interrupted: &'a AtomicBool,
-    keys: Option<&'a KeyReader>,
+    keys: Option<&'a KeyReader<HotKey>>,
     watcher: &'a SourceWatcher,
     endpoint: Option<&'a RunEndpoint>,
 }
@@ -1366,131 +1361,6 @@ fn print_key_legend(strategy: &dyn ReloadStrategy) -> CliResult<()> {
         ),
     )?;
     Ok(())
-}
-
-// ============================================================================
-// Hot-keys
-// ============================================================================
-
-/// Single-key input for the dev loop.
-///
-/// Owns the terminal mode for the whole session: canonical mode and echo are
-/// switched off once at start and restored exactly once when the reader is
-/// dropped, on every exit path. Signals (`ISIG`) stay enabled, so Ctrl-C is
-/// still a real SIGINT — delivered to the CLI *and* the app in the same
-/// process group — and the interrupt flag, not a key, reports it. Reads use
-/// a 100 ms timeout (`VMIN=0`, `VTIME=1`) so the reader thread notices the
-/// stop flag and can be joined before the mode is restored; a reader stuck
-/// in a blocking read was how a previous version left the shell in raw mode.
-///
-/// Only Unix terminals are supported; elsewhere hot-keys are simply absent
-/// and the legend is not printed.
-struct KeyReader {
-    rx: mpsc::Receiver<HotKey>,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    /// Held for its `Drop`: restores the terminal after the thread is joined.
-    #[cfg(unix)]
-    _mode: raw_mode::Guard,
-}
-
-impl KeyReader {
-    /// Start reading keys, or `None` when the session is not interactive
-    /// (CI, pipes, `--json`, `--non-interactive`) or the platform has no
-    /// raw-mode support.
-    fn start() -> Option<Self> {
-        if !ui::is_interactive() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            let mode = raw_mode::Guard::enter().ok()?;
-            let stop = Arc::new(AtomicBool::new(false));
-            let (tx, rx) = mpsc::channel();
-            let thread_stop = Arc::clone(&stop);
-            let thread = std::thread::Builder::new()
-                .name("flui-keys".into())
-                .spawn(move || {
-                    // A `None` is the read timeout: loop around and re-check
-                    // the stop flag.
-                    while !thread_stop.load(Ordering::SeqCst) {
-                        if let Some(key) = raw_mode::read_byte().and_then(HotKey::from_byte)
-                            && tx.send(key).is_err()
-                        {
-                            return;
-                        }
-                    }
-                })
-                .ok()?;
-            Some(Self {
-                rx,
-                stop,
-                thread: Some(thread),
-                _mode: mode,
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            None
-        }
-    }
-
-    fn try_recv(&self) -> Option<HotKey> {
-        self.rx.try_recv().ok()
-    }
-}
-
-impl Drop for KeyReader {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        // `self._mode` drops after this and restores the terminal.
-    }
-}
-
-#[cfg(unix)]
-mod raw_mode {
-    //! Minimal terminal-mode handling for the hot-key reader (see
-    //! [`super::KeyReader`]), through `rustix`'s safe termios wrappers.
-
-    use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex, Termios};
-    use std::io;
-
-    /// Restores the original terminal attributes on drop.
-    pub(super) struct Guard {
-        original: Termios,
-    }
-
-    impl Guard {
-        /// Switch stdin to non-canonical, no-echo mode with 100 ms reads.
-        pub(super) fn enter() -> io::Result<Self> {
-            let stdin = io::stdin();
-            let original = rustix::termios::tcgetattr(&stdin)?;
-            let mut raw = original.clone();
-            raw.local_modes &= !(LocalModes::ICANON | LocalModes::ECHO);
-            raw.special_codes[SpecialCodeIndex::VMIN] = 0;
-            raw.special_codes[SpecialCodeIndex::VTIME] = 1;
-            rustix::termios::tcsetattr(&stdin, OptionalActions::Now, &raw)?;
-            Ok(Self { original })
-        }
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let _ = rustix::termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.original);
-        }
-    }
-
-    /// Read one byte from stdin, or `None` after the `VTIME` timeout.
-    pub(super) fn read_byte() -> Option<u8> {
-        let mut byte = [0u8; 1];
-        match rustix::io::read(io::stdin(), &mut byte) {
-            Ok(1) => Some(byte[0]),
-            _ => None,
-        }
-    }
 }
 
 // ============================================================================
@@ -2436,20 +2306,6 @@ impl Outcomes {
     }
 }
 
-/// `path` canonical, or, for a file that is gone, its directory canonical
-/// with its name: the watcher and the placer then name one file one way.
-fn canonical_or_given(path: &Path) -> PathBuf {
-    if let Ok(canonical) = path.canonicalize() {
-        return canonical;
-    }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => parent
-            .canonicalize()
-            .map_or_else(|_| path.to_path_buf(), |parent| parent.join(name)),
-        _ => path.to_path_buf(),
-    }
-}
-
 /// The warning `flui run` prints for the view types a reassemble left on an earlier build's code
 /// (ADR-0394 §4), offering the restart that brings them onto this one; `None` when none is.
 fn describe_behind(behind: &ViewsBehind) -> Option<String> {
@@ -3174,25 +3030,6 @@ mod tests {
                 file: file("Cargo.toml")
             }),
             "a reload nothing placed is reported by its cause"
-        );
-    }
-
-    /// Cargo's dependency information names each file once per line, with a
-    /// space in a name escaped and a Windows path's backslashes kept.
-    #[test]
-    fn dep_info_names_each_file_the_build_read() {
-        let paths: Vec<std::path::PathBuf> = super::dep_info::paths(
-            "/t/libapp.so: /src/lib.rs /src/my\\ assets/a.txt\n\n/src/lib.rs:\n\
-             C:\\t\\app.dll: C:\\src\\lib.rs\n",
-        )
-        .collect();
-        assert_eq!(
-            paths,
-            [
-                std::path::PathBuf::from("/src/lib.rs"),
-                std::path::PathBuf::from("/src/my assets/a.txt"),
-                std::path::PathBuf::from("C:\\src\\lib.rs"),
-            ]
         );
     }
 

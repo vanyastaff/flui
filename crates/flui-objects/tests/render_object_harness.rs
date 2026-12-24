@@ -1406,13 +1406,11 @@ fn harness_custom_paint_orders_background_child_foreground() {
 /// the canvas save/restore stack: the frame commits and reports the node's
 /// paint panic (ADR-0478).
 ///
-/// The check is the `debug_assert_eq!` in `paint_with_painter`
-/// (`crates/flui-objects/src/proxy/custom_paint.rs`), which raises a Rust
-/// panic; the paint walk catches it in the node, fills the node's box and
-/// reports the panic with its text.
-// Debug-only: the imbalance is detected by a `debug_assert_eq!`
-// (`flui-rendering/src/context/paint_ctx.rs`), so in release nothing panics
-// and no report is made.
+/// The check is the `debug_assert_eq!` in `CustomPaintContext::paint_with`
+/// (`crates/flui-rendering/src/delegates/custom_paint_context.rs`), which
+/// raises a Rust panic; the paint walk catches it in the node, fills the
+/// node's box and reports the panic with its text.
+// Debug-only: in release nothing panics and no report is made.
 #[cfg(debug_assertions)]
 fn harness_custom_paint_unbalanced_save_reports_a_paint_panic() {
     #[derive(Debug)]
@@ -8149,6 +8147,37 @@ fn harness_decorated_box_paints_background_before_child() {
         [Color::RED, Color::BLUE],
         "the decoration's background fill, then the child's fill"
     );
+    let front = RenderDecoratedBox::new(BoxDecoration::with_color(Color::RED))
+        .with_position(DecorationPosition::Foreground);
+    let run = RenderTester::mount(
+        box_node(front).child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("child")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(run.draw_list().colors(), [Color::BLUE, Color::RED]);
+}
+
+/// A container fills its box with its decoration, its colour over that, and its child in front.
+fn harness_container_paints_its_colours_behind_its_child() {
+    let container = RenderContainer::new()
+        .with_decoration(BoxDecoration::with_color(Color::RED))
+        .with_color(Color::GREEN)
+        .with_margin(EdgeInsets::all(2.0))
+        .with_padding(EdgeInsets::all(3.0));
+    let run = RenderTester::mount(
+        box_node(container).child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("child")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let drawn = run.draw_list();
+    assert_eq!(drawn.colors(), [Color::RED, Color::GREEN, Color::BLUE]);
+    let filled = drawn.iter().filter_map(|command| match &command.op {
+        DrawOp::Rect { rect, .. } => Some(command.transform.transform_rect(rect)),
+        _ => None,
+    });
+    let own = Rect::from_ltrb(2.0, 2.0, 48.0, 48.0);
+    let child = Rect::from_ltrb(5.0, 5.0, 45.0, 45.0);
+    assert_eq!(filled.collect::<Vec<_>>(), [own, own, child]);
 }
 
 fn harness_clip_rect_self_describes() {
@@ -17120,6 +17149,10 @@ fn family_content_paint() {
             (
                 "decorated_box_paints_background_before_child",
                 harness_decorated_box_paints_background_before_child,
+            ),
+            (
+                "container_paints_its_colours_behind_its_child",
+                harness_container_paints_its_colours_behind_its_child,
             ),
             (
                 "container_matches_the_widget_stack_it_collapses",

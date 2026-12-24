@@ -8,6 +8,10 @@
 //! that was removed, a boundary served alone and taken back) shows as a node or a record too many,
 //! or as a picture that is missing once it comes back into view. The trees hold no paint anchor and
 //! no turn or shear, and hits are not compared: `paint_reach` and `nested_turns` have those.
+//!
+//! Most strips state a bound for what they draw (ADR-0490 §4). In the runs after the first
+//! [`SEEDS`] it is any bound, so ink may lie outside it: the scene that owes no frame is the fresh
+//! one's all the same.
 
 use std::cell::Cell;
 use std::fmt::Write as _;
@@ -31,6 +35,8 @@ use crate::nested_boundary_capture::{Lcg, fingerprint};
 use crate::paint_reach::{Strip, Window};
 
 const SEEDS: u64 = 600;
+/// The runs whose strips may draw outside the bounds they state.
+const CARELESS: std::ops::Range<u64> = SEEDS..SEEDS + 200;
 const FRAMES: usize = 14;
 
 /// How far a strip draws above its box: not, inside a window that hides its box, and past a kept
@@ -44,8 +50,8 @@ const SCALES: [f64; 4] = [0.0, 0.5, 1.0, 2.0];
 /// What a node of the random tree is.
 #[derive(Clone, Debug)]
 enum Kind {
-    /// A leaf that draws a rect from `rise` px above its box.
-    Strip { rise: f64 },
+    /// A leaf that draws a rect from `rise` px above its box, and `stated` px as its bound says.
+    Strip { rise: f64, stated: Option<f64> },
     /// A leaf that clips to its box and fills whatever the clip leaves it.
     Fill,
     /// A repaint boundary of one child.
@@ -73,13 +79,15 @@ struct Item {
 struct Model {
     items: Vec<Item>,
     rng: Lcg,
+    /// Whether a strip may draw outside the bound it states.
+    careless: bool,
 }
 
 fn scaling(scale: f64) -> Matrix4 {
     Matrix4::scaling(scale, scale, 1.0)
 }
 
-fn strip(rise: f64) -> Strip {
+fn strip(rise: f64, stated: Option<f64>) -> Strip {
     Strip {
         paints: Arc::default(),
         rise,
@@ -90,6 +98,7 @@ fn strip(rise: f64) -> Strip {
         clipped: false,
         fails: false,
         by_ratio: false,
+        stated,
     }
 }
 
@@ -99,6 +108,7 @@ impl Model {
         let mut model = Self {
             items: Vec::new(),
             rng: Lcg(seed),
+            careless: CARELESS.contains(&seed),
         };
         let root = model.push(Kind::Window { scroll: 0.0 });
         for _ in 0..3 {
@@ -134,14 +144,24 @@ impl Model {
         values[self.rng.next(values.len())]
     }
 
+    /// How a strip draws: [`Kind::Strip`].
+    fn risen(&mut self) -> (f64, Option<f64>) {
+        let rise = self.one_of(RISES);
+        let stated = (self.rng.next(3) > 0).then(|| {
+            let any = self.one_of(RISES);
+            if self.careless { any } else { any.max(rise) }
+        });
+        (rise, stated)
+    }
+
     /// A random subtree at most `depth` levels above its strips, attached to nothing.
     fn subtree(&mut self, depth: usize) -> usize {
         let roll = if depth == 0 { 0 } else { self.rng.next(9) };
         let (kind, children) = match roll {
             0 | 1 if self.rng.next(4) == 0 => (Kind::Fill, 0),
             0 | 1 => {
-                let rise = self.one_of(RISES);
-                (Kind::Strip { rise }, 0)
+                let (rise, stated) = self.risen();
+                (Kind::Strip { rise, stated }, 0)
             }
             2..=4 => (Kind::Boundary, 1),
             5 => {
@@ -172,11 +192,11 @@ impl Model {
     /// The render objects of `item` and what is under it, each labelled by its number.
     fn spec(&self, item: usize, labels: &[&'static str]) -> TreeNode {
         let node = match &self.items[item].kind {
-            Kind::Strip { rise } => box_node(strip(*rise)),
+            Kind::Strip { rise, stated } => box_node(strip(*rise, *stated)),
             Kind::Fill => box_node(Strip {
                 flood: true,
                 clipped: true,
-                ..strip(0.0)
+                ..strip(0.0, None)
             }),
             Kind::Boundary => box_node(RenderRepaintBoundary::new()),
             Kind::Opacity { alpha } => box_node(RenderOpacity::new(*alpha)),
@@ -360,13 +380,13 @@ impl Retained {
         let item = self
             .model
             .pick(|item| matches!(item.kind, Kind::Strip { .. }))?;
-        let rise = self.model.one_of(RISES);
-        self.model.items[item].kind = Kind::Strip { rise };
+        let (rise, stated) = self.model.risen();
+        self.model.items[item].kind = Kind::Strip { rise, stated };
         update_render_object::<Strip>(&mut self.owner, self.model.live(item), |strip| {
-            strip.rise = rise;
+            (strip.rise, strip.stated) = (rise, stated);
             RenderUpdateImpact::PAINT
         });
-        Some(format!("rise {item} to {rise}"))
+        Some(format!("rise {item} to {rise}, stated {stated:?}"))
     }
 
     /// Removes a child of a list, with everything under it.
@@ -567,18 +587,22 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
         .map(|item| &*Box::leak(format!("item {item}").into_boxed_str()))
         .collect();
     let (mut hidden, mut boundaries) = (0, 0);
-    for seed in 0..SEEDS {
+    for seed in 0..CARELESS.end {
         let mut retained = Retained::mount(seed, labels.clone());
         for frame in 0..FRAMES {
             let (fresh_seen, fresh) = retained.afresh();
             let after = format!("seed {seed}, frame {frame}, after{}", retained.log);
             retained.frame();
-            assert_eq!(
-                seen(&retained.scene, &retained.owner),
-                fresh_seen,
-                "{after}: the frame shows what no fresh one does of {:#?}",
-                retained.model.items,
-            );
+            // Of a boundary that a bound says is hidden, the frame before it is left out shows the
+            // ink outside the bound.
+            if !retained.model.careless {
+                assert_eq!(
+                    seen(&retained.scene, &retained.owner),
+                    fresh_seen,
+                    "{after}: the frame shows what no fresh one does of {:#?}",
+                    retained.model.items,
+                );
+            }
             let mut owed = 0;
             while retained.owner.has_dirty_nodes() {
                 retained.frame();

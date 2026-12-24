@@ -5,7 +5,9 @@
 //! a process group of its own, out of the terminal's foreground group: Ctrl-C reaches it through
 //! this process, which listens for one ([`interrupt::listen`]). A command that may ask the user
 //! something ([`follow_stdout`]) stays in the foreground group there, where the terminal sends
-//! Ctrl-C to all it started; stopped by `SIGTERM`, it alone ends.
+//! Ctrl-C to all it started; stopped by `SIGTERM`, it alone ends. One that something else than the
+//! user may stop ([`Stop::supersedable`]) leads a group of its own even so, or what it started would
+//! outlive it.
 //!
 //! A command that ends by itself leaves what it started running, as it would in a shell. Killed
 //! itself, or by a closed terminal where [`interrupt`] does not hear of it, `flui` leaves the
@@ -19,7 +21,7 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use flui_driver::lane::windows::job::KillOnCloseJob;
 
-use crate::interrupt;
+use crate::interrupt::{self, Stop};
 use crate::output_lines::READ_CHUNK;
 
 /// How often a run looks at its command.
@@ -47,7 +49,7 @@ pub(crate) enum End {
     Ended(ExitStatus),
     /// It ran past its limit and was stopped.
     OverTime,
-    /// The user asked this process to stop, and it was stopped with it.
+    /// The word to stop came, from the user or from a newer run, and it was stopped with it.
     Interrupted,
 }
 
@@ -70,14 +72,19 @@ pub(crate) struct ProcessTree {
     group: Group,
     /// When it is stopped; never for one without a limit, or with one past what the clock holds.
     deadline: Option<Instant>,
+    stop: Stop,
     #[cfg(windows)]
     job: Option<KillOnCloseJob>,
 }
 
 impl ProcessTree {
-    /// Starts `command`, which may run for `limit`.
-    pub(crate) fn spawn(command: Command, limit: Option<Duration>) -> io::Result<Self> {
-        Self::spawn_in(Group::Own, command, limit)
+    /// Starts `command`, which may run for `limit` and until `stop`.
+    pub(crate) fn spawn(
+        command: Command,
+        limit: Option<Duration>,
+        stop: &Stop,
+    ) -> io::Result<Self> {
+        Self::spawn_in(Group::Own, command, limit, stop)
     }
 
     #[cfg_attr(
@@ -87,7 +94,12 @@ impl ProcessTree {
             reason = "a Windows job holds what either group would"
         )
     )]
-    fn spawn_in(group: Group, mut command: Command, limit: Option<Duration>) -> io::Result<Self> {
+    fn spawn_in(
+        group: Group,
+        mut command: Command,
+        limit: Option<Duration>,
+        stop: &Stop,
+    ) -> io::Result<Self> {
         interrupt::listen();
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
         #[cfg(windows)]
@@ -115,6 +127,7 @@ impl ProcessTree {
             #[cfg(unix)]
             group,
             deadline,
+            stop: stop.clone(),
             #[cfg(windows)]
             job: Some(job),
         })
@@ -140,7 +153,7 @@ impl ProcessTree {
                 "it asked for the terminal, which is not its own, and was stopped",
             ));
         }
-        let end = if interrupt::is_set() {
+        let end = if self.stop.is_set() {
             End::Interrupted
         } else if self.left() == Some(Duration::ZERO) {
             End::OverTime
@@ -238,29 +251,42 @@ impl Drop for ProcessTree {
 }
 
 /// Runs `command`, handing `each` what it and what it starts write, standard output and error
-/// merged in the order they were written, and stops it once it has run for `limit`.
+/// merged in the order they were written, and stops it once it has run for `limit` or `stop` says so.
 ///
 /// A process the command left behind, which holds its output open, holds the run for
 /// [`OUTPUT_GRACE`] at most.
 pub(crate) fn follow(
     mut command: Command,
     limit: Option<Duration>,
+    stop: &Stop,
     each: impl FnMut(&[u8]),
 ) -> io::Result<End> {
     let (output, input) = io::pipe()?;
     // The command goes with the write end it holds once it is started: the pipe ends once the
     // processes that write to it did.
     command.stdout(input.try_clone()?).stderr(input);
-    follow_pipe(ProcessTree::spawn(command, limit)?, output, each)
+    follow_pipe(ProcessTree::spawn(command, limit, stop)?, output, each)
 }
 
-/// Runs `command` in the terminal's foreground group, handing `each` its standard output; its
-/// standard error goes where this process's does, so a cargo that builds shows its progress and may
-/// ask for a password.
-pub(crate) fn follow_stdout(mut command: Command, each: impl FnMut(&[u8])) -> io::Result<End> {
+/// Runs `command` until `stop`, handing `each` its standard output; its standard error goes where
+/// this process's does, so a cargo that builds shows its progress.
+///
+/// It is of the terminal's foreground group, where it may ask for a password. One that newer work may
+/// take the place of is not: all it started must be gone before the next one starts, or a compiler
+/// left behind writes over what the next one made.
+pub(crate) fn follow_stdout(
+    mut command: Command,
+    stop: &Stop,
+    each: impl FnMut(&[u8]),
+) -> io::Result<End> {
     let (output, input) = io::pipe()?;
     command.stdout(input);
-    let tree = ProcessTree::spawn_in(Group::Foreground, command, None)?;
+    let group = if stop.is_supersedable() {
+        Group::Own
+    } else {
+        Group::Foreground
+    };
+    let tree = ProcessTree::spawn_in(group, command, None, stop)?;
     follow_pipe(tree, output, each)
 }
 
@@ -326,7 +352,7 @@ fn read_chunks(mut output: PipeReader) -> io::Result<Receiver<Vec<u8>>> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Command, Duration, End, Instant, ProcessTree, follow};
+    use super::{Command, Duration, End, Instant, ProcessTree, Stop, follow, follow_stdout};
 
     fn shell(script: &str) -> Command {
         let mut command = Command::new("sh");
@@ -361,8 +387,10 @@ mod tests {
         ] {
             let started = Instant::now();
             let mut wrote = Vec::new();
-            let end = follow(shell(script), Some(limit), |chunk| wrote.extend(chunk))
-                .expect("the shell runs");
+            let end = follow(shell(script), Some(limit), &Stop::default(), |chunk| {
+                wrote.extend(chunk);
+            })
+            .expect("the shell runs");
             assert!(started.elapsed() < Duration::from_secs(20), "{script}");
             assert_eq!(matches!(end, End::Ended(_)), is_left, "{script}: {end:?}");
             let process = String::from_utf8(wrote).expect("a process id");
@@ -383,7 +411,8 @@ mod tests {
     /// failure to look: its end is what the run tells.
     #[test]
     fn a_command_that_ended_since_the_last_look_wants_no_terminal() {
-        let mut tree = ProcessTree::spawn(Command::new("true"), None).expect("BUG: `true` starts");
+        let mut tree = ProcessTree::spawn(Command::new("true"), None, &Stop::default())
+            .expect("BUG: `true` starts");
         tree.child.wait().expect("BUG: a child is waited for");
 
         assert!(!tree.wants_terminal());
@@ -396,7 +425,12 @@ mod tests {
     fn a_signal_the_user_did_not_send_does_not_end_the_run() {
         let run = |script: &str| {
             let started = Instant::now();
-            let end = follow(shell(script), Some(Duration::from_secs(60)), |_| {});
+            let end = follow(
+                shell(script),
+                Some(Duration::from_secs(60)),
+                &Stop::default(),
+                |_| {},
+            );
             assert!(started.elapsed() < Duration::from_secs(20), "{script}");
             end
         };
@@ -411,6 +445,26 @@ mod tests {
         );
     }
 
+    /// A build that newer work takes the place of ends with the compilers it started: one left behind
+    /// would write over what the next build makes.
+    #[test]
+    fn a_superseded_build_takes_what_it_started_with_it() {
+        let stop = Stop::supersedable();
+        let mut started = Vec::new();
+        let end = follow_stdout(shell("sleep 60 & echo $!; wait"), &stop, |chunk| {
+            started.extend(chunk);
+            stop.raise();
+        })
+        .expect("the shell runs");
+        assert_eq!(end, End::Interrupted);
+        let process = String::from_utf8(started).expect("a process id");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while is_alive(process.trim()) {
+            assert!(Instant::now() < deadline, "process {process} is left");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// A command that closes its output and runs on is still stopped at its limit.
     #[test]
     fn a_limit_holds_for_a_command_that_closed_its_output() {
@@ -418,6 +472,7 @@ mod tests {
         let end = follow(
             shell("exec > /dev/null 2>&1; sleep 60"),
             Some(Duration::from_millis(300)),
+            &Stop::default(),
             |_| {},
         )
         .expect("the shell runs");
@@ -428,7 +483,7 @@ mod tests {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{Command, Duration, End, Instant, follow};
+    use super::{Command, Duration, End, Instant, Stop, follow};
 
     /// A command ends as it ended, with all it wrote; one past its limit is stopped.
     #[test]
@@ -445,7 +500,10 @@ mod tests {
             let mut command = Command::new("cmd");
             command.args(["/d", "/c", line]);
             let mut wrote: Vec<u8> = Vec::new();
-            let end = follow(command, Some(limit), |chunk| wrote.extend(chunk)).expect("cmd runs");
+            let end = follow(command, Some(limit), &Stop::default(), |chunk| {
+                wrote.extend(chunk);
+            })
+            .expect("cmd runs");
             assert!(started.elapsed() < Duration::from_secs(20), "{line}");
             assert_eq!(wrote, b"written\r\n", "{line}");
             match end {

@@ -1410,8 +1410,9 @@ shadow is cut by the viewport's clip while the content overflows, and the object
 `BoxDecoration::paint` keeps no state, so Flutter's `BoxPainter`, disposed when the decoration
 changes, and its `ImageConfiguration` have no counterpart, and the background is anti-aliased
 (`RenderDecoratedBox`'s switch exists for `ColoredBox`, which has no sliver form).
-`DecorationPosition` is a module of its own (`decoration_position.rs`), since `proxy` imports
-`sliver`. The rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
+`DecorationPosition` and `paint_decoration` are modules of their own (`decoration_position.rs`,
+`decoration_paint.rs`), since `proxy` imports `layout` and `sliver`, which paint decorations too. The
+rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
 
 ### Editable text scrolls its content within the allocated viewport
 

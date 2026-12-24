@@ -1,15 +1,21 @@
 //! `flui test`: cargo builds the project's test programs, and each test runs in a process of its
 //! own, those that failed last time first.
 
+mod built_of;
+mod covered;
 mod harness_args;
 mod harness_report;
 mod host_runner;
+mod junit;
 mod last_failed;
 mod narration;
 mod output_tail;
+mod own_files;
 mod pool;
 mod programs;
 mod run;
+mod sources;
+mod watch;
 
 use std::ffi::OsString;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -18,12 +24,14 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::error::{CliError, CliResult, ResultExt};
-use crate::interrupt;
+use crate::interrupt::{self, Stop};
 use crate::runner::CargoCommand;
 use crate::ui;
 use console::style;
+use covered::Covered;
 use harness_args::HarnessArgs;
 use harness_report::Totals;
+use last_failed::TestName;
 use programs::{Project, Scope};
 use run::Run;
 use serde::Serialize;
@@ -68,6 +76,10 @@ pub(crate) struct TestOptions {
     pub(crate) capture: bool,
     /// Arguments of the test harness after `--`.
     pub(crate) harness_args: Vec<String>,
+    /// Go on after the run: each save runs the tests it reaches.
+    pub(crate) watch: bool,
+    /// The file the run is reported to as JUnit's XML.
+    pub(crate) junit: Option<PathBuf>,
 }
 
 /// One part of the tests, so several machines run all of them: `2/3` is the second of three.
@@ -100,7 +112,7 @@ impl std::str::FromStr for Shard {
 ///
 /// # Errors
 ///
-/// Returns `CliError::TestsFailed` if any test fails or the tests do not build.
+/// Returns `CliError::TestsFailed` if a test fails and `CliError::TestsNotBuilt` if they do not build.
 pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
     let args = HarnessArgs::try_of(options.filter.as_deref(), &options.harness_args)
         .map_err(CliError::Usage)?;
@@ -113,63 +125,130 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
     if args.asks {
         return ask(options, args, &Project::at(directory)?, scope);
     }
+    if let Some(report) = &options.junit {
+        junit::remove_earlier(report)?;
+    }
+    interrupt::listen();
+    ui::intro(style(" flui test ").on_yellow().black())?;
+    let request = Request {
+        options,
+        args,
+        scope,
+    };
+    if options.watch {
+        let watched = watch::watch(&directory, &request);
+        if watched.is_ok() {
+            ui::outro("The watch ended")?;
+        }
+        return watched;
+    }
     // Asked for at once: each starts a program.
     let (project, revision) = std::thread::scope(|scope| {
         let revision = scope.spawn(|| revision(&directory));
         let project = Project::at(directory.clone());
         (project, revision.join().unwrap_or_default())
     });
-    interrupt::listen();
-    ui::intro(style(" flui test ").on_yellow().black())?;
     let project = project?;
-    // A root the caller set wins; otherwise the root is the project's, named for its commit.
-    let (root, is_set) = match std::env::var_os(CAPTURE_ROOT) {
-        Some(root) => (PathBuf::from(root), true),
-        None => (
-            capture_root(project.target_directory(), revision.as_ref()),
-            false,
-        ),
-    };
-    ui::emit(
-        "test.start",
-        &json!({ "captures": root, "every_step": options.capture }),
-    );
-    ui::info(format!("Captures: {}", style(root.display()).cyan()))?;
-    let cargo = || {
-        let mut cargo = cargo_test(options);
-        if !is_set {
-            cargo = cargo.env(CAPTURE_ROOT, OsString::from(&root));
-        }
-        if options.capture {
-            cargo = cargo.env(CAPTURE_EVERY, "1");
-        }
-        cargo
-    };
-
-    let mut run = Run::new(&project, options, args);
-    let ran = run.execute(scope, &cargo);
-    let exit_code = ran.as_ref().err().map(CliError::exit_code);
-    let totals = run.totals();
-    ui::emit(
-        "test.done",
-        &Done {
-            ok: ran.is_ok(),
-            exit_code,
-            duration_ms: millis(run.took()),
-            totals,
-        },
-    );
-    match &ran {
-        Ok(()) if totals.passed == 0 => ui::outro("No test ran")?,
+    let told = request.run(&project, revision.as_ref(), &Stop::default(), None);
+    match &told.end {
+        Ok(()) if told.passed == 0 => ui::outro("No test ran")?,
         Ok(()) => ui::outro(style("All tests passed").green())?,
         // The user who stopped it is told so by the command line's end.
         Err(CliError::Interrupted) => {}
         Err(CliError::NoTestMatches { .. } | CliError::Usage(_)) => {
             ui::outro_cancel("No test ran")?;
         }
+        Err(CliError::TestsNotBuilt) => ui::outro_cancel("The tests do not build")?,
         Err(_) => ui::outro_cancel("Tests failed")?,
     }
-    ran
+    told.end
+}
+
+/// The tests a user asked for.
+#[derive(Debug)]
+struct Request<'a> {
+    options: &'a TestOptions,
+    args: HarnessArgs,
+    scope: Scope,
+}
+
+/// What came of one run.
+#[derive(Debug)]
+struct Told {
+    end: CliResult<()>,
+    passed: u64,
+    /// The tests that still fail in what a run of a watch left out.
+    failed_before: Vec<String>,
+}
+
+impl Request<'_> {
+    /// Runs the tests of `project`, whose tree is at `revision`, until `stop`: all of them, or in a
+    /// watch those `covered` does not hold.
+    fn run(
+        &self,
+        project: &Project,
+        revision: Option<&Revision>,
+        stop: &Stop,
+        covered: Option<&mut Covered>,
+    ) -> Told {
+        let options = self.options;
+        // A root the caller set wins; otherwise the root is the project's, named for its commit.
+        let (root, is_set) = match std::env::var_os(CAPTURE_ROOT) {
+            Some(root) => (PathBuf::from(root), true),
+            None => (capture_root(project.target_directory(), revision), false),
+        };
+        ui::emit(
+            "test.start",
+            &json!({ "captures": root.to_string_lossy(), "every_step": options.capture }),
+        );
+        if covered.is_none() {
+            let _ = ui::info(format!("Captures: {}", style(root.display()).cyan()));
+        }
+        let cargo = || {
+            let mut cargo = cargo_test(options).stopped_by(stop);
+            if !is_set {
+                cargo = cargo.env(CAPTURE_ROOT, OsString::from(&root));
+            }
+            if options.capture {
+                cargo = cargo.env(CAPTURE_EVERY, "1");
+            }
+            cargo
+        };
+
+        let mut run = Run::new(project, options, &self.args, stop);
+        if let Some(covered) = covered {
+            run = run.after(covered);
+        }
+        let mut end = run.execute(self.scope, &cargo);
+        if let Some(file) = &options.junit
+            && let Err(error) = run.junit().write(file, run.took(), end.as_ref().err())
+        {
+            let failure = CliError::command_failed(
+                format!("failed to write the report {}: {error}", file.display()),
+                None,
+            );
+            end = end.and(Err(failure));
+        }
+        let totals = run.totals();
+        let failed_before = run.failed_before();
+        let exit_code = end.as_ref().err().map(CliError::exit_code);
+        ui::emit(
+            "test.done",
+            &Done {
+                ok: end.is_ok() && failed_before.is_empty(),
+                exit_code: exit_code.filter(|_| !stop.is_supersedable()),
+                overtaken: stop.is_set() && !interrupt::is_set(),
+                duration_ms: millis(run.took()),
+                totals,
+                failed_before: failed_before.len(),
+            },
+        );
+        Told {
+            end,
+            passed: totals.passed,
+            failed_before: failed_before.iter().map(TestName::to_string).collect(),
+        }
+    }
 }
 
 /// A `cargo test` of the profile `options` names.
@@ -184,10 +263,11 @@ fn cargo_test(options: &TestOptions) -> CargoCommand {
 
 /// Has the harness say what it is asked for, its list or its help, as `cargo test` does.
 fn ask(options: &TestOptions, args: HarnessArgs, project: &Project, scope: Scope) -> CliResult<()> {
-    if ui::is_json() || options.failed || options.shard.is_some() {
+    let is_of_a_run = options.failed || options.shard.is_some() || options.watch;
+    if ui::is_json() || is_of_a_run || options.junit.is_some() {
         return Err(CliError::Usage(
             "the harness answers `--list` and `--help` as text and of every test: they go without \
-             `--json`, `--failed` and `--shard`"
+             `--json`, `--failed`, `--shard`, `--watch` and `--junit`"
                 .to_owned(),
         ));
     }
@@ -208,12 +288,26 @@ fn millis(took: Duration) -> u64 {
 #[derive(Debug, Serialize)]
 struct Done {
     ok: bool,
-    /// The code `flui` exits with, of a run that failed.
+    /// The code `flui` exits with, of a run that failed. A watch goes on.
     #[serde(skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
+    /// A save or a key ended this run of a watch, and the next one takes its place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    overtaken: bool,
     duration_ms: u64,
     #[serde(flatten)]
     totals: Totals,
+    /// How many tests still fail in what a run of a watch left out.
+    #[serde(skip_serializing_if = "is_zero")]
+    failed_before: usize,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde hands the field by reference"
+)]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// The commit a project's tree is at, and whether the tree differs from it.

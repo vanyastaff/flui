@@ -13,7 +13,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 /// A package `app` with no dependencies that holds `files`, each a path and its content.
-fn package(files: &[(&str, &str)]) -> TempDir {
+pub(crate) fn package(files: &[(&str, &str)]) -> TempDir {
     let dir = TempDir::new().expect("a scratch directory");
     let manifest =
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
@@ -30,11 +30,11 @@ fn package(files: &[(&str, &str)]) -> TempDir {
 
 /// What `flui --json test` said of a run.
 #[derive(Debug)]
-struct Run {
+pub(crate) struct Run {
     events: Vec<Value>,
     #[expect(dead_code, reason = "a failed assertion prints it")]
     stderr: String,
-    code: Option<i32>,
+    pub(crate) code: Option<i32>,
 }
 
 impl Run {
@@ -73,7 +73,7 @@ impl Run {
     }
 }
 
-fn text(value: &Value) -> &str {
+pub(crate) fn text(value: &Value) -> &str {
     value
         .as_str()
         .unwrap_or_else(|| panic!("a text, not {value}"))
@@ -99,13 +99,13 @@ fn run_with(package: &Path, args: &[&str], envs: &[(&str, &str)]) -> Run {
     }
 }
 
-fn run(package: &Path, args: &[&str]) -> Run {
+pub(crate) fn run(package: &Path, args: &[&str]) -> Run {
     run_with(package, args, &[])
 }
 
 /// Waits for the process whose id is in `file` to be gone.
 #[cfg(unix)]
-fn assert_ends(file: &Path) {
+pub(crate) fn assert_ends(file: &Path) {
     let process = std::fs::read_to_string(file).expect("the test wrote its process's id");
     let deadline = Instant::now() + Duration::from_secs(10);
     let is_alive = || {
@@ -126,7 +126,7 @@ fn assert_ends(file: &Path) {
 }
 
 /// A test that hangs, with a process it started where the host has `sleep`.
-const HANGS: &str = r#"
+pub(crate) const HANGS: &str = r#"
 #[test]
 fn hangs() {
     println!("before it hung");

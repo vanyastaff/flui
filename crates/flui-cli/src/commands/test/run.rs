@@ -3,20 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::num::NonZeroUsize;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 
 use super::TestOptions;
+use super::covered::Covered;
 use super::harness_args::HarnessArgs;
 use super::harness_report::{Case, Failure, HarnessReport, Outcome, Reported, Totals};
+use super::junit::JunitReport;
 use super::last_failed::{LastFailed, TestName};
 use super::narration::Narration;
 use super::output_tail::Tail;
 use super::pool::{self, Event, Job, Ran, Rules};
-use super::programs::{self, Listed, Listing, Program, Project, Scope, Unlisted};
+use super::programs::{self, Documented, Listed, Listing, Program, Project, Scope, Unlisted};
 use crate::error::{CliError, CliResult};
-use crate::interrupt;
+use crate::interrupt::Stop;
 use crate::output_lines::Lines;
 use crate::process_tree::{End, follow};
 use crate::runner::CargoCommand;
@@ -30,17 +32,33 @@ const HARNESS_THREADS: &str = "RUST_TEST_THREADS";
 pub(super) struct Run<'a> {
     project: &'a Project,
     options: &'a TestOptions,
-    args: HarnessArgs,
+    args: &'a HarnessArgs,
+    stop: Stop,
+    /// Of a run of a watch: what those before it ran, which this one leaves out.
+    covered: Option<&'a mut Covered>,
+    /// It leaves programs out.
+    leaves_out: bool,
+    /// The tests that failed in this run.
+    failed: BTreeSet<TestName>,
     totals: Totals,
     /// How many tests have a name the run was given, whether they are run or not.
     matched: u64,
-    /// How many tests were to run and did not.
-    unrun: usize,
+    /// The tests that were to run and did not.
+    unrun: BTreeSet<TestName>,
     last_failed: LastFailed,
     /// Why a cargo that no test failed failed.
     failure: Option<CliError>,
     started: Instant,
     narration: Narration,
+    junit: JunitReport,
+}
+
+/// The documentation examples of a library.
+#[derive(Debug)]
+struct Examples {
+    library: Documented,
+    /// When the program of the library's own tests was written, which is of the same sources.
+    written: Option<SystemTime>,
 }
 
 /// What a run runs, and what it leaves out by the tests' own attributes.
@@ -51,19 +69,36 @@ struct Planned<'a> {
 }
 
 impl<'a> Run<'a> {
-    pub(super) fn new(project: &'a Project, options: &'a TestOptions, args: HarnessArgs) -> Self {
+    /// A run that ends early once `stop` says so.
+    pub(super) fn new(
+        project: &'a Project,
+        options: &'a TestOptions,
+        args: &'a HarnessArgs,
+        stop: &Stop,
+    ) -> Self {
         Self {
             project,
             options,
             args,
+            stop: stop.clone(),
+            covered: None,
+            leaves_out: false,
+            failed: BTreeSet::new(),
             totals: Totals::default(),
             matched: 0,
-            unrun: 0,
+            unrun: BTreeSet::new(),
             last_failed: LastFailed::read(project.target_directory()),
             failure: None,
             started: Instant::now(),
             narration: Narration::new(),
+            junit: JunitReport::default(),
         }
+    }
+
+    /// Leaves out what `covered` holds, and adds to it what runs.
+    pub(super) fn after(mut self, covered: &'a mut Covered) -> Self {
+        self.covered = Some(covered);
+        self
     }
 
     pub(super) fn totals(&self) -> Totals {
@@ -74,13 +109,18 @@ impl<'a> Run<'a> {
         self.started.elapsed()
     }
 
+    /// The report of what ran so far.
+    pub(super) fn junit(&self) -> &JunitReport {
+        &self.junit
+    }
+
     /// Runs the tests of `scope`, each `cargo` a new `cargo test` of the project, and keeps which
     /// failed.
     ///
     /// # Errors
     ///
-    /// [`CliError::TestsFailed`] when a test failed or the tests do not build,
-    /// [`CliError::Interrupted`] when the user stopped the run, [`CliError::NoTestMatches`] when no
+    /// [`CliError::TestsFailed`] when a test failed, [`CliError::TestsNotBuilt`] when they do not build,
+    /// [`CliError::Interrupted`] when the run was stopped, [`CliError::NoTestMatches`] when no
     /// test has the name asked for, and cargo's own failure.
     pub(super) fn execute(
         &mut self,
@@ -104,26 +144,90 @@ impl<'a> Run<'a> {
     }
 
     fn run(&mut self, scope: Scope, cargo: &impl Fn() -> CargoCommand) -> CliResult<()> {
-        let Some(programs) = self.programs(scope, cargo)? else {
+        let Some(mut programs) = self.programs(scope, cargo)? else {
+            if let Some(covered) = &mut self.covered {
+                covered.keep(&[], &[]);
+            }
             return Ok(());
         };
+        let examples = self.reached(&mut programs, scope);
         let rules = self.rules(&programs);
-        let listings =
-            programs::listings(&programs, &self.args, available_parallelism(), rules.limit);
+        let listings = programs::listings(
+            &programs,
+            self.args,
+            available_parallelism(),
+            rules.limit,
+            &self.stop,
+        );
         let planned = self.plan(&programs, listings)?;
-        self.unrun = planned.jobs.len();
+        self.unrun = planned.jobs.iter().map(Job::test_name).collect();
         ui::emit(
             "test.plan",
             &json!({ "tests": planned.jobs.len(), "at_once": rules.at_once }),
         );
         self.narration.expect(planned.jobs.len());
-        let ran = self.run_planned(&planned, &rules, scope, cargo);
+        let ran = self.run_planned(&planned, &rules);
+        self.cover(&programs);
+        let ran = ran.and_then(|()| self.run_examples(examples, cargo));
         self.narration
-            .done(&self.totals, self.unrun, self.started.elapsed());
-        if self.totals.failed > 0 && !self.last_failed.holds_foreign() {
+            .done(&self.totals, self.unrun.len(), self.started.elapsed());
+        // A watch runs them again by itself, once a save reaches them.
+        let is_the_only_run = self.covered.is_none();
+        if is_the_only_run && self.totals.failed > 0 && !self.last_failed.holds_foreign() {
             ui::info("Run them again: flui test --failed")?;
         }
         ran
+    }
+
+    /// The libraries of `scope` whose examples are to run. In a watch, takes out of `programs` those
+    /// that are as they last ran, and leaves out the libraries that are.
+    fn reached(&mut self, programs: &mut Vec<Program>, scope: Scope) -> Vec<Examples> {
+        // The first part takes them: cargo runs them all or by name.
+        let takes_examples =
+            scope == Scope::All && self.options.shard.is_none_or(|shard| shard.takes(0));
+        let documented = if takes_examples {
+            self.project.documented()
+        } else {
+            Vec::new()
+        };
+        if let Some(covered) = &mut self.covered {
+            covered.keep(programs, &documented);
+        }
+        let mut examples: Vec<Examples> = documented
+            .into_iter()
+            .map(|library| {
+                let is_its = |of: &&Program| {
+                    of.is_of_library && of.target.package.as_ref() == Some(&library.package)
+                };
+                Examples {
+                    written: programs.iter().find(is_its).and_then(|of| of.written),
+                    library,
+                }
+            })
+            .collect();
+        if let Some(covered) = &mut self.covered {
+            let built = programs.len();
+            programs.retain(|program| !covered.holds(program));
+            self.leaves_out = programs.len() < built;
+            examples.retain(|of| !covered.holds_examples(&of.library.package, of.written));
+        }
+        examples
+    }
+
+    /// Keeps which of `programs` ran whole, with their tests that failed.
+    fn cover(&mut self, programs: &[Program]) {
+        let Some(covered) = &mut self.covered else {
+            return;
+        };
+        for program in programs {
+            let is_its = |test: &TestName| {
+                test.package == program.target.package && test.target == program.target.label
+            };
+            if !self.unrun.iter().any(is_its) {
+                let failed = self.failed.iter().filter(|test| is_its(test));
+                covered.ran(program, failed.cloned().collect());
+            }
+        }
     }
 
     /// The programs of `scope` that this machine starts, once cargo built them all and ran those
@@ -141,7 +245,11 @@ impl<'a> Run<'a> {
                 .iter()
                 .fold(cargo(), |cargo, &argument| cargo.arg(argument))
         };
-        let built = self.project.build(taking(&takes))?;
+        let build = self.project.build(taking(&takes))?;
+        if let Some(covered) = &mut self.covered {
+            covered.built(|file| build.artifacts.are_built_of(file, self.project.root()));
+        }
+        let built = &build.programs;
         if built.is_empty() {
             return Ok(Some(Vec::new()));
         }
@@ -169,49 +277,34 @@ impl<'a> Run<'a> {
             self.last_failed.foreign_ran(has_foreign && has_failed);
         }
         let _is_told = ran?;
-        self.project.programs(&built, &starts).map(Some)
+        self.project.programs(&build, &starts).map(Some)
     }
 
-    /// Runs what `planned` holds, then the documentation examples `scope` takes.
-    fn run_planned(
-        &mut self,
-        planned: &Planned<'_>,
-        rules: &Rules,
-        scope: Scope,
-        cargo: &impl Fn() -> CargoCommand,
-    ) -> CliResult<()> {
+    /// Runs what `planned` holds.
+    fn run_planned(&mut self, planned: &Planned<'_>, rules: &Rules) -> CliResult<()> {
         let jobs = &planned.jobs;
         if !self.is_over() {
             pool::run(jobs, rules, |event| match event {
                 Event::Started(at) => self.narration.started(jobs[at].name()),
                 Event::Slow(at, since) => self.narration.slow(jobs[at].name(), since),
                 Event::Ended(at, ran) => {
-                    self.unrun -= 1;
+                    self.unrun.remove(&jobs[at].test_name());
                     self.ran(&jobs[at], ran);
                 }
             });
         }
-        self.tell_ignored(&planned.ignored, rules.limit)?;
-        // The first part takes them: cargo runs them all or by name.
-        if scope == Scope::All
-            && self.options.shard.is_none_or(|shard| shard.takes(0))
-            && self.project.has_examples()
-            && !self.is_over()
-        {
-            self.examples(cargo())?;
-        }
-        Ok(())
+        self.tell_ignored(&planned.ignored, rules.limit)
     }
 
-    /// The run starts no more: the user stopped it, or a failure did under `--fail-fast`.
+    /// The run starts no more: it was stopped, or a failure ends it under `--fail-fast`.
     fn is_over(&self) -> bool {
         let has_failed = self.totals.failed > 0 || self.failure.is_some();
-        interrupt::is_set() || (self.options.fail_fast && has_failed)
+        self.stop.is_set() || (self.options.fail_fast && has_failed)
     }
 
     /// What the tests that ran make of the run.
     fn verdict(&mut self) -> CliResult<()> {
-        if interrupt::is_set() {
+        if self.stop.is_set() {
             return Err(CliError::Interrupted);
         }
         let Totals {
@@ -227,8 +320,9 @@ impl<'a> Run<'a> {
         }
         // A misspelt name is not a pass. The tests that failed last time may pass now, and of the
         // parts of a run only the first hears of every test.
-        let hears_of_all =
-            !self.options.failed && self.options.shard.is_none_or(|part| part.takes(0));
+        let hears_of_all = !self.options.failed
+            && !self.leaves_out
+            && self.options.shard.is_none_or(|part| part.takes(0));
         if hears_of_all && !self.args.names.is_empty() && self.matched == 0 && filtered_out > 0 {
             return Err(CliError::NoTestMatches {
                 selection: self.args.names.join(" "),
@@ -348,6 +442,7 @@ impl<'a> Run<'a> {
             shows_output: args.shows_output,
             arguments: args.all.clone(),
             passed_on: args.passed_on.clone(),
+            stop: self.stop.clone(),
         }
     }
 
@@ -355,6 +450,9 @@ impl<'a> Run<'a> {
     fn ran(&mut self, job: &Job<'_>, ran: Ran) {
         let has_failed = ran.outcome.is_failure();
         self.last_failed.ran(job.test_name(), has_failed);
+        if has_failed {
+            self.failed.insert(job.test_name());
+        }
         let mut has_told_failed = false;
         let mut has_told_why = false;
         let has_told = !ran.told.is_empty();
@@ -403,10 +501,12 @@ impl<'a> Run<'a> {
                     Outcome::Failed | Outcome::TimedOut => self.totals.failed += 1,
                     Outcome::Ignored => self.totals.ignored += 1,
                 }
+                self.junit.case(&case);
                 ui::emit("test.case", &case);
                 self.narration.ended(&case);
             }
             Reported::Failure(failure) => {
+                self.junit.failure(&failure);
                 ui::emit("test.failure", &failure);
                 self.narration.failure(&failure);
             }
@@ -430,7 +530,7 @@ impl<'a> Run<'a> {
                 let mut reasons = BTreeMap::new();
                 let mut lines = Lines::default();
                 let command = program.command(names.iter().map(String::as_str).chain(["--exact"]));
-                let end = follow(command, Some(limit), |chunk| {
+                let end = follow(command, Some(limit), &self.stop, |chunk| {
                     lines.push(chunk, &mut |line| {
                         report.read(line, &mut |reported| {
                             if let Reported::Case(case) = reported {
@@ -457,11 +557,28 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Runs the documentation examples with `cargo`: rustdoc builds and runs them itself.
-    fn examples(&mut self, cargo: CargoCommand) -> CliResult<()> {
-        let project = self.project;
+    /// Runs `examples` with a `cargo`: rustdoc builds and runs them itself.
+    fn run_examples(
+        &mut self,
+        examples: Vec<Examples>,
+        cargo: &impl Fn() -> CargoCommand,
+    ) -> CliResult<()> {
+        if examples.is_empty() || self.is_over() {
+            return Ok(());
+        }
+        let mut cargo = cargo();
+        if self.covered.is_some() {
+            for Examples { library, .. } in &examples {
+                cargo = cargo.arg("--package").arg(library.spec.as_str());
+            }
+        }
+        let is_of = |test: &TestName, library: &Documented| {
+            test.package.is_none() && test.target == library.label
+        };
         let is_ours = |test: &TestName| {
-            test.package.is_none() && project.holds_examples(&test.target).is_some()
+            examples
+                .iter()
+                .any(|examples| is_of(test, &examples.library))
         };
         let mut names = self.args.names.clone();
         if self.options.failed {
@@ -490,10 +607,36 @@ impl<'a> Run<'a> {
         if matches!(is_told, Ok(true)) && self.args.choosing.is_empty() && !self.is_over() {
             self.last_failed.forget(is_ours);
         }
+        // Whether they all ran is known where each failure is an example's, and none ended the rest.
+        let has_cut = self.options.fail_fast && has_failed.values().any(|has_failed| *has_failed);
+        if let Some(covered) = &mut self.covered
+            && matches!(is_told, Ok(true))
+            && !has_cut
+        {
+            for Examples { library, written } in &examples {
+                let failed = has_failed
+                    .iter()
+                    .filter(|(test, has_failed)| **has_failed && is_of(test, library))
+                    .map(|(test, _)| test.clone());
+                covered.ran_examples(&library.package, *written, failed.collect());
+            }
+        }
         for (test, has_failed) in has_failed {
+            if has_failed {
+                self.failed.insert(test.clone());
+            }
             self.last_failed.ran(test, has_failed);
         }
         is_told.map(drop)
+    }
+
+    /// The tests that still fail in what the run left out.
+    pub(super) fn failed_before(&self) -> Vec<TestName> {
+        let before = self.covered.iter().flat_map(|covered| covered.failed());
+        before
+            .filter(|test| !self.failed.contains(test))
+            .cloned()
+            .collect()
     }
 
     /// Runs `cargo`, a `cargo test`, and tells of the tests the programs it starts report, handing
