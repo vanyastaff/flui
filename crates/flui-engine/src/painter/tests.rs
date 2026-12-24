@@ -7,6 +7,7 @@ use super::FramePainter;
 
 mod band_route;
 mod blend_in_place;
+mod box_parts;
 mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;
@@ -41,11 +42,48 @@ mod vertex_alpha;
 static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =
     std::sync::OnceLock::new();
 
-/// Headless GPU device + queue for painter tests.
+/// Waits for the shared device when the thread that drew on it ends. The device is a static, so
+/// nothing drops it, and a test that submits a frame and reads nothing back would end its process
+/// while the driver still draws, over statics that are gone.
+struct IdleAtTheEnd(Arc<wgpu::Device>);
+
+impl Drop for IdleAtTheEnd {
+    fn drop(&mut self) {
+        // A device that is lost has nothing left to wait for.
+        let _ = self.0.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
+thread_local! {
+    static IDLE_AT_THE_END: std::cell::OnceCell<IdleAtTheEnd> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Headless GPU device + queue for painter tests, which the end of the test waits for.
 fn test_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let (device, queue) = SHARED_TEST_DEVICE
         .get_or_init(|| crate::tests::support::test_device_and_queue("Painter Test Device"));
+    IDLE_AT_THE_END.with(|end| {
+        end.get_or_init(|| IdleAtTheEnd(Arc::clone(device)));
+    });
     (Arc::clone(device), Arc::clone(queue))
+}
+
+/// The end of a thread that submitted work waits for it.
+#[test]
+fn a_test_leaves_no_work_on_the_shared_device() {
+    let is_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told = Arc::clone(&is_done);
+    let test = std::thread::spawn(move || {
+        let (device, queue) = test_device_and_queue();
+        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        queue.submit([encoder.finish()]);
+        queue.on_submitted_work_done(move || {
+            told.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    });
+    test.join().expect("the thread ends");
+    assert!(is_done.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[test]

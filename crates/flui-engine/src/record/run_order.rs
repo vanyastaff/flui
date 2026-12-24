@@ -700,6 +700,7 @@ mod tests {
             .capture_since(
                 &mark,
                 ClipSlot::NONE,
+                None,
                 PixelOrigin::from_bounded(0.0, 0.0),
                 GlyphPlacements::default(),
             )

@@ -499,3 +499,49 @@ fn periodic_blur_without_transform_keeps_viewport_bounded_offscreen() {
     }
     painter.finish_frame();
 }
+
+/// A layer that is moved and then blurred with its edges carried on (`TileMode::Clamp`) keeps its
+/// colour past them, moved by whole pixels or by half of one: the blur's input is filled up to the
+/// far edge of the moved layer, the pixel whose centre lies on that edge included.
+///
+/// Red-check: let `inside` of `resample.wgsl` leave the far edge out, and the row fades to half.
+#[test]
+fn a_clamped_blur_after_a_move_carries_on_the_edge_of_the_layer() {
+    use flui_painting::paint::{FilterLength, TileMode};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let moves = [
+        (ImageSampling::Nearest, 0.5),
+        (ImageSampling::Linear, 0.0),
+        (ImageSampling::Linear, 0.5),
+    ];
+    for (sampling, by) in moves {
+        let mut builder = SceneBuilder::new();
+        builder.push_image_filter(ImageFilter::Compose(vec![
+            ImageFilter::Transform {
+                transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, by, by)
+                    .expect("a move by half a pixel"),
+                sampling,
+            },
+            ImageFilter::Blur {
+                sigma_x: FilterLength::new(1.0),
+                sigma_y: FilterLength::new(1.0),
+                tile_mode: TileMode::Clamp,
+            },
+        ]));
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
+            &Paint::fill(Color::BLACK),
+        );
+        builder.add_picture(canvas.finish());
+        builder.pop();
+        let pixels = renderer
+            .render_scene(&builder.build(), (24, 24))
+            .expect("the blurred layer renders");
+        let row: Vec<u8> = (0..24).map(|x| pixel_at(&pixels, 24, x, 8)[0]).collect();
+        assert_eq!(row, [0; 24], "{sampling:?} moved by {by}");
+    }
+}

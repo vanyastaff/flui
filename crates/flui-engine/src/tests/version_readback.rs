@@ -3420,6 +3420,138 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     }
 }
 
+/// Opaque strokes that cross themselves on the arc of `publish_root`'s clip of radius 12 in the
+/// corner: in a colour, in a colour that replaces what is under it, and in a gradient.
+fn paint_crossing_strokes(canvas: &mut Canvas) {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{BlendMode, Path, Shader, TileMode};
+
+    let looped = |[x, y]: [f64; 2]| {
+        let mut path = Path::new();
+        path.move_to(Point::new(x - 8.0, y));
+        path.line_to(Point::new(x + 20.0, y));
+        path.line_to(Point::new(x + 20.0, y + 20.0));
+        path.line_to(Point::new(x, y + 20.0));
+        path.line_to(Point::new(x, y - 8.0));
+        path
+    };
+    let stroke = Paint::stroke(Color::RED, 4.0).with_shared_edges(true);
+    let ends = [Offset::ZERO, Offset::new(40.0, 0.0)];
+    let gradient =
+        Shader::linear_gradient(ends[0], ends[1], [Color::RED, Color::BLUE], TileMode::Clamp);
+    canvas.draw_path(&looped([5.5, 5.5]), &stroke);
+    let replacing = stroke.clone().with_blend_mode(BlendMode::Src);
+    canvas.draw_path(&looped([4.0, 7.4]), &replacing);
+    canvas.draw_path(&looped([7.4, 4.0]), &stroke.with_shader(gradient));
+}
+
+/// An opaque stroke that crosses itself takes a depth step under a clip that cuts pixels and none
+/// under another (ADR-0481 §1), so a recording with one is made again where the clip it is entered
+/// under cuts pixels otherwise than its own did, and is kept for it. A recording whose strokes take
+/// their steps under every clip is replayed.
+///
+/// Red-check: let `ChunkRecording::stands_under` always answer `true`: the crossing blends twice.
+#[test]
+fn a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels() {
+    use flui_foundation::geometry::Point;
+    use flui_layer::FullReason;
+    use flui_painting::paint::PointMode;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let crossing_lines: fn(&mut Canvas) = |canvas| {
+        let ends =
+            [[0.0, 5.5], [40.0, 5.5], [5.5, 0.0], [5.5, 40.0]].map(|[x, y]| Point::new(x, y));
+        canvas.draw_points_with_mode(
+            PointMode::Lines,
+            ends.to_vec(),
+            &Paint::stroke(Color::RED, 4.0),
+        );
+    };
+    let translucent: fn(&mut Canvas) = |canvas| {
+        let paint = Paint::stroke(Color::RED.with_alpha(100), 4.0).with_shared_edges(true);
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(Point::new(0.0, 5.5));
+        path.line_to(Point::new(30.0, 5.5));
+        path.line_to(Point::new(5.5, 30.0));
+        path.line_to(Point::new(5.5, 0.0));
+        canvas.draw_path(&path, &paint);
+    };
+    type Painting = fn(&mut Canvas);
+    type Radii = [Option<f64>; 2];
+    let rows: [(&str, Painting, Radii, bool); 5] = [
+        (
+            "strokes entered under a clip",
+            paint_crossing_strokes,
+            [None, Some(12.0)],
+            true,
+        ),
+        (
+            "strokes entered from under one",
+            paint_crossing_strokes,
+            [Some(12.0), None],
+            true,
+        ),
+        (
+            "strokes under another clip",
+            paint_crossing_strokes,
+            [Some(12.0), Some(9.0)],
+            false,
+        ),
+        (
+            "crossing lines entered under a clip",
+            crossing_lines,
+            [None, Some(12.0)],
+            true,
+        ),
+        (
+            "a translucent stroke entered under one",
+            translucent,
+            [None, Some(12.0)],
+            false,
+        ),
+    ];
+    for (row, painting, radii, is_made_again) in rows {
+        let mut owner = SceneOwner::new();
+        let chunk = chunk_of(&mut owner.writer(), 2, painting);
+        let [one, two] = radii.map(|radius| {
+            let clip = radius.map(|radius| (0, radius));
+            publish_root(&mut owner, &[Arc::clone(&chunk)], clip)
+        });
+        let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        cached.keep_recorded_ir();
+        let mut recorded = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        recorded.keep_recorded_ir();
+        draw_until_admitted(&mut cached, &one);
+        full_frame(&mut cached, &one, FullReason::FirstFrame);
+
+        let expected = full_frame(&mut recorded, &two, FullReason::DamageOff);
+        let entered = full_frame(&mut cached, &two, FullReason::FirstFrame);
+        let made_and_kept = |drawn: &Drawn| {
+            let counters = &drawn.counters;
+            (counters.chunks_recorded, counters.recording_cache_hits)
+        };
+        assert_eq!(
+            pixels_differing(&entered.pixels, &expected.pixels),
+            0,
+            "{row}: the frame is the one recorded in place"
+        );
+        assert!(entered.ir == expected.ir, "{row}: and so are its draws");
+        let again = if is_made_again { (1, 0) } else { (0, 1) };
+        assert_eq!(made_and_kept(&entered), again, "{row}");
+
+        draw_until_admitted(&mut cached, &two);
+        let kept = full_frame(&mut cached, &two, FullReason::FirstFrame);
+        assert_eq!(made_and_kept(&kept), (0, 1), "{row}: kept under its clip");
+        assert_eq!(
+            pixels_differing(&kept.pixels, &expected.pixels),
+            0,
+            "{row}: replayed"
+        );
+    }
+}
+
 /// A chunk moved by whole device pixels replays its recording with every
 /// device position shifted, which is the IR recording it at the new position
 /// builds (ADR-0304 §9). Each row draws one boundary of one chunk at one

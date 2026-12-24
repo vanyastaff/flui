@@ -185,8 +185,11 @@ impl FramePainter {
             // Its glyphs, images and resident path meshes stay placed for the
             // rest of the frame, as drawing them would keep them; one evicted
             // or placed again since means a miss, and the recording is made
-            // again (ADR-0461 §3, ADR-0466 §2).
-            if self.glyph_atlas.retain(recording.glyph_placements())
+            // again (ADR-0461 §3, ADR-0466 §2). So is one with a stroke that
+            // took its depth step, or none, by how the clip cut pixels, where
+            // the clip here cuts them otherwise (ADR-0481 §1).
+            if recording.stands_under(self.state.clip_chain_ref())
+                && self.glyph_atlas.retain(recording.glyph_placements())
                 && self
                     .resources
                     .texture_cache_mut()
@@ -237,6 +240,7 @@ impl FramePainter {
             return ChunkStart::Record(self.open_scope(ScopeEnd::Closed, None));
         }
         let _ = self.state.take_clip_opened();
+        let _ = self.state.take_cut_asked();
         self.glyph_atlas.log_slots();
         self.capturing = true;
         let capture = Capture {
@@ -408,6 +412,7 @@ impl FramePainter {
         self.capturing = false;
         let glyph_placements = self.glyph_atlas.take_slot_log();
         let clip_opened = self.state.take_clip_opened();
+        let cut_asked = self.state.take_cut_asked();
         let Some(glyph_placements) = glyph_placements else {
             return;
         };
@@ -421,9 +426,11 @@ impl FramePainter {
         if self.recording_cache.epoch() != Some(capture.key.epoch) {
             return;
         }
+        let cut = cut_asked.then(|| self.state.clip_chain_ref().has_antialias());
         if let Some(recording) = self.current_segment.capture_since(
             &entry.mark,
             capture.clip,
+            cut,
             capture.origin,
             glyph_placements,
         ) {

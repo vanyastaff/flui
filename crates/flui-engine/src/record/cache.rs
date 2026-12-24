@@ -862,6 +862,7 @@ mod tests {
             cached_images: Vec::new(),
             runs: Vec::new(),
             clip: ClipSlot::NONE,
+            cut: None,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
             farthest: 0.0,
             glyph_placements: GlyphPlacements::default(),
