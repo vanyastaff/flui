@@ -76,6 +76,7 @@ use crate::text::TextInput;
 use crate::window::capabilities::{pointer_absence, pointer_lock_absence, scene_capabilities};
 use crate::window::installation::{PendingWindowInstallation, WindowInstallation};
 use crate::window::keyboard;
+use crate::window::screen_on::ScreenOn;
 use crate::window::state::{ReportedFacts, Sample, SampledGeometry, WindowStateCell};
 use crate::{BootstrapError, PlatformError, PlatformProxy};
 use flui_foundation::geometry::{EdgeInsets, Size};
@@ -92,6 +93,7 @@ use status_bar::FluiViewController;
 pub(crate) use status_bar::IOSSystemChrome;
 
 mod pointer_lock;
+mod screen;
 #[cfg(target_abi = "sim")]
 pub(crate) mod simulator_metal;
 
@@ -1639,6 +1641,10 @@ pub struct IOSWindow {
     /// The process's lock owner, which says whether the system holds this
     /// window's scene's pointer locked.
     locks: Rc<PointerLocks>,
+    /// The application's idle timer, off while the window keeps the screen lit.
+    idle_timer: Rc<screen::IdleTimer>,
+    /// The device's screen it keeps lit.
+    screen_on: ScreenOn<screen::LitScreen>,
     /// The input regions last projected, and the screen edges they reach.
     input_regions: RefCell<(
         crate::input::regions::ProjectedInputRegions,
@@ -1667,7 +1673,7 @@ impl IOSWindow {
         touches: Box<dyn ViewTouches>,
         positions: &WindowPositions<ViewRef>,
         handler: SceneDelivery,
-        locks: &Rc<PointerLocks>,
+        SharedByWindows { locks, idle_timer }: &SharedByWindows,
     ) -> Self {
         let screen = Rc::new(Cell::new(ScreenIdentity::default()));
         let delivery = Rc::new(
@@ -1761,6 +1767,8 @@ impl IOSWindow {
             pointer_cursor,
             pointer_lock,
             locks: Rc::clone(locks),
+            idle_timer: Rc::clone(idle_timer),
+            screen_on: ScreenOn::default(),
             input_regions: RefCell::default(),
             snapshot: WindowStateCell::new(WindowState::new(
                 WindowGeometry::EMPTY,
@@ -1980,6 +1988,7 @@ impl SceneWindow for IOSWindow {
         // `closed` is already set, so nothing later releases what this close
         // skips. The first panic resumes at the end.
         let mut failure = flui_foundation::panic::FirstPanic::new();
+        self.screen_on.let_go();
         failure.contain(|| self.begin_retirement());
         // A closed window's snapshot is detached, hidden and unfocused.
         failure.contain(|| self.delivery.publish_state());
@@ -2317,12 +2326,18 @@ impl std::fmt::Debug for IOSWindow {
 
 /// Makes the iOS windows: one per scene session, which a scene connection
 /// attaches, each with what the table's window-level positions make for it.
-/// The loop keeps the windows it made; they share one pointer-lock owner.
+/// The loop keeps the windows it made; they share what the application has one
+/// of.
 pub struct IOSWindows {
     positions: WindowPositions<ViewRef>,
-    /// The windows' lock owner, made on the main thread with the first
-    /// window.
-    locks: std::sync::OnceLock<NativeOwner<Rc<PointerLocks>>>,
+    /// What the windows share, made on the main thread with the first of them.
+    shared: std::sync::OnceLock<NativeOwner<SharedByWindows>>,
+}
+
+/// What the application has one of, whichever of its windows asks.
+struct SharedByWindows {
+    locks: Rc<PointerLocks>,
+    idle_timer: Rc<screen::IdleTimer>,
 }
 
 impl IOSWindows {
@@ -2331,15 +2346,21 @@ impl IOSWindows {
     pub(crate) fn new(positions: WindowPositions<ViewRef>) -> Self {
         Self {
             positions,
-            locks: std::sync::OnceLock::new(),
+            shared: std::sync::OnceLock::new(),
         }
     }
 
-    /// The windows' lock owner, on the main thread `marker` proves; made with
+    /// What the windows share, on the main thread `marker` proves; made with
     /// the first window.
-    fn locks(&self, marker: MainThreadMarker) -> &Rc<PointerLocks> {
-        self.locks
-            .get_or_init(|| NativeOwner::new(PointerLocks::new(), marker))
+    fn shared(&self, marker: MainThreadMarker) -> &SharedByWindows {
+        self.shared
+            .get_or_init(|| {
+                let shared = SharedByWindows {
+                    locks: PointerLocks::new(),
+                    idle_timer: Rc::default(),
+                };
+                NativeOwner::new(shared, marker)
+            })
             .get(marker)
     }
 }
@@ -2372,7 +2393,7 @@ impl SceneWindows for IOSWindows {
             touches,
             &self.positions,
             handler,
-            self.locks(marker),
+            self.shared(marker),
         ));
         window
             .delivery
@@ -2399,8 +2420,8 @@ impl host::Window<IOSLoop> for IOSWindow {
     /// What every scene's window honours; the lock where the windows' lock
     /// owner, read on the main thread the loop runs on, is told of locks.
     fn capabilities(owner: &IOSLoop, windows: &IOSWindows) -> WindowCapabilities {
-        let tells_locks =
-            MainThreadMarker::new().is_some_and(|marker| windows.locks(marker).tells_locks());
+        let tells_locks = MainThreadMarker::new()
+            .is_some_and(|marker| windows.shared(marker).locks.tells_locks());
         scene_capabilities(pointer_lock_absence(
             owner.displays.shows_a_pointer(),
             tells_locks,
@@ -2664,7 +2685,8 @@ impl PlatformWindow for IOSWindow {
             return Err(ApplyError::Closed);
         }
         // The system owns the surface: admission refuses every command but a
-        // close, a pointer lock where the device takes one, and what the
+        // close, a screen that stays on, a pointer lock where the device takes
+        // one, and what the
         // scene always is: the normal mode and level. A scene cannot bring
         // itself to the foreground: the user and the system decide which app
         // is shown.
@@ -2687,6 +2709,9 @@ impl PlatformWindow for IOSWindow {
                 self.delivery.publish_state();
                 Ok(())
             }
+            WindowCommand::KeepScreenOn(on) => self
+                .screen_on
+                .keep(on, || Ok(self.idle_timer.hold(self.main))),
             WindowCommand::SetMode(flui_platform::WindowMode::Normal)
             | WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
             | WindowCommand::RequestAttention(None)

@@ -47,7 +47,13 @@ use windows::Win32::{
             MonitorFromWindow,
         },
     },
-    System::LibraryLoader::{GetModuleHandleA, GetProcAddress},
+    System::{
+        LibraryLoader::{GetModuleHandleA, GetProcAddress},
+        Power::{
+            CallNtPowerInformation, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE,
+            SystemExecutionState,
+        },
+    },
     UI::{
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Input::KeyboardAndMouse::{
@@ -58,16 +64,16 @@ use windows::Win32::{
             GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
             GetIconInfo, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
             GetWindowThreadProcessId, HHOOK, HICON, HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICONINFO,
-            IsIconic, IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-            SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-            SetWindowTextW, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-            WA_ACTIVE, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_CALLWNDPROC,
-            WH_GETMESSAGE, WINDOW_DISPLAY_AFFINITY, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE,
-            WM_DPICHANGED, WM_GETICON, WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER,
-            WM_WTSSESSION_CHANGE, WS_CAPTION, WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT,
-            WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
-            WTS_SESSION_UNLOCK,
+            IsIconic, IsWindowVisible, IsZoomed, MSG, PBT_APMRESUMESUSPEND, PM_REMOVE,
+            PeekMessageW, PostMessageW, SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON, SW_MINIMIZE,
+            SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+            SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW, ShowWindow,
+            TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE,
+            WDA_NONE, WH_CALLWNDPROC, WH_GETMESSAGE, WINDOW_DISPLAY_AFFINITY, WM_ACTIVATE,
+            WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETICON, WM_GETOBJECT, WM_KEYDOWN,
+            WM_POWERBROADCAST, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WS_CAPTION,
+            WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
+            WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
 };
@@ -1695,6 +1701,60 @@ fn a_window_is_kept_out_of_captures() {
     assert_eq!(affinity(&window), WDA_NONE);
     apply(&window, WindowCommand::ExcludeFromCapture(true));
     assert_eq!(affinity(&window), WDA_EXCLUDEFROMCAPTURE);
+}
+
+/// The system counts the display and the machine as needed while a window keeps
+/// its screen on, and no longer once it lets go or closes.
+///
+/// Red-check: ask for the display alone; leave the request open past the close.
+fn a_window_keeps_the_display_lit() {
+    let platform = platform();
+    let window = open(&platform, options());
+    if under_wine() {
+        // Wine makes no power request, which the window says.
+        let asked = window.admit_and_apply(WindowCommand::KeepScreenOn(true));
+        assert!(asked.is_err(), "{asked:?}");
+        apply(&window, WindowCommand::KeepScreenOn(false));
+        return;
+    }
+    let needed = || {
+        let mut state = 0_u32;
+        // SAFETY: writes one `u32` that outlives the call, as the size says.
+        let status = unsafe {
+            CallNtPowerInformation(
+                SystemExecutionState,
+                None,
+                0,
+                Some((&raw mut state).cast()),
+                size_of::<u32>() as u32,
+            )
+        };
+        assert!(status.is_ok(), "{status:?}");
+        EXECUTION_STATE(state) & (ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
+    };
+    // Another program may need them too.
+    let before = needed();
+    // The user is back after a sleep.
+    let back = || {
+        send(&window, WM_POWERBROADCAST, PBT_APMRESUMESUSPEND as usize, 0);
+    };
+    for closes in [false, true] {
+        back();
+        assert_eq!(needed(), before, "nothing was asked for");
+        apply(&window, WindowCommand::KeepScreenOn(true));
+        assert_eq!(needed(), ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        back();
+        assert_eq!(needed(), ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        apply(
+            &window,
+            if closes {
+                WindowCommand::Close
+            } else {
+                WindowCommand::KeepScreenOn(false)
+            },
+        );
+        assert_eq!(needed(), before);
+    }
 }
 
 fn a_fullscreen_window_covers_its_monitor_through_a_dpi_change() {
@@ -4462,6 +4522,10 @@ fn native_window_commands() {
         (
             "a_window_is_kept_out_of_captures",
             a_window_is_kept_out_of_captures,
+        ),
+        (
+            "a_window_keeps_the_display_lit",
+            a_window_keeps_the_display_lit,
         ),
         (
             "a_fullscreen_window_covers_its_monitor_through_a_dpi_change",

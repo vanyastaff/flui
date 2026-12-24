@@ -112,6 +112,8 @@ mod rescale;
 #[cfg(any(windows, test))]
 mod resize_step;
 #[cfg(windows)]
+mod screen;
+#[cfg(windows)]
 mod sent_messages;
 #[cfg(windows)]
 mod set;

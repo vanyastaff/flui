@@ -1353,8 +1353,9 @@ note = "`flui-system`'s `Os`. Windows: `RtlGetVersion`, which reports the real b
 
 [[group.section.row]]
 id = "keep-the-screen-awake"
-feature = 'Keep the screen awake'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "missing", headless = "missing" }
+feature = 'Keep the screen on while a window is seen'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = 'The widget `KeepScreenOn` and `WindowHandle::keep_screen_on` keep the display lit while any of them asks and the window is seen; a window that the system reports hidden, minimized or covered, and a page under an opaque page, let it go. Windows makes a power request, macOS an activity, iOS disables the idle timer, Android sets `FLAG_KEEP_SCREEN_ON`, X11 suspends the saver of the server and asks the session of the desktop, Wayland inhibits idling for the surface or asks the session, a browser takes a wake lock. Held by tests on an X server (`a_window_keeps_the_servers_screen_saver_off`), a scripted compositor (`a_window_keeps_its_output_from_idling`), a stand-in portal and saver on a private bus, and a stand-in page; Windows reads its request back from the system (`a_window_keeps_the_display_lit`). Owed: a display watched past its idle time on a real Windows, macOS, iOS, Android, GNOME, KDE and browser, and on Windows after a sleep'
 
 [[group.section.row]]
 id = "secure-storage"

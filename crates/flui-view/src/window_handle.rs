@@ -19,6 +19,11 @@ use flui_platform::{
 
 use crate::observation::{Observation, Phase, Subscription, WeakObservation};
 
+mod screen_hold;
+
+pub use screen_hold::ScreenHold;
+use screen_hold::ScreenHolds;
+
 /// The window has closed, or its host is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the window is closed")]
@@ -58,6 +63,7 @@ struct Shared {
     /// What the source runs when the swap mode or frame latency changes:
     /// the UI runtime's request for a frame.
     on_present_change: RefCell<Option<Rc<dyn Fn()>>>,
+    screen: ScreenHolds,
 }
 
 impl Shared {
@@ -528,6 +534,7 @@ impl WindowSource {
                 swap_mode: Cell::new(None),
                 frame_latency: Cell::new(None),
                 on_present_change: RefCell::new(None),
+                screen: ScreenHolds::default(),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -554,6 +561,7 @@ impl WindowSource {
         if seen.is_some_and(|seen| seen != state.backdrop) {
             self.shared.background_owed.set(true);
         }
+        self.shared.screen.published(state.is_seen());
         let _ = self.states.commit(state, Phase::Open, |_| true);
     }
 
@@ -629,12 +637,15 @@ impl WindowSource {
         drop(replaced);
     }
 
-    /// Run the change hook a published backdrop owes, then deliver queued
-    /// states in FIFO order. Nested drains defer to the active walk; the first
-    /// panic, the hook's included, resumes after every eligible callback ran.
-    /// A closed source runs no hook.
+    /// Run the change hook a published backdrop owes, ask the window about its
+    /// screen where it came into sight or went out of it
+    /// ([`WindowHandle::keep_screen_on`]), then deliver queued states in FIFO
+    /// order. Nested drains defer to the active walk; the first panic, the
+    /// hook's included, resumes after every eligible callback ran. A closed
+    /// source runs no hook.
     pub fn drain(&self) {
         let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.shared.follow_screen());
         if self.shared.background_owed.replace(false) && !self.shared.closed.get() {
             first.contain(|| self.shared.background_changed());
         }
