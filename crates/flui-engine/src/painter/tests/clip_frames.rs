@@ -28,6 +28,23 @@ pub(super) struct Stage {
 impl Stage {
     pub(super) fn new(size: (u32, u32)) -> Self {
         let (device, queue) = test_device_and_queue();
+        Self::on(device, queue, size)
+    }
+
+    /// A stage on a device that blends from two sources, or from one; `None` where the adapter
+    /// has none of the first kind.
+    pub(super) fn with_two_blend_sources(two: bool, size: (u32, u32)) -> Option<Self> {
+        let features = if two {
+            wgpu::Features::DUAL_SOURCE_BLENDING
+        } else {
+            wgpu::Features::empty()
+        };
+        let (device, queue) =
+            crate::tests::support::try_device_with_features("Blend Stage", features)?;
+        Some(Self::on(device, queue, size))
+    }
+
+    fn on(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32)) -> Self {
         let (target, _view) = crate::tests::support::create_target(
             &device,
             "clip readback",
@@ -49,6 +66,11 @@ impl Stage {
             target,
             size,
         }
+    }
+
+    /// The paths whose triangles stay on the GPU.
+    pub(super) fn resident_paths(&self) -> usize {
+        self.painter.batcher.path_cache.resident_count()
     }
 
     /// The elements the scratch of the replay has room for.

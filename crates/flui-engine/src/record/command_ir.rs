@@ -1286,14 +1286,6 @@ impl DrawSegment {
         mode.map_or(EdgeBlend::Folded, EdgeBlend::of)
     }
 
-    /// Whether each batch of `run`, drawn from triangles, may be mixed in a pass of its own
-    /// ([`is_mixed_alone`]).
-    pub(crate) fn holds_operations_mixed_alone(&self, run: &RecordedRun) -> bool {
-        matches!(run.kind, DrawRun::Tess(_) | DrawRun::ResidentMesh(_))
-            && run.is_cut_smoothly()
-            && self.edge_blend(&run.kind) != EdgeBlend::Folded
-    }
-
     /// Number of `SingleCoverage::Required` draws inside `run`.
     pub(crate) fn run_single_coverage_steps(&self, run: &DrawRun) -> usize {
         use crate::device::samples::SingleCoverage;

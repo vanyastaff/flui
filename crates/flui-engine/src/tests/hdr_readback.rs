@@ -473,3 +473,44 @@ fn wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces() {
         "the P3 quad shows its own background: {left:?} against {right:?}"
     );
 }
+
+/// `Screen` clamps nothing on a float target: over a highlight, a source up to 1.0 leaves what is
+/// above 1.0, and a transparent one leaves the highlight as it was.
+#[test]
+fn screen_over_a_highlight_keeps_what_is_above_one() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let half = Color::rgba(192, 192, 192, 255);
+    let over = Color::rgba(51, 102, 153, 255);
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    let whole = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+    canvas.draw_rect(whole, &Paint::fill(half));
+    canvas.draw_rect(whole, &Paint::fill(half).with_blend_mode(BlendMode::Plus));
+    for (left, color) in [(0.0, over), (8.0, Color::TRANSPARENT)] {
+        canvas.draw_rect(
+            Rect::from_xywh(left, 0.0, 8.0, 16.0),
+            &Paint::fill(color).with_blend_mode(BlendMode::Screen),
+        );
+    }
+    builder.add_picture(canvas.finish());
+    let pixels = renderer
+        .render_scene_rgba16f(&builder.build(), (16, 16))
+        .expect("the scene renders");
+    let highlight = 384.0_f32 / 255.0;
+    for (channel, source) in [51.0_f32, 102.0, 153.0].into_iter().enumerate() {
+        let source = source / 255.0;
+        let expected = source + highlight - source * highlight;
+        assert!(
+            (pixels[8 * 16 + 4][channel] - expected).abs() < 2e-3,
+            "channel {channel}: {:?} where {expected}",
+            pixels[8 * 16 + 4]
+        );
+        assert!(
+            (pixels[8 * 16 + 12][channel] - highlight).abs() < 2e-3,
+            "a transparent source: {:?}",
+            pixels[8 * 16 + 12]
+        );
+    }
+}

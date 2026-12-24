@@ -561,10 +561,10 @@ fn one_set_of_tiles_serves_a_fill_moved_turned_and_zoomed() {
     assert_eq!(bench.painter.batcher.path_cache.len(), 2);
 }
 
-/// A fill is drawn as tiles under the modes that leave a pixel the fill does
-/// not cover as it was, and from triangles at four samples under the others
-/// (ADR-0512 §4). `every_blend_mode_covers_a_path_edge` reads back the
-/// pixels of each.
+/// On a device with one blend source a fill is drawn as tiles under the modes
+/// that leave a pixel the fill does not cover as it was, and from triangles at
+/// four samples under the others (ADR-0512 §4, ADR-0527 §3).
+/// `every_blend_mode_covers_a_path_edge` reads back the pixels of each.
 #[test]
 fn a_fill_is_tiles_under_the_modes_its_coverage_folds_into() {
     let Some(mut bench) = Bench::new("path tiles blend modes") else {
@@ -580,6 +580,7 @@ fn a_fill_is_tiles_under_the_modes_its_coverage_folds_into() {
         (BlendMode::SrcAtop, true),
         (BlendMode::DstOut, true),
         (BlendMode::Xor, true),
+        (BlendMode::Screen, true),
         (BlendMode::Plus, false),
         (BlendMode::Src, false),
         (BlendMode::SrcIn, false),

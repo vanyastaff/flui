@@ -15,6 +15,8 @@
   for §4 only, and only for the stroke among what it lists as drawn as before
 - **Superseded-by:** [ADR-0522](ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)
   for §4 only, and only for a gradient over a path among what it lists as drawn as before
+- **Superseded-by:** [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)
+  for §4 only, and only for the modes a fill is tiles under: `PipelineKey::for_tiles` has a key for more of them
 - **Related:** [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the batch, the instance and the cache entry a fill's tiles reuse),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
@@ -144,9 +146,10 @@ again each frame.
 ### §4 Which fills are tiles, and how a pass draws them
 
 `DrawBatcher::draw_path` draws a fill as tiles when its paint is a solid colour, anti-aliased, does
-not set `Paint::shares_edges`, and blends in a mode `PipelineKey::for_tiles` has a key for: the
-modes in which a pixel the fill does not cover keeps what it held (`CoverageClass::Absorbing`),
-since the coverage of a tile is in its colour. A `SrcOver` fill of a path made as a rectangle,
+not set `Paint::shares_edges`, and blends in a mode `PipelineKey::for_tiles` has a key for. The
+coverage of a tile is in its colour, so those are the modes in which a pixel the fill does not cover
+keeps what it held (`CoverageClass::Absorbing`), and on a device with two blend sources each mode of
+ADR-0527 §1 but `Plus`. A `SrcOver` fill of a path made as a rectangle,
 an oval or a rounded shape is that shape's own instance before it is a path
 (`FramePainter::draw_path`).
 
@@ -253,7 +256,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   `a_tile_adds_up_to_what_every_edge_of_the_path_does` and
   `the_area_of_a_pixel_is_the_mean_winding_of_its_points` (`record/path_tiles.rs`) hold §2 on the
   CPU, the last two against the shader's arithmetic written in Rust.
-- `a_fills_tiles_are_listed_under_each_mode_their_coverage_folds_into`
+- `a_fills_tiles_are_listed_under_each_mode_their_coverage_is_exact_under`
   (`replay/pipeline_deferred.rs`) counts the pipelines, and the warm-up tests build no pipeline in a
   warmed frame.
 

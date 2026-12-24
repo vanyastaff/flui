@@ -56,10 +56,6 @@ impl CopyOrder {
             else {
                 continue;
             };
-            // Two operations that are each mixed in a pass of its own are no two copies of a draw.
-            if segment.holds_operations_mixed_alone(&segment.runs[at]) {
-                continue;
-            }
             let range = range.clone();
             let batches = &segment.resident_mesh_batches[range.clone()];
             if self.repeats_apart(batches) && self.group(segment, range.clone()) {

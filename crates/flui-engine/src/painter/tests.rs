@@ -6,6 +6,7 @@ use flui_painting::paint::BlendMode;
 use super::FramePainter;
 
 mod band_route;
+mod blend_in_place;
 mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;
