@@ -27,7 +27,7 @@ What an application can ask of a window's presentation, at `b27c8453bf`:
 | Fact | Evidence |
 |---|---|
 | The present mode follows from who paces the surface: `Fifo` where the display paces it, and where its compositor paces it (Wayland) `Mailbox`, else `Immediate`, else `Fifo` | `crates/flui-engine/src/surface/pacing.rs:64-81` (ADR-0356) |
-| On X11 and Win32 the blocking `Fifo` present is the only pacer of production; on AppKit the cadence comes from the display pass, and an uncapped mode was observed to spin the wake-driven loop near 30 000 frames a second | `surface/slot.rs:777-792` |
+| On X11 and Win32 the blocking `Fifo` present is the only pacer of production; on AppKit the cadence comes from the room in the window's layer (ADR-0514 §12), and an uncapped mode was observed to spin the wake-driven loop near 30 000 frames a second | `surface/slot.rs:777-792` |
 | A host holds `RasterPlacement::depth()` frames of a display-paced window unsettled, and one of a compositor-paced window; this bound is not `FrameLatency` | `flui-app/src/app/runner/raster_host.rs:370-395` |
 | The application chooses the swapchain's depth, `FrameLatency::Balanced` (2) or `Low` (1), for every window: `AppConfig::frame_latency` reaches each slot as `SlotConfig::frame_latency`, and the web runner copies it into its own state | `flui-app/src/app/config.rs:123,496`, `raster_host/slot_lifecycle.rs:97`, `runner/web.rs:187,258,464,509`, `executor/command.rs:168` |
 | The application asks for a preferred refresh through `FrameRateHint`; Android and Apple pass it on, and `flui build` writes `CADisableMinimumFrameDurationOnPhone` for iPhone | `flui-platform/src/display.rs:902-912`, `flui-native/src/display/android.rs:190`, `flui-cli/src/build/ios_package.rs:500-544` |
@@ -40,7 +40,7 @@ What wgpu 31 does with each mode (read from the code):
 |---|---|---|---|---|---|
 | Direct3D 12 | sync interval 1 | not offered | interval 0, no tearing flag | interval 0 with `DXGI_PRESENT_ALLOW_TEARING`; offered whenever the feature query returns `Ok`, without reading its answer | `SetMaximumFrameLatency` |
 | Vulkan | the native mode, one to one, each where the driver offers it | | | | `latency + 1` images |
-| Metal | `displaySyncEnabled = true` | not offered | not offered | `displaySyncEnabled = false`, where the OS has display sync | `maximumDrawableCount = latency + 1` |
+| Metal | `displaySyncEnabled = true` | not offered | not offered | `displaySyncEnabled = false`, where the OS has display sync | `maximumDrawableCount = latency + 1`; always 3 in a window's own layer on macOS, whose host counts the presents (ADR-0514 §12) |
 | OpenGL | the only mode on Linux; `Immediate` too on Windows through `wglSwapIntervalEXT(0)` | | | | ignored |
 | WebGPU | the only mode; configuring another panics | | | | |
 

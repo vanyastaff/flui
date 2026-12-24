@@ -5,13 +5,13 @@
 //! A surface the display paces takes the mode the application asked for where
 //! the surface offers it, else the next of its row, down to `Fifo`, which
 //! every surface offers. Under `Fifo` and `FifoRelaxed` a swap chain gives room
-//! for a present as the display takes one, which paces production: the X11 and
-//! Win32 hosts start a frame once there is room, and as late before its refresh as it may
-//! (ADR-0495, ADR-0514), and a host that is not told of it leaves the wait to
-//! `get_current_texture()`. That is a
+//! for a present as the display takes one, which paces production: the X11,
+//! Win32 and AppKit hosts start a frame once there is room, and as late before its
+//! refresh as it may (ADR-0495, ADR-0514), and a host that is not told of it leaves
+//! the wait to `get_current_texture()`. That is a
 //! per-backend fact, not a property of `Fifo`: on the native AppKit host
-//! `queue.present()` returns in ~42 µs and AppKit's display pass sets the
-//! cadence. A window granted `Mailbox` or `Immediate` is paced by its host at
+//! `queue.present()` returns in ~42 µs, and the host counts what the window's layer
+//! holds. A window granted `Mailbox` or `Immediate` is paced by its host at
 //! the refresh period instead (ADR-0462 §2), since an uncapped present on a
 //! wake-driven loop spins (~30 000 frames a second, observed).
 //!

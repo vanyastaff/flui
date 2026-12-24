@@ -197,14 +197,15 @@ fn a_gradient_blends_as_its_ramp_says() {
             stretch(canvas);
             text.paint(canvas, Offset::ZERO);
         });
-        // What multiplies white shows as it would over it, by a pass that reads the surface.
-        let multiplied = boxed(&filled(ramp).with_blend_mode(BlendMode::Multiply));
+        // Darkened by the ramp, white shows what it would under it, by a pass that reads the
+        // surface.
+        let darkened = boxed(&filled(ramp).with_blend_mode(BlendMode::Darken));
         let fills = [
             ("box", boxed(&filled(ramp)), None),
             ("shape", meshed(ramp), None),
             ("line", stroked(ramp), None),
             ("blurred box", blurred(ramp), None),
-            ("multiplied box", multiplied, None),
+            ("darkened box", darkened, None),
             ("mask", masked(ramp), None),
             ("text", lettered, Some(&ink)),
         ];

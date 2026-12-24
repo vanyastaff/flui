@@ -1305,7 +1305,7 @@ fn an_aliased_identity_publishes_nothing_until_it_clears() {
         owner
             .resolve_action(flui_semantics::SemanticsActionRequest::new(
                 aliased,
-                flui_semantics::ActionCall::Click,
+                flui_semantics::ActionCall::click(),
             ))
             .err(),
         Some(flui_semantics::SemanticsActionError::AmbiguousNode { node_id: aliased }),
@@ -1460,7 +1460,7 @@ fn an_action_under_an_unaddressable_node_is_not_found() {
     owner.add_child(root, button);
     owner.set_root(Some(root));
     owner.flush();
-    let request = || SemanticsActionRequest::new(target, ActionCall::Click);
+    let request = || SemanticsActionRequest::new(target, ActionCall::click());
     owner
         .resolve_action(request())
         .expect("the published button is actionable")
@@ -1966,7 +1966,7 @@ fn a_role_change_admits_only_the_actions_both_nodes_offer() {
         "only the rejected paragraph offers a context menu"
     );
     adapter
-        .resolve(target, ActionCall::Click)
+        .resolve(target, ActionCall::click())
         .expect("both nodes offer Click")
         .invoke()
         .expect("the call gives no arguments");
@@ -2108,14 +2108,14 @@ fn a_node_the_adapter_was_not_given_is_not_found() {
     adapter.owner.add_child(root, button);
     adapter.reject();
     assert_eq!(
-        adapter.resolve(target, ActionCall::Click).err(),
+        adapter.resolve(target, ActionCall::click()).err(),
         Some(SemanticsActionError::NodeNotFound { node_id: target }),
         "the adapter does not hold the child"
     );
 
     adapter.deliver();
     adapter
-        .resolve(target, ActionCall::Click)
+        .resolve(target, ActionCall::click())
         .expect("the delivered child offers Click")
         .invoke()
         .expect("the call gives no arguments");
@@ -2211,14 +2211,14 @@ fn a_removal_the_adapter_rejected_leaves_the_child_it_holds() {
     let restored = adapter.owner.insert(button());
     adapter.owner.add_child(root, restored);
     adapter
-        .resolve(target, ActionCall::Click)
+        .resolve(target, ActionCall::click())
         .expect("the adapter and the tree both hold the child")
         .invoke()
         .expect("the call gives no arguments");
 
     adapter.owner.flush();
     adapter
-        .resolve(target, ActionCall::Click)
+        .resolve(target, ActionCall::click())
         .expect("still held after the next flush")
         .invoke()
         .expect("the call gives no arguments");
@@ -2425,7 +2425,7 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
 
     assert_eq!(
         owner
-            .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+            .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
             .err(),
         Some(SemanticsActionError::Disabled { node_id: target })
     );
@@ -2443,7 +2443,7 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
         .set_enabled(Some(true));
     owner.flush();
     owner
-        .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+        .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
         .expect("an enabled node is actionable")
         .invoke()
         .expect("the call gives no arguments");
@@ -2473,7 +2473,7 @@ fn a_child_listed_without_a_parent_link_still_resolves() {
     owner.flush();
 
     owner
-        .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+        .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
         .expect("a listed child is published and actionable")
         .invoke()
         .expect("the call gives no arguments");

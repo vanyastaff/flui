@@ -57,9 +57,8 @@ window. What paces a frame that follows one that showed nothing, and what may st
 
 - The frame path is synchronous and the event-loop thread never sleeps: input dispatches while a
   frame waits.
-- A frame's pacer is the platform's (room in the swap chain, a compositor frame callback,
-  AppKit's display pass, a display link); the framework's deadline is only the floor under the
-  frames those do not pace.
+- A frame's pacer is the platform's (room in the swap chain, a compositor frame callback, a
+  display link); the framework's deadline is only the floor under the frames those do not pace.
 - A deadline source must be in the dirty predicate and self-clearing, or its wake is skipped.
 - Pacing is wrong in both directions: a spin at CPU speed wastes the machine, a missed wake freezes
   the window.
@@ -180,9 +179,11 @@ are disabled.
   gets no callbacks, so its tickers freeze (battery-correct).
 - **X11 / Windows:** redraws still arrive while occluded; decision 2's deadline bounds them. The
   host's wait for room in the window's swap chain does the pacing, before the frame (ADR-0495).
-- **macOS (AppKit / Metal):** `queue.present()` does not block; the period comes from AppKit's
-  vsync-aligned display pass. The acquire blocks only when a frame arrives with no drawable free,
-  which the frame-latency setting of decision 0 addresses.
+- **macOS (AppKit / Metal):** `queue.present()` does not block, and a frame starts once the
+  window's layer has a drawable for it, as late before its refresh as it may
+  ([ADR-0514](ADR-0514-a-windows-frame-starts-as-late-before-its-refresh-as-its-frames-allow.md) §12). The
+  acquire blocks for a frame AppKit wants for itself while no drawable is free, and once for one
+  started as the window is covered.
 - **Unmeasured:** Windows' native backend; a window moving between monitors with different refresh
   rates. VRR panels report their ceiling; the deadline is a floor on produce rate, so a narrower
   range costs at most one deferred wake per frame.

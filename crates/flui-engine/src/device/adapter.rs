@@ -63,13 +63,11 @@ impl GpuCapabilities {
 
     /// Whether the adapter exposes a second blend source (`@blend_src(1)`).
     ///
-    /// The fast path serves the `Replacing` and `Masking` classes of
-    /// `BlendMode::coverage_class` (`Clear`, `Src`, `SrcIn`, `SrcOut`,
-    /// `Modulate`, whose destination factor is `Zero`, and `DstIn`, `DstAtop`,
-    /// whose destination factor is `SrcAlpha`): their partial coverage cannot
-    /// be folded into source alpha, so the second source carries it. Without
-    /// it, those modes use independent source/coverage isolation and
-    /// destination sampling for exact partial coverage.
+    /// With it a shape or a gradient whose mode has a `SourceFactor` (the `Replacing` and
+    /// `Masking` classes of `BlendMode::coverage_class`, and `Multiply`) hands the blender the
+    /// weight of what is under it as the second source (ADR-0527 §2). Without it, a partial
+    /// coverage under one of those classes is mixed by a pass that samples the destination, and
+    /// `Multiply` mixes with a copy of what is under it.
     pub(crate) fn supports_dual_source_blending(&self) -> bool {
         self.features.contains(wgpu::Features::DUAL_SOURCE_BLENDING)
     }

@@ -8,6 +8,8 @@
 - **Superseded-by:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) for the
   capability gate only (a device without the feature draws a direct primitive through the
   portable path, so the same layer tree has the same edges on WebGPU and on a native backend)
+- **Superseded-by:** [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)
+  for the form of the second blend source only: it is the weight of what is under the draw
 - **Date:** 2026-09-05
 - **Related:** `crates/flui-engine/ARCHITECTURE.md` "Coverage and blending" (the implementation of this contract)
 - **Depends on:** `wgpu::Features::DUAL_SOURCE_BLENDING`, which is optional and absent on WebGPU

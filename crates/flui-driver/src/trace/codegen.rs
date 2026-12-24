@@ -827,9 +827,9 @@ fn gesture(
         }
         _ if method == method::ElementPerformAction::NAME
             && only(&["action", "command", "arguments"])
-            && fields.get("action")?.as_str()? == ActionName::Command.name() =>
+            && let Some(call) = operation(fields, uses) =>
         {
-            command(fields, uses)?
+            call
         }
         _ if method == method::ElementTypeText::NAME && only(&["text", "mode"]) => {
             let text = fields.get("text")?.as_str()?;
@@ -854,22 +854,38 @@ fn gesture(
     ))
 }
 
-/// The command a call asks for, by its label and with the arguments it gives.
-fn command(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<String> {
-    let label = fields.get("command")?.as_str()?;
+/// The command a call asks for, by its label and with the arguments it gives, or the action it gives some.
+fn operation(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<String> {
+    let action: ActionName = serde_json::from_value(fields.get("action")?.clone()).ok()?;
+    let label = match fields.get("command") {
+        Some(label) => Some(label.as_str()?),
+        None => None,
+    };
     let arguments: ArgumentValues = match fields.get("arguments") {
         Some(given) => serde_json::from_value(given.clone()).ok()?,
         None => ArgumentValues::new(),
     };
-    if arguments.is_empty() {
-        return Some(format!("command({label:?})"));
-    }
-    uses.name("CommandCall");
-    let mut call = format!("CommandCall::new({label:?})");
+    let mut given = String::new();
     for (name, value) in arguments.iter() {
-        let _ = write!(call, ".with({name:?}, {})", argument(value));
+        let _ = write!(given, ".with({name:?}, {})", argument(value));
     }
-    Some(format!("command({call})"))
+    match (action, label) {
+        (ActionName::Command, Some(label)) if given.is_empty() => {
+            Some(format!("command({label:?})"))
+        }
+        (ActionName::Command, Some(label)) => {
+            uses.name("CommandCall");
+            Some(format!("command(CommandCall::new({label:?}){given})"))
+        }
+        (_, None) if action != ActionName::Command => {
+            uses.name("ActionName");
+            uses.name("ArgumentValues");
+            Some(format!(
+                "semantics_action_with(ActionName::{action:?}, ArgumentValues::new(){given})"
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// The value of an argument as an expression that becomes it.

@@ -192,10 +192,10 @@ mod tests {
                 assert_numbers_match(shader, *text, false);
             }
         }
-        // The folded assemblies switch on the modes the record encodes with
-        // `folded_mode_number` (ADR-0456 §2).
+        // The weighted assemblies switch on the modes the record encodes with
+        // `weighted_mode_number` (ADR-0527 §2).
         for (shader, sources) in shaders::COVERAGE_SHADERS {
-            assert_numbers_match(shader, sources.folded_modes, false);
+            assert_numbers_match(shader, sources.weighted, false);
         }
     }
 
@@ -212,27 +212,27 @@ mod tests {
         }
     }
 
-    /// A gradient's folded mode sits in its instance's flags word at the
+    /// A gradient's mode sits in its instance's flags word at the
     /// shift the WGSL reader takes, above every bit `pack_gradient_flags`
     /// writes and within the reader's five-bit mask, so the word gives both
-    /// back (ADR-0456 §2).
+    /// back (ADR-0527 §2).
     ///
     /// Red-check: change the shift in either language and the shader's line
     /// no longer matches; lower it to 2 and the tile and encoding bits
     /// read back wrong.
     #[test]
-    fn a_gradients_folded_mode_reads_back_from_its_own_bits_of_the_flags_word() {
+    fn a_gradients_mode_reads_back_from_its_own_bits_of_the_flags_word() {
         use crate::record::effects::gradient::{
-            GRADIENT_FOLDED_MODE_SHIFT, folded_mode_flags, pack_gradient_flags,
+            GRADIENT_MODE_SHIFT, pack_gradient_flags, weighted_mode_flags,
         };
         use flui_painting::paint::TileMode;
 
         let coverage = include_str!("include/coverage.wgsl");
         assert!(coverage.contains(&format!(
-            "const GRADIENT_FOLDED_MODE_SHIFT: u32 = {GRADIENT_FOLDED_MODE_SHIFT}u;"
+            "const GRADIENT_MODE_SHIFT: u32 = {GRADIENT_MODE_SHIFT}u;"
         )));
-        assert!(coverage.contains("return (flags >> GRADIENT_FOLDED_MODE_SHIFT) & 31u;"));
-        let below_the_mode = (1_u32 << GRADIENT_FOLDED_MODE_SHIFT) - 1;
+        assert!(coverage.contains("return (flags >> GRADIENT_MODE_SHIFT) & 31u;"));
+        let below_the_mode = (1_u32 << GRADIENT_MODE_SHIFT) - 1;
         for tile_mode in [
             TileMode::Clamp,
             TileMode::Repeat,
@@ -241,12 +241,12 @@ mod tests {
         ] {
             for encoding in crate::record::ramps::StopEncoding::ALL {
                 let packed = pack_gradient_flags(tile_mode, encoding);
-                for mode in crate::shaders::keys::FOLDED_MODES {
-                    let word = packed | folded_mode_flags(mode);
+                for &mode in flui_painting::testing::EVERY_BLEND_MODE {
+                    let word = packed | weighted_mode_flags(mode);
                     assert_eq!(word & below_the_mode, packed, "{tile_mode:?} {encoding:?}");
                     assert_eq!(
-                        (word >> GRADIENT_FOLDED_MODE_SHIFT) & 31,
-                        blend_mode_number(mode),
+                        (word >> GRADIENT_MODE_SHIFT) & 31,
+                        crate::shaders::keys::weighted_mode_number(mode),
                         "{mode:?}"
                     );
                 }

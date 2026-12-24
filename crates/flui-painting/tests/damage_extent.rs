@@ -833,7 +833,7 @@ pub(crate) fn every_blend_mode_is_classified_by_its_cpu_blend() {
         let scaled = |k: f32| -> [f32; 4] { std::array::from_fn(|i| destination[i] * k) };
         let rgb = |c: [f32; 4]| [c[0], c[1], c[2], 0.0];
         let factor_matches = match class {
-            // `One` or `1 - srcAlpha`.
+            // `One`, `1 - srcAlpha`, or `1 - src`, which is `One` for black.
             CoverageClass::Absorbing => {
                 close(rgb(left), rgb(destination), 2.0 / 255.0)
                     || close(rgb(left), rgb(scaled(1.0 - alpha)), 2.0 / 255.0)

@@ -506,12 +506,13 @@ impl SystemPreferences {
     }
 
     /// Whether the machine was observed to save energy: the energy saver of
-    /// Windows, the power-saver profile of Linux.
+    /// Windows, the power-saver profile of Linux, the Low Power Mode of macOS
+    /// and iOS, the Battery Saver of Android.
     ///
-    /// Host-wide, and `None` where the host does not tell: a browser, and the
-    /// hosts of Apple's systems and Android, whose systems slow the frames
-    /// down themselves. The other two ask for fewer frames a second then
-    /// (ADR-0518); an application may put off work that nobody waits for.
+    /// Host-wide, and `None` where the host does not tell: a browser, and
+    /// macOS before 12. The desktop hosts ask for fewer frames a second then
+    /// (ADR-0518), and iOS and Android slow them down themselves; an
+    /// application may put off work that nobody waits for.
     #[must_use]
     pub const fn energy_saver(&self) -> Option<bool> {
         self.energy_saver

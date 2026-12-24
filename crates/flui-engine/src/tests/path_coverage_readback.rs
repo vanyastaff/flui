@@ -465,7 +465,7 @@ fn segment(from: Point<f64>, degrees: f64, length: f64) -> Path {
 type ShapeDraw<'a> = Box<dyn Fn(&mut Canvas) + 'a>;
 
 /// A tessellated stroke thinner than a pixel (ADR-0454 §5). In `SrcOver`,
-/// `Plus` and `Multiply` it sums to its device width across its length at
+/// `Plus` and `Darken` it sums to its device width across its length at
 /// 0°, 17° and 45°; in `Src` and `DstIn` it keeps its true width; under a
 /// (1, 3) scale a stroke with a device length above a pixel keeps its true
 /// width and a thinner one draws at the hairline's width with its alpha scaled
@@ -481,7 +481,7 @@ fn thin_strokes_follow_the_stroke_rule() {
     let absorbing = [
         (BlendMode::SrcOver, Color::BLACK, Color::WHITE),
         (BlendMode::Plus, Color::BLACK, Color::WHITE),
-        (BlendMode::Multiply, Color::WHITE, Color::BLACK),
+        (BlendMode::Darken, Color::WHITE, Color::BLACK),
     ];
     let length = 40.0;
     for (mode, backdrop, ink) in absorbing {
@@ -527,7 +527,7 @@ fn thin_strokes_follow_the_stroke_rule() {
     // 0.25 px has lengths 0.25 and 0.75, so it draws at a local width of 1/3
     // with alpha 1/2: 1/2 across a horizontal stroke, 1/6 across a vertical one.
     for (width, across_horizontal, across_vertical) in [(0.5, 1.5, 0.5), (0.25, 0.5, 1.0 / 6.0)] {
-        let paint = Paint::stroke(Color::BLACK, width).with_blend_mode(BlendMode::Multiply);
+        let paint = Paint::stroke(Color::BLACK, width).with_blend_mode(BlendMode::Darken);
         let change = stroke_change(&renderer, Color::WHITE, 0, |canvas| {
             canvas.scale(1.0, 3.0);
             canvas.draw_path(&segment(Point::new(8.0, 10.0), 0.0, 48.0), &paint);
@@ -551,7 +551,7 @@ fn thin_strokes_follow_the_stroke_rule() {
     // A line and each stroked shape that tessellates, thin under the (1, 3)
     // scale, each with its top at device row 30, where it runs horizontally:
     // 1/2 across it, where its true width would give 3/4.
-    let paint = Paint::stroke(Color::BLACK, 0.25).with_blend_mode(BlendMode::Multiply);
+    let paint = Paint::stroke(Color::BLACK, 0.25).with_blend_mode(BlendMode::Darken);
     let radius = 200.0;
     let bounds = Rect::from_xywh(32.0 - radius, 10.0, 2.0 * radius, 2.0 * radius);
     let mut dashed = paint.clone();
@@ -642,7 +642,7 @@ fn thin_strokes_follow_the_stroke_rule() {
     }
 }
 
-/// All 29 blend modes (14 Porter-Duff + 15 advanced) render with antialiased
+/// All 29 blend modes render with antialiased
 /// coverage on a sloped path edge over a two-colour backdrop, both unclipped
 /// and under a rounded clip, on the native device and on a device without
 /// `DUAL_SOURCE_BLENDING`. The right backdrop half and foreground red channels

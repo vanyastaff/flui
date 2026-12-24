@@ -44,6 +44,13 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub PowerManager => "android.os.PowerManager",
+    methods {
+        fn is_power_save_mode() -> jboolean,
+    },
+}
+
+bind_java_type! {
     pub VibrationAttributesApi33 => "android.os.VibrationAttributes",
     type_map = {
         crate::android_sdk::android::os::VibrationAttributesApi33 => "android.os.VibrationAttributes",

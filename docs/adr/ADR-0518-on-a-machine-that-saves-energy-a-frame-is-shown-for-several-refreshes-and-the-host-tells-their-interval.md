@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24: macOS starts its frames itself, so §3 paces an external monitor there, and §4 says how macOS, iOS and
+  Android tell that they save energy
 - **Supersedes:** [ADR-0236](ADR-0236-display-snapshot-and-refresh-period.md) decision 6 only, for which value the
   runtime's consumers read (the refresh period of the window's display); that it is one value, kept with the
   presentation, stands
@@ -19,9 +21,9 @@
 
 A person who turns on the energy saver of a laptop with a 144 Hz display wants it to last longer. An application that
 scrolls or animates there still builds, lays out and draws 144 frames a second, though 60 look smooth. Apple's systems
-hold a fast display to 60 Hz in Low Power Mode and Android lowers the rate of its own, so the frames an application is
-asked for there become fewer by themselves. Windows and the Linux desktops leave the display and the application as they
-were, and Chrome lowers its own rate there.
+hold their own panel to 60 Hz in Low Power Mode and Android lowers the rate of its own, so the frames an application is
+asked for there become fewer by themselves. Windows, the Linux desktops, and macOS on an external monitor leave the
+display and the application as they were, and Chrome lowers its own rate there.
 
 How many frames a second does a window show on such a machine, who decides it, and how do the parts that count in frames
 hear of it?
@@ -62,14 +64,16 @@ refresh an interval after the one its predecessor was due at, or for the next on
 - A frame that starts ahead of its time, as each does during a live resize or a menu, books no refresh further ahead than
   two intervals after the last one seen, less one refresh. So the frames after it do not wait for a time nobody asked for.
 
-§3. **The hosts that start their frames themselves do so: Windows, X11 and Wayland.** The others are asked for frames by
-their system, at the rate it chose, and a second rule would halve that once more. The headless host has no display to
-save anything on. Nor does a frame count that nothing holds back: it comes at each refresh and tells no interval of its
-own, since it would not keep it. The motion tracks of its window do keep the pace, since the renderer draws them by itself.
+§3. **The hosts that start their frames themselves do so: Windows, X11, Wayland and macOS.** The others are asked for
+frames by their system, at the rate it chose, and a second rule would halve that once more. The built-in panel of a Mac
+is held to 60 Hz by the system, and has a frame at each of those refreshes. The headless host has no display to save
+anything on. Nor does a frame count that nothing holds back: it comes at each refresh and tells no interval of its own,
+since it would not keep it. The motion tracks of its window do keep the pace, since the renderer draws them by itself.
 
 - The chain says neither what it holds nor when it let go of it: an X server without `Present` events, a driver that numbers
   its presents its own way, a Win32 chain without a waitable object, and an X11 window until its first present completes.
-- The frame is not for the chain: the window presents nothing, or an X11 window manager waits for that frame of a resize.
+- The frame is not for the chain: the window presents nothing, an X11 window manager waits for that frame of a resize, or
+  AppKit draws one for itself, as each does while an edge is dragged.
 - A Win32 loop that is not the main one (a menu, a drag) starts a frame at once over an empty chain (ADR-0514 §10).
 
 §4. **`SystemPreferences::energy_saver` is the machine's word.**
@@ -80,6 +84,8 @@ own, since it would not keep it. The motion tracks of its window do keep the pac
 - On Linux it is the property `power-saver-enabled` of the portal's power profile monitor, read beside the settings and
   heard of by its change signal. Neither waits for the other, nor does the start of the host for the profile: the portal
   asks another service for it, which may be slow to answer.
+- On macOS and iOS it is Low Power Mode (`NSProcessInfo.isLowPowerModeEnabled`), which macOS has since 12, and the
+  notification of its change. On Android it is Battery Saver (`PowerManager.isPowerSaveMode`), and its broadcast.
 - A machine that runs on its battery alone is not one that saves energy: whoever wants that has a setting for it.
 
 §5. **The host tells the interval with the frame.** `FrameRequest::interval` is the time to the window's next frame where
@@ -105,7 +111,8 @@ none gives the period of the display back, as a display change does.
   and for §2, in a model of the display, the chain and the GPU, `a_frame_is_shown_for_as_many_refreshes_as_the_last` over
   five rates, with a compositor and without one, with short frames among the others;
   `frames_keep_their_pace_on_a_device_that_tells_no_time`, and `frames_that_start_early_book_no_refreshes_ahead`.
-- `a_frame_that_keeps_to_no_refresh_is_not_paced_and_teaches_nothing` in `owner::frame_hold` for §3.
+- `a_frame_that_keeps_to_no_refresh_is_not_paced_and_teaches_nothing` in `owner::frame_hold` for §3, and
+  `a_window_on_a_fast_monitor_keeps_the_pace_of_a_machine_that_saves_energy` for macOS.
 - `a_frame_shown_for_several_refreshes_says_when_the_next_one_follows` holds §5 at the hosts' side, and
   `an_interval_the_host_told_stands_before_the_display_period` at the runtime's.
 - `the_energy_saver_is_what_the_receiver_heard` on Windows, and the cases `power-saver` and `power-profile-unanswered` of
@@ -117,7 +124,7 @@ none gives the period of the display back, as a display change does.
 ### 2. The runtime reads the preference
 
 - Good, because the rule is in one place, above every host.
-- Bad, because the systems of Apple and Android slow the frames themselves, so it has to know which host it runs on.
+- Bad, because iOS and Android slow the frames themselves, so it has to know which host it runs on.
 - Bad, because the runtime does not know the refresh a frame is for, and every second request is not every second refresh.
 
 ### 3. A timer

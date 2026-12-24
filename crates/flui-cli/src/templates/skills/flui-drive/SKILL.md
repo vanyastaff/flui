@@ -27,7 +27,8 @@ application does and survives the application restarting.
    `command` and the label as `command`: `[commands="Archive Alice"]` is what the swipe of that row does, as
    a screen reader offers it, so there is no gesture to aim. What stands in brackets behind the label,
    `"Add Apples"(count: 1..=12 = 1)`, are its arguments, each with what it takes and its present value: give those
-   you want otherwise as `arguments`, `{"count": 12}`, rather than do the command twelve times.
+   you want otherwise as `arguments`, `{"count": 12}`, rather than do the command twelve times. A button that lists
+   `actions=invoke(count: 1..=12 = 1)` takes them with the action `invoke`; a tap presses it as it is filled in.
 4. The lines under `ran` are the application's code the act ran, in order: the handler
    (`- handler notes::Home::build at src/lib.rs:46:26`), the signals it wrote, whether a key was
    taken, the views built again. An `effect` of `ran` alone says that the input reached the window; `declined`
@@ -69,7 +70,8 @@ application does and survives the application restarting.
 13. Before you call a change done, `app_explore` uses the application as nobody planned to, 30 seconds unless
    `seconds` says otherwise, and answers with what breaks, the steps to it and a Rust test that takes them.
    Keep that test: it fails until the failure is mended. Then ask again, for what comes after it. It starts
-   processes of its own from the sources as they are now, and does what the buttons and the `commands` do:
+   processes of its own from the sources as they are now, and does what the buttons and the `commands` do, with their
+   arguments at the ends of what they take:
    name in `avoid` what must not be done, a command as a button of its label.
 
 ## Rules

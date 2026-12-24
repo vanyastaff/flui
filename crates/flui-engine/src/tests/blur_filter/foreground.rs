@@ -367,7 +367,7 @@ fn cases() -> Vec<Case> {
         ("radial_gradient", Primitive::RadialGradient),
         ("sweep_gradient", Primitive::SweepGradient),
         ("portable_gradient_plus", Primitive::Gradient),
-        ("advanced_gradient_multiply", Primitive::Gradient),
+        ("advanced_gradient_darken", Primitive::Gradient),
         ("external_image", Primitive::ExternalImage),
     ] {
         rows.push(Case {
@@ -425,7 +425,7 @@ fn source_paint(c: Case) -> Paint {
     );
     match c.name {
         "portable_gradient_plus" => paint.with_blend_mode(BlendMode::Plus),
-        "advanced_gradient_multiply" => paint.with_blend_mode(BlendMode::Multiply),
+        "advanced_gradient_darken" => paint.with_blend_mode(BlendMode::Darken),
         _ => paint,
     }
 }

@@ -245,6 +245,7 @@ mod page_view_events;
 mod parent_data_ancestry;
 #[path = "particles.rs"]
 mod particles;
+mod performs;
 #[path = "raw_button.rs"]
 mod raw_button;
 #[path = "routable_derive.rs"]

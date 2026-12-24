@@ -113,6 +113,7 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 order: &mut order,
                 pool: &mut pool,
                 ramps: &mut ramps,
+                blends: crate::shaders::keys::BlendSources::Two,
             };
 
             // A rectangle fill, anti-aliased and not, and the box beside it.
@@ -177,13 +178,11 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 1e-6,
             );
 
-            // A blended rectangle takes the four-vertex route, which seals the segment.
+            // A rectangle under another mode takes the four-vertex route.
             let clear = Paint::fill(Color::RED).with_blend_mode(BlendMode::Clear);
             batcher.draw_rect(&mut target, &state, BOX, &clear);
-            let Some(DrawItem::Segment(sealed)) = target.order.last() else {
-                panic!("{at}: a blended rect seals its segment");
-            };
-            let quad = &sealed.vertices[sealed.vertices.len() - 4..];
+            let vertices = &target.segment.vertices;
+            let quad = &vertices[vertices.len() - 4..];
             let xs = quad.iter().map(|v| f64::from(v.position[0]));
             let ys = quad.iter().map(|v| f64::from(v.position[1]));
             let device = Rect::from_ltrb(
@@ -282,6 +281,7 @@ fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
         order: &mut order,
         pool: &mut pool,
         ramps: &mut ramps,
+        blends: crate::shaders::keys::BlendSources::Two,
     };
     for rect in [BOX, BESIDE, Rect::from_ltrb(2.2, 6.15, 9.7, 11.05)] {
         batcher.draw_rect(&mut target, &state, rect, &Paint::fill(Color::RED));

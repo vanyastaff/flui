@@ -15,8 +15,8 @@ use flui_semantics::arguments::{
     OpenField, arguments_of,
 };
 use flui_semantics::{
-    ActionOutcome, SemanticsAction, SemanticsActionError, SemanticsActionHandler,
-    SemanticsConfiguration, SemanticsOwner, SemanticsRole, WireActionError,
+    ActionCall, ActionOutcome, SemanticsAction, SemanticsActionError, SemanticsActionHandler,
+    SemanticsConfiguration, SemanticsOwner, SemanticsRole, Toggled, WireActionError,
 };
 
 use crate::fixture::{Fixture, element, placement};
@@ -27,12 +27,13 @@ fn count(held: u32, most: u32) -> Vec<ArgumentForm> {
     arguments_of([count.least(1).most(most).filled()]).expect("it is in its bounds")
 }
 
-/// A handler that adds the count a call gives, one of twelve and one by itself, to `taken`.
+/// A handler of a click or of a command that adds the count a call gives, one of twelve and one by itself, to
+/// `taken`.
 fn takes(taken: &Rc<RefCell<Vec<u32>>>) -> SemanticsActionHandler {
     let taken = Rc::clone(taken);
     SemanticsActionHandler::reading_arguments(move |call| {
         let mut held = 1;
-        if let flui_semantics::ActionCall::CustomAction { arguments, .. } = &call
+        if let ActionCall::Click { arguments } | ActionCall::CustomAction { arguments, .. } = &call
             && let Some(mut reader) = ArgumentReader::new(arguments)
         {
             reader.read("count", &mut held);
@@ -158,13 +159,100 @@ fn the_values_of_a_call_reach_the_command() {
     };
     let mut focus = ActionRequest::new(apples, flui_protocol::wire::ActionName::Focus);
     focus.arguments = add(1).arguments;
-    assert_eq!(refused(focus), "only command takes arguments");
+    assert_eq!(refused(focus), "only a click and command take arguments");
     let long = CommandCall::new("Add Apples").with("note", "x".repeat(64 * 1024));
     let long = ActionRequest::command(apples, long);
     assert_eq!(
         refused(long),
         "the arguments of a call are larger than 64 KiB"
     );
+}
+
+/// A click takes arguments under every name the element offers it by, and by no other. What it takes is told of
+/// as a command's is: a bound that changed alone is another revision.
+#[test]
+fn a_click_takes_arguments_by_every_name_it_goes_by() {
+    use flui_protocol::wire::ActionName;
+
+    type Is = fn(&mut SemanticsConfiguration);
+    let elements: [(Is, &[ActionName]); 3] = [
+        (
+            |c| {
+                c.set_role(SemanticsRole::Button);
+            },
+            &[ActionName::Invoke],
+        ),
+        (
+            |c| {
+                c.set_role(SemanticsRole::CheckBox);
+                c.set_toggled(Some(Toggled::Off));
+            },
+            &[ActionName::Toggle],
+        ),
+        (
+            |c| {
+                c.set_role(SemanticsRole::Tab);
+                c.set_selected(true);
+            },
+            &[ActionName::Select],
+        ),
+    ];
+    for (is, names) in elements {
+        let taken = Rc::<RefCell<Vec<u32>>>::default();
+        let adds = takes(&taken);
+        let of = |c: &mut SemanticsConfiguration, most| {
+            is(c);
+            let click = adds.clone().offering(count(1, most).into());
+            c.add_action(SemanticsAction::Click, click);
+        };
+        let mut f = Fixture::new();
+        f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
+            c.set_role(SemanticsRole::Window);
+        });
+        f.add(Some(1), 2, (0.0, 0.0, 200.0, 40.0), |c| of(c, 12));
+        f.owner.flush();
+        let button = element(2).element;
+        let read = |owner: &SemanticsOwner| {
+            let query = ReadQuery::new().root(button).max_depth(0);
+            let tree = owner.read_wire(&query, placement()).expect("a tree");
+            tree.nodes.iter().next().expect("it").node().clone()
+        };
+        let node = read(&f.owner);
+        let clicks = [ActionName::Invoke, ActionName::Toggle, ActionName::Select];
+        let (offered, others): (Vec<_>, Vec<_>) = clicks
+            .into_iter()
+            .partition(|name| node.actions.contains(name));
+        assert_eq!(offered, names, "{node:?}");
+        let forms = node.forms.iter().map(|form| (form.action, &form.command));
+        let told = offered.iter().map(|name| (*name, &None));
+        assert!(forms.eq(told), "{node:?}");
+
+        let asked = |name| {
+            let mut request = ActionRequest::new(button, name);
+            request.arguments = ArgumentValues::new().with("count", 12);
+            f.owner.resolve_wire_action(&request)
+        };
+        for name in others {
+            assert!(asked(name).is_err(), "{name:?} is no name of it");
+        }
+        for (at, name) in offered.into_iter().enumerate() {
+            let resolved = asked(name).expect("it is offered");
+            let routed = f.owner.resolve_action(resolved);
+            let routed = routed.expect("the owner routes it");
+            assert_eq!(routed.invoke(), Ok(ActionOutcome::Performed));
+            assert_eq!(taken.borrow()[at..], [12], "{name:?}");
+        }
+
+        let first = f.owner.revision();
+        f.rebuild(2, &[], |c| of(c, 12));
+        f.owner.flush();
+        assert_eq!(f.owner.revision(), first, "the same arguments, made anew");
+        f.rebuild(2, &[], |c| of(c, 3));
+        f.owner.flush();
+        assert!(f.owner.revision() > first, "the tree is another one");
+        let least = read(&f.owner).forms[0].arguments[0].kind.to_string();
+        assert_eq!(least, "1..=3");
+    }
 }
 
 /// A command keeps being the one an agent read while its arguments change.
