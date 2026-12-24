@@ -243,7 +243,8 @@ shaping and nothing is shaped. A fill is in no shaping: the painter holds the
 fills of its spans' glyphs beside it (`GlyphFills`). The first painting of a kept
 shaping is kept with it and the fills it is in, so a later painter in those paints
 that `ShapedParagraph` instead of collecting its glyphs again, and one in others
-builds its own. The cache keeps a text the second time it is shaped, and a further
+builds its own. One whose gradients take more than those the text was shaped with is
+not kept, since nothing counts them. The cache keeps a text the second time it is shaped, and a further
 layout of a kept text the second time it is asked for. Until then it is remembered by its hash
 alone (`shape_cache/sightings.rs`: about 65 536 hashes of four bytes, in sets of a cache line that each
 forget their oldest), so a counter, the rows of a scrolled list or a text dragged through a hundred

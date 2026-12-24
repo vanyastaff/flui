@@ -129,7 +129,7 @@ const STYLE_BYTES: usize = 128;
 
 /// What shaping a paragraph produced and nothing changes afterwards: the
 /// Parley layout, the text it holds and the span records. It names no colour
-/// ([`GlyphFills`]).
+/// ([`GlyphFills`](super::glyph_fills::GlyphFills)).
 #[derive(Clone, Default)]
 pub(super) struct Shaping {
     pub(super) layout: Layout<Unpainted>,
@@ -342,6 +342,13 @@ impl TextKey {
                 })
             && spans_text_is(spec.spans, shaped_text)
     }
+
+    /// The gradients its text was filled with where it was shaped. A painter that finds the text may
+    /// fill it with others: a gradient shapes nothing, so the text is found whatever fills it.
+    fn gradients(&self) -> impl Iterator<Item = &Arc<Gradient>> + Clone {
+        let of_spans = self.spans.iter().map(|(_, style)| style.as_ref());
+        gradients(std::iter::once(self.default_style.as_ref()).chain(of_spans))
+    }
 }
 
 impl LineRules {
@@ -400,23 +407,26 @@ fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
         })
 }
 
-/// The gradients `spec`'s styles are filled with, one for each style that has any.
-fn gradients<'a>(spec: &ParagraphSpec<'a>) -> impl Iterator<Item = &'a Arc<Gradient>> {
-    let styles = spec.spans.iter().map(|(_, style)| style.as_ref());
-    std::iter::once(spec.default_style)
-        .chain(styles)
-        .filter_map(|style| match style?.fill.as_ref()? {
-            TextFill::Gradient(gradient) => Some(gradient),
-            TextFill::Color(_) => None,
-        })
+/// The styles the text of `spec` is laid out in, the paragraph's own first.
+fn styles<'a>(spec: &ParagraphSpec<'a>) -> impl Iterator<Item = Option<&'a TextStyle>> + Clone {
+    std::iter::once(spec.default_style).chain(spec.spans.iter().map(|(_, style)| style.as_ref()))
 }
 
-/// The heap of the gradients the key of `spec` holds: each once, which the spans after one
-/// another share.
-fn gradient_bytes(spec: &ParagraphSpec<'_>) -> usize {
+/// The gradients `styles` fill their text with, one for each that has any.
+fn gradients<'a>(
+    styles: impl Iterator<Item = Option<&'a TextStyle>> + Clone,
+) -> impl Iterator<Item = &'a Arc<Gradient>> + Clone {
+    styles.filter_map(|style| match style?.fill.as_ref()? {
+        TextFill::Gradient(gradient) => Some(gradient),
+        TextFill::Color(_) => None,
+    })
+}
+
+/// The heap `gradients` hold: each once, which the ones after one another share.
+fn gradient_bytes<'a>(gradients: impl Iterator<Item = &'a Arc<Gradient>>) -> usize {
     let mut before: Option<&Arc<Gradient>> = None;
     let mut bytes = 0;
-    for gradient in gradients(spec) {
+    for gradient in gradients {
         if !before.is_some_and(|before| Arc::ptr_eq(before, gradient)) {
             bytes += size_of::<Gradient>() + size_of_val(gradient.ramp().stops());
         }
@@ -425,13 +435,14 @@ fn gradient_bytes(spec: &ParagraphSpec<'_>) -> usize {
     bytes
 }
 
-/// The gradients laid over the text of `spec` in a painting of it: one for each span that sets its own.
-/// `spec` does not say whether a span sets its gradient or has it of the one it is in, so each is
-/// counted as set. They share the stops of the key's, but in `another_box`: there the text is found
-/// whatever fills it, and its gradients may be others than the key's, so they are counted too.
-fn placed_gradient_bytes(spec: &ParagraphSpec<'_>, another_box: bool) -> usize {
-    let gradients_of_its_own = if another_box { gradient_bytes(spec) } else { 0 };
-    gradients(spec).count() * size_of::<PlacedGradient>() + gradients_of_its_own
+/// What a painting holds of `gradients`, which its spans set: each laid over its text, and the
+/// gradients themselves.
+///
+/// Of a kept paragraph it is taken of its key's, though a painting in those shares them: the first
+/// painter may have others, which are kept where they take no more. A style does not say whether
+/// its span sets the gradient or has it of the one it is in, so each is counted as set.
+fn painted_gradient_bytes<'a>(gradients: impl Iterator<Item = &'a Arc<Gradient>> + Clone) -> usize {
+    gradients.clone().count() * size_of::<PlacedGradient>() + gradient_bytes(gradients)
 }
 
 /// The bytes the key [`TextKey::of`] makes from `spec` holds, counted before it is
@@ -445,12 +456,8 @@ fn key_bytes(spec: &ParagraphSpec<'_>) -> usize {
     };
     size_of::<TextKey>()
         + spilled
-        + gradient_bytes(spec)
-        + style_heap_bytes(spec.default_style)
-        + spans
-            .iter()
-            .map(|(_, style)| style_heap_bytes(style.as_ref()))
-            .sum::<usize>()
+        + gradient_bytes(gradients(styles(spec)))
+        + styles(spec).map(style_heap_bytes).sum::<usize>()
 }
 
 /// Hashes a canonical `f64` option so `-0.0` and `+0.0` hash identically,
@@ -635,14 +642,17 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         + paragraph.shaping.text.len()
         + size_of_val(paragraph.shaping.spans.as_slice())
         + LineEnds::bytes_for(&paragraph.shaping.text, paragraph.cutting.is_some());
-    let another_box = paragraph.kept_shaping().is_some();
+    let of_gradients = paragraph.kept_shaping().map_or_else(
+        || painted_gradient_bytes(gradients(styles(spec))),
+        |shaping| shaping.painted_gradient_bytes(),
+    );
     let own = KeptParagraph::BYTES
         + paragraph
             .cutting
             .as_ref()
             .map_or(0, |cutting| cutting.held_bytes())
         + painted_bytes(paragraph, glyphs, line_runs)
-        + placed_gradient_bytes(spec, another_box);
+        + of_gradients;
     HeldBytes {
         shaping: of_shaping,
         own,
@@ -929,7 +939,7 @@ impl ShapeCache {
 mod tests {
     use flui_foundation::TextDirection;
 
-    use super::{ParagraphSpec, TextKey, key_bytes, placed_gradient_bytes};
+    use super::{ParagraphSpec, TextKey, key_bytes, painted_gradient_bytes};
     use crate::display_list::PlacedGradient;
     use crate::styling::{Color, ColorStop, Gradient, LinearGradient};
     use crate::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
@@ -1011,9 +1021,9 @@ mod tests {
             "a gradient is the key's"
         );
         assert_eq!(
-            placed_gradient_bytes(&self::spec(&filled), false),
-            placed,
-            "and, laid over the text, the kept painting's"
+            painted_gradient_bytes(TextKey::of(&self::spec(&filled)).gradients()),
+            placed + of_key,
+            "and a painting in others than the key's holds as many, laid over the text"
         );
         let words = ["Some ", "more ", "words"];
         let sharing = words.map(|word| (word.to_owned(), Some(style.clone())));
@@ -1027,9 +1037,9 @@ mod tests {
             "the key holds one for the spans that share it"
         );
         assert_eq!(
-            placed_gradient_bytes(&spec, false),
-            4 * placed,
-            "the painting one for each"
+            painted_gradient_bytes(TextKey::of(&spec).gradients()),
+            4 * placed + of_key,
+            "laid over the text of each"
         );
     }
 

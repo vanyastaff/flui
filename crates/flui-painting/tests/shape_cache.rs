@@ -6,13 +6,13 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_painting::parley_text::ParagraphSpec;
-use flui_painting::styling::{Color, LinearGradient};
+use flui_painting::styling::{Color, ColorStop, Gradient, LinearGradient};
 use flui_painting::testing::{
     bound_shape_cache, idle_text_bytes, kept_text_bytes, text_context_shapings,
 };
 use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextSpan, TextStyle};
 
-use flui_painting::{FontCollection, TextContext, TextLayoutResult, TextPainter};
+use flui_painting::{FontCollection, PlacedGradient, TextContext, TextLayoutResult, TextPainter};
 
 use crate::text_overflow::in_box;
 use crate::text_rewrap::{edge_cases, everything, keeping_nothing, painted};
@@ -914,31 +914,47 @@ pub(crate) fn a_text_is_found_while_any_of_its_layouts_is_kept() {
 }
 
 /// A text kept both on several lines and on one is laid out in another box from the one its lines fit
-/// there, and shares its painting, whichever was kept first.
+/// there, and shares its painting, whichever was kept first; so is one in two sizes, whose lines are
+/// broken again in each box and tell nothing of a narrower one.
 pub(crate) fn a_text_in_a_new_box_shares_the_layout_it_fits() {
-    let within = |context: &mut TextContext, width: f64| {
+    let larger = TextStyle::default().with_font_size(18.0);
+    let texts = [
+        TextSpan::new(TEXT),
+        TextSpan::with_children(vec![
+            TextSpan::new("Kept paragraphs are shared, "),
+            TextSpan::styled("not shaped again.", larger),
+        ]),
+    ];
+    let within = |context: &mut TextContext, text: &TextSpan, width: f64| {
         let mut painter = TextPainter::new()
-            .with_text(TextSpan::new(TEXT))
+            .with_text(text.clone())
             .with_text_direction(TextDirection::Ltr);
         painter.layout(context, 0.0, width).expect("lays out");
         painter
     };
-    for boxes in [[90.0, 400.0], [400.0, 90.0]] {
+    for (text, boxes) in texts
+        .iter()
+        .flat_map(|text| [[90.0, 400.0], [400.0, 90.0]].map(|boxes| (text, boxes)))
+    {
         let mut context = TextContext::new(&fonts());
         for width in boxes {
-            within(&mut context, width);
-            within(&mut context, width);
+            within(&mut context, text, width);
+            within(&mut context, text, width);
         }
         let kept = kept_text_bytes(&context);
-        let on_one_line = painted(&within(&mut context, 400.0));
+        let on_one_line = painted(&within(&mut context, text, 400.0));
         for width in [380.0, 380.0, 500.0, 500.0] {
-            let shown = painted(&within(&mut context, width));
+            let shown = painted(&within(&mut context, text, width));
             assert!(
                 Arc::ptr_eq(&shown, &on_one_line),
-                "{boxes:?}: {width} wide, it is on one line"
+                "{text:?} in {boxes:?}: {width} wide, it is on one line"
             );
         }
-        assert_eq!(kept_text_bytes(&context), kept, "{boxes:?}: none is made");
+        assert_eq!(
+            kept_text_bytes(&context),
+            kept,
+            "{text:?} in {boxes:?}: none is made"
+        );
     }
 }
 
@@ -996,32 +1012,74 @@ pub(crate) fn a_text_is_kept_in_so_many_boxes() {
     assert_eq!(text_context_shapings(&context), shapings, "nothing shapes");
 }
 
-/// The gradient of a text in a further box is counted there as it is in the first: what fills the text
-/// is in no key, so it may be another.
-pub(crate) fn a_gradient_in_another_box_is_counted_too() {
-    let added = |styles: [TextStyle; 2]| {
+/// What a painting holds of gradients is counted for each box a text is kept in, beside those of the
+/// key, which its boxes share.
+pub(crate) fn a_gradient_is_counted_in_every_box() {
+    let added = |style: &TextStyle| {
         let mut context = TextContext::new(&fonts());
-        let mut before = 0;
-        [(200.0, &styles[0]), (110.0, &styles[1])].map(|(width, style)| {
+        let mut kept_with = |text: &str, width: f64| {
             for _ in 0..2 {
                 let mut painter = TextPainter::new()
-                    .with_text(TextSpan::styled(TEXT, style.clone()))
-                    .with_text_direction(TextDirection::Ltr);
+                    .with_text(TextSpan::styled(text, style.clone()))
+                    .with_text_direction(TextDirection::Ltr)
+                    .with_wrap(false)
+                    .with_overflow(TextOverflow::Ellipsis);
                 painter.layout(&mut context, 0.0, width).expect("lays out");
             }
-            let added = kept_text_bytes(&context) - before;
-            before += added;
-            added
+            kept_text_bytes(&context)
+        };
+        // The mark a text is cut with is kept beside it.
+        let mut before = kept_with("Another text is cut before it.", 110.0);
+        [200.0, 110.0, 130.0].map(|width| {
+            let kept = kept_with(TEXT, width);
+            kept - std::mem::replace(&mut before, kept)
         })
     };
-    let filled =
-        |colors: [Color; 3]| TextStyle::new().with_gradient(LinearGradient::horizontal(colors));
-    let warm = filled([Color::RED, Color::YELLOW, Color::RED]);
-    let cold = filled([Color::BLUE, Color::GREEN, Color::BLUE]);
-    let plain = added([TextStyle::new(), TextStyle::new()]);
-    let filled = added([warm, cold]);
-    assert!(filled[0] > plain[0], "a gradient has bytes");
-    assert_eq!(filled[1] - plain[1], filled[0] - plain[0]);
+    let plain = added(&TextStyle::new());
+    let filled = added(&in_gradient([Color::RED, Color::YELLOW, Color::RED]));
+    let of_gradient = [0, 1, 2].map(|at| filled[at] - plain[at]);
+    let held = size_of::<Gradient>() + 3 * size_of::<ColorStop>();
+    assert_eq!(of_gradient[0], of_gradient[1] + held, "the key's");
+    assert_eq!(of_gradient[1], of_gradient[2]);
+    assert!(of_gradient[1] >= held + size_of::<PlacedGradient>());
+}
+
+/// The painting of a kept paragraph is kept in the gradients of its first painter, which may be others
+/// than the text is counted with, where they take no more; otherwise it is that painter's own, and the
+/// next to paint has its painting kept.
+pub(crate) fn a_painting_is_kept_in_gradients_its_text_is_counted_for() {
+    let laid = |context: &mut TextContext, style: &TextStyle| {
+        let filled = TextSpan::styled("not shaped again.", style.clone());
+        let text = TextSpan::with_children(vec![TextSpan::new("Kept paragraphs are "), filled]);
+        laid_out(context, text)
+    };
+    let plain = TextStyle::new();
+    let warm = in_gradient([Color::RED, Color::YELLOW, Color::RED]);
+    let cold = in_gradient([Color::BLUE, Color::GREEN, Color::BLUE]);
+    for (kept_in, painted_in, is_kept) in [
+        (&plain, &plain, true),
+        (&plain, &warm, false),
+        (&warm, &warm, true),
+        (&warm, &cold, true),
+        (&warm, &plain, true),
+    ] {
+        let mut context = TextContext::new(&fonts());
+        for _ in 0..2 {
+            laid(&mut context, kept_in);
+        }
+        let [first, second] = [0; 2].map(|_| painted(&laid(&mut context, painted_in)));
+        let what = format!("kept in {kept_in:?}, painted in {painted_in:?}");
+        assert_eq!(Arc::ptr_eq(&first, &second), is_kept, "{what}");
+        if !is_kept {
+            let [first, second] = [0; 2].map(|_| painted(&laid(&mut context, kept_in)));
+            assert!(Arc::ptr_eq(&first, &second), "{what}: the next is kept");
+        }
+    }
+}
+
+/// A style that fills its text with a gradient of three `colors`.
+fn in_gradient(colors: [Color; 3]) -> TextStyle {
+    TextStyle::new().with_gradient(LinearGradient::horizontal(colors))
 }
 
 /// A trim comes down to the bound past a page on screen, whose texts the hand goes by, and through one

@@ -114,10 +114,10 @@ impl ParagraphLayout {
         }
     }
 
-    /// Whether a box `max_width` wide is known to break the lines where they end now.
+    /// Whether a box `max_width` wide is known to end the lines where they end now.
     pub(in crate::parley_text) fn lines_stand_at(&self, max_width: Option<f32>) -> bool {
         let width = self.broken_at(break_width(max_width));
-        self.stable_widths.holds(width)
+        self.stable_widths.holds(width) || self.widths_it_fits(width).is_some()
     }
 
     /// The widths at which every line ends at a hard break as it does now, `width` among them;

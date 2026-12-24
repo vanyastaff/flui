@@ -2334,8 +2334,12 @@ fn shape_cache_contract() {
                 sc::a_text_is_kept_in_so_many_boxes,
             ),
             (
-                "a_gradient_in_another_box_is_counted_too",
-                sc::a_gradient_in_another_box_is_counted_too,
+                "a_gradient_is_counted_in_every_box",
+                sc::a_gradient_is_counted_in_every_box,
+            ),
+            (
+                "a_painting_is_kept_in_gradients_its_text_is_counted_for",
+                sc::a_painting_is_kept_in_gradients_its_text_is_counted_for,
             ),
             (
                 "pages_shown_in_turn_each_have_the_whole_bound",

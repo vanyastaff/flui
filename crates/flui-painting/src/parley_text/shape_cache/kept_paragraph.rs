@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use super::super::glyph_fills::GlyphFills;
 use super::super::shape::{ParagraphLayout, ParagraphSpec};
 use super::charge::{Charge, KeptTotals};
-use super::{BoxSides, HeldBytes, LineRules, TextKey};
+use super::{BoxSides, HeldBytes, LineRules, TextKey, painted_gradient_bytes};
 use crate::display_list::ShapedParagraph;
 
 /// A paragraph the cache keeps, laid out by `rules` in the box `within`.
@@ -32,6 +32,14 @@ pub(in crate::parley_text) struct KeptShaping {
     /// What it was shaped from.
     key: TextKey,
     charge: Charge,
+}
+
+impl KeptShaping {
+    /// What a kept painting of its text may hold of gradients, which each paragraph of it is
+    /// counted for.
+    pub(super) fn painted_gradient_bytes(&self) -> usize {
+        painted_gradient_bytes(self.key.gradients())
+    }
 }
 
 /// The cache's hold on a paragraph it keeps.
@@ -139,7 +147,8 @@ impl LentParagraph {
     }
 
     /// The painting with `fills`: the one kept where it is with those, and otherwise the one
-    /// `paint` builds, which is kept where none is.
+    /// `paint` builds. That is kept where none is and its gradients take no more than are counted
+    /// for the paragraph; else it is the painter's own.
     pub(in crate::parley_text) fn painted(
         &self,
         fills: &GlyphFills,
@@ -152,11 +161,13 @@ impl LentParagraph {
             return Arc::new(paint());
         }
         let paragraph = Arc::new(paint());
-        // One another holder of the lines kept meanwhile stays.
-        let _ = self.0.painted.set(Painted {
-            fills: fills.clone(),
-            paragraph: Arc::clone(&paragraph),
-        });
+        if painted_gradient_bytes(fills.gradients()) <= self.0.shaping.painted_gradient_bytes() {
+            // One another holder of the lines kept meanwhile stays.
+            let _ = self.0.painted.set(Painted {
+                fills: fills.clone(),
+                paragraph: Arc::clone(&paragraph),
+            });
+        }
         paragraph
     }
 }
