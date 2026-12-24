@@ -147,7 +147,7 @@ impl LayeredChains {
     /// window show that layer, once the GPU drew it: composed before, it is an
     /// empty window. The wait is the one wgpu makes to resize a swap chain in place,
     /// for all the work the GPU was given. `target`, the window, hears of it before
-    /// ([`SurfaceTarget::before_shown`](flui_platform::SurfaceTarget::before_shown)).
+    /// ([`SurfaceTarget::before_shown`]).
     ///
     /// `false` where the window system refuses the layer: the slot then presents
     /// where nobody sees it.
@@ -172,7 +172,7 @@ impl LayeredChains {
 }
 
 /// The longest a host that waits for its frame before the present has it waited for on the GPU
-/// ([`SurfaceTarget::before_shown`](flui_platform::SurfaceTarget::before_shown)): as long as
+/// ([`SurfaceTarget::before_shown`]): as long as
 /// the owner of a window being resized waits for the whole frame.
 pub(crate) const DRAWN_WITHIN: std::time::Duration = std::time::Duration::from_millis(100);
 
