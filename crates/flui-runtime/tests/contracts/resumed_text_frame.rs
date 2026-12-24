@@ -57,7 +57,7 @@ impl Host {
         });
         self.admission
             .borrow_mut()
-            .admit(answers.collect::<Vec<_>>())
+            .admit(answers)
             .expect("the host admits into its own source");
     }
 
