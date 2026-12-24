@@ -214,12 +214,8 @@ pub(super) struct GpuReplay {
     /// texture the texture cache evicted (`ImageBindGroupCache::retain_placed`).
     pub(super) image_bindings: flush::ImageBindGroupCache,
 
-    /// Shared unit-quad vertex buffer (0,0 to 1,1) reused by all instanced
-    /// pipelines.
-    unit_quad_buffer: wgpu::Buffer,
-
-    /// Shared unit-quad index buffer (two triangles: 0,1,2 and 0,2,3).
-    unit_quad_index_buffer: wgpu::Buffer,
+    /// The meshes of every instanced draw.
+    pub(crate) quads: quad::QuadMeshes,
 
     /// Images, composited layers, offscreen reads and 3D cards (`samplers::LINEAR`).
     pub(super) linear_sampler: wgpu::Sampler,
@@ -274,7 +270,7 @@ impl GpuReplay {
     /// against that layout and binds under every set whose layout has its
     /// entries.
     ///
-    /// Mirrors the viewport-buffer / bind-group / unit-quad / sampler
+    /// Mirrors the viewport-buffer / bind-group / quad / sampler
     /// construction a painter built over a shared device needs.
     pub(super) fn new(
         device: &wgpu::Device,
@@ -288,29 +284,6 @@ impl GpuReplay {
             initial_width,
             initial_height,
         );
-
-        // ── Shared unit quad geometry ─────────────────────────────────────────
-        #[rustfmt::skip]
-        let unit_quad_vertices: &[f32] = &[
-            0.0, 0.0,  // Top-left
-            1.0, 0.0,  // Top-right
-            1.0, 1.0,  // Bottom-right
-            0.0, 1.0,  // Bottom-left
-        ];
-        let unit_quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Unit Quad Vertex Buffer"),
-            contents: bytemuck::cast_slice(unit_quad_vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let unit_quad_indices: &[u16] = &[
-            0, 1, 2, // Triangle 1
-            0, 2, 3, // Triangle 2
-        ];
-        let unit_quad_index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Unit Quad Index Buffer"),
-            contents: bytemuck::cast_slice(unit_quad_indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
 
         let identity_clip_entries = [crate::record::clip_slot::ClipSlot::NONE;
             crate::record::clip_table::MAX_SEGMENT_CLIPS];
@@ -340,8 +313,7 @@ impl GpuReplay {
             attachment_origin: AttachmentOrigin::ROOT,
             output_headroom: 1.0,
             filter_attachment_depth: 0,
-            unit_quad_buffer,
-            unit_quad_index_buffer,
+            quads: quad::QuadMeshes::new(device),
             linear_sampler: device.create_sampler(&crate::pipelines::samplers::LINEAR),
             nearest_sampler: device.create_sampler(&crate::pipelines::samplers::NEAREST),
             external_linear_sampler: device
@@ -645,6 +617,7 @@ pub(crate) mod pipeline_deferred;
 pub(crate) mod pipeline_library;
 pub(crate) mod pipeline_set;
 pub(crate) mod portable_coverage;
+mod quad;
 pub(crate) mod resources;
 pub(crate) use resources::ReplayResources;
 pub(crate) mod sample_pass;

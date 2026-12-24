@@ -154,9 +154,11 @@ chunk's own clip links are re-appended over the entry clip chain with their affi
 whole-pixel difference between the two origins (exact in `f64`), and the glyphs wholly outside
 the scissor that results are left out, by the rule recording culls them with. What the IR bakes
 from outside the chunk is then its device transform, the size of the target and whether text has the
-stripes of a display (ADR-0528 §2), and nothing of
-the clip or of the opacity it is entered at (a translucent layer is a group composited at replay): a chunk scrolled by whole pixels under a fixed clip, and a
-chunk drawn under two clips, replay one recording.
+stripes of a display (ADR-0528 §2), and nothing of the opacity it is entered at (a translucent layer
+is a group composited at replay). A chunk scrolled by whole pixels under a fixed clip, and a chunk
+drawn under two clips, replay one recording. One answer comes from the clip: an opaque stroke takes
+a depth step where the clip leaves parts of pixels (ADR-0481 §1). A recording with such a stroke
+keeps the answer, and is made again under a clip that gives the other.
 
 ```rust
 struct AmbientKey { viewport: (u32, u32), stripes: bool }

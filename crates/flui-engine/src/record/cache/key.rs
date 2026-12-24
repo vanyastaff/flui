@@ -121,6 +121,9 @@ impl RasterKey {
 /// group's composite applies it. Flutter's raster cache likewise keys an entry
 /// on its matrix and picture and the parent clip layer applies when the entry
 /// is drawn.
+///
+/// What a stroke took from the clip the recording itself knows, and a clip under which it would
+/// differ asks for a new one ([`ChunkRecording::stands_under`](super::ChunkRecording::stands_under)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AmbientKey {
     viewport: (u32, u32),

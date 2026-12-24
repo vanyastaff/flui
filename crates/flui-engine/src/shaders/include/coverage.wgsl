@@ -47,9 +47,9 @@ fn premultipliedSource(shaded: ShadedFragment) -> vec4<f32> {
     return vec4<f32>(shaded.color.rgb * a, a);
 }
 
-/// Bit 31 of a gradient instance's stop-count word: a tessellated mesh, not
-/// the instance's rounded box, supplies the primitive's geometry. The mesh's
-/// triangles are its coverage, so the box contributes no edge of its own.
+/// Bit 31 of a gradient's stop-count word: its box has no edge here. Set by the instance where a
+/// tessellated mesh supplies the geometry, whose triangles are its coverage, and by the vertex
+/// stage in the middle of a box (`gradients/box.wgsl`).
 const GRADIENT_MESH_BIT: u32 = 0x80000000u;
 
 /// The first bit of a gradient instance's flags word that holds the number
@@ -68,7 +68,7 @@ fn gradientStopCount(word: u32) -> u32 {
     return word & ~GRADIENT_MESH_BIT;
 }
 
-/// The primitive's own edge coverage: the rounded box's for a quad, full for
+/// The primitive's own edge coverage: the rounded box's, and full in the middle of one and in
 /// a mesh. `derivatives` are `p`'s screen derivatives, taken in uniform
 /// control flow (`ScreenDerivatives`) before the clip and this call.
 fn gradientEdgeCoverage(

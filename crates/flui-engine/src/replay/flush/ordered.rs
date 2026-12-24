@@ -39,7 +39,7 @@ use crate::{
     replay::sample_pass::{
         PartialFourSample, PassGpu, RenderTargetPass as _, TessellatedEdges, serves_four_samples,
     },
-    replay::{GpuReplay, ReplayContext},
+    replay::{GpuReplay, ReplayContext, quad},
     resources::{
         glyph_atlas::GlyphBindings,
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
@@ -62,7 +62,7 @@ pub(super) struct QuadReplayState {
     /// What slot 1 holds: `0..=8` the typed arena of that index, `9` the
     /// external images' instances, `10` the cached images'.
     vertex_slot: Option<usize>,
-    /// Slot 0 and the index buffer hold a gradient mesh, not the unit quad.
+    /// Slot 0 and the index buffer hold a gradient mesh, not `quad::QuadMeshes`.
     mesh_bound: bool,
     /// Prefix layout family under which group 2 (`clip_table`) is currently bound:
     /// `1` = shape (`[viewport, empty, clip_table]`, `PipelineSet::shape_group_one`),
@@ -1319,15 +1319,6 @@ impl GpuReplay {
         Ok(())
     }
 
-    /// Binds the unit quad's vertices at slot 0 and its indices.
-    pub(super) fn bind_unit_quad(&self, pass: &mut CountedPass<'_>) {
-        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-        pass.set_index_buffer(
-            self.unit_quad_index_buffer.slice(..),
-            wgpu::IndexFormat::Uint16,
-        );
-    }
-
     /// The clip binding of each run of `runs_range` for the current
     /// `self.attachment_origin` and `ctx.viewport_size`. Each distinct clip
     /// whose runs read a mask ([`reads_a_mask`]) is resolved once, over the union
@@ -1774,7 +1765,7 @@ impl GpuReplay {
     }
 
     /// Binds `buffer`, which holds what `slot` names (see
-    /// [`QuadReplayState::vertex_slot`]), as the instances of the unit quad.
+    /// [`QuadReplayState::vertex_slot`]), as the instances of a quad or a box.
     fn bind_instances(
         &self,
         slot: usize,
@@ -1786,7 +1777,7 @@ impl GpuReplay {
             return;
         }
         if state.vertex_slot.is_none() || state.mesh_bound {
-            self.bind_unit_quad(pass);
+            self.quads.bind(pass);
             state.mesh_bound = false;
         }
         pass.set_vertex_buffer(1, buffer.slice(..));
@@ -1881,9 +1872,13 @@ impl GpuReplay {
             // A pipeline without group one is a layout barrier for its reuse.
             state.secondary = None;
         }
+        let mesh = match run {
+            DrawRun::Rect(_) | DrawRun::EllipticalRect(_) => self.quads.of_box(),
+            _ => quad::QUAD,
+        };
         for (piece, region) in spans_within(regions, range.clone()) {
             if state.scissor(pass, region.scissor, *size, self.attachment_origin) {
-                pass.draw_indexed(0..6, 0, piece.start as u32..piece.end as u32);
+                pass.draw_indexed(mesh.clone(), 0, piece.start as u32..piece.end as u32);
             }
         }
     }
@@ -1927,8 +1922,8 @@ impl GpuReplay {
                 pass.set_bind_group(1, stops, &[]);
                 state.secondary = Some(2);
             }
-            // A mesh run draws its one instance over its own triangles; a quad
-            // run draws over the unit quad, rebinding it after a mesh.
+            // A mesh run draws its one instance over its own triangles; any other
+            // run draws a box, rebinding the quads after a mesh.
             let indices = if let Some(range) = &run.mesh {
                 if !state.mesh_bound {
                     mesh.expect("BUG: a mesh run with no mesh is skipped above")
@@ -1938,10 +1933,10 @@ impl GpuReplay {
                 range.clone()
             } else {
                 if state.mesh_bound {
-                    self.bind_unit_quad(pass);
+                    self.quads.bind(pass);
                     state.mesh_bound = false;
                 }
-                0..6
+                self.quads.of_box()
             };
             if state.scissor(pass, run.scissor, *size, self.attachment_origin) {
                 pass.step_single_coverage(depth, *size);

@@ -284,7 +284,7 @@ impl DrawBatcher {
                             target,
                             state,
                             &flui_painting::paint::Path::rectangle(rect),
-                            paint,
+                            &solid_fill_of(paint),
                         );
                         return;
                     }

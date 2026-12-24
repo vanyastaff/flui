@@ -135,6 +135,10 @@ const CLIP_TABLE: ShaderText = wgsl_source!("include/clip_table.wgsl");
 
 /// The scissor of an early-Z draw, in texels.
 const TEXEL_SCISSOR: ShaderText = wgsl_source!("include/texel_scissor.wgsl");
+/// The ring and the middle a box is drawn in.
+const BOX_PARTS: ShaderText = wgsl_source!("include/box_parts.wgsl");
+/// The two parts of a box that a gradient fills, or its mesh.
+const GRADIENT_BOX: ShaderText = wgsl_source!("gradients/box.wgsl");
 
 /// The `ShadedFragment` contract of a coverage-correct shader.
 const COVERAGE: ShaderText = wgsl_source!("include/coverage.wgsl");
@@ -297,7 +301,7 @@ macro_rules! coverage_correct_shader {
     (gradient $module:literal, $vertex:literal) => {
         coverage_correct_shader!(
             @of assembly![CLIP_CARRIED, CLIP_TABLE],
-            assembly![COVERAGE, gradient_lookup!(1, 0), wgsl_source!($module)],
+            assembly![COVERAGE, gradient_lookup!(1, 0), BOX_PARTS, GRADIENT_BOX, wgsl_source!($module)],
             [$vertex],
             "fn weightedBlendMode(input: VertexOutput) -> u32 { return gradientBlendMode(input.clip_and_flags.y); }\n"
         )
@@ -397,17 +401,20 @@ shader_texts! {
     RECT_INSTANCED = assembly![
         CLIP_CARRIED,
         CLIP_TABLE,
+        BOX_PARTS,
         wgsl_source!("rect_instanced.wgsl")
     ];
     /// Instanced rectangle fast-path shader (no per-fragment clip evaluation).
     RECT_INSTANCED_UNCLIPPED = assembly![
         CLIP_NONE,
+        BOX_PARTS,
         wgsl_source!("rect_instanced.wgsl")
     ];
     /// Instanced rounded box with four elliptical corners (ADR-0427 §1).
     RECT_ELLIPTICAL = assembly![
         CLIP_CARRIED,
         CLIP_TABLE,
+        BOX_PARTS,
         wgsl_source!("rect_elliptical.wgsl")
     ];
     /// Strictly-opaque axis-aligned rectangle shader for Early-Z front-to-back pass.
@@ -417,6 +424,7 @@ shader_texts! {
     RECT_ROUNDED_Z = assembly![
         CLIP_NONE,
         TEXEL_SCISSOR,
+        BOX_PARTS,
         wgsl_source!("rect_rounded_z.wgsl")
     ];
     /// [`RECT_ROUNDED_Z`] reading the segment's clip table (ADR-0427 §3).
@@ -424,6 +432,7 @@ shader_texts! {
         CLIP_CARRIED_ONLY,
         CLIP_TABLE,
         TEXEL_SCISSOR,
+        BOX_PARTS,
         wgsl_source!("rect_rounded_z.wgsl")
     ];
     /// Instanced circle rendering shader.
@@ -581,6 +590,8 @@ shader_texts! {
         CLIP_NONE,
         COVERAGE,
         gradient_lookup!(1, 0),
+        BOX_PARTS,
+        GRADIENT_BOX,
         wgsl_source!("gradients/linear.wgsl"),
         FRAGMENT_FOLDED,
     ];

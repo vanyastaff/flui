@@ -399,20 +399,18 @@ impl DrawBatcher {
         if let Some(Shader::Image(_) | Shader::Fragment(_)) = &effective_paint.shader {
             return SingleCoverage::Required;
         }
-        if state.clip_chain_ref().has_antialias() {
-            return SingleCoverage::Required;
-        }
-        match effective_paint.blend_mode {
-            BlendMode::Dst | BlendMode::Clear | BlendMode::Src => SingleCoverage::NotNeeded,
+        let is_same_twice = match effective_paint.blend_mode {
+            BlendMode::Dst | BlendMode::Clear | BlendMode::Src => true,
             // A mode drawn apart is drawn `SrcOver` there.
             mode if mode == BlendMode::SrcOver || !blends.draws_in_place(mode) => {
-                if stroke_source_is_opaque(effective_paint) {
-                    SingleCoverage::NotNeeded
-                } else {
-                    SingleCoverage::Required
-                }
+                stroke_source_is_opaque(effective_paint)
             }
-            _ => SingleCoverage::Required,
+            _ => false,
+        };
+        if is_same_twice && !state.is_cut() {
+            SingleCoverage::NotNeeded
+        } else {
+            SingleCoverage::Required
         }
     }
 

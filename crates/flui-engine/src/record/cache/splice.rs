@@ -39,6 +39,10 @@ impl DrawSegment {
         ambient: &SpliceAmbient<'_>,
         scratch: &mut Vec<usize>,
     ) {
+        debug_assert!(
+            recording.stands_under(ambient.chain),
+            "a chunk is recorded again under a clip its strokes do not stand under"
+        );
         let Self {
             budget: _,
             rect_batch: _,
@@ -113,6 +117,7 @@ impl DrawSegment {
             textured_mesh_indices,
             runs,
             clip,
+            cut: _,
             origin,
             farthest: _,
             glyph_placements: _,

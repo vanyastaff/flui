@@ -3,8 +3,8 @@
 //! `TextureInstance` and `GlyphInstance`, and
 //! `InstanceBatch<T>`, the growable run of one kind that a segment holds.
 //!
-//! Each primitive kind draws N instances of one shared unit quad in a single
-//! `draw_indexed(6 indices, N instances)`; an instance carries the shape's
+//! Each primitive kind draws N instances of one mesh, a quad or a box in two parts
+//! (`replay/quad.rs`), in a single indexed draw; an instance carries the shape's
 //! local bounds, colour, radii and the 2×3 affine that maps it to device
 //! space. Every instance type is `repr(C)` and `Pod`, so a batch uploads as
 //! bytes, and each exposes the `wgpu::VertexBufferLayout` its pipeline is
