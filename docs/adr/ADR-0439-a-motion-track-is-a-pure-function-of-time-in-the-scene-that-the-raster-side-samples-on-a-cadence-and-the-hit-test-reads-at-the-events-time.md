@@ -5,7 +5,8 @@
 - **Revised:** 2026-12-23: §3, a raster thread asks the window for a tick's room, and again where it has none.
   2026-12-24: §3 and §4, a frame's tracks are drawn as of its own time until it is seen, an owner that turns the
   executor itself draws them in its windows' frames, and tracks cut on their way are owed a frame.
-  §6, every frame that shows its tracks at rest reports it.
+  §6, every frame that shows its tracks at rest reports it. §3, a scene is submitted again where its tracks
+  are due at another interval, and the slot counts its ticks.
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor and the slot record this builds on),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
@@ -160,8 +161,9 @@ impl RasterSender { pub fn take_tracks_cut(&self, slot: SlotId) -> bool; }
 trait FrameSink { fn draw_tracks(&mut self, at: TrackTime) -> TracksDrawn; } // `OnCadence` on a raster thread
 ```
 
-The owner states the cadence with the frame: the frame's time, which its animations show, the display's
-refresh interval, and the refresh the frame is seen at, where the host names it
+The owner states the cadence with the frame: the frame's time, which its animations show, the interval of
+the window's tracks (the display's refresh, or what the host tells: `FrameRequest::track_interval`), and the
+refresh the frame is seen at, where the host names it
 (`FrameRequest::target_present`; an interval after the frame's time otherwise). While a track of the frame
 still moves, the slot keeps the frame (`executor::tracks::TrackedScene`) and draws it again once per tick,
 until the tick at or past `SceneVersion::tracks_settle_at()`. The tracks stand where the frame's animations
@@ -189,6 +191,16 @@ on Win32 a tick would take the room that it waits for (ADR-0495 §2). That frame
 nothing to draw, so the thread asks again every quarter of the interval until the next tick is due, and
 the refresh shows the tick instead. A tick that had room and presents nothing says so
 (`tick_not_presented`).
+
+Nothing but a scene states the interval. So while a track moves and is due at another rate than the scene
+submitted last says, on another display or as the machine begins or ends to save energy (ADR-0518), the
+window's next frame submits its scene again though nothing in it changed, and the energy saver asks for that
+frame. A rate within a sixteenth of the stated one is another measure of the same.
+
+The slot counts the ticks it showed and those **passed over** (`SlotStatus::ticks`), for a performance span:
+the ones due between two draws that show a moving track, each a tick or a frame, before the tracks settled.
+The later draw counts them, also after a draw that failed. The wait of a window that nobody sees, and that of
+a scene with no track, counts none.
 
 A frame with no cadence, or with no track, is drawn at `TrackTime::REST` and asks for no tick.
 The executor reads its clock for a frame or a slot that has a track and for no other.
@@ -289,6 +301,10 @@ curve still arrives on time.
 - `flui-layer` `a_frame_shows_its_own_time_until_it_is_seen`, `flui-engine`
   `tracks::a_frame_shows_its_tracks_at_its_own_time_until_it_is_seen` and `flui-runtime`
   `a_frame_states_when_its_tracks_are_seen`: the time each picture shows (§3).
+- `flui-runtime` `another_interval_restates_the_cadence`, `a_moving_track_is_told_of_another_display` and
+  `tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy`: the scene submitted again for another
+  interval (§3). `flui-layer` `ticks_that_came_between_two_draws_of_a_moving_scene_are_passed_over` and
+  `flui-engine` `tracks::a_tick_that_cannot_draw_ends_the_ticks`: the ticks counted.
 - `flui-engine` `tracks::an_owner_draws_the_tracks_in_its_windows_frames` and `flui-app`
   `a_moving_track_is_drawn_once_in_each_frame_of_the_window`: the ticks of an owner that turns the
   executor itself. `flui-app` `tracks_that_could_not_be_drawn_move_on_with_the_next_frame`,

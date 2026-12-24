@@ -594,6 +594,7 @@ mod tests {
                 follows: None,
             }),
             pace: None,
+            paced: false,
         };
         let draws = |epoch| {
             let stamp = FrameStamp::new(
@@ -637,6 +638,7 @@ mod tests {
             overrun: false,
             start: None,
             pace,
+            paced: false,
         };
         let now = Instant::now();
         room.frame_starts(begun, now);

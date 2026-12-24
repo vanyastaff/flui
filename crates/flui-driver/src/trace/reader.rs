@@ -7,11 +7,16 @@ use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
 
 use flui_protocol::record::RecordLayer;
+use flui_protocol::tree::{Tree, WindowId};
 
-use super::format::{CommandRow, FORMAT_VERSION, Header, ResultRow, Row};
+use super::aimed;
+use super::format::{CommandRow, FORMAT_VERSION, Header, ResultRow, Row, Shown};
+use super::handles::WireSchema;
 use super::lines::{BoundedLines, LineRead};
+use super::look::acts;
 use super::native::{self, NativeRecording};
 use crate::error::{Error, Result};
+use crate::pixels::{Image, codec};
 
 /// The longest line a trace may hold: a result can carry a whole tree, as long as the longest
 /// answer the driver reads from an app.
@@ -34,6 +39,12 @@ pub(crate) const NATIVE_DIR: &str = "native";
 
 /// The evidence directory.
 pub(crate) const EVIDENCE_DIR: &str = "evidence";
+
+/// The extension of a picture in the evidence directory.
+pub(crate) const PICTURE: &str = "png";
+
+/// The extension of a tree of a window's elements there.
+pub(crate) const TREE: &str = "json";
 
 /// The most native streams a trace may hold: a backend opens a handful.
 pub const MAX_NATIVE_STREAMS: usize = 256;
@@ -86,6 +97,41 @@ pub struct Step<'a> {
     pub command: &'a CommandRow,
     /// Its result; none when the trace ends before it answered.
     pub result: Option<&'a ResultRow>,
+    /// What the window showed as the command was sent, as far as the trace knows. Before a command that
+    /// acts it is the window it names or, where it names none, the trace's own, though the element it
+    /// then finds may be in another. Before any other it is what the last look at the window it names
+    /// found, or the last look at any where it names none.
+    pub before: Option<&'a Shown>,
+}
+
+/// What the rows read so far say of the windows.
+#[derive(Default)]
+struct LastShown<'a> {
+    last: Option<&'a Shown>,
+    by_window: BTreeMap<WindowId, &'a Shown>,
+}
+
+impl<'a> LastShown<'a> {
+    fn note(&mut self, shown: Option<&'a Shown>) {
+        if let Some(shown) = shown {
+            self.last = Some(shown);
+            self.by_window.insert(shown.window, shown);
+        }
+    }
+
+    fn of(&self, window: WindowId) -> Option<&'a Shown> {
+        self.by_window.get(&window).copied()
+    }
+}
+
+impl<'a> Step<'a> {
+    /// What the window showed after the command, the one of the element that an act found; none for one
+    /// that read the app alone. After one that the app left unanswered it is the window with neither
+    /// elements nor a picture: nobody knows.
+    #[must_use]
+    pub fn after(&self) -> Option<&'a Shown> {
+        self.result?.shown.as_ref()
+    }
 }
 
 impl Trace {
@@ -281,17 +327,68 @@ impl Trace {
             .collect();
         let was_refused_by_another_run =
             |result: &ResultRow| result.error.as_ref().is_some_and(|error| error.another_run);
-        self.rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Command(command) => Some(Step {
-                    command,
-                    result: results.get(&command.seq).copied(),
-                }),
-                _ => None,
-            })
-            .filter(|step| !step.result.is_some_and(was_refused_by_another_run))
-            .collect()
+        let schema = WireSchema::of_the_protocol();
+        let mut showed = LastShown::default();
+        let mut steps = Vec::new();
+        for row in &self.rows {
+            match row {
+                Row::Command(command) => {
+                    showed.note(command.shown.as_ref());
+                    // An act is looked at before it is sent: where its row shows nothing, the last look
+                    // found the same. A reading is not, and may be of another window than that look.
+                    let CommandRow { method, params, .. } = command;
+                    let named = aimed::window(schema, method, false, params);
+                    let named = named.filter(|_| !acts(method));
+                    steps.push(Step {
+                        command,
+                        result: results.get(&command.seq).copied(),
+                        before: named.map_or(showed.last, |named| showed.of(named)),
+                    });
+                }
+                Row::Result(result) => showed.note(result.shown.as_ref()),
+                _ => {}
+            }
+        }
+        steps.retain(|step| !step.result.is_some_and(was_refused_by_another_run));
+        steps
+    }
+
+    /// The elements a window published as it `shown`; none where the trace holds none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::evidence`]; [`Error::Unreadable`] for a file past [`MAX_TRACE_LINE`] or that holds
+    /// no tree.
+    pub fn tree(&self, shown: &Shown) -> Result<Option<Tree>> {
+        let Some(name) = &shown.tree else {
+            return Ok(None);
+        };
+        let path = self.evidence(name)?;
+        let bound = u64::try_from(MAX_TRACE_LINE).unwrap_or(u64::MAX);
+        let mut text = Vec::new();
+        // One byte past the bound tells a file that is longer.
+        fs::File::open(&path)?
+            .take(bound.saturating_add(1))
+            .read_to_end(&mut text)?;
+        if text.len() > MAX_TRACE_LINE {
+            let why = format!("past the {MAX_TRACE_LINE} bytes a tree may have");
+            return Err(Error::unreadable(&path, why));
+        }
+        serde_json::from_slice(&text)
+            .map(Some)
+            .map_err(|error| Error::unreadable(&path, format!("not a window's tree: {error}")))
+    }
+
+    /// The pixels of a window as it `shown`; none where the trace holds none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::evidence`] and [`codec::read`].
+    pub fn picture(&self, shown: &Shown) -> Result<Option<Image>> {
+        let Some(name) = &shown.picture else {
+            return Ok(None);
+        };
+        codec::read(&self.evidence(name)?).map(Some)
     }
 
     /// The app's input recording (ADR-0215), when the trace holds one.
@@ -394,14 +491,15 @@ impl Trace {
         paths.iter().map(|path| native::read(path)).collect()
     }
 
-    /// The file of the evidence `name` a result names.
+    /// The file of the evidence `name` a row names.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidArgument`] for a name that is not `evidence/<sha256>.png`, and
+    /// [`Error::InvalidArgument`] for a name that is neither `evidence/<sha256>.png` nor
+    /// `evidence/<sha256>.json`, and
     /// [`Error::Unreadable`] for an `evidence/` directory or a file that is a symbolic link or a
-    /// junction, so a trace from elsewhere names no file outside its directory; [`Error::Io`]
-    /// when the file is not there.
+    /// junction, so a trace from elsewhere names no file outside its directory, and for what is no
+    /// file; [`Error::Io`] when it is not there.
     pub fn evidence(&self, name: &str) -> Result<PathBuf> {
         let file = name
             .strip_prefix("evidence/")
@@ -411,15 +509,21 @@ impl Trace {
                     && hash
                         .bytes()
                         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-                    && extension == "png"
+                    && [PICTURE, TREE].contains(&extension)
             })
             .ok_or_else(|| {
-                Error::invalid_argument(format!("`{name}` is not evidence/<sha256>.png"))
+                Error::invalid_argument(format!(
+                    "`{name}` is not evidence/<sha256>.{PICTURE} or .{TREE}"
+                ))
             })?;
         let folder = self.dir.join(EVIDENCE_DIR);
         no_link(&folder)?;
         let path = folder.join(file);
         no_link(&path)?;
+        // A pipe of the name, say, would hold its reader for good.
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(Error::unreadable(&path, "no file, which evidence is"));
+        }
         Ok(path)
     }
 }

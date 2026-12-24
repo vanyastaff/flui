@@ -150,10 +150,13 @@ measurement.
   layout of a kept text in the same box, or in one its lines fit as they stand, shares the kept one
   and its painting; any other finds its lines anew from the shaping (ADR-0491) and shapes nothing. A
   text shaped once is remembered by its hash alone and kept the second time, and so is each further
-  layout of it. The cache remembers 16 384 hashes and holds at most 16 384 paragraphs
-  and 32 MiB by its estimate, none above 36 KiB, least recently used out: the labels of a page of
-  a few thousand rows, so a page shown again is not shaped again, where Skia's 128 entries hold
-  one screen. It drops them all on a collection generation change and on `reclaim`.
+  layout of it, up to 16 of one text. The cache remembers about 65 536 hashes and holds at most
+  65 536 paragraphs, none above 36 KiB by its estimate. A paragraph a painter holds stays, since
+  letting it go would give nothing back; of those nothing shows it keeps 32 MiB from one frame to the
+  next, and drops first the ones no later layout found: it has the labels of a page of a few thousand
+  rows beside the page that is shown, so a page shown again is not shaped again, where Skia's 128
+  entries hold one screen. It drops them all on a collection generation change and on `reclaim`.
+
 ### §2. One add-only font collection per app, handed down; its generation is the change event
 
 `flui_painting::FontCollection` wraps a fontique `Collection` in shared mode. It offers

@@ -64,8 +64,8 @@ refresh an interval after the one its predecessor was due at, or for the next on
 
 §3. **The hosts that start their frames themselves do so: Windows, X11 and Wayland.** The others are asked for frames by
 their system, at the rate it chose, and a second rule would halve that once more. The headless host has no display to
-save anything on. Nor does a frame count that nothing holds back: it comes at each refresh and tells no interval, since it
-would not keep it.
+save anything on. Nor does a frame count that nothing holds back: it comes at each refresh and tells no interval of its
+own, since it would not keep it. The motion tracks of its window do keep the pace, since the renderer draws them by itself.
 
 - The chain says neither what it holds nor when it let go of it: an X server without `Present` events, a driver that numbers
   its presents its own way, a Win32 chain without a waitable object, and an X11 window until its first present completes.
@@ -85,8 +85,9 @@ would not keep it.
 §5. **The host tells the interval with the frame.** `FrameRequest::interval` is the time to the window's next frame where
 that is not the period of its display. The runtime keeps it beside the display (`WindowPace`), and `frame_interval` is
 the one value its consumers read: the fallback wake, the budget that jank is judged by, the window of the pointer
-resampler, the deadline of a haptic, and the interval of the raster side's own ticks. Each request tells it anew, and one
-that tells none gives the period of the display back, as a display change does.
+resampler, and the deadline of a haptic. The raster side's own ticks (ADR-0439 §3) go by it too, or by
+`FrameRequest::track_interval` alone where the frame keeps to no pace. Each request tells both anew, and one that tells
+none gives the period of the display back, as a display change does.
 
 ### Consequences
 
@@ -104,7 +105,7 @@ that tells none gives the period of the display back, as a display change does.
   and for §2, in a model of the display, the chain and the GPU, `a_frame_is_shown_for_as_many_refreshes_as_the_last` over
   five rates, with a compositor and without one, with short frames among the others;
   `frames_keep_their_pace_on_a_device_that_tells_no_time`, and `frames_that_start_early_book_no_refreshes_ahead`.
-- `a_frame_that_keeps_to_no_refresh_tells_no_pace_and_teaches_nothing` in `owner::frame_hold` for §3.
+- `a_frame_that_keeps_to_no_refresh_is_not_paced_and_teaches_nothing` in `owner::frame_hold` for §3.
 - `a_frame_shown_for_several_refreshes_says_when_the_next_one_follows` holds §5 at the hosts' side, and
   `an_interval_the_host_told_stands_before_the_display_period` at the runtime's.
 - `the_energy_saver_is_what_the_receiver_heard` on Windows, and the cases `power-saver` and `power-profile-unanswered` of

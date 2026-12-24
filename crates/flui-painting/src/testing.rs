@@ -246,7 +246,13 @@ pub fn paragraph_with_font_ids(
 /// How many bytes `text` counts the paragraphs it keeps for.
 #[must_use]
 pub fn kept_text_bytes(text: &TextContext) -> usize {
-    text.shape_cache.bytes()
+    text.shape_cache.bytes().0
+}
+
+/// How many of the [`kept_text_bytes`] are of paragraphs no painter holds.
+#[must_use]
+pub fn idle_text_bytes(text: &TextContext) -> usize {
+    text.shape_cache.bytes().1
 }
 
 /// Drops the paragraphs `text` keeps for the next request of the same text, and none of the
@@ -255,14 +261,19 @@ pub fn drop_kept_texts(text: &mut TextContext) {
     text.shape_cache.drop_kept();
 }
 
-/// Bounds the paragraphs `text` keeps to `entries` and `bytes`, and the
-/// hashes it remembers to `seen`, dropping what it holds: a test of the
+/// Bounds the paragraphs `text` keeps to `paragraphs`, those of them no painter holds to `idle_bytes`,
+/// and the hashes it remembers to about `seen`, dropping what it holds: a test of the
 /// eviction rules fills small bounds instead of the production ones.
-pub fn bound_shape_cache(text: &mut TextContext, entries: usize, bytes: usize, seen: usize) {
+pub fn bound_shape_cache(
+    text: &mut TextContext,
+    paragraphs: usize,
+    idle_bytes: usize,
+    seen: usize,
+) {
     text.shape_cache
         .bound(crate::parley_text::ShapeCacheBounds {
-            entries,
-            bytes,
+            paragraphs,
+            idle_bytes,
             seen,
         });
 }

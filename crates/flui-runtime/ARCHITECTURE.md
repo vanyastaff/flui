@@ -1636,7 +1636,10 @@ lease whose span runs is `invalid_argument`. After each frame
 `AgentSide::after_frame` takes, for each running span, the snapshots the frame clock recorded
 since the span's cursor; `perf.stop` takes the last ones and answers. Only presented frames count;
 a frame's time is its segment (build to the end of paint), without the submit, whose instant holds
-the vsync wait where the present blocks; raster work is not counted. Each frame is judged against
+the vsync wait where the present blocks; raster work is not counted. A draw of the scene that only
+moves its motion tracks on (ADR-0439 §3) is no frame of the span: `track_ticks` counts those apart,
+with those that were due between them and did not come, from the host's running count
+(`RuntimeHostServices::with_track_ticks`). Each frame is judged against
 the interval of its window when taken (`frame_interval`): past one it is dropped, and a dropped frame past
 `jank_multiplier` periods is janky too; both counts are `None` once a frame had no known period,
 and `refresh_period_ms` is the period every frame was judged against (`None` when it changed). The

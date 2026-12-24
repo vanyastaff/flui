@@ -12,6 +12,7 @@
 //! schema to it), so a field a value carries is a handle in every alternative or in none.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use flui_protocol::error::HandleKind;
 use flui_protocol::inspect::InspectHandle;
@@ -67,8 +68,13 @@ pub(crate) struct WireSchema {
 }
 
 impl WireSchema {
-    /// The schema of every method of the protocol's table.
-    pub(crate) fn of_the_protocol() -> Self {
+    /// The schema of every method of the protocol's table, made once.
+    pub(crate) fn of_the_protocol() -> &'static Self {
+        static SCHEMA: LazyLock<WireSchema> = LazyLock::new(WireSchema::generate);
+        &SCHEMA
+    }
+
+    fn generate() -> Self {
         let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
         let mut methods = BTreeMap::new();
         let to_value = |schema: schemars::Schema| serde_json::to_value(schema).unwrap_or_default();

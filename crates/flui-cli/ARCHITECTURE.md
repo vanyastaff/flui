@@ -830,10 +830,11 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   the last of them and before the app's connection closes, whichever way the session ends
   (`Calls::end_trace`): an interrupted session withdraws the call under way, which an app that serves
   answers within a moment, and says that the trace is cut short only when it is not done two seconds
-  later. `flui drive trace codegen` and `trace replay`
-  (`commands::drive::trace`) are `flui_driver::trace`'s two readers and hold no rule of their own
-  but these: a test's file is never written over, and a replay is refused while a session drives
-  the app, whose holds are not the trace's.
+  later. `flui drive trace codegen`, `trace replay` and `trace show`
+  (`commands::drive::trace`) are readers of `flui_driver::trace` and hold no rule of their own
+  but these: a test's file is never written over, a replay is refused while a session drives
+  the app, whose holds are not the trace's, and what a trace holds reaches a terminal with its control
+  characters escaped, since it may come from elsewhere.
 - **Served endpoints.** The run endpoint and a drive session are one server (`agent::serving`) with
   two `Answers`: it owns the greeting, the token, the bound on clients and on what one leaves unread,
   the check of the run a request names, and the payload behind an answer. A call is answered at once

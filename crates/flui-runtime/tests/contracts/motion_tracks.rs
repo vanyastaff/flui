@@ -14,6 +14,7 @@ use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{ScenePublication, TrackCadence, TrackTime};
 use flui_objects::TranslationFraction;
+use flui_platform::{FrameRequest, RefreshPeriod};
 use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn};
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, UiRuntime};
 use flui_view::prelude::*;
@@ -24,7 +25,7 @@ use flui_widgets::{
 
 /// The cadence each scene was published with, and what the sink answers of the tracks in each
 /// frame.
-struct Cadences(Vec<Option<TrackCadence>>, TracksDrawn);
+pub(super) struct Cadences(pub(super) Vec<Option<TrackCadence>>, pub(super) TracksDrawn);
 
 impl FrameSink for Cadences {
     fn surface_size(&mut self) -> (u32, u32) {
@@ -49,7 +50,7 @@ impl FrameSink for Cadences {
 /// presses it gets and knows whether a mouse is over it, and whether its runtime asked for the
 /// next frame.
 #[derive(Clone, Default, StatefulView)]
-struct Slid {
+pub(super) struct Slid {
     asked: Arc<AtomicBool>,
     offset: Rc<Cell<f64>>,
     presses: Rc<Cell<u32>>,
@@ -60,7 +61,7 @@ struct Slid {
 impl Slid {
     /// The box in a runtime on `host`'s time that ran the first frame, and the frame in which
     /// it begins to slide, a refresh later.
-    fn sliding(&self, host: &ManualClock, sink: &mut Cadences) -> UiRuntime {
+    pub(super) fn sliding(&self, host: &ManualClock, sink: &mut Cadences) -> UiRuntime {
         let asked = Arc::clone(&self.asked);
         let mut runtime = crate::owner_publication::runtime_with_wake_on(
             Arc::new(move || asked.store(true, Ordering::Relaxed)),
@@ -78,7 +79,7 @@ impl Slid {
     }
 }
 
-struct SlidState(Rc<RefCell<Option<RebuildHandle>>>);
+pub(super) struct SlidState(Rc<RefCell<Option<RebuildHandle>>>);
 
 impl StatefulView for Slid {
     type State = SlidState;
@@ -135,7 +136,7 @@ fn a_frame_states_when_its_tracks_are_seen() {
     let time = |instant| TrackTime::from_nanos(crate::event_at(&host, instant).as_nanos());
 
     for (follows, seen) in [(1, Some(3)), (2, None)] {
-        let request = flui_platform::FrameRequest::new(crate::event_at(&host, at(follows)));
+        let request = FrameRequest::new(crate::event_at(&host, at(follows)));
         runtime.note_frame_request(
             id,
             match seen {
@@ -150,6 +151,74 @@ fn a_frame_states_when_its_tracks_are_seen() {
         let expected = seen.map_or(cadence, |seen| cadence.seen_at(time(at(seen))));
         assert_eq!(sink.0.pop(), Some(Some(expected)), "{seen:?}");
     }
+}
+
+/// While a track moves, a window whose tracks are due at another interval from now on submits its
+/// scene again with that one, though nothing in it changed: the raster side draws them at the
+/// interval of the scene it has. A frame that keeps to no refresh changes nothing of theirs, and
+/// neither does another measure of one rate, until it is far from what the scene states. A window
+/// whose tracks rest has no use for another scene.
+///
+/// Red-check: leave the scene as it is, and only the first frames submit one; take a frame that
+/// tells no interval of its own for one at each refresh, and the fifth does; compare the interval
+/// with that of the frame before, and the fourth does not; look at no settle time, and the last
+/// does.
+#[test]
+fn another_interval_restates_the_cadence() {
+    let host = ManualClock::new();
+    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let slid = Slid::default();
+    let mut runtime = slid.sliding(&host, &mut sink);
+    let period = |micros| RefreshPeriod::try_from(Duration::from_micros(micros)).expect("a period");
+    let mut frame = |told: fn(FrameRequest, RefreshPeriod) -> FrameRequest, micros, after| {
+        host.advance(after);
+        sink.0.clear();
+        let request = FrameRequest::new(crate::event_at(&host, host.now()));
+        runtime.note_frame_request(runtime.presentation_id(), told(request, period(micros)));
+        let _ = runtime.pump(&mut host.clone(), &mut sink);
+        let stated = sink.0.iter().flatten().map(TrackCadence::interval);
+        stated.collect::<Vec<Duration>>()
+    };
+    let each = FrameRequest::interval;
+    let tracks_alone = FrameRequest::track_interval;
+    let none = |request, _| request;
+    let states = |micros| vec![Duration::from_micros(micros)];
+
+    let soon = DEFAULT_REFRESH_PERIOD;
+    assert_eq!(frame(each, 8_000, soon), states(8_000));
+    assert_eq!(frame(each, 8_000, soon), []);
+    assert_eq!(frame(each, 8_300, soon), [], "another measure of one rate");
+    assert_eq!(frame(each, 8_600, soon), states(8_600), "which went on");
+    assert_eq!(frame(tracks_alone, 8_600, soon), []);
+    assert_eq!(frame(each, 8_600, soon), []);
+    assert_eq!(frame(none, 8_600, soon), [DEFAULT_REFRESH_PERIOD]);
+    assert_eq!(frame(tracks_alone, 8_000, soon), states(8_000));
+    assert_eq!(frame(each, 16_000, Duration::from_secs(5)), [], "at rest");
+}
+
+/// A machine that begins to save energy, or ends it, has the window draw a frame while a track
+/// moves, with which the host tells the other interval: an owner at rest would ask for none.
+///
+/// Red-check: ask for no frame, or for one also where every track rests.
+#[test]
+fn tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy() {
+    let host = ManualClock::new();
+    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let slid = Slid::default();
+    let runtime = slid.sliding(&host, &mut sink);
+    let saves = |saves| {
+        slid.asked.store(false, Ordering::Relaxed);
+        runtime.apply_system_preferences_for_test(
+            flui_platform::SystemPreferences::default().with_energy_saver(saves),
+        );
+        slid.asked.load(Ordering::Relaxed)
+    };
+    assert!(!saves(None), "nothing changed");
+    assert!(saves(Some(true)));
+    assert!(!saves(Some(true)));
+    assert!(saves(Some(false)));
+    host.advance(Duration::from_secs(5));
+    assert!(!saves(Some(true)), "every track rests");
 }
 
 /// Where the window's frames move the tracks a press finds them where the last frame drew them,

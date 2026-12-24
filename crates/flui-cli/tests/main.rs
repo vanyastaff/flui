@@ -38,6 +38,7 @@ mod cli_drive;
 mod cli_drive_explore;
 mod cli_drive_session;
 mod cli_drive_trace;
+mod cli_drive_trace_show;
 #[path = "cli_errors.rs"]
 mod cli_errors;
 mod cli_inspect;

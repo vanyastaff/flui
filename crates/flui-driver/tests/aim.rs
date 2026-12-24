@@ -3,8 +3,10 @@
 //! nothing is pressed where the pointer does not stay or in a window that moved, and a release
 //! goes out wherever the pointer is.
 
+use std::time::Duration;
+
 use flui_driver::coordinates::DevicePoint;
-use flui_driver::lane::aim::{Desktop, WindowFrame, aim_press, aim_release, unmoved};
+use flui_driver::lane::aim::{Desktop, WindowFrame, aim_press, aim_release, arrives, unmoved};
 use flui_driver::protocol::error::Retry;
 use flui_driver::{Error, Result};
 
@@ -172,6 +174,21 @@ fn a_press_is_aimed_until_the_checks_hold_with_the_pointer_there() {
     };
     let refused = aim_press(&mut covered, AT);
     assert!(matches!(refused, Err(Error::Busy { .. })), "{refused:?}");
+}
+
+/// A thread held past the whole wait between two reads reads the pointer again: the desktop had no
+/// time to show the move in.
+#[test]
+fn a_pointer_is_read_again_after_the_reading_thread_was_held() {
+    let mut reads = 0;
+    arrives(AT, || {
+        reads += 1;
+        if reads == 1 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        (reads == 4).then_some(AT)
+    })
+    .expect("the pointer shows at the fourth read");
 }
 
 #[test]

@@ -41,6 +41,12 @@ pub(crate) fn execute_record(args: RecordArgs) -> CliResult<()> {
     let report = measure(&args.target, &args.scenario, 0)?;
     let frames = report.frames;
     let p90 = report.frame_time.p90;
+    let ticks = report.track_ticks.map_or_else(String::new, |ticks| {
+        format!(
+            ", {} more drawn from motion tracks alone ({} passed over)",
+            ticks.shown, ticks.passed_over
+        )
+    });
     let record = FrameTimes {
         run: args.run,
         platform: args.platform,
@@ -54,7 +60,7 @@ pub(crate) fn execute_record(args: RecordArgs) -> CliResult<()> {
         CliError::context(error, format!("could not write {}", args.output.display()))
     })?;
     ui::success(format!(
-        "{} frames, 90th percentile {p90:.2} ms, appended to {}",
+        "{} frames, 90th percentile {p90:.2} ms{ticks}, appended to {}",
         frames,
         args.output.display()
     ))?;

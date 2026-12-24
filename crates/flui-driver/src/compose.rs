@@ -349,7 +349,7 @@ fn resolve_locator(
 }
 
 fn not_found(locator: &Locator) -> Error {
-    Error::not_found(format!("nothing matches {locator:?}"))
+    Error::not_found(format!("nothing matches {locator}"))
 }
 
 /// The app's first window.

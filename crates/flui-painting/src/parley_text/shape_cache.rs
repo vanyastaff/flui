@@ -4,10 +4,10 @@
 //! Flutter's text takes a similar shortcut: Skia's `ParagraphImpl::layout`
 //! looks the paragraph's text, placeholders and styles up in its font
 //! collection's `ParagraphCache` (128 entries, least recently used out) and
-//! breaks the shaped runs it finds at the new width. Here an entry is the
+//! breaks the shaped runs it finds at the new width. Here a paragraph is kept as the
 //! shaping already broken into lines and aligned, with its text and span
 //! records, shared through an [`Arc`], and the paragraph its first painter built for
-//! the display list. The same text in the same box ([`ShapeKey`]) copies no glyph and
+//! the display list. The same text in the same box copies no glyph and
 //! breaks no line, and neither does it in any other box its lines fit as they are: a label
 //! at the left of its box is one shaping and one painting in every box it fits.
 //!
@@ -15,9 +15,11 @@
 //! are added up at the new width (`shape::widths`), or a copy of its shaping is broken by
 //! Parley, as Skia breaks the runs it finds; a paragraph of another alignment, line limit,
 //! wrapping or ellipsis takes a copy of the shaping alone. A layout made so is kept beside
-//! the first the second time it is asked for, and shared from then on.
+//! the first the second time it is asked for, and shared from then on, for as many boxes as one
+//! text is kept in ([`KeptText`]). The text is found, and
+//! not shaped, while any of its layouts is kept.
 //!
-//! A colour is in no key: the shaping has none ([`GlyphFills`]), and the painting kept is
+//! A colour is in no key: the shaping has none (`glyph_fills`), and the painting kept is
 //! in the colours of the first painter, which the later ones in those share.
 //!
 //! A text is kept only the second time it is shaped. Text seen once (a
@@ -25,28 +27,29 @@
 //! scrolled past) costs its hash and one entry in the table of remembered
 //! hashes, and does not push out the paragraphs that come back.
 //!
-//! The bounds hold the labels of a page of a few thousand rows, where Skia's
-//! 128 entries hold a screen: a page shown again (a page switch, a filter
-//! cleared) shares every shaping instead of shaping its labels once more. A
-//! kept paragraph whose page is mounted is the same `Arc` its painter holds,
-//! so the bytes are counted against the bound but held only once.
-//!
-//! The entries are bounded by count and by an estimate of the bytes their
-//! layouts, paintings and keys hold ([`held_bytes`]); a font registered on the
-//! collection, or a [`reclaim`](crate::TextContext::reclaim), drops them all.
+//! What the painters hold costs the cache little: a kept paragraph whose page is mounted is
+//! the same allocations its painter holds. So the bound is on the bytes nothing
+//! else holds (`charge`), by an estimate of what a layout, its painting and its key hold
+//! ([`held_bytes`]): those of the labels of a table of a few thousand rows, where Skia's 128
+//! entries hold a screen. A page shown again (a page switch, a filter cleared) shares every
+//! shaping instead of shaping its labels once more. A font registered on the collection, or a
+//! [`reclaim`](crate::TextContext::reclaim), drops them all.
+
+mod charge;
+mod kept_paragraph;
+mod kept_text;
+mod sightings;
 
 use std::hash::{Hash as _, Hasher as _};
 use std::mem::{size_of, size_of_val};
-use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 use flui_foundation::TextDirection;
-use lru::LruCache;
 use parley::Layout;
 use parley::layout::BreakReason;
 use smallvec::SmallVec;
 
-use super::glyph_fills::{GlyphFills, SpanFill};
+use super::glyph_fills::SpanFill;
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
 use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
@@ -54,25 +57,35 @@ use crate::display_list::{PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
 
-/// How many laid-out paragraphs a context keeps, twice what a table of 3000 orders of
-/// a dozen labels each shows: about 7000 distinct ones (the gui-bench dashboard).
-/// [`MAX_BYTES`] is reached first: a label of one letter counts for 2.8 KiB.
-const MAX_ENTRIES: usize = 16 * 1024;
+use charge::{Charge, KeptTotals};
+use kept_paragraph::KeptParagraph;
+pub(super) use kept_paragraph::{KeptShaping, LentParagraph};
+use kept_text::KeptText;
+use sightings::Sightings;
 
-/// How many bytes the kept paragraphs hold at most, by [`held_bytes`]: about 8500 labels of
-/// twenty characters, at 3.8 KiB each with its painting and its key.
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+/// How many laid-out paragraphs a context keeps, whoever holds them: past it a text is shaped by
+/// each painter that shows it. One takes under 100 bytes beside what its painter holds.
+const MAX_PARAGRAPHS: usize = 64 * 1024;
 
-/// The largest entry kept, counted as [`held_bytes`] plus [`key_bytes`]: about
+/// How many texts are looked at, for one no painter holds, before another is not kept where there
+/// are already [`MAX_PARAGRAPHS`].
+const LOOKED_AT_FOR_ROOM: usize = 8;
+
+/// How many bytes the kept paragraphs no painter holds are left with by a trim, by [`held_bytes`]:
+/// about 8500 labels of twenty characters, at 3.8 KiB each with its painting and its key. A table of
+/// 3000 orders of a dozen labels each shows about 7000 (the gui-bench dashboard).
+const MAX_IDLE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The largest paragraph kept, counted as [`held_bytes`]: about
 /// 500 characters of text on a few lines, with the painting, the line ends and the
 /// key it keeps. A longer one is rarely laid out twice the same, and would push out
 /// many short ones.
-const MAX_ENTRY_BYTES: usize = 36 * 1024;
+const MAX_PARAGRAPH_BYTES: usize = 36 * 1024;
 
 /// How many texts shaped once, or layouts of a kept text made once, are remembered by
 /// hash, waiting for the second time that keeps them. One that comes back after more
-/// than this many others is made each time and never kept.
-const SEEN: usize = 16 * 1024;
+/// than about this many others is made each time and never kept. Each takes 8 bytes.
+const SEEN: usize = 64 * 1024;
 
 /// What Parley 0.14 keeps per character of a layout's text: a `Character`. This and the sizes
 /// below are the compiler's (`-Zprint-type-sizes`) for Parley 0.14.0; a Parley upgrade measures
@@ -116,7 +129,7 @@ const STYLE_BYTES: usize = 128;
 
 /// What shaping a paragraph produced and nothing changes afterwards: the
 /// Parley layout, the text it holds and the span records. It names no colour
-/// ([`GlyphFills`]).
+/// ([`GlyphFills`](super::glyph_fills::GlyphFills)).
 #[derive(Clone, Default)]
 pub(super) struct Shaping {
     pub(super) layout: Layout<Unpainted>,
@@ -219,41 +232,6 @@ impl Shaping {
     }
 }
 
-/// What the lines of a kept paragraph were first painted as. Every layout of it that
-/// has not moved its lines paints that again, whatever it is drawn with, instead
-/// of collecting the glyphs once more.
-#[derive(Default)]
-pub(super) struct SharedPainting(OnceLock<Painted>);
-
-struct Painted {
-    fills: GlyphFills,
-    paragraph: Arc<ShapedParagraph>,
-}
-
-impl SharedPainting {
-    /// The painting with `fills`: the one kept where it is with those, and otherwise the one
-    /// `paint` builds, which is kept where none is.
-    pub(super) fn with(
-        &self,
-        fills: &GlyphFills,
-        paint: impl FnOnce() -> ShapedParagraph,
-    ) -> Arc<ShapedParagraph> {
-        if let Some(painted) = self.0.get() {
-            if painted.fills == *fills {
-                return Arc::clone(&painted.paragraph);
-            }
-            return Arc::new(paint());
-        }
-        let paragraph = Arc::new(paint());
-        // One another holder of the lines kept meanwhile stays.
-        let _ = self.0.set(Painted {
-            fills: fills.clone(),
-            paragraph: Arc::clone(&paragraph),
-        });
-        paragraph
-    }
-}
-
 /// What the cache holds of a paragraph asked for.
 pub(super) enum Held {
     /// Nothing: its text is to be shaped.
@@ -267,21 +245,13 @@ pub(super) enum Held {
     ByOtherRules(ParagraphLayout),
 }
 
-/// Where a paragraph may be kept, by the hash of what it is found by.
+/// What a paragraph is known by: the hashes of what it is laid out from.
 #[derive(Clone, Copy)]
-pub(super) struct Slots {
-    /// Of its text and all it is shaped with: the first layout of a text stays here, so
-    /// that every other box and rule finds the shaping.
+pub(super) struct SpecHashes {
+    /// Of its text and all it is shaped with, which a kept text is found by.
     text: u64,
-    /// Of the whole spec, for each further layout of it.
+    /// Of the whole spec, which a further layout of a kept text is remembered by.
     spec: u64,
-}
-
-/// What a kept paragraph is found by: a [`ParagraphSpec`] but for its paint.
-struct ShapeKey {
-    text: TextKey,
-    rules: LineRules,
-    within: BoxSides,
 }
 
 /// What a text is shaped from, owned: its spans' lengths and styles, and what they are
@@ -372,6 +342,13 @@ impl TextKey {
                 })
             && spans_text_is(spec.spans, shaped_text)
     }
+
+    /// The gradients its text was filled with where it was shaped. A painter that finds the text may
+    /// fill it with others: a gradient shapes nothing, so the text is found whatever fills it.
+    fn gradients(&self) -> impl Iterator<Item = &Arc<Gradient>> + Clone {
+        let of_spans = self.spans.iter().map(|(_, style)| style.as_ref());
+        gradients(std::iter::once(self.default_style.as_ref()).chain(of_spans))
+    }
 }
 
 impl LineRules {
@@ -393,25 +370,6 @@ impl BoxSides {
             max_height: spec.max_height.map(f32::to_bits),
         }
     }
-}
-
-impl ShapeKey {
-    fn of(spec: &ParagraphSpec<'_>) -> Self {
-        Self {
-            text: TextKey::of(spec),
-            rules: LineRules::of(spec),
-            within: BoxSides::of(spec),
-        }
-    }
-}
-
-/// An empty table of remembered hashes that holds at most `bound` (one when
-/// `bound` is zero: [`ShapeCache::offer`] then remembers none). It allocates
-/// no room up front: `LruCache::new` would reserve the whole bound.
-fn seen_table(bound: usize) -> LruCache<u64, bool> {
-    let mut seen = LruCache::unbounded();
-    seen.resize(NonZeroUsize::new(bound).unwrap_or(NonZeroUsize::MIN));
-    seen
 }
 
 /// Whether `spans`' texts, one after another, are `text`.
@@ -449,29 +407,45 @@ fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
         })
 }
 
-/// The heap of the gradients `spec`'s styles are filled with: in the key each once, which the
-/// spans after one another share, and in the painting kept one laid over the text for each span
-/// that sets it, which shares the stops of the key's. `spec` does not say whether a span sets its
-/// gradient or has it of the one it is in, so each is counted as set: never less than is held.
-fn gradient_bytes(spec: &ParagraphSpec<'_>) -> usize {
-    let styles = spec.spans.iter().map(|(_, style)| style.as_ref());
+/// The styles the text of `spec` is laid out in, the paragraph's own first.
+fn styles<'a>(spec: &ParagraphSpec<'a>) -> impl Iterator<Item = Option<&'a TextStyle>> + Clone {
+    std::iter::once(spec.default_style).chain(spec.spans.iter().map(|(_, style)| style.as_ref()))
+}
+
+/// The gradients `styles` fill their text with, one for each that has any.
+fn gradients<'a>(
+    styles: impl Iterator<Item = Option<&'a TextStyle>> + Clone,
+) -> impl Iterator<Item = &'a Arc<Gradient>> + Clone {
+    styles.filter_map(|style| match style?.fill.as_ref()? {
+        TextFill::Gradient(gradient) => Some(gradient),
+        TextFill::Color(_) => None,
+    })
+}
+
+/// The heap `gradients` hold: each once, which the ones after one another share.
+fn gradient_bytes<'a>(gradients: impl Iterator<Item = &'a Arc<Gradient>>) -> usize {
     let mut before: Option<&Arc<Gradient>> = None;
     let mut bytes = 0;
-    for style in std::iter::once(spec.default_style).chain(styles) {
-        let Some(TextFill::Gradient(gradient)) = style.and_then(|style| style.fill.as_ref()) else {
-            continue;
-        };
-        let is_shared = before.is_some_and(|before| Arc::ptr_eq(before, gradient));
-        if !is_shared {
+    for gradient in gradients {
+        if !before.is_some_and(|before| Arc::ptr_eq(before, gradient)) {
             bytes += size_of::<Gradient>() + size_of_val(gradient.ramp().stops());
         }
-        bytes += size_of::<PlacedGradient>();
         before = Some(gradient);
     }
     bytes
 }
 
-/// The bytes the key [`ShapeKey::of`] makes from `spec` holds, counted before it is
+/// What a painting holds of `gradients`, which its spans set: each laid over its text, and the
+/// gradients themselves.
+///
+/// Of a kept paragraph it is taken of its key's, though a painting in those shares them: the first
+/// painter may have others, which are kept where they take no more. A style does not say whether
+/// its span sets the gradient or has it of the one it is in, so each is counted as set.
+fn painted_gradient_bytes<'a>(gradients: impl Iterator<Item = &'a Arc<Gradient>> + Clone) -> usize {
+    gradients.clone().count() * size_of::<PlacedGradient>() + gradient_bytes(gradients)
+}
+
+/// The bytes the key [`TextKey::of`] makes from `spec` holds, counted before it is
 /// made: its spans' records past the one held inline and its styles' heap.
 fn key_bytes(spec: &ParagraphSpec<'_>) -> usize {
     let spans = spec.spans;
@@ -480,14 +454,10 @@ fn key_bytes(spec: &ParagraphSpec<'_>) -> usize {
     } else {
         0
     };
-    size_of::<ShapeKey>()
+    size_of::<TextKey>()
         + spilled
-        + gradient_bytes(spec)
-        + style_heap_bytes(spec.default_style)
-        + spans
-            .iter()
-            .map(|(_, style)| style_heap_bytes(style.as_ref()))
-            .sum::<usize>()
+        + gradient_bytes(gradients(styles(spec)))
+        + styles(spec).map(style_heap_bytes).sum::<usize>()
 }
 
 /// Hashes a canonical `f64` option so `-0.0` and `+0.0` hash identically,
@@ -563,7 +533,7 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
     }
 }
 
-impl Slots {
+impl SpecHashes {
     fn of(spec: &ParagraphSpec<'_>) -> Self {
         let mut hasher = rustc_hash::FxHasher::default();
         hasher.write_usize(spec.spans.len());
@@ -587,15 +557,31 @@ impl Slots {
     }
 }
 
-/// An estimate of the bytes the layout of `paragraph`, laid out from `spec`, holds, from what
+/// What a kept paragraph holds, in bytes.
+struct HeldBytes {
+    /// Its shaping, which the layouts of one text made without another share, with the key the text
+    /// is found by. A layout made with a shaping of its own counts the key again.
+    shaping: usize,
+    /// The rest: how it is laid out and cut, and its painting. The table a cut text finds its
+    /// clusters by is one for all its boxes and counted in each: never less than is held.
+    own: usize,
+}
+
+impl HeldBytes {
+    fn all(&self) -> usize {
+        self.shaping.saturating_add(self.own)
+    }
+}
+
+/// An estimate of the bytes `paragraph`, laid out from `spec`, holds once it is kept, from what
 /// Parley's public API counts (characters, glyphs, runs, lines) and the record sizes
 /// of Parley 0.14, with the text and span records the paragraph holds beside
-/// it, and, made after it is kept, the table of its line ends and the
+/// it, and, made after it is kept, the key, the table of its line ends and the
 /// [`ShapedParagraph`] of its painting. Lengths, not capacities: a kept layout is in buffers that
 /// fit it ([`Shaping::fit`]), but for the lines another width has moved, which may have as much
 /// room again. That is less than the records of a run on several lines are counted over their own,
 /// but where a line ends inside a word, which is counted.
-fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> usize {
+fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldBytes {
     let layout: &Layout<Unpainted> = &paragraph.shaping.layout;
     let characters = paragraph.shaping.text.chars().count();
     let mut glyphs = 0;
@@ -640,8 +626,11 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> usize {
     } else {
         0
     };
-    size_of::<Shaping>()
-        + 2 * size_of::<usize>()
+    let of_shaping = size_of::<KeptText>()
+        + key_bytes(spec)
+        + size_of::<Shaping>()
+        + size_of::<Charge>()
+        + 4 * size_of::<usize>()
         + characters * CHARACTER_BYTES
         + characters * CLUSTER_BYTES
         + stored_glyphs * GLYPH_BYTES
@@ -650,15 +639,24 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> usize {
         + layout.len() * LINE_BYTES
         + doubled * reshaped
         + (paragraph.shaping.spans.len() + 1) * STYLE_BYTES
-        + size_of::<ParagraphLayout>()
         + paragraph.shaping.text.len()
         + size_of_val(paragraph.shaping.spans.as_slice())
-        + LineEnds::bytes_for(&paragraph.shaping.text, paragraph.cutting.is_some())
+        + LineEnds::bytes_for(&paragraph.shaping.text, paragraph.cutting.is_some());
+    let of_gradients = paragraph.kept_shaping().map_or_else(
+        || painted_gradient_bytes(gradients(styles(spec))),
+        |shaping| shaping.painted_gradient_bytes(),
+    );
+    let own = KeptParagraph::BYTES
         + paragraph
             .cutting
             .as_ref()
             .map_or(0, |cutting| cutting.held_bytes())
         + painted_bytes(paragraph, glyphs, line_runs)
+        + of_gradients;
+    HeldBytes {
+        shaping: of_shaping,
+        own,
+    }
 }
 
 /// Whether some of `paragraph` may be set wider or closer than its font sets it: by its own
@@ -682,8 +680,8 @@ fn may_have_gaps(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> bool 
 }
 
 /// What the [`ShapedParagraph`] a kept paragraph is painted as holds: a
-/// glyph per glyph and a run record per line run of its kept lines, the
-/// text, a description per span and a face, and the fills its spans have of their own, which
+/// glyph per glyph and a run record per line run of its kept lines, a
+/// description per span and a face, and the fills its spans have of their own, which
 /// are also held beside it to tell whose painting it is: at most one for each. A line run is
 /// painted in pieces where its spans differ in fill, which the paragraph does not know: at
 /// most one more for each span after the first.
@@ -692,70 +690,73 @@ fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -
         FontFace, GlyphFill, OwnFill, RunData, ShapedGlyph, SpanDescription,
     };
     let spans = paragraph.shaping.spans.len();
-    size_of::<SharedPainting>()
-        + size_of::<ShapedParagraph>()
+    size_of::<ShapedParagraph>()
         + 4 * size_of::<usize>()
         + glyphs * size_of::<ShapedGlyph>()
         + (line_runs + spans.saturating_sub(1)) * size_of::<RunData>()
-        + paragraph.shaping.text.len()
         + spans * (size_of::<SpanDescription>() + size_of::<GlyphFill>())
         + spans * (size_of::<Option<OwnFill>>() + size_of::<SpanFill>())
         + size_of::<FontFace>()
 }
 
-struct Entry {
-    key: ShapeKey,
-    /// Laid out and validated; its layout is shared.
-    paragraph: ParagraphLayout,
-    /// [`held_bytes`] of the paragraph and the key's bytes.
-    bytes: usize,
-}
-
-impl Entry {
-    /// Whether it is a layout of the text of `spec`, shaped as `spec` says.
-    fn holds_text(&self, spec: &ParagraphSpec<'_>) -> bool {
-        self.key.text.matches(spec, &self.paragraph.shaping.text)
-    }
-}
+/// Where the text of each hash stands among the slots.
+#[expect(
+    clippy::disallowed_types,
+    reason = "keyed by hashes of text an application or its content supplies, so the table keeps SipHash's random seed against chosen collisions"
+)]
+type Places = std::collections::HashMap<u64, usize>;
 
 /// The laid-out paragraphs of one [`TextContext`](crate::TextContext), valid
 /// for one generation of its font collection.
 ///
-/// Both tables are keyed by [`Slots`] under the `lru` crate's randomly
-/// seeded hasher, so text an application shows cannot choose colliding
-/// buckets. A text whose hash a kept one has is kept by its whole spec, so it is found in
-/// the box it was laid out in alone; two specs of one hash replace each other. Either costs
-/// a shaping and nothing else, since a found entry is compared with the spec.
+/// A text stands once, by a hash of it and all it is shaped with, and each box and rules it is kept
+/// laid out in beside the others: it is found while any of them is kept. Two texts of one hash
+/// replace each other, which costs a shaping and nothing else, since a found text is compared with
+/// the spec.
+///
+/// What a painter holds stays: letting it go would give nothing back. What none does is bounded by
+/// its bytes when the context is trimmed ([`trim`](Self::trim)), at the end of a frame's layout.
+/// Until then it may come to what the cache held in all at the last trim, painters' included, where
+/// that is more: the texts of a page taken away are all there while the page shown in its place is
+/// laid out. A holder that keeps its own through that, as a second window's page does, has them
+/// beside as much again until the next trim.
+///
+/// Past the bound a hand goes round the texts, as that of a CLOCK does, and takes the layouts it
+/// meets that no painter holds and nothing has found since it last had them to take. So the texts
+/// that came back to a page stay, and the ones shaped for its last visit go first: of two pages
+/// larger than the bound shown in turn each comes back with the bound's worth of its texts, and two
+/// as large as it find all of theirs, where a table that counted both would have dropped each page
+/// for the other. Three such pages share the bound.
 pub(crate) struct ShapeCache {
-    /// The collection generation the entries were shaped at.
+    /// The collection generation the texts were shaped at.
     generation: u64,
-    entries: LruCache<u64, Entry>,
-    bytes: usize,
-    /// Hashes of texts shaped once and of layouts made once and not kept, the least recently
-    /// seen forgotten first, each with whether it is still remembered. Grown
-    /// as hashes come, so a context that lays out a few paragraphs holds room
-    /// for a few; its capacity is the bound, so at the bound a new hash takes
-    /// the node of a forgotten one instead of freeing it and allocating
-    /// another. A hash found again is forgotten in place, as the least
-    /// recently seen, so its node is the next one taken.
-    seen: LruCache<u64, bool>,
+    texts: Vec<KeptText>,
+    places: Places,
+    /// The text looked at next.
+    hand: usize,
+    kept: KeptTotals,
+    /// What the kept paragraphs were counted for, the ones painters hold included, when the context
+    /// was last trimmed.
+    bytes_at_trim: usize,
+    /// Hashes of texts shaped once and of layouts made once and not kept.
+    seen: Sightings,
     bounds: ShapeCacheBounds,
 }
 
-/// How much a [`ShapeCache`] keeps: [`MAX_ENTRIES`], [`MAX_BYTES`] and
+/// How much a [`ShapeCache`] keeps: [`MAX_PARAGRAPHS`], [`MAX_IDLE_BYTES`] and
 /// [`SEEN`] unless a test sets smaller ones.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShapeCacheBounds {
-    pub(crate) entries: usize,
-    pub(crate) bytes: usize,
+    pub(crate) paragraphs: usize,
+    pub(crate) idle_bytes: usize,
     pub(crate) seen: usize,
 }
 
 impl Default for ShapeCacheBounds {
     fn default() -> Self {
         Self {
-            entries: MAX_ENTRIES,
-            bytes: MAX_BYTES,
+            paragraphs: MAX_PARAGRAPHS,
+            idle_bytes: MAX_IDLE_BYTES,
             seen: SEEN,
         }
     }
@@ -763,143 +764,138 @@ impl Default for ShapeCacheBounds {
 
 impl Default for ShapeCache {
     fn default() -> Self {
+        let bounds = ShapeCacheBounds::default();
         Self {
             generation: 0,
-            entries: LruCache::unbounded(),
-            bytes: 0,
-            seen: seen_table(SEEN),
-            bounds: ShapeCacheBounds::default(),
+            texts: Vec::new(),
+            places: Places::new(),
+            hand: 0,
+            kept: KeptTotals::default(),
+            bytes_at_trim: 0,
+            seen: Sightings::at_most(bounds.seen),
+            bounds,
         }
     }
 }
 
 impl ShapeCache {
-    /// What is held of the paragraph `spec` names, laid out at `generation`, and the slots
-    /// [`offer`](Self::offer) may keep it in once it is laid out.
+    /// What is held of the paragraph `spec` names, laid out at `generation`, and the hashes
+    /// [`offer`](Self::offer) may keep it by once it is laid out.
     ///
-    /// A generation other than the entries' drops them all first: a face
+    /// A generation other than the texts' drops them all first: a face
     /// registered since may shape the same text differently. A paragraph kept after a
     /// registration that came while it was shaped carries the generation read before it,
     /// and the next call drops it with the rest.
-    pub(super) fn find(&mut self, generation: u64, spec: &ParagraphSpec<'_>) -> (Slots, Held) {
+    pub(super) fn find(&mut self, generation: u64, spec: &ParagraphSpec<'_>) -> (SpecHashes, Held) {
         self.retire_older_than(generation);
-        let slots = Slots::of(spec);
-        (slots, self.held(slots, spec))
+        self.trim_to(self.bounds.idle_bytes.max(self.bytes_at_trim));
+        let hashes = SpecHashes::of(spec);
+        let held = self.text_of(hashes, spec);
+        (hashes, held.map_or(Held::Nothing, |text| text.held(spec)))
     }
 
-    fn held(&mut self, slots: Slots, spec: &ParagraphSpec<'_>) -> Held {
-        let (rules, within) = (LineRules::of(spec), BoxSides::of(spec));
-        // Most texts are laid out one way, and are kept as their text alone.
-        let near = match self.entries.get_mut(&slots.text) {
-            Some(entry) if entry.holds_text(spec) => {
-                let kept = entry.paragraph.share();
-                if entry.key.rules != rules {
-                    Held::ByOtherRules(kept)
-                } else if entry.key.within != within {
-                    Held::InAnotherBox(kept)
-                } else {
-                    return Held::Paragraph(kept);
-                }
-            }
-            _ => Held::Nothing,
-        };
-        if let Some(entry) = self.entries.get_mut(&slots.spec)
-            && entry.key.rules == rules
-            && entry.key.within == within
-            && entry.holds_text(spec)
-        {
-            let paragraph = entry.paragraph.share();
-            self.keep_text_longest(slots);
-            return Held::Paragraph(paragraph);
-        }
-        near
+    /// The text of `spec`, where it is kept.
+    fn text_of(&mut self, hashes: SpecHashes, spec: &ParagraphSpec<'_>) -> Option<&mut KeptText> {
+        let &at = self.places.get(&hashes.text)?;
+        Some(&mut self.texts[at]).filter(|text| text.is_of(spec))
     }
 
-    /// Offers `paragraph`, just laid out from `spec` and validated, for one of `slots`:
-    /// `shaped` where its text was shaped for it. A text is kept the second time it is
-    /// shaped, and a further layout of a kept one the second time it is laid out so,
-    /// within the bounds, evicting the least recently used; the paragraph's layout is
-    /// then shared with the cache.
+    /// Offers `paragraph`, just laid out from `spec` and validated: `shaped` where its text was
+    /// shaped for it. A text is kept the second time it is shaped, and a further layout of a kept
+    /// one the second time it is laid out so, within the bounds; the paragraph's layout is then
+    /// shared with the cache.
     pub(super) fn offer(
         &mut self,
-        slots: Slots,
+        hashes: SpecHashes,
         spec: &ParagraphSpec<'_>,
         shaped: bool,
         paragraph: &mut ParagraphLayout,
     ) {
-        if self.bounds.entries == 0 || self.bounds.seen == 0 {
+        if self.bounds.paragraphs == 0 || self.bounds.seen == 0 {
             return;
         }
-        if !self.remember(if shaped { slots.text } else { slots.spec }) {
+        if !(self.seen).meet(if shaped { hashes.text } else { hashes.spec }) {
             return;
         }
         paragraph.stand();
-        let paragraph_bytes = held_bytes(paragraph, spec);
-        let entry_cap = MAX_ENTRY_BYTES.min(self.bounds.bytes);
-        if paragraph_bytes > entry_cap {
+        let bytes = held_bytes(paragraph, spec);
+        if bytes.all() > MAX_PARAGRAPH_BYTES.min(self.bounds.idle_bytes) {
             return;
         }
-        let bytes = paragraph_bytes.saturating_add(key_bytes(spec));
-        if bytes > entry_cap {
+        for _ in 0..LOOKED_AT_FOR_ROOM {
+            if self.kept.paragraphs() < self.bounds.paragraphs {
+                break;
+            }
+            self.look_at_next();
+        }
+        if self.kept.paragraphs() >= self.bounds.paragraphs {
             return;
         }
-        let key = ShapeKey::of(spec);
+        if self
+            .text_of(hashes, spec)
+            .is_some_and(|text| !text.make_room())
+        {
+            return;
+        }
         // What is shared serves no later text.
         paragraph.fit();
-        let paragraph = paragraph.share();
-        // `held` found nothing for this spec, so what stands in its slot is another's of its hash.
-        if let Some(replaced) = self.entries.pop(&slots.spec) {
-            self.release(&replaced);
+        let layout = KeptParagraph::new(spec, paragraph, &bytes, &self.kept);
+        *paragraph = layout.lend();
+        // Looked for again: the room may have been made of it.
+        if let Some(text) = self.text_of(hashes, spec) {
+            text.keep(layout);
+            return;
         }
-        while self.entries.len() >= self.bounds.entries
-            || self.bytes.saturating_add(bytes) > self.bounds.bytes
-        {
-            let Some((_, oldest)) = self.entries.pop_lru() else {
-                break;
-            };
-            self.release(&oldest);
-        }
-        // Read after the room is made: where that took the text's own entry, this layout is
-        // the one its others are found by.
-        let slot = if self.entries.contains(&slots.text) {
-            slots.spec
+        let text = KeptText::new(hashes.text, layout);
+        if let Some(&at) = self.places.get(&hashes.text) {
+            self.texts[at] = text;
         } else {
-            slots.text
-        };
-        self.bytes += bytes;
-        self.entries.put(
-            slot,
-            Entry {
-                key,
-                paragraph,
-                bytes,
-            },
-        );
-        self.keep_text_longest(slots);
+            self.places.insert(hashes.text, self.texts.len());
+            self.texts.push(text);
+        }
     }
 
-    /// Has the text's own entry leave after every other layout of it: they are looked for by
-    /// it, and the text is shaped again without it.
-    fn keep_text_longest(&mut self, slots: Slots) {
-        self.entries.promote(&slots.text);
+    /// Lets go of paragraphs no painter holds until they take no more than they may between
+    /// frames.
+    pub(crate) fn trim(&mut self) {
+        self.trim_to(self.bounds.idle_bytes);
+        self.bytes_at_trim = self.kept.all();
     }
 
-    /// Whether `hash` was seen since it was last forgotten, forgetting it if
-    /// so, its node kept for the next new hash; otherwise it is remembered,
-    /// the least recently seen hash forgotten at the bound.
-    fn remember(&mut self, hash: u64) -> bool {
-        let Some(remembered) = self.seen.peek_mut(&hash) else {
-            self.seen.put(hash, true);
+    fn trim_to(&mut self, idle_bytes: usize) {
+        // The hand leaves what no painter holds the first time and takes it the next, so once round
+        // without meeting any there is no more to take.
+        let mut met_none = 0;
+        while self.kept.idle() > idle_bytes && met_none < self.texts.len() {
+            met_none = if self.look_at_next() { 0 } else { met_none + 1 };
+        }
+    }
+
+    /// Has the hand look at the layouts of one text, and take the ones no painter holds and nothing
+    /// has found since the last time. Whether there was any no painter holds.
+    fn look_at_next(&mut self) -> bool {
+        if self.hand >= self.texts.len() {
+            self.hand = 0;
+        }
+        let Some(text) = self.texts.get_mut(self.hand) else {
             return false;
         };
-        let found = *remembered;
-        *remembered = !found;
-        if found {
-            self.seen.demote(&hash);
-        } else {
-            self.seen.promote(&hash);
+        let any_idle = text.let_go_of_unused();
+        if text.has_no_layout() {
+            self.remove(self.hand);
         }
-        found
+        // The one that took its place came last, and is looked at after the others.
+        self.hand += 1;
+        any_idle
+    }
+
+    /// Drops the text at `at`, whose place the last one takes.
+    fn remove(&mut self, at: usize) {
+        let gone = self.texts.swap_remove(at);
+        self.places.remove(&gone.hash);
+        if let Some(moved) = self.texts.get(at) {
+            self.places.insert(moved.hash, at);
+        }
     }
 
     /// Keeps at most what `bounds` allows from now on, dropping every kept
@@ -907,38 +903,35 @@ impl ShapeCache {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn bound(&mut self, bounds: ShapeCacheBounds) {
         self.clear();
-        self.seen = seen_table(bounds.seen);
+        self.seen = Sightings::at_most(bounds.seen);
         self.bounds = bounds;
     }
 
-    /// How many bytes the kept paragraphs are counted for.
+    /// How many bytes the kept paragraphs are counted for, and how many of them no painter holds.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes
+    pub(crate) fn bytes(&self) -> (usize, usize) {
+        (self.kept.all(), self.kept.idle())
     }
 
     /// Drops every kept paragraph.
     pub(crate) fn drop_kept(&mut self) {
-        self.entries.clear();
-        self.bytes = 0;
+        self.texts = Vec::new();
+        self.places.clear();
+        self.hand = 0;
+        self.bytes_at_trim = 0;
     }
 
     /// Drops every kept paragraph and remembered hash.
     pub(crate) fn clear(&mut self) {
-        self.drop_kept();
         self.seen.clear();
+        self.drop_kept();
     }
 
     fn retire_older_than(&mut self, generation: u64) {
         if generation != self.generation {
-            self.clear();
             self.generation = generation;
+            self.clear();
         }
-    }
-
-    /// Takes `entry`'s bytes off the count.
-    fn release(&mut self, entry: &Entry) {
-        self.bytes -= entry.bytes;
     }
 }
 
@@ -946,7 +939,7 @@ impl ShapeCache {
 mod tests {
     use flui_foundation::TextDirection;
 
-    use super::{ParagraphSpec, ShapeCache, ShapeCacheBounds, ShapeKey, TextKey, key_bytes};
+    use super::{ParagraphSpec, TextKey, key_bytes, painted_gradient_bytes};
     use crate::display_list::PlacedGradient;
     use crate::styling::{Color, ColorStop, Gradient, LinearGradient};
     use crate::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
@@ -985,12 +978,12 @@ mod tests {
         let one = spans(&["Some words"]);
         assert_eq!(
             key_bytes(&spec(&one)),
-            size_of::<ShapeKey>(),
+            size_of::<TextKey>(),
             "a key over the shaping's text counts none"
         );
         assert_eq!(
             key_bytes(&spec(&kept)),
-            size_of::<ShapeKey>() + 2 * size_of::<(usize, Option<TextStyle>)>(),
+            size_of::<TextKey>() + 2 * size_of::<(usize, Option<TextStyle>)>(),
             "a key counts the span records it cannot hold inline"
         );
         assert!(key.matches(&spec(&kept), "Some words"));
@@ -1015,7 +1008,7 @@ mod tests {
         };
         assert_eq!(
             key_bytes(&spec),
-            size_of::<ShapeKey>() + "Inter".len() + "Mono".len()
+            size_of::<TextKey>() + "Inter".len() + "Mono".len()
         );
         let gradient = LinearGradient::horizontal([Color::RED, Color::GREEN, Color::BLUE]);
         let of_key = size_of::<Gradient>() + 3 * size_of::<ColorStop>();
@@ -1024,8 +1017,13 @@ mod tests {
         let filled = vec![("Some words".to_owned(), Some(style.clone()))];
         assert_eq!(
             key_bytes(&self::spec(&filled)),
-            size_of::<ShapeKey>() + of_key + placed,
-            "a gradient is the key's and, laid over the text, the kept painting's"
+            size_of::<TextKey>() + of_key,
+            "a gradient is the key's"
+        );
+        assert_eq!(
+            painted_gradient_bytes(TextKey::of(&self::spec(&filled)).gradients()),
+            placed + of_key,
+            "and a painting in others than the key's holds as many, laid over the text"
         );
         let words = ["Some ", "more ", "words"];
         let sharing = words.map(|word| (word.to_owned(), Some(style.clone())));
@@ -1035,66 +1033,13 @@ mod tests {
         };
         assert_eq!(
             key_bytes(&spec),
-            size_of::<ShapeKey>()
-                + 3 * size_of::<(usize, Option<TextStyle>)>()
-                + of_key
-                + 4 * placed,
-            "the key holds one for the spans that share it, the painting one for each"
+            size_of::<TextKey>() + 3 * size_of::<(usize, Option<TextStyle>)>() + of_key,
+            "the key holds one for the spans that share it"
         );
-    }
-
-    /// The remembered hashes hold their bound and no more, the least
-    /// recently seen forgotten first, a hash seen again forgotten as it is
-    /// found; their capacity is the bound, so that a hash past it takes the
-    /// forgotten one's node.
-    #[test]
-    fn the_seen_hashes_forget_the_least_recently_seen_at_their_bound() {
-        let mut cache = ShapeCache::default();
-        assert_eq!(cache.seen.cap().get(), super::SEEN);
-        assert_eq!(cache.seen.len(), 0, "no room is taken up front");
-        cache.bound(ShapeCacheBounds {
-            seen: 3,
-            ..ShapeCacheBounds::default()
-        });
-        assert_eq!(cache.seen.cap().get(), 3);
-        for hash in 1..=4 {
-            assert!(!cache.remember(hash), "{hash} is new");
-        }
-        assert_eq!(cache.seen.len(), 3);
-        assert!(!cache.remember(1), "1 was forgotten for 4");
-        assert!(cache.remember(3), "3 is remembered");
-        assert!(!cache.remember(3), "3 was forgotten when it was found");
-    }
-
-    /// A hash found again is forgotten but keeps its node, as the least
-    /// recently seen, so a new hash at the bound takes that node and not a
-    /// remembered hash's, and a table at its bound asks the heap for nothing
-    /// however many hashes are found. A forgotten hash seen again before its
-    /// node is taken is remembered as the most recently seen.
-    #[test]
-    fn a_found_hash_leaves_its_node_to_the_next_new_hash() {
-        let mut cache = ShapeCache::default();
-        cache.bound(ShapeCacheBounds {
-            seen: 3,
-            ..ShapeCacheBounds::default()
-        });
-        for hash in 1..=3 {
-            assert!(!cache.remember(hash), "{hash} is new");
-        }
-        assert!(cache.remember(2), "2 is remembered");
-        assert_eq!(cache.seen.len(), 3, "2's node is kept");
-        assert!(!cache.remember(4), "4 is new");
-        assert_eq!(cache.seen.len(), 3);
-        assert!(cache.remember(1), "4 took 2's node, not 1's");
-        assert!(!cache.remember(1), "1 was forgotten when it was found");
-        assert!(!cache.remember(5), "5 is new");
-        assert!(
-            cache.remember(1),
-            "1 is remembered again, after 5's node was taken"
-        );
-        assert!(
-            !cache.remember(3),
-            "3 was the least recently seen when 5 came"
+        assert_eq!(
+            painted_gradient_bytes(TextKey::of(&spec).gradients()),
+            4 * placed + of_key,
+            "laid over the text of each"
         );
     }
 

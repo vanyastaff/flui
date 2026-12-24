@@ -18,6 +18,13 @@
 //! on the owner thread inside the submit or on a raster thread after the hand-off, is not
 //! counted; the `submit` phase of a worst frame reports the submit's span, vsync wait included.
 //!
+//! A window whose motion tracks move while nothing else in it changes draws the scene it shows
+//! again at each tick of theirs (ADR-0439 §3), on a raster thread or, with an inline executor,
+//! on this one. That is no frame of the owner's: it builds, lays out and paints nothing, so there
+//! is no segment to time and nothing here judges it. The report counts these ticks apart, those
+//! shown and those passed over, where the host counts them
+//! ([`RuntimeHostServices::with_track_ticks`](crate::ui_runtime::RuntimeHostServices::with_track_ticks)).
+//!
 //! Each frame is judged against the time to the window's next one as the frame is taken, right
 //! after it is presented: the refresh period of the display the window is on, or several of them
 //! where the host shows a frame for more than one (ADR-0518). A frame whose work exceeds one period missed
@@ -76,10 +83,12 @@
 
 use std::collections::VecDeque;
 
-use flui_foundation::{FrameEpoch, PresentationId};
+use flui_foundation::{FrameEpoch, PresentationAddress, PresentationId};
+use flui_layer::TrackTicks;
 use flui_protocol::method;
 use flui_protocol::perf::{
     Distribution, FramePhase, FrameSample, Latency, PerfReport, PerfStartParams, PhaseTime,
+    TickCount,
 };
 use flui_protocol::session::{Empty, WindowParams};
 use flui_scheduler::{FrameId, FrameSnapshot, PresentOutcome};
@@ -177,6 +186,9 @@ pub(super) struct PerfSpan {
     inputs: VecDeque<InputLatency>,
     /// What each view built since the span began; `None` for a span that reports none.
     pub(super) views: Option<ViewCosts>,
+    /// The host's count of the ticks of the window's motion tracks as the span began: none for a
+    /// window that had no slot yet.
+    ticks: TrackTicks,
 }
 
 /// One input's latency and its phases, in milliseconds.
@@ -228,6 +240,7 @@ impl PerfSpan {
             awaiting_shown: VecDeque::new(),
             inputs: VecDeque::with_capacity(MAX_LATENCIES),
             views: None,
+            ticks: TrackTicks::default(),
         }
     }
 
@@ -338,6 +351,13 @@ impl PerfSpan {
         }
         report
     }
+
+    /// The ticks of the window's motion tracks over the span, `now` being the host's count at
+    /// its end.
+    fn ticks(&self, now: Option<TrackTicks>) -> Option<TickCount> {
+        let ticks = now?.since(self.ticks);
+        Some(TickCount::new(ticks.shown, ticks.passed_over))
+    }
 }
 
 impl PerfSpan {
@@ -432,6 +452,15 @@ fn start_span(
 }
 
 impl UiRuntime {
+    /// The host's count of the ticks of `presentation`'s motion tracks.
+    fn track_ticks(&self, presentation: &PresentationState) -> Option<TrackTicks> {
+        let address = PresentationAddress {
+            ui_runtime_id: self.id(),
+            presentation_id: presentation.id(),
+        };
+        self.track_ticks.as_ref().and_then(|ticks| ticks(address))
+    }
+
     /// A frame has passed: the span of every lease of every window takes the frames presented
     /// since its last pull.
     pub(super) fn sample_agent_perf(&self) {
@@ -466,6 +495,7 @@ impl Serve for method::PerfStart {
     /// Begins keeping the window's presented frames for the call's lease (module docs, "Edges").
     fn serve(ctx: &mut ServeContext<'_, Empty>, params: PerfStartParams) -> Answer<Empty> {
         let lease = ctx.lease;
+        let ticks = ctx.runtime.track_ticks(ctx.state);
         let started = UiRuntime::with_leases(ctx.state, |leases| {
             let Some((holds, _)) = leases.observed_mut(lease) else {
                 return Err(AgentError::LeaseEnded);
@@ -475,7 +505,9 @@ impl Serve for method::PerfStart {
                     reason: "this lease's perf span already runs on this window; its perf.stop ends it",
                 });
             }
-            holds.span = Some(start_span(ctx.state, &params)?);
+            let mut span = start_span(ctx.state, &params)?;
+            span.ticks = ticks.unwrap_or_default();
+            holds.span = Some(span);
             Ok(Empty::default())
         });
         Answer::Now(started.unwrap_or(Err(AgentError::PresentationGone)))
@@ -500,6 +532,8 @@ impl Serve for method::PerfStop {
             None => return Answer::Now(Err(AgentError::PresentationGone)),
         };
         span.pull(ctx.state);
-        Answer::Now(Ok(span.report(ctx.state.pace.interval())))
+        let mut report = span.report(ctx.state.pace.interval());
+        report.track_ticks = span.ticks(ctx.runtime.track_ticks(ctx.state));
+        Answer::Now(Ok(report))
     }
 }

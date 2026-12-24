@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitRevision;
-use flui_layer::{TrackCadence, TrackTime};
+use flui_layer::{SceneVersion, TrackCadence, TrackTime};
 use flui_rendering::pipeline::HitQuery;
 
 use super::PresentationState;
@@ -29,12 +29,21 @@ pub(super) enum TracksShown {
     At(TrackTime),
 }
 
+/// What the scene a presentation submitted last tells the raster side of its tracks.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TracksStated {
+    interval: Duration,
+    /// When its last track settles.
+    settles: TrackTime,
+}
+
 impl PresentationState {
-    /// The cadence the raster side samples the tracks on from this frame on: its time
-    /// `frame_time`, then every `interval` of the display, with when the frame is seen where
-    /// the host names it (ADR-0439 §3). An interval of no time states none.
+    /// The cadence the raster side samples `scene`'s tracks on from this frame on: its time
+    /// `frame_time`, then every `interval`, with when the frame is seen where the host names it
+    /// (ADR-0439 §3). An interval of no time states none.
     pub(crate) fn state_track_cadence(
         &self,
+        scene: &SceneVersion,
         frame_time: TrackTime,
         interval: Duration,
     ) -> Option<TrackCadence> {
@@ -46,7 +55,18 @@ impl PresentationState {
         });
         self.tracks_shown
             .set(cadence.map_or(TracksShown::AtRest, TracksShown::On));
+        let settles = cadence.and_then(|_| scene.tracks_settle_at());
+        self.tracks_stated
+            .set(settles.map(|settles| TracksStated { interval, settles }));
         cadence
+    }
+
+    /// The interval the scene submitted last stated for its tracks, while one of them is still
+    /// on its way.
+    pub(crate) fn tracks_move_each(&self) -> Option<Duration> {
+        let stated = self.tracks_stated.get()?;
+        let moves = TrackTime::now(self.clock().source()) < stated.settles;
+        moves.then_some(stated.interval)
     }
 
     /// The window's frame at `at` ran, on a host whose frames move the tracks: they stand there

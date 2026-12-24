@@ -11,7 +11,7 @@
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
-- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test), 2026-12-24 (§2, §6: a trace names no seed, which nothing wrote)
+- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test), 2026-12-24 (§2, §6: a trace names no seed, which nothing wrote; §1 to §4: a command's rows hold what its window showed before and after it, so a person or an agent reads what went wrong without the app)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -32,16 +32,17 @@ versioned header (ADR-0215 §3).
    - `native/<n>.jsonl`, one native recording per stream the backend journals (ADR-0288 §11),
      in the native recording codec, with `native/index.json` naming each file's backend and
      stream, when captured;
-   - `evidence/<sha256>.<ext>`, content-addressed captures and tree snapshots.
+   - `evidence/<sha256>.png` and `evidence/<sha256>.json`, captures and the trees of a window's elements,
+     each named by the hash of what is in the file, so a window that did not change costs nothing.
 
    `flui drive trace pack` zips it for transport; readers accept both.
 2. `trace.jsonl` opens with a header:
    `{"flui_trace": 2, "protocol", "target": {kind, backend, os, app, profile}, "window": {id, width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "started_unix_ms", "privacy"}`.
    Rows are tagged objects:
-   - `command{seq, t_ms, method, params, locators?}`, with params as the caller wrote them, locators
+   - `command{seq, t_ms, method, params, locators?, shown?}`, with params as the caller wrote them, locators
      included, and `locators` the ones the app wrote for the elements the params aim at by handle, by their
      place there (ADR-0497 §3);
-   - `result{seq, t_ms, ok | error, evidence[], withheld?}`, `withheld` counting the captures the
+   - `result{seq, t_ms, ok | error, evidence[], withheld?, shown?}`, `withheld` counting the captures the
      trace left out (item 4) and `error` being `{code | failure, another_run?, message}`: the wire's code, or the
      name of the driver's own failure (`interrupted_by_user`, `lane`, `expectation`), and whether another
      run of the app refused the command unlooked at, which is then no step of the trace (ADR-0502 §3);
@@ -50,6 +51,24 @@ versioned header (ADR-0215 §3).
    - `end{}`.
 
    Unknown fields are ignored and an unknown row tag is an error, as in ADR-0215.
+
+   `shown` is `{window, tree?, picture?}`: the elements a window published (the answer of `window.snapshot`)
+   and its pixels, each an evidence file. The driver reads them around the commands whose effect a reader
+   asks about, and the readings are no rows:
+   - before a command that acts, unless the last look found the same elements and pixels;
+   - after a command that acts, one that waits, and one that failed. A reading that succeeded holds what it
+     found.
+
+   The window is the one the command names, after an act the one of the element it found where it names
+   none, else the trace's, else the app's first. So an act that names no window may be shown before in one
+   window and after in another. A tree is read up to 4096 elements and says that it is `truncated`: a window
+   of many elements does not pass what a connection takes, though one of much text may
+   ([gaps](../gaps.md#a-trace-of-a-session-leaves-out-what-did-not-go-through-its-driver)). The app has two
+   seconds for each part. One that it does not give is left out and the window still named, so that a reader
+   does not take the look before for this one. So it is after a command that the app left unanswered, or
+   whose wait was interrupted: the app is not asked, and what it did of the command is not known. One the
+   budget has no room for is a `gap`. The driver takes them, and not the caller, so a trace of a run that
+   nobody expected to fail has them.
 3. A trace is complete only when it ends with `end`. A writer that fails mid-run leaves an
    incomplete trace that readers report as incomplete. A full disk fails the write and never
    rewrites earlier rows. Evidence over the trace's budget (default 256 MiB), or that could not be read or
@@ -78,7 +97,11 @@ versioned header (ADR-0215 §3).
      `element.type_text` leaves one mark for the whole.
    - A capture shows the app's text, so it is taken, compared and not kept: the command's result
      carries `withheld`, how many it left out. `keep_captures` keeps the captures alone, for an
-     app whose screen shows nothing to withhold while what is typed into it is.
+     app whose screen shows nothing to withhold while what is typed into it is. A picture of `shown`
+     is kept by the same rule, and not counted in `withheld`, since no command took it.
+   - A tree of `shown` is redacted before it is named, so its name says nothing of a text it left out. Its
+     elements keep where they are and how large, as an inspected node does, and the width of a label says
+     about how long its text is.
    - Captures cover the target's windows only.
 5. The format version is `flui_trace`, 2 since a handle is written as its place (ADR-0238 §4). A change
    that is not additive bumps it and names its ADR. A reader reads the version it writes and refuses
@@ -127,7 +150,13 @@ versioned header (ADR-0215 §3).
 
 - The native-recording goldens are produced by `record.start{native}` instead of
   `FLUI_NATIVE_RECORDING_BLESS`, and the hold tests read them unchanged.
-- The inspector's trace player and `flui drive trace replay` share the reader.
+- The inspector's trace player, `flui drive trace show` and `flui drive trace replay` share the reader.
+- `flui drive trace show` tells a trace in text: a line for each command that acted, checked or failed, and
+  of one step the elements before it and the lines of those it changed. An agent that is given a failed run
+  reads that: eleven commands in the gallery are 475 bytes, and 16 KB of rows.
+- A trace asks the app for a window's elements twice an act and, where it keeps captures, for its picture
+  twice: in a headless counter an act takes 1.4 ms with a trace and 0.85 ms without. What is looked at shares
+  the evidence budget with the captures the caller takes.
 
 ## Alternatives considered
 
@@ -157,6 +186,14 @@ hold keys and captures
 (`text_put_where_the_protocol_has_none_is_redacted`), an inspected node's numbers
 (`a_number_an_inspected_node_reports_is_redacted`) and a composition's caret
 (`a_compositions_caret_goes_with_its_text`).
+
+Its `trace_shown` tests hold what `shown` says and when
+(`a_step_holds_the_window_before_and_after_it`, `a_command_that_failed_holds_the_window_it_failed_in`,
+`an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it`,
+`a_look_the_app_refuses_is_not_taken_for_the_last_one`, `an_app_that_hangs_is_not_looked_at_after`,
+`a_command_in_another_window_is_shown_there`, `a_look_past_the_budget_is_a_gap`,
+`a_tree_is_named_after_its_text_is_redacted`), its `trace_words` tests how a command reads, and
+`flui-cli`'s `cli_drive_trace_show` tests what is printed of a trace.
 
 Its `trace` and `trace_replay` tests: a replay of a recorded headless session reporting no
 divergence and a deliberately changed app diverging at the expected `seq`; a replay refusing a

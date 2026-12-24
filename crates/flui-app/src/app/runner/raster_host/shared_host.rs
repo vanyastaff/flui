@@ -327,6 +327,16 @@ impl SharedRasterHost {
             .unwrap_or(true)
     }
 
+    /// The ticks `address`'s motion tracks were drawn at so far, for a performance span
+    /// (`RuntimeHostServices::with_track_ticks`); `None` while the host is turning, and for a
+    /// window with no slot.
+    pub(crate) fn track_ticks(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_layer::TrackTicks> {
+        self.try_read(|host| host.track_ticks(address)).flatten()
+    }
+
     /// What `address`'s last presented frame was presented with (ADR-0462
     /// §3); `None` while the host is turning, which a platform's frame
     /// request does not reach.
@@ -547,7 +557,7 @@ impl SharedRasterHost {
                 host.set_visibility_held(address, visibility, &mut caught);
             }
             for address in detach {
-                host.detach_held(address, &mut caught);
+                host.detach_closed(address, &mut caught);
             }
             if let Some(level) = trim {
                 host.reclaim_held(level, &mut caught);
