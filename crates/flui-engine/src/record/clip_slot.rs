@@ -600,7 +600,11 @@ mod tests {
             };
             let [tl, tr, br, bl] = corners;
             let squircle = real(2) < 0.5;
-            let (turn, lean) = if real(2) < 1.0 { (0.0, 0.0) } else { (real(6), real(1) * 0.2) };
+            let (turn, lean) = if real(2) < 1.0 {
+                (0.0, 0.0)
+            } else {
+                (real(6), real(1) * 0.2)
+            };
             let linear = dmat2(dvec2(1.0, 0.0), dvec2(lean, 1.0));
             let linear = glam::DMat2::from_angle(turn) * linear;
             let transform = DMat4::from_translation(dvec3(40.0 + real(1), 40.0 + real(1), 0.0))
@@ -619,7 +623,11 @@ mod tests {
             let has = |x: f64, y: f64| {
                 let at = to_local.transform_point3(dvec3(x, y, 0.0));
                 let at = Point::new(at.x, at.y);
-                if squircle { curved.contains(at) } else { rounded.contains(at) }
+                if squircle {
+                    curved.contains(at)
+                } else {
+                    rounded.contains(at)
+                }
             };
             let (mut covered, mut in_middle) = (0, 0);
             for (x, y) in (0..80).flat_map(|y| (0..80).map(move |x| (x, y))) {
@@ -647,17 +655,25 @@ mod tests {
         assert!(least_part >= 0.5, "a middle of {least_part} of its shape");
 
         // A card of 400 by 300, a pill and a circle.
-        for (width, height, radius, part) in
-            [(400.0, 300.0, 16.0, 0.93), (400.0, 40.0, 20.0, 0.84), (96.0, 96.0, 48.0, 0.46)]
-        {
+        for (width, height, radius, part) in [
+            (400.0, 300.0, 16.0, 0.93),
+            (400.0, 40.0, 20.0, 0.84),
+            (96.0, 96.0, 48.0, 0.46),
+        ] {
             let bounds = Rect::from_ltrb(0.0, 0.0, width, height);
             let shape = RRect::from_rect_circular(bounds, radius);
             let slot = ClipSlot::rrect(shape, &DMat4::IDENTITY, false).expect("it has a slot");
             let [across, down, ..] = slot.middle.map(f64::from);
             let held = 4.0 / (across * down) / (width * height);
-            assert!(held >= part, "{held} of a box of {width} by {height}, corners of {radius}");
+            assert!(
+                held >= part,
+                "{held} of a box of {width} by {height}, corners of {radius}"
+            );
         }
-        assert!(is_in_middle(&ClipSlot::NONE, 1e6, -1e6), "no clip cuts nothing");
+        assert!(
+            is_in_middle(&ClipSlot::NONE, 1e6, -1e6),
+            "no clip cuts nothing"
+        );
     }
 
     /// A shape holds a box of pixels exactly where it holds each point of it, whatever its
@@ -678,7 +694,8 @@ mod tests {
             let mut random = Numbers::new(seed);
             let mut real = |bound: u32| f64::from(random.below(bound * 16)) / 16.0;
             let size = [20.0 + real(60), 20.0 + real(60)];
-            let bounds = Rect::from_ltrb(-size[0] / 2.0, -size[1] / 2.0, size[0] / 2.0, size[1] / 2.0);
+            let bounds =
+                Rect::from_ltrb(-size[0] / 2.0, -size[1] / 2.0, size[0] / 2.0, size[1] / 2.0);
             let corners = [(); 4].map(|()| Radius::elliptical(real(24), real(24)));
             let squircle = real(2) < 0.5;
             let turn = if real(2) < 1.0 { 0.0 } else { real(6) };
@@ -686,8 +703,7 @@ mod tests {
                 * DMat4::from_rotation_z(turn);
             let [tl, tr, br, bl] = corners;
             let rounded = RRect::from_rect_and_corners(bounds, tl, tr, br, bl).normalized();
-            let curved =
-                RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl).normalized();
+            let curved = RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl).normalized();
             let slot = if squircle {
                 ClipSlot::rsuperellipse(curved, &transform, false)
             } else {
@@ -726,11 +742,20 @@ mod tests {
                 told[usize::from(held)] += 1;
             }
         }
-        assert!(told.iter().all(|&told| told > 5000), "both answers: {told:?}");
+        assert!(
+            told.iter().all(|&told| told > 5000),
+            "both answers: {told:?}"
+        );
         let card = RRect::from_rect_circular(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0), 8.0);
         let slot = ClipSlot::rrect(card, &DMat4::IDENTITY, false).expect("a card has a slot");
-        assert!(slot.holds(PixelBox::from([0.0, 8.0, 40.0, 32.0])), "a row as wide as the card");
-        assert!(!slot.holds(PixelBox::from([0.0, 0.0, 40.0, 32.0])), "one in its corners");
+        assert!(
+            slot.holds(PixelBox::from([0.0, 8.0, 40.0, 32.0])),
+            "a row as wide as the card"
+        );
+        assert!(
+            !slot.holds(PixelBox::from([0.0, 0.0, 40.0, 32.0])),
+            "one in its corners"
+        );
         assert!(!slot.holds(PixelBox::from([0.0, 8.0, f32::INFINITY, 32.0])));
         assert!(!slot.holds(PixelBox::from([f32::NAN; 4])));
     }

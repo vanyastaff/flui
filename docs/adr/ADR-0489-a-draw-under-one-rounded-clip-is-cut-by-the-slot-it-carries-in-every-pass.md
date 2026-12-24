@@ -15,7 +15,9 @@
   mask, rewritten for a shader that takes the shape once a pixel in place of four times; and which
   rectangles a scissor and a slot hold, and the form of a group's composite, which read a mask for
   every clip
-- **Revised:** 2026-12-24: a shadow and the fills of ADR-0524 read a slot, where each took a mask.
+- **Revised:** 2026-12-24: a shadow and the fills of ADR-0524 read a slot, where each took a mask; a
+  draw its clip holds whole names no slot, a pixel in the middle of a clip asks for no shape, and a
+  table holds 160 clips in place of 64.
 - **Sources:** `google/skia@0442877 src/gpu/graphite/ClipStack.cpp:1758`
   (`ClipStack::visitClipStackForDraw`: one rectangle or circular rounded rectangle a draw is
   evaluated in its shader, and an atlas mask holds the rest); `servo/webrender@e1c924e
@@ -87,14 +89,16 @@ of four samples and the runs between coverage operations all ask this function. 
 form `Mask` resolve one, over the pixels those runs write.
 
 **A draw that its clip holds whole is not cut.** Most draws under a rounded clip lie inside it, the
-rows of a card and the text of a dialog, and a slot would have each of their pixels ask for a shape that
-cuts none. A rounded box is convex, so it holds a box of pixels whose four corners it holds
-(`ClipSlot::holds`). As a frame is recorded, each run under a slot is asked this of the pixels it reaches, which
-the order of runs measures in any case (ADR-0510), and then each draw of a run the edge meets, but for the
-letters of a text, which are many and small (`DrawSegment::uncut_held_draws`). A draw that is held names no
-slot and is drawn as one under a scissor is; a run of them is of the form `Scissor`, so one that isolates its
-coverage takes no mask either and a shadow or a gradient may be drawn in the early-Z pass. A group that the
-shape holds is composited the same way.
+rows of a card and the text of a dialog, and a slot would have each of their pixels ask for a shape
+that cuts none. A rounded box is convex, so it holds a box of pixels whose four corners it holds
+(`ClipSlot::holds`). As a segment is sealed, each run under a slot is asked this of the pixels it
+reaches, which the order of runs measures in any case (ADR-0510), and then each draw of a run the
+edge meets (`DrawSegment::uncut_held_draws`), but for the letters of a text, which are many and small.
+A draw that is held names no slot. A run of them is of the form `Scissor`, so one that isolates its
+coverage takes no mask, an opaque fill hides what lies under it in the early-Z pass, and a shadow or
+a gradient may be drawn in that pass. A group that the shape holds is composited the same way, and an
+opacity group whose disjoint draws it holds needs no target (`try_elide_opacity_segment`,
+[ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md)).
 
 **The form of a group's composite** (`GpuReplay::composite_group_texture`, `replay/composite.rs`) is
 the chain it owns (ADR-0102 §4), asked the same way. The composite is one quad, so it is cut to the
@@ -119,6 +123,13 @@ transform that share a side then share no pixel and leave none out, at any angle
 a target. Along the screen's axes the answer is a scissor's and a mask's to the last bit. Along
 others a coordinate is an `f32` product, and a mask beside the slot may give a centre within that
 rounding of the side, some ten thousandths of a pixel, to the other shape.
+
+**The middle** of a slot is a box in which its shape covers each pixel whole (`ClipSlot::middle`): the
+largest of the box that reaches under the curve of each corner and the two that pass between the
+corners. A card of 300 by 240 with corners of 16 has 91 % of itself there, a circle of 96 across 59 %. The vertex
+stage places each corner of a draw from the middle of its clip (`placeInClip`), and a pixel whose interpolated place is in
+the middle is whole after two comparisons: it reads nothing of the table and asks for no shape. The box
+stands half a pixel further in than the pixels a side can reach, which is more than a place is off by.
 
 An instance names its entry of the table in a lane of its own, a shadow in the bits of its first flag word
 above the eighth (`SHADOW_CLIP_SHIFT`), so that it stays 128 bytes; a tessellated batch and a fill of an
@@ -180,6 +191,15 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
 - Good, because a frame of rounded pictures, avatars, gradients and paths resolves no mask, in a
   list or out of it.
 - Good, because a rounded card inside a list's viewport takes the early-Z pass.
+- Good, because a clip costs a GPU its edge and little more. At 1920 by 1080 on Direct3D 12, in
+  microseconds of the GPU, against a slot asked at every pixel and the same draws under no clip:
+
+  | Scene | Intel UHD 770 | under no clip | RTX 3070 Ti | under no clip |
+  |---|---|---|---|---|
+  | a page of cards in one rounded clip | 3507 → 590 | 480 | 172 → 78 | 75 |
+  | 24 shadows, each in a card | 2312 → 1299 | 1300 | 109 → 78 | 78 |
+  | 24 cards of text, each a clip | 1835 → 1181 | 463 | 109 → 101 | 72 |
+  | 192 round pictures | 1930 → 1776 | 1281 | 103 → 100 | 68 |
 - Bad, because two draws under one clip can stand a sample's step apart on its edge when one of
   them reads the mask: a draw with a blend that isolates its coverage.
 - Bad, because a fill still feathers by a smoothstep (`sdfToAlpha`), so it stands up to a tenth of a
@@ -187,11 +207,10 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
 - Bad, because the composite of a group that reads its destination, for its blend or for the sake of
   its coverage, still takes a mask under a slot's shape, and so does a backdrop turned under another
   clip, whose own box is a second shape.
-- Bad, because every pixel of a clipped draw asks for the shape, one deep inside it too. At 1920 by
-  1080 three frames, each of 24 shadowed cards under one rounded clip, take 5, 12 and 15 % longer on an
-  Intel UHD 770 than under a mask (the last 2.23 ms for 1.94); on an Apple M1 one of the three takes 7 %
-  longer. The frame with its processor time is 9 % longer on the first for that last one, 16 to 44 % shorter on the
-  second, and shorter on an RTX 3070 Ti, whose GPU takes as long as before.
+- Bad, because a pixel is handed two numbers more, under no clip too, which 192 pictures pay with 2 to 3 %
+  of their GPU time.
+- Bad, because a pixel of a corner still asks for the shape, and so does each beside a side: 24
+  shadowed cards that reach the edge of their clip are what a mask was cheaper for on the UHD 770, by 5 to 15 %.
 
 ### Confirmation
 
@@ -218,11 +237,19 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   `a_rounded_clip_far_from_the_origin_cuts_where_it_stands` compares a clip at 10^6, 10^7 and 10^9
   pixels with the same one near the origin.
   `coverage_blend_reads_back_as_specified` blends through the slot and through a mask to one value.
+- `a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip` (`painter/tests/held_draws.rs`) compares
+  random frames whose held draws name no slot with the same where each names one, and
+  `a_shape_holds_a_box_it_covers_whole_and_no_other` and
+  `the_middle_of_a_shape_holds_whole_pixels_and_most_of_it` (`src/record/clip_slot.rs`) compare the two
+  answers with the shape itself, turned, leant and squeezed.
+- `a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip` (`painter/tests/held_draws.rs`) compares
+  the passes, pipelines, groups and draws of each kind of draw with those of the same draw under no clip.
 - `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip` counts the pipelines
   of the ordered and the early-Z pass
   ([ADR-0510](ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md) §4).
-- `RunOrder::join` asserts in debug builds that each draw recorded under a chain of the form `Slot`
-  carries one (`DrawSegment::draws_carry_a_slot`), so every readback of the engine checks it.
+- `RunOrder::uncut_held_draws` asserts in debug builds that each draw recorded under a chain of the
+  form `Slot` carries one (`DrawSegment::draws_carry_a_slot`) before the held ones lose theirs, so every
+  readback of the engine checks it.
 
 ## Pros and cons of the options
 

@@ -665,6 +665,11 @@ pub(crate) struct RecordedRun {
 }
 
 impl RecordedRun {
+    /// Whether the clip may leave a part of a pixel its draws cover.
+    pub(crate) fn is_cut_smoothly(&self) -> bool {
+        !self.uncut && self.clip.has_antialias()
+    }
+
     /// Takes `ink` into what the run may change, as draws are added to it:
     /// not known once either is not.
     pub(crate) fn reach_further(&mut self, ink: Option<PixelBox>) {

@@ -28,9 +28,9 @@ use crate::resources::memory::{
 /// Metal, and WebGL2 (`min_uniform_buffer_offset_alignment <= 256`).
 const UNIFORM_ALIGN: u64 = 256;
 
-/// Total padded byte size of `array<ClipShape, 64>` (`64 * 96` bytes),
+/// Total padded byte size of `array<ClipShape, 160>` (`160 * 96` bytes),
 /// asserted to equal `record::clip_table::CLIP_TABLE_UNIFORM_BYTES` there.
-pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 64 * CLIP_UNIFORM_BYTES;
+pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 160 * CLIP_UNIFORM_BYTES;
 
 /// Byte size of a path batch's clip, asserted to equal the size of a
 /// `record::clip_slot::ClipSlot` there.
@@ -44,8 +44,9 @@ pub(crate) const IMAGE_FILL_UNIFORM_BYTES: u64 = 240;
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4576;
 
-/// Initial ring capacity (16 KiB = 64 aligned 256-byte slots).
-const INITIAL_RING_CAPACITY: u64 = 16 * 1024;
+/// Initial ring capacity (64 KiB = 256 aligned 256-byte slots): four clip tables, each bound
+/// whole.
+const INITIAL_RING_CAPACITY: u64 = 64 * 1024;
 
 /// One 256-byte-aligned slice inside [`UniformPool`]'s ring buffer.
 #[derive(Clone)]
@@ -100,7 +101,7 @@ impl UniformSlice {
 /// dynamic offset of each allocation.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RingBlock {
-    /// A segment's clip table, `array<ClipShape, 64>`.
+    /// A segment's clip table, `array<ClipShape, 160>`.
     ClipTable,
     /// The clip of a tessellated or resident path batch, a `ClipShape`.
     TessellatedClip,
@@ -539,12 +540,12 @@ mod tests {
         assert_eq!(pool.write_buffer_calls(), 3);
     }
 
-    /// A clip table is bound as the 64 entries its shader declares and takes
+    /// A clip table is bound as the 160 entries its shader declares and takes
     /// the ring by the entries it holds, so a frame of many small segments fits
     /// one ring; every binding still ends inside the buffer it is made on.
     ///
     /// Red-check: with the ring moved on by the binding, the second table
-    /// starts 6144 bytes in; with room looked for by the data alone, the last
+    /// starts 15360 bytes in; with room looked for by the data alone, the last
     /// tables of the first ring are bound past its end.
     #[test]
     fn a_clip_table_takes_the_ring_by_what_it_holds() {

@@ -2160,15 +2160,15 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
                     &Paint::fill(Color::rgba(230, 230, 240, 200)),
                 );
                 canvas.draw_circle(
-                    flui_foundation::geometry::Point::new(100.0, top + 16.0),
+                    flui_foundation::geometry::Point::new(122.0, top + 16.0),
                     6.0,
                     &Paint::fill(Color::rgba(40, 120, 200, 200)),
                 );
-                paint_text(canvas, "Row", Offset::new(12.0, top + 6.0));
+                paint_text(canvas, "Row", Offset::new(-4.0, top + 6.0));
             }
         })
     };
-    let scene = Scene::from_version(publish_root(&mut owner, &[rows], Some((0, 12.0))));
+    let scene = Scene::from_version(publish_root(&mut owner, &[rows], Some((0, 64.0))));
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     apply(
         &mut capture,

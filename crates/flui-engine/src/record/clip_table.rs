@@ -7,11 +7,11 @@
 
 use crate::record::clip_slot::ClipSlot;
 
-/// How many entries a segment's table holds, the first for no clip: 6144
+/// How many entries a segment's table holds, the first for no clip: 15360
 /// bytes, under the 16 KiB every WebGPU and WebGL2 device binds a uniform of.
-pub(crate) const MAX_SEGMENT_CLIPS: usize = 64;
+pub(crate) const MAX_SEGMENT_CLIPS: usize = 160;
 
-/// The bytes of `array<ClipShape, 64>`, which the shaders declare. A binding is
+/// The bytes of `array<ClipShape, 160>`, which the shaders declare. A binding is
 /// that long, and holds as many entries as the segment names.
 pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 =
     (MAX_SEGMENT_CLIPS * std::mem::size_of::<ClipSlot>()) as u64;
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn a_table_is_as_long_as_its_shaders_read() {
         assert_eq!(std::mem::size_of::<ClipSlot>(), 96);
-        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 6144);
+        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 15_360);
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::RectInstance>(),
             84

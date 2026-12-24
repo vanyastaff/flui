@@ -166,7 +166,7 @@ fails the stroke.
   elliptical field too.
 - Bad, because a segment with more than `MAX_REORDERED_RUNS` translucent runs, or whose overlaps
   make two families each draw before the other, still draws run by run.
-- Bad, because a segment holds at most 63 distinct clips (`MAX_SEGMENT_CLIPS`), so 100 cards
+- Bad, because a segment holds at most 159 distinct clips (`MAX_SEGMENT_CLIPS`), so 200 cards
   that each clip their content span two segments and draw in up to eight calls.
 - Neutral, because the scan is quadratic in runs up to its bound; a grid replaces it if a scene
   shows the bound in a profile.
