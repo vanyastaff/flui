@@ -1,3 +1,5 @@
+mod training;
+
 use crate::BuildTarget;
 use crate::build::android::PackageFormats;
 use crate::build::app_icon::AppIcon;
@@ -58,6 +60,8 @@ impl UnitSelection {
 pub(crate) struct BuildOptions {
     /// Build in release mode.
     pub(crate) release: bool,
+    /// Desktops: optimize by a profile of the tests.
+    pub(crate) pgo: bool,
     /// iOS: Build device and simulator libraries (XCFramework without an Xcode project).
     pub(crate) universal: bool,
     /// Select iOS static-library/XCFramework delivery instead of an application.
@@ -310,6 +314,16 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
         return Err(CliError::Usage(
             "Android APK builds select the current package's library; --example and --package are unsupported".into(),
         ));
+    }
+    let is_desktop = matches!(
+        target,
+        BuildTarget::Desktop | BuildTarget::Windows | BuildTarget::Linux | BuildTarget::Macos
+    );
+    if options.pgo && !is_desktop {
+        return Err(CliError::Usage(format!(
+            "--pgo learns from the application's tests, which run on this machine: pass it with \
+             `flui build desktop --release --pgo`, not with `flui build {target}`"
+        )));
     }
     if options.library && target != BuildTarget::Ios {
         return Err(CliError::Usage(
@@ -961,6 +975,11 @@ fn build_desktop(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
         None
     };
 
+    if options.pgo {
+        let host = DesktopBuilder::detect_host_target(&ctx.workspace_root)?;
+        ctx.guide = Some(training::guide(&ctx, &host)?);
+    }
+
     std::fs::create_dir_all(&ctx.output_dir)?;
 
     let spinner = ui::spinner();
@@ -1101,6 +1120,10 @@ fn build_specific_platform(
     } else {
         None
     };
+
+    if options.pgo {
+        ctx.guide = Some(training::guide(&ctx, target_triple)?);
+    }
 
     std::fs::create_dir_all(&ctx.output_dir)?;
 

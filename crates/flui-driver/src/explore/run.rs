@@ -446,9 +446,9 @@ enum Reach {
     LeftAlone,
 }
 
-/// Whether `step`, taken on `window` that shows `tree`, would press what is `left_alone` of it: by a key, as
-/// the second half of a double tap, which falls on whatever the first brings up, or by a pointer that lands
-/// on it, aimed at it or at what holds it.
+/// Whether `step`, taken on `window` that shows `tree`, would press what is `left_alone` of it: by a command,
+/// by a key, as the second half of a double tap, which falls on whatever the first brings up, or by a
+/// pointer that lands on it, aimed at it or at what holds it.
 fn reach(
     window: &mut Window<'_>,
     tree: &Tree,
@@ -460,6 +460,18 @@ fn reach(
         Act::Press(chord) if left_alone.lets_press(chord) => Ok(Reach::Clear),
         Act::Press(_) | Act::On(_, Gesture::DoubleTap) => Ok(Reach::LeftAlone),
         Act::On(from, Gesture::DragTo(to)) => Ok(lands(from)?.max(lands(to)?)),
+        // The app is asked for it, whatever stands over the element.
+        Act::On(on, Gesture::Command(label)) => {
+            let found = window.locate(Locator::clone(on)).matches()?.matches;
+            let mut elements = found.iter().map(|found| found.element.element);
+            Ok(if found.is_empty() {
+                Reach::Nothing
+            } else if elements.any(|element| left_alone.takes_command(element, label)) {
+                Reach::LeftAlone
+            } else {
+                Reach::Clear
+            })
+        }
         Act::On(on, _) => lands(on),
     }
 }

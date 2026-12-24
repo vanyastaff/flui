@@ -105,16 +105,15 @@ field. It carries four independent `(rx, ry)` corners and draws three forms:
 - a solid `SrcOver` `draw_drrect` that is not the concentric band, when the inner shape provably
   nests in the outer one (`rrect_strictly_nests`): the outer box's coverage less the inner box's.
   A border whose inner radii are the outer ones less the width, sides inset by different widths
-  and inner corners of their own all take it; a ring that does not nest keeps the tessellated
-  difference.
+  and inner corners of their own all take it; a ring that does not nest is
+  the path of their difference.
 
 A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
-off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart keeps
-the tessellated route (`band_sides_stay_apart`). A ring is its box's coverage less its hole's,
+off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart is drawn as a
+path (`band_sides_stay_apart`). A ring is its box's coverage less its hole's,
 each box drawn as `subpixelShape` describes where it is thinner than a pixel. The instance grows to
 148 bytes for the hole's insets and radii and the stroke's width. The stroke of an inverted box,
-and a stroke whose width grid fitting or the cast to `f32` takes to zero, keep the tessellated
-route, as does every other ring and stroke; the stroke of a box with a coordinate that is not
+and a stroke whose width grid fitting or the cast to `f32` takes to zero, are drawn as paths, as is every other ring and stroke; the stroke of a box with a coordinate that is not
 finite draws nothing, as its fill does. Shadows keep their own pipeline
 ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)).
 A circle or oval is a rounded box whose radius is half its side and draws through the same
@@ -200,8 +199,8 @@ fails the stroke.
   `an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour` read the corner
   field back through the fill, the clip, a gradient and a stroke, on corners up to 31:1;
   `elliptical_strokes_and_nested_rings_draw_as_one_instance` and
-  `draws_an_elliptical_instance_cannot_draw_keep_their_routes` hold which strokes and rings leave
-  the tessellated route.
+  `draws_an_elliptical_instance_cannot_draw_keep_their_routes` hold which strokes and rings are
+  one instance and which a path.
 - `several_rounded_clips_in_a_frame_cut_at_their_own_corners`
   (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back three clipped cards a frame
   against their contours and counts the masks: none for a rounded rectangle the table names,

@@ -1,6 +1,6 @@
 //! Which lines of the project its tests ran (`flui test --coverage`).
 //!
-//! The project's own crates are built to count ([`instrumented`]), each test's process adds its
+//! The project's own crates are built to count ([`Role::CountingLines`]), each test's process adds its
 //! counts to a file as it ends, and the toolchain's LLVM reads them. What a build without tests
 //! leaves out is not the app's, so it is left out here too ([`AppSources`]): a test runs its own lines
 //! always.
@@ -17,13 +17,13 @@ use serde_json::json;
 
 use super::CoverageReport;
 use super::app_sources::AppSources;
-use super::instrumented::{COUNTS, StandIn};
+use super::counts::{Counts, counts_nothing, llvm_profdata, llvm_tool, run};
+use super::instrumentation::Instrumentation;
 use super::programs::{Build, Program, Project};
 
-use crate::build::util::environment::rust_sysroot;
-use crate::error::{CliError, CliResult, ResultExt};
+use crate::compiler_stand_in::{Role, StandIn};
+use crate::error::{CliResult, ResultExt};
 use crate::interrupt::Stop;
-use crate::process_tree::{End, follow};
 use crate::runner::CargoCommand;
 use crate::ui;
 use crate::watch::canonical_or_given;
@@ -40,11 +40,7 @@ pub(super) struct Coverage<'a> {
     project: &'a Project,
     stand_in: StandIn,
     tools: Tools,
-    /// Holds what is not kept, the counts of the tests among it.
-    scratch: tempfile::TempDir,
-    /// The directory the tests write their counts to, and the names of the files there.
-    counts: PathBuf,
-    count_files: String,
+    counts: Counts,
     /// Where the report is written.
     file: PathBuf,
 }
@@ -78,43 +74,36 @@ impl<'a> Coverage<'a> {
         };
         super::remove_earlier(&file)?;
         let tools = Tools::try_of(project)?;
-        let scratch = std::fs::create_dir_all(&directory)
-            .and_then(|()| {
-                tempfile::Builder::new()
-                    .prefix("counts-")
-                    .tempdir_in(&directory)
-            })
-            .context("failed to create a directory")?;
-        let counts = scratch.path().join("counts");
-        std::fs::create_dir(&counts).context("failed to create a directory")?;
-        // Several processes of one program share a file, which each adds its counts to as it ends:
-        // `%m` is the program, and one of eight files is taken by the process's number.
-        let count_files = counts.join("%8m.profraw");
-        let count_files = count_files.to_str().map(str::to_owned);
-        let stand_in = StandIn::try_new(project.directory(), &directory)
+        let counts = Counts::try_in(&directory)?;
+        let stand_in = StandIn::try_new(Role::CountingLines, project.directory(), &directory)
             .context("failed to have the compiler count lines")?;
         Ok(Self {
             project,
             stand_in,
             tools,
-            scratch,
             counts,
-            count_files: count_files.ok_or_else(|| {
-                let name = directory.display();
-                CliError::command_failed(format!("the path {name} is not Unicode"), None)
-            })?,
             file,
         })
     }
+}
 
-    /// `cargo`, a `cargo test`, whose programs count the lines of the project they run.
-    pub(super) fn counted(&self, cargo: CargoCommand) -> CargoCommand {
-        self.stand_in.compiles_for(cargo)
+impl Instrumentation for Coverage<'_> {
+    /// What cargo starts itself writes no counts: a build script is no test, and of the lines a
+    /// documentation example runs only some would be told, since rustdoc compiles the example, and
+    /// what it takes in of the library, without them.
+    fn counted(&self, cargo: CargoCommand) -> CargoCommand {
+        // A library compiled for a link that optimizes it holds no object to read its lines from.
+        let cargo = ["dev", "test", "release"]
+            .into_iter()
+            .fold(cargo, |cargo, profile| {
+                let configuration = format!("profile.{profile}.lto=false");
+                cargo.arg("--config").arg(configuration)
+            });
+        counts_nothing(self.stand_in.compiles_for(cargo))
     }
 
-    /// Has the tests of `program` write down what they count.
-    pub(super) fn count(&self, program: &mut Program) {
-        program.set_variable(COUNTS, &self.count_files);
+    fn count(&self, program: &mut Program) {
+        self.counts.take_from(program);
     }
 
     /// Writes the report of what the programs of `build` counted, and tells of it. Nothing where
@@ -124,21 +113,12 @@ impl<'a> Coverage<'a> {
     ///
     /// What the tools answered, the file that cannot be written, and [`CliError::Interrupted`] once
     /// `stop` says so.
-    pub(super) fn report(&self, build: &Build, stop: &Stop) -> CliResult<()> {
-        let mut counts = std::fs::read_dir(&self.counts).context("failed to read the counts")?;
-        if counts.next().is_none() {
+    fn report(&self, build: &Build, stop: &Stop) -> CliResult<()> {
+        let Some(merged) = self.counts.merged(&self.tools.merge, stop)? else {
             return Ok(());
-        }
-        let merged = self.scratch.path().join("merged.profdata");
-        let mut merge = Command::new(&self.tools.merge);
-        // One program that was stopped as it wrote leaves a file that holds nothing.
-        merge
-            .args(["merge", "--sparse", "--failure-mode=all", "--output"])
-            .arg(&merged)
-            .arg(&self.counts);
-        run(merge, stop)?;
+        };
         // The names may be more than one command holds.
-        let objects = self.scratch.path().join("objects.txt");
+        let objects = self.counts.scratch().join("objects.txt");
         self.name_objects(build, &objects)
             .context("failed to read what the tests were built of")?;
         let mut named = std::ffi::OsString::from("@");
@@ -164,7 +144,9 @@ impl<'a> Coverage<'a> {
         ui::emit("test.coverage", &lines.told(&self.file));
         Ok(ui::note(lines.title(), lines.summary(&self.file))?)
     }
+}
 
+impl Coverage<'_> {
     /// Writes to `file` the arguments that name what tells where the project's lines are: the
     /// programs the tests are and start, and the objects of the project's libraries. A linker takes
     /// only the objects something refers to, so the programs alone hide a module that no test comes
@@ -178,7 +160,7 @@ impl<'a> Coverage<'a> {
         };
         build.run_by_the_tests().for_each(&mut name);
         for (at, library) in self.project.libraries(build).into_iter().enumerate() {
-            let directory = self.scratch.path().join(format!("library-{at}"));
+            let directory = self.counts.scratch().join(format!("library-{at}"));
             std::fs::create_dir(&directory)?;
             for object in objects_of(library, &directory)? {
                 name(&object);
@@ -222,27 +204,9 @@ fn quoted(path: &Path) -> Vec<u8> {
 
 impl Tools {
     fn try_of(project: &Project) -> CliResult<Self> {
-        let sysroot = rust_sysroot(project.directory())?;
-        let beside = sysroot.join("lib/rustlib").join(project.host()).join("bin");
-        let find = |variable: &str, name: &str| {
-            if let Some(named) = std::env::var_os(variable) {
-                return Ok(PathBuf::from(named));
-            }
-            let tool = beside.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-            if tool.is_file() {
-                return Ok(tool);
-            }
-            Err(CliError::ToolNotFound {
-                tool: name.to_owned(),
-                suggestion: format!(
-                    "`rustup component add llvm-tools` in the project adds the one of its \
-                     toolchain, and `{variable}` names another"
-                ),
-            })
-        };
         Ok(Self {
-            merge: find("LLVM_PROFDATA", "llvm-profdata")?,
-            export: find("LLVM_COV", "llvm-cov")?,
+            merge: llvm_profdata(project)?,
+            export: llvm_tool(project, "LLVM_COV", "llvm-cov")?,
         })
     }
 }
@@ -424,25 +388,6 @@ fn percent(part: usize, whole: usize) -> String {
     // Wide enough for any count: `usize` has 32 bits on some machines.
     let tenths = part as u128 * 1000 / whole.max(1) as u128;
     format!("{}.{}%", tenths / 10, tenths % 10)
-}
-
-/// What `tool` printed, which runs until `stop`.
-fn run(tool: Command, stop: &Stop) -> CliResult<String> {
-    ui::debug(format!("running: {tool:?}"));
-    let name = tool.get_program().to_string_lossy().into_owned();
-    let mut printed = Vec::new();
-    let end = follow(tool, None, stop, |chunk| printed.extend_from_slice(chunk))
-        .with_context(|| format!("failed to start {name}"))?;
-    let printed = String::from_utf8_lossy(&printed);
-    match end {
-        End::Ended(status) if status.success() => Ok(printed.into_owned()),
-        End::Ended(status) => {
-            let said = printed.trim();
-            let failure = format!("{name} did not read what the tests counted: {said}");
-            Err(CliError::command_failed(failure, status.code()))
-        }
-        End::Interrupted | End::OverTime => Err(CliError::Interrupted),
-    }
 }
 
 #[cfg(test)]

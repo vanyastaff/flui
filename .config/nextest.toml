@@ -183,7 +183,7 @@ priority = 100
 test-group = 'trybuild'
 
 [[profile.default.overrides]]
-filter = '(binary_id(flui-cli::cli_it) & test(/^cli_(create::generated|test_coverage::counted)_/)) | (binary_id(flui::facade_it) & test(/^facade_consumer::/)) | (binary_id(flui-cli::bin/flui) & test(=build::tests::ios_artifacts::ios_cargo_artifact_fixtures))'
+filter = '(binary_id(flui-cli::cli_it) & test(/^cli_(create::generated|test_coverage::counted|build_pgo::trained)_/)) | (binary_id(flui::facade_it) & test(/^facade_consumer::/)) | (binary_id(flui-cli::bin/flui) & test(=build::tests::ios_artifacts::ios_cargo_artifact_fixtures))'
 slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'

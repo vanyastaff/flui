@@ -822,6 +822,25 @@ impl SemanticsConfiguration {
         self.attributes.hint.as_deref()
     }
 
+    /// Names the node when it is published as a group and nothing else names
+    /// it: no label of its own or of the content merged into it, and no node
+    /// labelling it. A name the content gives always wins, so the two are
+    /// never read out together.
+    ///
+    /// For a widget that groups content it did not write and knows what that
+    /// content is called, as a list row does. An empty name is no name.
+    pub fn set_fallback_label(&mut self, label: impl AsRef<str>) {
+        let label = label.as_ref();
+        self.attributes.rare_mut().fallback_label = (!label.is_empty()).then(|| label.into());
+        self.mark_annotated();
+    }
+
+    /// Returns the name the node has when nothing else names it.
+    #[inline]
+    pub fn fallback_label(&self) -> Option<&str> {
+        self.attributes.rare().fallback_label.as_deref()
+    }
+
     /// Sets the tooltip.
     pub fn set_tooltip(&mut self, tooltip: impl AsRef<str>) {
         self.attributes.rare_mut().tooltip = Some(SmolStr::new(tooltip));
@@ -1736,6 +1755,7 @@ impl SemanticsConfiguration {
             numeric_range,
             tooltip: _,
             placeholder: _,
+            fallback_label: _,
             keyboard_shortcut: _,
             language: _,
             url: _,
@@ -2008,6 +2028,7 @@ impl SemanticsConfiguration {
                 numeric_range,
                 tooltip,
                 placeholder,
+                fallback_label,
                 keyboard_shortcut,
                 language,
                 url,
@@ -2051,6 +2072,7 @@ impl SemanticsConfiguration {
             keep(&mut mine.numeric_range, numeric_range.as_ref());
             keep(&mut mine.tooltip, tooltip.as_ref());
             keep(&mut mine.placeholder, placeholder.as_ref());
+            keep(&mut mine.fallback_label, fallback_label.as_ref());
             keep(&mut mine.keyboard_shortcut, keyboard_shortcut.as_ref());
             keep(&mut mine.language, language.as_ref());
             keep(&mut mine.url, url.as_ref());

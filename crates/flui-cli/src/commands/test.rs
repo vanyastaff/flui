@@ -3,11 +3,12 @@
 
 mod app_sources;
 mod built_of;
+mod counts;
 mod coverage;
 mod harness_args;
 mod harness_report;
 mod host_runner;
-mod instrumented;
+mod instrumentation;
 mod junit;
 mod last_failed;
 mod narration;
@@ -17,6 +18,7 @@ mod pool;
 mod programs;
 mod run;
 mod sources;
+mod training;
 mod up_to_date;
 mod watch;
 
@@ -34,6 +36,7 @@ use console::style;
 use coverage::Coverage;
 use harness_args::HarnessArgs;
 use harness_report::Totals;
+use instrumentation::Instrumentation;
 use last_failed::TestName;
 use programs::{Project, Scope};
 use run::Run;
@@ -41,8 +44,8 @@ use serde::Serialize;
 use serde_json::json;
 use up_to_date::UpToDate;
 
-pub(crate) use instrumented::stand_in_for_the_compiler;
 pub(crate) use programs::{COLLECT_VARIABLE, collect};
+pub(crate) use training::{Lesson, train};
 
 /// The variable that names the root a scenario tester writes the capture of a failed step under
 /// (ADR-0406 §2).
@@ -186,7 +189,9 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
     let of = Of {
         project: &project,
         revision: revision.as_ref(),
-        coverage: coverage.as_ref(),
+        instrumentation: coverage
+            .as_ref()
+            .map(|coverage| -> &dyn Instrumentation { coverage }),
     };
     let told = request.run(of, &Stop::default(), None);
     match &told.end {
@@ -235,8 +240,8 @@ struct Of<'a> {
     project: &'a Project,
     /// What its tree is at.
     revision: Option<&'a Revision>,
-    /// What reports the lines the tests run.
-    coverage: Option<&'a Coverage<'a>>,
+    /// What the tests count while they run.
+    instrumentation: Option<&'a dyn Instrumentation>,
 }
 
 /// What came of one run.
@@ -255,7 +260,7 @@ impl Request<'_> {
         let Of {
             project,
             revision,
-            coverage,
+            instrumentation,
         } = of;
         let options = self.options;
         // A root the caller set wins; otherwise the root is the project's, named for its commit.
@@ -278,8 +283,8 @@ impl Request<'_> {
             if options.capture {
                 cargo = cargo.env(CAPTURE_EVERY, "1");
             }
-            match coverage {
-                Some(coverage) => coverage.counted(cargo),
+            match instrumentation {
+                Some(instrumentation) => instrumentation.counted(cargo),
                 None => cargo,
             }
         };
@@ -288,8 +293,8 @@ impl Request<'_> {
         if let Some(up_to_date) = up_to_date {
             run = run.after(up_to_date);
         }
-        if let Some(coverage) = coverage {
-            run = run.reporting_to(coverage);
+        if let Some(instrumentation) = instrumentation {
+            run = run.counting(instrumentation);
         }
         let mut end = run.execute(self.scope, &cargo);
         if let Some(file) = &options.junit

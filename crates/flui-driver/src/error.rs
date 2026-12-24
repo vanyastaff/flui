@@ -184,12 +184,13 @@ pub enum Error {
         /// Whether the same call can succeed later.
         retry: Retry,
     },
-    /// A strict locator matched more than one element.
+    /// A strict locator matched more than one element, or an element offers two commands of the label
+    /// asked for.
     #[error("ambiguous: {message}")]
     Ambiguous {
         /// For people.
         message: String,
-        /// The first ten matches, as outline lines.
+        /// The first ten elements matched, as outline lines; none of a command.
         candidates: Vec<String>,
         /// Whether the same call can succeed later.
         retry: Retry,

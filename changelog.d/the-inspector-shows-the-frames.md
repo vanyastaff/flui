@@ -4,7 +4,7 @@
   frames took longer than the display shows one, and which an input led to. A click on a frame, or the
   arrow keys, tells the inputs that led to it, what came of the gestures, and the code of the app that
   ran, by file and line.
-- **`flui-protocol`** (0.72): `FrameEvent::work` says what a frame took on the UI thread,
+- **`flui-protocol`** (0.73): `FrameEvent::work` says what a frame took on the UI thread,
   `FrameEvent::inputs` and `FrameEvent::trail` which entries of the input journal and of the app's
   trail led to it, and `FrameEvent::time_us` is filled. `TrailParams::until` reads such a part of the
   trail alone, and `TrailParams::window` leaves out what ran in other windows.

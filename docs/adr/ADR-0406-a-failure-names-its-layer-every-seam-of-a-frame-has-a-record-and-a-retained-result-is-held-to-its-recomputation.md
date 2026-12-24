@@ -1,6 +1,8 @@
 # ADR-0406: A failure names its layer: every seam of a frame has a record, and a retained result is held to its recomputation
 
 - **Status:** Accepted (2026-11-30)
+- **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for §4 only where it names `check_predictions`
 - **Date:** 2026-11-30
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   (the tester and `Frame` this record adds reads and one verb to, and the renderer seam of its §6,

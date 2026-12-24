@@ -1013,6 +1013,58 @@ fn descendant_reveal_snapshots_preserve_identity_failure_and_recovery() {
     );
 }
 
+/// A group is not named by what is in it, so one whose maker knows what its content is called has a
+/// fallback; it is published where nothing else names the group, and nowhere but on a group.
+#[test]
+fn a_group_is_named_by_its_fallback_where_nothing_else_names_it() {
+    use flui_semantics::{
+        SemanticsAnchor, SemanticsConfiguration, SemanticsRelation, SemanticsRole,
+    };
+
+    let title = SemanticsAnchor::new();
+    let (mut owner, received) = recording_owner();
+    let root = owner.insert(node(0, "root"));
+    let mut heading = node(1, "Contacts");
+    heading.config_mut().add_anchor(title.clone());
+    let heading = owner.insert(heading);
+    owner.add_child(root, heading);
+
+    let mut row = |index: usize, configure: &dyn Fn(&mut SemanticsConfiguration)| {
+        let mut row = SemanticsNode::new().with_source_render_id(RenderId::new(index + 1));
+        let id = row.accessibility_id().expect("it has a source");
+        row.config_mut().set_role(SemanticsRole::Group);
+        row.config_mut().set_fallback_label("Alice");
+        configure(row.config_mut());
+        let row = owner.insert(row);
+        owner.add_child(root, row);
+        accesskit::NodeId(id.as_u64())
+    };
+    let unnamed = row(2, &|_| {});
+    let named = row(3, &|config| config.set_label("Alice Smith"));
+    let labelled = row(4, &|config| {
+        config.add_relation(SemanticsRelation::LabelledBy, title.clone());
+    });
+    let button = row(5, &|config| config.set_role(SemanticsRole::Button));
+    let emptied = row(6, &|config| config.set_fallback_label(""));
+    owner.set_root(Some(root));
+    owner.flush();
+
+    let update = received.borrow()[0].clone();
+    let label = |id: accesskit::NodeId| {
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(of, _)| *of == id)
+            .expect("the node is published");
+        node.label().map(str::to_owned)
+    };
+    assert_eq!(label(unnamed).as_deref(), Some("Alice"));
+    assert_eq!(label(named).as_deref(), Some("Alice Smith"));
+    assert_eq!(label(labelled), None, "its name is the heading's");
+    assert_eq!(label(button), None, "a button is named by its content");
+    assert_eq!(label(emptied), None);
+}
+
 /// A relation resolves to the published node declaring its anchor, on the full
 /// path and incrementally: when the target remounts under a new identity while
 /// its source is unchanged, the source is republished pointing at the new

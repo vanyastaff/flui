@@ -54,6 +54,7 @@ mod app_id;
 mod app_store;
 mod build;
 mod commands;
+mod compiler_stand_in;
 mod config;
 mod declarations;
 mod dep_info;
@@ -338,6 +339,12 @@ enum Commands {
         /// Build in release mode (optimized)
         #[arg(short, long)]
         release: bool,
+
+        /// Desktops: run the application's tests and have the compiler optimize the
+        /// application for the way they went (profile-guided optimization). Takes
+        /// about twice as long as `--release` alone
+        #[arg(long, requires = "release", conflicts_with_all = ["universal", "dry_run"])]
+        pgo: bool,
 
         /// Output directory
         #[arg(short, long)]
@@ -968,8 +975,8 @@ fn main() {
         commands::run::image_compile::wrap(std::path::Path::new(&record));
     }
 
-    // `flui test --coverage` names this program the compiler of the project's own crates.
-    commands::test::stand_in_for_the_compiler();
+    // `flui test --coverage` and `flui build --pgo` name this program the compiler.
+    compiler_stand_in::stand_in_for_the_compiler();
 
     // `flui test` names this program the runner of the test programs cargo starts.
     if let Some(starts) = std::env::var_os(commands::test::COLLECT_VARIABLE) {
@@ -1128,6 +1135,7 @@ fn main() {
         Commands::Build {
             platform,
             release,
+            pgo,
             output,
             universal,
             unit,
@@ -1145,6 +1153,7 @@ fn main() {
             platform,
             commands::build::BuildOptions {
                 release,
+                pgo,
                 universal,
                 library,
                 simulator,

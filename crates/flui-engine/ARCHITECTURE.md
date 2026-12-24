@@ -677,7 +677,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
   (`RectInstance::rect`, `RectInstance::rounded_rect_corners`). A carrier that draws between
   pixels takes the `NotSnapped` that sent it there: off the grid, an axis thinner than a pixel by
   more than `THIN_SLACK`, or a shape with no axis-parallel edge. One that serves both takes the
-  `Result` (`ImageQuad::try_new`, `Tessellator::tessellate_drrect`). `Paint::anti_alias` selects
+  `Result` (`ImageQuad::try_new`, `ring_path`). `Paint::anti_alias` selects
   only the aliased flag.
 - **A ring fits both edges** through `fit_ring`; a side whose two edges land on one boundary
   takes one pixel inward. `fit_hairline` gives an axis-parallel hairline the row or column that
@@ -856,12 +856,10 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   drawn one pixel wide about its centre line and scaled by its width (`bandCoverage`); each side
   so drawn reaches a pixel either way, so `bands.rs` (`band_sides_stay_apart`) keeps an instance
   only where the box is at least `2 + width` device pixels across, and sends a narrower one to the
-  tessellated route. That route draws the band a pixel wide at the alpha of its width
-  (ADR-0454 §5), and where the widened stroke folds over itself its triangles blend more than
-  once: its sums miss by up to 29% with the phase. Readbacks against the exact area in each
-  pixel are in `tests/thin_shape_coverage.rs`
+  tiles of its contour, which cover the area at any width (ADR-0520). Readbacks against the exact
+  area in each pixel are in `tests/thin_shape_coverage.rs`
   (`a_rectangle_thinner_than_a_pixel_covers_its_area`, `a_band_thinner_than_a_pixel_covers_its_area`,
-  `a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route`,
+  `a_band_whose_sides_meet_covers_its_area`,
   `a_circle_or_oval_thinner_than_a_pixel_covers_its_area`,
   `a_shape_one_to_two_pixels_across_covers_its_area`,
   `a_shaded_fill_thinner_than_a_pixel_covers_its_area`); the route:
@@ -899,9 +897,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   by its type; `gradient_rule` (valid radial circles and sweep angles) passes before any route draws it
   ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md);
   `gradient_rrect_keeps_per_corner_radii`). A shader on a path, and on every closed form the
-  rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`),
-  tessellates in local space and draws one instance over the mesh
-  (`DrawBatcher::draw_shaded_tessellation`, `GradientRun::mesh`); the `path_*` and `shape_*` rows
+  rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`), is
+  tessellated in local space as a path and draws one instance over the mesh
+  (`DrawBatcher::draw_shaded_path`, `GradientRun::mesh`); the `path_*` and `shape_*` rows
   of `gradients_read_back_as_specified` read each.
 - **The blend mode chooses the pipeline.** `GradientPipelines` caches one pipeline per
   `(GradientKind, BlendKey, Samples)`, and the shape's `PipelineVariants` one per
@@ -977,18 +975,18 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`elliptical_corners_are_ellipse_quarters_under_any_affine`). `draw_rrect` takes every finite
   rounded rectangle this way, and `draw_path` every path made as one and a superellipse path
   whose corners are circular and at most half the shorter side (`is_direct_circular_box`). A
-  solid `SrcOver` stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a
+  solid `SrcOver` stroke of a rectangle or a rounded one, or `draw_drrect` ring, is one instance too: a
   concentric band on circular corners a `RectInstance` (`bands.rs`), any other stroke on corners
   all rounded or under a round join, and any other ring whose inner shape nests in the outer one,
   an `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
   (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Another solid fill is tiles of its
-  contour (below); other strokes and paints keep tessellation
+  contour and another solid stroke tiles of its outline (below); other paints keep tessellation
   (`rounded_rect_route_quality`,
   `a_path_of_radii_past_its_sides_draws_the_fitted_shape`).
 - **A solid fill of a path is tiles of its contour, covered by area at one sample**
   ([ADR-0512](../../docs/adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
   `DrawBatcher::draw_path` gives an anti-aliased solid fill in a mode `PipelineKey::for_tiles` has
-  a key for to `FillTiler` (`record/path_tiles.rs`), unless its paint sets `Paint::shares_edges`.
+  a key for to `PathTiler` (`record/path_tiles.rs`), unless its paint sets `Paint::shares_edges`.
   The fill is cut once for its fill rule, its scale of two and its commands from the start of its
   first contour (`ShapeFrom`, `record/path_cache.rs`): a tile of four units lists the pieces of
   the contour within its reach and the winding of the reach's corner, and the fragment stage of
@@ -998,13 +996,25 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   each other under one scissor and one clip are one draw. A fill with no area, past a grid's
   bounds or a sheet's, or under a transform that leans its axes past 30 degrees is drawn from
   triangles (`path_tiles_readback.rs`; `a_shape_has_one_set_of_tiles_wherever_it_starts`).
-- **The fills of a frame are tiles while their pieces cost less than a four-sample pass**
+- **A solid stroke is the tiles of its outline**
+  ([ADR-0520](../../docs/adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
+  `StrokeOutliner` (`record/path_tiles/stroke.rs`) cuts the dashes and makes the outline in tile space, from the start of the path's first
+  contour. The outline (`path_tiles/stroke/expand.rs`) winds the same way round every part of the
+  stroke, by the crossings of the contour's normals where it turns tighter than half the width, and is
+  filled by the non-zero rule: a crossing, a join and overlapping caps cover once with no depth step,
+  and a circle stroked wider than itself has no hole. A stroke keeps its true width below a pixel. A ring no instance draws is a path whose hole
+  runs against its box (`rings.rs`). A stroked circle, oval or arc, and a dashed,
+  bevelled or blended stroke of a rectangle, is `DrawBatcher::draw_path` of the shape's path. A
+  stroke that is shaded, aliased, shares its edges or blends in another mode is still `lyon`'s, with
+  ADR-0454 §5 and ADR-0481 (`stroke_tiles_readback.rs`, `single_coverage_stroke_readback.rs`).
+- **The fills and strokes of a frame are tiles while their pieces cost less than a four-sample pass**
   ([ADR-0515](../../docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)).
   `DrawBatcher::settle_fills` (`record/batches/frame_fills.rs`) adds up the pieces of the recorded
   frame's tiles before its runs are joined, and past a piece for each twenty pixels of the
   passes the fills would open (`EdgePolicy::price`) makes each run of tiles a run of the triangles their
   cache entries hold beside them (`PathCache::cut_tile_mesh`). A recording kept between frames holds
-  the tiles, and each frame decides (`frame_fills_readback.rs`).
+  the tiles, and each frame decides. One stroke that may be thinner than half a pixel keeps its frame
+  tiles, since four samples would lose it (`frame_fills_readback.rs`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
   batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment
@@ -1048,8 +1058,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`a_scene_larger_than_the_cache_keeps_hitting_on_what_it_holds`,
   `a_new_scene_takes_the_entries_the_old_one_left`). Draws of several windows each advance the
   tick, so windows that overflow the cache only together still evict each other's paths.
-- **Dashes follow contours.** `DashCut::cut` splits curves at the dash's ends so lyon strokes the
-  curve itself at the stroke's tolerance in one call: a closed contour includes its closing edge,
+- **Dashes follow contours.** `DashCut::cut` splits curves at the dash's ends, so the outline of a
+  dash, or lyon in one call, follows the curve itself at the stroke's tolerance: a closed contour
+  includes its closing edge,
   each contour restarts the pattern at `phase`, a zero-length dash draws a dot under a round or
   square cap, a zero-length gap keeps the subpath continuous, and a dash spanning or meeting a
   closed contour's start is joined, not capped (`dashed_closed_contour_has_its_closing_edge`,

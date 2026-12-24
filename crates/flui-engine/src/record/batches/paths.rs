@@ -41,8 +41,7 @@ impl DrawBatcher {
     ///
     /// Undashed `SrcOver` solid lines batch into `segment.rect_batch` as an oriented
     /// SDF quad (`rect_instanced.wgsl`), giving ~1-device-pixel L2-gradient antialiasing
-    /// at any angle without tessellation. Gradient-shaded, dashed, and non-`SrcOver`
-    /// lines route through `lyon` stroke tessellation.
+    /// at any angle. Any other line is a path of one segment ([`Self::draw_path`]).
     pub(crate) fn draw_line(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -61,32 +60,8 @@ impl DrawBatcher {
             return;
         }
 
-        if let Some(filter) = paint.mask_filter {
-            self.prime_tessellator_scale(state);
-            if let Some(sigma) = device_mask_sigma(state, filter) {
-                match self.tessellator.tessellate_line(p1, p2, paint) {
-                    Ok((vertices, indices)) => Self::divert_path_shadow(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PathShadowStyle {
-                            sigma,
-                            offset: [0.0, 0.0],
-                            color: paint.color.to_rgba_f32_array(),
-                            blur_style: filter.style(),
-                            blend_mode: paint.blend_mode,
-                        },
-                    ),
-                    Err(e) => {
-                        tracing::error!("DrawBatcher::line: tessellation failed: {}", e);
-                    }
-                }
-            }
-            return;
-        }
-
-        if paint.blend_mode == BlendMode::SrcOver
+        if paint.mask_filter.is_none()
+            && paint.blend_mode == BlendMode::SrcOver
             && !paint.has_shader()
             && paint.dash_pattern.is_none()
             && Self::try_draw_sdf_line(target, state, p1, p2, paint)
@@ -94,52 +69,18 @@ impl DrawBatcher {
             return;
         }
 
-        self.prime_tessellator_scale(state);
-        // A line is always stroked whatever `paint.style` holds, and a
-        // tessellated line thinner than a pixel follows the stroke rule
-        // (ADR-0454 §5).
-        let stroke_cow: std::borrow::Cow<'_, Paint> = if paint.style == PaintStyle::Stroke {
+        // A line is always stroked whatever `paint.style` holds.
+        let stroke: std::borrow::Cow<'_, Paint> = if paint.style == PaintStyle::Stroke {
             std::borrow::Cow::Borrowed(paint)
         } else {
-            let mut p = paint.clone();
-            p.style = PaintStyle::Stroke;
-            std::borrow::Cow::Owned(p)
+            let mut stroke = paint.clone();
+            stroke.style = PaintStyle::Stroke;
+            std::borrow::Cow::Owned(stroke)
         };
-        let paint_cow = effective_stroke_paint(stroke_cow.as_ref(), state);
-        let paint = paint_cow.as_ref();
-        if Self::shades_with_gradient_pipeline(paint) {
-            let tessellated = self.tessellator.tessellate_line(p1, p2, paint);
-            Self::draw_shaded_tessellation(
-                &mut self.scratch_positions,
-                target,
-                state,
-                tessellated,
-                paint,
-                "line",
-            );
-            return;
-        }
-        match self.tessellator.tessellate_line(p1, p2, paint) {
-            Ok((vertices, indices)) => {
-                #[cfg(debug_assertions)]
-                tracing::trace!(
-                    "DrawBatcher::line: {} vertices, {} indices",
-                    vertices.len(),
-                    indices.len()
-                );
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(paint),
-                    Self::classify_stroke_coverage(paint, state),
-                );
-            }
-            Err(e) => {
-                tracing::error!("DrawBatcher::line: tessellation failed: {}", e);
-            }
-        }
+        let mut line = Path::new();
+        line.move_to(p1);
+        line.line_to(p2);
+        self.draw_path(target, state, &line, &stroke);
     }
 
     /// Record a drop shadow for `path`: `sigma = elevation` and an offset of
@@ -985,17 +926,17 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a filled or stroked path: a solid fill as tiles of its contour,
-    /// any other from the per-frame tessellation cache.
+    /// Record a filled or stroked path: a solid one as tiles of its
+    /// contour or its outline, any other from the per-frame tessellation cache.
     ///
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
     ///    A gradient or solid shader then takes `draw_shaded_path` instead.
-    /// 2. A solid anti-aliased fill in a mode [`PipelineKey::for_tiles`] has a
+    /// 2. A solid anti-aliased path in a mode [`PipelineKey::for_tiles`] has a
     ///    key for, whose paint does not share its edges, is an instance of
-    ///    its tiles (`draw_fill_as_tiles`, ADR-0512). What the tiles refuse
-    ///    goes on.
+    ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
+    ///    refuse goes on.
     /// 3. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
     ///    positions with the *current* `paint.color`, then submit. A dashed
     ///    stroke is cached under its pattern.
@@ -1106,6 +1047,20 @@ impl DrawBatcher {
             return;
         }
 
+        // A solid anti-aliased path is drawn as tiles at one sample, a stroke as
+        // the tiles of its outline (ADR-0520), unless its paint asks for edges
+        // without seams (`Paint::shares_edges`), under a blend mode its coverage
+        // folds into (ADR-0512). What the tiles refuse is drawn from triangles
+        // below.
+        if paint.anti_alias
+            && !paint.shares_edges
+            && !Self::shades_with_gradient_pipeline(paint)
+            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode)
+            && self.draw_as_tiles(target, state, path, paint, key)
+        {
+            return;
+        }
+
         // A tessellated stroke thinner than a pixel draws at the hairline's
         // width with its alpha scaled, or at its true width (ADR-0454 §5).
         let paint_cow = effective_stroke_paint(paint, state);
@@ -1113,19 +1068,6 @@ impl DrawBatcher {
 
         if Self::shades_with_gradient_pipeline(paint) {
             self.draw_shaded_path(target, state, path, paint, max_scale);
-            return;
-        }
-
-        // A solid anti-aliased fill is drawn as tiles at one sample, unless its
-        // paint asks for edges without seams (`Paint::shares_edges`), under a
-        // blend mode its coverage folds into (ADR-0512). What the tiles
-        // refuse is drawn from triangles below.
-        if paint.style == PaintStyle::Fill
-            && paint.anti_alias
-            && !paint.shares_edges
-            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode)
-            && self.draw_fill_as_tiles(target, state, path, paint, key)
-        {
             return;
         }
 
@@ -1247,12 +1189,12 @@ impl DrawBatcher {
         );
     }
 
-    /// Records `path`'s fill as tiles (ADR-0512): one instance of the tiles
+    /// Records `path`, a fill or a stroke, as tiles (ADR-0512): one instance of the tiles
     /// the path cache keeps for the scale of the current transform, drawn
     /// with `pipeline_key`, which blends whatever the paint's alpha, since
-    /// the coverage is in the colour. `false` where the fill is not drawn as
+    /// the coverage is in the colour. `false` where the path is not drawn as
     /// tiles, and nothing was recorded.
-    fn draw_fill_as_tiles(
+    fn draw_as_tiles(
         &mut self,
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -1271,7 +1213,7 @@ impl DrawBatcher {
         let Some(scale) = crate::record::path_tiles::TileScale::of(linear.map(f64::from)) else {
             return false;
         };
-        let Some(tiles) = self.path_cache.tiles(path, scale) else {
+        let Some(tiles) = self.path_cache.tiles(path, paint, scale, state.max_scale()) else {
             return false;
         };
         // The instance takes tile space to device pixels: the path's
@@ -1359,28 +1301,6 @@ impl DrawBatcher {
         Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
         self.path_cache
             .insert(&key, &self.scratch_positions, indices);
-    }
-
-    /// Record a closed-form shape's tessellated fallback in local space through
-    /// `paint`'s gradient shader rather than its solid colour.
-    pub(super) fn draw_shaded_tessellation<'a>(
-        scratch_positions: &mut Vec<[f32; 2]>,
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        tessellated: Result<(&'a [Vertex], &'a [u32]), impl std::fmt::Display>,
-        paint: &Paint,
-        shape: &str,
-    ) {
-        match tessellated {
-            Ok((vertices, indices)) => {
-                scratch_positions.clear();
-                scratch_positions.extend(vertices.iter().map(|v| v.position));
-                Self::draw_shaded_mesh(target, state, scratch_positions, indices, paint);
-            }
-            Err(e) => {
-                tracing::warn!("Failed to tessellate shaded {shape}: {e}");
-            }
-        }
     }
 
     /// Paint local-space triangles with `paint`'s gradient shader; the
@@ -2078,7 +1998,7 @@ mod tests {
             pool: &mut pool,
         };
         let state = GpuStateStack::new();
-        // BlendMode::Plus bypasses `try_draw_sdf_line` and hits `tessellate_line`,
+        // BlendMode::Plus bypasses `try_draw_sdf_line` and goes to `draw_path`,
         // sealing any emitted batch into `draw_order`.
         let mut paint = Paint::stroke(Color::BLUE, 2.0);
         paint.blend_mode = BlendMode::Plus;
@@ -2208,7 +2128,7 @@ mod tests {
         let mut state = GpuStateStack::new();
         state.rotate(0.6);
         state.scale(3.0, 0.5);
-        let stroke = Paint::stroke(Color::RED, 2.0);
+        let stroke = Paint::stroke(Color::RED, 2.0).with_shared_edges(true);
         let mut dashed = stroke.clone();
         dashed.dash_pattern = Some(DashPattern::new(vec![4.0, 2.0], 0.0));
         let mut shaded = Paint::fill(Color::RED);
@@ -2316,7 +2236,7 @@ mod tests {
             path.line_to(Point::new(f64::from(i), f64::from(i % 7)));
         }
         let state = GpuStateStack::new();
-        let paint = Paint::stroke(Color::RED, 1.0);
+        let paint = Paint::stroke(Color::RED, 1.0).with_shared_edges(true);
         let commands = path.commands().len();
 
         let budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);
@@ -2386,7 +2306,7 @@ mod tests {
             Point::new(60.0, -40.0),
             Point::new(90.0, 0.0),
         );
-        let solid = Paint::stroke(Color::RED, 3.0);
+        let solid = Paint::stroke(Color::RED, 3.0).with_shared_edges(true);
         let dashed = |intervals: Vec<f64>| {
             let mut paint = solid.clone();
             paint.dash_pattern = Some(DashPattern::new(intervals, 0.0));

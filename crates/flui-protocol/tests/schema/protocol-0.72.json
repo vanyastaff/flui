@@ -89,6 +89,12 @@
         "action": {
           "$ref": "#/$defs/ActionName"
         },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "snapshot": {
           "$ref": "#/$defs/Snapshot"
         },
@@ -364,6 +370,10 @@
         },
         {
           "const": "show_context_menu",
+          "type": "string"
+        },
+        {
+          "const": "command",
           "type": "string"
         }
       ]
@@ -3441,16 +3451,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "inputs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JournalSpan"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "presented": {
           "type": "boolean"
         },
@@ -3462,28 +3462,8 @@
             "null"
           ]
         },
-        "trail": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TrailSpan"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "window": {
           "$ref": "#/$defs/WindowId"
-        },
-        "work": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FrameWork"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -3583,51 +3563,6 @@
       "required": [
         "frame",
         "ms"
-      ],
-      "type": "object"
-    },
-    "FrameWork": {
-      "properties": {
-        "began_us": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "build_us": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "layout_us": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "paint_us": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "period_us": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "took_us": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "began_us",
-        "took_us",
-        "build_us",
-        "layout_us",
-        "paint_us"
       ],
       "type": "object"
     },
@@ -7977,6 +7912,12 @@
             "null"
           ]
         },
+        "commands": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "description": {
           "type": [
             "string",
@@ -8139,6 +8080,12 @@
             "string",
             "null"
           ]
+        },
+        "commands": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "depth": {
           "format": "uint32",
@@ -10112,14 +10059,6 @@
       "properties": {
         "header": {
           "$ref": "#/$defs/Header"
-        },
-        "recorded_as": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "recording": {
           "$ref": "#/$defs/RecordingNumber"
@@ -13289,49 +13228,8 @@
               "type": "null"
             }
           ]
-        },
-        "until": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TrailEntryId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "window": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WindowId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
-      "type": "object"
-    },
-    "TrailSpan": {
-      "properties": {
-        "since": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TrailEntryId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "until": {
-          "$ref": "#/$defs/TrailEntryId"
-        }
-      },
-      "required": [
-        "until"
-      ],
       "type": "object"
     },
     "TransferFormat": {
@@ -14792,6 +14690,10 @@
           {
             "const": "show_context_menu",
             "type": "string"
+          },
+          {
+            "const": "command",
+            "type": "string"
           }
         ]
       },
@@ -14804,6 +14706,12 @@
     "properties": {
       "action": {
         "$ref": "#/$defs/ActionName"
+      },
+      "command": {
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "element": {
         "$ref": "#/$defs/ElementId"
@@ -15035,6 +14943,10 @@
           },
           {
             "const": "show_context_menu",
+            "type": "string"
+          },
+          {
+            "const": "command",
             "type": "string"
           }
         ]
@@ -15292,6 +15204,12 @@
           "null"
         ]
       },
+      "commands": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "description": {
         "type": [
           "string",
@@ -15501,6 +15419,10 @@
           {
             "const": "show_context_menu",
             "type": "string"
+          },
+          {
+            "const": "command",
+            "type": "string"
           }
         ]
       },
@@ -15550,6 +15472,12 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "depth": {
             "format": "uint32",

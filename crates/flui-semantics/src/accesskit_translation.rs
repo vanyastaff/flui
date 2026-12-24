@@ -8,7 +8,8 @@
 //!
 //! A node has one [`SemanticsRole`] and typed [`States`]
 //! (ADR-0206). [`resolve_role`] maps the role; a node that declares none is
-//! static text when it is named and a plain container otherwise. Conflicting
+//! static text when it is named, a group when it offers custom actions and a
+//! plain container otherwise. Conflicting
 //! roles never reach here: merging settled them
 //! ([`more_specific_role`](crate::configuration::more_specific_role)).
 //!
@@ -27,6 +28,7 @@ use crate::action::{
 use crate::applicability::prohibits_name;
 use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::collection::{Collection, SetSize, SortDirection};
+use crate::configuration::SemanticsConfiguration;
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
 use crate::relation::{SemanticsAnchor, SemanticsRelation};
@@ -68,14 +70,16 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
     bits & action.value() != 0
 }
 
-/// The AccessKit role for one node.
+/// The AccessKit role for one node with these effective `actions`.
 ///
 /// The node's role when it declares one. Otherwise a node that contains a set
 /// whose size is declared (a lazy list's scroll container) is a [`Role::List`]:
 /// the size is read from the nearest ancestor the consumer keeps, and it keeps
 /// no [`Role::GenericContainer`]. A node that carries a label (a plain `Text`,
-/// a labelled `Semantics` wrapper) is a [`Role::Label`] — static text — and a
-/// node with neither becomes [`Role::GenericContainer`], present in the tree
+/// a labelled `Semantics` wrapper) is a [`Role::Label`], static text. One
+/// without a label that offers custom actions is a [`Role::Group`]: on a node
+/// that is looked through nobody is offered anything. A node with none of
+/// these becomes [`Role::GenericContainer`], present in the tree
 /// for structure but making no claim about what it is.
 ///
 /// The distinction is load-bearing at the OS boundary: AccessKit's consumer
@@ -85,7 +89,7 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
 /// a macOS accessibility client, where the counter's two `Text`s were absent from the
 /// `AXUIElement` tree while its button was present.
 #[must_use]
-pub(crate) fn resolve_role(attrs: &SemanticsAttributes) -> Role {
+pub(crate) fn resolve_role(attrs: &SemanticsAttributes, actions: u64) -> Role {
     if let Some(role) = explicit_role(attrs.effective_role()) {
         return role;
     }
@@ -93,15 +97,17 @@ pub(crate) fn resolve_role(attrs: &SemanticsAttributes) -> Role {
     // beneath its regions (ADR-0214 §2 as amended).
     if attrs.text.is_some() || has_label(attrs) {
         Role::Label
+    } else if has_action(actions, SemanticsAction::CustomAction) {
+        Role::Group
     } else {
         Role::GenericContainer
     }
 }
 
-/// Whether assistive technology looks through a node with `attrs` to its
+/// Whether assistive technology looks through a node of `config` to its
 /// children: AccessKit's filter keeps no [`Role::GenericContainer`].
-pub(crate) fn is_transparent_to_readers(attrs: &SemanticsAttributes) -> bool {
-    resolve_role(attrs) == Role::GenericContainer
+pub(crate) fn is_transparent_to_readers(config: &SemanticsConfiguration) -> bool {
+    resolve_role(config.attributes(), config.effective_actions_as_bits()) == Role::GenericContainer
 }
 
 /// The AccessKit role for a [`SemanticsRole`], or `None` when the node
@@ -734,6 +740,8 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         scroll_axis_direction: _,
         scroll_extent_max: _,
         scroll_extent_min: _,
+        // Published by `to_published_node`, once the relations are known.
+        fallback_label: _,
         // Resolved against the anchor index by `to_published_node`.
         anchors: _,
         relations: _,
@@ -746,7 +754,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         // Resolved against the enclosing text's runs by `publish_view`.
         hosted_runs: _,
     } = data.attrs.rare();
-    let role = resolve_role(data.attrs);
+    let role = resolve_role(data.attrs, data.actions);
     let mut node = Node::new(role);
 
     // ARIA 1.2 forbids a name on some text-level roles (a paragraph, code,
@@ -1037,9 +1045,19 @@ pub(crate) fn to_published_node(
     if space != Affine::IDENTITY {
         node.set_transform(space);
     }
-    // Only a root that declares no role and has no name becomes the window.
-    if is_root && data.attrs.role == SemanticsRole::None && node.role() == Role::GenericContainer {
+    // Only a root that declares no role and has no name becomes the window, whatever it offers.
+    let is_nothing_else = matches!(node.role(), Role::GenericContainer | Role::Group);
+    if is_root && data.attrs.role == SemanticsRole::None && is_nothing_else {
         node.set_role(Role::Window);
+    }
+    // A group is not named by what is in it (ARIA 1.2, "name from: author"),
+    // so one that holds presses or commands and has no name says nothing.
+    if node.role() == Role::Group
+        && node.label().is_none()
+        && node.labelled_by().is_empty()
+        && let Some(label) = &data.attrs.rare().fallback_label
+    {
+        node.set_label(label.as_str());
     }
     // The window clips the root anyway, and AccessKit would count the owner's
     // announcer nodes, which have no area, as outside it.
