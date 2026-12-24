@@ -22,7 +22,7 @@ use crate::{
     tests::support::{readback_pixels, try_test_device_and_queue},
 };
 
-const SIZE: u32 = 128;
+pub(super) const SIZE: u32 = 128;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// The samples along each side of a pixel the oracle counts.
@@ -195,19 +195,23 @@ fn share(inside: impl Fn(f64, f64) -> bool, x: u32, y: u32) -> f64 {
 /// How far the red of white-on-clear pixels lies from the share of each
 /// pixel a shape holds.
 #[derive(Debug)]
-struct EdgeError {
+pub(super) struct EdgeError {
     /// The pixels the shape holds a part of.
-    edge_pixels: u32,
+    pub(super) edge_pixels: u32,
     /// The mean over those.
-    mean: f64,
+    pub(super) mean: f64,
     /// The largest of all pixels, and where.
-    worst: f64,
+    pub(super) worst: f64,
     at: (u32, u32),
     /// The pixels farther off than the bound asked about.
-    past: u32,
+    pub(super) past: u32,
 }
 
-fn edge_error(pixels: &[[u8; 4]], inside: impl Fn(f64, f64) -> bool, bound: f64) -> EdgeError {
+pub(super) fn edge_error(
+    pixels: &[[u8; 4]],
+    inside: impl Fn(f64, f64) -> bool,
+    bound: f64,
+) -> EdgeError {
     let mut error = EdgeError {
         edge_pixels: 0,
         mean: 0.0,
@@ -236,7 +240,7 @@ fn edge_error(pixels: &[[u8; 4]], inside: impl Fn(f64, f64) -> bool, bound: f64)
 
 /// A level edge between two rows of the oracle's samples is off by half a
 /// step of the oracle, and eight bits round twice on the way to the target.
-const EXACT: f64 = 0.5 / ORACLE as f64 + 2.0 / 255.0;
+pub(super) const EXACT: f64 = 0.5 / ORACLE as f64 + 2.0 / 255.0;
 
 /// A fill drawn as tiles gives each pixel the share of it the fill covers,
 /// under both fill rules, for straight and curved contours and a contour
@@ -478,7 +482,10 @@ fn a_fill_in_a_four_sample_pass_keeps_its_share_across_the_sides_of_its_tiles() 
     );
     let (work, pixels) = bench.frame(|painter| {
         painter.draw_path(&path, &Paint::fill(Color::WHITE));
-        painter.draw_path(&stroke, &Paint::stroke(Color::rgb(0, 255, 0), 1.5));
+        painter.draw_path(
+            &stroke,
+            &Paint::stroke(Color::rgb(0, 255, 0), 1.5).with_shared_edges(true),
+        );
     });
     assert_eq!(work.multisample_passes, 1, "{work:?}");
     let inside = |x: f64, y: f64| winding(&house, x, y) != 0;
@@ -604,11 +611,11 @@ fn a_fill_is_tiles_under_the_modes_its_coverage_folds_into() {
 }
 
 /// What the tiles do not take is drawn from triangles at four samples: a
-/// stroke, a fill whose paint says it shares edges, and a fill of more pieces
-/// than a sheet holds. The refusal is kept, so the next frame cuts nothing
+/// stroke or a fill whose paint says it shares edges, and a fill of more
+/// pieces than a sheet holds. The refusal is kept, so the next frame cuts nothing
 /// again.
 #[test]
-fn a_stroke_and_a_fill_past_a_sheet_are_drawn_from_triangles() {
+fn a_path_the_tiles_refuse_is_drawn_from_triangles() {
     let Some(mut bench) = Bench::new("path tiles fallback") else {
         return;
     };
@@ -627,7 +634,11 @@ fn a_stroke_and_a_fill_past_a_sheet_are_drawn_from_triangles() {
         .collect();
     let comb = polygon(&comb, PathFillType::NonZero);
     let draws: [(&str, &Path, Paint); 3] = [
-        ("a stroke", &wedge, Paint::stroke(Color::WHITE, 3.0)),
+        (
+            "a stroke that shares edges",
+            &wedge,
+            Paint::stroke(Color::WHITE, 3.0).with_shared_edges(true),
+        ),
         (
             "a fill that shares edges",
             &wedge,

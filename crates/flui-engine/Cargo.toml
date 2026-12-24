@@ -94,6 +94,8 @@ rustc-hash = { workspace = true }
 hashbrown = { workspace = true }
 bytemuck = { workspace = true }
 
+# The outline of a stroke, which its tiles are cut from (`record/path_tiles/stroke.rs`).
+kurbo = { workspace = true }
 # Vector graphics tessellation (`crate::wgpu::tessellator`).
 lyon = { version = "1.0.16" }
 # Named beside `lyon` for its floor: 1.0.23 joins the inner side of a join between edges

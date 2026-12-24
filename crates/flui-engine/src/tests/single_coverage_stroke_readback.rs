@@ -112,7 +112,7 @@ fn self_looping_path() {
 
     // 1. Solid 90-degree crossing.
     let p90 = right_angle_crossing_path();
-    let solid_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0);
+    let solid_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0).with_shared_edges(true);
     let pixels = render_pixels(
         &renderer,
         &scene_from(|c| {
@@ -225,8 +225,9 @@ fn crossing_point_mode_lines() {
     let full = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
 
     // Two crossing segments with Round caps.
-    let paint_round =
-        Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0).with_stroke_cap(StrokeCap::Round);
+    let paint_round = Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0)
+        .with_shared_edges(true)
+        .with_stroke_cap(StrokeCap::Round);
     let two_lines = [
         Point::new(24.0, 64.0),
         Point::new(104.0, 64.0),
@@ -247,8 +248,9 @@ fn crossing_point_mode_lines() {
     assert_eq!(pixel(&pixels, 112, 72)[0], 0, "outside round cap corner");
 
     // Three pairwise-crossing segments with Square caps.
-    let paint_square =
-        Paint::stroke(Color::rgba(0, 255, 0, 128), 16.0).with_stroke_cap(StrokeCap::Square);
+    let paint_square = Paint::stroke(Color::rgba(0, 255, 0, 128), 16.0)
+        .with_shared_edges(true)
+        .with_stroke_cap(StrokeCap::Square);
     let three_lines = [
         Point::new(24.0, 64.0),
         Point::new(104.0, 64.0),
@@ -289,7 +291,7 @@ fn looping_cubic_curve() {
         Point::new(-20.0, 12.0),
         Point::new(104.0, 104.0),
     );
-    let paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 16.0);
+    let paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 16.0).with_shared_edges(true);
     let pixels = render_pixels(
         &renderer,
         &scene_from(|c| {
@@ -343,7 +345,9 @@ fn tight_inner_join_and_overlapping_dash_caps_cover_once() {
     v_turn.line_to(Point::new(96.0, 64.0));
     v_turn.line_to(Point::new(24.0, 74.0));
     for join in [StrokeJoin::Miter, StrokeJoin::Round] {
-        let paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 24.0).with_stroke_join(join);
+        let paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 24.0)
+            .with_shared_edges(true)
+            .with_stroke_join(join);
         let pixels = render_pixels(
             &native,
             &scene_from(|c| {
@@ -373,7 +377,7 @@ fn tight_inner_join_and_overlapping_dash_caps_cover_once() {
     subpixel_path.line_to(Point::new(108.5, 108.5));
     subpixel_path.line_to(Point::new(64.5, 108.5));
     subpixel_path.line_to(Point::new(64.5, 20.5));
-    let subpixel = Paint::stroke(Color::RED, 0.5);
+    let subpixel = Paint::stroke(Color::RED, 0.5).with_shared_edges(true);
     let pixels = render_pixels(
         &native,
         &scene_from(|c| {
@@ -388,7 +392,9 @@ fn tight_inner_join_and_overlapping_dash_caps_cover_once() {
 
     // 3. Opaque BlendMode::Xor self-crossing stroke over opaque blue backdrop.
     let p90 = right_angle_crossing_path();
-    let xor_paint = Paint::stroke(Color::RED, 20.0).with_blend_mode(BlendMode::Xor);
+    let xor_paint = Paint::stroke(Color::RED, 20.0)
+        .with_shared_edges(true)
+        .with_blend_mode(BlendMode::Xor);
     let pixels = render_pixels(
         &native,
         &scene_from(|c| {
@@ -413,8 +419,9 @@ fn tight_inner_join_and_overlapping_dash_caps_cover_once() {
     let mut dash_line = Path::new();
     dash_line.move_to(Point::new(16.0, 64.0));
     dash_line.line_to(Point::new(112.0, 64.0));
-    let mut dash_paint =
-        Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0).with_stroke_cap(StrokeCap::Round);
+    let mut dash_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0)
+        .with_shared_edges(true)
+        .with_stroke_cap(StrokeCap::Round);
     dash_paint.dash_pattern = Some(DashPattern::new(vec![16.0, 4.0], 0.0));
     let pixels = render_pixels(
         &native,
@@ -438,8 +445,9 @@ fn tight_inner_join_and_overlapping_dash_caps_cover_once() {
     // 5. Under an antialiased RRect clip on BOTH dual-source and one-source
     // renderers, exercising `isolation_pass` with `crop.region` viewport bounds.
     let clip_rrect = RRect::from_rect_circular(Rect::from_xywh(12.0, 12.0, 104.0, 104.0), 16.0);
-    let plus_paint =
-        Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0).with_blend_mode(BlendMode::Plus);
+    let plus_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0)
+        .with_shared_edges(true)
+        .with_blend_mode(BlendMode::Plus);
     let clipped_scene = scene_from(|c| {
         c.draw_rect(full, &bg);
         c.save();
@@ -491,8 +499,8 @@ fn two_crossing_translucent_strokes_composite_in_painters_order() {
     blue_loop.line_to(Point::new(80.0, 100.0));
     blue_loop.line_to(Point::new(80.0, 28.0));
 
-    let red_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 16.0);
-    let blue_paint = Paint::stroke(Color::rgba(0, 0, 255, 128), 16.0);
+    let red_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 16.0).with_shared_edges(true);
+    let blue_paint = Paint::stroke(Color::rgba(0, 0, 255, 128), 16.0).with_shared_edges(true);
 
     let pixels = render_pixels(
         &renderer,
@@ -561,9 +569,16 @@ fn opaque_strokes_open_no_extra_pass_and_take_no_depth_attachment() {
 
     // Opaque SrcOver stroke + opaque PointMode::Lines share 1 render pass and 0 depth entries.
     painter.begin_frame().expect("frame begins");
-    painter.draw_path(&p90, &Paint::stroke(Color::RED, 16.0));
+    painter.draw_path(
+        &p90,
+        &Paint::stroke(Color::RED, 16.0).with_shared_edges(true),
+    );
     for &[a, b] in lines.as_chunks::<2>().0 {
-        painter.draw_line(a, b, &Paint::stroke(Color::GREEN, 16.0));
+        painter.draw_line(
+            a,
+            b,
+            &Paint::stroke(Color::GREEN, 16.0).with_shared_edges(true),
+        );
     }
     let mut encoder = FrameEncoder::new(&device, Some("opaque strokes"));
     painter
@@ -586,7 +601,12 @@ fn opaque_strokes_open_no_extra_pass_and_take_no_depth_attachment() {
     // Opaque Src and Clear self-crossing strokes also allocate 0 Depth16Unorm entries.
     for mode in [BlendMode::Src, BlendMode::Clear] {
         painter.begin_frame().expect("frame begins");
-        painter.draw_path(&p90, &Paint::stroke(Color::RED, 16.0).with_blend_mode(mode));
+        painter.draw_path(
+            &p90,
+            &Paint::stroke(Color::RED, 16.0)
+                .with_shared_edges(true)
+                .with_blend_mode(mode),
+        );
         let mut encoder = FrameEncoder::new(&device, Some("opaque idempotent mode"));
         painter
             .render_to_texture_with_load(
@@ -667,7 +687,7 @@ fn translucent_strokes_share_their_content_pass() {
         FORMAT,
     );
     let p90 = right_angle_crossing_path();
-    let stroke_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 8.0);
+    let stroke_paint = Paint::stroke(Color::rgba(255, 0, 0, 128), 8.0).with_shared_edges(true);
     let fill_paint = Paint::fill(Color::rgba(0, 255, 0, 128));
 
     let draw_100 = |painter: &mut FramePainter| {
@@ -821,7 +841,10 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
     painter.memory_mut().set_explicit_budget(Some(80_000));
     let p90 = right_angle_crossing_path();
     painter.begin_frame().expect("frame begins");
-    painter.draw_path(&p90, &Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0));
+    painter.draw_path(
+        &p90,
+        &Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0).with_shared_edges(true),
+    );
     let mut encoder = FrameEncoder::new(&device, Some("1-sample single-coverage readback"));
     painter
         .render_to_texture_with_load(
@@ -919,7 +942,10 @@ fn partial_frame_rect_sized_single_coverage_stroke() {
     let p90 = right_angle_crossing_path();
     let stroke_scene = scene_from(|c| {
         c.draw_rect(full, &Paint::fill(Color::BLACK));
-        c.draw_path(&p90, &Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0));
+        c.draw_path(
+            &p90,
+            &Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0).with_shared_edges(true),
+        );
     });
     let damage_rect = DamageRect::try_enclosing(Rect::from_xywh(10.0, 10.0, 108.0, 108.0), size)
         .expect("finite")

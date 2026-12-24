@@ -591,26 +591,15 @@ fn tall(across: f64) -> Rect<f64> {
     Rect::from_ltrb(-across / 2.0, -10.0, across / 2.0, 10.0)
 }
 
-/// The fraction of its area the tessellated route's sum of a band thinner
-/// than a pixel may miss by, in a box whose sides lie under two device pixels
-/// apart. The route widens the band to one device pixel and scales its alpha
-/// by the width (ADR-0454 §5), so it draws the band's weight; but the widened
-/// stroke folds over itself across a box that narrow, and the triangles
-/// where it folds blend more than once, so the sums alias with the phase:
-/// measured from -27% to +29% at the four phases, a pixel up to 139 levels
-/// off.
-const FOLDED_SUM_TOLERANCE: f64 = 0.4;
-
-/// The most one pixel of a folded band may differ from its exact area, in
-/// 8-bit levels ([`FOLDED_SUM_TOLERANCE`]).
-const FOLDED_PIXEL_LEVELS: f64 = 255.0 * 5.0 / 8.0;
-
+/// The band instance draws a side thinner than a pixel over a pixel and scales it,
+/// and in a box this narrow the two sides so drawn would meet: the band is the
+/// tiles of its contour there (ADR-0517), each pixel its share.
 #[test]
-fn a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route() {
+fn a_band_whose_sides_meet_covers_its_area() {
     let Some(renderer) = renderer_or_skip() else {
         return;
     };
-    let mut found = failures_within(
+    let mut found = failures(
         &renderer,
         &[
             stroked_rrect("box 0.6", tall(0.6), [0.2; 4], 0.1),
@@ -618,20 +607,16 @@ fn a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route() {
             thin_ring("box 0.7", tall(0.7), 0.2, 0.1),
         ],
         &[Placement::Turned, Placement::Stretched],
-        FOLDED_SUM_TOLERANCE,
-        FOLDED_PIXEL_LEVELS,
     );
     // Turned, unscaled, the sides of boxes 1.6 and 1.7 across lie 1.5 and 1.6
     // device pixels apart, under the instance's two.
-    found.extend(failures_within(
+    found.extend(failures(
         &renderer,
         &[
             stroked_rrect("box 1.6", tall(1.6), [0.2; 4], 0.1),
             thin_ring("box 1.7", tall(1.7), 0.2, 0.1),
         ],
         &[Placement::Turned],
-        FOLDED_SUM_TOLERANCE,
-        FOLDED_PIXEL_LEVELS,
     ));
     assert!(found.is_empty(), "{found:#?}");
 }

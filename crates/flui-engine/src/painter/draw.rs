@@ -419,8 +419,9 @@ impl super::FramePainter {
     /// path, and any other paint of such a path, takes the path route below.
     ///
     /// A solid anti-aliased fill is drawn as tiles of its contour at one
-    /// sample (ADR-0512). A fill the tiles refuse or whose paint sets
-    /// `Paint::shares_edges`, a shaded fill and a stroke are cut into
+    /// sample (ADR-0512), a stroke as the tiles of its outline (ADR-0517). A
+    /// path the tiles refuse or whose paint sets `Paint::shares_edges` and a
+    /// shaded one are cut into
     /// triangles by lyon and drawn at four samples.  For `SrcOver` blend mode the mesh
     /// is accumulated in the current `DrawSegment`; for advanced (dst-read)
     /// blend modes the mesh is isolated into a `DrawItem::AdvancedShape` so

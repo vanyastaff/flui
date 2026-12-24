@@ -18,11 +18,11 @@ use super::{
         command_ir::{DrawRun, DrawSegment},
         instancing::{EllipticalRectInstance, FittedPlacement, RectInstance},
         state_stack::{Fitted, GpuStateStack, NotSnapped},
-        tessellator::{clean_and_normalize_rrect, rrect_strictly_nests},
     },
     DrawBatcher, RecordTarget,
     bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, uniform_inset},
     corners::BoxCorners,
+    rings::{clean_and_normalize_rrect, rrect_strictly_nests},
 };
 
 /// The horizontal and vertical semi-axes of the corners of `rrect`, whose
@@ -149,11 +149,11 @@ impl DrawBatcher {
 
     /// Records the ring between `outer` and `inner`, a solid `SrcOver` fill
     /// whose bounds went through the grid as `placed`, as one instance whose
-    /// hole is `inner`. Its corners are read as the tessellated ring reads
+    /// hole is `inner`. Its corners are read as the ring's path (`ring_path`) reads
     /// them: each shape normalized on its placed rectangle. `false` when
     /// either shape has no area or a coordinate that is not finite, or `inner`
     /// does not provably nest in `outer`
-    /// (`rrect_strictly_nests`), whose difference the tessellated route cuts.
+    /// (`rrect_strictly_nests`), whose difference is cut as a path (`ring_path`).
     pub(super) fn try_record_elliptical_ring(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,

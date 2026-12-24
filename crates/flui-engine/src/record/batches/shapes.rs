@@ -8,12 +8,23 @@ use super::{
     super::{
         command_ir::DrawRun,
         command_ir::DrawSegment,
-        state_stack::{Fitted, GpuStateStack, NotSnapped},
+        state_stack::{GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
     corners::{BoxCorners, FillCorners},
 };
+
+/// The fill a shape's path is drawn with where the shape's own instance does
+/// not draw it, in another blend mode or as another form: the paint's colour,
+/// whatever else its shader says.
+fn solid_fill_of(paint: &Paint) -> Paint {
+    Paint {
+        anti_alias: paint.anti_alias,
+        shares_edges: paint.shares_edges,
+        ..Paint::fill(paint.color).with_blend_mode(paint.blend_mode)
+    }
+}
 
 // Preserve local extents before f32 packing, including reflected geometry.
 pub(super) fn affine_rect_instance(
@@ -317,49 +328,16 @@ impl DrawBatcher {
                 );
             }
         } else {
-            // A stroke's ink goes through the grid as a ring (ADR-0425 §4); the
-            // ring is tessellated as a fill whatever the paint's style. A dash, a
-            // bevel or a stroke wider than its rectangle is tessellated as a stroke
-            // between pixels.
-            let route = match rect_stroke_ink(rect, paint) {
-                Ok((outer, inner)) => match state.fit_ring(outer.rect, inner.rect) {
-                    Ok(fitted) => {
-                        self.draw_placed_ring(target, state, (outer, inner), Ok(fitted), paint);
-                        return;
-                    }
-                    Err(route) => route,
-                },
-                Err(route) => route,
-            };
-            self.prime_tessellator_scale(state);
-            // A tessellated stroke thinner than a pixel follows the stroke rule
-            // (ADR-0454 §5); a fill passes through it unchanged.
-            let paint_cow = super::paths::effective_stroke_paint(paint, state);
-            let paint = paint_cow.as_ref();
-            if Self::shades_with_gradient_pipeline(paint) {
-                let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint, route);
-                Self::draw_shaded_tessellation(
-                    &mut self.scratch_positions,
-                    target,
-                    state,
-                    tessellated,
-                    paint,
-                    "rect stroke",
-                );
+            // A stroke's ink is a ring, which goes through the grid by both its
+            // edges (ADR-0425 §4). A dash, a bevel or a stroke wider than its
+            // rectangle is the stroke of its path, between pixels.
+            if let Ok((outer, inner)) = rect_stroke_ink(rect, paint) {
+                self.draw_drrect(target, state, outer, inner, paint);
                 return;
             }
-            if let Ok((vertices, indices)) =
-                self.tessellator.tessellate_rect_stroke(rect, paint, route)
-            {
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(paint),
-                    Self::classify_tessellated_coverage(paint, state),
-                );
-            }
+            let path = flui_painting::paint::Path::rectangle(rect);
+
+            self.draw_path(target, state, &path, paint);
         }
     }
 
@@ -449,29 +427,10 @@ impl DrawBatcher {
             let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline.
-            // A non-SrcOver blend mode must route through the tessellated path.
+            // A non-SrcOver blend mode draws the path of the shape.
             if paint.blend_mode != BlendMode::SrcOver {
-                // Non-SrcOver rrect: tessellated, its edges smoothed by the
-                // four-sample pass it draws in (ADR-0454 §2).
-                let mode = paint.blend_mode;
-                let fill_paint = Paint::fill(color).with_blend_mode(mode);
-                self.prime_tessellator_scale(state);
-                match self.tessellator.tessellate_rrect(rrect, &fill_paint) {
-                    Ok((vertices, indices)) => {
-                        let key = PipelineKey::from_paint(&fill_paint);
-                        Self::submit_transformed_geometry(
-                            target,
-                            state,
-                            vertices.iter().copied(),
-                            indices,
-                            key,
-                            crate::device::samples::SingleCoverage::NotNeeded,
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to tessellate blended rrect: {}", e);
-                    }
-                }
+                let path = flui_painting::paint::Path::from_rrect(rrect);
+                self.draw_path(target, state, &path, &solid_fill_of(paint));
                 return;
             }
 
@@ -511,34 +470,8 @@ impl DrawBatcher {
             {
                 return;
             }
-            // Any other stroke of a rounded rect tessellates.
-            self.prime_tessellator_scale(state);
-            // A tessellated stroke thinner than a pixel follows the stroke rule
-            // (ADR-0454 §5); a fill passes through it unchanged.
-            let paint_cow = super::paths::effective_stroke_paint(paint, state);
-            let paint = paint_cow.as_ref();
-            if Self::shades_with_gradient_pipeline(paint) {
-                let tessellated = self.tessellator.tessellate_rrect(rrect, paint);
-                Self::draw_shaded_tessellation(
-                    &mut self.scratch_positions,
-                    target,
-                    state,
-                    tessellated,
-                    paint,
-                    "rrect stroke",
-                );
-                return;
-            }
-            if let Ok((vertices, indices)) = self.tessellator.tessellate_rrect(rrect, paint) {
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(paint),
-                    Self::classify_tessellated_coverage(paint, state),
-                );
-            }
+            let path = flui_painting::paint::Path::from_rrect(rrect);
+            self.draw_path(target, state, &path, paint);
         }
     }
 
@@ -914,65 +847,12 @@ impl DrawBatcher {
                     state.current_scissor(),
                 );
             } else {
-                // Slow path: non-SrcOver, tessellated.
-                let mode = paint.blend_mode;
-                let fill_paint = Paint {
-                    color,
-                    style: PaintStyle::Fill,
-                    blend_mode: mode,
-                    ..Paint::default()
-                };
-                self.prime_tessellator_scale(state);
-                match self
-                    .tessellator
-                    .tessellate_circle(center, radius, &fill_paint)
-                {
-                    Ok((vertices, indices)) => {
-                        let key = PipelineKey::from_paint(&fill_paint);
-                        Self::submit_transformed_geometry(
-                            target,
-                            state,
-                            vertices.iter().copied(),
-                            indices,
-                            key,
-                            crate::device::samples::SingleCoverage::NotNeeded,
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to tessellate circle: {}", e);
-                    }
-                }
+                let path = flui_painting::paint::Path::circle(center, f64::from(radius));
+                self.draw_path(target, state, &path, &solid_fill_of(paint));
             }
         } else {
-            self.prime_tessellator_scale(state);
-            // A tessellated stroke thinner than a pixel follows the stroke rule
-            // (ADR-0454 §5); a fill passes through it unchanged.
-            let paint_cow = super::paths::effective_stroke_paint(paint, state);
-            let paint = paint_cow.as_ref();
-            if Self::shades_with_gradient_pipeline(paint) {
-                let tessellated = self.tessellator.tessellate_circle(center, radius, paint);
-                Self::draw_shaded_tessellation(
-                    &mut self.scratch_positions,
-                    target,
-                    state,
-                    tessellated,
-                    paint,
-                    "circle stroke",
-                );
-                return;
-            }
-            if let Ok((vertices, indices)) =
-                self.tessellator.tessellate_circle(center, radius, paint)
-            {
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(paint),
-                    Self::classify_tessellated_coverage(paint, state),
-                );
-            }
+            let path = flui_painting::paint::Path::circle(center, f64::from(radius));
+            self.draw_path(target, state, &path, paint);
         }
     }
 
@@ -988,9 +868,8 @@ impl DrawBatcher {
     /// so the AA band at the thin tips is slightly wider than 1px — same limitation
     /// as `rect_instanced`; acceptable for UI shapes.)
     ///
-    /// Stroked ovals and non-SrcOver fills are tessellated and draw in a
-    /// four-sample pass (ADR-0454 §2).
-    /// A gradient paints the tessellated fill or stroke.
+    /// Stroked ovals, non-SrcOver fills and those a gradient paints are the
+    /// oval's path ([`Self::draw_path`]).
     ///
     /// Instanced ovals keep their recorded position in the ordered run stream.
     pub(crate) fn draw_oval(
@@ -1023,25 +902,11 @@ impl DrawBatcher {
         let rx = rect.max.x * 0.5 - rect.min.x * 0.5;
         let ry = rect.max.y * 0.5 - rect.min.y * 0.5;
 
-        // No instanced ellipse carries a shader: a gradient paints the
-        // tessellated fill or stroke, whatever the blend mode.
+        // No instanced ellipse carries a shader: a gradient paints the path's
+        // fill or stroke, whatever the blend mode.
         if Self::shades_with_gradient_pipeline(paint) {
-            self.prime_tessellator_scale(state);
-            // A tessellated stroke thinner than a pixel follows the stroke rule
-            // (ADR-0454 §5); a fill passes through it unchanged.
-            let paint_cow = super::paths::effective_stroke_paint(paint, state);
-            let paint = paint_cow.as_ref();
-            let tessellated =
-                self.tessellator
-                    .tessellate_ellipse(center, Point::new(rx, ry), paint);
-            Self::draw_shaded_tessellation(
-                &mut self.scratch_positions,
-                target,
-                state,
-                tessellated,
-                paint,
-                "oval",
-            );
+            let path = flui_painting::paint::Path::oval(rect);
+            self.draw_path(target, state, &path, paint);
             return;
         }
 
@@ -1134,44 +999,11 @@ impl DrawBatcher {
                 state.current_scissor(),
             );
         } else if paint.style == PaintStyle::Fill {
-            // Non-SrcOver fill: tessellated, its edges smoothed by the four-sample
-            // pass it draws in (ADR-0454 §2).
-            let mode = paint.blend_mode;
-            let fill_paint = Paint::fill(color).with_blend_mode(mode);
-            let radii = Point::new(rx, ry);
-            self.prime_tessellator_scale(state);
-            if let Ok((vertices, indices)) =
-                self.tessellator
-                    .tessellate_ellipse(center, radii, &fill_paint)
-            {
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(&fill_paint),
-                    crate::device::samples::SingleCoverage::NotNeeded,
-                );
-            }
+            let path = flui_painting::paint::Path::oval(rect);
+            self.draw_path(target, state, &path, &solid_fill_of(paint));
         } else {
-            let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
-            self.prime_tessellator_scale(state);
-            // A tessellated stroke thinner than a pixel follows the stroke rule
-            // (ADR-0454 §5); a fill passes through it unchanged.
-            let paint_cow = super::paths::effective_stroke_paint(paint, state);
-            let paint = paint_cow.as_ref();
-            if let Ok((vertices, indices)) =
-                self.tessellator.tessellate_ellipse(center, radii, paint)
-            {
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(paint),
-                    Self::classify_tessellated_coverage(paint, state),
-                );
-            }
+            let path = flui_painting::paint::Path::oval(rect);
+            self.draw_path(target, state, &path, paint);
         }
     }
 
@@ -1181,8 +1013,8 @@ impl DrawBatcher {
     /// else an `EllipticalRectInstance` ring when the inner shape nests in the
     /// outer one. A concentric band the `RectInstance` refuses (fitted sides
     /// of unequal width, sides too thin to stay apart), a gradient and any
-    /// other ring paint the tessellated ring.
-    /// The two shapes' bounds go through the grid as a ring (ADR-0425 §4); the
+    /// other ring are the ring's path ([`super::rings::ring_path`]), filled whatever
+    /// the paint's style. The two shapes' bounds go through the grid as a ring (ADR-0425 §4); the
     /// corner curves stay as recorded.
     pub(crate) fn draw_drrect(
         &mut self,
@@ -1195,71 +1027,34 @@ impl DrawBatcher {
         if target.segment.recording_result().is_err() {
             return;
         }
-        let solid_fill = paint.style == PaintStyle::Fill && super::bands::solid_source_over(paint);
+        let solid = super::bands::solid_source_over(paint);
         let band_width = super::bands::concentric_band_width(&outer, &inner);
-        if solid_fill
+        if solid
             && let Some(width) = band_width
             && Self::try_record_concentric_band(target, state, &outer, width, paint)
         {
             return;
         }
         let placed = state.fit_ring(outer.rect, inner.rect);
-        if solid_fill
+        if solid
             && band_width.is_none()
             && Self::try_record_elliptical_ring(target, state, (outer, inner), placed, paint)
         {
             return;
         }
-        self.draw_placed_ring(target, state, (outer, inner), placed, paint);
-    }
-
-    /// Record the ring between `shapes.0` and `shapes.1`, whose bounds went
-    /// through the grid as `placed`.
-    fn draw_placed_ring(
-        &mut self,
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        (outer, inner): (RRect, RRect),
-        placed: Result<(Fitted, Fitted), NotSnapped>,
-        paint: &Paint,
-    ) {
-        if target.segment.recording_result().is_err() {
+        let Some(ring) = super::rings::ring_path(&outer, &inner, placed) else {
             return;
-        }
-
-        self.prime_tessellator_scale(state);
-        if Self::shades_with_gradient_pipeline(paint) {
-            let tessellated = self
-                .tessellator
-                .tessellate_drrect(&outer, &inner, placed, paint);
-            Self::draw_shaded_tessellation(
-                &mut self.scratch_positions,
-                target,
-                state,
-                tessellated,
-                paint,
-                "drrect",
-            );
-            return;
-        }
-        match self
-            .tessellator
-            .tessellate_drrect(&outer, &inner, placed, paint)
-        {
-            Ok((vertices, indices)) => {
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(paint),
-                    Self::classify_tessellated_coverage(paint, state),
-                );
+        };
+        let fill = if Self::shades_with_gradient_pipeline(paint) {
+            Paint {
+                style: PaintStyle::Fill,
+                mask_filter: None,
+                ..paint.clone()
             }
-            Err(e) => {
-                tracing::error!("Failed to tessellate DRRect: {}", e);
-            }
-        }
+        } else {
+            solid_fill_of(paint)
+        };
+        self.draw_path(target, state, &ring, &fill);
     }
 
     /// Record a filled or stroked arc (pie-slice or arc segment).
@@ -1273,11 +1068,10 @@ impl DrawBatcher {
     ///
     /// Reflection guard: `det < 0` means the transform contains a reflection,
     /// which negates the sector direction in the shader (the angular half-planes
-    /// flip). Reflected arcs fall back to tessellation.
+    /// flip). Reflected arcs are drawn as paths.
     ///
-    /// Stroked arcs and non-SrcOver fills are tessellated and draw in a
-    /// four-sample pass (ADR-0454 §2). A gradient paints the tessellated fill or
-    /// stroke.
+    /// Stroked arcs, non-SrcOver fills and those a gradient paints are the arc's
+    /// path ([`Self::draw_path`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "the batcher, its record target and its state are disjoint FramePainter borrows; \
@@ -1309,35 +1103,21 @@ impl DrawBatcher {
             return;
         }
 
-        // No instanced arc carries a shader: a gradient paints the
-        // tessellated fill or stroke, whatever the blend mode.
-        if Self::shades_with_gradient_pipeline(paint) {
-            if !rect.width().is_finite() || !rect.height().is_finite() {
-                target.segment.budget.record_error(
-                    crate::record::command_ir::RecordError::Geometry(
-                        crate::error::GeometryError::Unrepresentable {
-                            context: "arc extent",
-                        },
-                    ),
-                );
-                return;
+        let path = || {
+            let (start, sweep) = (f64::from(start_angle), f64::from(sweep_angle));
+            if !use_center {
+                return flui_painting::paint::Path::arc(rect, start, sweep);
             }
-            self.prime_tessellator_scale(state);
-            // A tessellated stroke thinner than a pixel follows the stroke rule
-            // (ADR-0454 §5); a fill passes through it unchanged.
-            let paint_cow = super::paths::effective_stroke_paint(paint, state);
-            let paint = paint_cow.as_ref();
-            let tessellated =
-                self.tessellator
-                    .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint);
-            Self::draw_shaded_tessellation(
-                &mut self.scratch_positions,
-                target,
-                state,
-                tessellated,
-                paint,
-                "arc",
-            );
+            let mut sector = flui_painting::paint::Path::new();
+            sector.move_to(rect.center());
+            sector.add_arc(rect, start, sweep);
+            sector.close();
+            sector
+        };
+        // No instanced arc carries a shader: a gradient paints the path's fill
+        // or stroke, whatever the blend mode.
+        if Self::shades_with_gradient_pipeline(paint) {
+            self.draw_path(target, state, &path(), paint);
             return;
         }
 
@@ -1351,17 +1131,16 @@ impl DrawBatcher {
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
-            // Instanced affine SDF path conditions (else → tessellate, its edges
-            // smoothed by the four-sample pass it draws in):
+            // Instanced affine SDF path conditions (else → the path of the arc):
             // - SrcOver only — the instanced pipeline is hardcoded SrcOver; other
-            //   blend modes route through the tessellated Porter-Duff path.
+            //   blend modes draw the path.
             // - `use_center` only — the SDF shader carves a PIE SECTOR through the
             //   origin. A `use_center == false` arc is a circular SEGMENT (endpoints
             //   joined by a straight chord, NOT through the center): a different
-            //   shape the shader does not model, so it must tessellate.
+            //   shape the shader does not model.
             // - Non-reflected (`det >= 0`) — the angular sector is carved in local
             //   space and mapped by M; the math handles reflection, but the
-            //   reflected path is untested, so we conservatively tessellate it.
+            //   reflected path is untested, so it is drawn as a path.
             let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
             let det = m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x;
             if paint.blend_mode == BlendMode::SrcOver && use_center && det >= 0.0 {
@@ -1425,87 +1204,10 @@ impl DrawBatcher {
                     state.current_scissor(),
                 );
             } else {
-                // Slow path: non-pie (use_center=false segment), reflection, or
-                // non-SrcOver blend — tessellate in local space and bake the full
-                // transform into vertex positions.
-                //
-                // The tessellated geometry draws in a four-sample pass, which
-                // smooths its edges in every blend mode (ADR-0454 §2).
-                if !rect.width().is_finite() || !rect.height().is_finite() {
-                    target.segment.budget.record_error(
-                        crate::record::command_ir::RecordError::Geometry(
-                            crate::error::GeometryError::Unrepresentable {
-                                context: "arc extent",
-                            },
-                        ),
-                    );
-                    return;
-                }
-                let mode = paint.blend_mode;
-                let fill_paint = Paint {
-                    color,
-                    style: PaintStyle::Fill,
-                    blend_mode: mode,
-                    ..Paint::default()
-                };
-                self.prime_tessellator_scale(state);
-                match self.tessellator.tessellate_arc(
-                    rect,
-                    start_angle,
-                    sweep_angle,
-                    use_center,
-                    &fill_paint,
-                ) {
-                    Ok((vertices, indices)) => {
-                        let key = PipelineKey::from_paint(&fill_paint);
-                        Self::submit_transformed_geometry(
-                            target,
-                            state,
-                            vertices.iter().copied(),
-                            indices,
-                            key,
-                            crate::device::samples::SingleCoverage::NotNeeded,
-                        );
-                    }
-                    Err(e) => {
-                        tracing::error!("Failed to tessellate filled arc: {}", e);
-                    }
-                }
+                self.draw_path(target, state, &path(), &solid_fill_of(paint));
             }
         } else {
-            if !rect.width().is_finite() || !rect.height().is_finite() {
-                target.segment.budget.record_error(
-                    crate::record::command_ir::RecordError::Geometry(
-                        crate::error::GeometryError::Unrepresentable {
-                            context: "arc extent",
-                        },
-                    ),
-                );
-                return;
-            }
-            self.prime_tessellator_scale(state);
-            // A tessellated stroke thinner than a pixel follows the stroke rule
-            // (ADR-0454 §5); a fill passes through it unchanged.
-            let paint_cow = super::paths::effective_stroke_paint(paint, state);
-            let paint = paint_cow.as_ref();
-            match self
-                .tessellator
-                .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint)
-            {
-                Ok((vertices, indices)) => {
-                    Self::submit_transformed_geometry(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PipelineKey::from_paint(paint),
-                        Self::classify_tessellated_coverage(paint, state),
-                    );
-                }
-                Err(e) => {
-                    tracing::error!("Failed to tessellate stroked arc: {}", e);
-                }
-            }
+            self.draw_path(target, state, &path(), paint);
         }
     }
 }

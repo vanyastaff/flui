@@ -1349,7 +1349,6 @@ fn draws_an_elliptical_instance_cannot_draw_keep_their_routes() {
             "multiplied ring",
             fill.clone().with_blend_mode(BlendMode::Multiply),
         ),
-        ("stroked ring", stroke.clone()),
     ] {
         let (_, elliptical, _) = recorded(|painter| {
             painter.draw_drrect(SHAPE.rrect(), nested.rrect(), &paint);
@@ -1357,7 +1356,7 @@ fn draws_an_elliptical_instance_cannot_draw_keep_their_routes() {
         assert_eq!(elliptical, 0, "a {label} is one instance");
     }
     // A concentric band on circular corners whose sides fit 5 and 4 pixels
-    // wide at that phase: the `RectInstance` refuses it, and it tessellates.
+    // wide at that phase: the `RectInstance` refuses it, and it is a path.
     let circular = RoundedBox {
         edges: SHAPE.edges,
         corners: [corner(12.0, 12.0); 4],

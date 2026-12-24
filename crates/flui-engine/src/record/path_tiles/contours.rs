@@ -101,7 +101,7 @@ impl TileScale {
     }
 
     /// How far an edge may lie from its curve, in tile units.
-    fn flat(self) -> f64 {
+    pub(super) fn flat(self) -> f64 {
         FLAT * (-f64::from(self.stretch)).exp2()
     }
 
@@ -138,17 +138,28 @@ pub(crate) fn lay_out(
     anchor: DVec2,
     edges: &mut Vec<TileEdge>,
 ) -> Result<(), TileRefusal> {
-    edges.clear();
     let units = scale.units();
+    let point = |point: Point<f64>| (dvec2(point.x, point.y) - anchor) * units;
+    lay_out_commands(path.commands(), point, scale, edges)
+}
+
+/// Lays contours out as [`lay_out`] does, `point` taking a point of theirs to
+/// the tile space of `scale`.
+pub(super) fn lay_out_commands(
+    commands: impl Iterator<Item = PathCommand>,
+    point: impl Fn(Point<f64>) -> DVec2,
+    scale: TileScale,
+    edges: &mut Vec<TileEdge>,
+) -> Result<(), TileRefusal> {
+    edges.clear();
     let mut pen = Pen {
         flat: scale.flat(),
         edges,
     };
-    let point = |point: Point<f64>| (dvec2(point.x, point.y) - anchor) * units;
     // Where the contour began, and whether it is open. A drawing command
     // with none open starts one at the pen, as `Path` says.
     let (mut first, mut last, mut open) = (DVec2::ZERO, DVec2::ZERO, false);
-    for command in path.commands() {
+    for command in commands {
         match command {
             PathCommand::MoveTo(at) => {
                 if open {

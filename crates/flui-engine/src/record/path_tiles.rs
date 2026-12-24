@@ -1,4 +1,4 @@
-//! The tiles a path's fill is drawn as (ADR-0512).
+//! The tiles a path's fill (ADR-0512) and its stroke (ADR-0517) are drawn as.
 //!
 //! A fill is the area its contours wind around. [`TileBinner`] lays a grid of
 //! square tiles over the contours, once for a path and a scale octave, in
@@ -30,6 +30,7 @@
 
 pub(crate) mod contours;
 pub(crate) mod pages;
+pub(crate) mod stroke;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, dvec2};
@@ -239,15 +240,16 @@ impl PathTiles {
     }
 }
 
-/// Makes the tiles of fills, in room it keeps from one fill to the next.
+/// Makes the tiles of fills and strokes, in room it keeps from one to the next.
 #[derive(Debug, Default)]
-pub(crate) struct FillTiler {
+pub(crate) struct PathTiler {
     binner: TileBinner,
     edges: Vec<TileEdge>,
     tiles: PathTiles,
+    strokes: stroke::StrokeOutliner,
 }
 
-impl FillTiler {
+impl PathTiler {
     /// The tiles of `path`'s fill laid out from `anchor` in the tile space of
     /// `scale`, good until the next call.
     pub(crate) fn tiles(
@@ -258,6 +260,33 @@ impl FillTiler {
     ) -> Result<&mut PathTiles, TileRefusal> {
         contours::lay_out(path, scale, anchor, &mut self.edges)?;
         let even_odd = path.fill_type() == flui_painting::paint::PathFillType::EvenOdd;
+        self.cut(even_odd)
+    }
+
+    /// The tiles of `path` stroked by `stroke`, as [`Self::tiles`] of a fill.
+    pub(crate) fn stroke_tiles(
+        &mut self,
+        path: &flui_painting::paint::Path,
+        stroke: stroke::Stroke<'_>,
+        scale: TileScale,
+        anchor: DVec2,
+    ) -> Result<&mut PathTiles, TileRefusal> {
+        let outline = self.strokes.outline(path, stroke, scale, anchor)?;
+        contours::lay_out_commands(
+            outline.iter().copied(),
+            |point| dvec2(point.x, point.y),
+            scale,
+            &mut self.edges,
+        )?;
+        self.cut(false)
+    }
+
+    /// What outlines the strokes.
+    pub(crate) const fn strokes(&mut self) -> &mut stroke::StrokeOutliner {
+        &mut self.strokes
+    }
+
+    fn cut(&mut self, even_odd: bool) -> Result<&mut PathTiles, TileRefusal> {
         self.binner.bin(&self.edges, even_odd, &mut self.tiles)?;
         if self.tiles.is_empty() {
             return Err(TileRefusal::Empty);
