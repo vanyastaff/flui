@@ -22,11 +22,10 @@
 use std::fmt::Debug;
 
 use flui_foundation::RenderId;
-use flui_foundation::panic::payload_text;
 
 use super::{links::NodeLinks, state::RenderState};
 use crate::pipeline::handle::AttachmentEpoch;
-use crate::protocol::{Protocol, RenderObject};
+use crate::protocol::{LeafLayoutContext, Protocol, RenderObject};
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
@@ -433,65 +432,15 @@ impl<P: Protocol> RenderEntry<P> {
 // ============================================================================
 
 impl<P: Protocol> RenderEntry<P> {
-    /// Performs **leaf-mode** layout on this entry.
+    /// Lays out this entry alone, as a node without children.
     ///
-    /// # ⚠ LEAF-ONLY — DO NOT CALL FOR NON-LEAF RENDER OBJECTS
+    /// An object that takes children sees none (`ctx.child_count() == 0`) and sizes itself as it
+    /// does when empty, which is the wrong size for one that has them: such a node is laid out by
+    /// [`PipelineOwner::layout_dirty_root`](crate::pipeline::PipelineOwner::layout_dirty_root).
     ///
-    /// This method constructs a leaf-mode typed layout context via
-    /// [`Protocol::with_leaf_erased_ctx`]
-    /// (`RawBoxLayoutContext::<Leaf, BoxParentData>::new(constraints, text)` with
-    /// **no children**). Non-leaf render objects (Padding, Flex,
-    /// Center, etc.) routed through this method observe
-    /// `ctx.child_count() == 0` and take their no-child branches —
-    /// **silent wrong geometry** (a `RenderFlex` sizes to
-    /// `constraints.smallest()`, a `RenderPadding` sizes to just the
-    /// padding box, etc.).
-    ///
-    /// The method is named `layout_leaf_only` so the constraint is
-    /// compile-time obvious at every callsite — callers must explicitly
-    /// name the leaf-only intent rather than calling a generic `layout()`.
-    ///
-    /// # When to use
-    ///
-    /// 1. **Leaf-node layout** — `Self::Arity = Leaf` widgets where
-    ///    children-absent is correct (Text, Image, ColoredBox, …).
-    /// 2. **Single-node layout tests** — fixtures where the pipeline is
-    ///    not involved (most of `crates/flui-rendering/tests/*.rs`,
-    ///    including bridge tests' direct `perform_layout_raw`
-    ///    invocations).
-    ///
-    /// # Production non-leaf path
-    ///
-    /// `PipelineOwner::layout_dirty_root` is the production entry point
-    /// for parent-children layout: it leases the tree and acquires nodes as the walk reaches them, and
-    /// constructs a typed
-    /// `RawBoxLayoutContext` with the child slice via
-    /// [`crate::protocol::RawBoxLayoutContext::with_layout_callback`] —
-    /// bypassing this method entirely. Callers wanting parent-children
-    /// layout should either go through `PipelineOwner::layout_dirty_root`
-    /// or directly construct a `RawBoxLayoutContext` with `with_layout_callback`
-    /// and invoke `render_object.perform_layout_raw(&mut typed_ctx)`
-    /// against an erased view, replicating what `layout_dirty_root` does
-    /// internally.
-    ///
-    /// # Mechanics
-    ///
-    /// Requires `&mut self`: the caller (typically `PipelineOwner` holding
-    /// `&mut RenderTree`) has exclusive access to this entry for the duration
-    /// of the layout call. Calls `perform_layout_raw` on the owned render
-    /// object, stores the resulting geometry in state, and clears the
-    /// `NEEDS_LAYOUT` flag.
-    ///
-    /// The `perform_layout_raw` call is wrapped in
-    /// [`std::panic::catch_unwind`]; a panic surfaces as
-    /// [`crate::error::RenderError::Poisoned`], and
-    /// a contract violation returned as `Err(RenderError::ContractViolation)`
-    /// by `perform_layout_raw` propagates via the `Result` chain. On
-    /// the error path the state's geometry is **not** updated — the
-    /// previous geometry (or `None` if this is the first layout) remains
-    /// valid. The `NEEDS_LAYOUT` flag is also left set so the pipeline
-    /// can retry next frame after the offending node has been removed or
-    /// fixed.
+    /// A panic of the object comes back as [`crate::error::RenderError::Poisoned`], and an error
+    /// it returns comes back as it is. In both cases the geometry of the last layout stays and
+    /// `NEEDS_LAYOUT` stays set, so the pipeline tries again.
     ///
     /// Returns the computed geometry on success.
     pub fn layout_leaf_only(
@@ -545,107 +494,34 @@ impl<P: Protocol> RenderEntry<P> {
             .render_object
             .as_deref_mut()
             .expect("BUG: a live render entry owns its render object");
-        let constraints_for_ctx = constraints.clone();
-
-        // Wrap constraints in a leaf-mode erased ctx scoped to the inner
-        // closure. The protocol's `with_leaf_erased_ctx` constructs a
-        // typed `RawBoxLayoutContext::new` / `RawSliverLayoutContext::new` on its own
-        // stack frame and lends an erased `&mut dyn` view; the borrow
-        // expires when the FnOnce closure returns, keeping the storage
-        // local to this call.
-        //
-        // # Error-handling shape
-        //
-        // `perform_layout_raw` returns `RenderResult<P::Geometry>`
-        // — contract violations flow through the `Err(...)` channel of
-        // the inner Result; the `catch_unwind` boundary remains, but
-        // ONLY for genuine third-party panics (user widget calling
-        // `panic!` / `unwrap()` etc.), which surface as
-        // `RenderError::Poisoned`.
-        //
-        // The two error classes are now distinct at the variant level:
-        // - `ContractViolation` — bridge or pipeline detected an
-        //   invariant violation it can name. Propagated as
-        //   `Result<_, _>` through `?`.
-        // - `Poisoned` — opaque panic payload caught by `catch_unwind`.
-        //   Cannot be named specifically; tracing logs the payload
-        //   message for diagnostics.
-        //
-        // Flatten shape: `catch_unwind` returns
-        // `Result<Result<G, RenderError>, Box<dyn Any + Send>>`. The
-        // `match` below explicitly forwards `Ok(inner)` verbatim (the
-        // inner `Result<G, RenderError>` from `perform_layout_raw`
-        // becomes the closure's return) and maps `Err(panic_payload)`
-        // into `Err(RenderError::Poisoned)` after logging the payload
-        // message. Net: closure returns `Result<G, RenderError>`.
-        let (geometry_result, invalidated_dry, was_provisional) =
-            <P as crate::protocol::Protocol>::with_leaf_erased_ctx(
-                constraints_for_ctx,
-                text,
-                |erased_ctx| {
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: a leaf's perform_layout runs contained; a panic poisons the node"
-                    )]
-                    let unwind_result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            render_object.perform_layout_raw(erased_ctx)
-                        }));
-                    let invalidated =
-                        <P as crate::protocol::Protocol>::layout_invalidated_dry_cache(erased_ctx);
-                    let provisional_flag =
-                        <P as crate::protocol::Protocol>::layout_was_provisional(erased_ctx);
-                    let result = match unwind_result {
-                        // Inner Result propagates verbatim: Ok(geometry)
-                        // or Err(RenderError::ContractViolation { ... } /
-                        // any other typed error the bridge returns).
-                        Ok(inner) => inner,
-                        // Catch_unwind caught a panic: log the payload
-                        // message to tracing for diagnostics, then surface
-                        // as Poisoned. Distinct from ContractViolation:
-                        // panics are unstructured (third-party `panic!` /
-                        // `unwrap()` in user widget code), Poisoned is the
-                        // catch-all bucket for "we don't know more".
-                        Err(payload) => {
-                            let msg =
-                                payload_text(&*payload).unwrap_or("(non-string panic payload)");
-                            #[expect(
-                                clippy::disallowed_methods,
-                                reason = "ADR-0287: reporting a layout panic runs tracing subscribers, contained"
-                            )]
-                            if let Err(reporting_payload) = std::panic::catch_unwind(
-                                std::panic::AssertUnwindSafe(|| {
-                                    tracing::error!(
-                                        render_object = kind,
-                                        panic_msg = msg,
-                                        "perform_layout panicked — surfacing as RenderError::Poisoned",
-                                    );
-                                }),
-                            ) {
-                                // Reporting is secondary; do not retire its opaque failure or report it again.
-                                flui_foundation::panic::discard_payload(reporting_payload);
-                            }
-                            // The reporting borrow has ended (ADR-0281 §2).
-                            flui_foundation::panic::discard_payload(payload);
-                            Err(crate::error::RenderError::poisoned(kind))
-                        }
-                    };
-                    (result, invalidated, provisional_flag)
-                },
-            );
-        if invalidated_dry {
+        let mut leaf = LeafLayoutContext::<P>::new(constraints.clone(), text);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: a leaf's perform_layout runs contained; a panic poisons the node"
+        )]
+        let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_object.perform_layout_raw(P::erase_leaf(&mut leaf))
+        }));
+        if leaf.dry_cache_invalidated() {
             self.state.clear_dry_layout_cache();
             *dry_cache_invalidated = true;
         }
-        if was_provisional {
+        if leaf.provisional() {
             *provisional = true;
         }
-        let geometry = geometry_result?;
+        let geometry = match unwind_result {
+            Ok(laid_out) => laid_out?,
+            Err(payload) => {
+                return Err(crate::error::RenderError::poisoned_by_layout_panic(
+                    kind, payload,
+                ));
+            }
+        };
 
         // Update state -- only on the success path. On panic, state remains
         // untouched and NEEDS_LAYOUT stays set so a retry is possible.
-        <P as crate::protocol::Protocol>::validate_layout_output(kind, &constraints, &geometry)?;
-        <P as crate::protocol::Protocol>::debug_assert_layout_output(&constraints, &geometry);
+        P::validate_layout_output(kind, &constraints, &geometry)?;
+        P::debug_assert_layout_output(&constraints, &geometry);
         // A leaf reads no child, so its pass reads no stand-in: a node that
         // lost the children a degraded pass read is healthy again here.
         self.state.record_committed_layout(false);
@@ -655,19 +531,7 @@ impl<P: Protocol> RenderEntry<P> {
         // what the node describes may have changed.
         self.state.advance_layout_generation();
 
-        // Bootstrap the per-instance `IS_RELAYOUT_BOUNDARY` flag now
-        // that constraints are populated. For `BoxProtocol`, dispatches
-        // to `compute_relayout_boundary` (`!parent_uses_size ||
-        // sized_by_parent || constraints.is_tight() || !has_parent`);
-        // for `SliverProtocol`, no-op (relayout-boundary semantics not
-        // used). Before this bootstrap runs, `PipelineOwner::mark_needs_layout`
-        // treats every node as non-boundary and walks to root.
-        let sized_by_parent = self.render_object().sized_by_parent();
-        <P as crate::protocol::Protocol>::bootstrap_relayout_boundary(
-            &self.state,
-            sized_by_parent,
-            has_parent,
-        );
+        P::bootstrap_relayout_boundary(&self.state, has_parent);
 
         self.state.clear_needs_layout();
 

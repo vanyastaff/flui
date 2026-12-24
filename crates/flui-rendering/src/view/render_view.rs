@@ -9,7 +9,7 @@ use crate::context::{BoxLayoutContext, FragmentRecorder, PaintContext};
 use crate::error::{RenderError, RenderResult};
 use crate::parent_data::BoxParentData;
 use crate::pipeline::TextSource;
-use crate::protocol::{BoxProtocol, Protocol, RawBoxLayoutContext, RenderObject};
+use crate::protocol::{BoxProtocol, Protocol, RenderObject};
 use crate::traits::HitTestOutcome;
 
 /// The root of the render tree.
@@ -42,8 +42,7 @@ impl RenderObject<BoxProtocol> for RenderView {
         &mut self,
         ctx: &mut <BoxProtocol as Protocol>::ErasedLayoutContext<'_>,
     ) -> RenderResult<Size> {
-        let typed_inner = RawBoxLayoutContext::<Variable, BoxParentData>::from_erased(ctx);
-        let mut layout_ctx = BoxLayoutContext::<Variable, BoxParentData>::new(typed_inner);
+        let mut layout_ctx = BoxLayoutContext::<Variable, BoxParentData>::from_erased(ctx);
 
         let constraints = *layout_ctx.constraints();
         let size = constraints.biggest();
@@ -94,10 +93,6 @@ impl RenderObject<BoxProtocol> for RenderView {
     }
 
     fn is_repaint_boundary(&self) -> bool {
-        true
-    }
-
-    fn is_relayout_boundary(&self) -> bool {
         true
     }
 }

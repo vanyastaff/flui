@@ -288,6 +288,34 @@ impl RenderError {
         Self::Poisoned { render_object }
     }
 
+    /// Logs a panic `perform_layout` raised and answers [`Poisoned`](Self::Poisoned) for the node.
+    pub(crate) fn poisoned_by_layout_panic(
+        render_object: &'static str,
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> Self {
+        let msg =
+            flui_foundation::panic::payload_text(&*payload).unwrap_or("(non-string panic payload)");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: a panic report runs tracing subscribers, contained"
+        )]
+        if let Err(reporting_payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tracing::error!(
+                    render_object,
+                    panic_msg = msg,
+                    "perform_layout panicked; the node is poisoned"
+                );
+            }))
+        {
+            // Reporting is secondary; do not retire its opaque failure or report it again.
+            flui_foundation::panic::discard_payload(reporting_payload);
+        }
+        // The reporting borrow has ended (ADR-0281 §2).
+        flui_foundation::panic::discard_payload(payload);
+        Self::poisoned(render_object)
+    }
+
     /// Creates a [`LayoutCycle`](Self::LayoutCycle) error.
     #[must_use]
     pub fn layout_cycle(id: RenderId) -> Self {

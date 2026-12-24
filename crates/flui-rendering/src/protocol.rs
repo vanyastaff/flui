@@ -6,33 +6,15 @@
 //!   `SliverGeometry` out, hit-tested at a [`MainAxisPosition`].
 //!
 //! A protocol names its types as associated types (`P::Constraints`,
-//! `P::Geometry`, `P::Position`, …) and its typed contexts as
-//! [`Protocol::LayoutContext`] ([`RawBoxLayoutContext`],
-//! [`RawSliverLayoutContext`]) and [`Protocol::HitTestContext`]
-//! ([`RawBoxHitTestContext`], [`RawSliverHitTestContext`]), whose operations are
-//! [`LayoutContextApi`] and [`HitTestContextApi`]. The pipeline drives a render
-//! object through [`Protocol::ErasedLayoutContext`] ([`ErasedBoxLayoutContext`],
-//! [`ErasedSliverLayoutContext`]), the arity- and parent-data-erased form of
-//! the layout context, which the [`RenderObject`] blanket impls turn back into
-//! a typed one.
-//!
-//! The erased traits share method names with [`LayoutContextApi`]
-//! (`constraints`, `layout_child`, `position_child`), so a scope that imports
-//! both by a glob of this module gets ambiguous method calls: import the
-//! traits you call by name. Nothing re-exports this module by glob.
-//!
-//! ```
-//! use flui_rendering::protocol::Protocol;
-//!
-//! fn is_cacheable<P: Protocol>(constraints: &P::Constraints) -> bool {
-//!     P::cache_key(constraints).is_some()
-//! }
-//! ```
+//! `P::Geometry`, `P::Position`, …). A layout runs in two halves: the walk hands a render object
+//! [`Protocol::ErasedLayoutContext`] ([`ErasedLayoutContext`] with what the protocol adds,
+//! [`ErasedBoxLayoutContext`] or [`ErasedSliverLayoutContext`]), which knows neither the node's
+//! arity nor its parent data type, and the [`RenderObject`] blanket impls wrap it in the
+//! [`LayoutContext`](crate::context::LayoutContext) that `perform_layout` is written against.
 
 mod box_protocol;
 mod child_rects;
-mod context_api;
-mod into_render_object;
+mod erased_layout;
 #[expect(
     clippy::module_inception,
     reason = "`protocol.rs` inside `protocol/` holds the core `Protocol` trait"
@@ -40,24 +22,17 @@ mod into_render_object;
 mod protocol;
 mod sliver_protocol;
 
-pub use box_protocol::{
-    ActualBaselineChildCallback, BoxChildIntrinsicCallback, BoxConstraintsCacheKey,
-    BoxHitTestEntry, BoxHitTestResult, BoxProtocol, ChildState, DegradationProbe,
-    DriverBoxLayoutContext, ErasedBoxLayoutContext, ErasedChildState, HitTestChildCallback,
-    ProvisionalProbe, RawBoxHitTestContext, RawBoxLayoutContext,
-};
+pub use box_protocol::{BoxProtocol, ErasedBoxLayoutContext};
+pub(crate) use box_protocol::{DriverBoxLayoutContext, ErasedChildState};
 #[doc(hidden)]
 pub use child_rects::ChildRects;
-pub use context_api::{HitTestContextApi, LayoutContextApi};
-pub use into_render_object::IntoRenderObject;
-pub use protocol::{Protocol, UsageByParent};
-pub(crate) use sliver_protocol::DriverSliverChildLayoutCallback;
-pub(crate) use sliver_protocol::ErasedBoxChildLayoutCallback;
+pub(crate) use erased_layout::{DegradationProbe, ProvisionalProbe};
+pub use erased_layout::{ErasedLayoutContext, LeafLayoutContext};
+pub use protocol::Protocol;
 pub use sliver_protocol::{
-    BoxChildLayoutCallback, BoxChildSize, ChildLayout, DriverSliverLayoutContext,
-    ErasedSliverChildState, ErasedSliverLayoutContext, MainAxisPosition, RawSliverHitTestContext,
-    RawSliverLayoutContext, SliverChildLayoutCallback, SliverChildState, SliverConstraintsCacheKey,
-    SliverHitTestChildCallback, SliverHitTestEntry, SliverHitTestResult, SliverProtocol,
+    BoxChildLayoutCallback, BoxChildSize, ChildLayout, ErasedSliverLayoutContext, MainAxisPosition,
+    SliverProtocol,
 };
+pub(crate) use sliver_protocol::{DriverSliverLayoutContext, ErasedSliverChildState};
 
 pub use crate::traits::RenderObject;

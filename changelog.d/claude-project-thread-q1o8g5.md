@@ -78,3 +78,19 @@
   `RenderOpacity` and `RenderSliverOpacity`, `needs_compositing` of both, and
   `RenderTransform::set_needs_compositing`. No widget set them.
 - **`flui-devtools`**: `Phase::Compositing`, which no span reports now.
+- **`flui-rendering`**: the layer of contexts below `LayoutContext` and `HitTestContext`:
+  `RawBoxLayoutContext`, `RawSliverLayoutContext`, `RawBoxHitTestContext`, `RawSliverHitTestContext`,
+  `ChildState`, `SliverChildState`, `LayoutContextApi`, `HitTestContextApi` and `IntoRenderObject`,
+  with the hit results and cache keys of a protocol, `UsageByParent` and
+  `Protocol::{CacheKey, LayoutContext, HitResult, HitEntry, HitTestContext, DefaultParentData}`. A
+  render object's `ctx` keeps its type and its methods, and a parent of a changing child count names it
+  `LayoutContext<'_, P, A, PD>`.
+- **`flui-rendering`**: `push_transform`, `push_offset` and `pop_transform` of a hit-test context. A
+  transform holds for a closure: `BoxHitTestContext::{with_transform, with_offset}`. A sliver's context
+  had them without effect and has none now.
+- **`flui-rendering`**: hooks of a render object nothing asked. An implementation deletes its override:
+  `RenderObject::{is_relayout_boundary, sized_by_parent, child_count}`,
+  `RenderBox::{hit_test_behavior, create_default_parent_data}` and `RenderSliver::{child_main_axis_position,
+  child_cross_axis_position, child_scroll_offset, absolute_size, absolute_size_relative_to_origin,
+  create_default_parent_data}`. A node is a relayout boundary under tight constraints or at the root.
+- **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.

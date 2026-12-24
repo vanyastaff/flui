@@ -428,14 +428,14 @@ as:
   debug and release.
 
 **Why not wait for layout.** A mismatch left to
-`RawBoxLayoutContext::from_erased`'s `debug_assert!` would differ between debug
+`LayoutContext::from_erased`'s `debug_assert!` would differ between debug
 and release builds, hide the offending widget behind `TypeId` text, and let
 secondary bootstrap `InvalidGeometry` panics mask the primary failure in
 harnesses.
 
 **Tests:** `expanded_under_stack_panics_at_attach_with_ancestry_diagnostic`
 (`tests/parent_data_ancestry.rs`) asserts the attach-seam diagnostic and that the
-message is not `RawBoxLayoutContext::from_erased`. Happy paths are in
+message is not `LayoutContext::from_erased`. Happy paths are in
 `tests/flex_parent_data.rs` and `tests/stack_positioned.rs`.
 
 ### Flow presentation and accessibility

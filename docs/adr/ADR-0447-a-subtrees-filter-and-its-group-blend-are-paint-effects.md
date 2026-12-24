@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-14
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Supersedes:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 for the kernel a filter adds and §6 for the closures of a filter only;
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §1, §2

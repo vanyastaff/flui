@@ -453,8 +453,8 @@ joining the field's group in RC15). Whoever lands second rebases.
   context's transform reaching the driver; the input-region and presented-node walks visiting
   a twice-painted child once.
 - **Frozen-crate files:** `crates/flui-rendering/src/traits/render_sliver.rs` and the blanket
-  forwarding to `RenderObject`; `protocol/sliver_protocol.rs` (`push_transform`,
-  `pop_transform`); `pipeline/owner/input_regions.rs`, `presented.rs`.
+  forwarding to `RenderObject`; `context/hit_test.rs` (the box's transform
+  scopes); `pipeline/owner/input_regions.rs`, `presented.rs`.
 - **Owns:** those and their tests in `flui-rendering`.
 - **Tests:** `a_sliver_without_the_hook_maps_its_children_as_before`,
   `a_hit_under_a_transformed_sliver_child_carries_its_transform`,

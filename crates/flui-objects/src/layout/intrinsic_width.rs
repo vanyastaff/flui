@@ -162,15 +162,6 @@ impl RenderIntrinsicWidth {
     /// axis that needs forcing — and is consumed by this method.  Callers pass
     /// `|dim, extent| ctx.child_intrinsic(0, dim, extent)` for all three compute
     /// passes; only the ctx type differs.
-    ///
-    /// # Note on `#[cfg]`-gated Direct-storage paths
-    ///
-    /// In a Direct-storage (test) context without a live pipeline,
-    /// `ctx.child_intrinsic` returns `0.0` as a conservative fallback.  The
-    /// resulting forced width/height will be `0.0` (or the `apply_step` of it).
-    /// Harness tests that need accurate intrinsic values go through
-    /// `PipelineOwner::box_dry_layout` / `run.dry_layout()` — those use the
-    /// real memoized `intrinsic_query`, which IS accurate.
     fn child_constraints(
         &self,
         constraints: BoxConstraints,

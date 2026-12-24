@@ -1,6 +1,5 @@
 //! RenderSliver trait for scrollable content layout.
 
-use crate::constraints::AxisDirection;
 use flui_foundation::Arity;
 use flui_foundation::geometry::Size;
 
@@ -94,14 +93,9 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         ctx: &mut SliverLayoutContext<'_, Self::Arity, Self::ParentData>,
     ) -> crate::error::RenderResult<SliverGeometry>;
 
-    // 2B field dedup: `SliverGeometry` and `SliverConstraints` live
-    // **only** on `RenderState<SliverProtocol>` (committed from the
-    // `perform_layout` return value and the layout pass). The former
-    // `geometry()` / `constraints()` / `set_geometry()` accessors — which
-    // forced every sliver to mirror committed state in fields and risked
-    // desync — are gone. `perform_layout` returns its geometry directly;
-    // positioning / size helpers take `&SliverConstraints` as an argument
-    // (the layout/paint driver supplies it from `RenderState`).
+    // `SliverGeometry` and `SliverConstraints` live **only** on
+    // `RenderState<SliverProtocol>`, committed from the `perform_layout` return value and
+    // the layout pass: a sliver keeps no copy, so none can go stale.
 
     // ========================================================================
     // Positioning
@@ -130,109 +124,6 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// * `to` - End of the range in sliver coordinates
     fn calculate_cache_offset(&self, constraints: &SliverConstraints, from: f64, to: f64) -> f64 {
         constraints.calculate_cache_offset(from, to)
-    }
-
-    /// Returns the position of a child along the main axis.
-    ///
-    /// `constraints` are this sliver's layout constraints, supplied by the
-    /// caller from [`RenderState`](crate::storage::RenderState) — these
-    /// positioning hooks take it as an argument rather than caching it on
-    /// the object (2B field dedup).
-    ///
-    /// # Arguments
-    ///
-    /// * `constraints` - This sliver's layout constraints
-    /// * `child` - The child to query
-    fn child_main_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        child: &dyn RenderObject<SliverProtocol>,
-    ) -> f64 {
-        let _ = (constraints, child);
-        0.0
-    }
-
-    /// Returns the position of a child along the cross axis.
-    ///
-    /// # Arguments
-    ///
-    /// * `constraints` - This sliver's layout constraints
-    /// * `child` - The child to query
-    fn child_cross_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        child: &dyn RenderObject<SliverProtocol>,
-    ) -> f64 {
-        let _ = (constraints, child);
-        0.0
-    }
-
-    /// Returns the scroll offset of a child.
-    ///
-    /// Returns the scroll offset needed to bring the leading edge
-    /// of the given child into view.
-    ///
-    /// # Arguments
-    ///
-    /// * `constraints` - This sliver's layout constraints
-    /// * `child` - The child to query
-    fn child_scroll_offset(
-        &self,
-        constraints: &SliverConstraints,
-        child: &dyn RenderObject<SliverProtocol>,
-    ) -> Option<f64> {
-        let _ = (constraints, child);
-        None
-    }
-
-    // ========================================================================
-    // Size Helpers
-    // ========================================================================
-
-    /// Returns the absolute size in the main and cross axis.
-    ///
-    /// Given a paint extent and cross axis extent, returns the
-    /// absolute size as (width, height) based on the axis direction.
-    ///
-    /// # Arguments
-    ///
-    /// * `paint_extent` - The extent along the main axis
-    fn absolute_size(&self, constraints: &SliverConstraints, paint_extent: f64) -> Size {
-        let cross_axis_extent = constraints.cross_axis_extent;
-
-        match constraints.axis_direction {
-            AxisDirection::TopToBottom | AxisDirection::BottomToTop => {
-                Size::new(cross_axis_extent, paint_extent)
-            }
-            AxisDirection::LeftToRight | AxisDirection::RightToLeft => {
-                Size::new(paint_extent, cross_axis_extent)
-            }
-        }
-    }
-
-    /// Returns the absolute size relative to the origin.
-    ///
-    /// Like `absolute_size`, but takes into account the growth direction
-    /// and axis direction to position relative to origin. Dimensions along
-    /// the effective up/left direction may be negative.
-    ///
-    /// # Arguments
-    ///
-    /// * `paint_extent` - The extent along the main axis
-    fn absolute_size_relative_to_origin(
-        &self,
-        constraints: &SliverConstraints,
-        paint_extent: f64,
-    ) -> Size {
-        match constraints
-            .growth_direction
-            .apply_to_axis_direction(constraints.axis_direction)
-        {
-            AxisDirection::TopToBottom => Size::new(constraints.cross_axis_extent, paint_extent),
-            AxisDirection::BottomToTop => Size::new(constraints.cross_axis_extent, -paint_extent),
-            AxisDirection::LeftToRight => Size::new(paint_extent, constraints.cross_axis_extent),
-            AxisDirection::RightToLeft => Size::new(-paint_extent, constraints.cross_axis_extent),
-        }
     }
 
     // ========================================================================
@@ -477,16 +368,6 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// Default: no-op. See
     /// [`RenderObject::detach`].
     fn detach(&mut self) {}
-
-    // ========================================================================
-    // Parent Data
-    // ========================================================================
-
-    /// Creates default parent data for a child.
-    #[must_use]
-    fn create_default_parent_data() -> Self::ParentData {
-        Self::ParentData::default()
-    }
 }
 
 // ============================================================================
@@ -512,25 +393,8 @@ where
         &mut self,
         ctx: &mut <SliverProtocol as crate::protocol::Protocol>::ErasedLayoutContext<'_>,
     ) -> crate::error::RenderResult<SliverGeometry> {
-        // Core.2 W3 — live bridge, mirroring the Box analog in
-        // `render_box.rs`.
-        //
-        // The pipeline hands us `&mut dyn ErasedSliverLayoutContext`
-        // (the GAT `SliverProtocol::ErasedLayoutContext<'_>` resolves to
-        // exactly this). We reconstruct a typed
-        // `RawSliverLayoutContext<T::Arity, T::ParentData>` via `from_erased`
-        // (Proxy storage — caches constraints, delegates child ops
-        // back through the erased ctx), wrap it in the ergonomic
-        // `SliverLayoutContext` so the user's `perform_layout` body
-        // receives `ctx.constraints()`, `ctx.layout_child()`, etc.,
-        // and call `T::perform_layout`.
-        //
-        // `T::perform_layout` now returns `SliverGeometry` directly —
-        // a missing completion is a compile error, not a runtime error.
-        let typed_inner =
-            crate::protocol::RawSliverLayoutContext::<T::Arity, T::ParentData>::from_erased(ctx);
         let mut layout_ctx =
-            crate::context::SliverLayoutContext::<T::Arity, T::ParentData>::new(typed_inner);
+            crate::context::SliverLayoutContext::<T::Arity, T::ParentData>::from_erased(ctx);
         T::perform_layout(self, &mut layout_ctx)
     }
 
@@ -562,15 +426,14 @@ where
             Option<flui_foundation::geometry::Matrix4>,
         ) -> bool,
     ) -> HitTestOutcome {
-        // The sliver hit gate is driver-owned (geometry / cross-axis
-        // range), so `size` is threaded for signature uniformity but the
-        // sliver context does not read it.
-        let inner =
-            crate::protocol::RawSliverHitTestContext::<T::Arity, T::ParentData>::with_child_callback(
-                position, hit_child,
-            );
-        let mut ctx =
-            crate::context::SliverHitTestContext::new(inner, size).with_child_count(child_count);
+        // The walk tests a sliver's bounds before it enters the sliver, so nothing reads `size`.
+        let mut ctx = crate::context::SliverHitTestContext::<T::Arity, T::ParentData>::new(
+            position,
+            size,
+            child_count,
+            crate::protocol::ChildRects::NONE,
+            hit_child,
+        );
         let blocks_below = T::hit_test(self, &mut ctx);
         HitTestOutcome::new(
             ctx.self_hit_entry_registered() || blocks_below,

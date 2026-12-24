@@ -102,7 +102,6 @@ pub(crate) fn callback_reentry_poisons_structural_cycle() {
 /// without needing a separate mock for the set state.
 pub(crate) fn drop_guard_clears_id_on_perform_layout_panic() {
     use flui_foundation::Single;
-    use flui_interaction::pointer::HitTestBehavior;
     use flui_rendering::{
         context::{BoxHitTestContext, BoxLayoutContext},
         parent_data::BoxParentData,
@@ -143,9 +142,6 @@ pub(crate) fn drop_guard_clears_id_on_perform_layout_panic() {
 
         fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
             false
-        }
-        fn hit_test_behavior(&self) -> HitTestBehavior {
-            HitTestBehavior::Opaque
         }
     }
 
