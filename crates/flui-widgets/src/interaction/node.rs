@@ -47,17 +47,19 @@ use flui_view::{
 use smallvec::SmallVec;
 
 use super::actions::{
-    Action, ActionChain, EnclosingActions, ErasedAction, FocusRecord, Intent, layered_chain,
-    shared_action,
+    Action, ActionChain, ActionOutcome, EnclosingActions, ErasedAction, FocusRecord, Intent,
+    layered_chain, shared_action,
 };
 use super::focus::render_box_rect_provider;
 use super::focus_host::{FocusConfig, FocusEdges, FocusHost};
 use super::focus_ring::DefaultFocusRingStyle;
-use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot};
+use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot, click_callback};
 use super::listener::{ContactCallbacks, pointer_callback, release_targets};
+pub use super::press::Pressable;
 use super::raw_gesture_detector::{FactoryEntry, RecognizerHost};
 use crate::widget_state::{WidgetStates, WidgetStatesController};
 use crate::{Listener, MouseRegion, Semantics};
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{SemanticsAnchor, SemanticsRole, Toggled};
 use flui_view::handler::{event_callback, value_callback};
 
@@ -320,6 +322,8 @@ impl std::fmt::Debug for ActionBindings {
 #[derive(Clone, Default)]
 pub struct ControlTap {
     press: PressCallbacks,
+    /// What [`on_press`](Self::on_press) was given, which the tap among the callbacks presses.
+    target: Option<Rc<dyn Pressable>>,
     contact: ContactCallbacks,
 }
 
@@ -344,6 +348,19 @@ impl ControlTap {
         Self::default()
     }
 
+    /// Press `target` on a tap, and for assistive technology and an agent, whose click may give the arguments it
+    /// takes and is answered with what it did.
+    #[must_use]
+    pub fn on_press(mut self, target: Rc<dyn Pressable>) -> Self {
+        let tapped = Rc::clone(&target);
+        self.press.tap = Some(Rc::new(move |ctx| {
+            // A press that is given nothing has nothing to refuse, and a contact is told nothing.
+            let _ = tapped.press(ctx, &ArgumentValues::default());
+        }));
+        self.target = Some(target);
+        self
+    }
+
     /// As [`GestureDetector::on_tap`](crate::GestureDetector::on_tap).
     #[must_use]
     #[track_caller]
@@ -353,6 +370,7 @@ impl ControlTap {
         R: EventOutcome,
     {
         self.press.tap = Some(event_callback(callback));
+        self.target = None;
         self
     }
 
@@ -471,6 +489,22 @@ impl ControlTap {
 }
 
 impl PressSource for ControlTap {
+    fn click(
+        &self,
+        ctx: &mut EventContext<'_>,
+        given: &ArgumentValues,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        match &self.target {
+            Some(target) => target.press(ctx, given),
+            None => click_callback(self.press.tap.clone(), ctx, given),
+        }
+    }
+
+    fn click_arguments(&self) -> ArgumentForms {
+        let target = self.target.as_deref();
+        target.map_or_default(Pressable::arguments)
+    }
+
     fn callbacks(&self) -> PressCallbacks {
         self.press.clone()
     }
@@ -979,7 +1013,7 @@ impl InteractiveNodeState {
             // A detector with these slots offers the same two actions.
             let mut actions = semantics.unwrap_or_default();
             if self.tap.taps() {
-                actions = actions.on_click(self.tap.click());
+                actions = actions.on_click_with(self.tap.click_arguments(), self.tap.click());
             }
             if self.tap.long_presses() {
                 actions = actions.on_show_context_menu(self.tap.show_context_menu());

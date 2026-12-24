@@ -39,8 +39,8 @@ pub(crate) struct ClipSlot {
     /// of its last.
     turn_across: f32,
     /// [`Self::ROUNDED`], [`Self::SUPERELLIPSE`] and [`Self::HARD`], 0 for no
-    /// clip; above [`Self::MODE_SHIFT`] the number a folded pipeline reads for a
-    /// path batch's blend mode (ADR-0456 §2).
+    /// clip; above [`Self::MODE_SHIFT`] the number a weighted pipeline reads for a
+    /// path batch's blend mode (ADR-0527 §2).
     kind: u32,
     /// The middle of the shape, a box in which it covers each pixel whole: a point lies
     /// there where its coordinates times the first two numbers, moved by the last two,
@@ -437,14 +437,14 @@ impl ClipSlot {
         Rect::from_ltrb(left, top, right, bottom)
     }
 
-    /// This slot for a batch drawn with `key`, whose folded pipeline reads the
-    /// mode from it. A key that folds nothing leaves the slot as it is, so an
+    /// This slot for a batch drawn with `key`, whose weighted pipeline reads the
+    /// mode from it. A key of a pipeline of one blend source leaves the slot as it is, so an
     /// unclipped batch of it shares the unclipped bind group.
     #[must_use]
     pub(crate) fn for_key(mut self, key: crate::shaders::keys::PipelineKey) -> Self {
         if key.is_alpha_blended() {
             self.kind |=
-                crate::shaders::keys::folded_mode_number(key.blend_mode()) << Self::MODE_SHIFT;
+                crate::shaders::keys::weighted_mode_number(key.blend_mode()) << Self::MODE_SHIFT;
         }
         self
     }

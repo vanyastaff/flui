@@ -24,7 +24,9 @@ mod mouse_region;
 #[doc(hidden)]
 pub mod node;
 mod offstage;
+mod operation;
 mod pan_claim_region;
+mod press;
 mod raw_button;
 pub(crate) mod raw_gesture_detector;
 pub(crate) mod recognizer_attachment;
@@ -69,6 +71,7 @@ pub use metadata::Metadata;
 pub use mouse_region::MouseRegion;
 pub use offstage::Offstage;
 pub use pan_claim_region::PanClaimRegion;
+pub use press::{BoundPress, Press};
 pub use raw_button::RawButton;
 pub use raw_gesture_detector::{
     ContactAdmission, GestureRecognizerFactory, RawGestureDetector, RawGestureDetectorState,

@@ -222,7 +222,7 @@ impl<'t> PreparedCoverage<'t> {
         scissor: TexelRect,
     ) -> Result<()> {
         let result = (|| -> Result<()> {
-            if !mode.is_porter_duff() {
+            if !crate::pipelines::variants::coverage_must_not_fold(mode) {
                 return Err(Error::UnsupportedCoverageBlend { mode });
             }
             let mode = crate::shaders::blend_mode_number(mode);
@@ -302,8 +302,6 @@ impl<'t> PreparedCoverage<'t> {
 mod tests {
     use std::sync::Arc;
 
-    use flui_painting::paint::BlendMode;
-
     use super::{PortableCoveragePipeline, PreparedCoverage};
     use crate::{
         device::{RenderTarget, domain::DeviceDomain},
@@ -312,11 +310,11 @@ mod tests {
         resources::GpuResources,
     };
 
-    /// The composite numbers only the Porter-Duff modes: an advanced mode is
+    /// The composite takes only the modes that must keep their coverage apart: any other is
     /// refused with its typed error, where the shader would otherwise read a
     /// number it has no factors for and keep the destination unchanged.
     #[test]
-    fn an_advanced_mode_is_refused_by_the_coverage_composite() {
+    fn a_mode_whose_coverage_folds_is_refused_by_the_coverage_composite() {
         let (device, queue) =
             crate::tests::support::test_device_and_queue("Portable Coverage Refusal");
         let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -334,11 +332,11 @@ mod tests {
         let mut resources =
             GpuResources::new(DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue)));
         let region = TexelRect::try_new(0, 0, 4, 4).expect("a 4 by 4 region");
-        let advanced = crate::shaders::ALL_BLEND_MODES
+        let folding = crate::shaders::ALL_BLEND_MODES
             .into_iter()
-            .filter(BlendMode::is_advanced);
+            .filter(|mode| !crate::pipelines::variants::coverage_must_not_fold(*mode));
         let mut refused = 0;
-        for mode in advanced {
+        for mode in folding {
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             let target = RenderTarget::sampleable(&view, &texture);
             let prepared =
@@ -359,6 +357,6 @@ mod tests {
             refused += 1;
             queue.submit(encoder.finish());
         }
-        assert_eq!(refused, 15, "every advanced mode is tried");
+        assert_eq!(refused, 21, "every mode but the eight kept apart is tried");
     }
 }

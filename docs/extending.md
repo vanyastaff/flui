@@ -34,6 +34,8 @@ counterpart has, adapted to Rust:
   out is Flutter's `null`. The method is `#[track_caller]` and keeps the callback through
   `flui_view::handler`, so a development agent is told the application's line that ran
   ([ADR-0496](adr/ADR-0496-an-act-answers-with-the-application-code-that-ran-for-it-and-a-mark-is-a-line-a-developer-adds.md)).
+  What a button does may be an `Intent` in its place, `performs(intent)`: a control builds itself through
+  `Press::host` and has both ([ADR-0526](adr/ADR-0526-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md) §5).
 - **Contexts.** A context is bound as `ctx`, whatever its kind: `BuildContext`,
   `LifecycleContext`, `RenderObjectContext`, the layout, paint and hit-test contexts, a
   capability's `ProviderContext`, an event callback's context and a `poll`'s

@@ -107,9 +107,10 @@ enable frame production while frames are disabled.
   surface gets no callbacks, so its tickers freeze (battery-correct).
 - **X11 / Windows:** redraws still arrive while occluded; decision 2's deadline bounds them.
   The `Fifo` acquire does the pacing (measured acquire p90 just under the panel period).
-- **macOS (AppKit / Metal):** `queue.present()` does not block; the period comes from AppKit's
-  vsync-aligned display pass. The acquire blocks only when a frame arrives with no drawable
-  free, which is what the frame-latency setting in decision 0 addresses.
+- **macOS (AppKit / Metal):** `queue.present()` does not block, and a frame starts once the
+  window's layer has a drawable for it, as late before its refresh as it may (ADR-0514 §12).
+  The acquire blocks for a frame AppKit wants for itself while no drawable is free, and once
+  for one started as the window is covered.
 - **Unmeasured:** Windows' native backend; a window moving between monitors with different
   refresh rates. VRR panels report their ceiling; the deadline is a floor on produce rate, so a
   narrower range costs at most one deferred wake per frame.

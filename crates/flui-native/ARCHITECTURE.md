@@ -3927,7 +3927,8 @@ that costs least by what its frames took lately, where a frame seen a refresh so
 without a new one at one rate, `Needs::WORTH`. `owner::frame_times::FrameTimes` measures a frame from the moment it could
 start until the GPU was done with it (`SurfaceTarget::frame_gpu_time_notify`), so the time a window's frame waited for
 another window's on the same thread is in it. When the refreshes begin is what the window's own chain told last, by DXGI's
-frame statistics on Win32 and the server's completions on X11, so another display's are not taken for the window's.
+frame statistics on Win32, the server's completions on X11 and Metal's presented handlers on macOS, so another display's
+are not taken for the window's.
 What no measure holds, as the compositor's own work or a GPU that tells no time, is learned from the frames that were late
 though they fitted their time.
 
@@ -3935,6 +3936,15 @@ though they fitted their time.
   not completed, with those on their way to it (`window_presents::WindowPresents`). The redraw flag stays
   set, and the completion wakes the loop, which looks again; what ends without a present rings the loop's
   doorbell where a frame waits for its room.
+- **macOS** keeps the presents that Metal has not told of (`owner::apple::layer_frames::LayerFrames`): each drawable's
+  presented handler says when it was shown, on a thread of its own, and has the window look again on its owner lane. A
+  frame is due a whole refresh before it is seen, since the window server composes for one, or two where the presents shown
+  say that it needs as many (`owner::apple::server_depth::ServerDepth`). The server gives a drawable back as it takes the
+  next present: the layer has room from then on, by the refreshes counted since the last present shown, and no longer than
+  until the display should show what the server took. A frame started without room would end in
+  `nextDrawable`, which holds the main thread for up to a second behind a covered window; the layer has three drawables
+  under `FrameLatency::Low` too, so that one started on a wrong count does not. What AppKit draws for itself starts at
+  once.
 - **Win32** waits on DXGI's waitable object (`owner::windows::room::SwapChainRoom`). What the window has
   to paint stays the system's to keep, as its invalid region, where every loop on the thread finds it.
   The main loop hides a paint without room (`HeldPaints`) while it asks for its next message and while
@@ -3963,7 +3973,7 @@ as the chain is full.
   `a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain`, on a real X server.
 - `window::windows::frame_tests`, real windows over a semaphore in place of the chain's object.
 - `owner::frame_lead::tests`, `owner::frame_times::tests`, `owner::frame_hold::tests`,
-  `owner::windows::room::tests` and `owner::counted_room::tests`, where
+  `owner::windows::room::tests`, `owner::apple::layer_frames::tests` and `owner::counted_room::tests`, where
   `the_ticks_of_an_animation_leave_a_frame_its_room` runs frames and ticks over a display and a chain of
   its own.
 
@@ -4002,7 +4012,9 @@ it.
 **Choice:** the view's display pass stays the frame source. It is the signal
 AppKit actually delivers, and the produce contract the engine consumes is
 dispatched from it (`owner::apple::macos::content_view`'s `update_layer` →
-`WindowDelivery::dispatch_request_frame`). The pass reaches the view through
+`WindowDelivery::dispatch_frame`). When a pass is asked for is the window's:
+once its layer has room, as late before a refresh as the frame allows
+(ADR-0514 §12). The pass reaches the view through
 its layer, not `drawRect:`: the view is backed by its own `CAMetalLayer`
 (`owner::apple::metal_layer::FluiMetalLayer`, from `makeBackingLayer`), which
 wgpu draws into directly and whose drawables report when they were shown, and
@@ -4032,15 +4044,16 @@ observed on `drawRect:`; the same re-arm runs from `updateLayer`, and
 frame pump of a running app pass on it. What changed is the re-arm.
 `owner::apple::macos::display_pass` marks the thread for the duration of the frame
 AppKit asked for (an RAII guard, nesting-safe, thread-local), and
-`window/apple/macos.rs::dispatch_redraw_request` — the single decision point `request_redraw`
-calls — sends the `setNeedsDisplay:` inline at any other moment, but hands it to
+`window/apple/macos/redraw.rs::dispatch_redraw_request` (the single decision point `request_redraw`
+calls) sends the `setNeedsDisplay:` inline at any other moment, but hands it to
 the next owner-lane turn when the caller is inside that pass. This is ADR-0039
 §4(c) realised on AppKit: the frame transaction is a region the drain gate is
 closed for, and a wake arriving while it is closed defers rather than draining.
-The deferred turn re-checks the marker before messaging AppKit and re-defers,
-bounded at `MAX_DEFER_HOPS`, because a display pass that opens a nested run loop
-services the same lane from inside itself — which the deferral would otherwise
-reproduce silently.
+The deferred turn checks the marker again before messaging AppKit, because a
+display pass that opens a nested run loop services the same lane from inside
+itself, which the deferral would otherwise reproduce silently. The window holds
+the request then and looks again every 50 ms (`NESTED_LOOP_LOOKS`), so that it is
+sent once the pass has ended, whether or not anything asks for a frame again.
 
 On macOS a `setNeedsDisplay:` sent from inside `drawRect:` is discarded: the view draws once and never again, whether the request goes to the view or to its backing layer, while the same call deferred to the next main-queue turn draws every frame.
 
@@ -4118,11 +4131,12 @@ reports, each reached from the screen via `NSScreenNumber`:
   `RefreshPeriod::from_ratio`), from a link made for the question and released
   unstarted; `None` when that is indefinite too;
 - Low Power Mode (`NSProcessInfo.isLowPowerModeEnabled`, macOS 12, behind the
-  `ProcessPowerState` gate): while it is on, the built-in panel
+  gate of `owner::apple::low_power`): while it is on, the built-in panel
   (`CGDisplayIsBuiltin`) has the period of 60 Hz when its own is shorter. A
   ProMotion panel refreshes at 60 Hz there while its mode and its display link
   still say 120, and frames produced at 120 queue behind it. An external
-  monitor is not held.
+  monitor is not held: a window there shows each frame for several refreshes
+  (ADR-0518).
 
 The window names its display in its state snapshot, **cached** in
 `MacOSWindowState` beside `scale_factor`: re-read in the handler that already

@@ -108,18 +108,6 @@ fn fitted_corners(fitted: &crate::record::state_stack::Fitted) -> [Point<f64>; 4
     ]
 }
 
-/// The four device corners of `rect` under the drawing transform, clockwise
-/// from the top left: the four-vertex route between pixels, for `route`.
-fn affine_corners(state: &GpuStateStack, rect: Rect<f64>, route: NotSnapped) -> [Point<f64>; 4] {
-    let _ = route;
-    [
-        state.apply_transform(Point::new(rect.left(), rect.top())),
-        state.apply_transform(Point::new(rect.right(), rect.top())),
-        state.apply_transform(Point::new(rect.right(), rect.bottom())),
-        state.apply_transform(Point::new(rect.left(), rect.bottom())),
-    ]
-}
-
 /// The ink of a stroke of `rect` as two shapes, the ring a fill of their
 /// difference covers: the rectangle moved out and in by half the width, the
 /// outer corners rounded by half the width under a round join (ADR-0425 §4).
@@ -181,10 +169,10 @@ impl DrawBatcher {
         }
 
         // Shader/gradient fill — dispatch before any opacity or color work.
-        // Advanced blend modes are handled inside dispatch_shader:
-        // an isolated DrawSegment is pushed as DrawItem::AdvancedShape so the
-        // replay loop can dst-read blend without coupling the gradient path to
-        // the tessellator funnel (add_tessellated_with_key). A shader paint
+        // A mode the device does not draw in place is handled inside
+        // dispatch_shader: an isolated DrawSegment is pushed as
+        // DrawItem::AdvancedShape so the replay loop can mix it with a copy of
+        // what is under it. A shader paint
         // with a mask filter never reaches here: the painter draws the shader
         // through the blurred coverage (`draw_mask_blurred_shader`).
         if paint.style == PaintStyle::Fill
@@ -232,10 +220,9 @@ impl DrawBatcher {
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
-            // The instanced fast path renders with a hardcoded SrcOver
-            // (ALPHA_BLENDING) pipeline. Non-SrcOver blend modes must route
-            // through the tessellated path, whose pipeline is selected per
-            // `PipelineKey::from_paint` (fixed-function Porter-Duff).
+            // The instanced path has one pipeline, of `SrcOver`. Another mode draws
+            // its shape as triangles, whose pipeline is the mode's
+            // (`PipelineKey::from_paint`).
             if paint.blend_mode == BlendMode::SrcOver {
                 // Every rectangle parallel to the axes goes through the grid
                 // (ADR-0425 §4): its fitted device rectangle is baked under the
@@ -286,14 +273,23 @@ impl DrawBatcher {
                     state.current_scissor(),
                 );
             } else {
-                // Slow path: any non-SrcOver blend mode, tessellated. Its edges
-                // are smoothed by the four-sample pass it draws in (ADR-0454 §2);
-                // an advanced mode is isolated for its dst-read
-                // (`DrawItem::AdvancedShape`).
-                let [tl, tr, br, bl] = match state.fit_edges(rect) {
-                    Ok(fitted) => fitted_corners(&fitted),
-                    Err(route) => affine_corners(state, rect, route),
+                // The instanced pipelines blend source-over. Under another mode a
+                // rectangle on the grid is two triangles cut to pixels, which any pass
+                // draws (`TessEdges::OnPixels`), and one between pixels is its path.
+                let fitted = match state.fit_edges(rect) {
+                    Ok(fitted) => fitted,
+                    Err(_) if !(rect.width() > 0.0 && rect.height() > 0.0) => return,
+                    Err(_) => {
+                        self.draw_path(
+                            target,
+                            state,
+                            &flui_painting::paint::Path::rectangle(rect),
+                            paint,
+                        );
+                        return;
+                    }
                 };
+                let [tl, tr, br, bl] = fitted_corners(&fitted);
                 let rgba = color.to_rgba_f32_array();
                 let vertices = [
                     Vertex {
@@ -325,6 +321,7 @@ impl DrawBatcher {
                     &indices,
                     PipelineKey::from_paint(paint),
                     crate::device::samples::SingleCoverage::NotNeeded,
+                    crate::record::command_ir::TessEdges::OnPixels,
                 );
             }
         } else {
@@ -370,7 +367,7 @@ impl DrawBatcher {
         let rrect = rrect.normalized();
 
         // Shader/gradient fill — dispatch before any opacity or color work.
-        // Advanced blend modes are handled inside dispatch_shader.
+        // A mode the device does not draw in place is handled inside dispatch_shader.
         if paint.style == PaintStyle::Fill && paint.has_shader() {
             let corners = [
                 rrect.top_left,
@@ -426,8 +423,9 @@ impl DrawBatcher {
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
-            // The instanced fast path renders with a hardcoded SrcOver pipeline.
-            // A non-SrcOver blend mode draws the path of the shape.
+            // The instanced path has one pipeline, of `SrcOver`. Another mode draws
+            // the path of the shape, whose pipeline is the mode's
+            // (`PipelineKey::from_paint`).
             if paint.blend_mode != BlendMode::SrcOver {
                 let path = flui_painting::paint::Path::from_rrect(rrect);
                 self.draw_path(target, state, &path, &solid_fill_of(paint));
@@ -680,7 +678,7 @@ impl DrawBatcher {
         }
 
         // Shader/gradient fill — dispatch before any opacity or color work.
-        // Advanced blend modes are handled inside dispatch_shader.
+        // A mode the device does not draw in place is handled inside dispatch_shader.
         if paint.style == PaintStyle::Fill && paint.has_shader() {
             let diameter = f64::from(radius) * 2.0;
             let bounds = Rect::from_xywh(
@@ -730,8 +728,9 @@ impl DrawBatcher {
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
-            // The instanced fast path renders with a hardcoded SrcOver pipeline;
-            // non-SrcOver blend modes route through tessellation.
+            // The instanced path has one pipeline, of `SrcOver`. Another mode draws
+            // the path of the shape, whose pipeline is the mode's
+            // (`PipelineKey::from_paint`).
             if paint.blend_mode == BlendMode::SrcOver {
                 let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
                 let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {

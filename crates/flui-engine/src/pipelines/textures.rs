@@ -17,7 +17,7 @@ use crate::device::{
 };
 use crate::pipelines::{
     unit_quad::{QuadPipelineSpec, blended_target, create_unit_quad_pipeline},
-    variants::blend_state_for,
+    variants::{blend_state_for, folded_entry_point},
 };
 use crate::shaders::ShaderText;
 
@@ -258,6 +258,7 @@ fn create_image_isolation_pair(
             pipeline_label: "Image isolation pipeline",
             shader_source: shader,
             vertex_entry: "vs_isolation",
+            fragment_entry: "fs_main",
             instance_layout: crate::record::instancing::TextureInstance::layout(),
             constants: &[],
         },
@@ -296,6 +297,7 @@ pub(crate) fn create_instanced_texture_pipeline(
             pipeline_label,
             shader_source,
             vertex_entry: "vs_main",
+            fragment_entry: folded_entry_point(mode, surface_format),
             instance_layout: crate::record::instancing::TextureInstance::layout(),
             constants: &[],
         },

@@ -17,7 +17,8 @@
 //! neither. Its `updateLayer` asks the window for a frame inside a display pass
 //! ([`display_pass`](super::display_pass)), and it reports its hover and its
 //! appearance through the window's callbacks. Its backing layer is a
-//! `FluiMetalLayer`, which reports when its frames reached the screen.
+//! `FluiMetalLayer`, which tells when its frames reached the screen: the window
+//! starts its next one by that ([`FrameRoom`]).
 //!
 //! A click into a window that is not key first activates it; whether AppKit
 //! also delivers that click (`acceptsFirstMouse:`) is the input's answer
@@ -32,6 +33,7 @@
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Point};
 use flui_platform::text::store::TextStoreHost;
@@ -50,8 +52,12 @@ use objc2_foundation::{
     NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger, NSUserDefaults,
 };
 use objc2_quartz_core::CALayer;
+use web_time::Instant;
 
-use crate::owner::apple::metal_layer::{FluiMetalLayer, feedback_of};
+use crate::owner::apple::layer_frames::{FrameRoom, LayerFrames, LayerStart};
+use crate::owner::apple::low_power::LowPowerMode;
+use crate::owner::apple::metal_layer::FluiMetalLayer;
+use crate::owner::frame_hold::FrameHold;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::owner::window_delivery::WindowDelivery;
 
@@ -228,6 +234,13 @@ impl ContentView<'_> {
 /// `dealloc`.
 pub(crate) struct ViewContext {
     delivery: Weak<WindowDelivery>,
+    /// Whether the window is seen, by its last snapshot.
+    seen: Box<dyn Fn() -> bool>,
+    /// The window's frames, which the view's layer tells of, and their wait for it.
+    frames: Arc<LayerFrames>,
+    room: FrameRoom,
+    /// `None` on a system without one (macOS 11).
+    low_power: Option<LowPowerMode>,
     input: Box<dyn ViewInput>,
     text: Box<dyn ViewText>,
     /// The `keyDown:` event inside `interpretKeyEvents:`, null otherwise: what
@@ -470,7 +483,8 @@ define_class!(
         #[unsafe(method_id(makeBackingLayer))]
         fn make_backing_layer(&self) -> Retained<CALayer> {
             os_entry("makeBackingLayer", (), AfterPanic::Abort, || {
-                Retained::into_super(Retained::into_super(FluiMetalLayer::new()))
+                let frames = Arc::clone(&self.ivars().frames);
+                Retained::into_super(Retained::into_super(FluiMetalLayer::new(frames)))
             })
         }
 
@@ -489,9 +503,15 @@ define_class!(
             os_entry("updateLayer", (), AfterPanic::Answer(|()| ()), || {
                 let _display_pass = super::display_pass::DisplayPassGuard::enter();
                 self.present_with_transaction_while_resizing();
-                if let Some(delivery) = self.ivars().delivery.upgrade() {
+                let context = self.ivars();
+                if let Some(delivery) = context.delivery.upgrade() {
                     tracing::trace!("FLUIContentView updateLayer: dispatching frame request");
-                    delivery.dispatch_request_frame();
+                    let starts = LayerStart {
+                        waits: self.waits_for_room(),
+                        saves: context.low_power.is_some_and(LowPowerMode::is_on),
+                    };
+                    let request = (context.room).starts(&context.frames, starts, Instant::now());
+                    let _runs_now = delivery.dispatch_frame(request);
                 } else {
                     // The window's callbacks are gone (torn down, or the view
                     // outlived its window): why a frame that AppKit asked for
@@ -826,6 +846,13 @@ impl FluiContentView {
         unsafe { msg_send![self, layer] }
     }
 
+    /// Whether the window's frames wait for room in its layer: not those of a window that is
+    /// not seen, which present nothing, nor of one whose edge the user drags, which are drawn
+    /// in the pass that lays each size out ([`FrameRoom::hold`]).
+    fn waits_for_room(&self) -> bool {
+        (self.ivars().seen)() && !self.inLiveResize()
+    }
+
     /// Through a live resize the layer presents inside the Core Animation
     /// transaction that carries the new window frame, so the edge never
     /// shows a stretched old frame or a strip of background; otherwise it
@@ -888,7 +915,8 @@ impl Drop for PendingKeyEvent<'_> {
     }
 }
 
-/// Create the content view of a window whose callbacks are `delivery`, with
+/// Create the content view of a window whose callbacks are `delivery` and
+/// which is on the screen while `seen` says so, with
 /// the parts `hooks` make, on the main thread `main` proves: it becomes the
 /// window's content view and first responder, and receives its keyboard,
 /// mouse and scroll events. The caller owns the view; dropping the last
@@ -896,14 +924,20 @@ impl Drop for PendingKeyEvent<'_> {
 pub(crate) fn create(
     frame: NSRect,
     delivery: Weak<WindowDelivery>,
+    seen: impl Fn() -> bool + 'static,
     hooks: ViewHooks,
     main: MainThreadMarker,
 ) -> Retained<FluiContentView> {
-    let reports = delivery
-        .upgrade()
-        .map(|delivery| delivery.presentation_reports());
+    let frames = LayerFrames::default();
+    if let Some(delivery) = delivery.upgrade() {
+        frames.report_to(delivery.presentation_reports());
+    }
     let context = ViewContext {
         delivery,
+        seen: Box::new(seen),
+        frames: Arc::new(frames),
+        room: FrameRoom::default(),
+        low_power: LowPowerMode::of_this_system(),
         input: (hooks.input)(),
         text: (hooks.text)(),
         pending_key_event: Cell::new(PendingKey::EMPTY),
@@ -936,12 +970,6 @@ pub(crate) fn create(
     // are laid out by the layer's `contentsScale`, which the window keeps at
     // its backing scale (`set_layer_contents_scale`).
     view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
-    if let (Some(feedback), Some(reports)) = (
-        view.backing_layer().as_deref().and_then(feedback_of),
-        reports,
-    ) {
-        feedback.report_to(reports);
-    }
     view
 }
 
@@ -979,21 +1007,16 @@ pub(crate) fn set_pointer_locked(view: &FluiContentView, locked: bool) {
     view.ivars().input.set_pointer_locked(locked);
 }
 
-/// Tell the layer of `view` that the drawable it handed out last is about to
-/// be presented showing `frame` (`None` for a present that shows no frame of
-/// the window), so the drawable's report names it.
-pub(crate) fn layer_presenting(view: &FluiContentView, frame: Option<flui_foundation::FrameStamp>) {
-    if let Some(feedback) = view.backing_layer().as_deref().and_then(feedback_of) {
-        feedback.presenting(frame);
-    }
+/// The frames of the window of `view`.
+pub(crate) fn frames(view: &FluiContentView) -> &Arc<LayerFrames> {
+    &view.ivars().frames
 }
 
-/// Tell the layer of `view` the refresh interval of the display its window is
-/// on; `None` when variable or unknown.
-pub(crate) fn set_layer_refresh(view: &FluiContentView, refresh: Option<std::time::Duration>) {
-    if let Some(feedback) = view.backing_layer().as_deref().and_then(feedback_of) {
-        feedback.set_refresh(refresh);
-    }
+/// What holds back the frame asked of the window of `view`, at `now`; `None` with none asked
+/// for.
+pub(crate) fn frame_hold(view: &FluiContentView, now: Instant) -> Option<FrameHold> {
+    let context = view.ivars();
+    (context.room).hold(&context.frames, view.waits_for_room(), now)
 }
 
 /// Lay the contents of `view`'s layer out at `scale`, the scale its window's

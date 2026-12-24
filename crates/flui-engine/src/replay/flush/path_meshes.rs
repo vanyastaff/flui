@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::{OpenPass, batch_clips::BatchClips, set_clamped_scissor};
+use super::{OpenPass, batch_clips::BatchClips, ordered::Triangles, set_clamped_scissor};
 use crate::{
     device::samples::PassDepth,
     error::Result,
@@ -247,14 +247,15 @@ impl GpuReplay {
         }))
     }
 
-    /// Draws the baked batches of `range` in `open`, those one draw can cover
-    /// in one: runs joined at the seal bring batches recorded apart next to
+    /// Draws the baked batches of `range` that `triangles` holds in `open`, those one draw can
+    /// cover in one: runs joined at the seal bring batches recorded apart next to
     /// each other (ADR-0488).
     pub(super) fn replay_tessellated_geometry(
         &self,
         segment: &DrawSegment,
         range: Range<usize>,
         prepared: &PreparedTess,
+        triangles: Triangles,
         open: &mut OpenPass<'_, '_>,
     ) {
         open.pass
@@ -267,6 +268,9 @@ impl GpuReplay {
             let index = next;
             next += joined.len();
             let [batch, ..] = joined else { continue };
+            if !triangles.hold(batch.edges) {
+                continue;
+            }
             if !set_clamped_scissor(
                 &mut open.pass,
                 batch.scissor,

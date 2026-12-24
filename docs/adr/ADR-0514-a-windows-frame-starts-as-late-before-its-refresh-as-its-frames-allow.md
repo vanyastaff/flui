@@ -2,8 +2,8 @@
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-24: §11 says when a frame starts on Wayland, which was at the compositor's callback; §1 names the
-  frames shown for several refreshes (ADR-0518)
+- **Revised:** 2026-12-24: §11 says when a frame starts on Wayland, which was at the compositor's callback, and §12 when on
+  macOS, which was in AppKit's next display pass; §1 names the frames shown for several refreshes (ADR-0518)
 - **Supersedes:** [ADR-0508](ADR-0508-a-windows-frame-starts-one-refresh-ahead-and-a-refresh-earlier-only-while-its-frames-need-it.md)
   whole (a frame starts as the chain runs empty, or a refresh before that while the window's frames were seen
   to miss one; its §7 is §8 here), and with it what ADR-0508 superseded:
@@ -152,8 +152,8 @@ once that ended.
 
 §8. **`FrameLatency` says how many presents the chain may hold, not how many it does.** `Balanced` is at most two, `Low`
 always one. No API of the application's changes, and `flui_native::owner::frame_lead::FrameLead` holds the rule for both
-hosts, `owner::frame_times::FrameTimes` its measure. macOS, iOS, Android and the Web ask for a frame in the display's own
-pass: they start their frames a refresh ahead, as before.
+hosts, `owner::frame_times::FrameTimes` its measure. iOS, Android and the Web ask for a frame in the display's own pass:
+they start their frames a refresh ahead, as before.
 
 §9. **What moves in a frame moves on as the display does.** A frame that starts late starts at another moment of its
 refresh each time: its timer ended later, or another window's frame ran first. Animations that took that moment for their
@@ -188,6 +188,41 @@ it is told otherwise.
 - sway with a `max_render_time` answers the callbacks as a refresh begins and takes the commits so long before the next. It
   tells only the first of the two, so a frame there is made ready for the start of the refresh, as without the option.
 - A compositor that does not offer `wp_presentation`, or tells of a variable rate, gets its frames at the callback.
+
+§12. **On macOS a frame is done a whole refresh before the one that shows it**, since the window server composes for that
+long. On macOS 27.3 with an external display of 100 Hz (M1, the screen mirrored, two runs, 58 frames for each time), a frame
+sent 0.6 to 8.8 ms before a refresh was shown at the one after it, and one sent 10.6 to 18.8 ms before was in time. So the
+lead is what §1 gives and the display's period before that, where a Wayland compositor's part is learned.
+
+- The window's Metal layer is its chain, and Metal says when it showed a present, or skipped it: that time is the refresh
+  of §5. The layer has room again a refresh sooner, as the server takes the present and gives back the drawable of the one
+  before it, and nothing tells of that. So the refreshes are counted, and a present is taken at the first one with its frame
+  done on the GPU. A window whose room came with the word alone would show a new frame at every second refresh under
+  `Low`, which lets one present wait.
+- The server may need two refreshes. In 6 of 11 runs of a window with light frames on that Mac, one whose drawable was taken
+  16 to 19 ms before a refresh was late from about the 18th frame to the 1000th, and one 21 ms before was in time; the
+  drawables came back as before. Nothing tells of that. A lead that learned it from late frames lost 17 refreshes in each of
+  three such runs, and in the tests' model every third under `Low`. So `ServerDepth` reads it from the presents shown: held
+  for less than two refreshes since its frame was done, a present was taken one before it was seen; held for longer with the
+  refresh before free, two. When a frame was done is known by how long the last eight took on the GPU, and each answer holds
+  for all of them. Two of 64 presents have to say the latter with none between that says the former, as one is late where the
+  server was busy. A window that shows a frame at every second refresh alone tells nothing: its frames are long, or the
+  display runs slower than it says.
+- Less is tried after 512 presents, and after twice as many each time that costs a refresh or two, 8192 at most. The frames on
+  their way as the count changes teach the lead nothing, and it starts over with another display or rate. With it ten more
+  runs of 1000 frames lost 0 to 2 refreshes after the 60th: eight at 12.8 to 13.4 ms from a frame's start to its refresh, and
+  the two over a server that needed two refreshes at 22.8. Frames started at once, as before, took 38 to 48.
+- A present that is not shown after that is still in the layer, as in a window that another covers, and no frame starts over
+  it: `nextDrawable` would hold the main thread for up to a second.
+- The layer always has three drawables, whatever the renderer's `FrameLatency`, which the count above keeps to. Over two,
+  one frame started for a present that the server did not take after all would wait in `nextDrawable`. One whose frames
+  start a refresh or more before the server takes them still may, once, as the window is covered, and so may any frame
+  where the server needs two refreshes: the word of the last one comes too late to hold it back.
+- Frames that followed one another in AppKit's display passes were seen 29 ms after they were asked for there, or 38.5 by
+  how the queue began. One sent as late as it could be was seen after 10.9.
+- The wait ends by a strict timer of the main queue, which was 0.06 ms late there. `dispatch_after` was 1.3.
+- The frame runs in the display pass it asks AppKit for, a moment later, and keeps its refresh until then though its room
+  was counted for less. A display pass that AppKit wants for itself, one of an edge being dragged among them, draws at once.
 
 ### What that comes to
 
@@ -253,7 +288,8 @@ Behind a compositor, by how long before a refresh it takes what that shows:
   `a_frame_after_a_rest_allows_for_what_no_clock_tells`, `a_frame_of_a_window_just_awake_starts_as_the_first_one_tells`,
   `a_present_nobody_takes_holds_no_frame_back`, `a_busy_thread_makes_no_frame_late` (stalls of 14 and 25 ms),
   `a_present_of_the_renderers_own_makes_no_frame_late`, `a_frame_that_is_not_measured_teaches_nothing`,
-  `a_frame_is_late_whenever_its_time_is_told`, `a_longer_lead_has_to_help`, `what_no_lead_helped_is_tried_again`,
+  `a_frame_is_late_whenever_its_time_is_told`, `a_frame_late_for_another_refresh_teaches_nothing`,
+  `a_longer_lead_has_to_help`, `what_no_lead_helped_is_tried_again`,
   `a_need_no_lead_meets_costs_what_a_full_chain_does`, `a_need_after_a_calm_is_met_soon`,
   `the_longest_lead_is_tried_at_the_last`,
   `a_window_that_is_light_again_starts_late_again`,
@@ -271,6 +307,12 @@ Behind a compositor, by how long before a refresh it takes what that shows:
 - `owner::frame_lead::tests::a_frame_starts_as_late_as_a_compositor_takes_it`, the model behind a compositor,
   `window::linux::wayland::commits::tests`, and `wayland_scripted::a_frame_starts_as_late_as_the_compositor_takes_it`, the
   whole host against a compositor with a screen of its own.
+- `owner::apple::layer_frames::tests::a_frame_is_done_before_the_refresh_in_which_it_is_composed`, a window server as measured,
+  `a_window_server_that_shows_frames_later_is_met` with `server_depth::tests` beside it,
+  `a_slower_display_is_no_slower_server`, `another_rate_starts_the_depth_over`,
+  `one_long_frame_does_not_hide_a_slow_server`,
+  `a_covered_window_waits_without_a_drawable` and `a_frame_waits_for_room_in_the_layer`; `owner::apple::macos::owner_lane`
+  holds the timer.
 - `window::linux::x11::presented::tests` and `x11_presented::a_frame_starts_once_the_swap_chain_has_room_for_it`.
 - `a_windows_sink_hands_back_the_gpu_times_of_its_frames` (`flui-app`), the way of the GPU's time to the window.
 - `a_tick_without_room_is_asked_for_again_within_its_refresh` (`flui-engine`, `tests/tracks.rs`).

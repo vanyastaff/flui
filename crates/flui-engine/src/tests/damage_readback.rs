@@ -1186,8 +1186,8 @@ fn registry_frames_upload_replace_resize_and_retire() {
     );
 }
 
-/// A partial frame whose damage cuts through destination-reading blends (a
-/// Multiply rect, a ColorBurn circle, a Screen save-layer) presents the same
+/// A partial frame whose damage cuts through blends that mix with a copy of what is under them
+/// (a Darken rect, a ColorBurn circle, an Overlay save-layer) presents the same
 /// pixels as the frame rendered in full, everywhere. Such a shape composites
 /// over its whole device bounds with no scissor, but its foreground was
 /// recorded under the damage scissor: outside the damage it is transparent,
@@ -1205,7 +1205,7 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         );
         canvas.draw_rect(
             Rect::from_xywh(8.0, 8.0, 32.0, 32.0),
-            &Paint::fill(Color::rgba(128, 128, 128, 255)).with_blend_mode(BlendMode::Multiply),
+            &Paint::fill(Color::rgba(128, 128, 128, 255)).with_blend_mode(BlendMode::Darken),
         );
         canvas.draw_circle(
             flui_foundation::geometry::Point::new(24.0, 24.0),
@@ -1214,7 +1214,7 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         );
         canvas.save_layer_blend(
             Some(Rect::from_xywh(4.0, 14.0, 10.0, 30.0)),
-            BlendMode::Screen,
+            BlendMode::Overlay,
         );
         canvas.draw_rect(
             Rect::from_xywh(4.0, 14.0, 10.0, 30.0),
@@ -1265,10 +1265,10 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         panic!("the moved marker is a partial region, got {region:?}");
     };
     let damage = damage.bounds();
-    let multiply = Rect::from_xywh(48.0, 48.0, 32.0, 32.0);
+    let darkened = Rect::from_xywh(48.0, 48.0, 32.0, 32.0);
     assert!(
-        damage.to_rect().intersects(&multiply) && !damage.to_rect().contains_rect(&multiply),
-        "precondition: the damage {damage:?} cuts through the multiply {multiply:?}"
+        damage.to_rect().intersects(&darkened) && !damage.to_rect().contains_rect(&darkened),
+        "precondition: the damage {damage:?} cuts through the darkened square {darkened:?}"
     );
     frame(&mut partial, &after, region, |plan| {
         matches!(plan, FramePlan::RetainedPartial(_))
@@ -1282,8 +1282,8 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         "the presented frame differs from the full frame at (x, y, partial, full): {wrong:?}"
     );
     assert!(
-        near(px(&full_pixels, 79, 79), [128, 80, 0, 255], 3),
-        "precondition: the multiply painted, got {:?}",
+        near(px(&full_pixels, 79, 79), [128, 128, 0, 255], 3),
+        "precondition: the darkening painted, got {:?}",
         px(&full_pixels, 79, 79)
     );
 }
@@ -3329,7 +3329,7 @@ fn a_destination_reading_shape_across_a_region_pass_is_redrawn_whole() {
         Rect::from_xywh(4.0, 4.0, 20.0, 20.0),
         Rect::from_xywh(100.0, 100.0, 20.0, 20.0),
     ];
-    // (case, the Multiply shape)
+    // (case, the Darken shape)
     let cases = [
         (
             "across the first rect",
@@ -3354,7 +3354,7 @@ fn a_destination_reading_shape_across_a_region_pass_is_redrawn_whole() {
                 canvas.draw_rect(
                     shape,
                     &Paint::fill(Color::rgba(128, 128, 255, 255))
-                        .with_blend_mode(BlendMode::Multiply),
+                        .with_blend_mode(BlendMode::Darken),
                 );
                 tree.push_child(root_id, Layer::from(PictureLayer::new(canvas.finish())));
             })

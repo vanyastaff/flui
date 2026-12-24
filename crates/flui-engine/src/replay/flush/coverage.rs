@@ -1,26 +1,21 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
 use super::{
-    GpuReplay, MeshBuffers, OpenPass,
-    ordered::{PreparedSegment, QuadReplayState, gradient_arena, gradient_run},
+    GpuReplay, MeshBuffers,
+    ordered::{PreparedSegment, gradient_arena},
     path_meshes::ResidentGeometry,
     scissor_texels,
 };
 use crate::{
     device::{
         RenderTarget,
-        samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
+        samples::{PassDepth, Samples, SingleCoverage},
     },
     error::Result,
     pipelines::effects::GradientKind,
     pipelines::variants::{ShapeGeometry, needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, FillPass, RecordedRun, ScissorRect},
-    replay::{
-        ReplayContext,
-        clip::MaskFootprint,
-        portable_coverage::PreparedCoverage,
-        sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
-    },
+    replay::{ReplayContext, portable_coverage::PreparedCoverage},
     resources::GpuResources,
 };
 use flui_painting::paint::BlendMode;
@@ -57,8 +52,8 @@ pub(super) fn run_needs_portable(
                     .iter()
                     .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
         }
-        // A fill is recorded as tiles only under a mode its coverage folds
-        // into (`DrawBatcher::draw_path`).
+        // A fill is recorded as tiles only under a mode their coverage is exact under
+        // (`PipelineKey::for_tiles`).
         DrawRun::PathTiles(_) => false,
         DrawRun::ShaderFill(_) => segment.fill_pass(&run.kind) == Some(FillPass::Own),
         // All gradient shaders apply SDF edge AA, including zero-radius
@@ -244,9 +239,9 @@ pub(super) fn isolation_pass<'a>(
 }
 
 impl GpuReplay {
-    /// Draws `segment.runs[index]`, whose draws isolate their coverage from
-    /// their colour where the blend reads the destination: each such draw
-    /// into a scratch of its own, and the rest in passes of the native blend.
+    /// Draws `segment.runs[index]`, whose draws keep their coverage apart from their colour, each
+    /// into a scratch of its own. A run holds no draw beside them that asks for none
+    /// (`DrawSegment::record_run`).
     pub(super) fn flush_coverage_run(
         &mut self,
         inputs: &PreparedSegment<'_>,
@@ -391,16 +386,6 @@ impl GpuReplay {
             for index in range.clone() {
                 let batch = &segment.tess_batches[index];
                 let mode = batch.pipeline_key.blend_mode();
-                if !needs_portable(ctx.device, mode) {
-                    self.draw_native_run(
-                        inputs,
-                        &DrawRun::Tess(index..index + 1),
-                        recorded,
-                        ctx,
-                        target,
-                    )?;
-                    continue;
-                }
                 let points = segment.indices
                     [batch.index_start as usize..(batch.index_start + batch.index_count) as usize]
                     .iter()
@@ -472,16 +457,6 @@ impl GpuReplay {
             for index in range.clone() {
                 let batch = &segment.resident_mesh_batches[index];
                 let mode = batch.pipeline_key.blend_mode();
-                if !needs_portable(ctx.device, mode) {
-                    self.draw_native_run(
-                        inputs,
-                        &DrawRun::ResidentMesh(index..index + 1),
-                        recorded,
-                        ctx,
-                        target,
-                    )?;
-                    continue;
-                }
                 let Some(positions) = resident.positions(batch) else {
                     continue;
                 };
@@ -580,11 +555,7 @@ impl GpuReplay {
         };
         for (piece, run) in segment.gradient_spans(run) {
             // Isolation is per instance: a shared mode does not make overlapping
-            // operations one operator. Native runs retain their instancing.
-            if !needs_portable(ctx.device, run.blend) {
-                self.draw_native_run(inputs, &gradient_run(kind, piece), recorded, ctx, target)?;
-                continue;
-            }
+            // operations one operator.
             for index in piece {
                 let corners = match kind {
                     GradientKind::Linear => {
@@ -653,156 +624,6 @@ impl GpuReplay {
             }
         }
         Ok(())
-    }
-
-    /// Draws `run`, whose blend modes the ctx.device draws directly, in a pass of
-    /// its own between the operations of its recorded run that isolate their
-    /// coverage. In a partial frame its edges take their four samples over the
-    /// rect the frame redraws alone.
-    fn draw_native_run(
-        &mut self,
-        inputs: &PreparedSegment<'_>,
-        run: &DrawRun,
-        recorded: &RecordedRun,
-        ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
-    ) -> Result<()> {
-        const LABEL: &str = "Native run between coverage operations";
-        const LOAD: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Load;
-
-        let segment = inputs.segment;
-        let edges = TessellatedEdges::from_present(segment.run_draws_tessellated_edges(run));
-        let stroke_depth = StrokeDepth::from_present(segment.run_single_coverage_steps(run) > 0);
-        let bounded = ctx
-            .partial_rect
-            .as_deref()
-            .map(|partial| partial.rect)
-            .filter(|_| edges == TessellatedEdges::Present);
-        if let Some(rect) = bounded
-            && let Some(rect_pass) = target.prepare_partial_four_sample(
-                ctx.encoder,
-                PassGpu {
-                    device: ctx.device,
-                    pipelines: ctx.pipelines,
-                    resources: ctx.resources,
-                },
-                LABEL,
-                rect,
-                stroke_depth,
-                LOAD,
-            )?
-        {
-            let size = rect_pass.att_size();
-            let origin = rect_pass.origin_in(self.attachment_origin);
-            return self.over_attachment(origin, size, ctx, |replay, ctx| {
-                let footprint = MaskFootprint::from_run(segment, run, size, origin);
-                match replay.prepare_run_binding(segment, recorded, footprint, ctx) {
-                    Ok(binding) => replay.viewport_bind_group = binding,
-                    Err(err) => {
-                        rect_pass.abort(ctx.resources);
-                        return Err(err);
-                    }
-                }
-                let pass = rect_pass.open_pass(ctx.encoder, LABEL);
-                replay.replay_native_run(
-                    inputs,
-                    run,
-                    OpenPass {
-                        pass,
-                        size,
-                        device: ctx.device,
-                        pipelines: ctx.pipelines,
-                    },
-                );
-                rect_pass.finish(
-                    target
-                        .texture
-                        .expect("BUG: a rect-sized four-sample pass was prepared from a texture"),
-                    ctx.encoder,
-                    ctx.resources,
-                );
-                Ok(())
-            });
-        }
-        let pass = if bounded.is_some() {
-            target.begin_single_sample_pass_with_depth(
-                ctx.encoder,
-                ctx.resources,
-                LABEL,
-                LOAD,
-                stroke_depth,
-            )
-        } else {
-            target.begin_pass(
-                ctx.encoder,
-                PassGpu {
-                    device: ctx.device,
-                    pipelines: ctx.pipelines,
-                    resources: ctx.resources,
-                },
-                LABEL,
-                edges,
-                stroke_depth,
-                LOAD,
-            )?
-        };
-        self.replay_native_run(
-            inputs,
-            run,
-            OpenPass {
-                pass,
-                size: ctx.viewport_size,
-                device: ctx.device,
-                pipelines: ctx.pipelines,
-            },
-        );
-        Ok(())
-    }
-
-    /// Draws `run` in `open`, which has just opened.
-    fn replay_native_run(
-        &self,
-        inputs: &PreparedSegment<'_>,
-        run: &DrawRun,
-        mut open: OpenPass<'_, '_>,
-    ) {
-        let segment = inputs.segment;
-        open.pass.set_viewport(open.size);
-        open.pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-        match run {
-            DrawRun::Tess(range) => {
-                if let Some(tess) = inputs.tess {
-                    self.replay_tessellated_geometry(segment, range.clone(), tess, &mut open);
-                }
-            }
-            DrawRun::ResidentMesh(range) => {
-                if let Some(resident) = inputs.resident_meshes {
-                    self.replay_resident_meshes(segment, range.clone(), resident, &mut open);
-                }
-            }
-            DrawRun::PathTiles(range) => {
-                if let Some(tiles) = inputs.path_tiles {
-                    self.replay_resident_meshes(segment, range.clone(), tiles, &mut open);
-                }
-            }
-            gradient => {
-                let Some((kind, slot)) = gradient_arena(gradient) else {
-                    return;
-                };
-                let Some(buffer) = &inputs.buffers[slot] else {
-                    return;
-                };
-                self.bind_unit_quad(&mut open.pass);
-                open.pass.set_vertex_buffer(1, buffer.slice(..));
-                self.replay_gradient_run(
-                    inputs,
-                    kind,
-                    gradient,
-                    &mut open,
-                    &mut QuadReplayState::default(),
-                );
-            }
-        }
     }
 
     /// Bind the geometry `run`'s instances are drawn over in a fresh pass —

@@ -1491,22 +1491,25 @@ mounted-consumer seams.
 
 **Choice:** `RawButton` is a theme-free press target, so an application that
 uses no design system has a button, and its `on_pressed` takes
-`Fn(&mut EventContext<'_>)`, the typed write capability of ADR-0086. It is
+`Fn(&mut EventContext<'_>)`, the typed write capability of ADR-0086. In place of a callback it
+performs an `Intent` (`performs`, ADR-0526 §5): both are one `Press`, and `Press::host` gives
+the control the press bound to the action above it, or none while that cannot be done, which
+for `RawButton` and every button of the catalogs is being disabled. With a callback it is
 stateless and builds one `InteractiveNode` (`interaction/node.rs`,
 `#[doc(hidden)]` for the official catalogs, outside every prelude; ADR-0322 §1): one element and one `RenderInteractive` that carry what the
 wrappers `Semantics`, `GestureDetector`, `Actions`, `Focus` and `FocusRing`
 carry, on the hosts those wrappers run on (`FocusHost`, `RecognizerHost`). The
 node is hit opaquely and mounts the tap recognizer a `GestureDetector` would;
 its semantics are
-`Semantics::new().container(true).role(SemanticsRole::Button).enabled(on_pressed.is_some())`,
+`Semantics::new().container(true).role(SemanticsRole::Button).enabled(press.is_some())`,
 then the click its tap gives, then the focus state. The gesture arena's
-lower-level callback aliases do not change (ADR-0086 §4). Without `on_pressed`
+lower-level callback aliases do not change (ADR-0086 §4). Without a press
 the node is disabled and advertises no click, and a tap does nothing. A press
 may return a write's `Result`; a refused write is logged on `flui.signals`.
 The node binds `ActivateIntent` and `ButtonActivateIntent` to the press and
 consumes `ActivationPressIntent` (Space's key-down); its focus node records
-those bindings, can take focus only with `on_pressed`, and the node paints the
-focus ring while focus is visible. Without `on_pressed` the bindings are
+those bindings, can take focus only with a press, and the node paints the
+focus ring while focus is visible. Without a press the bindings are
 declared but disabled, so an activation key stops there and bubbles unconsumed
 instead of pressing an enclosing control. The button draws no pressed or hovered look:
 it writes its interaction states to the `WidgetStatesController` of `states_controller`, which a design system draws from. **Tests:**

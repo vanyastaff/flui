@@ -57,7 +57,7 @@ pub(super) fn ordinary_focal(renderer: &HeadlessRenderer) {
     focal(renderer, BlendMode::SrcOver);
 }
 pub(super) fn advanced_focal(renderer: &HeadlessRenderer) {
-    focal(renderer, BlendMode::Multiply);
+    focal(renderer, BlendMode::Darken);
 }
 fn initial_circle(renderer: &HeadlessRenderer, mode: BlendMode) {
     let bytes = draw(
@@ -79,10 +79,10 @@ pub(super) fn ordinary_initial_circle(renderer: &HeadlessRenderer) {
     initial_circle(renderer, BlendMode::SrcOver);
 }
 pub(super) fn advanced_initial_circle(renderer: &HeadlessRenderer) {
-    initial_circle(renderer, BlendMode::Multiply);
+    initial_circle(renderer, BlendMode::Darken);
 }
 pub(super) fn concentric_initial_radius(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(
@@ -99,7 +99,7 @@ pub(super) fn concentric_initial_radius(renderer: &HeadlessRenderer) {
     }
 }
 pub(super) fn linear_circle_equation(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(
@@ -120,7 +120,7 @@ pub(super) fn linear_circle_equation(renderer: &HeadlessRenderer) {
     }
 }
 pub(super) fn repeated_root_and_missing_cone(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(
@@ -148,7 +148,7 @@ pub(super) fn radial_tiling(renderer: &HeadlessRenderer) {
         (TileMode::Mirror, [191, 0, 64, 255]),
         (TileMode::Decal, [255; 4]),
     ] {
-        for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for mode in [BlendMode::SrcOver, BlendMode::Darken] {
             let bytes = draw(
                 renderer,
                 radial(Offset::new(16.5, 24.5), 16.0, None, None, tile),
@@ -164,7 +164,7 @@ pub(super) fn radial_tiling(renderer: &HeadlessRenderer) {
     }
 }
 pub(super) fn centered_defaults_and_zero_radius(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let bytes = draw(
             renderer,
             radial(Offset::new(24.5, 24.5), 16.0, None, None, TileMode::Clamp),
@@ -236,7 +236,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
     let healthy = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN));
     let mut failed = Vec::new();
     for (index, shader) in inputs.into_iter().enumerate() {
-        for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for mode in [BlendMode::SrcOver, BlendMode::Darken] {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut canvas = Canvas::new();
                 canvas.draw_rect(
@@ -269,7 +269,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
 }
 
 pub(super) fn affine_cropped_radial(renderer: &HeadlessRenderer) {
-    for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+    for mode in [BlendMode::SrcOver, BlendMode::Darken] {
         let mut tree = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::WHITE));
         let mask = tree.push_child(
             tree.root(),

@@ -368,7 +368,7 @@ mod tests {
             clip_geometry::{ValidatedAffine, ValidatedClip},
             clip_slot::ClipSlot,
             command_ir::{
-                DrawRun, DrawSegment, ResidentMeshBatch, ResidentMeshDraw, ScissorRect,
+                DrawRun, DrawSegment, ResidentMeshBatch, ResidentMeshDraw, ScissorRect, TessEdges,
                 TessellatedBatch,
             },
             ink::PixelBox,
@@ -633,6 +633,7 @@ mod tests {
                 index_count: 3,
                 clip: clip.slot().unwrap_or(ClipSlot::NONE),
                 single_coverage: SingleCoverage::NotNeeded,
+                edges: TessEdges::Free,
             },
             clip,
             None,

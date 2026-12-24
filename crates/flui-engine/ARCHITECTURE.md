@@ -107,7 +107,7 @@ and WebGL2: no query of a texture's level count (the instance or the uniform car
 blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
 several targets gives them all one blend state and write mask for the same reason, which
 `PipelineRequest::create` asserts in a debug build on every backend. The
-second-source texts are apart: only a device with dual-source blending builds them.
+weighted texts are apart: only a device with dual-source blending builds them.
 
 Every application links the text of every shader, so what several shaders share is linked once: a
 `ShaderText` of several files names them, and `Shader::wgsl` joins them where a device compiles the
@@ -876,8 +876,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`; the early-Z shaders:
   `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`,
   `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`.
-- **One classification of blend modes.** Every routing predicate (`destination_alpha_scale_for`,
-  `coverage_must_not_fold`) matches `BlendMode::coverage_class` from
+- **One classification of blend modes.** Every routing predicate (`coverage_must_not_fold`,
+  `needs_portable`, `PipelineKey::for_tiles`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
   (`coverage_class_names_the_destination_factor_blend_state_for_uses`). Readbacks:
   `coverage_blend_reads_back_as_specified`, `featureless_direct_aa_refusal_recovers`,
@@ -917,12 +917,18 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   of `gradients_read_back_as_specified` read each.
 - **The blend mode chooses the pipeline.** `GradientPipelines` caches one pipeline per
   `(GradientKind, BlendKey, Samples)`, and the shape's `PipelineVariants` one per
-  `(BlendKey, Samples)`. A mode with a fixed-function state of its own is `BlendKey::Fixed`. On
-  a device with `DUAL_SOURCE_BLENDING` the seven `FOLDED_MODES` share `BlendKey::Folded`, whose
-  fragment stage reads the draw's mode: a gradient's from bits 8 to 12 of its instance flags
-  (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
-  §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
-  colour.
+  `(BlendKey, Samples)`. On a device with `DUAL_SOURCE_BLENDING` the modes of one `SourceFactor` share
+  `BlendKey::Weighted`, whose fragment stage gives the weight of what is under the draw by the draw's mode: a
+  gradient's from bits 8 to 12 of its instance flags (`weighted_mode_flags`), a shape's from the high bits of
+  its batch's clip uniform ([ADR-0527](../../docs/adr/ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)).
+  Two sources cost a pixel up to three times what one does, so `SrcOver`, `SrcAtop`, `Plus` and `Screen` have a
+  pipeline each of one source, `BlendKey::Fixed`, as each mode has on another device. A `GradientRun` carries the
+  mode beside the scissor, and the fragment emits premultiplied colour.
+- **A draw takes passes of its own only for itself.** A shape under a mode `BlendSources::draws_in_place` names
+  is a draw of the open segment; one under another mode is a segment of its own, mixed with a copy of what is
+  under it. The draws of a run are alike in how their edges reach the blender (`EdgeBlend`), so a run is mixed
+  apart whole or not at all (`run_needs_portable`), and two draws that may be are never merged into one
+  (`is_mixed_alone`): together they would be mixed once where both lie.
 - **A pixel mixes two points of a gradient**
   ([ADR-0525](../../docs/adr/ADR-0525-a-gradients-colours-are-even-points-a-pixel-mixes-two-of.md)).
   `Ramps::pack` (`record/ramps.rs`) lays a ramp out as straight sRGB at even steps in the table of stops, a

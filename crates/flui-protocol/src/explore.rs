@@ -25,6 +25,9 @@ pub const MAX_AVOIDED: usize = 32;
 /// The most steps a report lists as those nothing came of.
 pub const MAX_SILENT: usize = 16;
 
+/// The most operations refused with all their values an [`ExploreReport`] names.
+pub const MAX_REFUSED: usize = 16;
+
 /// `app.explore`: use the application as somebody would who tries everything, until something goes
 /// wrong in it.
 ///
@@ -119,6 +122,13 @@ pub struct ExploreReport {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub silent: Vec<String>,
+    /// Operations the application refused with all the values they were given, though each lay within what it says
+    /// the operation takes. At most [`MAX_REFUSED`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub refused: Vec<String>,
     /// Why it ended before its time did.
     #[cfg_attr(
         feature = "serde",

@@ -317,7 +317,11 @@ impl super::FramePainter {
         &self,
         paint: &flui_painting::paint::Paint,
     ) -> bool {
-        crate::record::batches::DrawBatcher::stroke_requires_single_coverage(paint, &self.state)
+        crate::record::batches::DrawBatcher::stroke_requires_single_coverage(
+            paint,
+            &self.state,
+            self.blends,
+        )
     }
 
     /// Draws a shaped paragraph with its top-left at `position` (local

@@ -36,6 +36,8 @@ mod page_control;
 #[path = "page_scaffold.rs"]
 mod page_scaffold;
 
+mod performs;
+
 #[path = "refresh_indicator.rs"]
 mod refresh_indicator;
 #[path = "selection_handles.rs"]

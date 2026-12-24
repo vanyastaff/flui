@@ -25,7 +25,7 @@ use flui_painting::{
 use crate::{
     headless::HeadlessRenderer,
     pipelines::effects::GradientKind,
-    shaders::keys::PORTER_DUFF_MODES,
+    shaders::keys::COEFFICIENT_MODES,
     tests::{
         blend_oracle::{SIDE, assert_pixel, blend, premultiplied, to_rgba8},
         support::straight_srgb,
@@ -39,7 +39,7 @@ use crate::{
 /// `SrcAtop`'s source factor is `DstAlpha`, which is `1` against an opaque
 /// destination, leaving it the same `(One, OneMinusSrcAlpha)` pair as
 /// `SrcOver`. Every mode's prediction is its own at this alpha —
-/// `every_gradient_kind_renders_every_porter_duff_mode` asserts exactly that
+/// `every_gradient_kind_renders_every_mode_drawn_in_place` asserts exactly that
 /// before it compares a pixel.
 const DESTINATION: Color = Color::rgba(200, 120, 60, 160);
 
@@ -222,7 +222,7 @@ fn each_gradient_kind_paints_through_its_own_pipeline() {
     }
 }
 
-/// Every non-`SrcOver` Porter-Duff mode renders as itself on a gradient.
+/// Every mode a device draws in place, but `SrcOver`, renders as itself on a gradient.
 ///
 /// ## Why a pass here cannot be an accident
 ///
@@ -235,7 +235,7 @@ fn each_gradient_kind_paints_through_its_own_pipeline() {
 /// The sampled pixel is the surface centre, where coverage is 1 in both the
 /// gradient's own SDF and the (absent) clip. That keeps this half independent
 /// of the coverage correction: it asserts the mode, not the feathering.
-fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
+fn every_mode_drawn_in_place_renders_as_itself(kind: GradientKind) {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -244,7 +244,7 @@ fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
     let source = premultiplied(SOURCE, 1.0);
     let as_srcover = to_rgba8(blend(BlendMode::SrcOver, source, destination));
 
-    for mode in PORTER_DUFF_MODES {
+    for mode in COEFFICIENT_MODES {
         if mode == BlendMode::SrcOver {
             continue;
         }
@@ -270,12 +270,12 @@ fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
 }
 
 /// Each kind's own pipeline renders every mode: the modes a two-source
-/// device folds read the mode from the instance's flags, which each kind's
-/// batch writes on its own (ADR-0456 §2). Partial coverage under the folded
+/// device weighs read the mode from the instance's flags, which each kind's
+/// batch writes on its own (ADR-0527 §2). Partial coverage under the
 /// modes is read in `coverage_blend_readback`.
-fn every_gradient_kind_renders_every_porter_duff_mode() {
+fn every_gradient_kind_renders_every_mode_drawn_in_place() {
     for kind in GRADIENT_KINDS {
-        every_porter_duff_mode_renders_as_itself(kind);
+        every_mode_drawn_in_place_renders_as_itself(kind);
     }
 }
 
@@ -808,15 +808,16 @@ fn path_shader_respects_clips() {
     );
 }
 
-/// The advanced (destination-reading) and portable-coverage routes carry the
-/// path's shader too. Over white, `Multiply` returns the source; over black,
-/// `Plus` does.
+/// Every way a blend mode is drawn carries the path's shader: mixed with a copy of what is
+/// under it, weighed by a second blend source, and with the coverage beside the colour. Over
+/// white, `Darken` and `Multiply` return the source; over black, `Plus` does.
 fn path_shader_reaches_every_blend_route() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let kind = GradientKind::Linear;
     for (mode, backdrop) in [
+        (BlendMode::Darken, Color::rgb(255, 255, 255)),
         (BlendMode::Multiply, Color::rgb(255, 255, 255)),
         (BlendMode::Plus, Color::rgb(0, 0, 0)),
     ] {
@@ -1101,7 +1102,7 @@ fn gradients_read_back_as_specified() {
         ),
         (
             "porter_duff_modes",
-            every_gradient_kind_renders_every_porter_duff_mode,
+            every_gradient_kind_renders_every_mode_drawn_in_place,
         ),
         (
             "gradient_pipeline_kinds",
