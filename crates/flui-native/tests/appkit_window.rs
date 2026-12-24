@@ -57,7 +57,7 @@ mod cases {
     use objc2::rc::Retained;
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSRunningApplication, NSView,
-        NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowOcclusionState,
+        NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowOcclusionState, NSWorkspace,
     };
 
     use super::application;
@@ -165,8 +165,8 @@ mod cases {
         // this one behind, where a later case in the same process would
         // start.
         (
-            "an_activation_from_behind_asks_for_attention_and_takes_no_keyboard",
-            an_activation_from_behind_asks_for_attention_and_takes_no_keyboard,
+            "an_activation_from_behind_follows_the_systems_answer",
+            an_activation_from_behind_follows_the_systems_answer,
         ),
     ];
 
@@ -296,9 +296,15 @@ mod cases {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         app.finishLaunching();
+        take_the_front(&app);
+        app
+    }
+
+    /// Bring `app` in front of every other application, as the start of
+    /// `MacOSPlatform::run` does.
+    fn take_the_front(app: &NSApplication) {
         #[expect(deprecated, reason = "the call `MacOSPlatform::run` makes")]
         app.activateIgnoringOtherApps(true);
-        app
     }
 
     /// The FLUI view an open FLUI window's raw handle names.
@@ -818,23 +824,21 @@ mod cases {
     }
 
     /// `Activate` while the application is in front makes the window key and
-    /// asks for no attention. While another application is in front, one
-    /// that handed this one no turn, it asks AppKit to bring the application
-    /// forward and is refused: the window takes no keyboard, the other
-    /// application keeps the front, and the Dock icon asks for the user's
-    /// attention once. A refused `Activate` asks for none when its window
-    /// takes the keyboard before the system's answer is due (even if it loses
-    /// it again), when the application comes forward, or when its window
-    /// closes first, and an `Activate` made in front asks for none even when
-    /// the application goes behind before the answer is due.
+    /// asks for no attention. While another application is in front, one that
+    /// handed this one no turn, it asks AppKit to bring the application
+    /// forward, and the system decides ([`Answer`]). Whatever it decides, the
+    /// window has the keyboard only while its application has the front, and
+    /// an application left behind asks for the user's attention once, by the
+    /// Dock icon. It asks for none when its window takes the keyboard before
+    /// the system's answer is due (even if it loses it again), when the
+    /// application comes forward, or when its window closes first, and an
+    /// `Activate` made in front asks for none even when the application goes
+    /// behind before the answer is due.
     ///
-    /// The grant of the request itself is not checked: a yield between two
-    /// unbundled processes is not honoured (macOS 27.0: the other
-    /// application's `yieldActivationToApplication:` left even a direct
-    /// `activate` refused), so it needs both to be bundled applications.
     /// Where the other application cannot take the front the case cannot
-    /// verify, and fails when `FLUI_REQUIRE_APPKIT_FRONT` is set.
-    fn an_activation_from_behind_asks_for_attention_and_takes_no_keyboard() {
+    /// verify, and fails when `FLUI_REQUIRE_APPKIT_FRONT` is set. It prints
+    /// each answer of the system, which the nightly run keeps.
+    fn an_activation_from_behind_follows_the_systems_answer() {
         use objc2::sel;
         use objc2_foundation::NSObjectProtocol as _;
 
@@ -862,21 +866,20 @@ mod cases {
             return;
         }
 
-        // Refused.
-        let asked = attention_requests(|| activate(&mut fixture));
-        assert!(
-            !fixture.app.isActive() && peer.app.isActive(),
-            "a refused activation took the front from the application in front"
-        );
-        assert!(
-            !fixture.ns_window.isKeyWindow(),
-            "a refused activation took the keyboard"
-        );
+        // The system's choice, and the window follows it.
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
+            command(&fixture, WindowCommand::Activate);
+        });
         assert_eq!(
-            asked,
-            ["informational"],
-            "a refused activation asks for attention once, an informational request"
+            fixture.ns_window.isKeyWindow(),
+            fixture.app.isActive(),
+            "the window has the keyboard only with the front, which {} has",
+            in_front()
         );
+        assert_attention(answer, &asked, "one window asked");
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
 
         // Hidden, then minimized, before the system's answer was due: a
         // window put away asks for no attention.
@@ -928,33 +931,20 @@ mod cases {
         if !front_to(&mut peer, &fixture) {
             return;
         }
-        let asked = attention_requests(|| {
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
             command(&fixture, WindowCommand::Activate);
-            second
-                .admit_and_apply(WindowCommand::Activate)
-                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
-            appkit::run_for(Duration::from_millis(600));
+            command_to(&*second, WindowCommand::Activate);
         });
-        assert_eq!(
-            asked,
-            ["informational"],
-            "two windows of one application ask once"
-        );
-        let asked = attention_requests(|| {
+        assert_attention(answer, &asked, "two windows of one application asked");
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
             command(&fixture, WindowCommand::Activate);
-            second
-                .admit_and_apply(WindowCommand::Activate)
-                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
-            second
-                .admit_and_apply(WindowCommand::Hide)
-                .unwrap_or_else(|refusal| panic!("Hide was refused: {refusal:?}"));
-            appkit::run_for(Duration::from_millis(600));
+            command_to(&*second, WindowCommand::Activate);
+            command_to(&*second, WindowCommand::Hide);
         });
-        assert_eq!(
-            asked,
-            ["informational"],
-            "the older window still asks once the newer one is hidden"
-        );
+        assert_attention(answer, &asked, "the older window still asks");
         second.close_for_cleanup();
         fixture.settle();
         if !front_to(&mut peer, &fixture) {
@@ -962,26 +952,22 @@ mod cases {
         }
 
         // The window took the keyboard and lost it again before the system's
-        // answer was due, and the application is behind when it is due. The
-        // key-window notices are the delegate's own, sent by hand: a real
-        // hand-over and back cannot be timed inside the wait.
-        let asked = attention_requests(|| {
-            fixture
-                .window
-                .admit_and_apply(WindowCommand::Activate)
-                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+        // answer was due. The key-window notices are the delegate's own, sent
+        // by hand: a real hand-over and back cannot be timed inside the wait.
+        // An application left behind is what shows that they settle the
+        // request; one that comes forward asks for nothing either way.
+        let (answer, asked) = ask_from_behind(&fixture.app, || {
+            command(&fixture, WindowCommand::Activate);
             key_window_notice(&fixture.ns_window, true);
             key_window_notice(&fixture.ns_window, false);
-            appkit::run_for(Duration::from_millis(600));
         });
         assert!(
-            !fixture.app.isActive() && peer.app.isActive(),
-            "the other application kept the front"
-        );
-        assert!(
             asked.is_empty(),
-            "a window that took the keyboard meanwhile asks for no attention: {asked:?}"
+            "a window that took the keyboard meanwhile asks for no attention: {asked:?}, {answer:?}"
         );
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
 
         // Granted before the system's answer was due: the other application
         // hands the front over, and the window takes the keyboard.
@@ -1048,11 +1034,93 @@ mod cases {
     /// The case cannot verify on this host: say so, and fail where the run
     /// must verify it (`FLUI_REQUIRE_APPKIT_FRONT`).
     fn cannot_verify(why: &str) {
+        let front = in_front();
         assert!(
             std::env::var_os("FLUI_REQUIRE_APPKIT_FRONT").is_none(),
-            "FLUI_REQUIRE_APPKIT_FRONT is set and {why}"
+            "FLUI_REQUIRE_APPKIT_FRONT is set and {why}: {front} is in front"
         );
-        eprintln!("CANNOT_VERIFY: {why}");
+        eprintln!("CANNOT_VERIFY: {why}: {front} is in front");
+    }
+
+    /// The application the system has in front, for a message.
+    fn in_front() -> String {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map_or_else(
+                || "no application".to_owned(),
+                |app| {
+                    let name = app.localizedName().map(|name| name.to_string());
+                    format!(
+                        "{} (process {})",
+                        name.as_deref().unwrap_or("an application without a name"),
+                        app.processIdentifier()
+                    )
+                },
+            )
+    }
+
+    /// What the system answered an `Activate` made while another application
+    /// is in front. AppKit returns no answer, and neither one is certain: the
+    /// system "dynamically determines whether to grant activation state based
+    /// on the context" (Apple, "Passing control from one app to another with
+    /// cooperative activation"). On one hosted runner (macOS 26.7.3) the same
+    /// binary found the other application still in front in one run and not
+    /// in a later one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Answer {
+        /// The application came forward this long after the first request.
+        CameForward(Duration),
+        /// It was behind for as long as the case watched.
+        StayedBehind,
+    }
+
+    /// `asking` run while another application is in front, then AppKit until
+    /// the system's answer is long due: the answer, and the requests for the
+    /// user's attention made meanwhile.
+    fn ask_from_behind(app: &NSApplication, asking: impl FnOnce()) -> (Answer, Vec<String>) {
+        let mut answer = Answer::StayedBehind;
+        let asked = attention_requests(|| {
+            let start = Instant::now();
+            asking();
+            while start.elapsed() < Duration::from_millis(600) {
+                appkit::run_for(Duration::from_millis(10));
+                if answer == Answer::StayedBehind && app.isActive() {
+                    answer = Answer::CameForward(start.elapsed());
+                }
+            }
+        });
+        eprintln!(
+            "asked from behind: {answer:?}, attention {asked:?}, {} is in front",
+            in_front()
+        );
+        (answer, asked)
+    }
+
+    /// Checks the requests for attention that go with `answer`: one from an
+    /// application left behind, none from one that came forward before its
+    /// request was due.
+    #[track_caller]
+    fn assert_attention(answer: Answer, asked: &[String], who: &str) {
+        /// Below the host's wait for the answer (250 ms) by more than one
+        /// turn of the loop that watches: an application that came forward
+        /// later may have asked first, and coming forward ends the request.
+        const IN_TIME: Duration = Duration::from_millis(200);
+
+        match answer {
+            Answer::StayedBehind => assert_eq!(
+                asked,
+                ["informational"],
+                "{who}, and the application stayed behind: it asks for attention once"
+            ),
+            Answer::CameForward(after) if after < IN_TIME => assert!(
+                asked.is_empty(),
+                "{who}, and the application came forward after {after:?}: it asks for none"
+            ),
+            Answer::CameForward(after) => assert!(
+                asked.len() <= 1,
+                "{who}, and the application came forward after {after:?}: it asked {asked:?}"
+            ),
+        }
     }
 
     /// The window delegate's notice that the window became (`key`) or stopped
@@ -1083,8 +1151,12 @@ mod cases {
 
     /// `command` applied to the fixture's window.
     fn command(fixture: &AppKitFixture, command: WindowCommand) {
-        fixture
-            .window
+        command_to(&*fixture.window, command);
+    }
+
+    /// `command` applied to `window`.
+    fn command_to(window: &dyn HostWindow, command: WindowCommand) {
+        window
             .admit_and_apply(command.clone())
             .unwrap_or_else(|refusal| panic!("{command:?} was refused: {refusal:?}"));
     }
@@ -1128,6 +1200,15 @@ mod cases {
                     .to_owned()
             })
             .collect()
+    }
+
+    /// AppKit run until `done`, for 5 s at most: whether it is.
+    fn run_until(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() && Instant::now() < deadline {
+            appkit::run_for(Duration::from_millis(50));
+        }
+        done()
     }
 
     /// The environment variable that starts this binary as the other
@@ -1233,15 +1314,17 @@ mod cases {
         fn take_the_front_from(&mut self, app: &NSApplication) -> bool {
             use objc2_app_kit::NSApplicationActivationOptions;
 
+            if !app.isActive() && !self.app.isActive() {
+                // A third application has the front, and only the one in front
+                // hands it over.
+                take_the_front(app);
+                run_until(|| app.isActive());
+            }
             self.app.activateFromApplication_options(
                 &NSRunningApplication::currentApplication(),
                 NSApplicationActivationOptions::empty(),
             );
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while (app.isActive() || !self.app.isActive()) && Instant::now() < deadline {
-                appkit::run_for(Duration::from_millis(50));
-            }
-            !app.isActive() && self.app.isActive()
+            run_until(|| !app.isActive() && self.app.isActive())
         }
 
         /// The peer's next line.

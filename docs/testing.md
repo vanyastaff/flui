@@ -393,12 +393,15 @@ What a form of them that runs unattended would be is in
 
 ### The AppKit cases that need the front
 
-On macOS, `appkit_window`'s `an_activation_from_behind_asks_for_attention_and_takes_no_keyboard`
-needs a second regular application to take the front from the run's: the binary started again as
-one, on macOS 14 or later. Where none can, the case prints `CANNOT_VERIFY` and returns, which
-nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
-macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`). Every
-`appkit_window` case orders windows on the desktop the person works on.
+On macOS, `appkit_window`'s `an_activation_from_behind_follows_the_systems_answer` needs a second
+regular application to take the front from the run's: the binary started again as one, on macOS 14
+or later. Where none can, the case prints `CANNOT_VERIFY` with the application in front and returns,
+which nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
+macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`). Whether an
+application asked to come forward from behind does so is the system's choice, which changes from run
+to run, so the case checks what goes with either answer and prints the answer it got; the nightly
+step keeps that output. Every `appkit_window` case orders windows on the desktop the person works
+on.
 
 ### What the `test` job runs
 

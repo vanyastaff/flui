@@ -196,14 +196,14 @@ jobs:
       # On macOS the AppKit activation case needs a second application to take
       # the front from the run's; where none could, it said it could not
       # verify in the suite above. `FLUI_REQUIRE_APPKIT_FRONT` runs it again
-      # and makes that a failure.
+      # and makes that a failure, and keeps the system's answers it printed.
       - name: AppKit cases that need the front
         if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
         env:
           FLUI_REQUIRE_APPKIT_FRONT: "1"
         run: >-
-          cargo nextest run -p flui-native --locked --no-fail-fast --test appkit_window
-          -E 'test(=an_activation_from_behind_asks_for_attention_and_takes_no_keyboard)'
+          cargo nextest run -p flui-native --locked --no-fail-fast --success-output final --test appkit_window
+          -E 'test(=an_activation_from_behind_follows_the_systems_answer)'
 
       # The same scenarios with Quartz events, read through the accessibility API. The image grants
       # what a step starts Accessibility and Screen Recording
@@ -231,10 +231,13 @@ jobs:
 
       # What a build tool started, after the tool exits and after its build is
       # cancelled: the cancellation case is Windows' kill-on-close job, which
-      # no Linux job compiles.
-      - name: cargo nextest run -p flui-cli (build tool process tree)
+      # no Linux job compiles. With it the image manifest replaced while the
+      # app reads it, which only Windows can refuse.
+      - name: cargo nextest run -p flui-cli (build tool process tree, image manifest)
         if: ${{ !cancelled() }}
-        run: cargo nextest run -p flui-cli --locked --bin flui -E 'test(/build::util::process::/)'
+        run: >-
+          cargo nextest run -p flui-cli --locked --bin flui
+          -E 'test(/build::util::process::/) | test(=commands::run::tests::a_manifest_an_app_is_reading_is_replaced)'
 
       # The reader of an image's code ranges, whose Mach-O and PE parts no
       # Linux job compiles to run (ADR-0394 §2).
