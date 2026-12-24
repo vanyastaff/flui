@@ -138,10 +138,8 @@ impl RenderBox for RenderContentShape {
     flui_rendering::forward_single_child_box_queries!();
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        if !self
-            .shape
-            .contains(ctx.own_size(), Point::new(ctx.x(), ctx.y()))
-        {
+        let position = Point::new(ctx.x(), ctx.y());
+        if !ctx.is_within_own_size() || !self.shape.contains(ctx.own_size(), position) {
             return false;
         }
         if self.has_child {

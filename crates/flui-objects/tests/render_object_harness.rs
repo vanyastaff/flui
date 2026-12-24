@@ -8887,6 +8887,59 @@ fn harness_physical_model_without_child_paints_its_surface() {
     }
 }
 
+/// A surface with sharp corners fills and clips by a rectangle, which the engine draws for less
+/// than a rounded one, and one with corners by a rounded rectangle: no surface that is data
+/// builds a path to fill or to clip.
+fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
+    use flui_layer::Layer;
+    use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
+
+    for (outline, sharp) in [
+        (SurfaceOutline::RECTANGLE, true),
+        (SurfaceOutline::Rounded(BorderRadius::circular(8.0)), false),
+        (SurfaceOutline::Stadium, false),
+        (SurfaceOutline::Oval, false),
+    ] {
+        let run = RenderTester::mount(
+            box_node(
+                RenderPhysicalModel::new(Color::WHITE)
+                    .with_outline(outline)
+                    .with_clip_behavior(Clip::AntiAlias),
+            )
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(40.0)))),
+        )
+        .with_size(Size::new(40.0, 40.0))
+        .run_frame();
+        let commands = run.draw_list();
+        let fills = [
+            commands.count(|op| matches!(op, DrawOp::Rect { .. })),
+            commands.count(|op| matches!(op, DrawOp::RRect { .. })),
+            commands.count(|op| matches!(op, DrawOp::Path { .. })),
+        ];
+        assert_eq!(
+            fills,
+            [usize::from(sharp), usize::from(!sharp), 0],
+            "{outline:?}"
+        );
+        let clips = run
+            .layer_tree()
+            .expect("a painted frame")
+            .iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::ClipRect(_) => Some("rect"),
+                Layer::ClipRRect(_) => Some("rounded"),
+                Layer::ClipPath(_) => Some("path"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            clips,
+            [if sharp { "rect" } else { "rounded" }],
+            "{outline:?}"
+        );
+    }
+}
+
 /// A negative, NaN or infinite elevation, whether built in or set on a live
 /// model, is stored as `0.0`: the model casts no shadow and still paints its
 /// fill and child.
@@ -9363,18 +9416,19 @@ fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
             .run_frame();
             let child = run.id("child");
             calls.set(0);
+            let root = run.root();
             for x in [10.0, 40.0, 90.0] {
                 assert_eq!(run.hit_first(x, 50.0), Some(child), "{name}: at x {x}");
+                assert!(run.owner().transform_to(child, root).is_some());
             }
             assert!(
                 calls.get() <= 1,
-                "{name}: three hits ask for one outline at most, not {}",
+                "{name}: three hits and coordinate queries between them ask for one outline at most, not {}",
                 calls.get()
             );
 
             calls.set(0);
             width.set(0.5);
-            let root = run.root();
             run.mark_needs_paint(root);
             run.pump();
             assert_eq!(calls.get(), 1, "{name}: a paint asks anew");
@@ -10383,6 +10437,24 @@ fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
     // On the circle's edge band, still inside it.
     assert_eq!(run.hit_first(50.0, 2.0), Some(run.id("inner")));
     assert_descendant_properties(&run.render_snapshot(), "RenderContentShape", &["shape"]);
+}
+
+/// The far edge of a content shape belongs to what lies beyond it, as with every box, whatever the
+/// shape itself counts as inside.
+fn harness_content_shape_leaves_its_far_edge_to_the_next_box() {
+    let run = RenderTester::mount(
+        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+            box_node(RenderContentShape::new(HitShape::Rect))
+                .child(box_node(RenderColoredBox::green(40.0, 40.0)))
+                .label("shape"),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+
+    assert!(run.hit(39.5, 20.0).contains(&run.id("shape")));
+    assert!(!run.hit(40.0, 20.0).contains(&run.id("shape")));
+    assert!(!run.hit(20.0, 40.0).contains(&run.id("shape")));
 }
 
 /// A rounded rectangle rejects only its rounded-off corners, and the shape,
@@ -18026,6 +18098,10 @@ fn family_clips_and_effects() {
                 harness_physical_model_without_child_paints_its_surface,
             ),
             (
+                "physical_model_draws_each_outline_as_the_simplest_shape",
+                harness_physical_model_draws_each_outline_as_the_simplest_shape,
+            ),
+            (
                 "physical_model_unusable_elevation_casts_no_shadow",
                 harness_physical_model_unusable_elevation_casts_no_shadow,
             ),
@@ -18292,6 +18368,10 @@ fn family_pointer() {
             (
                 "content_shape_oval_rejects_the_corners_of_its_box",
                 harness_content_shape_oval_rejects_the_corners_of_its_box,
+            ),
+            (
+                "content_shape_leaves_its_far_edge_to_the_next_box",
+                harness_content_shape_leaves_its_far_edge_to_the_next_box,
             ),
             (
                 "content_shape_rounded_rect_is_the_hit_area",

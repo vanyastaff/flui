@@ -23,7 +23,7 @@ use flui_rendering::context::{BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::{BoxParentData, TableCellVerticalAlignment};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::storage::RenderEntry;
+use flui_rendering::storage::RenderNode;
 use flui_rendering::testing::{LayoutRun, PipelineProbes, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::RenderBox;
 use flui_rendering::{RenderObject, RenderResult};
@@ -1410,6 +1410,16 @@ const HIT_OUTSIDE_THEIR_SIZE: [&str; 10] = [
     "RenderTapRegion",
 ];
 
+/// The name of a node's type, without its parameters.
+fn kind_of(node: &RenderNode) -> &'static str {
+    let kind = match (node.as_box(), node.as_sliver()) {
+        (Some(entry), _) => entry.render_object().kind(),
+        (None, Some(entry)) => entry.render_object().kind(),
+        (None, None) => unreachable!("a node is a box or a sliver"),
+    };
+    kind.split('<').next().unwrap_or(kind)
+}
+
 /// Every other box declares `HIT_TEST_STAYS_IN_SIZE`: one that does not costs each parent it
 /// stands in the search of its children's rects, and nothing else reports it.
 ///
@@ -1417,27 +1427,25 @@ const HIT_OUTSIDE_THEIR_SIZE: [&str; 10] = [
 #[test]
 fn each_box_says_whether_it_is_hit_outside_its_size() {
     let [constraints, _] = constraints();
-    let (mut found, mut undeclared) = (Vec::new(), Vec::new());
+    let mut undeclared = Vec::new();
     for (name, tree) in ROWS {
         let run = RenderTester::mount(tree())
             .with_constraints(constraints)
             .run_layout();
-        for node in run.owner().render_tree().nodes() {
-            let Some(object) = node.as_box().map(RenderEntry::render_object) else {
-                continue;
-            };
-            if object.kind().split('<').next() == Some(*name) {
-                found.push(*name);
-                if !object.hit_test_stays_in_size() {
-                    undeclared.push(*name);
-                }
-            }
+        let node = run
+            .owner()
+            .render_tree()
+            .nodes()
+            .find(|node| kind_of(node) == *name)
+            .unwrap_or_else(|| panic!("the row of {name} holds a node of that type"));
+        if node
+            .as_box()
+            .is_some_and(|entry| !entry.render_object().hit_test_stays_in_size())
+        {
+            undeclared.push(*name);
         }
     }
-    undeclared.dedup();
-    found.dedup();
     undeclared.sort_unstable();
-    assert!(found.len() > 80, "the catalog names {} boxes", found.len());
     let mut expected = HIT_OUTSIDE_THEIR_SIZE.to_vec();
     expected.sort_unstable();
     assert_eq!(undeclared, expected);

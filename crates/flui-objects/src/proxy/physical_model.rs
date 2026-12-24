@@ -44,7 +44,7 @@ use flui_painting::{
     styling::{BorderRadius, BorderRadiusExt, Color},
 };
 
-use flui_foundation::inspect::{Fields, Unit};
+use flui_foundation::inspect::{Fields, Unit, Value};
 use flui_interaction::pointer::PathClipTarget;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -241,18 +241,20 @@ impl PhysicalClipSource for SurfaceOutline {
     }
 
     fn inspect_extra(&self, out: &mut Fields<'_>) {
-        let radius = match self {
-            Self::Rounded(radius) => radius,
-            Self::Stadium => {
-                out.field("outline", &"stadium");
-                return;
-            }
-            Self::Oval => {
-                out.field("outline", &"oval");
-                return;
-            }
+        out.value(
+            "outline",
+            Value::Variant {
+                ty: "SurfaceOutline",
+                name: match self {
+                    Self::Rounded(_) => "Rounded",
+                    Self::Stadium => "Stadium",
+                    Self::Oval => "Oval",
+                },
+            },
+        );
+        let Self::Rounded(radius) = self else {
+            return;
         };
-        out.field("outline", &"rounded");
         for (name, corner) in [
             ("border_radius_top_left", radius.top_left),
             ("border_radius_top_right", radius.top_right),

@@ -309,8 +309,8 @@ pub trait ClipGeometry: sealed::Sealed + Clone + fmt::Debug + PartialEq + 'stati
     /// the paint frame, so building this descriptor from
     /// [`RenderClip::paint_effects`] on a coordinate query (the default
     /// `apply_paint_transform`, outside any paint walk) runs no registered
-    /// clipper. [`PathSource::path`], which hit-test and semantics read, asks
-    /// the SAME target, so all three agree on the shape. Other clip geometries
+    /// clipper. The path that hit-test and semantics read comes from the SAME
+    /// target, so all three agree on the shape. Other clip geometries
     /// ignore owner-lane path targets and keep the default `None`.
     fn path_target_descriptor(
         _target: PathClipTarget,
@@ -613,6 +613,8 @@ impl<S: ClipGeometry> RenderClip<S> {
         }
         let clips_semantics = (self.clip_behavior == Clip::None) != (clip_behavior == Clip::None);
         self.clip_behavior = clip_behavior;
+        // The patched layer asks the application's function anew.
+        self.forget_given_path();
         if clips_semantics {
             flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
                 | flui_rendering::RenderUpdateImpact::SEMANTICS
@@ -688,6 +690,12 @@ impl<S: ClipGeometry> RenderClip<S> {
 
     fn path_target(&self) -> Option<&PathClipTarget> {
         self.path_source.as_ref()?.target()
+    }
+
+    fn forget_given_path(&self) {
+        if let Some(source) = &self.path_source {
+            source.forget();
+        }
     }
 
     /// Computes the clip shape for the given laid-out `size`, eagerly
@@ -829,6 +837,13 @@ impl RenderClip<Path> {
         self.path_target().cloned()
     }
 
+    /// Tells the clip that the function behind its target was replaced, so the next hit test asks
+    /// the new one. It marks nothing: whether the clip changed is what the
+    /// [source token](Self::set_path_clip_source_token) says.
+    pub fn path_clipper_replaced(&mut self) {
+        self.forget_given_path();
+    }
+
     /// Replaces the owner-local path clip target.
     ///
     /// A changed target reports a composited-layer update plus semantics:
@@ -921,6 +936,10 @@ impl<S: ClipGeometry> RenderBox for RenderClip<S> {
     /// `paint_effects` for its own layer (`crates/flui-objects/src/layout/transform.rs`).
     /// Pushing the clip again here would wrap the child in it twice.
     fn paint(&self, ctx: &mut flui_rendering::context::PaintContext<'_, Single>) {
+        // The paint walk asks the application's function for the path it draws; what a hit test
+        // kept before may be another one. `paint_effects` answers coordinate queries too, so it
+        // forgets nothing.
+        self.forget_given_path();
         ctx.paint_child();
     }
 
@@ -932,9 +951,6 @@ impl<S: ClipGeometry> RenderBox for RenderClip<S> {
     /// `set_clip_behavior` crossing `Clip::None` is a property update on an
     /// existing layer, never a structural add/remove of one.
     fn paint_effects(&self, size: Size) -> PaintEffects {
-        if let Some(source) = &self.path_source {
-            source.forget();
-        }
         PaintEffects::NONE.with_clip(self.clip_descriptor(size))
     }
 

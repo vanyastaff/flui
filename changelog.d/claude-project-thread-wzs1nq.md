@@ -17,8 +17,8 @@
 
 - `RawId::zip_unchecked`, `Id::zip_unchecked` and `Id::new_unchecked`, the hidden `unsafe`
   constructors of `flui::foundation` ids; the safe constructors stay.
-- `flui_sdk::pipeline::{PathClipConfiguration, RenderPhysicalShape, TranslationFraction}`: they are
-  `flui_sdk::rendering::objects::*`, at the facade's path.
+- `flui_sdk::pipeline::TranslationFraction`: it is `flui_sdk::rendering::objects::TranslationFraction`,
+  at the facade's path. `PathClipConfiguration` and `RenderPhysicalShape` leave the same module.
 
 ### Changed
 
