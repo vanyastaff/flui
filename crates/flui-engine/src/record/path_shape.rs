@@ -11,8 +11,8 @@ use flui_painting::paint::Path;
 /// superellipse is that shape wherever a frame reads it. A plain fill of it
 /// is the shape's own draw wherever the shape has one
 /// (`FramePainter::draw_path`): an analytic instance in the single-sample
-/// pass of its neighbours, where the path route tessellates the contour into
-/// a four-sample pass. A clip to it is the shape's own clip
+/// pass of its neighbours, where the path route draws tiles of the contour
+/// with a draw of their own (ADR-0512). A clip to it is the shape's own clip
 /// (`FramePainter::clip_path_operation`): a slot of its draws, where a
 /// contour is a mask of its own (`replay::clip_mask`).
 ///

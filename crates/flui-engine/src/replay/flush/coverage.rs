@@ -778,9 +778,14 @@ impl GpuReplay {
                     self.replay_tessellated_geometry(segment, range.clone(), tess, &mut open);
                 }
             }
-            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
+            DrawRun::ResidentMesh(range) => {
                 if let Some(resident) = inputs.resident_meshes {
                     self.replay_resident_meshes(segment, range.clone(), resident, &mut open);
+                }
+            }
+            DrawRun::PathTiles(range) => {
+                if let Some(tiles) = inputs.path_tiles {
+                    self.replay_resident_meshes(segment, range.clone(), tiles, &mut open);
                 }
             }
             gradient => {

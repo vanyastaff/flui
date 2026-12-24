@@ -80,6 +80,9 @@ impl Spans {
     }
 }
 
+/// The most pieces one fill may place: what the largest sheet holds.
+pub(crate) const LARGEST_SHEET: usize = Held::Pieces.largest_capacity() as usize;
+
 /// What the pages of one shelf hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Held {
@@ -294,8 +297,6 @@ pub(crate) struct PlacedTiles<'a> {
     pub(crate) sheet: &'a wgpu::BindGroup,
     /// The path's indices in `indices`.
     pub(crate) drawn: Range<u32>,
-    /// What the path's indices count from in `vertices`.
-    pub(crate) base_vertex: i32,
     /// The pages of pieces, vertices and indices the path lies in: two paths
     /// with the same three draw with the same buffers and group bound.
     pub(crate) pages: [u16; 3],
@@ -374,6 +375,11 @@ impl TilePages {
             self.bytes -= self.pieces.release(pieces, dropped);
             return None;
         };
+        // An index counts from the start of its page: WebGL2 and OpenGL ES
+        // before 3.2 have no draw that adds a base vertex.
+        for index in &mut tiles.indices {
+            *index += vertices.start;
+        }
         let Some(indices) = self.indices.place(bytemuck::cast_slice(&tiles.indices)) else {
             self.bytes -= self.pieces.release(pieces, dropped);
             self.bytes -= self.vertices.release(vertices, dropped);
@@ -465,8 +471,6 @@ impl TilePages {
             indices,
             sheet: bound,
             drawn: placement.indices.range(),
-            // A page holds at most `Held::largest_capacity` vertices.
-            base_vertex: placement.vertices.start.cast_signed(),
             pages: [
                 placement.pieces.page,
                 placement.vertices.page,
@@ -627,8 +631,13 @@ mod tests {
         let small = pages.place(&mut tiles(10, 8, 12), &mut dropped).unwrap();
         assert_eq!(pages_of(&small), [0, 0, 0]);
         assert_eq!((small.vertices.start, small.indices.range()), (0, 0..12));
-        let next = pages.place(&mut tiles(10, 8, 12), &mut dropped).unwrap();
+        let mut second = tiles(10, 8, 12);
+        let next = pages.place(&mut second, &mut dropped).unwrap();
         assert_eq!((next.vertices.start, next.indices.range()), (8, 12..24));
+        assert!(
+            second.indices.iter().all(|&index| index == 8),
+            "an index counts from the start of its page, so a draw adds no base vertex"
+        );
 
         // More indices than any page holds: the pieces and vertices placed
         // for it go back.

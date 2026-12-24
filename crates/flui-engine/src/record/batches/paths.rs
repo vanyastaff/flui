@@ -1004,17 +1004,21 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a filled or stroked path, using the per-frame tessellation cache
-    /// to avoid re-tessellating identical paths.
+    /// Record a filled or stroked path: a solid fill as tiles of its contour,
+    /// any other from the per-frame tessellation cache.
     ///
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
     ///    A gradient or solid shader then takes `draw_shaded_path` instead.
-    /// 2. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
+    /// 2. A solid anti-aliased fill in a mode [`PipelineKey::for_tiles`] has a
+    ///    key for, whose paint does not share its edges, is an instance of
+    ///    its tiles (`draw_fill_as_tiles`, ADR-0512). What the tiles refuse
+    ///    goes on.
+    /// 3. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
     ///    positions with the *current* `paint.color`, then submit. A dashed
     ///    stroke is cached under its pattern.
-    /// 3. **Cache miss**: refuse a path the tessellator cannot take
+    /// 4. **Cache miss**: refuse a path the tessellator cannot take
     ///    ([`tessellate_outline`]), tessellate the fill, stroke or dashed
     ///    stroke, store its untransformed positions, then submit.
     pub(crate) fn draw_path(

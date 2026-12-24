@@ -1032,10 +1032,11 @@ fn same_geometry(cached: &Path, drawn: &Path) -> bool {
         })
 }
 
-/// The steps to a tile unit at which the points of two fills are told apart.
-/// The sum that places a path's point rounds, so two paths that differ by a
-/// translation are compared from where each starts, to a part of a pixel no
-/// draw shows.
+/// The steps to a tile unit at which the points of two fills are told apart,
+/// times what the scale stretches a unit by: under a 2000th of a device
+/// pixel. The sum that places a path's point rounds, so two paths that differ
+/// by a translation are compared from where each starts, to a part of a pixel
+/// no draw shows.
 const SHAPE_STEPS: f64 = 4096.0;
 
 /// What the points of a path are counted from when its fill is tiles
@@ -1050,7 +1051,7 @@ impl ShapeFrom {
     fn of(path: &Path, scale: TileScale) -> Self {
         Self {
             anchor: contours::anchor(path).to_array(),
-            steps: scale.units() * SHAPE_STEPS,
+            steps: scale.units() * SHAPE_STEPS * scale.stretched(),
         }
     }
 
@@ -1240,6 +1241,37 @@ mod tests {
         assert!(near.slot != far.slot, "each starts at the origin");
         assert_eq!(far.anchor, [0.0, 0.0]);
         assert_eq!(cache.len(), 5);
+    }
+
+    #[test]
+    fn fills_a_stretch_tells_apart_have_tiles_of_their_own() {
+        use crate::record::path_tiles::TileScale;
+
+        let mut cache = PathCache::with_hasher(8, BuildHasherDefault::<OneBucket>::default());
+        let wedge = |apex: f64| {
+            let mut path = Path::new();
+            path.move_to(Point::new(3.0, 4.0));
+            path.line_to(Point::new(33.0, 8.0));
+            path.line_to(Point::new(3.0 + apex, 44.0));
+            path.close();
+            path
+        };
+        // A unit of the path is a thousand device pixels along x: the two
+        // apexes lie a tenth of a pixel apart.
+        let stretched = TileScale::of([1000.0, 0.0, 0.0, 1.0]).expect("a stretch within bounds");
+        let first = cache.tiles(&wedge(8.0), stretched).expect("tiles");
+        let other = cache.tiles(&wedge(8.0001), stretched).expect("tiles");
+        assert!(
+            other.slot != first.slot,
+            "a tenth of a pixel is another shape"
+        );
+
+        // At rest they lie a 10000th of a pixel apart, which no draw shows.
+        let rest = TileScale::of([1.0, 0.0, 0.0, 1.0]).expect("the scale of no transform");
+        let first = cache.tiles(&wedge(8.0), rest).expect("tiles");
+        let other = cache.tiles(&wedge(8.0001), rest).expect("tiles");
+        assert!(other.slot == first.slot, "one shape at rest");
+        assert_eq!(cache.len(), 3);
     }
 
     #[test]

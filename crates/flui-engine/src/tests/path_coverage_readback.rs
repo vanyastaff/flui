@@ -1030,9 +1030,16 @@ fn a_frames_paths_draw_in_its_content_pass() {
 /// A partial frame redraws its damage rect, through which a path's edge and a
 /// backdrop blur's kernel cross: the pixels outside the rect equal the
 /// committed frame byte for byte, and the pixels inside equal a full frame of
-/// the same scene (ADR-0454 §3).
+/// the same scene (ADR-0454 §3). The paths are drawn from triangles at four
+/// samples, and again as tiles at one (ADR-0512).
 #[test]
 fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
+    for shares_edges in [true, false] {
+        partial_frame_keeps_the_pixels_outside_its_rects(shares_edges);
+    }
+}
+
+fn partial_frame_keeps_the_pixels_outside_its_rects(shares_edges: bool) {
     use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, Scene};
     use flui_painting::paint::ImageFilter;
 
@@ -1060,13 +1067,16 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
         wedge.line_to(Point::new(80.0, 33.0));
         wedge.line_to(Point::new(31.0, 80.0));
         wedge.close();
-        canvas.draw_path(&wedge, &Paint::fill(Color::GREEN).with_shared_edges(true));
+        canvas.draw_path(
+            &wedge,
+            &Paint::fill(Color::GREEN).with_shared_edges(shares_edges),
+        );
         let mut inside = Path::new();
         inside.move_to(Point::new(50.0, 48.0));
         inside.line_to(Point::new(66.0, 53.0));
         inside.line_to(Point::new(55.0, 66.0));
         inside.close();
-        canvas.draw_path(&inside, &Paint::fill(inner).with_shared_edges(true));
+        canvas.draw_path(&inside, &Paint::fill(inner).with_shared_edges(shares_edges));
         let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
         let root = tree.root();
         tree.push_child(
@@ -1098,9 +1108,10 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
         ),
         "precondition: the frame repaints its damage rects, so its passes load and are seeded"
     );
-    assert!(
+    assert_eq!(
         capture.counters().gpu.multisample_passes > 0,
-        "precondition: the partial frame draws its paths at four samples"
+        shares_edges,
+        "precondition: the partial frame draws its paths at four samples only from triangles"
     );
 
     let mut reference = renderer.retained_capture(size).expect("reference capture");

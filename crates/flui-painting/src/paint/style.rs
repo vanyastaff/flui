@@ -187,8 +187,11 @@ pub struct Paint {
     /// blends its own share of a pixel. With this set the edge is smoothed by
     /// four samples a pixel, in five steps, and the two fills cover the
     /// pixels of their edge between them: the slices of a chart, the regions
-    /// of a map. It is read for an anti-aliased fill of a path, and for
-    /// nothing else.
+    /// of a map. Each of the fills that meet sets it. It is read for an
+    /// anti-aliased fill of a path, and for nothing else: an aliased fill
+    /// has no part pixel, and a rectangle or a circle drawn as itself keeps
+    /// its own edge. On a device or a target format without four samples
+    /// the fill is drawn with an aliased edge.
     #[cfg_attr(feature = "serde", serde(default))]
     pub shares_edges: bool,
 

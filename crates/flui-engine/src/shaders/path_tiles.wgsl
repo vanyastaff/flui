@@ -140,8 +140,14 @@ fn shadeFragment(input: VertexOutput) -> ShadedFragment {
     let count = input.pieces.y & 0xffffu;
     var covered = 1.0;
     if count != 0u {
+        // In a pass at four samples a tile also draws a pixel of which it
+        // covers a sample and not the centre, up to 0.4 of a pixel outside
+        // it, whose box runs past the reach, where no piece is listed. That
+        // pixel is given the box of the nearest point of the tile; the tile
+        // that holds the centre gives its own samples the pixel's box.
+        let at = clamp(input.in_reach, vec2<f32>(REACH), vec2<f32>(REACH + TILE));
         // The pixel's box becomes the unit square.
-        let corner = input.in_reach - input.half_box;
+        let corner = at - input.half_box;
         let scale = 0.5 / input.half_box;
         let first = input.pieces.x & FIRST_BITS;
         var area = f32(i32(input.pieces.y) >> 16u);

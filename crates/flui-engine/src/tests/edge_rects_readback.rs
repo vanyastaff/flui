@@ -183,7 +183,32 @@ fn assert_same(name: &str, whole: &[[u8; 4]], rects: &[[u8; 4]]) {
 /// One frame each: what it draws, and the four-sample passes its rects take.
 type Case = (&'static str, u64, fn(&mut FramePainter));
 
-const CASES: [Case; 12] = [
+const CASES: [Case; 13] = [
+    // The fill's tiles have no edge of triangles: they are drawn at one
+    // sample outside the wedge's rect and at four inside it. Its corners
+    // and the sides of its tiles lie on whole pixels, where one sample and
+    // four give the same.
+    (
+        "a fill's tiles under a path and away from it",
+        1,
+        |painter| {
+            page(painter);
+            let mut piece = Path::new();
+            piece.move_to(Point::new(20.0, 20.0));
+            for (x, y) in [
+                (300.0, 20.0),
+                (300.0, 120.0),
+                (120.0, 120.0),
+                (120.0, 300.0),
+                (20.0, 300.0),
+            ] {
+                piece.line_to(Point::new(x, y));
+            }
+            piece.close();
+            painter.draw_path(&piece, &Paint::fill(Color::rgba(90, 20, 160, 200)));
+            wedge_at(painter, 40.0, 30.0, &translucent());
+        },
+    ),
     ("a path over a page", 1, |painter| {
         page(painter);
         wedge_at(painter, 40.0, 30.0, &translucent());

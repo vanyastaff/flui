@@ -52,6 +52,11 @@ enum Compare {
     /// Edges included: the kind computes its own coverage, and a full
     /// sample mask leaves it as it is.
     Whole,
+    /// Edges included, but for the pixels a side of a tile splits: there the
+    /// tile without the pixel's centre gives its samples the box of its own
+    /// nearest point, at most 0.4 of a pixel away, and it has at most half
+    /// the samples (`path_tiles.wgsl`).
+    Tiles,
     /// The interior only: an image quad's edge takes the sample mask's
     /// coverage in a four-sample pass.
     Interior,
@@ -150,7 +155,7 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
         }
         DrawRun::PathTiles(_) => {
             painter.draw_path(&polygon(area), &Paint::fill(Color::GREEN));
-            ("path_tiles", Compare::Whole)
+            ("path_tiles", Compare::Tiles)
         }
         DrawRun::CachedImage(_) => {
             let texels = (0..16 * 16)
@@ -403,9 +408,15 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
             );
         }
         let inset = match compare {
-            Compare::Whole => 0,
+            Compare::Whole | Compare::Tiles => 0,
             Compare::Interior => 1,
         };
+        // The levels a split pixel may differ by, and how many may.
+        let (split_by, splits) = match compare {
+            Compare::Tiles => (26, 64),
+            Compare::Whole | Compare::Interior => (1, 0),
+        };
+        let mut split = 0;
         let mut drawn = 0;
         for y in (8 + inset)..(56 - inset) {
             for x in (8 + inset)..(56 - inset) {
@@ -413,12 +424,17 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
                 let (a, b) = (with_path.pixels[index], alone.pixels[index]);
                 drawn += usize::from(b != [255, 255, 255, 255]);
                 assert!(
-                    a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 1),
+                    a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= split_by),
                     "{name}: pixel ({x}, {y}) is {a:?} beside a path and {b:?} alone"
                 );
+                split += usize::from(a.iter().zip(b).any(|(&a, b)| a.abs_diff(b) > 1));
             }
         }
         assert!(drawn > 0, "{name}: precondition, the kind draws");
+        assert!(
+            split <= splits,
+            "{name}: {split} pixels differ between the two frames"
+        );
     }
 
     // Early-Z row: a segment of four opaque pixel-aligned rects (admitted by

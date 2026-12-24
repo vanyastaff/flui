@@ -378,8 +378,7 @@ impl GpuReplay {
                         open.pass.set_vertex_buffer(1, instances.slice(..));
                     }
                     baked_bound = false;
-                    open.pass
-                        .draw_indexed(tiles.drawn, tiles.base_vertex, covered);
+                    open.pass.draw_indexed(tiles.drawn, 0, covered);
                 }
             }
         }

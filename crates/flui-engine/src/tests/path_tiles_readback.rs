@@ -355,6 +355,130 @@ fn a_turned_and_stretched_fill_stays_within_an_eighth_of_its_share() {
     }
 }
 
+/// A transform that leans the path's axes from a right angle, a shear or a
+/// turn under an uneven scale, gives a pixel a box wider than itself. Up to
+/// a lean of 30 degrees the fill is tiles and a pixel stays within an eighth
+/// of its share; past it the fill is drawn from triangles
+/// (`contours::MAX_LEAN`).
+#[test]
+fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
+    let Some(mut bench) = Bench::new("path tiles under a lean") else {
+        return;
+    };
+    let hexagon: Vec<(f64, f64)> = (0..6)
+        .map(|corner| {
+            let angle = f64::from(corner) * std::f64::consts::TAU / 6.0 + 0.2;
+            (30.0 * angle.cos(), 30.0 * angle.sin())
+        })
+        .collect();
+    // A square whose sides lie along the device's axes once turned back: the
+    // edges a leaned box is widest across.
+    let turned_square: Vec<(f64, f64)> = [(-1.0, 0.0), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0)]
+        .map(|(x, y): (f64, f64)| (x * 30.3, y * 30.3))
+        .to_vec();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    // `[xx, xy, yx, yy]`: the images of the path's x and y, and whether the
+    // fill is tiles.
+    let leans: [(&str, [f64; 4], bool); 5] = [
+        ("sheared by 0.57", [1.0, 0.0, 0.57, 1.0], true),
+        (
+            "turned 45 degrees under a scale of 1.7 by 1",
+            [1.7 * half, half, -1.7 * half, half],
+            true,
+        ),
+        ("sheared up by 0.5", [1.0, 0.5, 0.0, 1.2], true),
+        ("sheared by 0.8", [1.0, 0.0, 0.8, 1.0], false),
+        (
+            "turned 45 degrees under a scale of 2 by 1",
+            [2.0 * half, half, -2.0 * half, half],
+            false,
+        ),
+    ];
+    for (shape, points) in [("a hexagon", &hexagon), ("a square", &turned_square)] {
+        let path = polygon(points, PathFillType::NonZero);
+        for (lean, [xx, xy, yx, yy], is_tiles) in leans {
+            let name = format!("{shape}, {lean}");
+            let (work, pixels) = bench.frame(|painter| {
+                painter.save();
+                painter.translate(Offset::new(64.3, 63.6));
+                painter.transform(&Matrix4::new(
+                    xx, xy, 0.0, 0.0, yx, yy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                ));
+                painter.draw_path(&path, &Paint::fill(Color::WHITE));
+                painter.restore();
+            });
+            assert_eq!(
+                work.multisample_passes,
+                u64::from(!is_tiles),
+                "{name}: the route"
+            );
+            if !is_tiles {
+                continue;
+            }
+            let det = xx * yy - yx * xy;
+            let inside = |x: f64, y: f64| {
+                let (dx, dy) = (x - 64.3, y - 63.6);
+                winding(points, (yy * dx - yx * dy) / det, (xx * dy - xy * dx) / det) != 0
+            };
+            let error = edge_error(&pixels, inside, 1.0 / 8.0 + EXACT);
+            assert!(
+                error.edge_pixels > 100 && error.past == 0 && error.mean <= 1.0 / 12.0,
+                "{name}: {error:?}"
+            );
+        }
+    }
+}
+
+/// In a pass at four samples a tile draws the pixels its sides split for
+/// the samples it covers, and the tile without the pixel's centre gives them
+/// the box of its own nearest point (`path_tiles.wgsl`). A pixel inside the
+/// fill is whole there, and one on its edge is within a tenth of its share:
+/// that tile has at most half the samples, and its point lies at most 0.4
+/// of a pixel from the centre. The sides of the tiles lie at 0.3 of a pixel
+/// here, two of them along the fill's own edges.
+#[test]
+fn a_fill_in_a_four_sample_pass_keeps_its_share_across_the_sides_of_its_tiles() {
+    let Some(mut bench) = Bench::new("path tiles at four samples") else {
+        return;
+    };
+    *bench.painter.edge_policy_mut() = crate::replay::edge_rects::EdgePolicy {
+        shape: crate::replay::edge_rects::EdgeShape::Whole,
+        cost: crate::replay::edge_rects::RectCost::SHARED_MEMORY,
+    };
+    let house = [
+        (20.3, 20.3),
+        (100.6, 20.3),
+        (100.6, 90.7),
+        (60.0, 110.2),
+        (20.3, 90.7),
+    ];
+    let path = polygon(&house, PathFillType::NonZero);
+    // A stroke with no red in it, which makes the pass one of four samples.
+    let stroke = polygon(
+        &[(114.0, 114.0), (124.0, 114.0), (119.0, 124.0)],
+        PathFillType::NonZero,
+    );
+    let (work, pixels) = bench.frame(|painter| {
+        painter.draw_path(&path, &Paint::fill(Color::WHITE));
+        painter.draw_path(&stroke, &Paint::stroke(Color::rgb(0, 255, 0), 1.5));
+    });
+    assert_eq!(work.multisample_passes, 1, "{work:?}");
+    let inside = |x: f64, y: f64| winding(&house, x, y) != 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let share = share(inside, x, y);
+            let red = pixels[(y * SIZE + x) as usize][0];
+            if share == 1.0 {
+                assert!(red >= 254, "({x}, {y}) is inside the fill and reads {red}");
+            }
+            assert!(
+                (f64::from(red) / 255.0 - share).abs() <= 0.1 + EXACT,
+                "({x}, {y}) holds {share} of the fill and reads {red}"
+            );
+        }
+    }
+}
+
 /// A fill has one set of tiles for every place, turn and zoom inside a scale
 /// of two: the frames after the first upload its instance of 40 bytes and
 /// nothing of the path. At twice the size it is cut again, once.
@@ -692,4 +816,183 @@ fn fills_that_differ_by_their_place_are_one_set_of_tiles_and_one_draw() {
     });
     assert_eq!(bench.painter.batcher.path_cache.len(), 2);
     assert_eq!(work.draws, 2);
+}
+
+/// Fills of two shapes in one frame each draw their own tiles: the indices
+/// of the second count from where its vertices lie in the page, since no
+/// draw adds a base vertex (WebGL2 has none).
+#[test]
+fn fills_of_two_shapes_each_draw_their_own_tiles() {
+    let Some(mut bench) = Bench::new("path tiles of two shapes") else {
+        return;
+    };
+    let triangle = [(10.3, 12.6), (58.2, 20.1), (22.7, 55.4)];
+    let hexagon: Vec<(f64, f64)> = (0..6)
+        .map(|corner| {
+            let angle = f64::from(corner) * std::f64::consts::TAU / 6.0 + 0.2;
+            (88.4 + 30.0 * angle.cos(), 84.7 + 30.0 * angle.sin())
+        })
+        .collect();
+    let paths = [
+        polygon(&triangle, PathFillType::NonZero),
+        polygon(&hexagon, PathFillType::NonZero),
+    ];
+    let (work, pixels) = bench.frame(|painter| {
+        for path in &paths {
+            painter.draw_path(path, &Paint::fill(Color::WHITE));
+        }
+    });
+    assert_eq!((work.multisample_passes, work.draws), (0, 2), "{work:?}");
+    let inside = |x: f64, y: f64| winding(&triangle, x, y) != 0 || winding(&hexagon, x, y) != 0;
+    let error = edge_error(&pixels, inside, EXACT);
+    assert!(error.edge_pixels > 150 && error.past == 0, "{error:?}");
+}
+
+/// Fills of one shape are one draw only under one scissor and one clip:
+/// under two of either, each is cut by its own.
+#[test]
+fn fills_of_one_shape_under_different_scissors_are_separate_draws() {
+    let Some(mut bench) = Bench::new("path tiles under scissors") else {
+        return;
+    };
+    let path = polygon(&pentagram(32.0, 32.0, 24.0), PathFillType::NonZero);
+    let paint = Paint::fill(Color::rgb(180, 50, 210));
+    let (work, pixels) = bench.frame(|painter| {
+        painter.save();
+        painter.clip_rect(
+            Rect::from_xywh(0.0, 0.0, 30.0, 128.0),
+            flui_painting::paint::Clip::HardEdge,
+        );
+        painter.draw_path(&path, &paint);
+        painter.restore();
+
+        painter.save();
+        painter.clip_rect(
+            Rect::from_xywh(82.0, 0.0, 46.0, 128.0),
+            flui_painting::paint::Clip::HardEdge,
+        );
+        painter.translate(Offset::new(48.0, 0.0));
+        painter.draw_path(&path, &paint);
+        painter.restore();
+    });
+    assert_eq!(work.draws, 2, "{work:?}");
+    assert_eq!(bench.painter.batcher.path_cache.len(), 1);
+    let at = |x: u32, y: u32| pixels[(y * SIZE + x) as usize];
+    // The star's middle is at (32, 32) and at (80, 32).
+    assert_eq!(at(28, 32), [180, 50, 210, 255], "inside the first scissor");
+    assert_eq!(at(34, 32), [0; 4], "the first star past its scissor");
+    assert_eq!(at(78, 32), [0; 4], "the second star before its scissor");
+    assert_eq!(at(84, 32), [180, 50, 210, 255], "inside the second scissor");
+
+    // A quad drawn twice in one place under two rounded clips of one box,
+    // so of one scissor: the first cuts the pixel in its corner, the
+    // second, of a smaller radius, draws it.
+    let quad = polygon(
+        &[(8.0, 8.0), (56.0, 10.0), (54.0, 56.0), (10.0, 54.0)],
+        PathFillType::NonZero,
+    );
+    let (work, pixels) = bench.frame(|painter| {
+        for radius in [20.0, 4.0] {
+            painter.save();
+            painter.clip_rrect(
+                flui_foundation::geometry::RRect::from_rect_circular(
+                    Rect::from_xywh(12.0, 12.0, 40.0, 40.0),
+                    radius,
+                ),
+                flui_painting::paint::Clip::AntiAlias,
+            );
+            painter.draw_path(&quad, &paint);
+            painter.restore();
+        }
+    });
+    assert_eq!((work.multisample_passes, work.draws), (0, 2), "{work:?}");
+    let at = |x: u32, y: u32| pixels[(y * SIZE + x) as usize];
+    assert_eq!(
+        at(15, 15),
+        [180, 50, 210, 255],
+        "the corner the first clip cuts and the second keeps"
+    );
+    assert_eq!(at(12, 12), [0; 4], "the corner both cut");
+}
+
+/// A layer's offscreen target covers the fills drawn into it as tiles: an
+/// instance is all the segment holds of one, and a layer sized without its
+/// box crops the fill or drops it.
+#[test]
+fn a_layer_is_sized_to_the_fills_drawn_into_it_as_tiles() {
+    let Some(mut bench) = Bench::new("path tiles in a layer") else {
+        return;
+    };
+    let path = polygon(&pentagram(64.0, 64.0, 44.0), PathFillType::NonZero);
+    let layers = [
+        ("opacity", Layer::from(flui_layer::OpacityLayer::new(0.5))),
+        (
+            "blur",
+            Layer::from(flui_layer::ImageFilterLayer::new(
+                flui_painting::paint::ImageFilter::blur(1.0),
+            )),
+        ),
+    ];
+    for (name, layer) in layers {
+        let mut canvas = Canvas::new();
+        canvas.draw_path(&path, &Paint::fill(Color::RED));
+        let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+        let root = tree.root();
+        let node = tree.push_child(root, layer);
+        tree.push_child(node, Layer::from(PictureLayer::new(canvas.finish())));
+        let scene = Scene::new(tree);
+        let (work, pixels) = bench.frame(|painter| {
+            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+            crate::layers::walk::record_scene(
+                scene.version(),
+                None,
+                crate::record::cache::CachePolicy::Bypass,
+                &mut dispatcher,
+            )
+            .expect("scene records");
+        });
+        assert_eq!(work.multisample_passes, 0, "{name}: the fill is tiles");
+        // The star's middle and the inside of each of its five points.
+        let points = (0..5).map(|corner| {
+            let angle =
+                -std::f64::consts::FRAC_PI_2 + f64::from(corner) * std::f64::consts::TAU / 5.0;
+            (64.0 + 36.0 * angle.cos(), 64.0 + 36.0 * angle.sin())
+        });
+        for (x, y) in points.chain([(64.0, 64.0)]) {
+            let red = pixels[(y as u32 * SIZE + x as u32) as usize];
+            assert!(
+                red[3] >= 120,
+                "{name}: the fill at ({x:.0}, {y:.0}) reads {red:?}"
+            );
+        }
+    }
+}
+
+/// A fill that says it shares its edges is drawn from triangles whatever
+/// its path is made as: a path made as a rectangle is not the analytic
+/// rectangle then, whose edge is covered at one sample as a tile's is.
+#[test]
+fn a_shape_that_shares_its_edges_is_drawn_from_triangles() {
+    let Some(mut bench) = Bench::new("a shape that shares its edges") else {
+        return;
+    };
+    let shape = Path::rectangle(Rect::from_xywh(20.3, 20.3, 60.0, 40.0));
+    for (shares_edges, passes) in [(false, 0), (true, 1)] {
+        let (work, pixels) = bench.frame(|painter| {
+            painter.save();
+            painter.translate(Offset::new(64.0, 64.0));
+            painter.rotate(0.3);
+            painter.translate(Offset::new(-64.0, -64.0));
+            painter.draw_path(
+                &shape,
+                &Paint::fill(Color::WHITE).with_shared_edges(shares_edges),
+            );
+            painter.restore();
+        });
+        assert_eq!(
+            work.multisample_passes, passes,
+            "shares its edges: {shares_edges}"
+        );
+        assert_eq!(pixels[(40 * SIZE + 50) as usize], [255; 4]);
+    }
 }

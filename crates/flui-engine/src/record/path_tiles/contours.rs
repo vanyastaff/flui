@@ -16,6 +16,15 @@ const FLAT: f64 = 1.0 / 32.0;
 /// squeezed to a line of a thousandth of its length and is not drawn as tiles.
 const MAX_STRETCH: u8 = 10;
 
+/// The most the path's axes may lean from a right angle once transformed, as
+/// the cosine of the angle between them: 30 degrees. A turn, a mirror and a
+/// scale along the path's own axes lean nothing. A shear leans them, and so
+/// does a turn under an uneven scale; the box a pixel is given is then wider
+/// than the pixel, and at this lean a pixel beside an edge is off by an
+/// eighth (`a_leaned_fill_is_tiles_up_to_thirty_degrees`). Past it the fill
+/// is drawn from triangles.
+const MAX_LEAN: f64 = 0.5;
+
 /// The most edges the contours of one path may have.
 const MAX_EDGES: usize = 1 << 18;
 
@@ -42,7 +51,8 @@ impl TileScale {
     /// as `[xx, xy, yx, yy]`.
     ///
     /// `None` where the transform is not finite, takes the path to a line or
-    /// a point, or stretches it past [`MAX_STRETCH`].
+    /// a point, stretches it past [`MAX_STRETCH`], or leans its axes past
+    /// [`MAX_LEAN`].
     pub(crate) fn of(linear: [f64; 4]) -> Option<Self> {
         let [xx, xy, yx, yy] = linear;
         let det = xx * yy - yx * xy;
@@ -50,6 +60,14 @@ impl TileScale {
         // of the inverse.
         let reach = yy.hypot(yx).max(xy.hypot(xx)) / det.abs();
         if !(reach.is_finite() && reach > 0.0) {
+            return None;
+        }
+        // A pixel's box is taken along the path's axes, as long along each as
+        // the pixel reaches. Where the transform keeps the axes at a right
+        // angle that is the pixel, turned; where it leans them, a rhombus
+        // wider than the pixel by the lean.
+        let lean = (xx * yx + xy * yy).abs() / (xx.hypot(xy) * yx.hypot(yy));
+        if lean.is_nan() || lean > MAX_LEAN {
             return None;
         }
         let octave = (-reach.log2()).floor();
@@ -74,6 +92,12 @@ impl TileScale {
     /// Tile units to a unit of the path.
     pub(crate) fn units(self) -> f64 {
         f64::from(self.octave).exp2()
+    }
+
+    /// How many times longer than two device pixels a tile unit may be
+    /// along the direction the transform stretches the path most.
+    pub(crate) fn stretched(self) -> f64 {
+        f64::from(self.stretch).exp2()
     }
 
     /// How far an edge may lie from its curve, in tile units.
@@ -197,7 +221,6 @@ impl Pen<'_> {
         pieces: f64,
         at: impl Fn(f64) -> DVec2,
     ) -> Result<(), TileRefusal> {
-        // A bend that is not a number is refused with its point by the binner.
         let pieces = if pieces >= 1.0 { pieces.ceil() } else { 1.0 };
         if pieces > MAX_EDGES as f64 {
             return Err(TileRefusal::TooDense);
@@ -212,6 +235,10 @@ impl Pen<'_> {
     }
 
     fn quadratic(&mut self, [a, b, c]: [DVec2; 3]) -> Result<(), TileRefusal> {
+        // The ends are refused by the binner; the control point is in no edge.
+        if !b.is_finite() {
+            return Err(TileRefusal::OutOfRange);
+        }
         // A quadratic cut into n even pieces runs within a quarter of its
         // second difference, over n squared, of their chords.
         let bend = (a - b * 2.0 + c).length();
@@ -221,6 +248,9 @@ impl Pen<'_> {
     }
 
     fn cubic(&mut self, [a, b, c, d]: [DVec2; 4]) -> Result<(), TileRefusal> {
+        if !(b.is_finite() && c.is_finite()) {
+            return Err(TileRefusal::OutOfRange);
+        }
         // Wang's bound for a cubic: three quarters of its larger second
         // difference, over n squared.
         let bend = (a - b * 2.0 + c).length().max((b - c * 2.0 + d).length());
@@ -390,6 +420,33 @@ mod tests {
                 (at(30.0, 30.0), at(20.0, 20.0)),
             ]
         );
+    }
+
+    #[test]
+    fn a_curve_bent_by_no_number_is_refused() {
+        let scale = TileScale::of([1.0, 0.0, 0.0, 1.0]).unwrap();
+        let mut edges = Vec::new();
+        for control in [f64::NAN, f64::INFINITY] {
+            let mut quadratic = Path::new();
+            quadratic.move_to(Point::new(0.0, 0.0));
+            quadratic.quadratic_bezier_to(Point::new(control, 4.0), Point::new(8.0, 8.0));
+            quadratic.line_to(Point::new(0.0, 8.0));
+            let mut cubic = Path::new();
+            cubic.move_to(Point::new(0.0, 0.0));
+            cubic.cubic_to(
+                Point::new(control, 2.0),
+                Point::new(control, 6.0),
+                Point::new(8.0, 8.0),
+            );
+            cubic.line_to(Point::new(0.0, 8.0));
+            for path in [quadratic, cubic] {
+                assert_eq!(
+                    lay_out(&path, scale, DVec2::ZERO, &mut edges),
+                    Err(TileRefusal::OutOfRange),
+                    "a control point at {control} is in no edge, and its curve is no chord"
+                );
+            }
+        }
     }
 
     #[test]
