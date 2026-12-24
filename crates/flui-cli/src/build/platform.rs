@@ -40,6 +40,8 @@ pub(crate) struct BuilderContext {
     /// Who has Apple notarise the macOS bundle the build stages; `None` leaves
     /// it as it was signed.
     pub(crate) notary: Option<crate::build::apple_signing::Notary>,
+    /// Desktop: what the compiler optimizes a release build by.
+    pub(crate) guide: Option<crate::build::guide::Guide>,
 }
 
 impl BuilderContext {
@@ -66,7 +68,8 @@ impl BuilderContext {
 
     /// The rustflags cargo is given for `triple` on top of the author's: a
     /// release build rewrites the build machine's source paths
-    /// ([`source_paths`](crate::build::source_paths)), a debug build adds
+    /// ([`source_paths`](crate::build::source_paths)) and reads the profile of
+    /// its [`guide`](Self::guide) where it has one, a debug build adds
     /// nothing.
     ///
     /// # Errors
@@ -80,7 +83,12 @@ impl BuilderContext {
         match self.profile {
             Profile::Debug => Ok(crate::build::source_paths::CargoRustflags::default()),
             Profile::Release => {
-                crate::build::source_paths::release_rustflags(&self.workspace_root, triple)
+                let guiding = self.guide.as_ref().map(crate::build::guide::Guide::flags);
+                crate::build::source_paths::release_rustflags(
+                    &self.workspace_root,
+                    triple,
+                    guiding.as_ref().map_or(&[], |flags| flags.as_slice()),
+                )
             }
         }
     }

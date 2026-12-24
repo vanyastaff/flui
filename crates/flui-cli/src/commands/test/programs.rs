@@ -26,9 +26,9 @@ use super::built_of::Artifacts;
 use super::harness_args::HarnessArgs;
 use super::harness_report::Target;
 use super::host_runner;
-use super::instrumented::THROUGH;
 use crate::build::util::cargo::metadata_failed;
 use crate::build::util::environment::rust_host_triple;
+use crate::compiler_stand_in;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::interrupt::Stop;
 use crate::process_tree::{End, follow};
@@ -43,6 +43,8 @@ pub(crate) const COLLECT_VARIABLE: &str = "FLUI_TEST_COLLECT";
 pub(super) enum Scope {
     /// Every test, documentation examples included.
     All,
+    /// Every test but the documentation examples.
+    Programs,
     /// The tests inside the library and the binaries.
     Unit,
     /// The tests in `tests/`.
@@ -324,7 +326,11 @@ impl Start {
     /// Without what had this program stand in for the test program: a cargo that a test starts has
     /// the runner and the search path this process was given.
     fn without_the_stand_in(mut self, host: &str, found_in: Option<&Path>) -> Self {
-        for variable in [COLLECT_VARIABLE, THROUGH, &host_runner::variable(host)] {
+        let of_the_runner = [COLLECT_VARIABLE, &host_runner::variable(host)];
+        for variable in of_the_runner
+            .into_iter()
+            .chain(compiler_stand_in::variables())
+        {
             self.variables.remove(variable);
         }
         let path = self
@@ -357,6 +363,8 @@ pub(super) struct Project {
     host: String,
     metadata: Metadata,
     packages: Vec<PackageId>,
+    /// The directory cargo is told to build into, where that is not the project's.
+    built_into: Option<PathBuf>,
 }
 
 impl Project {
@@ -381,7 +389,14 @@ impl Project {
             directory,
             metadata,
             packages,
+            built_into: None,
         })
+    }
+
+    /// It as a cargo builds it that is told to build into `directory`.
+    pub(super) fn building_into(mut self, directory: &Path) -> Self {
+        self.built_into = Some(directory.to_path_buf());
+        self
     }
 
     /// The root of the workspace, from which cargo has its sources named.
@@ -398,7 +413,10 @@ impl Project {
     pub(super) fn build_directories(&self) -> impl Iterator<Item = &Path> {
         let build = self.metadata.build_directory.as_ref();
         let build = build.map(|build| build.as_std_path());
-        std::iter::once(self.target_directory()).chain(build)
+        let told = self.built_into.as_deref();
+        std::iter::once(self.target_directory())
+            .chain(build)
+            .chain(told)
     }
 
     /// Where the project is.
@@ -500,6 +518,7 @@ impl Project {
         let has = |is: fn(&cargo_metadata::Target) -> bool| self.targets().any(is);
         let arguments = match scope {
             Scope::All => return Some(Vec::new()),
+            Scope::Programs => return Some(vec!["--tests"]),
             // Cargo refuses `--lib` where no package has a library.
             Scope::Unit => [
                 (has(is_library), "--lib"),

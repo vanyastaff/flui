@@ -482,15 +482,15 @@ async fn collect_artifacts(child: &mut Child, target: &CargoTarget) -> BuildResu
 
 /// Runs `cargo` with `args` and `env` in `dir` and answers the artifact of
 /// `target` it reports.
-pub(crate) async fn build_artifact(
+pub(crate) async fn build_artifact<V: AsRef<std::ffi::OsStr>>(
     dir: &Path,
     args: &[String],
     target: &CargoTarget,
-    env: &[(&str, String)],
+    env: &[(&str, V)],
 ) -> BuildResult<PathBuf> {
     let mut child = Command::new("cargo")
         .args(args)
-        .envs(env.iter().map(|(name, value)| (*name, value.as_str())))
+        .envs(env.iter().map(|(name, value)| (*name, value)))
         .arg("--message-format=json-render-diagnostics")
         .current_dir(dir)
         .stdin(Stdio::null())
