@@ -204,6 +204,9 @@ pub struct FramePainter {
     /// outlives the dispatcher of one pass, and cleared when a frame begins,
     /// so a frame that failed or unwound leaves nothing for the next.
     walk_scopes: Vec<walk_scope::WalkScope>,
+    /// The filter layers said to be drawn by a kernel that bounds the stated
+    /// one (ADR-0447 §5).
+    bounded_kernels: bounded_kernels::BoundedKernels,
     /// Debug-overlay marks collected during the current frame's scene walk
     /// (ADR-0459 §4); disarmed when no overlay is active.
     overlay_marks: overlay_marks::OverlayMarks,
@@ -638,6 +641,7 @@ impl FramePainter {
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
             walk_scopes: Vec::new(),
+            bounded_kernels: bounded_kernels::BoundedKernels::default(),
             overlay_marks: overlay_marks::OverlayMarks::default(),
             walk_scratch: walk_scratch::WalkScratch::default(),
             active_slot: None,
@@ -1528,12 +1532,13 @@ impl FramePainter {
         self.recording_cache.advance_epoch();
     }
 
-    /// Drops the kept recordings of `lineage`'s content, which no target
-    /// draws any more ([`DrawnLineages`]).
+    /// Drops the kept recordings of `lineage`'s content, and what was said of
+    /// its filter layers, once no target draws any of it ([`DrawnLineages`]).
     ///
     /// [`DrawnLineages`]: crate::record::cache::DrawnLineages
     pub(crate) fn drop_recordings_of(&mut self, lineage: flui_layer::Lineage) {
         self.recording_cache.drop_lineage(lineage);
+        self.forget_filters_of(lineage);
     }
 
     /// How many recordings the cache keeps, and the entries its evictions
@@ -1763,6 +1768,7 @@ impl FramePainter {
 
 // ===== Submodule declarations =====
 pub(crate) mod backdrop;
+mod bounded_kernels;
 mod bounds;
 mod chunk_scope;
 pub(crate) use chunk_scope::{ChunkScope, ChunkStart};
@@ -1771,6 +1777,7 @@ mod walk_scope;
 pub(crate) mod walk_scratch;
 pub(crate) use walk_scope::{ClipFrame, WalkScope};
 mod draw;
+mod filter_demand;
 mod image_filter;
 mod layer;
 mod mask_blur;

@@ -31,6 +31,7 @@ mod image_profile;
 mod image_range;
 mod image_request;
 pub(crate) mod ktx2;
+mod local_reach;
 mod path;
 mod shader;
 mod shapes;
@@ -64,6 +65,7 @@ pub use ktx2::{
     KTX2_MAGIC, Ktx2DecodeError, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel,
     MAX_KTX2_DIMENSION, MAX_KTX2_UNCOMPRESSED_BYTES,
 };
+pub use local_reach::LocalReach;
 pub(crate) use path::read_curves;
 pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp, SvgPathError};
 pub use shader::{

@@ -4,9 +4,10 @@
 //!
 //! Scene space is the surface's device pixels. Footprints only over-report:
 //! a filter spreads by its reach under the transform relative to the
-//! boundary that holds it, and by its renderer kernel in device pixels, which
-//! a scope and a subtree carry beside their local bounds (`Scope`) and
-//! add once mapped to the surface, where no ancestor scales it.
+//! boundary that holds it, or in a bound that is stored by a linear bound of
+//! it in its own space. Only the device pixels of that, which no ancestor
+//! scales, ride beside the local bounds of a scope and a subtree (`Scope`)
+//! and are added once those are mapped to the surface.
 
 mod chain;
 mod followers;
@@ -219,9 +220,9 @@ impl<'v> Geometry<'v> {
 
     /// What the scope of `start` (an entry and, for an effect, every entry
     /// under it; `None` for the whole content) of `key` draws in the space
-    /// that holds it (`key`'s own space for a top-level entry), and how far,
-    /// in device pixels, the filters among them spread it once mapped to the
-    /// surface (`device_spread`), slotted subtrees included.
+    /// that holds it (`key`'s own space for a top-level entry), and how many
+    /// device pixels the filters among them add to it once mapped to the
+    /// surface (`Scope::kernel`), slotted subtrees included.
     ///
     /// Only the scope's effects and slots are folded: each effect's inside
     /// starts from the union of its direct chunks, and the whole content's

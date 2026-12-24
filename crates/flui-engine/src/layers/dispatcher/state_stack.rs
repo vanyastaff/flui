@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 use super::{LayerDispatcher, clip_is_disabled};
 use crate::painter::{ClipFrame, TransformScope, WalkScope};
 use crate::record::command_ir::{GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter};
-use crate::record::filter_chain;
+use crate::record::filter_chain::{self, DrawnKernels};
 
 // Layer scopes operate on the ambient CTM. Each push and pop flushes the
 // command override before changing a scope, leaving captured command clips
@@ -290,21 +290,26 @@ impl LayerDispatcher<'_> {
 
     /// Push an image filter onto the effect stack, lowered through
     /// `filter_chain::lower` (the single `ImageFilter` conversion shared with
-    /// backdrop filters).
-    pub(super) fn push_image_filter(&mut self, filter: &flui_painting::paint::ImageFilter) {
+    /// backdrop filters). Answers how its kernels are drawn, `None` for a
+    /// filter refused.
+    pub(super) fn push_image_filter(
+        &mut self,
+        filter: &flui_painting::paint::ImageFilter,
+    ) -> Option<DrawnKernels> {
         self.flush_active_transform();
         let matrix = self.painter.current_transform_matrix().m;
         let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-        if let Err(refusal) =
-            filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes)
-        {
-            // Refused: the entry's scope takes the layer out, and the plain
-            // group is what it rewinds.
-            self.painter
-                .reject_image_filter(refusal.into_record_error());
-            self.painter.save_layer(None, &Paint::fill(Color::WHITE));
-            return;
-        }
+        let kernels = match filter_chain::lower(filter, &matrix, &mut passes) {
+            Ok(kernels) => kernels,
+            Err(refusal) => {
+                // Refused: the entry's scope takes the layer out, and the plain
+                // group is what it rewinds.
+                self.painter
+                    .reject_image_filter(refusal.into_record_error());
+                self.painter.save_layer(None, &Paint::fill(Color::WHITE));
+                return None;
+            }
+        };
         match passes.as_slice() {
             // An empty Compose: open a plain group, so that save and restore stay
             // balanced with no filter pass.
@@ -331,6 +336,7 @@ impl LayerDispatcher<'_> {
                     .save_layer_with_image_filter(ImageFilterSpec::Chain(passes));
             }
         }
+        Some(kernels)
     }
 
     /// Pop the most recent image filter from the effect stack.

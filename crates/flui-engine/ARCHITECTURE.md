@@ -1408,15 +1408,21 @@ and a glyph run is a primitive family of the segment.
   ([ADR-0468](../../docs/adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md);
   `a_backdrop_chain_equals_the_layer_chain`, `a_backdrop_chain_records_one_copy`,
   `a_backdrop_chain_matches_its_f64_oracle`). `record::filter_chain::lower` lowers the chain
-  for both paths: a backdrop's lengths map to the device through its transform, a layer's are
-  device pixels, and a transform step maps the lengths of the steps after it
+  for both paths: a filter's lengths map to the device through the transform above its layer, and a
+  transform step maps the lengths of the steps after it
   (`a_blur_after_a_magnifier_blurs_by_the_magnified_sigma`,
   `transform_steps_compose_lengths_in_their_order`). A kernel the device axes do not hold under that
   map is drawn by the one on them that bounds it (`ImageFilter::device_sigma` and `device_radius` of
   `flui-painting`, ADR-0447 §5; `quarter_turn_backdrops_match_baked_axes`,
-  `a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it`), and a length past the
-  greatest a pass draws as that one (`a_length_past_what_a_pass_draws_is_the_greatest_it_draws`). On
-  both paths a chain past 16 steps or 8 nested compositions is refused, a layer's as a recording
+  `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it`); the layer is said once, when it is first
+  drawn so (`BoundedKernels`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer`), and a length past the
+  greatest a pass draws as that one (`a_length_past_what_a_pass_draws_is_the_greatest_it_draws`).
+  A chain of kernels that reads more of its content than any texture holds, as one under a zoom does, is
+  drawn from as much of it as one holds: on a layer around what the viewport shows (`painter::filter_demand`,
+  `a_subtrees_blur_past_what_a_texture_holds_is_drawn`), on a backdrop the middle of what the chain shows
+  (`a_filled_frame_is_cut_before_a_blur_and_refused_before_a_transform`). What a transform step alone
+  reads past it is refused (`a_shrink_of_more_than_a_texture_is_refused`).
+  On both paths a chain past 16 steps or 8 nested compositions is refused, a layer's as a recording
   error and a backdrop's as `Error::UnsupportedBackdropFilter`, as is a backdrop target outside
   RGBA8, BGRA8 and Rgba16Float. A chain whose transform steps take the map of the lengths after them
   past the finite range is a geometry error. Each leaves its layer out of the frame (ADR-0463 §2)
