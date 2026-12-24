@@ -4894,7 +4894,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
                     .iter()
                     .any(|(_, node)| node.label() == Some("Static fade content"));
                 let actionable = owner
-                    .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+                    .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
                     .is_ok();
                 let expected = always || alpha > 0.0;
                 if included != expected || actionable != expected {
@@ -4955,7 +4955,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
             .iter()
             .any(|(_, node)| node.label() == Some("Offstage sliver content"));
         let actionable = owner
-            .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+            .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
             .is_ok();
         if included == offstage || actionable == offstage {
             failures.push((offstage, included, actionable));
@@ -7121,7 +7121,7 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
         run.owner()
             .semantics_owner()
             .unwrap()
-            .resolve_action(SemanticsActionRequest::new(id, ActionCall::Click))
+            .resolve_action(SemanticsActionRequest::new(id, ActionCall::click()))
             .unwrap()
             .invoke()
             .expect("a click gives no arguments");
@@ -7140,7 +7140,7 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
             run.owner()
                 .semantics_owner()
                 .unwrap()
-                .resolve_action(SemanticsActionRequest::new(id, ActionCall::Click))
+                .resolve_action(SemanticsActionRequest::new(id, ActionCall::click()))
                 .is_err()
         );
     }
@@ -7623,7 +7623,7 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
     run.owner()
         .semantics_owner()
         .unwrap()
-        .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+        .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
         .unwrap()
         .invoke()
         .expect("a click gives no arguments");
@@ -7654,7 +7654,7 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
         run.owner()
             .semantics_owner()
             .unwrap()
-            .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+            .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
             .is_err()
     );
     authored.borrow_mut().push(removed);
@@ -7724,7 +7724,7 @@ fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
             let target = semantics_content(&run)[0].1;
             assert!(
                 owner
-                    .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+                    .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
                     .is_err(),
                 "inherited semantics policy blocks region actions"
             );
@@ -13897,7 +13897,7 @@ fn harness_flow_only_announces_presented_children_after_repaint_and_replacement(
             .collect::<Vec<_>>(),
         ["First flow child"]
     );
-    let stale = SemanticsActionRequest::new(first[0].1, ActionCall::Click);
+    let stale = SemanticsActionRequest::new(first[0].1, ActionCall::click());
     delegate.selected.set(1);
     delegate.x.set(10.0);
     delegate.notifier.notify_listeners();

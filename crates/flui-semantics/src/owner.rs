@@ -521,6 +521,8 @@ impl PublishedCustomAction {
 struct OfferRecord {
     /// The node's custom actions, in id order.
     custom: SmallVec<[PublishedCustomAction; 2]>,
+    /// What an agent read that the node's click takes, which its AccessKit node does not say either.
+    click: ArgumentForms,
     /// Whether a text write was read as a number ([`reads_text_as_number`]).
     text_as_number: bool,
 }
@@ -539,21 +541,20 @@ impl OfferRecord {
                     arguments: declared.handler.arguments().clone(),
                 })
                 .collect(),
+            click: config.offered_click_arguments(),
             text_as_number: reads_text_as_number(config),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.custom.is_empty() && !self.text_as_number
+        self.custom.is_empty() && self.click.is_empty() && !self.text_as_number
     }
 
-    /// Whether the commands of `other` take what an agent read that these do.
+    /// Whether the click and the commands of `other` take what an agent read that these do.
     fn takes_as(&self, other: &Self) -> bool {
+        let mine = self.custom.iter().map(|action| &action.arguments);
         let theirs = other.custom.iter().map(|action| &action.arguments);
-        self.custom
-            .iter()
-            .map(|action| &action.arguments)
-            .eq(theirs)
+        self.click == other.click && mine.eq(theirs)
     }
 }
 
@@ -1478,7 +1479,7 @@ impl SemanticsOwner {
         if crate::action::tap_disclosure_transition(actions, published.states.expanded)
             == Some(requested)
         {
-            call = ActionCall::Click;
+            call = ActionCall::click();
         }
         // A string written to a range with no text handler is offered to its
         // numeric handler as a number. The delivered node decided which
@@ -2501,7 +2502,7 @@ impl SemanticsOwner {
             // Everything the dirty bits pointed at translated to what the
             // adapter holds, so it hears nothing and the dirt is consumed. A
             // rebuilt handler behind an unchanged action is still that action.
-            // The arguments a command takes are no part of its AccessKit node:
+            // The arguments of a click or a command are no part of its AccessKit node:
             // where they are others, an agent alone reads another tree, and the
             // revision tells it so (ADR-0526).
             let _ = self.tree.take_removed_accessibility_ids();
@@ -2510,11 +2511,10 @@ impl SemanticsOwner {
                 self.reach.forget(*id);
             }
             let mut takes_other_arguments = false;
+            let offered_nothing = OfferRecord::default();
             for (id, record) in offer_updates.drain(..) {
-                takes_other_arguments |= state
-                    .offers
-                    .get(&id)
-                    .is_some_and(|before| !before.takes_as(&record));
+                let before = state.offers.get(&id).unwrap_or(&offered_nothing);
+                takes_other_arguments |= !before.takes_as(&record);
                 state.update_offers(id, record);
             }
             state.scratch = PublishScratch {
@@ -2705,7 +2705,7 @@ impl SemanticsOwner {
 
     /// The revision of the tree an agent reads: it grows by one at
     /// every publication that told the platform something, and at one that did
-    /// not where a command takes other arguments than before, which only an
+    /// not where a click or a command takes other arguments than before, which only an
     /// agent is told (ADR-0526). So two readings compare by
     /// revision (`Match::revision`, `Actionability::revision`).
     ///
@@ -2768,7 +2768,7 @@ mod tests {
         ] {
             assert_eq!(
                 owner
-                    .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
+                    .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
                     .expect_err("nodes absent from the rooted snapshot are stale"),
                 SemanticsActionError::NodeNotFound { node_id: target },
             );

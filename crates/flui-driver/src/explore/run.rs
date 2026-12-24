@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use flui_protocol::arguments::ArgumentValues;
 use flui_protocol::error::Retry;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
@@ -45,6 +46,8 @@ pub(super) struct Run<'r, 'a> {
     trail: Option<TrailEntryId>,
     /// The places of the application's code that ran since they were last taken.
     places: BTreeSet<Place>,
+    /// The values the last step gave its operation.
+    values: ArgumentValues,
     /// What ran since the last step was taken.
     ran: Ran,
     /// How long a step waits for its element, and for the window to settle after it.
@@ -68,6 +71,8 @@ pub(super) enum Came {
     Barred,
     /// It could not be taken on this screen, and something may have gone wrong while it was tried.
     Missed(Option<Violation>),
+    /// The app refused the values it was given, and nothing was done.
+    Refused,
     /// The app ended as an app does, or left what the exploration stays within.
     Left,
     /// Something is wrong.
@@ -115,6 +120,7 @@ impl<'r, 'a> Run<'r, 'a> {
             logged: BTreeMap::new(),
             trail: None,
             places: BTreeSet::new(),
+            values: ArgumentValues::new(),
             ran: Ran::default(),
             patience,
             conditions,
@@ -127,7 +133,9 @@ impl<'r, 'a> Run<'r, 'a> {
             Came::Left => Err(Error::not_found(
                 "the app left before the exploration took a step",
             )),
-            Came::Barred | Came::Missed(_) | Came::Taken { .. } => Ok(Opened::Run(Box::new(run))),
+            Came::Barred | Came::Missed(_) | Came::Refused | Came::Taken { .. } => {
+                Ok(Opened::Run(Box::new(run)))
+            }
         }
     }
 
@@ -155,6 +163,11 @@ impl<'r, 'a> Run<'r, 'a> {
         std::mem::take(&mut self.places)
     }
 
+    /// The values the last step gave, one with arguments.
+    pub(super) fn take_values(&mut self) -> ArgumentValues {
+        std::mem::take(&mut self.values)
+    }
+
     /// Take `step`. One that is `hurried` is not waited for, unless it is the last: what its handler came to
     /// is seen, and the step after it answers for the rest.
     pub(super) fn take(&mut self, step: &Step, is_last: bool) -> Result<Came> {
@@ -172,15 +185,20 @@ impl<'r, 'a> Run<'r, 'a> {
     }
 
     fn take_and_look(&mut self, step: &Step, is_last: bool) -> Result<Came> {
+        self.values = ArgumentValues::new();
         let conditions = self.conditions;
         if let Some(avoid) = conditions.avoid.as_deref() {
             return self.take_guarded(step, avoid);
         }
-        let taken = step.take(&mut self.driver.window(self.window), self.patience);
+        let mut window = self.driver.window(self.window);
+        let taken = step.values(&mut window, self.patience).and_then(|values| {
+            self.values = values;
+            step.take(&mut window, &self.values, self.patience)
+        });
         match taken {
             Err(error) => self.refuse(error, step),
-            Ok(_) if step.hurried && !is_last => Ok(self.glance()),
-            Ok(_) => self.look(),
+            Ok(()) if step.hurried && !is_last => Ok(self.glance()),
+            Ok(()) => self.look(),
         }
     }
 
@@ -188,7 +206,7 @@ impl<'r, 'a> Run<'r, 'a> {
     /// window shows at each frame it waits for its element, which may come up as what is left alone, and it is
     /// waited for whatever its haste, since the next one is held against what it came to.
     fn take_guarded(&mut self, step: &Step, avoid: &Takes<'a, Node>) -> Result<Came> {
-        let (window, tree) = (self.window, &mut self.tree);
+        let (window, tree, values) = (self.window, &mut self.tree, &mut self.values);
         let deadline = self.driver.clock().saturating_add(self.patience);
         let taken = compose::until(&mut self.driver, window, deadline, |driver| {
             let mut window = driver.window(window);
@@ -207,8 +225,12 @@ impl<'r, 'a> Run<'r, 'a> {
                 }
                 Reach::Clear => {}
             }
-            match step.take(&mut window, Duration::ZERO) {
-                Ok(_) => Ok(Ok(true)),
+            let taken = step.values(&mut window, Duration::ZERO).and_then(|given| {
+                *values = given;
+                step.take(&mut window, values, Duration::ZERO)
+            });
+            match taken {
+                Ok(()) => Ok(Ok(true)),
                 // Again only where none of it was done, as the tap is that gives a field the focus to type.
                 Err(not_yet @ (Error::NotFound { .. } | Error::NotActionable { .. }))
                     if !not_yet.may_have_run() =>
@@ -227,6 +249,14 @@ impl<'r, 'a> Run<'r, 'a> {
 
     /// What `error`, answered to `step` or to what was asked before it, comes to.
     fn refuse(&mut self, error: Error, step: &Step) -> Result<Came> {
+        // The values were chosen from what the operation takes as it is filled in: one may move the bounds of another,
+        // and the app goes on between the question and the act.
+        if matches!(error, Error::InvalidArgument { .. }) && !self.values.is_empty() {
+            return Ok(match self.rest()? {
+                Came::Missed(None) => Came::Refused,
+                came => came,
+            });
+        }
         match self.read_refusal(error, step)? {
             // What it did before it was refused may have gone wrong all the same.
             None => self.rest(),
@@ -461,12 +491,16 @@ fn reach(
         Act::Press(_) | Act::On(_, Gesture::DoubleTap) => Ok(Reach::LeftAlone),
         Act::On(from, Gesture::DragTo(to)) => Ok(lands(from)?.max(lands(to)?)),
         // The app is asked for it, whatever stands over the element.
-        Act::On(on, Gesture::Command(label)) => {
+        Act::On(on, gesture @ (Gesture::Command { .. } | Gesture::Action { .. })) => {
             let found = window.locate(Locator::clone(on)).matches()?.matches;
             let mut elements = found.iter().map(|found| found.element.element);
+            let is_left_alone = |element| match gesture {
+                Gesture::Command { label, .. } => left_alone.takes_command(element, label),
+                _ => left_alone.takes(element),
+            };
             Ok(if found.is_empty() {
                 Reach::Nothing
-            } else if elements.any(|element| left_alone.takes_command(element, label)) {
+            } else if elements.any(is_left_alone) {
                 Reach::LeftAlone
             } else {
                 Reach::Clear

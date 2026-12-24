@@ -73,6 +73,9 @@ mod os_answers;
 mod page_launch;
 mod pixels;
 mod policy;
+mod press_arguments;
+#[rustfmt::skip]
+mod press_arguments_generated;
 mod private_desktop;
 mod report;
 mod scenarios;

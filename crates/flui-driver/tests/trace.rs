@@ -1059,6 +1059,7 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "region",
         // What an exploration came to, which a run answers and no trace of an app holds.
         "cut_short",
+        "refused",
         "silent",
         "steps",
         "test",

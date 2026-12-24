@@ -744,10 +744,10 @@ pub(crate) fn scroll_into_view(
     Ok(outcome)
 }
 
-/// `element.perform_action` for the command `params` name, once the element is there: it need not be
-/// actionable, as it need not be for an assistive technology. A command has no other path, so a call that
+/// `element.perform_action` for the action or the command `params` name, once the element is there: it need not be
+/// actionable, as it need not be for an assistive technology. It has no other path, so a call that
 /// requires one is refused by [`choose_path`].
-pub(crate) fn command(
+pub(crate) fn semantics_action(
     driver: &mut Driver,
     mut params: ActParams,
     options: &GestureOptions,

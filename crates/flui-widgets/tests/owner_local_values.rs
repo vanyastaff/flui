@@ -39,6 +39,6 @@ fn owner_local_values_fit_hit_metadata_and_semantics_actions() {
     let handler = configuration
         .action_handler(SemanticsAction::Click)
         .expect("the handler just added");
-    let _ = handler.run(ActionCall::Click);
+    let _ = handler.run(ActionCall::click());
     assert_eq!(shared.get(), 1);
 }

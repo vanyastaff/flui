@@ -1,7 +1,9 @@
 # ADR-0526: An agent does an operation with some fields of its intent set otherwise
 
-- **Status:** Accepted (2026-12-24)
+- **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24: §5 names the one type a press is and what a control that draws around it does, §6 how the samples of an exploration
+  are shared out and what a refusal of them is, and the Confirmation holds the absence of a JSON reader by the manifest and not by a build
 - **Supersedes:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) for the clause of §3 that an `Intent` is a marker only (§1);
   [ADR-0216](ADR-0216-gesture-alternatives.md) for the clause of §3 that every path performs the intent as it is filled only, which is
   true of every path a person has (§3); [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) for the clause of §2
@@ -206,7 +208,7 @@ into them runs behind the runtime's agent (ADR-0402). A binary without an agent 
 
 ### §5. A button that performs an intent
 
-`RawButton` and the buttons of the design systems have, beside `on_pressed` for a closure, `performs` for an intent:
+`RawButton`, the buttons of the design systems and a `Chip` have, beside `on_pressed` for a closure, `performs` for an intent:
 
 ```rust
 FilledButton::new(Text::new("Add")).performs(AddToBasket { product, in_stock, count: 1, day: None })
@@ -215,10 +217,17 @@ FilledButton::new(Text::new("Add")).performs(AddToBasket { product, in_stock, co
 It is a second method and not a wider `on_pressed`, because a closure's parameter gets its type from the `Fn` bound it is passed to,
 and a trait over both would leave every closure to name it.
 
-The button finds the action above it with `EnclosingActions::depend_on`, as `GestureAlternatives` does. Its switch (ADR-0322 §2) is
-the gate of §2, computed in `build`, and it is built again when the action's `enablement_changes` tells, so its look, its focus and
-its semantics follow one answer. An intent no `Actions` binds leaves the button off and is told once in a build with debug
-assertions. The press, the key and the click perform it through the same chain, and the click offers the intent's form.
+What a press does is one type, `Press`: a closure or an intent. `Press::host` builds the control with the press bound to the action above
+it (`BoundPress`), or with none where that action is disabled, no `Actions` binds one or a field is filled out of its bounds. That is
+its switch (ADR-0322 §2) and the gate of §2, so its look, its focus and its semantics follow one answer. It is built again when the
+action above changes or its `enablement_changes` tells that the answer has, with nothing around it built. An intent no `Actions` binds is
+told once in a build with debug assertions. A closure is given as it is, with no state of its own. A chip that can be deleted stays on
+for that while its action is off, and is only not pressed.
+
+The press, the key and the click perform it through the same chain, and the click offers the intent's form. A control that does something
+around its press, a pressed look that holds, answers for its click itself (`Pressable`), so an agent's press with arguments shows what a
+screen reader's click does. A tile, an `InkWell` and a custom control take a closure alone until one of them needs an intent: `Press` is
+public, and a control that hosts one has all of this.
 
 So an application opens an operation to an agent where it opens it to a person, and what it gains does not wait for an agent: a
 button, its shortcut and its menu entry follow one gate.
@@ -226,16 +235,21 @@ button, its shortcut and its menu entry follow one gate.
 ### §6. The other callers
 
 - Rust: `Element::command` and `Tester::command` take `impl Into<CommandCall>`: a label, or
-  `CommandCall::new("Add Apples").with("count", 12)`. A click with the form of §5 is done the same way.
+  `CommandCall::new("Add Apples").with("count", 12)`. A click with the form of §5 is `semantics_action_with(ActionName::Invoke, …)`, with
+  `ArgumentValues`.
 - A trace that redacts (ADR-0241) goes by the place in the schema: every text, number and flag under `arguments` and under a node's
   `forms`, so a call's values, a form's bounds, choices, filled values and names, and all a refusal echoes, is replaced, since nothing
   on the driver's side tells a count from a code someone typed. The names a call gives its arguments by are kept, as the label of the
   command is: they are the caller's own words, and say what the step was. A replay refuses such a step as it refuses redacted typing,
   and a generated test names it as one it cannot do.
-- An exploration does an operation half of the time as it is filled. Otherwise it draws for each argument a place, not a value: the
-  least, the most, the third choice, a point between, an empty text, a long one, one that is not ASCII, `null`. The place is kept in
-  the step and resolved against the form at each replay, so a step is still equal to itself and a run whose bounds moved goes on. A
-  failure is shortened toward the filled values, so what is left in the test is what matters.
+- An exploration does a command half of the time as it is filled, and a press that is, is a tap. The other half is shared out over each
+  argument at each of its samples, the other arguments drawn: a failure at the end of one is found by the offer of its own, one that
+  needs two by the draw. A sample is a place and not a value: the least, the most, one between, a text that is not ASCII, `null`. One
+  that comes to what the argument is filled with is left out. The step keeps the places, and they are resolved against the form at each
+  replay, so a step is still equal to itself and a run whose bounds moved goes on. Values the operation refuses together, a bound that
+  follows another field among them, are a step that could not be taken; an operation refused with all it was given is named beside the
+  controls nothing came of. A failure is shortened toward the filled values, so what is left
+  is what matters, and its test gives the values it came to.
 
 ### Consequences
 
@@ -261,8 +275,8 @@ button, its shortcut and its menu entry follow one gate.
 - `flui-driver`: a panic in `FromStr` is the answer and the next call is served; a redacting trace holds no value of a call, of a form
   and of a refusal; an exploration finds an action that fails at the greatest value, and shortens it to that argument.
   `flui-protocol`: a choice with a quote, a bar and a line break stays one choice of one line.
-- The size job builds a project whose button performs an intent with arguments and that serves no agent, and its `nm` step finds no
-  symbol of `serde_json` in it.
+- `flui-widgets` reaches no reader of JSON with any feature, and its manifest forbids one (`reach-forbid`, a rule a reader of the change holds,
+  ADR-0371). So neither an intent nor the code its derive makes can bring one into a binary; what an agent brings is ADR-0402's to hold.
 
 ## Pros and cons of the options
 

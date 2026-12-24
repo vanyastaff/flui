@@ -1788,7 +1788,7 @@ pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning
             owner.resolve_semantics_action(SemanticsActionRequest {
                 node_id: AccessibilityNodeId::from_u64(node_id.0)
                     .expect("an exported node id is non-zero"),
-                call: ActionCall::Click,
+                call: ActionCall::click(),
             })
         })
         .expect("the node advertises a tap");

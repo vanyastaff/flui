@@ -5,19 +5,17 @@ use std::rc::Rc;
 
 use flui_foundation::CreationSite;
 use flui_interaction::pointer::HitTestBehavior;
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_view::prelude::*;
 
 use super::actions::{
-    Action, ActionOutcome, ActivateIntent, ActivationPressIntent, ButtonActivateIntent,
+    Action, ActionOutcome, ActivateIntent, ActivationPressIntent, ButtonActivateIntent, Intent,
 };
 use super::focus_host::FocusConfig;
 use super::gesture_detector::{PressCallbacks, PressShape, PressSource};
 use super::node::{ActionBinding, ActionBindings, Description, InteractiveNode, NodePress};
+use super::press::{BoundPress, Press, Pressable};
 use crate::widget_state::WidgetStatesController;
-use flui_view::handler::event_callback;
-
-/// A press callback, already adapted to report its outcome.
-type PressCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 
 /// A theme-free button: its child, a tap target over it, keyboard focus and
 /// activation, and the semantics of a button.
@@ -40,7 +38,7 @@ type PressCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 /// [`FocusRing`](super::FocusRing) marks it, in the inherited
 /// [`DefaultFocusRingStyle`](super::focus_ring::DefaultFocusRingStyle).
 ///
-/// Without [`on_pressed`](Self::on_pressed) the button is disabled: it takes no
+/// Without [`on_pressed`](Self::on_pressed) or [`performs`](Self::performs) the button is disabled: it takes no
 /// focus, its node says so and offers no action, a tap does nothing, and an
 /// activation key reaching it keeps bubbling.
 ///
@@ -48,7 +46,7 @@ type PressCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 /// pressed or hovered look; see `ARCHITECTURE.md`, "`RawButton` is a widgets-layer button".
 #[derive(Clone, StatelessView)]
 pub struct RawButton {
-    on_pressed: Option<PressCallback>,
+    press: Option<Press>,
     identifier: Option<std::sync::Arc<str>>,
     states: Option<WidgetStatesController>,
     child: BoxedView,
@@ -59,19 +57,19 @@ pub struct RawButton {
 impl std::fmt::Debug for RawButton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RawButton")
-            .field("enabled", &self.on_pressed.is_some())
+            .field("press", &self.press)
             .finish_non_exhaustive()
     }
 }
 
 impl RawButton {
     /// A button showing `child`, disabled until it has an
-    /// [`on_pressed`](Self::on_pressed) callback.
+    /// [`on_pressed`](Self::on_pressed) callback or an intent it [`performs`](Self::performs).
     #[must_use]
     #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
-            on_pressed: None,
+            press: None,
             identifier: None,
             states: None,
             child: child.into_view().boxed(),
@@ -88,7 +86,19 @@ impl RawButton {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_pressed = Some(event_callback(callback));
+        self.press = Some(Press::calls(callback));
+        self
+    }
+
+    /// Perform `intent` when the button is pressed, through the action the [`Actions`](crate::Actions) above it
+    /// bind to it, in place of a callback.
+    ///
+    /// The button is enabled while that action is, and follows it: no condition has to be written beside the
+    /// button. An intent no action above is bound to leaves the button disabled. An agent that presses it may set
+    /// the fields the intent opens (`#[argument]` of [`Intent`](macro@crate::Intent)).
+    #[must_use]
+    pub fn performs<I: Intent>(mut self, intent: I) -> Self {
+        self.press = Some(Press::performs(intent));
         self
     }
 
@@ -103,8 +113,8 @@ impl RawButton {
     /// Write the button's interaction states to `controller`: `Hovered`
     /// while a pointer is inside it, `Pressed`
     /// while a contact is down on it, `Focused` while it holds focus,
-    /// `FocusVisible` while that focus is shown, and `Disabled` without an
-    /// [`on_pressed`](Self::on_pressed). A design system draws its pressed and
+    /// `FocusVisible` while that focus is shown, and `Disabled` while it has no press
+    /// to run. A design system draws its pressed and
     /// focused looks from the controller; the button clears what it wrote
     /// when it unmounts or is given another one.
     #[must_use]
@@ -114,55 +124,63 @@ impl RawButton {
     }
 }
 
-/// The button's answer to the activation intents: the press callback. A
+/// The button's answer to the activation intents: what its press does. A
 /// disabled button's node keeps the bindings declared and switched off, so
 /// the intent stops at the button instead of activating an enclosing
 /// control.
 #[derive(Clone)]
-struct Press(Option<PressCallback>);
+struct Activation(Option<BoundPress>);
 
-impl Press {
+impl Activation {
     fn run(&self, ctx: &mut EventContext<'_>) -> ActionOutcome {
-        match &self.0 {
-            Some(on_pressed) => {
-                on_pressed(ctx);
-                ActionOutcome::Performed
-            }
-            None => ActionOutcome::NotPerformed,
-        }
+        let press = self.0.as_ref();
+        press.map_or(ActionOutcome::NotPerformed, |press| press.press(ctx))
     }
 }
 
-impl Action<ActivateIntent> for Press {
+impl Action<ActivateIntent> for Activation {
     fn invoke(&self, ctx: &mut EventContext<'_>, _intent: &ActivateIntent) -> ActionOutcome {
         self.run(ctx)
     }
 }
 
-impl Action<ButtonActivateIntent> for Press {
+impl Action<ButtonActivateIntent> for Activation {
     fn invoke(&self, ctx: &mut EventContext<'_>, _intent: &ButtonActivateIntent) -> ActionOutcome {
         self.run(ctx)
     }
 }
 
-/// Space's key-down on an enabled button: consumed, so the press and the
-/// release that activates belong to the button. It changes nothing — the
-/// button has no pressed look.
 /// The button's tap is its press: the action the bindings share answers it
 /// too, so the node's tap slot holds no second callback.
-impl PressSource for Press {
+impl PressSource for Activation {
     fn callbacks(&self) -> PressCallbacks {
-        PressCallbacks::tap(self.0.clone())
+        let press = self.0.as_ref();
+        PressCallbacks::tap(press.map(|press| Rc::clone(press.tap())))
     }
 
     fn shape(&self) -> PressShape {
         PressShape::TAP
     }
+
+    fn click(
+        &self,
+        ctx: &mut EventContext<'_>,
+        given: &ArgumentValues,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        self.0.press(ctx, given)
+    }
+
+    fn click_arguments(&self) -> ArgumentForms {
+        self.0.arguments()
+    }
 }
 
-impl NodePress for Press {}
+impl NodePress for Activation {}
 
-impl Action<ActivationPressIntent> for Press {
+/// Space's key-down on an enabled button: consumed, so the press and the
+/// release that activates belong to the button. It changes nothing, since the
+/// button has no pressed look.
+impl Action<ActivationPressIntent> for Activation {
     fn invoke(
         &self,
         _ctx: &mut EventContext<'_>,
@@ -173,11 +191,17 @@ impl Action<ActivationPressIntent> for Press {
 }
 
 impl StatelessView for RawButton {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Press::host(self.press.as_ref(), self, ctx, Self::control)
+    }
+}
+
+impl RawButton {
     /// One `InteractiveNode` carries the tap target, the focus node, the
     /// activation bindings, the semantics and the focus ring.
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let enabled = self.on_pressed.is_some();
-        let press = Rc::new(Press(self.on_pressed.clone()));
+    fn control(&self, press: Option<BoundPress>, _ctx: &dyn BuildContext) -> BoxedView {
+        let enabled = press.is_some();
+        let press = Rc::new(Activation(press));
         // One node for assistive technology: the button.
         let description = Description::container(flui_semantics::SemanticsRole::Button)
             .identifier(self.identifier.clone());
@@ -189,9 +213,9 @@ impl StatelessView for RawButton {
             .focus(FocusConfig::labelled("RawButton"))
             .focus_ring()
             .bindings(&ActionBindings::new([
-                ActionBinding::shared::<ActivateIntent, Press>(&press),
-                ActionBinding::shared::<ButtonActivateIntent, Press>(&press),
-                ActionBinding::shared::<ActivationPressIntent, Press>(&press),
+                ActionBinding::shared::<ActivateIntent, Activation>(&press),
+                ActionBinding::shared::<ButtonActivateIntent, Activation>(&press),
+                ActionBinding::shared::<ActivationPressIntent, Activation>(&press),
             ]));
         // The node replaces its callbacks on every build, so a new closure
         // takes effect on the next press.
@@ -201,6 +225,6 @@ impl StatelessView for RawButton {
         if let Some(states) = self.states.clone() {
             node = node.states(states);
         }
-        node.semantics(description)
+        node.semantics(description).boxed()
     }
 }

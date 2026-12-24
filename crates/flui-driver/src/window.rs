@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_protocol::act::{ActOutcome, ActParams, Actionability, ActionabilityParams, EffectKind};
-use flui_protocol::arguments::CommandCall;
+use flui_protocol::arguments::{ArgumentValues, CommandCall};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, InputParams, InputPath, InputPolicy,
@@ -23,6 +23,7 @@ use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::{ElementRef, Preorder, ReadParams, ReadQuery, Tree, WindowId};
 use flui_protocol::wait::{Condition, SettledParams, WaitOutcome};
 use flui_protocol::window::Environment;
+use flui_protocol::wire::ActionName;
 
 use crate::compose;
 use crate::coordinates::WindowGeometry;
@@ -614,7 +615,27 @@ macro_rules! gestures {
             params.snapshot = self.options.snapshot;
             let options = self.options;
             self.act(method::ElementPerformAction::NAME, params, |driver, params| {
-                compose::command(driver, params, &options)
+                compose::semantics_action(driver, params, &options)
+            })
+        }
+
+        /// Ask it for `action`, one of those it offers, as an assistive technology does, with `arguments` for the
+        /// fields its [form](flui_protocol::tree::Node::forms) lets be set: the press of a button that takes a
+        /// count, with another count than the one it shows.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::command`], with `action_unsupported` where it does not offer `action`.
+        pub fn semantics_action_with(
+            &mut self,
+            action: ActionName,
+            arguments: ArgumentValues,
+        ) -> Result<ActOutcome> {
+            let mut params = ActParams::new(self.target(), action).arguments(arguments);
+            params.snapshot = self.options.snapshot;
+            let options = self.options;
+            self.act(method::ElementPerformAction::NAME, params, |driver, params| {
+                compose::semantics_action(driver, params, &options)
             })
         }
 
