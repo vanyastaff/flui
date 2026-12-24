@@ -135,13 +135,15 @@ again each frame.
 `DrawBatcher::draw_path` draws a fill as tiles when its paint is a solid colour, anti-aliased, does
 not set `Paint::shares_edges`, and blends in a mode `PipelineKey::for_tiles` has a key for: the
 modes in which a pixel the fill does not cover keeps what it held (`CoverageClass::Absorbing`),
-since the coverage of a tile is in its colour. A path made as a rectangle, an oval or a rounded
-shape is that shape's own instance before it is a path (`FramePainter::draw_path`).
+since the coverage of a tile is in its colour. A `SrcOver` fill of a path made as a rectangle,
+an oval or a rounded shape is that shape's own instance before it is a path
+(`FramePainter::draw_path`).
 
 The tiles refuse:
 
 - a transform that is not finite, leaves the path no area, or leans its axes past §2's bound;
-- a path with a point or a control point that is not finite or lies past 2^20 tile units, with
+- a path with a point that is not finite or lies past 2^20 tile units, with a control point
+  that is not finite, with
   more than 2^18 edges or a grid of more than 2^20 tiles, and a tile with more than 65,535 pieces;
 - a crowded fill, one that lists more than eight pieces to a tile of its box or more than the
   largest sheet holds (262,144): there a pixel would add up more pieces than four samples cost,
@@ -157,9 +159,10 @@ own kind, `DrawRun::PathTiles`. That kind draws no tessellated edge
 (`DrawSegment::run_draws_tessellated_edges`), so it opens no four-sample pass, and a pass bounded
 to the rects of its edges (ADR-0482) draws the tiles at one sample over the target. In a pass that
 is at four samples for another draw, a pixel a side of a tile splits is drawn by each tile for the
-samples it covers: the tile that holds the pixel's centre gives the pixel's box, and the other, the
-centre lying outside its reach, the box of its own nearest point. That pixel stays within a tenth
-of its share, and a pixel inside the fill is whole.
+samples it covers: the tile that holds the pixel's centre gives the pixel's box, and the other,
+past whose reach that box runs, the box of its own nearest point. Where a contour runs within a
+pixel of such a pixel it is off by up to a fifth, half the samples by 0.4 of a pixel (0.17 is the
+worst found); farther from the contour it is whole or empty.
 
 Batches of one entry that follow each other in a run under one scissor and one clip are one draw of
 their instances (`ResidentMeshBatch::runs_on_into`). The pipelines are those of
@@ -197,10 +200,11 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 - Bad, because fills of different shapes are a draw each, where triangles of several paths were
   one, and a frame that mixes such fills with strokes draws the fills at one sample over the
   target and the strokes at four over their rects: the heavy scene of `perf.rs`
-  (`path_heavy_frame`) takes 83 draws for 80, 8 passes for 7 and 3 copies for 2.
+  (`path_heavy_frame`) takes 85 draws for 80, 8 passes for 7 and 3 copies for 2.
 - Bad, because the edge of a fill depends on its transform: exact where the path's axes lie along
   the device's, within 6 % under a turn, within an eighth under a lean, and drawn by another
-  route, with five levels, past it.
+  route, with five levels, past it. In a pass that is at four samples for another draw, a pixel
+  on a tile's side beside the contour is off by up to a fifth.
 
 ### Confirmation
 
@@ -231,7 +235,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   `a_refused_page_of_tiles_refuses_the_frame_and_the_next_one_draws` and
   `a_kept_recording_draws_its_fills_as_tiles_until_one_is_evicted` hold §3, with the unit tests of
   `record/path_tiles/pages.rs` and the pages in the scene of
-  `ledger_gpu_bytes_match_wgpu_internal_counters`.
+  `ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent`.
 - `paths_that_meet_by_default_keep_at_most_a_quarter_of_the_background` and
   `paths_that_say_they_share_an_edge_leave_no_seam` (`path_coverage_readback.rs`) hold §5.
 - `the_shader_and_the_binner_hold_the_same_constants`,

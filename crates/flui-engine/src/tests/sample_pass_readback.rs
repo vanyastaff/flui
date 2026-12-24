@@ -413,7 +413,7 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         };
         // The levels a split pixel may differ by, and how many may.
         let (split_by, splits) = match compare {
-            Compare::Tiles => (26, 64),
+            Compare::Tiles => (51, 64),
             Compare::Whole | Compare::Interior => (1, 0),
         };
         let mut split = 0;

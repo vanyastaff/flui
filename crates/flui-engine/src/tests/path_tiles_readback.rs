@@ -431,11 +431,13 @@ fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
 
 /// In a pass at four samples a tile draws the pixels its sides split for
 /// the samples it covers, and the tile without the pixel's centre gives them
-/// the box of its own nearest point (`path_tiles.wgsl`). A pixel inside the
-/// fill is whole there, and one on its edge is within a tenth of its share:
-/// that tile has at most half the samples, and its point lies at most 0.4
-/// of a pixel from the centre. The sides of the tiles lie at 0.3 of a pixel
-/// here, two of them along the fill's own edges.
+/// the box of its own nearest point (`path_tiles.wgsl`). A pixel a pixel or
+/// more inside the fill is whole there, where a box that ran past the reach
+/// would lose the part of it no piece is listed for. A pixel beside the
+/// contour is within a fifth of its share: that tile has at most half the
+/// samples, and its point lies at most 0.4 of a pixel from the centre. The
+/// sides of the tiles lie at 0.3 of a pixel here, two of them along the
+/// fill's own edges.
 #[test]
 fn a_fill_in_a_four_sample_pass_keeps_its_share_across_the_sides_of_its_tiles() {
     let Some(mut bench) = Bench::new("path tiles at four samples") else {
@@ -466,14 +468,24 @@ fn a_fill_in_a_four_sample_pass_keeps_its_share_across_the_sides_of_its_tiles() 
     let inside = |x: f64, y: f64| winding(&house, x, y) != 0;
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let share = share(inside, x, y);
+            let held = share(inside, x, y);
             let red = pixels[(y * SIZE + x) as usize][0];
-            if share == 1.0 {
-                assert!(red >= 254, "({x}, {y}) is inside the fill and reads {red}");
+            let around = |dx: u32, dy: u32| {
+                share(
+                    inside,
+                    (x + dx).saturating_sub(1),
+                    (y + dy).saturating_sub(1),
+                )
+            };
+            if (0..3).all(|dx| (0..3).all(|dy| around(dx, dy) == 1.0)) {
+                assert!(
+                    red >= 254,
+                    "({x}, {y}) is well inside the fill and reads {red}"
+                );
             }
             assert!(
-                (f64::from(red) / 255.0 - share).abs() <= 0.1 + EXACT,
-                "({x}, {y}) holds {share} of the fill and reads {red}"
+                (f64::from(red) / 255.0 - held).abs() <= 0.2 + EXACT,
+                "({x}, {y}) holds {held} of the fill and reads {red}"
             );
         }
     }

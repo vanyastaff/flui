@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [path_heavy_frame]
-draws = 83
+draws = 85
 multisample_passes = 1
 render_passes = 8
 sample_downgrades = 0

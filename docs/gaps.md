@@ -1248,7 +1248,10 @@ What still draws from `lyon`'s triangles in a four-sample pass, and what the til
   of the pixel itself needs the winding of its corner by a ray in tile space and the area in
   device space, two predicates that must agree to the bit;
 - in a pass that is at four samples for another draw, a pixel a side of a tile splits is off by up
-  to a tenth where the contour runs through it;
+  to a fifth where the contour runs within a pixel of it (0.17 is the worst found): the tile
+  without the pixel's centre gives its samples the box of its own nearest point. A four-sample
+  variant of the tile pipeline whose quads are a reach wider, and which draws a pixel only from
+  the tile that holds its centre, would give every sample the pixel's box;
 - fills of different shapes in one run are a draw each, where triangles of several paths were one:
   an illustration of 500 shapes is 500 draws. A vertex-rate twin of the tile pipeline, fed the
   small fills of a run in one buffer, would draw them once;
@@ -1256,7 +1259,7 @@ What still draws from `lyon`'s triangles in a four-sample pass, and what the til
   not the mean of the rule;
 - the tiles of a large fill hold about fifty times its mesh (157 kB at 900 px), most of it the quads
   of covered cells, which a row of cells could share. Pages are not compacted: a page with one
-  fill left in it stays. The room the binner cuts in, up to some 15 MB after a fill at its bounds,
+  fill left in it stays. The room a fill is cut in, up to some 30 MB after a fill at its bounds,
   is CPU scratch the ledger does not count;
 - a placement the pages have no room for is remembered as a refusal until the entry ages out;
 - the tiles have been drawn on lavapipe alone. Owed: the engine's readback tests of

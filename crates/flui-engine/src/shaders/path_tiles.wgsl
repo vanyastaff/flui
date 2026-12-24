@@ -143,7 +143,10 @@ fn shadeFragment(input: VertexOutput) -> ShadedFragment {
         // In a pass at four samples a tile also draws a pixel of which it
         // covers a sample and not the centre, up to 0.4 of a pixel outside
         // it, whose box runs past the reach, where no piece is listed. That
-        // pixel is given the box of the nearest point of the tile; the tile
+        // pixel is given the box of the nearest point of the tile, so a part
+        // of it no piece is listed for is not counted as outside the fill;
+        // beside a contour the two boxes differ, by up to a fifth of the
+        // pixel once resolved (ADR-0512 §4). The tile
         // that holds the centre gives its own samples the pixel's box.
         let at = clamp(input.in_reach, vec2<f32>(REACH), vec2<f32>(REACH + TILE));
         // The pixel's box becomes the unit square.
