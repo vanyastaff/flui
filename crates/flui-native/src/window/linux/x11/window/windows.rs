@@ -30,6 +30,7 @@ use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
 use crate::owner::frame_hold::FrameHold;
+use crate::owner::linux::LinuxPreferences;
 use crate::owner::linux::x11::{
     InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, PeerWindows,
     WindowRef, WindowScale, X11Connection, X11Loop,
@@ -93,6 +94,7 @@ pub struct X11Windows {
     /// A window is marked and has not read itself since.
     pub(super) unread: Cell<bool>,
     pub(super) appearance: Cell<Brightness>,
+    pub(super) saves_energy: Cell<bool>,
     /// The window that had the focus last, whether or not it still has: the
     /// one a forwarded launch brings forward.
     last_focused: Cell<Option<WindowId>>,
@@ -168,6 +170,7 @@ impl X11Windows {
             support_unread: Cell::new(false),
             unread: Cell::new(false),
             appearance: Cell::new(Brightness::Light),
+            saves_energy: Cell::new(false),
             last_focused: Cell::new(None),
             forwarded_activation: Cell::new(None),
             connection,
@@ -886,7 +889,10 @@ impl LoopWindows for X11Windows {
         self.mark_all();
     }
 
-    fn observe_appearance(&self, appearance: Brightness) {
+    fn observe_preferences(&self, preferences: &dyn LinuxPreferences) {
+        // The next frame of each window goes by it.
+        self.saves_energy.set(preferences.saves_energy());
+        let appearance = preferences.appearance();
         let changed = self.appearance.replace(appearance) != appearance;
         if changed {
             self.mark_all();

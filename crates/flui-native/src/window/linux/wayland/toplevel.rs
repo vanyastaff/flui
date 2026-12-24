@@ -1783,8 +1783,8 @@ impl LoopWindow for WaylandWindow {
             // A callback past its grace is given up: the present that
             // armed it committed nothing, or the compositor does not draw
             // the window, and the next callback waits longer.
-            let start = self.record.frame_starts(now);
-            let request = frame_request_of(start).unwrap_or_else(frame_request_now);
+            let begun = self.record.frame_starts(self.portal.saves_energy(), now);
+            let request = frame_request_of(begun, frame_request_now);
             self.acknowledge_for_frame();
             if self.delivery.dispatch_frame(request) {
                 self.record.commits.lock().turns.window_rests();

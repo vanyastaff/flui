@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-24: §11 says when a frame starts on Wayland, which was at the compositor's callback
+- **Revised:** 2026-12-24: §11 says when a frame starts on Wayland, which was at the compositor's callback; §1 names the
+  frames shown for several refreshes (ADR-0518)
 - **Supersedes:** [ADR-0508](ADR-0508-a-windows-frame-starts-one-refresh-ahead-and-a-refresh-earlier-only-while-its-frames-need-it.md)
   whole (a frame starts as the chain runs empty, or a refresh before that while the window's frames were seen
   to miss one; its §7 is §8 here), and with it what ADR-0508 superseded:
@@ -62,7 +63,11 @@ somebody liked, and one rule then serves a frame of 1 ms, one of 25 and two wind
 §1. **A frame is for the refresh after the ones its window's chain is full of, and starts its lead before that.** Over
 an empty chain that is the next refresh, over one present the second. The lead goes up to two refreshes, where a chain
 of two is full and a frame starts as soon as there is room, as before. Every other rule of ADR-0495 stands: a frame
-without room waits, the grace ends each wait, and the windows that wait for nothing wait for nothing.
+without room waits, the grace ends each wait, and the windows that wait for nothing wait for nothing. Where the machine
+saves energy and a fast display shows each frame for several refreshes, the refresh a frame is for, and the time a lead
+is measured in, are those of
+[ADR-0518](ADR-0518-on-a-machine-that-saves-energy-a-frame-is-shown-for-several-refreshes-and-the-host-tells-their-interval.md)
+§2.
 
 §2. **The lead costs least by the window's own frames.** A frame seen a refresh sooner is weighed against a refresh that
 shows no new one at one rate: 128 of the first are worth one of the second. A lead costs its own length, and 128 for

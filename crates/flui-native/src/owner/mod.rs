@@ -32,7 +32,8 @@
 //!   how long that waits for its present to be taken, `frame_turns`, which refreshes are
 //!   its own and which show what its renderer draws alone, `counted_room`, how the two
 //!   share a swap chain, `frame_lead`, how long before
-//!   its refresh it starts, `frame_times`, how long each took,
+//!   its refresh it starts, `frame_pace`, for how many refreshes each is shown,
+//!   `frame_times`, how long each took,
 //!   `wake_deadline`, the rules by which a loop arms and delivers the
 //!   application's turn and wake deadlines, and `modal_pace`, when a
 //!   Windows modal loop asks for frames, each pure and checked on every host. A loop
@@ -93,6 +94,8 @@ pub(crate) mod frame_demand;
 pub(crate) mod frame_hold;
 #[cfg(any(windows, linux_host, test))]
 pub(crate) mod frame_lead;
+#[cfg(any(windows, linux_host, test))]
+pub(crate) mod frame_pace;
 #[cfg(any(windows, linux_host, test))]
 pub(crate) mod frame_times;
 pub mod frame_timing;

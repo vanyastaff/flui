@@ -10,6 +10,7 @@ use x11rb::protocol::sync::{self as xsync, ConnectionExt as _};
 
 use super::{PresentEvents, X11Window, X11Windows};
 use crate::owner::frame_hold::FrameHold;
+use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_timing::{frame_request_now, frame_request_of};
 use crate::window::linux::x11::presented::PresentCount;
 use crate::window::linux::x11::resize_sync::CounterWrites;
@@ -65,11 +66,12 @@ impl X11Window {
         let _wanted = self.asked.take();
         let period =
             (self.display_snapshot()).and_then(|displays| self.cell.refresh_period(&displays));
-        let begun = self.room_wait.borrow_mut().starts(period);
+        let pace = period.map(|period| FramePace::of(period, self.saves_energy()));
+        let begun = self.room_wait.borrow_mut().starts(pace, now);
         if let Some(presents) = &self.presents {
             presents.frame_starts(begun);
         }
-        let request = frame_request_of(begun.start).unwrap_or_else(frame_request_now);
+        let request = frame_request_of(begun, frame_request_now);
         let (frame, begun) = self.resize_sync.borrow_mut().frame_begins(paced);
         self.write_counters(begun);
         let request = if self.exposed.take() {

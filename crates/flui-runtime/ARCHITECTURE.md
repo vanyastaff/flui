@@ -1625,7 +1625,7 @@ lease whose span runs is `invalid_argument`. After each frame
 since the span's cursor; `perf.stop` takes the last ones and answers. Only presented frames count;
 a frame's time is its segment (build to the end of paint), without the submit, whose instant holds
 the vsync wait where the present blocks; raster work is not counted. Each frame is judged against
-the period of its display when taken: past one period it is dropped, and a dropped frame past
+the interval of its window when taken (`frame_interval`): past one it is dropped, and a dropped frame past
 `jank_multiplier` periods is janky too; both counts are `None` once a frame had no known period,
 and `refresh_period_ms` is the period every frame was judged against (`None` when it changed). The
 span keeps the times of its last 3600 frames and the 64 slowest at most, so its memory is fixed at
@@ -1901,7 +1901,7 @@ at this exact outer boundary; the registered report handler and real frame drive
 are the production paths.
 
 A dropped frame that retries backs off (ADR-0258 §6). After the `k`-th consecutive
-drop the presentation waits `T · 2^min(k − 1, 10)`, `T` its display's refresh period,
+drop the presentation waits `T · 2^min(k − 1, 10)`, `T` the interval of its frames,
 capped at `FAILURE_RETRY_CAP` (1 s); the exponent is bounded before the shift. The
 wait is a deadline on the presentation that `UiRuntime::next_wake` reports, not a
 frame asked for: until it ends the presentation's segment is not admitted, its
@@ -1930,7 +1930,7 @@ failures in competition.
 
 Each presentation owns a `HapticsHost` (ADR-0210 §4) on its gesture clock,
 playing on its window's actuator through a weak reference, with the platform
-row's deadline factor and the window's current refresh period. A frame the sink
+row's deadline factor and the current interval of the window's frames. A frame the sink
 reports `Presented` plays the requests queued before it was submitted (its `HapticCut`) whose deadline has not passed; a
 frame that paints nothing, one the backend found no damage in (`NoPresent`: the
 screen keeps the previous frame) and one it could not show (`NotShown`) present
@@ -1966,16 +1966,19 @@ window, the gesture-geometry barrier, a redraw) and stores the value last, so a 
 that fails part-way leaves the previous value and the next delivery, even of an equal
 value, applies it again; an unchanged value does nothing.
 
-`UiRuntime::refresh_interval` is the one reader's answer: the display's period, or
+`UiRuntime::frame_interval` is the one reader's answer: what the host told with the window's
+last frame, where it shows each for several refreshes (`FrameRequest::interval`,
+[ADR-0518](../../docs/adr/ADR-0518-on-a-machine-that-saves-energy-a-frame-is-shown-for-several-refreshes-and-the-host-tells-their-interval.md)),
+else the display's period, or
 `DEFAULT_REFRESH_PERIOD` (60 Hz, a policy of this crate, never a value the snapshot
 carries) while it is unknown, and it falls back when the window moves to a display that
 reports nothing. The scheduler labels its frames with the shortest interval among the
 runtime's shown presentations in the pump's preparation, before the frame begins, so the
-frame's span carries the period of the display it is produced for
+frame's span carries the interval of the window it is produced for
 (`frame_period_follows_the_current_display`,
-`shared_frame_period_is_the_shortest_one`). The presentation shares its stored
-`WindowDisplay` with its haptics host, whose frame deadline is ADR-0212's metric:
-`flui_interaction::haptic_frame_deadline` multiplies the display's period by the
+`shared_frame_period_is_the_shortest_one`). The presentation shares its
+`WindowPace` with its haptics host, whose frame deadline is ADR-0212's metric:
+`flui_interaction::haptic_frame_deadline` multiplies that interval by the
 preset's factor, and a period that is unknown or whose product overflows uses the 60 Hz
 fallback with a diagnostic (`unknown_refresh_period_uses_the_60_hz_fallback`). No tick or
 media-query field carries the period: nothing in animation reads it from there.
@@ -1985,7 +1988,7 @@ media-query field carries the period: nothing in animation reads it from there.
 Each frame states the cadence its scene's motion tracks are sampled on
 ([ADR-0439](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
 §3): `render_frame` anchors a `TrackCadence` at the frame's time on the runtime's clock, every
-`refresh_interval` of the presentation's display, seen at the request's `target_present` where it
+`frame_interval` of the presentation, seen at the request's `target_present` where it
 names one, and sets it on the `ScenePublication` the sink
 receives, from which the host builds the raster side's snapshot
 (`presentation/tracks.rs`). The presentation keeps the value stated last, so a pointer route maps its

@@ -158,7 +158,7 @@ impl ReplayTarget for WindowTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Read {
     /// A read of the system preferences.
-    Preferences(Result<SystemPreferences, ReadFailure>),
+    Preferences(Result<Box<SystemPreferences>, ReadFailure>),
     /// A read of the displays.
     Displays(Result<Vec<(u64, DisplayParts)>, ReadFailure>),
 }
@@ -237,7 +237,7 @@ impl<'a> PlatformTarget<'a> {
 impl ReplayTarget for PlatformTarget<'_> {
     fn preferences(&mut self, read: &PreferenceRead) -> Result<(), Unsupported> {
         match read {
-            PreferenceRead::Observed(values) => self.sources.preferences.set(values.clone()),
+            PreferenceRead::Observed(values) => self.sources.preferences.set((**values).clone()),
             PreferenceRead::Failed(ReadFailure {
                 kind: FailureKind::Preferences,
                 message,
@@ -327,8 +327,11 @@ impl ReplayTarget for WindowStateTarget<'_> {
 }
 
 /// What the application reads of the system preferences through `owner`.
-pub(crate) fn read_preferences(owner: &OwnerPlatform) -> Result<SystemPreferences, ReadFailure> {
-    owner.preferences().map_err(|error| ReadFailure::of(&error))
+pub(crate) fn read_preferences(
+    owner: &OwnerPlatform,
+) -> Result<Box<SystemPreferences>, ReadFailure> {
+    let read = owner.preferences();
+    read.map(Box::new).map_err(|error| ReadFailure::of(&error))
 }
 
 /// What the application reads of the displays through `owner`, each display
@@ -1892,6 +1895,7 @@ fn captured_session(privacy: flui_native::journal::recorder::Privacy) -> Capture
     sources.preferences.set(
         SystemPreferences::default()
             .with_high_contrast(true)
+            .with_energy_saver(Some(true))
             .with_text_scale(2.0)
             .expect("in range")
             .with_accent_color(Some(flui_platform::SrgbColor::from_rgba8(255, 45, 85, 255)))
