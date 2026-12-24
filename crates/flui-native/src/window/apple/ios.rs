@@ -1532,9 +1532,9 @@ struct WindowMetrics {
     keyboard: flui_platform::SoftKeyboard,
 }
 
-/// How often [`FluiView::run_resized_frame`] runs the frame of one size. The gallery's first rotation
-/// needs three runs: two rounds of text sizes and the frame.
-const RESIZED_FRAME_RUNS: usize = 4;
+/// How often [`FluiView::run_resized_frame`] runs the frame of one size: as often as the runtime asks for the
+/// text sizes of one layout. The gallery's first rotation needs three runs: two rounds of text sizes and the frame.
+const RESIZED_FRAME_RUNS: usize = 8;
 
 /// Whether the drawables of `layer` have its size on the screen, to a pixel: wgpu sets their size with
 /// the first frame it draws at a new one.

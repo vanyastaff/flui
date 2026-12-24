@@ -74,7 +74,7 @@ period to know.
    link does, and is presented in the transaction of that layout pass
    (`CAMetalLayer.presentsWithTransaction`, set for this frame alone), the one a rotation animates. A
    frame whose text waits for the system's sizes draws nothing and asks for another, so it runs again
-   there until the layer has a drawable of the new size, at most four times. In the first rotation
+   there until the layer has a drawable of the new size, at most eight times. In the first rotation
    after a launch those runs, left to the link's ticks, showed the new size up to half a second late,
    and the old frame stretched meanwhile.
 2. **Android.** A delivered frame posts one more choreographer callback, so a choreographer with
