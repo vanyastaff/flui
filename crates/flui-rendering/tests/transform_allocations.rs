@@ -732,7 +732,7 @@ fn a_patch_of_four_effects_allocates_as_one_effect_does() {
     };
     let patched = |effects: &dyn Fn(f64) -> PaintEffects, layers: usize| {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let boundary = owner.set_root_render_object(Box::new(RenderRepaintBoundary::new()));
+        let boundary = owner.set_root_render_object(Box::new(Mounted::new(RenderRepaintBoundary)));
         let node = owner
             .insert_child_render_object(boundary, Box::new(Stated(effects(0.5))))
             .expect("the node attaches");

@@ -1785,8 +1785,8 @@ pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
     let mount = |moved: Option<f64>, rise: f64, alpha: f64| {
         let mut strips = Strips::default();
         let shown = strips.next();
-        let inner = box_node(RenderRepaintBoundary::new()).child(strips.next());
-        let outer = box_node(RenderRepaintBoundary::new()).child(
+        let inner = box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next());
+        let outer = box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(Mounted::new(RenderOpacity::new(alpha)))
                 .label("fade")
                 .child(inner),
@@ -1804,7 +1804,10 @@ pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
         .label("window")
         .child(shown)
         .child(mover);
-        let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+        let mut stage = Stage::of(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+            strips,
+        );
         if rise > 0.0 {
             stage.set_rise(1, rise);
         }

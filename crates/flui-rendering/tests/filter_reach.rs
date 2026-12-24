@@ -17,6 +17,7 @@ use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, ColorMatrix, FilterLength, FragmentProgram, ImageFilter, TileMode,
 };
 use flui_painting::styling::Color;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     testing::{TreeNode, box_node, update_render_object},
     traits::{PaintClip, PaintEffects, PaintFilter, PaintOpacity, PaintTransform},
@@ -132,7 +133,7 @@ fn a_node_with_a_clip_and_a_filter_pushes_the_clip_outside_the_filter() {
 #[test]
 fn a_filter_change_does_not_repaint_the_child() {
     let mut strips = Strips::default();
-    let root = box_node(RenderRepaintBoundary::new())
+    let root = box_node(Mounted::new(RenderRepaintBoundary))
         .label("window")
         .child(blurred(4.0).child(strips.next()));
     let mut stage = Stage::of(root, strips);
@@ -221,7 +222,7 @@ fn a_growing_sigma_paints_its_boundary_once_a_step() {
     const BOUNDARY: u32 = 3;
     const WINDOW: u32 = 2;
     let animated = |strips: &mut Strips| {
-        box_node(RenderRepaintBoundary::new()).child(blurred(0.0).child(strips.next()))
+        box_node(Mounted::new(RenderRepaintBoundary)).child(blurred(0.0).child(strips.next()))
     };
     // Of twenty frames the first two each leave a step.
     for (frames, window_paints) in [(20_u32, STEPS - 1), (200, STEPS)] {
@@ -293,7 +294,7 @@ fn a_boundary_whose_blur_grew_is_placed_by_its_new_halo() {
             ..Window::new()
         };
         over_a_row(window, Strips::default(), |strips| {
-            box_node(RenderRepaintBoundary::new()).child(blurred(sigma).child(strips.next()))
+            box_node(Mounted::new(RenderRepaintBoundary)).child(blurred(sigma).child(strips.next()))
         })
     };
     let mut stage = mount(1.0, 0.0);
@@ -319,7 +320,7 @@ fn a_blurred_row_that_holds_a_boundary_stays_in_the_content() {
         over_a_row(far(), Strips::default(), |strips| {
             let strip = strips.next();
             blurred(1.0).child(if bounded {
-                box_node(RenderRepaintBoundary::new()).child(strip)
+                box_node(Mounted::new(RenderRepaintBoundary)).child(strip)
             } else {
                 strip
             })
@@ -448,7 +449,7 @@ fn an_image_filter_that_gains_or_loses_a_kernel_repaints() {
             .child(row)
             .child(drawn(|_| {}));
         Stage::of(
-            box_node(RenderRepaintBoundary::new()).child(window),
+            box_node(Mounted::new(RenderRepaintBoundary)).child(window),
             Strips::default(),
         )
     };
@@ -486,7 +487,7 @@ fn a_track_set_on_a_transform_repaints_nothing() {
         )
     };
     let mut strips = Strips::default();
-    let root = box_node(RenderRepaintBoundary::new())
+    let root = box_node(Mounted::new(RenderRepaintBoundary))
         .label("window")
         .child(
             stating(PaintEffects::NONE.with_transform(scaled()))
