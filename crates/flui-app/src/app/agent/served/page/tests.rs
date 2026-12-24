@@ -183,6 +183,7 @@ fn service_recording(limits: Limits, records_native: bool) -> (Service, Arc<Atom
     let counted = Arc::clone(&gone);
     let service = Service::new(ServiceConfig {
         records_native,
+        config: None,
         serves_window_screenshot: false,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),
@@ -211,6 +212,7 @@ fn page(service: &Service) -> (HeadlessHost, HeadlessDevAgent) {
 fn a_page_hands_its_script_the_payload_behind_an_answer() {
     let service = Service::new(ServiceConfig {
         records_native: false,
+        config: None,
         serves_window_screenshot: true,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),

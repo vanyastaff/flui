@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::ReloadEvent;
-use flui_protocol::session::{AppDescription, Epoch};
+use flui_protocol::session::Epoch;
 use flui_runtime::agent::{Refused, Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use interprocess::local_socket::traits::Listener as _;
@@ -24,6 +24,7 @@ use interprocess::local_socket::{
 use web_time::Instant;
 
 use super::super::Disconnect;
+use super::account::Composed;
 use super::connection::{self, Closer};
 #[cfg(unix)]
 use super::launch::abstract_name;
@@ -119,6 +120,11 @@ pub(super) struct Running {
 }
 
 impl Running {
+    /// The service the endpoint admits its conversations to.
+    pub(super) fn service(&self) -> Service {
+        self.service.clone()
+    }
+
     /// Serve `window` to the drivers that connect.
     pub(super) fn window_opened(&self, window: AgentWindow) {
         self.service.window_opened(window);
@@ -181,7 +187,7 @@ impl Drop for Running {
 pub(super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    app: AppDescription,
+    composed: Composed,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> io::Result<Running> {
@@ -190,10 +196,11 @@ pub(super) fn listen(
         .map(|disconnect| -> Box<dyn Fn() + Send + Sync> { Box::new(move || disconnect.fire()) });
     let service = Service::new(ServiceConfig {
         records_native,
+        config: composed.config,
         serves_window_screenshot: true,
         token: launch.token.clone(),
         epoch,
-        app,
+        app: composed.app,
         limits: launch.limits,
         on_driver_gone,
     });

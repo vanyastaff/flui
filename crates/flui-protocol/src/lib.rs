@@ -18,6 +18,7 @@
 //!   parameters and output;
 //! - [`session`]: the [`Hello`](session::Hello) that opens a connection, launching and attaching, the
 //!   target's [`Capabilities`](session::Capabilities) and its windows;
+//! - [`app`]: what an application was configured with, [`AppConfigReading`](app::AppConfigReading);
 //! - [`tree`]: handles ([`ElementId`](tree::ElementId) `e12`, [`WindowId`](tree::WindowId) `w3`, [`ElementRef`](tree::ElementRef) `w3/e12`), a
 //!   [`Node`](tree::Node), the [`Tree`](tree::Tree) a read returns at a [`TreeRevision`](tree::TreeRevision), the [`ReadQuery`](tree::ReadQuery) that
 //!   scopes it and the one-line [`outline`](tree::outline);
@@ -37,7 +38,8 @@
 //!   `trail` of an act's answer);
 //! - [`inspect`]: the owned snapshot of an inspected tree, [`InspectNode`](inspect::InspectNode), with typed
 //!   [`InspectValue`](inspect::InspectValue) fields (ADR-0242);
-//! - [`window`], [`perf`] and [`audit`]: a window's pixels and list, frame performance and audits, each with
+//! - [`window`], [`perf`] and [`audit`]: a window's pixels, list and
+//!   [`Environment`](window::Environment), frame performance and audits, each with
 //!   its [`Verdict`](verdict::Verdict) where it judges;
 //! - [`launch`]: the environment variables and intent extras that tell an app where its agent
 //!   listens, and the exit code of an app whose driver went;
@@ -87,6 +89,7 @@ mod bounded;
 mod skip;
 
 pub mod act;
+pub mod app;
 pub mod audit;
 pub mod client;
 pub mod clock;

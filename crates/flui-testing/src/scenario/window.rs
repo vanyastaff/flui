@@ -5,6 +5,7 @@ use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
 use flui_platform::{InvalidInsets, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::LogicalInsets;
 use flui_protocol::session::Placement;
+use flui_protocol::window::Environment;
 use flui_runtime::agent::wire_platform;
 use flui_runtime::owner_turn::CloseRequestHandler;
 
@@ -120,11 +121,21 @@ const LENGTH_TOLERANCE: f64 = 0.5;
 const SCALE_TOLERANCE: f64 = 1e-3;
 
 impl WindowSpec {
-    /// What the window at `placement` has otherwise than this spec fixes it, a line for each
+    /// Whether a window must follow one platform's conventions to be the one described.
+    pub(super) const fn names_a_platform(&self) -> bool {
+        self.platform.is_some()
+    }
+
+    /// What the window at `placement`, in `environment`, has otherwise than this spec fixes it, a
+    /// line for each
     /// fact; empty when it is the window the spec describes. A spec that names no platform is
     /// met by any, and a fact it fixes that the window does not say is a difference: it cannot
     /// be held.
-    pub(super) fn differences(&self, placement: &Placement) -> Vec<String> {
+    pub(super) fn differences(
+        &self,
+        placement: &Placement,
+        environment: Option<&Environment>,
+    ) -> Vec<String> {
         let mut differences = Vec::new();
         let (width, height) = (f64::from(self.width), f64::from(self.height));
         let size = placement.size;
@@ -140,10 +151,11 @@ impl WindowSpec {
         if !near(placement.scale, scale, SCALE_TOLERANCE) {
             differences.push(format!("its scale is {}, not {scale}", placement.scale));
         }
+        let followed = environment.and_then(|environment| environment.platform);
         if let Some(platform) = self.platform
-            && placement.platform != wire_platform(platform)
+            && followed != wire_platform(platform)
         {
-            let shown = placement.platform.map_or_else(
+            let shown = followed.map_or_else(
                 || "it does not say whose conventions it follows".to_owned(),
                 |shown| format!("it follows the conventions of {}", shown.name()),
             );

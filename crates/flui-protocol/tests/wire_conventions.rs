@@ -224,6 +224,8 @@ enum Bound {
 fn every_read_names_its_bound_or_is_fixed_size() {
     use Bound::{FixedSize, Parameter, Stream, Unbounded};
     let table: &[(&str, Bound)] = &[
+        ("app.build", FixedSize),
+        ("app.config", FixedSize),
         ("app.process", FixedSize),
         ("app.trail", Parameter("max_entries")),
         ("audit.accessibility", Unbounded),
@@ -250,6 +252,8 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("wait.settled", FixedSize),
         ("wait.until", FixedSize),
         ("window.announcements", Parameter("max_entries")),
+        // At most `Environment::MAX_LOCALES` languages of `MAX_LOCALE_LEN` bytes.
+        ("window.environment", FixedSize),
         ("window.list", FixedSize),
         ("window.log", Parameter("max_entries")),
         ("window.placement", FixedSize),

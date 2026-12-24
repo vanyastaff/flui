@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use flui_foundation::AtomicIdMint;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_protocol::app::AppConfigReading;
 use flui_protocol::events::{Event, ReloadEvent};
 use flui_protocol::session::{AppDescription, Epoch};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
+use super::description::Described;
 use super::process_events::ProcessEvents;
 use super::registry::{self, Registry};
 use super::session::Session;
@@ -57,8 +59,13 @@ pub struct ServiceConfig {
     pub token: String,
     /// The run of the app this service is, drawn as the host starts it.
     pub epoch: Epoch,
-    /// What the hello's answer says of the app.
+    /// What the hello's answer and `app.build` say of the app. The service cuts its texts to
+    /// [`AppDescription::MAX_TEXT`] bytes and names the FLUI it was built with.
     pub app: AppDescription,
+    /// What the app was configured with, which `app.config` answers. `None` where the host
+    /// composed no configuration: the method is refused `not_supported` then, and no hello lists
+    /// it.
+    pub config: Option<AppConfigReading>,
     /// The bounds the service serves within.
     pub limits: Limits,
     /// Runs once when the app's driver goes: the conversation admitted as its driver ends while
@@ -81,6 +88,7 @@ impl fmt::Debug for ServiceConfig {
             .field("token", &"<redacted>")
             .field("epoch", &self.epoch)
             .field("app", &self.app)
+            .field("config", &self.config.is_some())
             .field("limits", &self.limits)
             .field("on_driver_gone", &self.on_driver_gone.is_some())
             .field("records_native", &self.records_native)
@@ -151,7 +159,7 @@ pub(super) struct Shared {
     /// one conversation printed never names another's.
     pub(super) app_subscriptions: AtomicIdMint<NonZeroU32>,
     pub(super) limits: Limits,
-    pub(super) app: AppDescription,
+    pub(super) described: Described,
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) records_native: bool,
     pub(super) serves_window_screenshot: bool,
@@ -223,6 +231,7 @@ impl Service {
             token,
             epoch,
             app,
+            config,
             limits,
             on_driver_gone,
             records_native,
@@ -236,7 +245,7 @@ impl Service {
                 epoch,
                 app_subscriptions: AtomicIdMint::new(),
                 limits,
-                app,
+                described: Described::new(app, config),
                 on_driver_gone,
                 records_native,
                 serves_window_screenshot,
@@ -246,6 +255,16 @@ impl Service {
                 next_conversation: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// Replace what `app.build` and `app.config` answer, whole: a host calls it when another
+    /// application takes over.
+    ///
+    /// A conversation's hello keeps what stood when it was admitted, the methods it listed too. A client
+    /// that hears `app.reloaded` asks `app.build` and `app.config` again, and each answers what stands
+    /// then.
+    pub fn describe(&self, app: AppDescription, config: Option<AppConfigReading>) {
+        self.shared.described.replace(app, config);
     }
 
     /// Serve `window` to the conversations, those already open included. A stopped service
@@ -308,7 +327,7 @@ impl Service {
 impl fmt::Debug for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Service")
-            .field("app", &self.shared.app)
+            .field("app", &self.shared.described.app())
             .field("limits", &self.shared.limits)
             .field("live", &self.shared.live.load(Ordering::SeqCst))
             .field("stopped", &self.shared.is_stopped())

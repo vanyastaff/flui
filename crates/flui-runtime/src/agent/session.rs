@@ -400,7 +400,7 @@ impl Session {
             }
         }
         let welcome = HelloReply::new(PROTOCOL_VERSION, self.shared.epoch)
-            .app(self.shared.app.clone())
+            .app(self.shared.described.app())
             .capabilities(capabilities);
         let Some(bytes) = encode(&Line::hello(welcome)) else {
             self.close();

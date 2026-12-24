@@ -287,6 +287,7 @@ fn serve(
         width,
         height,
         insets,
+        platform,
         reply_timeout,
         frame: period,
         attach,
@@ -298,7 +299,8 @@ fn serve(
     // it does there.
     let window = HeadlessWindow::new(width, height)
         .with_text_input()
-        .with_insets(insets);
+        .with_insets(insets)
+        .with_platform(platform);
     let mut host = HeadlessHost::new(window).with_dev_agent(&mut agent);
     attach(&host)?;
     for _ in 0..STARTUP_FRAMES {

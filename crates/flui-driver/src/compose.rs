@@ -40,10 +40,11 @@ use flui_protocol::input::{
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Pick, Target};
 use flui_protocol::method::{self, Addressed, Method};
-use flui_protocol::session::{Empty, Placement, Platform, WindowParams};
+use flui_protocol::session::{Empty, Platform, WindowParams};
 use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::{ElementRef, WindowId};
 use flui_protocol::wait::{Condition, WaitEnd, WaitOutcome, WaitParams};
+use flui_protocol::window::Environment;
 use flui_protocol::wire::ActionName;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -792,9 +793,9 @@ pub(crate) fn type_text(driver: &mut Driver, params: TypeTextParams) -> Result<A
 
 /// The chord that selects all a field of `window` holds, by the conventions the window follows.
 fn select_all(driver: &mut Driver, window: WindowId) -> Result<&'static str> {
-    let placement: Placement =
-        driver.agent::<method::WindowPlacement>(WindowParams::new(window), Duration::ZERO)?;
-    Ok(match placement.platform {
+    let environment: Environment =
+        driver.agent::<method::WindowEnvironment>(WindowParams::new(window), Duration::ZERO)?;
+    Ok(match environment.platform {
         Some(Platform::Macos | Platform::Ios) => "Meta+a",
         _ => "Control+a",
     })

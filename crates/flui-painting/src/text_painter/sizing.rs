@@ -64,6 +64,19 @@ impl AttemptRef {
     }
 }
 
+/// How a [`TextSizing`] turns an authored size into a logical one, read by whoever describes the
+/// policy rather than measures with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TextSizingKind {
+    /// An authored size is used as it is.
+    Fixed,
+    /// Every size is multiplied by this factor.
+    Linear(f64),
+    /// The platform answers each size by itself: there is no one factor.
+    Exact,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Policy {
     Fixed,
@@ -437,6 +450,16 @@ impl TextSizing {
             Ok(Self(Policy::Linear(factor), None))
         } else {
             Err(crate::TextLayoutError::InvalidScale { factor })
+        }
+    }
+
+    /// How this policy sizes text.
+    #[must_use]
+    pub const fn kind(&self) -> TextSizingKind {
+        match &self.0 {
+            Policy::Fixed => TextSizingKind::Fixed,
+            Policy::Linear(factor) => TextSizingKind::Linear(*factor),
+            Policy::Exact(_) => TextSizingKind::Exact,
         }
     }
 

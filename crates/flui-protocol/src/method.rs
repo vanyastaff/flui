@@ -100,7 +100,8 @@ vocabulary! {
         /// Listed by default: at most [`MAX_CORE`] methods, enough to read a window and its log,
         /// locate, act, type, wait, capture and audit a screen.
         Core => "core",
-        /// Control beyond the core: launch, attach, capabilities, placement, the reload, the build
+        /// Control beyond the core: launch, attach, capabilities, a window's placement and environment,
+        /// the app's build and configuration, the reload, the build
         /// status, frame and settle waits and the animation clock.
         Control => "control",
         /// Raw input, the other gestures, actionability and the journal.
@@ -614,6 +615,12 @@ macro_rules! __method_table {
     ([$($callback:tt)+] $($prefix:tt)*) => {
         $($callback)+! {
             $($prefix)*
+            /// What is running: the application's name and identifier, and the build of it.
+            AppBuild = "app.build", Agent, ReadOnly, leaves nothing, Control,
+                $crate::session::Empty => $crate::session::AppDescription;
+            /// What the application that runs was configured with.
+            AppConfig = "app.config", Agent, ReadOnly, leaves nothing, Control,
+                $crate::session::Empty => $crate::app::AppConfigReading;
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;
@@ -764,6 +771,10 @@ macro_rules! __method_table {
             /// The announcements spoken since a sequence number.
             WindowAnnouncements = "window.announcements", Agent(window), ReadOnly, leaves nothing, Record,
                 $crate::events::AnnouncementsParams => $crate::events::AnnouncementJournal;
+            /// What the runtime installs above a window's root: the preferences the host observed,
+            /// what the application made of them, and the platform whose conventions its widgets follow.
+            WindowEnvironment = "window.environment", Agent(window), ReadOnly, leaves nothing, Control,
+                $crate::session::WindowParams => $crate::window::Environment;
             /// The app's windows.
             WindowList = "window.list", Agent, ReadOnly, leaves nothing, Core,
                 $crate::session::Empty => $crate::window::Windows;

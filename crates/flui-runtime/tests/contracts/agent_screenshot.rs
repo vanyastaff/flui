@@ -197,6 +197,7 @@ fn a_conversation_sends_the_pixels_its_answer_announces() {
     let _ = runtime.drain_commands();
     let service = Service::new(ServiceConfig {
         records_native: false,
+        config: None,
         serves_window_screenshot: true,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),
@@ -284,6 +285,7 @@ fn conversation(width: u32, height: u32) -> (UiRuntime, Session, Value) {
     let window = json!(agent.id());
     let service = Service::new(ServiceConfig {
         records_native: false,
+        config: None,
         serves_window_screenshot: true,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),

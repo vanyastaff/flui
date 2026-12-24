@@ -1392,3 +1392,118 @@ fn runner_restart() {
         ],
     );
 }
+
+/// The names an agent serving at `endpoint` answers `app.build` and `app.config` by, on a
+/// connection of its own.
+#[cfg(all(unix, debug_assertions))]
+fn named_by_the_agent(endpoint: &str, token: &str) -> [String; 2] {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    use serde_json::{Value, json};
+
+    let mut stream = std::os::unix::net::UnixStream::connect(endpoint).expect("the agent serves");
+    let protocol = flui_protocol::version::PROTOCOL_VERSION.to_string();
+    let mut answers = BufReader::new(stream.try_clone().expect("a second handle")).lines();
+    let mut ask = |line: Value| -> Value {
+        writeln!(stream, "{line}").expect("the agent reads");
+        let answer = answers
+            .next()
+            .expect("the agent answers")
+            .expect("a line of text");
+        serde_json::from_str(&answer).expect("a line of JSON")
+    };
+    let hello = ask(json!({ "hello": { "token": token, "protocol": protocol } }));
+    assert!(hello["hello"].is_object(), "{hello}");
+    let build = ask(json!({ "id": 1, "method": "app.build", "params": {} }));
+    let config = ask(json!({ "id": 2, "method": "app.config", "params": {} }));
+    [
+        &build["result"]["name"],
+        &config["result"]["window"]["title"],
+    ]
+    .map(|name| name.as_str().unwrap_or_default().to_owned())
+}
+
+/// The driver agent outlives the application it was launched with, and from a restart on answers for the
+/// one the restart started (ADR-0403 §6). A restart whose window fails starts none, whether it was handed
+/// the kept window or opened one anew, and the earlier application's answers stand. Run in a process of
+/// its own: the launch names the agent's endpoint in the environment. Fails if the restart leaves the
+/// agent's account of the application as it was, or replaces it before the window stands.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn an_agent_answers_for_the_application_a_restart_started() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
+
+    const TOKEN: &str = "a-token-long-enough-for-the-launch-0123456789";
+    let Ok(endpoint) = std::env::var(ENDPOINT_ENV) else {
+        // The agent binds in no directory another user may read.
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("a directory of this user's own");
+        let status = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args([
+                "--exact",
+                "runner_restart::an_agent_answers_for_the_application_a_restart_started",
+                "--nocapture",
+            ])
+            .env(ENDPOINT_ENV, dir.path().join("agent.sock"))
+            .env(TOKEN_ENV, TOKEN)
+            .status()
+            .expect("the child test process starts");
+        assert!(status.success(), "the child failed: {status}");
+        return;
+    };
+
+    let titled = |title| {
+        AppConfig::new()
+            .title(title)
+            .exit_policy(ExitPolicy::ExplicitQuit)
+    };
+    let hook = ScriptedReload::new();
+    hook.entry(move || {
+        Application::new()
+            .config(titled("Broken"))
+            .run(PanicsWhenCopied)
+            .expect("the run hands its application over");
+    });
+    let run = running_with(
+        &hook,
+        Application::new().config(development(&hook).title("Ledger")),
+        note(&Lives::new()),
+    );
+    assert_eq!(named_by_the_agent(&endpoint, TOKEN), ["Ledger", "Ledger"]);
+
+    // The first fails in the window it was handed, the second in one it opened.
+    for failing in [version(2, 2), version(3, 3)] {
+        hook.load(failing);
+        turns(&run);
+        let outcomes = hook.take_outcomes();
+        assert!(
+            matches!(
+                outcomes.as_slice(),
+                [ScriptedOutcome::RestartFailed(failed, RestartReason::Launch(_))]
+                    if *failed == failing
+            ),
+            "{outcomes:?}"
+        );
+        assert_eq!(
+            named_by_the_agent(&endpoint, TOKEN),
+            ["Ledger", "Ledger"],
+            "{failing:?} started nothing"
+        );
+    }
+
+    hook.entry(move || {
+        Application::new()
+            .config(titled("Journal"))
+            .run(SizedBox::new(10.0, 10.0))
+            .expect("the run hands its application over");
+    });
+    hook.load(version(4, 4));
+    turns(&run);
+    assert_eq!(hook.take_outcomes(), [restarted(version(4, 4))]);
+    assert_eq!(named_by_the_agent(&endpoint, TOKEN), ["Journal", "Journal"]);
+    run.join().expect("the run ends");
+}

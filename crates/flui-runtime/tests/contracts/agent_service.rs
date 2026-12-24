@@ -12,6 +12,8 @@ use flui_foundation::testing::CountingWaker;
 use flui_interaction::events::Code;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::PlatformInput;
+use flui_protocol::app::{AppConfigReading, DiagnosticsProfile, ExitPolicy, WindowDefaults};
+use flui_protocol::geometry::LogicalSize;
 use flui_protocol::native_recording::Line as NativeLine;
 use flui_protocol::{
     act::ActParams, events::ReloadEvent, geometry::LogicalPoint, input::ActionSequence,
@@ -149,6 +151,91 @@ fn a_host_without_pixels_lists_no_screenshot() {
         "not_supported",
         "{refused:?}"
     );
+}
+
+/// Every service answers the description it stores by one rule, whichever way it came in: its
+/// texts cut to the bound at a character, and FLUI's version the service's own. Fails if
+/// `describe` stores what it is handed, or if a host's word for FLUI's version stands.
+#[test]
+fn a_description_is_bounded_and_versioned_however_it_was_stored() {
+    let long = "ы".repeat(AppDescription::MAX_TEXT);
+    let described = || {
+        AppDescription::new(&long, "headless")
+            .with_id(&long)
+            .with_flui("not this one")
+    };
+    let kept = "ы".repeat(AppDescription::MAX_TEXT / 2);
+    let config = |exit_policy| {
+        let window = WindowDefaults::new(&long, LogicalSize::new(800.0, 600.0));
+        AppConfigReading::new(window, DiagnosticsProfile::Development, exit_policy)
+    };
+    let service = Service::new(ServiceConfig {
+        records_native: false,
+        config: Some(config(ExitPolicy::OnLastWindowClosed)),
+        serves_window_screenshot: false,
+        token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        app: described(),
+        limits: Limits::default(),
+        on_driver_gone: None,
+    });
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let policy = |id, session: &mut Session| {
+        session.receive(
+            &line(&json!({ "id": id, "method": "app.build", "params": {} })),
+            now,
+        );
+        let lines = until_answered(session, id, now, &waker);
+        let build = &answer_of(&lines, id)["result"];
+        assert_eq!(build["name"], json!(kept), "{build}");
+        assert_eq!(build["id"], json!(kept), "{build}");
+        assert_eq!(build["flui"], env!("CARGO_PKG_VERSION"), "{build}");
+        session.receive(
+            &line(&json!({ "id": id + 1, "method": "app.config", "params": {} })),
+            now,
+        );
+        let lines = until_answered(session, id + 1, now, &waker);
+        let config = &answer_of(&lines, id + 1)["result"];
+        assert_eq!(config["window"]["title"], json!(kept), "{config}");
+        config["exit_policy"].clone()
+    };
+    assert_eq!(policy(1, &mut session), "on_last_window_closed");
+
+    service.describe(described(), Some(config(ExitPolicy::ExplicitQuit)));
+    assert_eq!(
+        policy(3, &mut session),
+        "explicit_quit",
+        "a conversation already open is answered from the later description"
+    );
+}
+
+/// A service handed no configuration has none to answer: its hello lists `app.build` without
+/// `app.config`, and a call of the latter is refused by its name.
+#[test]
+fn a_service_refuses_a_configuration_it_was_not_given() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = service.accept(now).expect("a conversation");
+    session.receive(&hello(TOKEN), now);
+    session.poll(now, &waker);
+    let greeting = transmitted(&mut session);
+    let methods = greeting[0]["hello"]["capabilities"]["methods"]
+        .as_array()
+        .expect("the hello lists the methods served");
+    assert!(methods.contains(&json!("app.build")), "{methods:?}");
+    assert!(!methods.contains(&json!("app.config")), "{methods:?}");
+
+    session.receive(
+        &line(&json!({ "id": 1, "method": "app.config", "params": {} })),
+        now,
+    );
+    let refused = until_answered(&mut session, 1, now, &waker);
+    let error = &answer_of(&refused, 1)["error"];
+    assert_eq!(error["code"], "not_supported", "{refused:?}");
+    assert!(error.to_string().contains("app.config"), "{error}");
 }
 
 /// A conversation that does not open with the right hello in time closes without a word.
@@ -1139,6 +1226,7 @@ fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
 fn native_service() -> Service {
     Service::new(ServiceConfig {
         records_native: true,
+        config: None,
         serves_window_screenshot: false,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),

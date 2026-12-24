@@ -12,7 +12,7 @@ use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator, expect};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Row, Text};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::trace::{count, record, rewrite, stepper, tap_once, trace_dir};
 
@@ -532,6 +532,71 @@ fn a_replay_compares_no_environment_a_recording_starts_in() {
     let trace = Trace::open(&dir).expect("it reads");
     let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
     assert!(report.matched(), "{report:?}");
+}
+
+/// What the host tells the app of itself is another host's otherwise: the process and the machine of a
+/// build, the user's preferences and what the widgets make of them. The platform a window follows
+/// decides what its keys do, and a motion policy that changed under the same preference is the
+/// application's: both are compared.
+#[test]
+fn a_replay_compares_no_host_an_app_and_a_window_name() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let replayed_after = |name: &str, change: fn(&mut Value)| {
+        let dir = trace_dir(&root, name);
+        record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+            driver.app_build()?;
+            driver.main_window()?.environment().map(drop)
+        });
+        let mut changed = 0;
+        rewrite(&dir, |row| {
+            if let Some(answer) = row.pointer_mut("/result/ok")
+                && (answer.get("flui").is_some() || answer.get("brightness").is_some())
+            {
+                change(answer);
+                changed += 1;
+            }
+        });
+        assert_eq!(changed, 2, "both answers are in the trace");
+        let trace = Trace::open(&dir).expect("it reads");
+        trace::replay(&trace, &mut stepper(1)).expect("the replay runs")
+    };
+    let elsewhere = replayed_after("elsewhere", |answer| {
+        if answer.get("flui").is_some() {
+            answer["pid"] = 9.into();
+            answer["arch"] = "riscv64".into();
+            answer["flui"] = "0.0.1".into();
+        } else {
+            answer["brightness"] = "dark".into();
+            answer["locales"] = json!(["ar-EG"]);
+            answer["motion_preference"] = "reduce".into();
+            answer["motion"] = "reduce".into();
+            answer["text_scale"] = 1.5.into();
+            answer["text_sizing"] = json!({ "kind": "linear", "factor": 1.5 });
+        }
+    });
+    assert!(elsewhere.matched(), "{elsewhere:?}");
+    let differs_at = |name: &str, change: fn(&mut Value)| {
+        let report = replayed_after(name, change);
+        report.divergence.expect("the change is seen").at
+    };
+    let platform = differs_at("platform", |answer| {
+        if answer.get("brightness").is_some() {
+            answer["platform"] = "ios".into();
+        }
+    });
+    assert_eq!(platform, "/platform");
+    let motion = differs_at("motion", |answer| {
+        if answer.get("brightness").is_some() {
+            answer["motion"] = "reduce".into();
+        }
+    });
+    assert_eq!(motion, "/motion");
+    let sizing = differs_at("sizing", |answer| {
+        if answer.get("brightness").is_some() {
+            answer["text_sizing"] = json!({ "kind": "linear", "factor": 2.0 });
+        }
+    });
+    assert_eq!(sizing, "/text_sizing/factor");
 }
 
 /// A trace written before the driver named its own failures and redacted every text of today's

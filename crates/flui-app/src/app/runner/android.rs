@@ -72,7 +72,7 @@ where
         &disconnect,
         journal.journals(),
     );
-    journal.settle(served);
+    journal.settle(served.is_some());
     // The loop takes the hooks and owns them until `run` returns. The window
     // is handed over once it is installed.
     super::dev_agents::start(&config);

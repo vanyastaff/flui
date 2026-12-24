@@ -12,6 +12,7 @@ use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::locator::Locator;
 use flui_protocol::session::Placement;
 use flui_protocol::wait::{Condition, Observation, UnsettledCause, WaitEnd};
+use flui_protocol::window::Environment;
 
 use super::capture::StepCapture;
 use super::report::Registration;
@@ -95,6 +96,8 @@ pub enum TestError {
         spec: Box<WindowSpec>,
         /// The window the application has.
         placement: Box<Placement>,
+        /// What it follows, read when the spec names a platform.
+        environment: Option<Box<Environment>>,
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
@@ -306,10 +309,14 @@ impl TestError {
             }
             Self::Agent { error, .. } => write!(f, "the window answered {error}"),
             Self::WindowMismatch {
-                spec, placement, ..
+                spec,
+                placement,
+                environment,
+                ..
             } => {
                 f.write_str("the scenario is written for another window")?;
-                for (index, difference) in spec.differences(placement).iter().enumerate() {
+                let differences = spec.differences(placement, environment.as_deref());
+                for (index, difference) in differences.iter().enumerate() {
                     write!(f, "{} {difference}", if index == 0 { ":" } else { ";" })?;
                 }
                 Ok(())

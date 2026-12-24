@@ -37,7 +37,7 @@ pub use measurement::TextMeasurement;
 pub use sizing::{
     RetiredTextSizingCohort, TextMeasurementError, TextPreparationPendingError, TextResolvedSize,
     TextSizing, TextSizingAdmission, TextSizingAdmissionError, TextSizingCohort,
-    TextSizingConflict, TextSizingSource,
+    TextSizingConflict, TextSizingKind, TextSizingSource,
 };
 
 /// Default font size when none is specified.

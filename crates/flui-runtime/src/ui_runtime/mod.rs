@@ -108,6 +108,7 @@ const MAX_NOT_SHOWN_RETRIES: u32 = 128;
 
 mod agent;
 mod agent_audit;
+mod agent_environment;
 mod agent_events;
 mod agent_gesture;
 mod agent_held;

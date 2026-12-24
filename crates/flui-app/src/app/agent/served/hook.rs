@@ -9,11 +9,12 @@ use flui_protocol::events::ReloadEvent;
 use flui_protocol::reload::{
     CodeVersion as WireVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
 };
-use flui_protocol::session::{AppDescription, Epoch};
+use flui_protocol::session::Epoch;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use flui_view::dev_reload::{ReloadOutcome, RestartFailure};
 
 use super::super::Disconnect;
+use super::account::AppAccount;
 use super::launch::Launch;
 use super::transport::{self, Running};
 
@@ -22,7 +23,7 @@ use super::transport::{self, Running};
 /// [module docs](self).
 pub(crate) struct DriverAgent {
     launch: Launch,
-    app: AppDescription,
+    app: AppAccount,
     /// `Some` when the launch asked to exit when the driver goes.
     disconnect: Option<Arc<Disconnect>>,
     /// Whether the loop journals its backend: the hello lists the `native` layer then.
@@ -34,12 +35,12 @@ pub(crate) struct DriverAgent {
 }
 
 impl DriverAgent {
-    /// An agent for `launch`, introducing itself as `app`, recording the `native` layer when
+    /// An agent for `launch`, answering for `app`, recording the `native` layer when
     /// `records_native`. `disconnect` is
     /// what a driver's disconnect does when the launch asked to exit on one.
     pub(crate) fn new(
         launch: Launch,
-        app: AppDescription,
+        app: AppAccount,
         disconnect: Arc<Disconnect>,
         records_native: bool,
     ) -> Self {
@@ -63,6 +64,7 @@ impl DriverAgent {
 
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
+            self.app.answer_through(None);
             running.stop();
         }
     }
@@ -85,11 +87,12 @@ impl DevAgentHook for DriverAgent {
         match transport::listen(
             &self.launch,
             epoch,
-            self.app.clone(),
+            self.app.composed(),
             self.disconnect.clone(),
             self.records_native,
         ) {
             Ok(running) => {
+                self.app.answer_through(Some(running.service()));
                 tracing::info!("driver agent listening");
                 self.running = Some(running);
                 true

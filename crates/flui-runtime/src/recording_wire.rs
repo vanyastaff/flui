@@ -1735,7 +1735,7 @@ fn nanos(duration: std::time::Duration) -> u64 {
 
 /// `values` in the shared schema, through [`PreferenceParts`]: a field added
 /// there fails to compile here until it is mirrored.
-fn preferences_wire(values: SystemPreferences) -> Result<wire::Preferences> {
+pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Preferences> {
     let PreferenceParts {
         text_scale,
         motion,

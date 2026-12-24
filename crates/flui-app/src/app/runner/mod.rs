@@ -144,6 +144,8 @@ pub(in crate::app) use dev_agents::code_reloaded;
 pub use fonts::{FontRegistrationError, register_font};
 #[cfg(test)]
 pub(crate) use host::app_handler;
+#[cfg(driver_agent)]
+pub(in crate::app) use host::storage_dir;
 pub(crate) use host::{AppRoutes, opening_app_handler};
 pub(in crate::app) use installed_host::InstalledHost;
 #[cfg(target_os = "ios")]

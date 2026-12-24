@@ -10,18 +10,21 @@ use flui_protocol::input::{TypeMode, TypeTextParams};
 use flui_protocol::method::{MethodEffect, ServedBy, Tier};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::Actionability, act::ActionabilityCheck, act::EffectKind,
-    act::EffectUnit, audit::AuditReport, audit::AuditRule, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, events::Event, events::EventName, input::DeviceClass, input::Direction,
-    input::InputKind, input::InputParams, input::InputPath, input::Journal, input::PointerButton,
+    act::EffectUnit, app::AppConfigReading, audit::AuditReport, audit::AuditRule, error::ErrorCode,
+    error::ErrorObject, error::HandleKind, events::Event, events::EventName,
+    geometry::LogicalInsets, input::DeviceClass, input::Direction, input::InputKind,
+    input::InputParams, input::InputPath, input::Journal, input::PointerButton,
     input::PointerDevice, input::PressKeysParams, input::ScrollUnit,
-    input::ScrollUntilVisibleParams, input::SwipeParams, input::TapParams, locator::LocateParams,
-    locator::Locator, locator::Matches, locator::Target, locator::TextMatch, perf::FramePhase,
-    perf::PerfExpectParams, perf::PerfReport, session::ClientRole, session::Hello,
+    input::ScrollUntilVisibleParams, input::SwipeParams, input::TapParams,
+    input_recording::Brightness, locator::LocateParams, locator::Locator, locator::Matches,
+    locator::Target, locator::TextMatch, perf::FramePhase, perf::PerfExpectParams,
+    perf::PerfReport, session::AppDescription, session::ClientRole, session::Hello,
     session::Isolation, session::Placement, session::Platform, snapshot::ChangedField,
     snapshot::Snapshot, tree::ElementId, tree::ElementRef, tree::WindowId, verdict::Verdict,
     version::ProtocolVersion, wait::ClearedBy, wait::Condition, wait::SettleScope,
     wait::UnsettledReason, wait::WaitEnd, wait::WaitOutcome, wait::WaitParams,
-    window::CaptureSource, window::Screenshot, wire::ActionName, wire::Role,
+    window::CaptureSource, window::Environment, window::MotionPolicy, window::Screenshot,
+    wire::ActionName, wire::Role,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -488,23 +491,129 @@ fn waits_take_conditions_and_answer_the_last_observation() {
 }
 
 #[test]
-fn a_placement_names_its_platform_and_safe_area() {
+fn a_placement_names_its_safe_area() {
     let placement: Placement = round_trips(json!({
         "window": "w3",
         "size": {"width": 390.0, "height": 844.0},
         "scale": 3.0,
         "visible": true,
         "focused": true,
-        "platform": "ios",
         "safe_area": {"top": 47.0, "right": 0.0, "bottom": 34.0, "left": 0.0},
     }));
-    assert_eq!(placement.platform, Some(Platform::Ios));
+    assert_eq!(
+        placement.safe_area,
+        Some(LogicalInsets::new(47.0, 0.0, 34.0, 0.0))
+    );
     round_trips::<Placement>(json!({
         "window": "w3",
         "size": {"width": 800.0, "height": 600.0},
         "scale": 1.0,
         "visible": false,
         "focused": false,
+    }));
+}
+
+/// An environment leaves out what the host did not observe, and says an observed "no" and an
+/// observed empty list as what they are.
+#[test]
+fn an_environment_says_what_was_observed_and_what_is_in_effect() {
+    let insets = json!({"top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0});
+    let unobserved: Environment = round_trips(json!({
+        "window": "w3",
+        "brightness": "light",
+        "motion": "full",
+        "text_sizing": {"kind": "fixed"},
+        "view_insets": insets,
+        "system_gesture_insets": insets,
+    }));
+    assert_eq!(unobserved.high_contrast, None);
+    assert_eq!(unobserved.locales, None);
+    let observed: Environment = round_trips(json!({
+        "window": "w3",
+        "platform": "android",
+        "brightness": "dark",
+        "high_contrast": false,
+        "motion_preference": {"scaled": 0.5},
+        "text_scale": 1.5,
+        "text_weight": {"adjustment": 300},
+        "locales": [],
+        "regional": {"hour_cycle": "h23"},
+        "accent_color": [0.0, 0.5, 1.0, 1.0],
+        "scroll_bar_visibility": "always",
+        "scroll_track_click": "jump_to_spot",
+        "motion": "reduce",
+        "text_sizing": {"kind": "linear", "factor": 1.5},
+        "view_insets": {"top": 0.0, "right": 0.0, "bottom": 300.0, "left": 0.0},
+        "system_gesture_insets": {"top": 0.0, "right": 24.0, "bottom": 0.0, "left": 24.0},
+    }));
+    assert_eq!(observed.high_contrast, Some(false));
+    assert_eq!(observed.locales.as_deref(), Some(&[][..]));
+    assert_eq!(observed.motion, MotionPolicy::Reduce);
+}
+
+/// The languages past the bound are counted, not sent.
+#[test]
+fn an_environment_names_its_first_languages_and_counts_the_rest() {
+    let window = WindowId::nth(1).expect("one is a handle");
+    let tags = |count: usize| (0..count).map(|number| format!("en-x-l{number}"));
+    let bound = Environment::MAX_LOCALES;
+    for (count, omitted) in [(0, 0), (bound, 0), (bound + 3, 3)] {
+        let environment = Environment::new(window, Brightness::Light).locales(tags(count));
+        assert_eq!(
+            environment.locales,
+            Some(tags(count.min(bound)).collect::<Vec<_>>())
+        );
+        assert_eq!(environment.omitted_locales, omitted, "of {count}");
+    }
+}
+
+/// A tag is a language or nothing: one past the bound is counted, not cut, and the next one stands.
+#[test]
+fn an_environment_leaves_out_a_tag_past_its_bound_whole() {
+    let tag = |bytes: usize| format!("en-x-{}", "a".repeat(bytes - 5));
+    let (longest, longer) = (
+        tag(Environment::MAX_LOCALE_LEN),
+        tag(Environment::MAX_LOCALE_LEN + 1),
+    );
+    let window = WindowId::nth(1).expect("one is a handle");
+    let tags = [longest.clone(), longer, "fr".to_owned()];
+    let environment = Environment::new(window, Brightness::Light).locales(tags);
+    assert_eq!(environment.locales, Some(vec![longest, "fr".to_owned()]));
+    assert_eq!(environment.omitted_locales, 1);
+}
+
+#[test]
+fn a_configuration_names_a_directory_and_a_hook_and_carries_neither() {
+    round_trips::<AppConfigReading>(json!({
+        "diagnostics_profile": "development",
+        "exit_policy": "on_last_window_closed",
+        "motion_override": "follow_system",
+        "performance_overlay": false,
+        "window": {
+            "title": "Notes",
+            "size": {"width": 800.0, "height": 600.0},
+            "min_size": {"width": 320.0, "height": 240.0},
+            "mode": "normal",
+            "resizable": true,
+            "frame": "system",
+        },
+        "storage": {"dir": "custom", "placement": true},
+        "installed": ["dev_agent", "input_tap"],
+    }));
+}
+
+#[test]
+fn an_app_describes_its_build() {
+    let first: AppDescription = round_trips(json!({"name": "Notes", "target": "linux"}));
+    assert_eq!(first.flui, None);
+    round_trips::<AppDescription>(json!({
+        "name": "Notes",
+        "pid": 42,
+        "target": "linux",
+        "id": "com.example.notes",
+        "arch": "x86_64",
+        "debug_assertions": true,
+        "flui": "0.1.0-dev",
     }));
 }
 

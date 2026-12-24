@@ -1296,7 +1296,8 @@ fn phone(top: f64, bottom: f64) -> Driver {
 }
 
 /// The placement the agent serves states the safe area the host reports, side by side, and the
-/// platform-neutral conventions a headless window follows unless it names a platform.
+/// environment the platform-neutral conventions a headless window follows unless it names a
+/// platform.
 #[test]
 fn a_placement_states_the_safe_area_the_host_reports() {
     let insets = WindowInsets::ZERO
@@ -1307,26 +1308,35 @@ fn a_placement_states_the_safe_area_the_host_reports() {
         .window_insets(insets)
         .expect("a headless window takes its insets");
     let mut driver = Driver::launch(launch).expect("the headless app starts");
-    let placement = driver
-        .main_window()
-        .and_then(|mut window| window.placement())
-        .expect("the window's placement");
+    let mut window = driver.main_window().expect("the app's window");
+    let placement = window.placement().expect("the window's placement");
     assert_eq!(
         placement.safe_area,
         Some(LogicalInsets::new(59.0, 3.0, 34.0, 7.0)),
         "{placement:?}"
     );
-    assert_eq!(placement.platform, Some(Platform::Neutral), "{placement:?}");
+    let environment = window.environment().expect("the window's environment");
+    assert_eq!(
+        environment.platform,
+        Some(Platform::Neutral),
+        "{environment:?}"
+    );
 }
 
-/// A native window's insets are its OS's: a launch of anything but a headless view refuses them.
+/// A native window's insets and its platform are its OS's: a launch of anything but a headless view
+/// refuses them.
 #[test]
-fn only_a_headless_launch_takes_window_insets() {
-    let refused = Launch::executable("app").window_insets(WindowInsets::ZERO);
-    assert!(
-        matches!(&refused, Err(Error::InvalidArgument { message, .. }) if message.contains("headless")),
-        "{refused:?}"
-    );
+fn only_a_headless_launch_takes_window_insets_and_a_platform() {
+    let refusals = [
+        Launch::executable("app").window_insets(WindowInsets::ZERO),
+        Launch::executable("app").window_platform(TargetPlatform::MacOS),
+    ];
+    for refused in refusals {
+        assert!(
+            matches!(&refused, Err(Error::InvalidArgument { message, .. }) if message.contains("headless")),
+            "{refused:?}"
+        );
+    }
 }
 
 /// The safe-area scenario in a window whose host reports an iPhone's notch and home indicator,

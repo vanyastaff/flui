@@ -76,6 +76,7 @@
 //! `on_driver_gone` obligation runs it instead, once and contained, unless the service stopped:
 //! the app is ending, so a later driver's hello is answered `shutting_down`.
 
+mod description;
 mod dispatch;
 mod payload;
 mod process_events;
