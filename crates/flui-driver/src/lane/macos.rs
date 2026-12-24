@@ -19,7 +19,7 @@
 //!   carries the modifiers the lane holds as its flags.
 //! - **Safety.** Before every event, and every keystroke, the rules of [`safety`] are read again:
 //!   the window is there and in front with its app taking the keys, nothing physical is held, and it
-//!   is under the point a move, a press or a turn of the wheel goes to; a press and a turn also ask
+//!   is under the point a move, a press or a turn of the wheel goes to; each of them but a drag also asks
 //!   that it is where the lane located it, and a release goes out whatever covers its point. Before
 //!   a sequence, `Lane::check` refuses a key the lane has no code for, a device or button it does
 //!   not send, a shortcut the system takes, and a run the system has not permitted (Accessibility).
@@ -135,8 +135,8 @@ mod lane {
     /// Between two looks at a desktop the lane waits on.
     const MOMENT: Duration = Duration::from_millis(20);
 
-    /// How long a repeat of a held key goes before the next keystroke. The system drops a repeat
-    /// that another event stands behind when the app comes to read it; an idle app needed 10 ms.
+    /// How long a repeat of a held key goes before the lane sends anything else. The system drops a
+    /// repeat that another event stands behind when the app comes to read it; an idle app needed 10 ms.
     const REPEAT_APART: Duration = Duration::from_millis(30);
 
     /// The window the lane sends to: its number, its frame and the content and scale the app
@@ -398,7 +398,6 @@ mod lane {
         ) -> Result<()> {
             let pid = self.pid;
             for stroke in self.keys.plan(input) {
-                repeat_read(self.repeated.take());
                 self.checked(target, None)?;
                 self.keys.deliver(stroke, delivered, |stroke, flags| {
                     quartz::keystroke(pid, stroke, flags)

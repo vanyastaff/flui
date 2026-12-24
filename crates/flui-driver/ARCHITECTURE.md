@@ -223,7 +223,8 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **What is under the point is checked before a press.** On X11, Windows and macOS the app's window
   is under every point a pointer goes to, presses or scrolls at, checked again at each press and
   each click of an X11 wheel, and a window that moved or changed its size since the lane located it
-  takes no press and no turn, for the sequence's points name other places in it (the Android lane
+  takes no press and no turn, nor on macOS a move with no button held, for the sequence's points name
+  other places in it (the Android lane
   asks the same before every event). No desktop lets a client hold the stacking still, so a window
   that opens between the check and the press the system plays is not seen; the X11 lane does not
   grab the server for it.
