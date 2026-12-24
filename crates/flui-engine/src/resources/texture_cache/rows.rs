@@ -56,6 +56,23 @@ pub(super) fn write_in_bands(
     }
 }
 
+/// Puts `row`, of texels of `bytes_per_pixel`, at the end of `band` with its first texel repeated
+/// `before` times ahead of it and its last `after` times behind.
+pub(super) fn append_row(
+    band: &mut Vec<u8>,
+    row: &[u8],
+    bytes_per_pixel: usize,
+    [before, after]: [usize; 2],
+) {
+    for _ in 0..before {
+        band.extend_from_slice(&row[..bytes_per_pixel]);
+    }
+    band.extend_from_slice(row);
+    for _ in 0..after {
+        band.extend_from_slice(&row[row.len() - bytes_per_pixel..]);
+    }
+}
+
 /// The alpha of an image's `bytes`, stored as `pixels`, once they are uploaded: `RGBA8` texels
 /// are premultiplied where `premultiply` asks and one of them is translucent, and any others stay
 /// as they are.

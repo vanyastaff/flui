@@ -298,10 +298,11 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
                 alpha
             };
             assert_eq!(given, as_given, "{case} as given, chain {mip_chain}");
-            let packed = cache
+            let shares = cache
                 .get(&TextureKey::drawn(&image, mip_chain))
                 .expect("still cached")
-                .is_atlas_entry();
+                .uv_rect
+                .is_some();
             let entries = cache.entries();
             let own = cache
                 .load_admitted(TextureKey::standalone(&image, mip_chain), &mut ledger)
@@ -313,8 +314,8 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
             );
             assert_eq!(
                 cache.entries() - entries,
-                usize::from(packed),
-                "{case}: a texture outside the atlas serves both draws, chain {mip_chain}"
+                usize::from(shares),
+                "{case}: a texture of the image's texels alone serves both draws, chain {mip_chain}"
             );
         }
     }

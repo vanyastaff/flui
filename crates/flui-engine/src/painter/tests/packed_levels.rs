@@ -246,13 +246,12 @@ fn area_means(texel: impl Fn(u32, u32) -> [u8; 4], of: u32, side: u32) -> Vec<f6
         .collect()
 }
 
-/// An image of an odd side shown smaller is near the mean of the texels under each pixel. From a
-/// chain of its own, which half floats take, and at half its side each pixel is a texel of level
-/// one, and so that mean; at any other scale, and from a page, whose levels lie on whole texels
-/// of level zero, two levels are interpolated.
+/// An image of an odd side shown smaller is near the mean of the texels under each pixel, from a
+/// page and from a texture of its own, which half floats take: the levels of either lie on whole
+/// texels of level zero, and two of them are interpolated.
 ///
-/// Red-check: average two texels along an odd side in `mipmap_downsample.wgsl`, and the first
-/// case is 33 codes off.
+/// Red-check: answer `false` in `TextureKey::is_padded` and average two texels along an odd side
+/// in `mipmap_downsample.wgsl`, and an image comes out 40 codes off.
 #[test]
 fn an_odd_image_shows_the_mean_of_its_texels() {
     let opaque = |x: u32, y: u32| {
@@ -284,9 +283,8 @@ fn an_odd_image_shows_the_mean_of_its_texels() {
                     .sum();
                 (squares / f64::from(side * side)).sqrt()
             });
-            let near = if side == of / 2 { 2.0 } else { 20.0 };
             assert!(
-                own <= near && page <= 20.0,
+                own <= 20.0 && page <= 20.0,
                 "{of} at {side}: {page:.2} codes off from a page, {own:.2} from its own"
             );
         }
@@ -394,4 +392,60 @@ fn a_kind_of_page_stays_full_while_the_other_is_repacked() {
     let cache = painter.resources.texture_cache_mut();
     assert!(cache.repack_atlas(), "the plain pages are still full");
     assert!(!cache.textures_contains_test(&TextureKey::drawn(&icon, false)));
+}
+
+/// A sprite of a sheet with an odd side shows its last column and its last row at a half and at a
+/// quarter of its size, and nothing of the sprites beside it: the sheet lies in whole cells, so
+/// each level of the sprite is whole texels.
+///
+/// Red-check: answer `false` in `TextureKey::is_padded`, and the last column is gone.
+#[test]
+fn a_sprite_of_an_odd_sheet_keeps_its_borders_at_every_level() {
+    const SPRITE: std::ops::Range<u32> = 32..48;
+    let mut stage = Stage::new(SIZE);
+    for side in [255, 511] {
+        let texel = |x: u32, y: u32| {
+            if !SPRITE.contains(&x) || !SPRITE.contains(&y) {
+                [255, 0, 0, 255]
+            } else if x + 1 == SPRITE.end || y + 1 == SPRITE.end {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        };
+        let bytes: Vec<u8> = (0..side * side)
+            .flat_map(|at| texel(at % side, at / side))
+            .collect();
+        for sheet in [
+            image(side, texel),
+            crate::tests::support::half_float_image(side, side, &bytes),
+        ] {
+            for shown in [8_u32, 4] {
+                let pixels = stage
+                    .frame(|painter| {
+                        let src = Rect::from_xywh(32.0, 32.0, 16.0, 16.0);
+                        let dst = Rect::from_xywh(0.0, 0.0, f64::from(shown), f64::from(shown));
+                        draw(painter, &sheet, src, dst, FilterQuality::Medium);
+                    })
+                    .expect("the frame renders")
+                    .pixels;
+                let at = |x: u32, y: u32| {
+                    let at = (y * SIZE.0 + x) as usize * 4;
+                    [pixels[at], pixels[at + 1]]
+                };
+                // The border is one texel of the `16 / shown` a pixel covers.
+                let border = 255.0 * f64::from(shown) / 16.0;
+                for along in 0..shown - 1 {
+                    for (x, y) in [(shown - 1, along), (along, shown - 1)] {
+                        let [red, green] = at(x, y);
+                        assert!(
+                            red == 0 && (f64::from(green) - border).abs() <= 2.0,
+                            "{side} at {shown}, pixel {x}, {y}: red {red}, green {green}"
+                        );
+                    }
+                    assert_eq!(at(along, 0), [0, 0], "{side} at {shown}, inside");
+                }
+            }
+        }
+    }
 }
