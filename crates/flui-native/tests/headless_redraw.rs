@@ -84,6 +84,31 @@ fn a_redraw_requested_on_the_owner_dispatches_at_once() {
     assert_eq!(*frames.lock(), [thread::current().id()]);
 }
 
+/// A window that nobody sees is given no frame, as no window system gives it one, and the
+/// frame it asked for meanwhile, once, as it is seen again.
+/// Red-check: forget that it asked, and what changed unseen is not drawn.
+fn a_covered_windows_frame_comes_as_it_is_seen_again() {
+    let session = session();
+    let (window, frames) = session.open();
+    let headless = (&*window as &dyn std::any::Any)
+        .downcast_ref::<HeadlessHostWindow>()
+        .expect("a headless window");
+    let count = || frames.lock().len();
+    headless.simulate_occlusion(true);
+    let before = count();
+    window.request_redraw();
+    window.request_redraw();
+    session.turns.drive();
+    assert_eq!(count(), before, "nobody sees it");
+    headless.simulate_occlusion(false);
+    session.turns.drive();
+    assert_eq!(count(), before + 1);
+    headless.simulate_occlusion(true);
+    headless.simulate_occlusion(false);
+    session.turns.drive();
+    assert_eq!(count(), before + 1, "it asked for none");
+}
+
 /// A headless platform whose windows report presentation.
 fn reporting_platform() -> HeadlessPlatform {
     HeadlessPlatform::new().with_window_capabilities(flui_platform::WindowCapabilities::ALL)
@@ -293,6 +318,10 @@ fn headless_redraw_contracts() {
             (
                 "a_redraw_requested_on_the_owner_dispatches_at_once",
                 a_redraw_requested_on_the_owner_dispatches_at_once,
+            ),
+            (
+                "a_covered_windows_frame_comes_as_it_is_seen_again",
+                a_covered_windows_frame_comes_as_it_is_seen_again,
             ),
             (
                 "a_presentation_report_names_the_present_it_describes",

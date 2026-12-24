@@ -4,6 +4,7 @@ use flui_foundation::{PresentationAddress, UiRuntimeId};
 use flui_scheduler::SchedulerPhase;
 
 use super::{DispatchError, OwnerHost, Residence, RuntimeEntry};
+use crate::ui_runtime::UiRuntime;
 
 /// Current scheduling state of one published UI runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,8 +156,9 @@ impl OwnerHost {
         Ok(first)
     }
 
-    /// Earliest cached runtime-owned wall-clock deadline after all checkouts return: the
-    /// minimum of each resident runtime's `UiRuntime::next_wake`, so a presentation's in-flight
+    /// Earliest cached wall-clock deadline of the runtimes that run frames, which a frame of
+    /// their windows serves, after all checkouts return: the
+    /// minimum of each such resident runtime's `UiRuntime::next_wake`, so a presentation's in-flight
     /// floor counts only where that runtime's host owes it (its
     /// `RuntimeHostServices::with_floor_owed` rule, the one its half of what keeps the
     /// application from being idle reads too). That rule runs under the registry borrow, so it
@@ -168,6 +170,23 @@ impl OwnerHost {
     /// # Errors
     /// Returns `Busy` during runtime execution or a pure publication.
     pub fn next_wake(&self) -> Result<Option<web_time::Instant>, DispatchError> {
+        self.earliest_deadline(UiRuntime::runs_frames)
+    }
+
+    /// The same of the runtimes that run no frames ([`Self::runtimes_without_frames`]). A
+    /// deadline of theirs that waited for a frame would wait until their window is seen again:
+    /// the host gives them a turn of its own for it (ADR-0507).
+    ///
+    /// # Errors
+    /// Returns `Busy` during runtime execution or a pure publication.
+    pub fn next_background_wake(&self) -> Result<Option<web_time::Instant>, DispatchError> {
+        self.earliest_deadline(|runtime| !runtime.runs_frames())
+    }
+
+    fn earliest_deadline(
+        &self,
+        counts: impl Fn(&UiRuntime) -> bool,
+    ) -> Result<Option<web_time::Instant>, DispatchError> {
         let state = self
             .core
             .state
@@ -180,9 +199,37 @@ impl OwnerHost {
             .runtimes
             .iter()
             .filter_map(|entry| match &entry.residence {
-                Residence::Resident(runtime) if !state.closed => runtime.next_wake(),
+                Residence::Resident(runtime) if !state.closed && counts(runtime) => {
+                    runtime.next_wake()
+                }
                 _ => None,
             })
             .min())
+    }
+
+    /// The runtimes that run no frames now
+    /// ([`UiRuntime::runs_frames`](crate::ui_runtime::UiRuntime::runs_frames)), in
+    /// installation order: a window system gives a window nobody sees no frame, so
+    /// the host gives each of them a turn of its own
+    /// ([`RuntimeOperation::Background`](super::RuntimeOperation::Background),
+    /// ADR-0507). Empty for a closed host; a runtime leased now is left out.
+    ///
+    /// # Errors
+    /// A pure publication currently holds the registry.
+    pub fn runtimes_without_frames(&self) -> Result<Vec<UiRuntimeId>, DispatchError> {
+        let state = self
+            .core
+            .state
+            .try_borrow()
+            .map_err(|_| DispatchError::Busy)?;
+        Ok(state
+            .runtimes
+            .iter()
+            .filter(|entry| {
+                !state.closed
+                    && matches!(&entry.residence, Residence::Resident(runtime) if !runtime.runs_frames())
+            })
+            .map(|entry| entry.id)
+            .collect())
     }
 }

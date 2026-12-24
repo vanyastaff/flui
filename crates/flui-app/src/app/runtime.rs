@@ -26,8 +26,6 @@ use std::sync::mpsc::Receiver;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::OwnerPlatform;
 use flui_painting::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
-#[cfg(target_os = "android")]
-use flui_platform::WindowExecutionState;
 use flui_platform::{PlatformWindow, RedrawRequester};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -408,6 +406,8 @@ pub(crate) struct AppRuntime {
     /// One strong logical/native owner, retained by active callback completion.
     pub(super) installed_host: InstalledHost,
     pub(super) owner_turn_wake: Option<Rc<dyn Fn() -> bool>>,
+    /// The pace of the turns of runtimes that run no frames (ADR-0507).
+    pub(super) background_pace: super::runner::BackgroundPace,
     /// The commands application code queued for its windows; applied at the
     /// start of each owner turn.
     pub(super) window_commands: Rc<super::window_control::WindowCommandQueues>,
@@ -635,6 +635,7 @@ impl AppRuntime {
             installed_host: InstalledHost::new(),
             clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
+            background_pace: super::runner::BackgroundPace::default(),
             hosts_loop: false,
             owner_platform: None,
             owner_install_generation: 0,
@@ -1226,6 +1227,10 @@ impl AppRuntime {
     /// iteration has already returned and every UI runtime slot is back in
     /// place.
     ///
+    /// A runtime that runs no frames has its deadlines in
+    /// [`Self::turn_deadline`]: a window nobody sees is given no frame to serve
+    /// them in.
+    ///
     /// Folds logical runtime, native text-sizing, window placement, desktop
     /// presentation deadlines and the raster work of each window whose frames
     /// run (`RasterHost::wake_deadline`). Logical runtime checkout must have
@@ -1274,7 +1279,8 @@ impl AppRuntime {
 
     /// When the owner needs a turn for work no frame serves: an expiring
     /// clipboard entry's clear (ADR-0363), an inline raster executor's idle
-    /// release, and a paced fragment-program sync retry (`RasterHost::turn_deadline`),
+    /// release, a paced fragment-program sync retry (`RasterHost::turn_deadline`),
+    /// and the timers of the runtimes no window of which is seen (ADR-0507),
     /// on every host; on the desktop, a
     /// window placement held back by the write throttle or retrying a refused
     /// write, and a window waiting for its placement read, which opens at the
@@ -1308,9 +1314,19 @@ impl AppRuntime {
             .raster_host
             .try_read(super::runner::raster_host::RasterHost::turn_deadline)
             .flatten();
+        // The timers and tasks of the runtimes no window of which is seen
+        // (`serve_unseen_runtimes`), at the pace of their turns. No deadline
+        // while an owner turn runs: the loop asks again after it.
+        let background = self.background_pace.next_turn(
+            self.installed_host
+                .logical()
+                .next_background_wake()
+                .ok()
+                .flatten(),
+        );
         desktop
             .into_iter()
-            .chain([clipboard, raster_turn])
+            .chain([clipboard, raster_turn, background])
             .flatten()
             .min()
     }
@@ -1385,28 +1401,6 @@ impl AppRuntime {
         }
     }
 
-    /// Owner-thread poke used only to continue bounded owner work. Unlike a
-    /// frame wake it does not mark the UI runtime dirty; operations in the batch
-    /// request a frame themselves when their effects require one.
-    #[cfg(target_os = "android")]
-    pub(super) fn owner_turn_window_poke(&self) -> Rc<dyn Fn() -> bool> {
-        let redraw_windows = Rc::clone(&self.redraw_registry.windows);
-        Rc::new(move || {
-            let windows: Vec<Rc<dyn PlatformWindow>> =
-                redraw_windows.borrow().iter().cloned().collect();
-            let mut poked = false;
-            let mut first = flui_foundation::panic::FirstPanic::new();
-            for window in windows {
-                if window.state().execution == WindowExecutionState::Running {
-                    poked = true;
-                    first.contain(|| window.request_redraw());
-                }
-            }
-            first.resume();
-            poked
-        })
-    }
-
     /// A `Send + Sync`, `'static` capability that sets `needs_redraw` and
     /// pokes the installed window — safe to hand to an `UpdateScheduler` lifecycle
     /// hook, an `on_frame_scheduled` hook, or a spawned future's `Waker`,
@@ -1414,15 +1408,17 @@ impl AppRuntime {
     /// (see [`FrameWakeHandle`]'s doc).
     pub(super) fn frame_wake_callback(&self) -> Arc<dyn Fn() + Send + Sync> {
         let wake = self.wake_handle().into_callback();
-        #[cfg(target_os = "ios")]
-        if let Some(owner) = &self.owner_platform {
-            let proxy = owner.proxy();
-            return Arc::new(move || {
-                wake();
-                let _ = proxy.wake();
-            });
-        }
-        wake
+        // A window nobody sees gets no frame for the redraw it is asked for, so
+        // the owner's own turn serves what a runtime without frames waits for
+        // (ADR-0507): this callback cannot tell which windows those are.
+        let Some(owner) = &self.owner_platform else {
+            return wake;
+        };
+        let proxy = owner.proxy();
+        Arc::new(move || {
+            wake();
+            let _ = proxy.wake();
+        })
     }
 
     /// Wake the platform event loop so the next frame is rendered: sets

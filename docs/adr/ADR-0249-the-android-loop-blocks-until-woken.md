@@ -15,6 +15,8 @@
   [ADR-0378](ADR-0378-preferences-arrive-by-notice-and-a-failed-read-backs-off.md) for decision 3
   and the Consequences' 500 ms wake: no cadence reads the preferences; the loop reads them on a
   notice, on its first turn, after `Start` and at a due retry.
+  [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md) for decision 4: the
+  owner's turn serves a runtime without frames, at one pace on every host.
 - **Related:** [ADR-0247](ADR-0247-android-java-view.md) (the Java view whose events wake the
   loop), [ADR-0063](ADR-0063-the-renderer-owns-its-surface-target.md) (the surface a resize reaches)
 
@@ -53,4 +55,4 @@ A paused Android app costs no CPU between real events. A resumed, idle app wakes
 500 ms, for the preference read (superseded by ADR-0378: a resumed, idle app does not wake
 either). Work that sets state without waking the looper now waits for the
 next event; a new producer must wake it. The decision rests on `a_stopped_loop_blocks_until_it_is_woken`'s
-table and `a_background_pump_defers_the_next_by_one_pace`; the loop itself runs only on a device.
+table; the loop itself runs only on a device.

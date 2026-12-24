@@ -725,6 +725,18 @@ impl UiRuntime {
         self.reconcile_lifecycle_after_failure(cancel, FirstPanic::new(), siblings);
     }
 
+    /// The runtime's frames went off or came back: who serves its work changes
+    /// (ADR-0507), and what the former one left is the latter's.
+    ///
+    /// A frame asked for before they went off may never come, so a turn of the
+    /// owner is asked for; it also moves the runtime's deadlines when they come
+    /// back. The frame that then takes over is the scheduler's own to ask for.
+    fn hand_over_work(&self) {
+        if let Some(owner_turn) = &self.owner_turn {
+            owner_turn();
+        }
+    }
+
     fn reconcile_lifecycle_after_failure(
         &self,
         mut cancel: Vec<PresentationId>,
@@ -865,9 +877,13 @@ impl UiRuntime {
             .first()
             {
                 // The scheduler's lifecycle handler runs contained so the rest run.
+                let ran_frames = self.scheduler().frames_enabled();
                 self.contain_lifecycle_step(&mut first_panic, || {
                     self.scheduler().handle_app_lifecycle_state_change(step);
                 });
+                if self.scheduler().frames_enabled() != ran_frames {
+                    self.contain_lifecycle_step(&mut first_panic, || self.hand_over_work());
+                }
             }
             for presentation in restored {
                 // The window system still shows the last frame a restored presentation drew

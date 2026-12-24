@@ -20,6 +20,9 @@
 - **Superseded-by:** [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)
   for the X11 and Windows row of "Per-backend facts" only: the host starts a frame once the
   window's swap chain has room, and nothing in the frame waits for the display.
+- **Superseded-by:** [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md) for
+  decision 5's Android and iOS sentences only: on every host the owner's turn serves a runtime
+  without frames, at one pace.
 - **Related:** [ADR-0044](ADR-0044-driver-loop-hybrid.md) §7 (the wake-deadline hook), [ADR-0045](ADR-0045-raster-lane.md)
   decision 3 (what paces production once the produce loop does not block),
   [ADR-0254](ADR-0254-window-contract.md) §5 (`SurfaceTarget`),
@@ -224,8 +227,7 @@ frozen. That belongs to a wall-clock timer service, not to pacing.
 
 ## Confirmation
 
-Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_pacing_matrix` and
-`background_pace_tests`:
+Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_pacing_matrix`:
 
 - `leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback` (decision 4: the arm
   records the tree work its frame left; the echo and that tree work wait, a held press waits even
@@ -245,7 +247,6 @@ Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_paci
 - `an_unanswered_deadline_is_abandoned_by_the_period_in_force_when_asked`,
   `a_deadline_first_read_late_is_still_reported_due` (decision 3).
 - `a_held_frame_arms_no_fallback` (decision 2).
-- `a_background_pump_defers_the_next_by_one_pace` (decision 5, Android).
 - `a_windows_colour_and_latency_reach_the_backend_once_a_turn` (`flui-engine`,
   decision 0).
 

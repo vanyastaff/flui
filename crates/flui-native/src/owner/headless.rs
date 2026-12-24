@@ -46,51 +46,93 @@ type OpenWindowResult = Result<crate::owner::OpenedWindow, OpenWindowError>;
 
 struct HeadlessWindowEntry {
     id: WindowId,
-    delivery: std::rc::Weak<WindowDelivery>,
+    frames: std::rc::Weak<HeadlessFrames>,
 }
 
 thread_local! {
     /// Open headless windows on this owner thread, keyed by their global
     /// [`WindowId`] so a window's `Send + Sync` [`RedrawRequester`] can find
-    /// its owner-local [`WindowDelivery`] on a same-thread redraw without
-    /// holding it or using `unsafe impl Send`. Weak handles only: dropping an
+    /// its owner-local [`HeadlessFrames`] on a same-thread redraw without
+    /// holding them or using `unsafe impl Send`. Weak handles only: dropping an
     /// entry runs no user or window code.
     #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
-    static HEADLESS_DELIVERIES: std::cell::RefCell<Vec<HeadlessWindowEntry>> =
+    static HEADLESS_WINDOWS: std::cell::RefCell<Vec<HeadlessWindowEntry>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(crate) fn register_window_delivery(id: WindowId, delivery: &Rc<WindowDelivery>) {
+pub(crate) fn register_window_frames(id: WindowId, frames: &Rc<HeadlessFrames>) {
     let entry = HeadlessWindowEntry {
         id,
-        delivery: Rc::downgrade(delivery),
+        frames: Rc::downgrade(frames),
     };
-    let _ = HEADLESS_DELIVERIES.try_with(|entries| {
+    let _ = HEADLESS_WINDOWS.try_with(|entries| {
         let mut entries = entries.borrow_mut();
-        entries.retain(|existing| existing.id != id && existing.delivery.strong_count() > 0);
+        entries.retain(|existing| existing.id != id && existing.frames.strong_count() > 0);
         entries.push(entry);
     });
 }
 
-pub(crate) fn unregister_window_delivery(id: WindowId) {
-    let _ = HEADLESS_DELIVERIES.try_with(|entries| {
+pub(crate) fn unregister_window_frames(id: WindowId) {
+    let _ = HEADLESS_WINDOWS.try_with(|entries| {
         entries
             .borrow_mut()
-            .retain(|existing| existing.id != id && existing.delivery.strong_count() > 0);
+            .retain(|existing| existing.id != id && existing.frames.strong_count() > 0);
     });
 }
 
-pub(crate) fn delivery_on_owner(id: WindowId) -> Option<Rc<WindowDelivery>> {
-    HEADLESS_DELIVERIES
+pub(crate) fn frames_on_owner(id: WindowId) -> Option<Rc<HeadlessFrames>> {
+    HEADLESS_WINDOWS
         .try_with(|entries| {
             entries
                 .borrow()
                 .iter()
                 .find(|entry| entry.id == id)
-                .and_then(|entry| entry.delivery.upgrade())
+                .and_then(|entry| entry.frames.upgrade())
         })
         .ok()
         .flatten()
+}
+
+/// The frames of one headless window. A window that puts nothing on the screen
+/// is given none, and a request it makes meanwhile is served once it does
+/// again: so have it a Wayland compositor, a browser and AppKit, and what works
+/// here must not lean on the systems that give such a window frames all the
+/// same.
+pub(crate) struct HeadlessFrames {
+    delivery: std::rc::Weak<WindowDelivery>,
+    withheld: std::cell::Cell<bool>,
+    owed: std::cell::Cell<bool>,
+}
+
+impl HeadlessFrames {
+    pub(crate) fn of(delivery: &Rc<WindowDelivery>) -> Rc<Self> {
+        Rc::new(Self {
+            delivery: Rc::downgrade(delivery),
+            withheld: std::cell::Cell::new(false),
+            owed: std::cell::Cell::new(false),
+        })
+    }
+
+    /// Deliver a frame now, or once the window has frames again.
+    pub(crate) fn request(&self) {
+        if self.withheld.get() {
+            self.owed.set(true);
+        } else if let Some(delivery) = self.delivery.upgrade() {
+            delivery.dispatch_request_frame();
+        }
+    }
+
+    /// Whether the window system gives the window no frames from now on.
+    pub(crate) fn withhold(&self, withheld: bool) {
+        self.withheld.set(withheld);
+    }
+
+    /// Deliver the frame asked for while the window had none.
+    pub(crate) fn deliver_owed(&self) {
+        if !self.withheld.get() && self.owed.replace(false) {
+            self.request();
+        }
+    }
 }
 
 /// Builds the text-store host a headless window offers

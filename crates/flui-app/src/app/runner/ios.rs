@@ -132,8 +132,8 @@ fn scene_event(event: IOSSceneEvent) -> Result<(), flui_native::BootstrapError> 
 
 fn drive_owner() {
     // Each step of the turn is contained on its own, so a panic in one costs
-    // the turn none of the others (the lease poll below drives the frames);
-    // the first resumes once the turn's work is done.
+    // the turn none of the others; the first resumes once the turn's work is
+    // done.
     let mut first = flui_foundation::panic::FirstPanic::new();
     // The owner's turn starts with the commands application code queued for
     // its windows: this wake is the one a command asks for.
@@ -158,30 +158,7 @@ fn drive_owner() {
                 .poll();
         }
     });
-    // A continuation exists to make progress on roots already carried across
-    // the previous finite owner turn. Generating another Pump for every
-    // retained scene here could consume the whole budget before that FIFO is
-    // reached and, above the budget, grow the queue on every continuation.
-    // The guard's tail spends this callback exclusively on the carried batch.
-    // Re-arm one ordinary owner opportunity as well: OwnerSignal coalesces
-    // causes, so this physical callback may also represent an async/frame wake
-    // whose per-session Pumps must run after the backlog has made progress.
-    super::owner_dispatch::drive_fanout_owner_callback(
-        || {
-            let dispatchers = APP_RUNTIME.with(|slot| {
-                slot.borrow()
-                    .ios_controller
-                    .as_ref()
-                    .map_or_default(SessionController::dispatchers)
-            });
-            for dispatcher in dispatchers {
-                let _ = dispatcher.runtime().background();
-            }
-        },
-        || {
-            let _ = with_owner_platform(|owner| owner.proxy().wake());
-        },
-    );
+    first.contain(super::owner_dispatch::serve_unseen_runtimes);
     first.resume();
 }
 
@@ -603,9 +580,7 @@ impl IosFrameDriver {
             WakeAction::Skip => return true,
             WakeAction::PumpBackground => {
                 // Frames disabled: service owner commands, async tasks, and
-                // input deadlines. A task that asks for another wake is paced
-                // by the display link, which ticks at most once per refresh and
-                // not at all while backgrounded (ADR-0268).
+                // input deadlines (`serve_unseen_runtimes`, which paces them).
                 ui_runtime.pump_background();
                 // A backgrounded scene reports what its earlier frames left.
                 self.raster.report_frame_panic(ui_runtime);

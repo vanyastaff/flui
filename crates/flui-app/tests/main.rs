@@ -55,6 +55,58 @@ mod runner_restart;
 #[path = "runner_close.rs"]
 mod runner_close;
 
+// The same kit, with a window that is covered, minimized or suspended.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "runner_unseen.rs"]
+mod runner_unseen;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn runner_unseen() {
+    run_table(
+        "runner_unseen",
+        &[
+            (
+                "runner_unseen::a_timer_goes_on_in_a_window_nobody_sees",
+                runner_unseen::a_timer_goes_on_in_a_window_nobody_sees as fn(),
+            ),
+            (
+                "runner_unseen::a_task_woken_from_a_thread_runs_in_a_covered_window",
+                runner_unseen::a_task_woken_from_a_thread_runs_in_a_covered_window as fn(),
+            ),
+            (
+                "runner_unseen::work_queued_before_the_window_is_covered_is_done",
+                runner_unseen::work_queued_before_the_window_is_covered_is_done as fn(),
+            ),
+            (
+                "runner_unseen::a_turn_inside_the_runtimes_own_code_is_given_again_after_it",
+                runner_unseen::a_turn_inside_the_runtimes_own_code_is_given_again_after_it
+                    as fn(),
+            ),
+            (
+                "runner_unseen::a_restless_task_is_paced_in_a_covered_window",
+                runner_unseen::a_restless_task_is_paced_in_a_covered_window as fn(),
+            ),
+            (
+                "runner_unseen::an_idle_covered_window_asks_for_no_turns",
+                runner_unseen::an_idle_covered_window_asks_for_no_turns as fn(),
+            ),
+            (
+                "runner_unseen::a_change_made_unseen_is_drawn_when_the_window_is_seen",
+                runner_unseen::a_change_made_unseen_is_drawn_when_the_window_is_seen as fn(),
+            ),
+        ],
+    );
+}
+
 // The same kit, with a main and a secondary window that take keyboard input.
 #[cfg(all(
     not(target_os = "android"),
@@ -172,6 +224,10 @@ fn native_linux() {
             (
                 "native_linux::an_idle_window_draws_no_frame_and_sleeps",
                 native_linux::an_idle_window_draws_no_frame_and_sleeps as fn(),
+            ),
+            (
+                "native_linux::a_timer_goes_on_in_a_suspended_wayland_window",
+                native_linux::a_timer_goes_on_in_a_suspended_wayland_window as fn(),
             ),
             (
                 "native_linux::a_threads_sleeps_are_read_from_its_status",

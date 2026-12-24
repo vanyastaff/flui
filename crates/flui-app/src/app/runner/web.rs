@@ -364,16 +364,8 @@ impl WebFrameDriver {
                 // input deadlines without a visual frame. See
                 // `UiRuntime::pump_background` for the latch-first order.
                 //
-                // No `BackgroundPace` deferral here, unlike Android: this
-                // callback runs on a requested browser `requestAnimationFrame`
-                // turn (`start_raf_loop`, `flui-native`'s web backend), paced
-                // by the browser's vsync.
-                // cadence already bounds this arm's re-wake rate, so
-                // an additional deferral would be redundant. A sleep would
-                // be unsound here: `wasm32-unknown-unknown` has
-                // no real OS threads, and blocking the single JS
-                // thread with `std::thread::sleep` would hang the
-                // page rather than pace it.
+                // An animation frame is paced by the browser, and the turn of
+                // a page nobody sees by `serve_unseen_runtimes`.
                 caught.contain(|| ui_runtime.pump_background());
                 caught.resume();
                 return;
