@@ -1757,7 +1757,9 @@ fn a_gain_applies_to_the_interpolated_sample() {
     );
 
     // A level of 15 texels has three quarters of a texel more than the third it keeps: the map is
-    // read where the colour is, as an image draw reads it.
+    // read where the colour is, as an image draw reads it. The image fills whole pixels, since a
+    // draw fits its edges to them and a shader does not.
+    let scale = 4.0 / 15.0;
     let odd = image(
         15,
         &[[90, 255]; 15],
@@ -1765,10 +1767,10 @@ fn a_gain_applies_to_the_interpolated_sample() {
     );
     let paint = quality(FilterQuality::Medium);
     let shader = ImageShader::from_image(odd.clone(), TileMode::Clamp, TileMode::Clamp)
-        .with_transform([[0.25, 0.0, 4.0], [0.0, 0.25, 4.0], [0.0, 0.0, 1.0]])
+        .with_transform([[scale, 0.0, 4.0], [0.0, scale, 4.0], [0.0, 0.0, 1.0]])
         .with_filter_quality(FilterQuality::Medium);
     let tiled = paint.clone().with_shader(Shader::image(shader));
-    let dst = Rect::from_xywh(4.0, 4.0, 3.75, 3.75);
+    let dst = Rect::from_xywh(4.0, 4.0, 4.0, 4.0);
     let [by_shader, by_draw] = [true, false].map(|by_shader| {
         let drawn = target.frame(4.0, |painter| {
             if by_shader {
@@ -1782,7 +1784,7 @@ fn a_gain_applies_to_the_interpolated_sample() {
         drawn[(5 * SIZE + 4) as usize][0]
     });
     assert!(
-        (by_shader - by_draw).abs() <= 0.003,
+        (by_shader - by_draw).abs() <= 0.001,
         "a side of 15: {by_shader} by a shader, {by_draw} by a draw"
     );
 }

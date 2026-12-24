@@ -1,0 +1,115 @@
+//! Writing the rows of a decoded image into its texture, and what its alpha says of them.
+
+use flui_painting::paint::ImagePixels;
+use wgpu::{
+    Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
+};
+
+use super::TexelAlpha;
+
+/// The bytes of rows made at a time: they fit a core's second cache, so rows that are written
+/// are read by the copy into the queue while they are there, and a large image takes no
+/// second allocation of its size.
+const BAND_BYTES: usize = 256 * 1024;
+
+/// Writes the rows of level zero of `texture`, `width` texels of `bytes_per_pixel` each, a band
+/// at a time. `append` puts row `row` at the end of what it is given.
+pub(super) fn write_in_bands(
+    queue: &Queue,
+    texture: &Texture,
+    bytes_per_pixel: usize,
+    mut append: impl FnMut(u32, &mut Vec<u8>),
+) {
+    let (width, height) = (texture.width(), texture.height());
+    let row_bytes = width as usize * bytes_per_pixel;
+    // At least one row, however long.
+    let rows = u32::try_from((BAND_BYTES / row_bytes.max(1)).max(1)).unwrap_or(u32::MAX);
+    let mut band = Vec::with_capacity(rows.min(height) as usize * row_bytes);
+    let mut top = 0;
+    while top < height {
+        let taken = rows.min(height - top);
+        band.clear();
+        for row in top..top + taken {
+            append(row, &mut band);
+        }
+        debug_assert_eq!(band.len(), taken as usize * row_bytes);
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: Origin3d { x: 0, y: top, z: 0 },
+                aspect: TextureAspect::All,
+            },
+            &band,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: u32::try_from(row_bytes).ok(),
+                rows_per_image: Some(taken),
+            },
+            Extent3d {
+                width,
+                height: taken,
+                depth_or_array_layers: 1,
+            },
+        );
+        top += taken;
+    }
+}
+
+/// The alpha of an image's `bytes`, stored as `pixels`, once they are uploaded: `RGBA8` texels
+/// are premultiplied where `premultiply` asks and one of them is translucent, and any others stay
+/// as they are.
+pub(super) fn alpha_uploaded(pixels: ImagePixels, bytes: &[u8], premultiply: bool) -> TexelAlpha {
+    if opaque_pixels(pixels, bytes) {
+        TexelAlpha::Opaque
+    } else if premultiply && pixels == ImagePixels::Rgba8 {
+        TexelAlpha::Premultiplied
+    } else {
+        TexelAlpha::Straight
+    }
+}
+
+/// Multiplies the colour of each `RGBA8` texel by its alpha, rounded to the nearest code. Two
+/// channels share a word, sixteen bits each, which no product of two bytes overflows: the
+/// compiler then takes a vector of texels at once.
+pub(super) fn premultiply_rgba8(texels: &mut [u8]) {
+    const PAIR: u32 = 0x00FF_00FF;
+    for texel in texels.as_chunks_mut::<4>().0 {
+        let word = u32::from_le_bytes(*texel);
+        let alpha = word >> 24;
+        // `product / 255`, rounded, for every product of two bytes.
+        let scaled = |pair: u32| {
+            let product = pair * alpha + 0x0080_0080;
+            ((product + ((product >> 8) & PAIR)) >> 8) & PAIR
+        };
+        let red_blue = scaled(word & PAIR);
+        // 255 in the alpha's place, so that its product is the alpha itself.
+        let green_alpha = scaled((word >> 8) & 0xFF | 0x00FF_0000);
+        *texel = (red_blue | (green_alpha << 8)).to_le_bytes();
+    }
+}
+
+/// Whether every one of `bytes`' texels, stored as `pixels`, is opaque. It reads each byte
+/// once, as the upload beside it does, and stops at the first run of texels that holds a
+/// translucent one.
+pub(super) fn opaque_pixels(pixels: ImagePixels, bytes: &[u8]) -> bool {
+    /// The texels folded without a branch between two looks at the result.
+    const RUN: usize = 1024;
+    match pixels {
+        // Whole words are folded and their alpha is looked at once a run: a vector of bytes
+        // picked out of a vector of texels takes three times as long.
+        ImagePixels::Rgba8 => bytes.as_chunks::<4>().0.chunks(RUN).all(|run| {
+            let all = run
+                .iter()
+                .fold(u32::MAX, |all, texel| all & u32::from_le_bytes(*texel));
+            all >> 24 == 0xFF
+        }),
+        ImagePixels::Rgba16Float => bytes.as_chunks::<8>().0.chunks(RUN).all(|run| {
+            // `1.0` as an IEEE half.
+            run.iter().fold(0, |off, texel| {
+                off | (u16::from_le_bytes([texel[6], texel[7]]) ^ 0x3C00)
+            }) == 0
+        }),
+        _ => false,
+    }
+}

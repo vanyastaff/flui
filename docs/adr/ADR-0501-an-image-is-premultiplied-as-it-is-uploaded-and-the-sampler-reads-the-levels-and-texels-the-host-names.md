@@ -17,7 +17,8 @@
 - **Revised:** 2026-12-23 (§6, and with it §1, §3, §4, Consequences and Confirmation: the image shader reads
   its image through the sampler too, where it weighed its texels one by one)
 - **Revised:** 2026-12-24 (§7, and with it §2, §6, Consequences and Confirmation: small images drawn at
-  `Medium` and `High` share an atlas page that has their levels, where each took a texture of its own)
+  `Medium` and `High` share an atlas page that has their levels, where each took a texture of its own; and
+  an odd side of a generated level is averaged by area, §2)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
   `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
@@ -84,10 +85,10 @@ pixel and every picture is still the one the walk draws.
 
 - `TexelAlpha` says it for each texture: `Opaque`, `Premultiplied` or `Straight`. The upload reads the
   bytes once: an image whose every texel is opaque is uploaded as it is, one of `RGBA8` pixels is
-  premultiplied in the copy it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
+  premultiplied in the copies it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
   halves premultiplied texels as they are and straight ones weighed by their alpha). The scan and the
-  copy run where the upload does, in the frame that first draws the image, and the copy lives until the
-  queue has taken it.
+  copy run where the upload does, in the frame that first draws the image, by rows of 256 KB at a time
+  (`write_in_bands`), so an image is never held twice beside the queue's own copy.
 - An image of wide-gamut half floats stays straight, since its sixteen-bit product is a conversion of
   every channel each way, and so does one in a `KTX2` container, whose levels its author made: a
   translucent one of either is rare beside decoded bytes.
@@ -107,6 +108,10 @@ pixel and every picture is still the one the walk draws.
   `TexelWindow` (the whole texels of the source rectangle), and answers the instance's read: the kernel,
   up to four points along the longer axis, one level or two with the share of the second, and for each
   level the first and the last texel centre a point may take.
+- A texel of a generated level is the mean of the texels it covers in the one before, each weighed by the
+  part of it that lies under the new texel: two along an even side, three along an odd one, whose next
+  level has a texel for a little more than two (`mipmap_downsample.wgsl`). Two taps there leave a part of
+  the texels out.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
   least three quarters of the source's span there and a whole texel, or two texels, or all of the source,
@@ -186,11 +191,10 @@ pixel and every picture is still the one the walk draws.
   gutter: each level is read at the clamp of §2, inside the cells.
 - The CPU averages the levels as the image is packed (`PackedLevels`), at most 87 296 texels, and writes
   them with the page's other uploads. A chain on the GPU is a pass a level of each image.
-- A level is the mean of two by two of the one before, and an odd last texel is its own mean. The
-  downsampler of a texture of its own stretches the next level over an odd side in place of that. Against
-  the mean of the texels under each pixel, whole images of 33, 47 and 101 texels shown at a half to a fifth
-  come out at least 15 % nearer from a page
-  (`an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own`).
+- A level is the mean of two by two of the one before, and an odd last texel is its own mean, so the
+  levels of a page lie on whole texels of level zero. A chain of its own fits each level to the whole side
+  (§2), and is the sharper of the two where an image of an odd side is shown at half of it
+  (`an_odd_image_shows_the_mean_of_its_texels`).
 - The first page of levels is 1024 texels a side, 5.6 MB, and each one after it 2048. Four pages of each
   kind are kept; an image past them has a texture and a chain of its own.
 - An image shown at under a thirty-second of its size is read from the last level and aliases: it is then
@@ -217,9 +221,9 @@ pixel and every picture is still the one the walk draws.
   3070 Ti. Against main an image of bytes takes 0.32 to 0.96 of the GPU time, one with a range 0.24 to
   0.82, a walked one 0.46 to 0.85.
 - **Bad:** the frame that first draws an image reads its bytes once more, and writes a translucent
-  image's once more: for 1024x1024 texels 0.3 ms to find every one opaque, 1.0 ms to copy and
-  premultiply them (the container's CPU, optimised build), with a second copy of the image in memory
-  until then.
+  image's once more, a band of rows at a time: 24 translucent images of 1023 texels a side take 70 ms of
+  the container's CPU in an optimised build, the queue's copies of them included, where one copy of each
+  whole image took 91.
 - **Bad:** an image drawn both by an image draw and by a fragment program or a 3D material holds two
   textures, even where every texel is opaque: the key is made before the bytes are read. So does a small
   one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.

@@ -1,0 +1,9 @@
+### Fixed
+
+- **`flui-engine`**: an image with an odd side shown smaller at `FilterQuality::Medium` or `High` averages every texel
+  of it. The mip levels of such an image skipped a part of its texels, so fine lines came out uneven.
+
+### Changed
+
+- **`flui-engine`**: a large translucent image, and one past the device's texture side, is uploaded in rows of 256 KB,
+  without a second copy of the image in memory; 24 such images of a megapixel take 70 ms of processor time, not 91.

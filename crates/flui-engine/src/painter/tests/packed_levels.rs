@@ -246,11 +246,15 @@ fn area_means(texel: impl Fn(u32, u32) -> [u8; 4], of: u32, side: u32) -> Vec<f6
         .collect()
 }
 
-/// A whole image of an odd side comes at least 15 % nearer to the mean of the texels under each
-/// pixel from a page of levels than from a chain of its own, whose levels stretch the odd texel over
-/// the whole side. Half floats take the chain.
+/// An image of an odd side shown smaller is near the mean of the texels under each pixel. From a
+/// chain of its own, which half floats take, and at half its side each pixel is a texel of level
+/// one, and so that mean; at any other scale, and from a page, whose levels lie on whole texels
+/// of level zero, two levels are interpolated.
+///
+/// Red-check: average two texels along an odd side in `mipmap_downsample.wgsl`, and the first
+/// case is 33 codes off.
 #[test]
-fn an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own() {
+fn an_odd_image_shows_the_mean_of_its_texels() {
     let opaque = |x: u32, y: u32| {
         let [red, ..] = picture(x, y);
         [red, red, red, 255]
@@ -280,9 +284,10 @@ fn an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own() {
                     .sum();
                 (squares / f64::from(side * side)).sqrt()
             });
+            let near = if side == of / 2 { 2.0 } else { 20.0 };
             assert!(
-                page <= own * 0.85,
-                "{of} at {side}: {page:.2} codes off, {own:.2} its own"
+                own <= near && page <= 20.0,
+                "{of} at {side}: {page:.2} codes off from a page, {own:.2} from its own"
             );
         }
     }

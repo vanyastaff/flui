@@ -5,11 +5,11 @@
 
 use flui_painting::paint::{Image, ImagePixels};
 use wgpu::{
-    Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo,
-    TextureDescriptor, TextureDimension, TextureUsages, TextureView,
+    Device, Extent3d, Queue, TextureDescriptor, TextureDimension, TextureUsages, TextureView,
 };
 
-use super::{IMAGE_TEXTURE_FORMAT, TexelAlpha, WIDE_IMAGE_TEXTURE_FORMAT, premultiply_rgba8};
+use super::rows::{premultiply_rgba8, write_in_bands};
+use super::{IMAGE_TEXTURE_FORMAT, TexelAlpha, WIDE_IMAGE_TEXTURE_FORMAT};
 
 /// The texels each tile of a tiled image carries past its own on every side: two, the
 /// reach of the 4x4 cubic past the texel it samples between. An inner edge's apron holds
@@ -177,32 +177,11 @@ impl TileGrid {
         let row_bytes = width as usize * bytes_per_pixel;
         let mut views = Vec::with_capacity((layout.columns * layout.rows) as usize);
         let mut size_bytes = 0usize;
-        let mut staging = Vec::new();
         for row in 0..layout.rows {
             for column in 0..layout.columns {
                 let [x0, y0, x1, y1] = layout.texels(column, row);
                 let tile_width = x1 - x0 + 2 * TILE_APRON;
                 let tile_height = y1 - y0 + 2 * TILE_APRON;
-                staging.clear();
-                staging.reserve(tile_width as usize * tile_height as usize * bytes_per_pixel);
-                for ty in 0..tile_height {
-                    let source_y = (i64::from(y0) + i64::from(ty) - i64::from(TILE_APRON))
-                        .clamp(0, i64::from(height) - 1)
-                        as usize;
-                    let source_row = &data[source_y * row_bytes..(source_y + 1) * row_bytes];
-                    for tx in 0..tile_width {
-                        let source_x = (i64::from(x0) + i64::from(tx) - i64::from(TILE_APRON))
-                            .clamp(0, i64::from(width) - 1)
-                            as usize;
-                        staging.extend_from_slice(
-                            &source_row
-                                [source_x * bytes_per_pixel..(source_x + 1) * bytes_per_pixel],
-                        );
-                    }
-                }
-                if alpha == TexelAlpha::Premultiplied {
-                    premultiply_rgba8(&mut staging);
-                }
                 let extent = Extent3d {
                     width: tile_width,
                     height: tile_height,
@@ -219,26 +198,31 @@ impl TileGrid {
                     view_formats: &[],
                     texture_binding_view_dimension: None,
                 });
-                queue.write_texture(
-                    TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &staging,
-                    TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(
-                            tile_width
-                                * u32::try_from(bytes_per_pixel)
-                                    .expect("BUG: a pixel takes at most 8 bytes"),
-                        ),
-                        rows_per_image: Some(tile_height),
-                    },
-                    extent,
-                );
-                size_bytes = size_bytes.saturating_add(staging.len());
+                // The columns that hold the image's own texels, and the apron past each of its
+                // edges, which repeats the edge.
+                let from = x0.saturating_sub(TILE_APRON);
+                let to = (x1 + TILE_APRON).min(width);
+                let before = (from + TILE_APRON - x0) as usize;
+                let after = (x1 + TILE_APRON - to) as usize;
+                write_in_bands(queue, &texture, bytes_per_pixel, |line, band| {
+                    let start = band.len();
+                    let y = (y0 + line).saturating_sub(TILE_APRON).min(height - 1);
+                    let own = y as usize * row_bytes;
+                    let own = &data[own + from as usize * bytes_per_pixel
+                        ..own + to as usize * bytes_per_pixel];
+                    for _ in 0..before {
+                        band.extend_from_slice(&own[..bytes_per_pixel]);
+                    }
+                    band.extend_from_slice(own);
+                    for _ in 0..after {
+                        band.extend_from_slice(&own[own.len() - bytes_per_pixel..]);
+                    }
+                    if alpha == TexelAlpha::Premultiplied {
+                        premultiply_rgba8(&mut band[start..]);
+                    }
+                });
+                size_bytes = size_bytes
+                    .saturating_add(tile_width as usize * tile_height as usize * bytes_per_pixel);
                 views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
             }
         }

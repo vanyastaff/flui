@@ -1359,10 +1359,6 @@ The limits of `flui-engine`, each stated where the code holds it:
 - A small image drawn both at `Low` and at `Medium` or `High` is packed twice, on a page of one level and
   on a page of five (ADR-0501 §7), and one shown at under a thirty-second of its size aliases, as a page
   has no sixth level.
-- The generated chain of an image with an odd side stretches each level over the side
-  (`mipmap_downsample.wgsl` takes two texels where one of the next level covers a little more). Images of
-  33 to 101 texels came out up to four times as far from the mean of their texels than from an atlas
-  page, which averages the odd texel by itself; a larger image still takes the generated chain.
 - A vertex mesh painted with a gradient or a fragment program draws its vertex colours, or the
   paint's colour; only an image shader is sampled at the mesh's texture coordinates, where Flutter
   samples any shader.

@@ -1,4 +1,4 @@
-// One level of an image's mip chain: the texels of the level before it averaged two by two,
+// One level of an image's mip chain: the texels of the level before it averaged over each new one,
 // into `Rgba8Unorm`, `R8Unorm` or `Rgba16Float` (for an image wider than sRGB, ADR-0470 §3).
 //
 // `fs_plain` averages each channel by itself, which is the mean of premultiplied or opaque
@@ -9,73 +9,76 @@
 // Neither clamps: an `Rgba8Unorm` level saturates at its store, and an `Rgba16Float` one keeps
 // the extended range its source holds.
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
+// A texel of the next level is the mean of the texels it covers, each weighed by the part of it
+// that it covers: two along an even side, and along a side of `2m + 1`, whose next level has `m`,
+// the whole of one and parts of its two neighbours. `TexelWindow::halved` follows the same reach.
 
 @group(0) @binding(0)
 var source_texture: texture_2d<f32>;
 
 // Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> @builtin(position) vec4<f32> {
     let x = f32(vertex_index & 2u);
     let y = f32((vertex_index << 1u) & 2u);
-    var output: VertexOutput;
-    output.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    output.uv = vec2<f32>(x, y);
-    return output;
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
-// The four texels around one point of the level before, and where it lies between them.
-struct Taps {
-    t00: vec4<f32>,
-    t10: vec4<f32>,
-    t01: vec4<f32>,
-    t11: vec4<f32>,
-    between: vec2<f32>,
+// The shares of the texels `2 * at`, `2 * at + 1` and `2 * at + 2` of a side of `size` in texel
+// `at` of the next level.
+fn shares(at: i32, size: i32) -> vec3<f32> {
+    if (size == 1) {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    if ((size & 1) == 0) {
+        return vec3<f32>(0.5, 0.5, 0.0);
+    }
+    let next = size / 2;
+    return vec3<f32>(f32(next - at), f32(next), f32(at + 1)) / f32(size);
 }
 
-fn taps_at(uv: vec2<f32>) -> Taps {
-    let dims = vec2<i32>(textureDimensions(source_texture, 0));
-    let last = max(dims - vec2<i32>(1), vec2<i32>(0));
-    let pos = uv * vec2<f32>(dims) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(pos));
-    var taps: Taps;
-    taps.t00 = textureLoad(source_texture, clamp(base, vec2<i32>(0), last), 0);
-    taps.t10 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), last), 0);
-    taps.t01 = textureLoad(source_texture, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), last), 0);
-    taps.t11 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), last), 0);
-    taps.between = fract(pos);
-    return taps;
+fn texel(at: vec2<i32>, straight: bool) -> vec4<f32> {
+    let read = textureLoad(source_texture, at, 0);
+    if (straight) {
+        return vec4<f32>(read.rgb * read.a, read.a);
+    }
+    return read;
 }
 
-fn mean(taps: Taps) -> vec4<f32> {
-    return mix(
-        mix(taps.t00, taps.t10, taps.between.x),
-        mix(taps.t01, taps.t11, taps.between.x),
-        taps.between.y,
-    );
+fn row_mean(at: vec2<i32>, across: vec3<f32>, straight: bool) -> vec4<f32> {
+    var sum = texel(at, straight) * across.x;
+    if (across.y > 0.0) {
+        sum = sum + texel(at + vec2<i32>(1, 0), straight) * across.y;
+    }
+    if (across.z > 0.0) {
+        sum = sum + texel(at + vec2<i32>(2, 0), straight) * across.z;
+    }
+    return sum;
 }
 
-fn premultiplied(texel: vec4<f32>) -> vec4<f32> {
-    return vec4<f32>(texel.rgb * texel.a, texel.a);
+fn mean(position: vec4<f32>, straight: bool) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(source_texture, 0));
+    let at = vec2<i32>(position.xy);
+    let across = shares(at.x, size.x);
+    let down = shares(at.y, size.y);
+    var sum = row_mean(2 * at, across, straight) * down.x;
+    if (down.y > 0.0) {
+        sum = sum + row_mean(2 * at + vec2<i32>(0, 1), across, straight) * down.y;
+    }
+    if (down.z > 0.0) {
+        sum = sum + row_mean(2 * at + vec2<i32>(0, 2), across, straight) * down.z;
+    }
+    return sum;
 }
 
 @fragment
-fn fs_plain(input: VertexOutput) -> @location(0) vec4<f32> {
-    return mean(taps_at(input.uv));
+fn fs_plain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return mean(position, false);
 }
 
 @fragment
-fn fs_straight(input: VertexOutput) -> @location(0) vec4<f32> {
-    var taps = taps_at(input.uv);
-    taps.t00 = premultiplied(taps.t00);
-    taps.t10 = premultiplied(taps.t10);
-    taps.t01 = premultiplied(taps.t01);
-    taps.t11 = premultiplied(taps.t11);
-    let sum = mean(taps);
+fn fs_straight(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let sum = mean(position, true);
     let rgb = select(vec3<f32>(0.0), sum.rgb / sum.a, sum.a > 0.0);
     return vec4<f32>(rgb, sum.a);
 }

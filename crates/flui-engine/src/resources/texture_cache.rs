@@ -62,8 +62,10 @@ use super::mipmap::{GpuMipmapGenerator, PendingMipmaps};
 use super::small_lru::SmallLru;
 use flui_foundation::IdExhausted;
 
+mod rows;
 mod tiles;
 
+use rows::{alpha_uploaded, opaque_pixels, premultiply_rgba8, write_in_bands};
 pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -731,13 +733,7 @@ impl TextureCache {
         admit_ledger(ledger, "tiled image texture bytes", planned_bytes as u64)?;
         self.cache_misses += 1;
         let generation = self.generations.next()?;
-        let alpha = if opaque_pixels(image.pixels(), bytes) {
-            TexelAlpha::Opaque
-        } else if key.premultiplied {
-            TexelAlpha::Premultiplied
-        } else {
-            TexelAlpha::Straight
-        };
+        let alpha = alpha_uploaded(image.pixels(), bytes, key.premultiplied);
         let tiles::UploadedTiles { grid, size_bytes } = TileGrid::upload(
             &self.device,
             &self.queue,
@@ -1077,7 +1073,11 @@ impl TextureCache {
                     }
                 };
                 let atlas = &self.atlas_pages[page_idx];
-                let (texels, alpha) = uploaded(ImagePixels::Rgba8, data, id.premultiplied);
+                let alpha = alpha_uploaded(ImagePixels::Rgba8, data, id.premultiplied);
+                let mut texels = Cow::Borrowed(data);
+                if alpha == TexelAlpha::Premultiplied {
+                    premultiply_rgba8(texels.to_mut());
+                }
                 atlas.upload_image(&self.queue, image_id, &texels);
                 let (atlas_w, atlas_h) = atlas.dimensions();
                 let (min_uv, max_uv) = rect.uv_coords(atlas_w, atlas_h);
@@ -1180,28 +1180,41 @@ impl TextureCache {
             texture_binding_view_dimension: None,
         });
 
-        let (texels, alpha) = uploaded(pixels, data, premultiply);
-        let bytes_per_pixel =
-            u32::try_from(pixels.bytes_per_pixel()).expect("BUG: a pixel takes at most 8 bytes");
-        self.queue.write_texture(
-            TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &texels,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_pixel * width),
-                rows_per_image: Some(height),
-            },
-            Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        let alpha = alpha_uploaded(pixels, data, premultiply);
+        let row_bytes = width as usize * pixels.bytes_per_pixel();
+        if alpha == TexelAlpha::Premultiplied {
+            write_in_bands(
+                &self.queue,
+                &texture,
+                pixels.bytes_per_pixel(),
+                |row, band| {
+                    let start = band.len();
+                    let at = row as usize * row_bytes;
+                    band.extend_from_slice(&data[at..at + row_bytes]);
+                    premultiply_rgba8(&mut band[start..]);
+                },
+            );
+        } else {
+            self.queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: u32::try_from(row_bytes).ok(),
+                    rows_per_image: Some(height),
+                },
+                Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
 
         if mip_count > 1 {
             self.pending_mipmaps.push(PendingMipmaps {
@@ -1647,63 +1660,6 @@ impl MemoryHolder for TextureCache {
             return Evicted::default();
         }
         self.evict(before, need)
-    }
-}
-
-/// `bytes` as an image draw's texture holds them, and the alpha they then carry: `RGBA8`
-/// texels are premultiplied where `premultiply` asks and one of them is translucent, and any
-/// others stay as they are.
-fn uploaded(pixels: ImagePixels, bytes: &[u8], premultiply: bool) -> (Cow<'_, [u8]>, TexelAlpha) {
-    if opaque_pixels(pixels, bytes) {
-        return (Cow::Borrowed(bytes), TexelAlpha::Opaque);
-    }
-    if premultiply && pixels == ImagePixels::Rgba8 {
-        let mut texels = bytes.to_vec();
-        premultiply_rgba8(&mut texels);
-        return (Cow::Owned(texels), TexelAlpha::Premultiplied);
-    }
-    (Cow::Borrowed(bytes), TexelAlpha::Straight)
-}
-
-/// Multiplies the colour of each `RGBA8` texel by its alpha, rounded to the nearest code. Two
-/// channels share a word, sixteen bits each, which no product of two bytes overflows: the
-/// compiler then takes a vector of texels at once.
-fn premultiply_rgba8(texels: &mut [u8]) {
-    const PAIR: u32 = 0x00FF_00FF;
-    for texel in texels.as_chunks_mut::<4>().0 {
-        let word = u32::from_le_bytes(*texel);
-        let alpha = word >> 24;
-        // `product / 255`, rounded, for every product of two bytes.
-        let scaled = |pair: u32| {
-            let product = pair * alpha + 0x0080_0080;
-            ((product + ((product >> 8) & PAIR)) >> 8) & PAIR
-        };
-        let red_blue = scaled(word & PAIR);
-        // 255 in the alpha's place, so that its product is the alpha itself.
-        let green_alpha = scaled((word >> 8) & 0xFF | 0x00FF_0000);
-        *texel = (red_blue | (green_alpha << 8)).to_le_bytes();
-    }
-}
-
-/// Whether every one of `bytes`' texels, stored as `pixels`, is opaque. It reads each byte
-/// once, as the upload beside it does, and stops at the first run of texels that holds a
-/// translucent one.
-fn opaque_pixels(pixels: ImagePixels, bytes: &[u8]) -> bool {
-    /// The texels folded without a branch between two looks at the result.
-    const RUN: usize = 1024;
-    match pixels {
-        ImagePixels::Rgba8 => bytes
-            .as_chunks::<4>()
-            .0
-            .chunks(RUN)
-            .all(|run| run.iter().fold(u8::MAX, |all, texel| all & texel[3]) == u8::MAX),
-        ImagePixels::Rgba16Float => bytes.as_chunks::<8>().0.chunks(RUN).all(|run| {
-            // `1.0` as an IEEE half.
-            run.iter().fold(0, |off, texel| {
-                off | (u16::from_le_bytes([texel[6], texel[7]]) ^ 0x3C00)
-            }) == 0
-        }),
-        _ => false,
     }
 }
 
