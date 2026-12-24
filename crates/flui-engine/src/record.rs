@@ -18,6 +18,7 @@ pub(crate) mod ctm;
 pub(crate) mod effects;
 pub(crate) mod fault;
 pub(crate) mod filter_chain;
+pub(crate) mod gpu_pages;
 pub(crate) mod homography;
 pub(crate) mod image_source;
 pub(crate) mod ink;

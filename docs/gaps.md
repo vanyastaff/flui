@@ -527,7 +527,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** iOS, Android, Web · **Who it hurts:** Every mobile and web app in its first second · **Parity:** [Windows](platform-parity.md#windows)
 
 - The OS shows a splash before the first frame on these environments, and the first frame must match it: Android 12 and later through the `SplashScreen` API ([Android documentation](https://developer.android.com/develop/ui/views/launch/splash-screen)), the iOS launch screen, and the page background before a Web app's wasm loads.
-- Nothing aligns them today: the generated Web page sets no background before the wasm loads and its manifest `theme_color` is `#FFFFFF`, the generated Android manifest sets no splash or window background, and iOS declares an empty `UILaunchScreen`.
+- iOS declares an empty `UILaunchScreen` and holds its colour, `systemBackgroundColor` in light and dark, until the first frame; an app whose first frame has another colour, or a theme of its own, still changes at that frame, and nothing lets it name the launch colour.
+- Nothing aligns the other two: the generated Web page sets no background before the wasm loads and its manifest `theme_color` is `#FFFFFF`, and the generated Android manifest sets no splash or window background.
 - The parity row "Show without a blank first frame" covers the desktop only, where the window is created hidden and shown after the first presented frame; Electron does the same with a hidden window shown on `ready-to-show` and a `backgroundColor`.
 - A dark-mode user should see the dark splash and the dark first frame, not a white flash between them.
 

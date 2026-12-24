@@ -678,6 +678,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_objects::{PathClipConfiguration, RenderPhysicalShape, TranslationFraction};",
         "pub use flui_painting::Alignment;",
         "pub use flui_painting::AlignmentDirectional;",
+        "pub use flui_painting::AlignmentGeometry;",
         "pub use flui_painting::BlurSigma;",
         "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",

@@ -354,6 +354,7 @@ pub mod interaction {
 pub mod painting {
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
+    pub use flui_painting::AlignmentGeometry;
     pub use flui_painting::BlurSigma;
     pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;

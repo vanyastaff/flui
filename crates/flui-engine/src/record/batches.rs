@@ -302,6 +302,9 @@ pub(crate) struct DrawBatcher {
     /// triangles, or the triangles a strip or a fan expands to.
     pub(super) scratch_indices: Vec<u32>,
 
+    /// Reusable list of a frame's fills, for the frame drawn from triangles.
+    fill_copies: Vec<frame_fills::FillCopies>,
+
     /// Reusable deduplication map for 3D live `DisplayList` surfaces.
     pub(crate) spatial_dedup:
         rustc_hash::FxHashMap<(usize, u32, u32, flui_painting::styling::Color), u16>,
@@ -325,6 +328,7 @@ impl DrawBatcher {
             path_cache: PathCache::new(4096),
             scratch_positions: Vec::new(),
             scratch_indices: Vec::new(),
+            fill_copies: Vec::new(),
             spatial_dedup: rustc_hash::FxHashMap::default(),
             isolated_state: Vec::new(),
         }
@@ -332,6 +336,7 @@ impl DrawBatcher {
 
     /// Release the scratch containers.
     pub(crate) fn reclaim_scratch(&mut self) {
+        self.fill_copies = Vec::new();
         self.spatial_dedup.clear();
         self.spatial_dedup.shrink_to_fit();
         self.isolated_state.clear();

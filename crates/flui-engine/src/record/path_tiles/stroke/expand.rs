@@ -648,7 +648,16 @@ mod tests {
                 }
                 PathCommand::LineTo(to) => vector(to),
                 PathCommand::Close => start,
-                PathCommand::QuadraticTo(..) => unreachable!("the shapes here are cubic"),
+                PathCommand::QuadraticTo(control, to) => {
+                    let (from, control, to) = (pen, vector(control), vector(to));
+                    for step in 1..=200 {
+                        let part = f64::from(step) / 200.0;
+                        let to = from.lerp(control, part).lerp(control.lerp(to, part), part);
+                        pieces.push([pen, to]);
+                        pen = to;
+                    }
+                    continue;
+                }
                 PathCommand::CubicTo(first, second, to) => {
                     let curve = [pen, vector(first), vector(second), vector(to)];
                     for step in 1..=200 {
@@ -753,10 +762,10 @@ mod tests {
             let mut point = || Point::new(coordinate(), coordinate());
             contours.push(PathCommand::MoveTo(point()));
             for piece in 0..=(round % 5) {
-                contours.push(if (round + piece) % 3 == 0 {
-                    PathCommand::LineTo(point())
-                } else {
-                    PathCommand::CubicTo(point(), point(), point())
+                contours.push(match (round + piece) % 4 {
+                    0 => PathCommand::LineTo(point()),
+                    1 => PathCommand::QuadraticTo(point(), point()),
+                    _ => PathCommand::CubicTo(point(), point(), point()),
                 });
             }
             if round % 2 == 0 {
@@ -773,6 +782,34 @@ mod tests {
                 points.into_iter(),
             );
         }
+    }
+
+    /// Where points of a curve fall together at an end, its normal there is the one
+    /// it has beside that end.
+    #[test]
+    fn an_end_without_speed_has_the_normal_beside_it() {
+        let mut numbers = Numbers::new(0x5851_F42D_4C95_7F2D);
+        let mut point = || DVec2::from([0; 2].map(|_| f64::from(numbers.below(4096)) / 128.0));
+        for _ in 0..50 {
+            let [from, middle, to] = [0; 3].map(|_| point());
+            for curve in [
+                [from, middle, middle, to],
+                [from, from, middle, to],
+                [from, middle, to, to],
+                [from, from, from, to],
+                [from, to, to, to],
+                [from, from, to, to],
+            ] {
+                for (end, beside) in [(0.0, 1e-3), (1.0, 1.0 - 1e-3)] {
+                    let (at, near) = (normal_at(curve, end), normal_at(curve, beside));
+                    assert!(
+                        at.distance(near) < 0.05,
+                        "{curve:?} at {end}: {at}, not {near}"
+                    );
+                }
+            }
+        }
+        assert_eq!(normal_at([DVec2::ONE; 4], 0.0), DVec2::Y);
     }
 
     /// A smooth curve takes one point a side for each step of it, a corner one on its

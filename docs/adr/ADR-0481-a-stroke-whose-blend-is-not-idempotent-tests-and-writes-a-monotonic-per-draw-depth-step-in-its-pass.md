@@ -84,7 +84,7 @@ passes and zero depth traffic on passes that draw only fills and idempotent stro
   WebGL2, with an exact byte size in `ADR-0461`'s `MemoryLedger`, atomic `(colour, depth)`
   admission, and graceful pass downgrade when the ledger's hard limit refuses the attachment.
 - **Immutable cached vertices:** kept chunk recordings (`record/cache/splice.rs`) and `ADR-0466`'s
-  GPU-resident `ResidentMesh` buffers splice and draw at any position in a pass without rewriting
+  GPU-resident path meshes splice and draw at any position in a pass without rewriting
   vertex coordinates or invalidating cached meshes.
 - **Zero warm-frame pipeline builds:** background warmup (`ADR-0456`) warms the closed built-in
   `StrokeDepth::Present` key space and registered stroked-mesh fragment programs over existing
@@ -238,7 +238,7 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   `step > step` (false) and is rejected before blending; stroke `step + 1` later in the pass sees
   `step + 1 > stored` (true) and composites over stroke `step` and over any fills or rects drawn
   between them.
-- Neither WGSL shaders, `record/cache/splice.rs` nor `ADR-0466`'s `ResidentMesh` buffers store or
+- Neither WGSL shaders, `record/cache/splice.rs` nor the mesh pages of `ADR-0466` store or
   patch a depth coordinate: a kept chunk spliced into a pass after any number of earlier
   translucent strokes receives the pass's next step at replay.
 

@@ -2,7 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4).
+- **Revised:** 2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4); the
+  pages of §3 are shelves the meshes of ADR-0466 use too, and a long buffer is a page of its own.
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §4 only, and only for the fills §4 below draws as tiles: that such a fill is tessellated and
   draws in a four-sample pass, and that two of them drawn in one pass leave no seam. Every other
@@ -128,8 +129,10 @@ rule, and that pixel is off by up to its whole.
 
 A tile key is an entry of `PathCache` beside the mesh entries, with the same age, eviction and
 generation. Its vertices, indices and pieces lie in pages (`TilePages`,
-`record/path_tiles/pages.rs`): buffers and a sheet of texels 1024 wide, each page twice the size of
-the one before up to seven times, each a list of free spans. A fill is placed at record time, its
+`record/path_tiles/pages.rs`, over the shelves of `record/gpu_pages.rs`, which the meshes of ADR-0466
+use too): buffers and a sheet of texels 1024 wide, each page twice the size of the one before up to
+seven times, each a list of free spans. Vertices or indices longer than the largest of these take a
+buffer of their own, up to 32 MiB. A fill is placed at record time, its
 indices counted from the start of its page, and `PathCache::prepare_tiles` makes the pages and
 uploads what was placed before the frame's first pass, under `MemoryLedger::admit`. The ledger's
 refusal refuses the frame with `Error::PreparedResourceLimit`, as for every admitted resource
@@ -242,7 +245,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 - `the_pages_of_tiles_are_charged_while_a_fill_lies_in_them`,
   `a_refused_page_of_tiles_refuses_the_frame_and_the_next_one_draws` and
   `a_kept_recording_draws_its_fills_as_tiles_until_one_is_evicted` hold §3, with the unit tests of
-  `record/path_tiles/pages.rs` and the pages in the scene of
+  `record/path_tiles/pages.rs` and `record/gpu_pages.rs` and the pages in the scene of
   `ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent`.
 - `paths_that_meet_by_default_keep_at_most_a_quarter_of_the_background` and
   `paths_that_say_they_share_an_edge_leave_no_seam` (`path_coverage_readback.rs`) hold §5.
