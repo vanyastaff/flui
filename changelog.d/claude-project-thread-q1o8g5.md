@@ -21,6 +21,14 @@
 - **`flui-objects`**: a button, a label, a text field or an image in a long row, column, list body,
   table, wrap or grid no longer makes a hit test try its children one by one.
 
+- **`flui-rendering`**: a parent asks `BoxLayoutContext::settled_sliver_child` once for the last
+  layout of a sliver child, in place of `cached_sliver_child_layout`, `sliver_child_needs_layout` and
+  `sliver_child_geometry_degraded`: it answers only a layout the parent may use as it stands.
+- **`flui-rendering`**: laying out a parent of thousands of children frame after frame, as a resize
+  does, reuses one list of 72 bytes a child instead of asking for 250 bytes a child each time, and a
+  page of thousands of nodes that leaves no longer keeps the memory of its nodes.
+- **`flui-material`**: painting a linear progress indicator allocates no list of its track's pieces.
+
 ### Fixed
 
 - **`flui-objects`**: a floating header whose layout is refused below it, as while its text is still

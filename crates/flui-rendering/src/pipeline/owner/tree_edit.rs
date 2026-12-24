@@ -12,11 +12,15 @@ use flui_foundation::{CreationSite, RenderId};
 use crate::{
     RenderUpdateImpact,
     parent_data::ParentData,
-    storage::{ParentEdge, RenderNode, RenderTree, SubtreeBuffers},
+    storage::{ParentEdge, RemovedNode, RenderNode, RenderTree, SubtreeBuffers},
 };
 
 use super::eviction::evict_records;
 use super::{PipelineOwner, removed_nodes::RemovedNodes};
+
+/// The nodes a removal keeps room for between removals: the rows a scroll
+/// takes away, not a page of thousands, which leaves once.
+pub(super) const KEPT_REMOVED: usize = 1024;
 
 /// The work a change of child membership invalidates on the parent: its
 /// layout, which children need compositing, and its semantics children.
@@ -242,8 +246,10 @@ impl PipelineOwner {
         });
     }
 
-    /// Keeps `room`, the emptied buffer of a removal, for the next one.
-    pub(super) fn keep_removal_room(&mut self, room: Vec<RenderNode>) {
+    /// Keeps `room`, the emptied buffer of a removal, for the next one, up to
+    /// [`KEPT_REMOVED`] nodes of it.
+    pub(super) fn keep_removal_room(&mut self, mut room: Vec<RemovedNode>) {
+        room.shrink_to(KEPT_REMOVED);
         if room.capacity() > self.removed_nodes.capacity() {
             self.removed_nodes = room;
         }

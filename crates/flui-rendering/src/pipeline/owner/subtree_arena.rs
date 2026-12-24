@@ -63,6 +63,29 @@ impl LayoutBuffers {
         *self.laid_out.borrow_mut() = laid_out;
     }
 
+    /// Ends a layout pass for every pool ([`BufferPool::end_pass`]).
+    pub(super) fn end_pass(&self) {
+        self.child_ids.end_pass();
+        self.box_children.end_pass();
+        self.sliver_children.end_pass();
+    }
+
+    /// Frees every idle list.
+    pub(super) fn release_room(&self) {
+        self.child_ids.release_room();
+        self.box_children.release_room();
+        self.sliver_children.release_room();
+        *self.laid_out.borrow_mut() = Vec::new();
+    }
+
+    /// The bytes the idle child lists hold.
+    #[cfg(test)]
+    pub(super) fn room_bytes(&self) -> usize {
+        self.child_ids.room_bytes()
+            + self.box_children.room_bytes()
+            + self.sliver_children.room_bytes()
+    }
+
     /// Where the kept laid-out list lives, its capacity and its length.
     #[cfg(test)]
     pub(super) fn laid_out_list(&self) -> (*const RenderId, usize, usize) {
@@ -161,12 +184,11 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// the origin), then the child's parent data is lent.
     fn seed(&mut self, mut read: impl FnMut(&mut T, &RenderNode)) {
         for state in self.states.iter_mut() {
-            let child = state.child();
-            let Ok(mut entered) = self.arena.lease.enter(child) else {
+            let Ok(mut entered) = self.arena.lease.enter(state.child()) else {
                 continue;
             };
             read(state, entered.node());
-            *state.parent_data_slot() = if lends_to(self.arena, self.parent, child) {
+            *state.parent_data_slot() = if entered.parent() == Some(self.parent) {
                 entered.node_mut().take_parent_data()
             } else {
                 entered.node().parent_data().map(CloneParentData::clone_box)
@@ -186,12 +208,14 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     ///
     /// The same loop records whether every child was laid out and is hit only inside its own
     /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
-    /// children's rects without reading each child at hit time (ADR-0440).
-    fn commit_placement(&self, frame: &LayoutFrame<'_, '_>) {
+    /// children's rects without reading each child at hit time (ADR-0440). It also gives each
+    /// child its parent data back while the node is entered, so a layout that succeeds visits
+    /// the children once at its end, not twice.
+    fn commit_placement(&mut self, frame: &LayoutFrame<'_, '_>) {
         let generation = frame.node().advance_layout_generation();
         let mut children_stay_in_size = true;
-        for state in self.states.iter() {
-            let Ok(entered) = self.arena.lease.enter(state.child()) else {
+        for state in self.states.iter_mut() {
+            let Ok(mut entered) = self.arena.lease.enter(state.child()) else {
                 children_stay_in_size = false;
                 continue;
             };
@@ -203,6 +227,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
             } else {
                 children_stay_in_size = false;
             }
+            return_parent_data(state, &mut entered, self.parent);
         }
         frame
             .node()
@@ -210,10 +235,23 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     }
 }
 
-/// Whether `child` lends its parent data to `parent`'s layout frame: it names `parent` as its
-/// parent. The caller has entered `child`, so it is not in flight up the stack.
-fn lends_to(arena: &SubtreeArena<'_>, parent: RenderId, child: RenderId) -> bool {
-    arena.lease.is_child_of(child, parent)
+/// Moves the parent data `parent` borrowed for its layout frame back into the entered child.
+///
+/// A child another node owns holds a copy or the parent's own default, which stays in the state
+/// and dies with it. So does what the second state of a child listed twice holds: the child was
+/// lent once, so that state never held the original and must not replace what the first one
+/// returned.
+fn return_parent_data(
+    state: &mut impl WalkedChild,
+    entered: &mut EnteredNode<'_, '_>,
+    parent: RenderId,
+) {
+    if entered.parent() == Some(parent)
+        && entered.node().parent_data().is_none()
+        && let Some(data) = state.parent_data_slot().take()
+    {
+        entered.node_mut().set_parent_data(data);
+    }
 }
 
 impl<T: WalkedChild> std::ops::Deref for LentChildren<'_, '_, T> {
@@ -233,23 +271,13 @@ impl<T: WalkedChild> std::ops::DerefMut for LentChildren<'_, '_, T> {
 impl<T: WalkedChild> Drop for LentChildren<'_, '_, T> {
     fn drop(&mut self) {
         for state in self.states.iter_mut() {
-            let child = state.child();
-            // A child entered up the stack or owned by another node holds a copy or the
-            // parent's own default, which dies with the state.
-            let Ok(mut entered) = self.arena.lease.enter(child) else {
-                continue;
-            };
-            if !lends_to(self.arena, self.parent, child) {
+            // Nothing is left of a child [`LentChildren::commit_placement`] served.
+            if state.parent_data_slot().is_none() {
                 continue;
             }
-            let Some(data) = state.parent_data_slot().take() else {
-                continue;
-            };
-            let node = entered.node_mut();
-            // A child listed twice was lent once; its second state never holds the original,
-            // so it must not replace what the first one returned.
-            if node.parent_data().is_none() {
-                node.set_parent_data(data);
+            // A child entered up the stack was never lent.
+            if let Ok(mut entered) = self.arena.lease.enter(state.child()) {
+                return_parent_data(state, &mut entered, self.parent);
             }
         }
     }
@@ -658,7 +686,7 @@ impl<'arena, 'tree> LayoutFrame<'arena, 'tree> {
         };
         let parent = arena.current.get();
         if let Some(parent) = parent
-            && !arena.lease.is_child_of(id, parent)
+            && entry.parent() != Some(parent)
         {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
@@ -1154,44 +1182,27 @@ fn layout_subtree_borrowed_impl(
         arena.laid_out.borrow_mut().push(id);
     }
 
-    // Copied only now, past the short-circuit: a cache hit lays no child out,
-    // and copying a wide node's list for it cost the node's child count on
-    // every relayout that passed through its parent.
-    let child_ids = {
-        let node = frame.node();
-        let children = node
+    // Built only now, past the short-circuit: a cache hit lays no child out, and a state for each
+    // child of a wide node cost its child count on every relayout that passed through its parent.
+    // Each state starts from what the child's node persists, whichever protocol it speaks.
+    let mut child_states = {
+        let children = frame
+            .node()
             .as_box()
             .expect("BUG: the node's protocol was read as Box above")
             .links()
             .children();
-        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
-        child_ids.extend_from_slice(children);
-        child_ids
+        let mut states = arena.buffers.box_children.checkout(children.len());
+        states.extend(
+            children
+                .iter()
+                .copied()
+                .map(crate::protocol::ErasedChildState::new),
+        );
+        LentChildren::new(arena, id, states)
     };
-    let is_leaf = child_ids.is_empty();
-
-    // Seeded before `perform_layout` runs: each child state starts from the child's persisted
-    // state. Box parents can host both Box and Sliver children, so the reads go through
-    // `RenderNode`'s protocol-generic accessors.
-    let mut child_states = LentChildren::new(
-        arena,
-        id,
-        arena.buffers.box_children.checkout(child_ids.len()),
-    );
-    child_states.extend(
-        child_ids
-            .iter()
-            .map(|&cid| crate::protocol::ErasedChildState::new(cid)),
-    );
-    child_states.seed(|cs, child| {
-        cs.offset = child.offset_placed_by(id);
-        cs.needs_layout = child.needs_layout();
-        cs.geometry_degraded = child.geometry_degraded();
-        if let Some(sliver_entry) = child.as_sliver() {
-            cs.sliver_constraints = sliver_entry.state().constraints().copied();
-            cs.sliver_geometry = sliver_entry.state().geometry();
-        }
-    });
+    child_states.seed(|cs, child| cs.offset = child.offset_placed_by(id));
+    let is_leaf = child_states.is_empty();
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_box_mut() else {
@@ -1280,6 +1291,20 @@ fn layout_subtree_borrowed_impl(
         };
         let sliver_cb_ref: SliverChildLayoutCallback<'_> = &sliver_cb_owned;
 
+        // Invoked when the Box parent calls `ctx.settled_sliver_child(index)`.
+        let settled_sliver_owned = move |child_id: RenderId| {
+            let entered = arena.lease.enter(child_id).ok()?;
+            let sliver = entered.node().as_sliver()?;
+            if sliver.needs_layout() || sliver.state().geometry_degraded() {
+                return None;
+            }
+            sliver
+                .state()
+                .constraints()
+                .copied()
+                .zip(sliver.state().geometry())
+        };
+
         // Invoked when the Box parent calls `ctx.child_intrinsic(index, dimension, extent)` from
         // within `perform_layout` (e.g. `RenderIntrinsicWidth` / `RenderIntrinsicHeight`); the
         // twin of the sliver walk's box-intrinsic callback.
@@ -1310,7 +1335,6 @@ fn layout_subtree_borrowed_impl(
         let mut ctx = crate::protocol::DriverBoxLayoutContext::new(
             constraints,
             &mut child_states,
-            &child_ids,
             cb_ref,
             baseline_cb_ref,
             Some(sliver_cb_ref),
@@ -1320,6 +1344,7 @@ fn layout_subtree_borrowed_impl(
             )),
             arena.text.source(id),
         )
+        .with_settled_slivers(&settled_sliver_owned)
         .with_provisional(crate::protocol::ProvisionalProbe::new(
             &arena.provisional_events,
         ));
@@ -1588,7 +1613,7 @@ fn layout_sliver_subtree_borrowed_impl(
         arena.poison_retries.borrow_mut().insert(id);
     }
 
-    let (child_ids, node_protocol, is_repaint_boundary) = {
+    let (child_states, node_protocol, is_repaint_boundary) = {
         let node = frame.node();
         let node_protocol = node.protocol_name();
         let Some(entry) = node.as_sliver() else {
@@ -1598,13 +1623,18 @@ fn layout_sliver_subtree_borrowed_impl(
             });
         };
         let children = entry.links().children();
-        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
-        child_ids.extend_from_slice(children);
+        let mut child_states = arena.buffers.sliver_children.checkout(children.len());
+        child_states.extend(
+            children
+                .iter()
+                .copied()
+                .map(crate::protocol::ErasedSliverChildState::new),
+        );
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         // A sliver reached here lays out (see below), which the paint that
         // follows reads: its paint is not clean (ADR-0304 §2).
         entry.state().flags().mark_laid_out_since_paint();
-        (child_ids, node_protocol, is_repaint_boundary)
+        (child_states, node_protocol, is_repaint_boundary)
     };
 
     // A sliver reached here is being laid out: this walk has no short-circuit
@@ -1634,22 +1664,8 @@ fn layout_sliver_subtree_borrowed_impl(
     // sliver consumers (e.g. `RenderSliverList`) read the logical index the element tree stamped
     // on insertion (`stamp_sliver_logical_index` in
     // `flui-view/src/element/behavior_commons.rs`) on a previous frame.
-    let mut child_states = LentChildren::new(
-        arena,
-        id,
-        arena.buffers.sliver_children.checkout(child_ids.len()),
-    );
-    child_states.extend(
-        child_ids
-            .iter()
-            .map(|&cid| crate::protocol::ErasedSliverChildState::new(cid)),
-    );
-    child_states.seed(|cs, child| {
-        cs.offset = child.offset_placed_by(id);
-        cs.last_constraints = child
-            .as_sliver()
-            .and_then(|sliver_entry| sliver_entry.state().constraints().copied());
-    });
+    let mut child_states = LentChildren::new(arena, id, child_states);
+    child_states.seed(|cs, child| cs.offset = child.offset_placed_by(id));
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_sliver_mut() else {
@@ -1670,17 +1686,25 @@ fn layout_sliver_subtree_borrowed_impl(
 
         let cb_owned = move |child_id: RenderId,
                              child_constraints: SliverConstraints|
-              -> crate::error::RenderResult<(SliverGeometry, bool)> {
+              -> crate::error::RenderResult<(
+            SliverGeometry,
+            Option<SliverConstraints>,
+        )> {
             let served = arena
                 .layout_poison
                 .serves_stand_in(child_id, child_constraints.into());
             match layout_sliver_subtree_borrowed(arena, child_id, child_constraints) {
-                Ok(geometry) if served => Ok((geometry, true)),
+                Ok(geometry) if served => {
+                    let committed = arena.lease.enter(child_id).ok().and_then(|entered| {
+                        entered.node().as_sliver()?.state().constraints().copied()
+                    });
+                    Ok((geometry, committed))
+                }
                 outcome => outcomes.settle(
                     child_id,
                     Some(child_constraints.into()),
-                    outcome.map(|geometry| (geometry, false)),
-                    (SliverGeometry::ZERO, false),
+                    outcome.map(|geometry| (geometry, None)),
+                    (SliverGeometry::ZERO, None),
                     "layout_dirty_root: sliver descendant layout failed; \
                      returning SliverGeometry::ZERO to caller's perform_layout. \
                      The failure is recorded against the child's retry \
@@ -1741,7 +1765,6 @@ fn layout_sliver_subtree_borrowed_impl(
         let mut ctx = crate::protocol::DriverSliverLayoutContext::new(
             constraints,
             &mut child_states,
-            &child_ids,
             cb_ref,
             box_cb_ref,
             box_intrinsic_cb_ref,

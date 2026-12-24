@@ -41,6 +41,7 @@ impl PipelineOwner {
         // The wake goes out on every exit, an error or a panic included. When
         // the pass already failed, that failure is the first one: a wake that
         // panics after it is discarded (ADR-0281 §2).
+        let has_work = self.scheduler.has_layout_work();
         let mut paint_queued = false;
         #[expect(
             clippy::disallowed_methods,
@@ -49,6 +50,10 @@ impl PipelineOwner {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.run_layout_batches(&mut paint_queued)
         }));
+        if has_work {
+            self.layout_buffers.end_pass();
+            self.transform_paths.end_pass();
+        }
         if paint_queued {
             if matches!(outcome, Ok(Ok(()))) {
                 self.scheduler.notify_visual_update();

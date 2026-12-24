@@ -19,7 +19,7 @@ use crate::{
     parent_data::ParentData,
     pipeline::{PipelineOwner, TextSource},
     protocol::{BoxProtocol, SliverProtocol},
-    storage::{ChildrenUpdate, RenderNode, RenderTree},
+    storage::{ChildrenUpdate, RenderTree},
     traits::RenderObject,
 };
 
@@ -110,8 +110,9 @@ pub fn append_unlinked_child(tree: &mut impl RawTree, parent: RenderId, child: R
 }
 
 /// Removes the node at `id` alone, unlinking it from its parent's list and
-/// leaving its children in the slab; returns it for the caller to drop.
-pub fn remove_shallow(tree: &mut impl RawTree, id: RenderId) -> Option<RenderNode> {
+/// leaving its children in the slab; returns what its destructors run on, for the
+/// caller to drop.
+pub fn remove_shallow<T: RawTree>(tree: &mut T, id: RenderId) -> Option<impl Sized + use<T>> {
     tree.raw_tree().remove_shallow(id)
 }
 

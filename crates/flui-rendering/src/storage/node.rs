@@ -1004,3 +1004,36 @@ impl CheckedOutObject {
         }
     }
 }
+
+/// What a node leaves behind when it goes out of the tree: the render object
+/// and any parent data, the values whose destructors are the application's
+/// code. They drop in this order, once the caller's own records are in order;
+/// the rest of the node went with its slot.
+#[must_use = "dropping it runs the application's destructors"]
+pub(crate) struct RemovedNode {
+    #[expect(dead_code, reason = "held for its destructor")]
+    object: Option<CheckedOutObject>,
+    #[expect(dead_code, reason = "held for its destructor")]
+    parent_data: Option<Box<dyn crate::parent_data::ParentData>>,
+}
+
+impl std::fmt::Debug for RemovedNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemovedNode").finish_non_exhaustive()
+    }
+}
+
+impl RenderNode {
+    /// Takes out what must outlive the node's slot, which leaves nothing in
+    /// the node whose destructor is not this crate's own.
+    pub(super) fn take_remains(&mut self) -> RemovedNode {
+        let object = match self {
+            Self::Box(entry) => entry.take_render_object().map(CheckedOutObject::Box),
+            Self::Sliver(entry) => entry.take_render_object().map(CheckedOutObject::Sliver),
+        };
+        RemovedNode {
+            object,
+            parent_data: self.take_parent_data(),
+        }
+    }
+}
