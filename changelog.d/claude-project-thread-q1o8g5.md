@@ -64,3 +64,5 @@
 - **`flui-rendering`**: a viewport is not laid out a second time by the extents it has just reported.
 - **`flui-rendering`**: the place of a widget below a render object whose paint panicked is not
   asked of that object again: `PipelineOwner::transform_to` answers `None` through it.
+- **`flui-rendering`**: a child whose layout failed under new constraints is laid out again when the
+  former ones come back, not served the layout from before the failure.

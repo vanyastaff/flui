@@ -190,11 +190,12 @@ pub(crate) fn cross_protocol_layout_sliver_child_on_box_child_returns_zero_and_p
 /// What a sliver child answers of its last layout.
 type Settled = Option<(SliverConstraints, SliverGeometry)>;
 
-/// Asks for its sliver child's last layout before it lays the child out, which it does only
-/// without an answer, and records both answers of each pass.
+/// Asks for its sliver child's last layout before it lays the child out, which it does unless the
+/// answer is for the constraints it offers, and records both answers of each pass.
 #[derive(Debug)]
 struct AsksBeforeLayout {
     answers: Rc<RefCell<Vec<[Settled; 2]>>>,
+    offered: Rc<Cell<SliverConstraints>>,
 }
 
 impl flui_foundation::inspect::Inspect for AsksBeforeLayout {
@@ -214,8 +215,9 @@ impl RenderBox for AsksBeforeLayout {
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
         let before = ctx.settled_sliver_child(0);
-        if before.is_none() {
-            ctx.layout_sliver_child(0, make_sliver_constraints())?;
+        let offered = self.offered.get();
+        if before.is_none_or(|(constraints, _)| constraints != offered) {
+            ctx.layout_sliver_child(0, offered)?;
         }
         let after = ctx.settled_sliver_child(0);
         self.answers.borrow_mut().push([before, after]);
@@ -228,9 +230,11 @@ impl RenderBox for AsksBeforeLayout {
 #[test]
 fn a_sliver_child_answers_with_its_last_layout_until_it_owes_another() {
     let answers = Rc::default();
+    let offered = Rc::new(Cell::new(make_sliver_constraints()));
     let mut owner = fresh_layout_pipeline();
     let root = owner.set_root_render_object(Box::new(AsksBeforeLayout {
         answers: Rc::clone(&answers),
+        offered: Rc::clone(&offered),
     }));
     let sliver = owner
         .insert_child_render_object(root, Box::new(RenderSliverToBoxAdapter::new()))
@@ -286,18 +290,20 @@ impl RenderSliver for Breaks {
     }
 }
 
-/// A child whose own layout failed holds the geometry of an older one, and owes no layout until
-/// something changes. It does not answer with that geometry: the parent lays it out, and so
-/// learns that its own pass stands on a stand-in.
+/// A clean child that fails under new constraints still holds its older layout, but does not answer
+/// with it, not under the former constraints either: what is below it may have followed the failed
+/// layout.
 #[test]
 fn a_sliver_child_whose_layout_failed_does_not_answer_with_an_older_one() {
     let answers = Rc::default();
+    let offered = Rc::new(Cell::new(make_sliver_constraints()));
     let broken = Rc::new(Cell::new(false));
     let mut owner = fresh_layout_pipeline();
     let root = owner.set_root_render_object(Box::new(AsksBeforeLayout {
         answers: Rc::clone(&answers),
+        offered: Rc::clone(&offered),
     }));
-    let sliver = owner
+    owner
         .insert_child_render_object(
             root,
             Box::new(Breaks {
@@ -318,9 +324,13 @@ fn a_sliver_child_whose_layout_failed_does_not_answer_with_an_older_one() {
     assert!(healthy.is_some());
 
     broken.set(true);
-    assert_eq!(pass(&[root, sliver]), [None, None], "the layout failed");
-    assert_eq!(pass(&[root]), [None, None], "and stays failed");
+    offered.set(SliverConstraints {
+        cross_axis_extent: 200.0,
+        ..make_sliver_constraints()
+    });
+    assert_eq!(pass(&[root]), [healthy, None], "the new layout failed");
 
     broken.set(false);
-    assert_eq!(pass(&[root, sliver]), [None, healthy], "it is repaired");
+    offered.set(make_sliver_constraints());
+    assert_eq!(pass(&[root]), [None, healthy], "the child lays out again");
 }

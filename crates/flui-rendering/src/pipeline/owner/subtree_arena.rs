@@ -1073,7 +1073,7 @@ fn layout_subtree_borrowed_impl(
     }
 
     let (
-        needs_layout_flag,
+        owes_layout,
         cached_geometry,
         constraints_match,
         has_cached_constraints,
@@ -1089,7 +1089,8 @@ fn layout_subtree_borrowed_impl(
                 constraints_protocol: "Box",
             });
         };
-        let needs_layout_flag = entry.needs_layout();
+        // Neither a marked node nor one whose last layout did not commit may serve what it holds.
+        let owes_layout = entry.needs_layout() || entry.state().layout_uncommitted();
         // Snapshot the cached geometry for the short-circuit check below;
         // no allocation — `Size` is `Copy`.
         // Split deliberately, not folded into one `Option`: a clean node
@@ -1111,7 +1112,7 @@ fn layout_subtree_borrowed_impl(
             };
         let has_cached_constraints = entry.state().constraints().is_some();
         let cached_geometry: Option<flui_foundation::geometry::Size> =
-            if needs_layout_flag || !constraints_match {
+            if owes_layout || !constraints_match {
                 None
             } else {
                 entry.state().geometry()
@@ -1122,12 +1123,13 @@ fn layout_subtree_borrowed_impl(
         // is not clean (ADR-0304 §2).
         if cached_geometry.is_none() {
             entry.state().flags().mark_laid_out_since_paint();
+            entry.state().flags().mark_layout_started();
         }
         // Read here, beside the other reads, so the record below costs a
         // branch rather than another node read.
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         (
-            needs_layout_flag,
+            owes_layout,
             cached_geometry,
             constraints_match,
             has_cached_constraints,
@@ -1136,10 +1138,10 @@ fn layout_subtree_borrowed_impl(
             is_repaint_boundary,
         )
     };
-    // Short-circuit clean children: if NEEDS_LAYOUT is not set AND
+    // Short-circuit clean children: if no layout is owed AND
     // constraints match the cached value, skip layout entirely (early
     // return before recursing).
-    if !needs_layout_flag {
+    if !owes_layout {
         if let Some(geometry) = cached_geometry {
             // Serving a cache built by a degraded pass is itself a
             // degradation: the broken descendant is never walked on a cache
@@ -1296,11 +1298,9 @@ fn layout_subtree_borrowed_impl(
         let settled_sliver_owned = move |child_id: RenderId| {
             let entered = arena.lease.enter(child_id).ok()?;
             let sliver = entered.node().as_sliver()?;
-            // The last layout of a poisoned child failed: the geometry it holds is older, and the
-            // walk that serves it as a stand-in counts the degradation.
             if sliver.needs_layout()
                 || sliver.state().geometry_degraded()
-                || arena.layout_poison.is_poisoned(child_id)
+                || sliver.state().layout_uncommitted()
             {
                 return None;
             }
@@ -1402,7 +1402,7 @@ fn layout_subtree_borrowed_impl(
         // it for healthy.
         entry
             .state()
-            .set_geometry_degraded(arena.degradation_count() > events_before);
+            .record_committed_layout(arena.degradation_count() > events_before);
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 
@@ -1640,6 +1640,7 @@ fn layout_sliver_subtree_borrowed_impl(
         // A sliver reached here lays out (see below), which the paint that
         // follows reads: its paint is not clean (ADR-0304 §2).
         entry.state().flags().mark_laid_out_since_paint();
+        entry.state().flags().mark_layout_started();
         (child_states, node_protocol, is_repaint_boundary)
     };
 
@@ -1814,7 +1815,7 @@ fn layout_sliver_subtree_borrowed_impl(
         // See the box twin.
         entry
             .state()
-            .set_geometry_degraded(arena.degradation_count() > events_before);
+            .record_committed_layout(arena.degradation_count() > events_before);
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 
