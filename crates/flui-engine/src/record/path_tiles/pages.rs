@@ -1,5 +1,5 @@
 //! Where the tiles of cached paths live on the GPU: pages of pieces, of
-//! vertices and of indices ([`gpu_pages`](crate::record::gpu_pages)).
+//! vertices and of indices ([`crate::record::gpu_pages`]).
 
 use std::ops::Range;
 

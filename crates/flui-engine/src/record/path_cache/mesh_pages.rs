@@ -1,5 +1,5 @@
 //! Where the triangles of cached paths live on the GPU: pages of positions and of indices
-//! ([`gpu_pages`](crate::record::gpu_pages)), so that the draws of many small shapes bind one pair of
+//! ([`crate::record::gpu_pages`]), so that the draws of many small shapes bind one pair of
 //! buffers.
 
 use std::ops::Range;

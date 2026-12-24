@@ -84,7 +84,7 @@ passes and zero depth traffic on passes that draw only fills and idempotent stro
   WebGL2, with an exact byte size in `ADR-0461`'s `MemoryLedger`, atomic `(colour, depth)`
   admission, and graceful pass downgrade when the ledger's hard limit refuses the attachment.
 - **Immutable cached vertices:** kept chunk recordings (`record/cache/splice.rs`) and `ADR-0466`'s
-  GPU-resident `ResidentMesh` buffers splice and draw at any position in a pass without rewriting
+  meshes kept on the GPU (ADR-0466) splice and draw at any position in a pass without rewriting
   vertex coordinates or invalidating cached meshes.
 - **Zero warm-frame pipeline builds:** background warmup (`ADR-0456`) warms the closed built-in
   `StrokeDepth::Present` key space and registered stroked-mesh fragment programs over existing

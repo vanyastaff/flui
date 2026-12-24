@@ -177,7 +177,7 @@ pub(crate) enum PageGpu {
 #[derive(Debug)]
 struct Page {
     spans: Spans,
-    /// Made by the first [`TilePages::prepare`] after the page's first
+    /// Made by the first [`Shelf::prepare`] after the page's first
     /// placement.
     gpu: Option<PageGpu>,
     /// The bytes of each span placed since the last upload, by where the span
