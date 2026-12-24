@@ -34,24 +34,31 @@ pub(super) struct Bench {
     queue: Arc<wgpu::Queue>,
     pub(super) painter: FramePainter,
     texture: wgpu::Texture,
+    size: u32,
 }
 
 impl Bench {
     pub(super) fn new(label: &str) -> Option<Self> {
+        Self::of_size(label, SIZE)
+    }
+
+    /// A bench whose target is `size` pixels a side.
+    pub(super) fn of_size(label: &str, size: u32) -> Option<Self> {
         let (device, queue) = try_test_device_and_queue(label)?;
         let (texture, _view) =
-            crate::tests::support::create_sampleable_target(&device, label, SIZE, SIZE, FORMAT);
+            crate::tests::support::create_sampleable_target(&device, label, size, size, FORMAT);
         let painter = FramePainter::with_shared_device(
             Arc::clone(&device),
             Arc::clone(&queue),
             FORMAT,
-            (SIZE, SIZE),
+            (size, size),
         );
         Some(Self {
             device,
             queue,
             painter,
             texture,
+            size,
         })
     }
 
@@ -77,7 +84,13 @@ impl Bench {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.painter.finish_frame();
         rendered?;
-        let pixels = readback_pixels(&self.device, &self.queue, &self.texture, SIZE, SIZE);
+        let pixels = readback_pixels(
+            &self.device,
+            &self.queue,
+            &self.texture,
+            self.size,
+            self.size,
+        );
         Ok((work, pixels))
     }
 

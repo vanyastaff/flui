@@ -303,3 +303,62 @@ fn a_partial_frame_draws_its_fills_as_the_image_was_drawn() {
         assert!(after == whole, "{copies} copies: the redrawn part changed");
     }
 }
+
+/// A layer opens passes on a target of its own, so the fills of two layers
+/// are weighed against two passes: what is past the bound for one is not for
+/// both.
+#[test]
+fn the_fills_of_each_layer_are_priced_by_a_pass_of_its_own() {
+    const STARS: u32 = 100;
+    let Some(mut bench) = Bench::of_size("fills priced by layer", 1024) else {
+        return;
+    };
+    bench.painter.edge_policy_mut().shape = crate::replay::edge_rects::EdgeShape::Whole;
+    let star = star(40, 16.0, 16.0, 14.0);
+    let half = |painter: &mut FramePainter, left: f64| {
+        for at in 0..STARS {
+            painter.save();
+            painter.translate(Offset::new(
+                left + f64::from(at % 10) * 100.0,
+                f64::from(at / 10) * 100.0,
+            ));
+            painter.draw_path(&star, &Paint::fill(Color::WHITE));
+            painter.restore();
+        }
+    };
+    let (together, _) = bench.frame(|painter| {
+        half(painter, 0.0);
+        half(painter, 50.0);
+    });
+    assert_eq!(together.multisample_passes, 1, "{together:?}");
+    let (apart, _) = bench.frame(|painter| {
+        for left in [0.0, 50.0] {
+            painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 128)));
+            half(painter, left);
+            painter.restore_layer();
+        }
+    });
+    assert_eq!(apart.multisample_passes, 0, "{apart:?}");
+}
+
+/// A frame past the bound whose triangles the ledger has no room for draws its
+/// tiles, and does not place every copy on the CPU.
+#[test]
+fn triangles_there_is_no_memory_for_leave_the_frame_its_tiles() {
+    let Some(mut bench) = Bench::new("triangles refused by the ledger") else {
+        return;
+    };
+    // The sheets of the tiles are on the GPU after this frame.
+    let _ = bench.frame(|painter| draw(painter, FEW, false));
+    let (work, _) = bench.frame(|painter| {
+        draw(painter, MANY, false);
+        painter.memory_mut().set_explicit_budget(Some(1024));
+    });
+    assert_eq!(work.multisample_passes, 0, "{work:?}");
+    assert_eq!(work.uploaded_bytes, u64::from(MANY) * 40);
+    assert_eq!(bench.painter.batcher.path_cache.resident_count(), 0);
+
+    bench.painter.memory_mut().set_explicit_budget(None);
+    let (work, _) = bench.frame(|painter| draw(painter, MANY, false));
+    assert_eq!(work.multisample_passes, 1, "{work:?}");
+}

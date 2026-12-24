@@ -906,14 +906,20 @@ impl FramePainter {
             self.surface_format,
             self.device.features(),
         );
-        let fills = match follow {
-            _ if !four_samples => FillRoute::Tiles,
-            Some(FillRoute::Tiles) => FillRoute::Tiles,
-            Some(FillRoute::Triangles) => self.batcher.draw_fills_from_triangles(&mut items),
-            None => self
-                .batcher
-                .settle_fills(&mut items, self.size, self.replay.edge_policy()),
+        let route = if four_samples {
+            follow
+        } else {
+            Some(FillRoute::Tiles)
         };
+        let (fills, triangles_uploaded) = self.batcher.settle_fills(
+            &mut items,
+            route,
+            self.size,
+            self.replay.edge_policy(),
+            &self.device,
+            &mut self.resources.memory,
+        );
+        encoder.count_uploaded_bytes(triangles_uploaded);
         self.fills_drawn = follow.unwrap_or(fills);
         self.segment_pool.join_runs(&mut items);
 

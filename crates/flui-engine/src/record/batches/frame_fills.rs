@@ -13,13 +13,14 @@ use rustc_hash::FxHashMap;
 
 use super::{DrawBatcher, for_each_segment};
 use crate::{
+    pixel_space::AttachmentOrigin,
     record::{
         command_ir::{DrawItem, DrawSegment},
         ink::PixelBox,
         path_cache::RESIDENT_MESH_VERTICES,
     },
-    replay::edge_rects::EdgePolicy,
-    resources::{generation::Generation, recency::EntryId},
+    replay::{GpuReplay, edge_rects::EdgePolicy},
+    resources::{generation::Generation, memory::MemoryLedger, recency::EntryId},
 };
 
 /// The pixels of a four-sample pass that cost what a piece in the tiles does.
@@ -44,8 +45,10 @@ pub(crate) enum FillRoute {
     Triangles,
 }
 
-/// The fills of one target: what their tiles cost, and where they lie.
+/// The fills of one target, whose first pixel is at `origin` in the pixels its
+/// draws are recorded in: what their tiles cost, and where they lie.
 struct Fills {
+    origin: AttachmentOrigin,
     size: (u32, u32),
     /// The pieces the tiles list, once for each copy, a copy counted by the
     /// part of its box that is drawn.
@@ -55,19 +58,41 @@ struct Fills {
 }
 
 impl Fills {
-    const fn on(size: (u32, u32)) -> Self {
+    const fn on(origin: AttachmentOrigin, size: (u32, u32)) -> Self {
         Self {
+            origin,
             size,
             pieces: 0.0,
             reached: PixelBox::EMPTY,
         }
     }
+
+    /// The pixels of the target.
+    fn target(&self) -> PixelBox {
+        PixelBox::of_size(self.size).offset(self.origin.x as f32, self.origin.y as f32)
+    }
+
+    /// The pieces that cost what the four-sample pass of these fills would.
+    fn pass_in_pieces(&self, policy: EdgePolicy) -> f64 {
+        let reached = self
+            .reached
+            .offset(-self.origin.x as f32, -self.origin.y as f32);
+        policy.price(reached, self.size) / PIXELS_A_PIECE
+    }
+}
+
+/// What the fills of a frame cost each way, in pieces.
+#[derive(Default)]
+struct Costs {
+    tiles: f64,
+    passes: f64,
 }
 
 impl DrawBatcher {
-    /// Leaves the fills of `items` as tiles, or has them drawn from triangles
-    /// where that costs less for a frame of `size` pixels, whose passes are
-    /// priced by `policy`; answers which.
+    /// Leaves the fills of `items` as tiles, or has them drawn from triangles:
+    /// by `route` where the caller names one, else by what costs less for a
+    /// frame of `size` pixels whose passes are priced by `policy`. Answers which,
+    /// and the bytes uploaded for it.
     ///
     /// Runs once the frame is recorded and before its runs are joined, so that
     /// a fill drawn from triangles joins the other meshes. The recordings kept
@@ -76,45 +101,69 @@ impl DrawBatcher {
     pub(crate) fn settle_fills(
         &mut self,
         items: &mut [DrawItem],
+        route: Option<FillRoute>,
+        size: (u32, u32),
+        policy: EdgePolicy,
+        device: &wgpu::Device,
+        ledger: &mut MemoryLedger,
+    ) -> (FillRoute, u64) {
+        match route.unwrap_or_else(|| self.cheaper_route(items, size, policy)) {
+            FillRoute::Tiles => (FillRoute::Tiles, 0),
+            FillRoute::Triangles => self.draw_fills_from_triangles(items, device, ledger),
+        }
+    }
+
+    fn cheaper_route(
+        &self,
+        items: &mut [DrawItem],
         size: (u32, u32),
         policy: EdgePolicy,
     ) -> FillRoute {
-        let mut root = Fills::on(size);
-        let mut most = 0.0;
-        let mut listed = 0.0;
-        self.weigh(items, &mut root, &mut |fills| {
-            most += policy.price(fills.reached, fills.size) / PIXELS_A_PIECE;
-            listed += fills.pieces;
-        });
-        most += policy.price(root.reached, size) / PIXELS_A_PIECE;
-        listed += root.pieces;
-        if listed > most.max(PIECES_AT_LEAST) {
-            self.draw_fills_from_triangles(items)
+        let mut costs = Costs::default();
+        let root = Fills::on(AttachmentOrigin::ROOT, size);
+        self.weigh_target(items, None, root, policy, &mut costs);
+        if costs.tiles > costs.passes.max(PIECES_AT_LEAST) {
+            FillRoute::Triangles
         } else {
             FillRoute::Tiles
         }
     }
 
-    /// Adds the fills of `items` to those of their target, and hands `apart`
-    /// the fills of each 3D surface among them, which is a target of its own.
-    fn weigh(&self, items: &mut [DrawItem], target: &mut Fills, apart: &mut impl FnMut(&Fills)) {
+    /// Adds to `costs` what the fills of `items` and `last`, which are drawn on
+    /// the target of `fills`, cost, and those of the targets drawn into it: a
+    /// layer, a filter's input and a surface of a 3D scene each open passes of
+    /// their own.
+    fn weigh_target(
+        &self,
+        items: &mut [DrawItem],
+        last: Option<&DrawSegment>,
+        mut fills: Fills,
+        policy: EdgePolicy,
+        costs: &mut Costs,
+    ) {
         for item in items {
             match item {
-                DrawItem::Segment(segment) => self.weigh_segment(segment, target),
+                DrawItem::Segment(segment) => self.weigh_segment(segment, &mut fills),
                 DrawItem::OpacityLayer(layer) => {
-                    self.weigh(&mut layer.items, target, apart);
-                    self.weigh_segment(&layer.final_segment, target);
+                    let Some((origin, size)) =
+                        GpuReplay::tight_attachment_bounds(layer.bounds, fills.origin, fills.size)
+                    else {
+                        continue;
+                    };
+                    let last = Some(&*layer.final_segment);
+                    let target = Fills::on(origin, size);
+                    self.weigh_target(&mut layer.items, last, target, policy, costs);
                 }
                 DrawItem::Filter(op) => {
-                    self.weigh(&mut op.items, target, apart);
-                    self.weigh_segment(&op.input, target);
+                    let target = Fills::on(op.fb_origin, op.fb_dim);
+                    self.weigh_target(&mut op.items, Some(&op.input), target, policy, costs);
                 }
                 DrawItem::Spatial(op) => {
                     for surface in op.payload.surfaces_mut() {
-                        let mut fills = Fills::on((surface.width, surface.height));
-                        self.weigh(&mut surface.items, &mut fills, apart);
-                        self.weigh_segment(&surface.final_segment, &mut fills);
-                        apart(&fills);
+                        let size = (surface.width, surface.height);
+                        let target = Fills::on(AttachmentOrigin::ROOT, size);
+                        let last = Some(&*surface.final_segment);
+                        self.weigh_target(&mut surface.items, last, target, policy, costs);
                     }
                 }
                 DrawItem::AdvancedShape(_)
@@ -123,25 +172,37 @@ impl DrawBatcher {
                 | DrawItem::ShaderFill(_) => {}
             }
         }
+        if let Some(last) = last {
+            self.weigh_segment(last, &mut fills);
+        }
+        costs.tiles += fills.pieces;
+        costs.passes += fills.pass_in_pieces(policy);
     }
 
-    fn weigh_segment(&self, segment: &DrawSegment, target: &mut Fills) {
+    fn weigh_segment(&self, segment: &DrawSegment, fills: &mut Fills) {
+        let target = fills.target();
         for batch in segment.tile_batches() {
             let pieces = f64::from(self.path_cache.tile_pieces(batch.slot, batch.generation));
-            segment.visit_copies_on(batch, target.size, &mut |drawn, share| {
-                target.pieces += pieces * share;
-                target.reached = target.reached.union(drawn);
+            segment.visit_copies_on(batch, target, &mut |drawn, share| {
+                fills.pieces += pieces * share;
+                fills.reached = fills.reached.union(drawn);
             });
         }
     }
 
     /// Has every tile of `items` drawn from the triangles of its fill, unless
-    /// one of them has none: a frame draws its fills one way.
+    /// one of them has none or the ledger has no room for them: a frame draws
+    /// its fills one way. Answers the way, and the bytes uploaded.
     ///
     /// A fill whose copies come to [`RESIDENT_MESH_VERTICES`] is drawn by
     /// instance from the GPU at once. What is left is placed on the CPU in this
     /// frame, less than that many vertices for each entry of the cache.
-    pub(crate) fn draw_fills_from_triangles(&mut self, items: &mut [DrawItem]) -> FillRoute {
+    fn draw_fills_from_triangles(
+        &mut self,
+        items: &mut [DrawItem],
+        device: &wgpu::Device,
+        ledger: &mut MemoryLedger,
+    ) -> (FillRoute, u64) {
         let mut copies: FxHashMap<(EntryId, Generation), usize> = FxHashMap::default();
         for_each_segment(items, &mut |segment| {
             for batch in segment.tile_batches() {
@@ -149,18 +210,28 @@ impl DrawBatcher {
                     batch.instance_count as usize;
             }
         });
-        for (&(slot, generation), &copies) in &copies {
+        let mut by_instance = Vec::new();
+        for ((slot, generation), copies) in copies {
             let Some(vertices) =
                 self.path_cache
                     .cut_tile_mesh(slot, generation, &mut self.tessellator)
             else {
-                return FillRoute::Tiles;
+                return (FillRoute::Tiles, 0);
             };
             if vertices.saturating_mul(copies) >= RESIDENT_MESH_VERTICES {
-                self.path_cache.keep_tile_mesh_on_gpu(slot);
+                by_instance.push((slot, generation));
             }
         }
+        for &(slot, _) in &by_instance {
+            self.path_cache.keep_tile_mesh_on_gpu(slot);
+        }
+        let uploaded = self.path_cache.prepare_resident_meshes(device, ledger);
+        let on_gpu =
+            |&(slot, generation)| self.path_cache.resident_mesh(slot, generation).is_some();
+        if !by_instance.iter().all(on_gpu) {
+            return (FillRoute::Tiles, uploaded);
+        }
         for_each_segment(items, &mut |segment| segment.draw_tiles_as_meshes());
-        FillRoute::Triangles
+        (FillRoute::Triangles, uploaded)
     }
 }

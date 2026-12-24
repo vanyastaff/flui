@@ -75,8 +75,9 @@ The bound is one piece for each twenty pixels (`PIXELS_A_PIECE`, `record/batches
 The pixels are those ADR-0482 prices a pass at: the rect around all the fills where its cost is below
 the target's, else the whole target (`EdgePolicy::price`). So the fills of one dense paragraph are
 compared with a pass over the paragraph on a GPU that shares the system's memory, and with a pass over
-the window on one whose passes are dear. A 3D surface is a target of its own, and its bound is added
-to the window's.
+the window on one whose passes are dear. A layer, a filter's input and a surface of a 3D scene are
+targets of their own and would each open a pass, so each is priced by its own fills and size, and the
+bound of the frame is the sum.
 
 A frame whose tiles list at most 16,384 pieces draws tiles whatever the pass would cost
 (`PIECES_AT_LEAST`): that is 0.2 ms on the UHD 770, which 256 levels at an edge in place of five are
@@ -99,10 +100,13 @@ take the rounding of a far one that was drawn first. They are flattened for the 
 entry's octave, so each scale of it has a finer curve than its own mesh would have. A fill whose copies
 come to 256 vertices is drawn by instance from the GPU at once, without the wait of ADR-0466; what is
 left is placed on the CPU, less than 256 vertices for each entry, and neighbours of it are one draw. The
-sheets of the tiles are not asked for in such a frame.
+sheets of the tiles are not asked for in such a frame: what waits for them is counted as memory the
+cache holds, and goes with its entry.
 
-The step is all or nothing. A frame with a fill whose triangles cannot be had, a path `lyon` fails on,
-stays tiles, and so does every frame of a target or a device that has no four samples.
+The step is all or nothing. A frame stays tiles when `lyon` fails on one of its fills, when the memory
+ledger refuses a mesh that is to be drawn by instance, and when the device has no four samples for the
+format of its target. A pass that is refused its attachment later, at replay, draws these triangles at
+one sample, as it draws a stroke (ADR-0454).
 
 A kept recording was taken before that step, so it holds tiles, and each frame it is spliced into
 decides for itself.
@@ -149,7 +153,11 @@ capacity of the largest sheet, and cutting stops there.
   bound, 256 copies of one shape and 40 shapes drawn once in two draws, and
   `a_copy_near_the_origin_is_not_drawn_from_a_far_ones_rounding` the space of §2.
 - `a_fill_out_of_sight_does_not_count` holds the count of §1, and
-  `a_pass_costs_the_rect_around_its_edges_or_its_target` (`src/replay/edge_rects.rs`) its price.
+  `a_pass_costs_the_rect_around_its_edges_or_its_target` (`src/replay/edge_rects.rs`) its price, and
+  `the_fills_of_each_layer_are_priced_by_a_pass_of_its_own` the sum over targets.
+- `triangles_there_is_no_memory_for_leave_the_frame_its_tiles` holds the refusal of §2, and
+  `bytes_no_frame_uploads_are_held_only_while_their_path_is` (`src/record/path_tiles/pages.rs`) what
+  waits for the sheets.
 - `a_kept_recording_in_a_layer_is_settled_in_every_frame` holds §2 for a layer's fills and a recording
   kept over five frames.
 - `a_partial_frame_draws_its_fills_as_the_image_was_drawn` redraws a part of a window's retained image
