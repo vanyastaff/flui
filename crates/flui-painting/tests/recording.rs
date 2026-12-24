@@ -2646,6 +2646,40 @@ fn two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints() {
     );
 }
 
+/// Whether a fill shares its edges with the fills beside it reaches a draw's
+/// fingerprint: the two are drawn by different routes, so a recording kept
+/// for one is not the other's. The builder and the paint set the same field.
+///
+/// Red-check: drop `self.bool(*shares_edges)` from `fingerprint.rs` and the
+/// fingerprints match.
+#[test]
+fn two_fills_that_differ_in_sharing_their_edges_have_distinct_fingerprints() {
+    use flui_painting::paint::PaintBuilder;
+
+    let record = |paint: &Paint| {
+        let mut path = Path::new();
+        path.move_to(Point::new(2.0, 3.0));
+        path.line_to(Point::new(40.0, 9.0));
+        path.line_to(Point::new(11.0, 30.0));
+        path.close();
+        let mut canvas = Canvas::new();
+        canvas.draw_path(&path, paint);
+        canvas.finish().fingerprint()
+    };
+    let alone = Paint::fill(Color::RED);
+    let shared = Paint::fill(Color::RED).with_shared_edges(true);
+    assert!(!alone.shares_edges && shared.shares_edges);
+    assert_eq!(record(&alone), record(&Paint::fill(Color::RED)));
+    assert_ne!(record(&alone), record(&shared));
+    assert_eq!(
+        PaintBuilder::new()
+            .color(Color::RED)
+            .shares_edges(true)
+            .build(),
+        shared
+    );
+}
+
 #[test]
 fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
     use flui_painting::paint::{BlurStyle, MaskFilter};

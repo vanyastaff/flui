@@ -86,6 +86,7 @@ mod morphology_filter;
 mod path_coverage_readback;
 #[cfg(feature = "testing")]
 mod path_shadow_readback;
+mod path_tiles_readback;
 #[cfg(feature = "testing")]
 mod projective_layer_readback;
 #[cfg(feature = "testing")]

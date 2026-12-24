@@ -60,6 +60,7 @@ const FARTHEST: f64 = (1 << 20) as f64;
 /// A width below which a piece counts as upright in [`segment_area`], in
 /// pixel boxes: narrower, and the quotient of two rounded differences says
 /// less than the piece's middle does.
+#[cfg(test)]
 const UPRIGHT: f32 = 1e-3;
 
 /// A straight piece of a closed contour in tile space, in the direction the
@@ -81,6 +82,7 @@ pub(crate) struct TileSegment {
 
 /// The bits of [`TileVertex::pieces`] that say where a tile's pieces start
 /// in the sheet of its page.
+#[cfg(test)]
 const FIRST_BITS: u32 = (1 << 28) - 1;
 
 /// Set in [`TileVertex::pieces`] at the two right corners of a tile.
@@ -140,6 +142,7 @@ impl TileVertex {
     }
 
     /// Where the pieces of the vertex's tile start.
+    #[cfg(test)]
     pub(crate) fn first(self) -> u32 {
         self.pieces & FIRST_BITS
     }
@@ -150,12 +153,14 @@ impl TileVertex {
     }
 
     /// The winding of the top left corner of the reach of the vertex's tile.
+    #[cfg(test)]
     pub(crate) fn winding(self) -> i32 {
         self.count_and_winding.cast_signed() >> 16
     }
 
     /// The vertex from the top left corner of its tile's reach, as the
     /// vertex stage of `path_tiles.wgsl` works it out.
+    #[cfg(test)]
     pub(crate) fn in_reach(self) -> [f32; 2] {
         let side = |bit: u32| {
             REACH as f32
@@ -653,6 +658,7 @@ impl TileBinner {
 /// is: in tile units, from the top left corner of the tile's reach.
 /// `segmentArea` of `path_tiles.wgsl` is this function, operation for
 /// operation.
+#[cfg(test)]
 pub(crate) fn segment_area(segment: TileSegment, at: [f32; 2], half: [f32; 2]) -> f32 {
     // The box becomes the unit square.
     let unit = |point: [f32; 2]| {
@@ -687,6 +693,7 @@ pub(crate) fn segment_area(segment: TileSegment, at: [f32; 2], half: [f32; 2]) -
 
 /// The share of a pixel's box a fill covers, from the pieces of its tile and
 /// the winding of the tile's corner.
+#[cfg(test)]
 pub(crate) fn coverage(
     segments: &[TileSegment],
     winding: i32,
@@ -833,6 +840,42 @@ mod tests {
         }))
     }
 
+    /// What `path_tiles.wgsl` gives its constant `name`.
+    fn shader_constant(name: &str) -> &'static str {
+        include_str!("../shaders/path_tiles.wgsl")
+            .lines()
+            .find_map(|line| {
+                let (declared, value) = line.strip_prefix("const ")?.split_once(" = ")?;
+                (declared.split(':').next() == Some(name)).then(|| value.trim_end_matches(';'))
+            })
+            .unwrap_or_else(|| panic!("`path_tiles.wgsl` declares no constant `{name}`"))
+    }
+
+    /// The shader reads what the binner wrote: the side of a tile and its
+    /// reach, the box of a pixel, the bits of a vertex and the width of a
+    /// sheet are the same numbers in both.
+    #[test]
+    fn the_shader_and_the_binner_hold_the_same_constants() {
+        let float = |name| shader_constant(name).parse::<f64>().expect("a number");
+        let bits = |name| {
+            let value = shader_constant(name).trim_end_matches('u');
+            match value.strip_prefix("0x") {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => value.parse(),
+            }
+            .expect("an unsigned number")
+        };
+        assert_eq!(float("TILE"), TILE);
+        assert_eq!(float("REACH"), REACH);
+        assert_eq!(float("MAX_HALF_BOX"), f64::from(MAX_HALF_BOX));
+        assert_eq!(float("UPRIGHT") as f32, UPRIGHT);
+        assert_eq!(bits("FIRST_BITS"), FIRST_BITS);
+        assert_eq!(1 << bits("RIGHT_SHIFT"), RIGHT);
+        assert_eq!(1 << bits("BOTTOM_SHIFT"), BOTTOM);
+        assert_eq!(bits("EVEN_ODD"), EVEN_ODD);
+        assert_eq!(1 << bits("SHEET_WIDTH_SHIFT"), pages::SHEET_WIDTH);
+        assert_eq!(bits("SHEET_WIDTH_MASK"), pages::SHEET_WIDTH - 1);
+    }
     #[test]
     fn a_tile_adds_up_to_what_every_edge_of_the_path_does() {
         let mut numbers = Numbers(7);
