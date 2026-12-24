@@ -779,24 +779,23 @@ mod blend_logic {
             })
         };
         for &mode in flui_painting::testing::EVERY_BLEND_MODE {
-            match SourceFactor::of(mode) {
-                Some(factor) => assert!(is_reached_by(mode, factor), "{mode:?} by {factor:?}"),
-                None => {
-                    // One source keeps the coverage of the first class exact, and two help the
-                    // other no more.
-                    let is_drawn_by_one = matches!(
-                        mode.coverage_class(),
-                        CoverageClass::Absorbing | CoverageClass::Saturating
-                    );
-                    assert!(
-                        is_drawn_by_one
-                            || !FACTORS
-                                .into_iter()
-                                .any(|factor| is_reached_by(mode, factor)),
-                        "{mode:?} asks for a second source"
-                    );
-                }
+            if let Some(factor) = SourceFactor::of(mode) {
+                assert!(is_reached_by(mode, factor), "{mode:?} by {factor:?}");
+                continue;
             }
+            // A mode one source draws needs no second: two make no coverage exact that one does
+            // not. Any other is one that no factor reaches.
+            let is_drawn_by_one = matches!(
+                mode.coverage_class(),
+                CoverageClass::Absorbing | CoverageClass::Saturating
+            );
+            assert!(
+                is_drawn_by_one
+                    || !FACTORS
+                        .into_iter()
+                        .any(|factor| is_reached_by(mode, factor)),
+                "{mode:?} asks for a second source"
+            );
         }
     }
 
