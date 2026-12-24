@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::{
     device::pipeline_device::PipelineSource,
     pipelines::registered::ProgramTable,
-    record::batches::{DrawBatcher, RecordTarget, SegmentPool},
+    record::batches::{DrawBatcher, FillRoute, RecordTarget, SegmentPool},
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
     record::state_stack::GpuStateStack,
@@ -157,6 +157,12 @@ pub struct FramePainter {
     /// clear colour and the slice of `draw_order` items recorded for it
     /// (ADR-0454 §3, ADR-0464 §4).
     partial_rects: Vec<crate::replay::items::PartialRectRun>,
+
+    /// How the frame being recorded has to draw its fills: as the image it
+    /// redraws a part of. `None` for a frame that draws its whole target.
+    fills_to_follow: Option<FillRoute>,
+    /// How the last frame drew its fills.
+    fills_drawn: FillRoute,
 
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
     /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
@@ -324,6 +330,17 @@ impl FramePainter {
     /// pass took holds the previous frame's pixels where this one draws.
     pub(crate) fn begin_region_pass(&mut self, pass: u32) {
         self.region_pass = pass;
+    }
+
+    /// Has the next frame draw its fills by `route`, or, for `None`, by what
+    /// they cost (ADR-0515).
+    pub(crate) fn follow_fills(&mut self, route: Option<FillRoute>) {
+        self.fills_to_follow = route;
+    }
+
+    /// How the last frame drew its fills.
+    pub(crate) fn fills_drawn(&self) -> FillRoute {
+        self.fills_drawn
     }
 
     /// Closes the current partial-frame region pass, sealing its segment so
@@ -590,6 +607,8 @@ impl FramePainter {
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             partial_rects: Vec::new(),
+            fills_to_follow: None,
+            fills_drawn: FillRoute::default(),
             segment_pool: SegmentPool::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
@@ -840,6 +859,28 @@ impl FramePainter {
         self.finish_current_segment();
         encoder.count_work(self.send_glyphs()?);
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        let follow = self.fills_to_follow.take();
+        // Triangles have no smooth edge where a pass has no four samples.
+        let four_samples = crate::replay::sample_pass::serves_four_samples(
+            self.surface_format,
+            self.device.features(),
+        );
+        let route = if four_samples {
+            follow
+        } else {
+            Some(FillRoute::Tiles)
+        };
+        let policy = self.replay.edge_policy();
+        let (fills, triangles_uploaded) = self.batcher.settle_fills(
+            &mut items,
+            route,
+            self.size,
+            &|reached, size| policy.price(reached, size),
+            &self.device,
+            &mut self.resources.memory,
+        );
+        encoder.count_uploaded_bytes(triangles_uploaded);
+        self.fills_drawn = follow.unwrap_or(fills);
         self.segment_pool.join_runs(&mut items);
 
         self.resources.uniform_pool_mut().begin_batch();
@@ -849,14 +890,18 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&self.device, &mut self.resources.memory);
         encoder.count_uploaded_bytes(resident_uploaded);
-        // The pages of the fills recorded as tiles (ADR-0512). The ledger
-        // may refuse a new page, and with it the frame.
-        let tiles_uploaded = self.batcher.path_cache.prepare_tiles(
-            &self.device,
-            &self.queue,
-            self.pipelines.current().path_tile_sheet_layout(),
-            &mut self.resources.memory,
-        );
+        // The pages of the fills drawn as tiles (ADR-0512). The ledger may
+        // refuse a new page, and with it the frame; a frame that draws no tiles
+        // asks for none.
+        let tiles_uploaded = match fills {
+            FillRoute::Tiles => self.batcher.path_cache.prepare_tiles(
+                &self.device,
+                &self.queue,
+                self.pipelines.current().path_tile_sheet_layout(),
+                &mut self.resources.memory,
+            ),
+            FillRoute::Triangles => Ok(0),
+        };
         let result = tiles_uploaded.and_then(|uploaded| {
             encoder.count_uploaded_bytes(uploaded);
             encoder.with_debug_group("FLUI Frame", |encoder| {

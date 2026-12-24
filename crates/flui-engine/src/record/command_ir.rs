@@ -292,21 +292,33 @@ impl ResidentMeshBatch {
         self.instance_start..self.instance_start + self.instance_count
     }
 
-    /// Whether one draw can cover this batch's instances and `next`'s: the
-    /// same entry, pipeline, scissor and clip, instances that follow this
-    /// batch's own, and no single-coverage step, which each stroke that needs
-    /// one takes alone (ADR-0481 §2).
+    /// Whether one draw can cover this batch's instances and `next`'s: they
+    /// draw alike ([`Self::draws_with`]) and `next`'s follow this batch's own.
     pub(crate) fn runs_on_into(&self, next: &Self) -> bool {
-        use crate::device::samples::SingleCoverage;
-        self.single_coverage == SingleCoverage::NotNeeded
-            && next.single_coverage == SingleCoverage::NotNeeded
+        self.draws_with(next) && self.instances().end == next.instance_start
+    }
+
+    /// Whether this batch and `next` could be one draw, were their instances
+    /// next to each other: the same entry, pipeline, scissor and clip, and no
+    /// single-coverage step, which each stroke that needs one takes alone
+    /// (ADR-0481 §2).
+    pub(crate) fn draws_with(&self, next: &Self) -> bool {
+        self.draws_in_state_of(next)
             && self.slot == next.slot
             && self.generation == next.generation
             && self.geometry == next.geometry
+    }
+
+    /// Whether `next` draws with what a draw of this batch binds beside its
+    /// geometry: the pipeline, the scissor and the clip, and no single-coverage
+    /// step.
+    pub(crate) fn draws_in_state_of(&self, next: &Self) -> bool {
+        use crate::device::samples::SingleCoverage;
+        self.single_coverage == SingleCoverage::NotNeeded
+            && next.single_coverage == SingleCoverage::NotNeeded
             && self.pipeline_key == next.pipeline_key
             && self.scissor == next.scissor
             && self.clip == next.clip
-            && self.instances().end == next.instance_start
     }
 }
 
@@ -540,6 +552,23 @@ impl SealedSegment {
     /// Joins the segment's runs, which nothing recorded after may name.
     pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
         order.join(&mut self.0);
+        order.gather_copies(&mut self.0);
+    }
+
+    /// Has the segment's tiles drawn from the triangles of the same fills,
+    /// which [`PathCache`](crate::record::path_cache::PathCache) holds in the
+    /// space of the tiles: the instances, the clips and the pixels a run may
+    /// change stay as recorded.
+    pub(crate) fn draw_tiles_as_meshes(&mut self) {
+        let segment = &mut *self.0;
+        for run in &mut segment.runs {
+            if let DrawRun::PathTiles(range) = &run.kind {
+                run.kind = DrawRun::ResidentMesh(range.clone());
+            }
+        }
+        for batch in &mut segment.resident_mesh_batches {
+            batch.geometry = PathGeometry::Mesh;
+        }
     }
 }
 impl std::ops::Deref for SealedSegment {
@@ -761,6 +790,13 @@ impl DrawSegment {
             | DrawRun::Glyph(_)
             | DrawRun::GradientGlyph(_) => false,
         }
+    }
+
+    /// The batches that draw tiles.
+    pub(crate) fn tile_batches(&self) -> impl Iterator<Item = &ResidentMeshBatch> {
+        self.resident_mesh_batches
+            .iter()
+            .filter(|batch| batch.geometry == PathGeometry::Tiles)
     }
 
     /// The instances `batch`, one of the segment's, draws.
@@ -1136,7 +1172,8 @@ impl DrawSegment {
         use crate::device::samples::SingleCoverage;
         use DrawRun::{
             Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, GradientGlyph,
-            LinearGradient, RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient, Tess,
+            LinearGradient, PathTiles, RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient,
+            Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
         let merge = if let Some(previous) = self
@@ -1157,6 +1194,7 @@ impl DrawSegment {
                 | (SweepGradient(a), SweepGradient(b))
                 | (Tess(a), Tess(b))
                 | (ResidentMesh(a), ResidentMesh(b))
+                | (PathTiles(a), PathTiles(b))
                 | (CachedImage(a), CachedImage(b))
                 | (ExternalImage(a), ExternalImage(b))
                 | (Glyph(a), Glyph(b))

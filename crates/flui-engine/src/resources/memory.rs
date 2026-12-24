@@ -532,6 +532,12 @@ impl MemoryLedger {
         Ok(())
     }
 
+    /// Whether [`Self::admit`] would let the open frame make `bytes`.
+    pub(crate) fn has_room(&self, bytes: u64) -> bool {
+        let whole = self.measured.saturating_add(self.admitted);
+        whole.saturating_add(bytes) <= self.hard_limit()
+    }
+
     /// Notes that `held` bytes stayed after the order evicted all it could
     /// without the current draw's entries.
     pub(crate) fn note_overrun(&mut self, held: u64) {
