@@ -345,9 +345,10 @@ impl GapEvent {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum Event {
-    /// A frame presented, or was skipped.
+    /// A frame presented, or was skipped; boxed, since what it says of one is larger than most
+    /// other events.
     #[cfg_attr(feature = "serde", serde(rename = "window.frame"))]
-    WindowFrame(FrameEvent),
+    WindowFrame(Box<FrameEvent>),
     /// A window opened.
     #[cfg_attr(feature = "serde", serde(rename = "window.opened"))]
     WindowOpened(WindowEvent),

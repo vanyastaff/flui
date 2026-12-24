@@ -615,7 +615,7 @@ impl Subject {
         let recording = self.or_why(recording)?.map_err(|refusal| refusal.why);
         let gestures = recording.as_ref().ok().map(|recording| recording.recording);
         self.timeline.send_modify(|timeline| {
-            timeline.record_gestures(recording.as_ref().map_err(Arc::clone))
+            timeline.record_gestures(recording.as_ref().map_err(Arc::clone));
         });
         Ok(Followed {
             window,

@@ -12,7 +12,8 @@
 
 ### Changed
 
-- **`flui-protocol`**: `Recording::new` takes `recorded_as` as its third argument.
+- **`flui-protocol`**: `Event::WindowFrame` holds its `FrameEvent` in a `Box`, and `Recording::new`
+  takes `recorded_as` as its third argument.
 - **`flui-foundation`**: `trail::Query` has `until`, the last entry to read.
 
 ### Fixed

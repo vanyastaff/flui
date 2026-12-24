@@ -365,13 +365,13 @@ mod tests {
             let mut frame = FrameEvent::new(self.window, number, true);
             frame.work = Some(FrameWork::new(began_us, 1_000));
             frame.inputs = span.map(|(from, to)| JournalSpan { from, to });
-            assert!(self.timeline.hear(&Event::WindowFrame(frame)));
+            assert!(self.timeline.hear(&Event::WindowFrame(Box::new(frame))));
         }
 
         /// Tells that frame `number` was lost.
         fn loses(&mut self, number: u64) {
             let lost = FrameEvent::new(self.window, number, false);
-            assert!(self.timeline.hear(&Event::WindowFrame(lost)));
+            assert!(self.timeline.hear(&Event::WindowFrame(Box::new(lost))));
         }
 
         fn tells_input(&mut self, seq: u64) {
@@ -429,7 +429,7 @@ mod tests {
         app.tells_frame(8, 10_000, None);
         for unknown in [5, 7] {
             let lost = FrameEvent::new(app.window, unknown, false);
-            assert!(!app.timeline.hear(&Event::WindowFrame(lost)));
+            assert!(!app.timeline.hear(&Event::WindowFrame(Box::new(lost))));
         }
         let numbers: Vec<u64> = app.timeline.frames.iter().map(|told| told.number).collect();
         assert_eq!(numbers, [6, 8]);
@@ -442,7 +442,7 @@ mod tests {
         app.tells_frame(2, 20_000, None);
         assert!(app.tells_time_came(20_500), "it came while 2 was built");
         assert_eq!(app.last(), (2, 0, 1, true));
-        assert!(app.timeline.frames[0].gestures.is_empty());
+        assert_eq!(app.timeline.frames[0].gestures, [] as [GestureTurn; 0]);
 
         assert!(!app.tells_time_came(25_000), "no frame holds it yet");
         app.tells_frame(3, 30_000, None);

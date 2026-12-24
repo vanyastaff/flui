@@ -312,7 +312,7 @@ impl PresentationState {
                 hub.shown.add(number, settled.cut);
             }
         }
-        self.emit_agent_event(Event::WindowFrame(told));
+        self.emit_agent_event(Event::WindowFrame(Box::new(told)));
     }
 
     /// Frame `number`, which was told as presented, was lost: it is told again as one that was not,
@@ -320,7 +320,7 @@ impl PresentationState {
     pub(crate) fn emit_lost_frame(&self, number: u64) {
         self.agent_events.borrow_mut().shown.take_back(number);
         let told = FrameEvent::new(self.agent_window(), number, false);
-        self.emit_agent_event(Event::WindowFrame(told));
+        self.emit_agent_event(Event::WindowFrame(Box::new(told)));
     }
 
     /// Emits the revision of the tree a frame published, when it changed.

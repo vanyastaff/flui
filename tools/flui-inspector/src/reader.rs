@@ -149,7 +149,8 @@ impl Reader {
                     let answer = read(
                         &mut subject,
                         reads_window.then_some(sight),
-                        asks_of_it.then_some(chosen.as_ref()),
+                        chosen.as_ref(),
+                        asks_of_it,
                     );
                     (subject, chosen, answer)
                 })
@@ -306,19 +307,20 @@ enum Told {
     Nothing,
 }
 
-/// The window `sight` names, if it is to be read, and then what the app tells of `chosen`, where
-/// that is asked.
+/// The window `sight` names, if it is to be read, and then what the app tells of `chosen`, if it
+/// `asks_of_it`.
 fn read(
     subject: &mut Subject,
     sight: Option<Sight>,
-    chosen: Option<Option<&Chosen>>,
+    chosen: Option<&Chosen>,
+    asks_of_it: bool,
 ) -> Result<(Option<Reading>, Told), ReadError> {
     let reading = sight.map(|sight| subject.read(sight)).transpose()?;
     let told = match chosen {
-        None => Told::Nothing,
-        Some(None) => Told::OfNode(Vec::new()),
-        Some(Some(Chosen::Node(node))) => Told::OfNode(subject.read_facts(node)?),
-        Some(Some(Chosen::Frame(frame))) => Told::OfFrame(frame.clone(), subject.read_code(frame)?),
+        _ if !asks_of_it => Told::Nothing,
+        None => Told::OfNode(Vec::new()),
+        Some(Chosen::Node(node)) => Told::OfNode(subject.read_facts(node)?),
+        Some(Chosen::Frame(frame)) => Told::OfFrame(frame.clone(), subject.read_code(frame)?),
     };
     Ok((reading, told))
 }

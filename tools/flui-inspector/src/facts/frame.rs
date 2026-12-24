@@ -10,20 +10,15 @@ use crate::timeline::{Frame, GestureTurn, Turn};
 
 /// `frame` in one line.
 pub(crate) fn summary(frame: &Frame) -> String {
-    let mut text = format!("Frame {}", frame.number);
-    match frame.work {
-        None => text.push_str(": the app does not say what it took"),
-        Some(work) => {
-            text.push_str(&format!(": {}", ms(work.took_us)));
-            if let Some(over_us) = late_by(work) {
-                text.push_str(&format!(", {} late", ms(over_us)));
-            }
-        }
-    }
-    if !frame.presented {
-        text.push_str(", not shown");
-    }
-    text
+    let took = match frame.work {
+        None => "the app does not say what it took".to_owned(),
+        Some(work) => match late_by(work) {
+            None => ms(work.took_us),
+            Some(over_us) => format!("{}, {} late", ms(work.took_us), ms(over_us)),
+        },
+    };
+    let shown = if frame.presented { "" } else { ", not shown" };
+    format!("Frame {}: {took}{shown}", frame.number)
 }
 
 /// What the parts of `work` took.
@@ -69,15 +64,17 @@ pub(crate) fn inputs(frame: &Frame) -> Vec<Property> {
     };
     told.extend(frame.inputs.chunk_by(is_alike).map(|alike| {
         let last = &alike[alike.len() - 1];
-        let mut value = last.device.name().to_owned();
-        if let Some(at) = last.at {
-            value.push_str(&format!(" at {}, {}", number(at.x), number(at.y)));
-        }
-        value.push_str(&times(alike.len() as u64));
-        if last.injected {
-            value.push_str(", sent by an agent");
-        }
-        Property::new(last.kind.name(), value)
+        let device = last.device.name();
+        let at = last
+            .at
+            .map_or_default(|at| format!(" at {}, {}", number(at.x), number(at.y)));
+        let times = times(alike.len() as u64);
+        let by = if last.injected {
+            ", sent by an agent"
+        } else {
+            ""
+        };
+        Property::new(last.kind.name(), format!("{device}{at}{times}{by}"))
     }));
     told
 }

@@ -281,7 +281,7 @@ fn frames_are_told_in_their_order() {
 /// The one frame that `stream` was told of.
 fn told(stream: &WindowLease) -> FrameEvent {
     match drain(stream).as_slice() {
-        [Event::WindowFrame(frame)] => *frame,
+        [Event::WindowFrame(frame)] => **frame,
         other => panic!("one frame was drawn: {other:?}"),
     }
 }
@@ -401,9 +401,8 @@ fn a_frame_says_what_it_took() {
         .expect("the view attaches");
     clock.advance(Duration::from_millis(20));
     let began = clock.elapsed();
-    let submits = clock.clone();
     let mut sink = ScriptedSink::new(move |_, _| {
-        submits.advance(Duration::from_millis(5));
+        clock.advance(Duration::from_millis(5));
         SubmitVerdict::Presented
     });
     frame(&ui_runtime, &mut sink);
@@ -698,11 +697,11 @@ fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
         .get(ui_runtime.presentation_id())
         .expect("the primary presentation is open");
     let emit = |number: u64| {
-        state.emit_agent_event(Event::WindowFrame(flui_protocol::events::FrameEvent::new(
+        state.emit_agent_event(Event::WindowFrame(Box::new(FrameEvent::new(
             window.id(),
             number,
             true,
-        )));
+        ))));
     };
     let capacity = LeaseLines::CAPACITY as u64;
     for number in 1..=capacity + 44 {
@@ -863,11 +862,11 @@ fn a_reader_that_fell_behind_still_sees_the_window_close() {
         .expect("the second presentation is open");
     let second_window = WindowId::from_u64(second.as_u64()).expect("a generation");
     for number in 1..=LeaseLines::CAPACITY as u64 + 44 {
-        state.emit_agent_event(Event::WindowFrame(flui_protocol::events::FrameEvent::new(
+        state.emit_agent_event(Event::WindowFrame(Box::new(FrameEvent::new(
             second_window,
             number,
             true,
-        )));
+        ))));
     }
 
     assert!(ui_runtime.close_presentation_entered(second));
