@@ -38,7 +38,7 @@ use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
-use flui_objects::{RenderFollowerLayer, RenderParagraph};
+use flui_objects::RenderFollowerLayer;
 use flui_painting::typography::TextStyle;
 use flui_platform::EventTime;
 use flui_platform::TargetPlatform;
@@ -47,7 +47,6 @@ use flui_platform::input::pointer::{
     PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
 };
 use flui_protocol::geometry::LogicalPoint;
-use flui_rendering::traits::RenderBox;
 use flui_semantics::{DocumentPosition, DocumentSelection};
 use flui_testing::replay::PointerScript;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, tap_at};
@@ -272,11 +271,10 @@ pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
 }
 
 /// A text that leaves its area with the handles shown takes neither end
-/// along: the handles are gone, and its paragraph publishes no end and needs
-/// no compositing for one.
+/// along: the handles are gone, and its paragraph publishes no end.
 ///
-/// Red-check: leave the paragraph's handles set as the text leaves (it stays
-/// composited).
+/// Red-check: leave the paragraph's handles set as the text leaves (its two
+/// leaders stay in the frame).
 pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
     let heard = Heard::default();
     let key = GlobalKey::new();
@@ -293,26 +291,15 @@ pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
             moving(!inside),
         )))
     };
-    let composited = |scene: &mut Scene| {
-        scene
-            .t
-            .frame()
-            .read_all::<RenderParagraph, _>(RenderBox::always_needs_compositing)
-            .into_iter()
-            .filter(|(_, composited)| *composited)
-            .count()
-    };
     let mut scene = Scene::mounted(page(true), heard);
     let at = scene.along(5.0);
     scene.long_press(at);
     assert_eq!((scene.handles(), scene.leaders()), (2, 2));
-    assert_eq!(composited(&mut scene), 1);
 
     scene.t.replace_root(page(false));
     scene.settle();
 
     assert_eq!((scene.handles(), scene.leaders()), (0, 0));
-    assert_eq!(composited(&mut scene), 0);
     scene.t.finish();
 }
 

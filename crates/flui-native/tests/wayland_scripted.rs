@@ -44,8 +44,8 @@ mod cases {
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
-        Attention, Availability, FrameRequest, IconImage, PlatformInput, SwapChainStatistics,
-        WindowCommand, WindowIcon, WindowOptions,
+        Attention, Availability, FrameRequest, IconImage, PlatformInput, SettledFrames,
+        SwapChainStatistics, WindowCommand, WindowIcon, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -2094,7 +2094,7 @@ mod cases {
             if let Some(window) = window.upgrade() {
                 let target = window.surface_target();
                 target.frame_sent_notify(frame(1));
-                target.frames_settled_notify(Some(frame(1)));
+                target.frames_settled_notify(SettledFrames::Undrawn(frame(1)));
             }
         });
         let delivered = frames(&session);

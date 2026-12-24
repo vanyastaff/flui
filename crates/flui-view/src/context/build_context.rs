@@ -685,8 +685,8 @@ pub trait LifecycleContext: BuildContext {
     /// # Never acquire this during `build`
     ///
     /// Imperative focus changes can synchronously notify listeners and schedule
-    /// rebuilds. Acquiring the manager from `build`, layout, paint, or
-    /// compositing makes that side effect part of a frame phase and can create
+    /// rebuilds. Acquiring the manager from `build`, layout or paint
+    /// makes that side effect part of a frame phase and can create
     /// re-entrant or unbounded frame work.
     fn focus_manager(&self) -> std::rc::Rc<flui_interaction::focus::FocusManager>;
 

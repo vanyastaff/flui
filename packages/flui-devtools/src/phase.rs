@@ -22,8 +22,6 @@ pub enum Phase {
     Build,
     /// Render objects are laid out.
     Layout,
-    /// Compositing bits are updated.
-    Compositing,
     /// Render objects paint into layers.
     Paint,
     /// The semantics tree is rebuilt.
@@ -42,10 +40,9 @@ pub enum Phase {
 
 impl Phase {
     /// Every phase, in the order a frame runs them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Build,
         Self::Layout,
-        Self::Compositing,
         Self::Paint,
         Self::Semantics,
         Self::Commit,
@@ -61,7 +58,6 @@ impl Phase {
         match self {
             Self::Build
             | Self::Layout
-            | Self::Compositing
             | Self::Paint
             | Self::Semantics
             | Self::Commit
@@ -78,7 +74,6 @@ impl Phase {
         match self {
             Self::Build => "build",
             Self::Layout => "layout",
-            Self::Compositing => "compositing",
             Self::Paint => "paint",
             Self::Semantics => "semantics",
             Self::Commit => "commit",
@@ -95,7 +90,6 @@ impl Phase {
         match self {
             Self::Build => "Build",
             Self::Layout => "Layout",
-            Self::Compositing => "Compositing",
             Self::Paint => "Paint",
             Self::Semantics => "Semantics",
             Self::Commit => "Commit",

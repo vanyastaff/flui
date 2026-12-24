@@ -106,7 +106,7 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
   effects gallery only headless (`--capture-effects`, through `HeadlessRenderer`).
 - Good, because the work a plugin-owned frame owes is decided in `hot_reload.rs` once; Android's
   frame now serves its background work as the desktop's and iOS's do.
-- Bad, because on Wayland and Windows an application with a scene plugin draws on the owner thread,
+- Bad, because on Linux and Windows an application with a scene plugin draws on the owner thread,
   so its pacing during development is not that of its release.
 - Neutral, because the hook is asked once per presentation frame, so a multi-window app's plugin
   builds one scene per window.

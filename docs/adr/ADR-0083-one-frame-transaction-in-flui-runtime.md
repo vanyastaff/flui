@@ -10,6 +10,7 @@
   former lane-specific driver. `UiRuntime::pump` retains the transaction; its background arm
   calls `finish_async_pump()` then `OwnerFrame::poll_ready()`.
 - **Date:** 2026-09-25
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Revised:** 2026-10-11 — the current animation clock and complete-turn owner APIs are distinguished from migration-era scheduler signatures.
 - **Supersedes:** [ADR-0041](ADR-0041-workspace-topology-contract.md)
   for the paragraph "No `flui-runtime` without two consumers" only
@@ -120,7 +121,7 @@ before `flui-testing` and `flui-sdk`. It owns:
   frame (`handle_begin_frame`, `scheduler.rs:1274`: transient callbacks, so animation tickers
   advance, then the microtask flush) → draw frame (`handle_draw_frame`, `scheduler.rs:1422`:
   persistent callbacks and the priority task queue) → drain build → run effects (the phase
-  ADR-0075 reserves; empty until that record is accepted) → layout → compositing → paint →
+  ADR-0075 reserves; empty until that record is accepted) → layout → paint →
   semantics → produce the `SceneSnapshot` → end frame (`end_frame_with_lane`,
   `scheduler.rs:1552`, which runs the post-frame callbacks of both queues). The
   per-presentation panic boundary of ADR-0048 moves with it unchanged. The clock is read once

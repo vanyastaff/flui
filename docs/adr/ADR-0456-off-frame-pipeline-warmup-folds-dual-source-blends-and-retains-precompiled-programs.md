@@ -17,7 +17,10 @@
     panics).
   - [ADR-0519](ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md)
     for option 11, not chosen here, which it builds.
-- **Revised:** 2026-12-24: §1 says what pipelines a registered program's draws ask for since ADR-0524.
+  - [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)
+    for §2 in full: which modes share a pipeline of a shape or a gradient, and by what blend state.
+- **Revised:** 2026-12-24: §1 says what pipelines a registered program's draws ask for since ADR-0524, and §2 keeps
+  what ADR-0527 leaves of it.
 - **Supersedes:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
   in full: its creation seam is §5 here, its worker §6, and its first set, wasm32 clause and
   program rule are replaced by §1, §3 and §4;
@@ -56,7 +59,6 @@
   `crates/flui-engine/src/pipelines/variants.rs`,
   `crates/flui-engine/src/pipelines/registered.rs`,
   `crates/flui-engine/src/gpu_context/warmup.rs`,
-  `crates/flui-engine/src/shaders/include/fragment_folded_modes.wgsl`,
   `wgpu-types` 31.0.1 (`Features::DUAL_SOURCE_BLENDING`, `BlendFactor::Src1`);
   `flutter/flutter@3.50.1 engine/src/flutter/impeller/entity/contents/content_context.cc` and
   [Impeller](https://docs.flutter.dev/perf/impeller);
@@ -106,8 +108,6 @@ Targets, each held by a test:
 | Target | Bar | Held by |
 |---|---|---|
 | Pipelines a format's first frame waits for | ADR-0513's targets hold it now | `a_frame_waits_for_no_pipeline_it_does_not_draw_with` |
-| Pipelines for the 14 Porter-Duff modes of the shape and of each gradient kind, per sample count, on a device with `DUAL_SOURCE_BLENDING` | 8 (14 before §2) | `a_two_source_device_draws_fourteen_modes_with_eight_pipelines` |
-| A folded mode against the coverage-correct definition at coverage 0, the fringe's and 1, for the shape and each gradient kind | within the oracle's tolerance, on the folding device and on one without the feature | `coverage_blend_reads_back_as_specified` (its folded case), `gradients_read_back_as_specified` |
 | `pipeline_builds` of a window format's first frame through every cache once warmed, a registered program included | 0 | `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` |
 | `pipeline_builds` of a registered program's draw after `MemoryPressureLevel::Critical` and after a device rebuild | 0 | `a_registered_program_has_a_pipeline_a_format`, `an_unregistered_programs_pipeline_leaves_the_table` |
 | Registered pipelines a program keeps after it is registered again with fewer draws, through a trim | the new draws' only | `a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_draws` |
@@ -209,44 +209,13 @@ impl GpuContext {
   desired set while running on desktop, flushing on idle owner wakes, before memory trims and ahead
   of frame submission.
 
-### §2. A second blend source folds seven modes into one pipeline
+### §2. A second blend source folds modes into fewer pipelines
 
-On a device with `wgpu::Features::DUAL_SOURCE_BLENDING`, the shape and the three gradient kinds
-draw `Clear`, `Src`, `Dst`, `DstIn`, `DstOut`, `Plus` and `Modulate` (`FOLDED_MODES`) through one
-pipeline per sample count (`BlendKey::Folded`). Its blend state is `src = One`, `dst = Src1`,
-`Add` for colour and alpha (`folded_blend_state`). For the draw's mode the fragment stage
-computes the source term `S` and the destination weight `W` at full coverage, and with coverage
-`c` hands the blender:
-
-- `src0 = c * S`
-- `src1 = (1 - c) + c * W`
-
-so the result is `c * (S + dst * W) + (1 - c) * dst`, the coverage-correct definition:
-
-| Mode | `S` | `W` |
-|---|---|---|
-| `Clear` | 0 | 0 |
-| `Src` | `src` | 0 |
-| `Dst` | 0 | 1 |
-| `DstIn` | 0 | `src.a` |
-| `DstOut` | 0 | `1 - src.a` |
-| `Plus` | `src` | 1 |
-| `Modulate` | 0 | `src` |
-
-`SrcOver` keeps a fixed-function pipeline of its own: it is the first set's mode, drawn by
-nearly every frame, and its fragment stage chooses nothing. The six modes that read the
-destination's alpha (`DstOver`, `SrcIn`, `SrcOut`, `SrcAtop`, `DstAtop`, `Xor`) keep a
-fixed-function state each. So each family takes eight pipelines at a sample count where it took
-fourteen. The draw's mode reaches the stage as its `blend_mode_number` (`folded_mode_number`): a
-shape's in the high bits of its batch's clip uniform (`ClipSlot::for_key`), a gradient's in
-bits 8 to 12 of its instance flags (`folded_mode_flags`, above the tile mode and colour space of
-`pack_gradient_flags`), which a batch of mixed folded modes shares one pipeline with. `Plus` under
-partial coverage keeps the portable compositor on every device (`needs_portable`): no blend factor
-undoes its clamp.
-
-The texture composite, the filtered image composite and the image shader keep a pipeline per
-mode: their shaders have no second-source assembly. A device without the feature keeps a
-pipeline per mode and its isolated path for the modes whose coverage does not fold.
+Which modes of a shape and of a gradient share a pipeline, and by what blend state, is [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)'s:
+one a source factor, and one each for `SrcOver`, `SrcAtop`, `Plus` and `Screen`. The texture composite, the filtered image composite and
+the image shader keep a pipeline per mode: their shaders have no second-source assembly. A device
+without `DUAL_SOURCE_BLENDING` keeps a pipeline per mode and its isolated path for the modes whose
+coverage does not fold.
 
 ### §3. The first set holds what a plain frame draws
 
@@ -410,10 +379,10 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   in a gradient (ADR-0522), the isolation pipelines and their
   composite, the image-shader cache, the shape, the tiles of a fill (ADR-0512) and the gradients under each
   blend state §2 leaves them, the texture composite
-  under each fixed-function mode (`PORTER_DUFF_MODES`, `Plus` first), an image shader over a quad,
+  under each fixed-function mode (`COEFFICIENT_MODES`, `Plus` first), an image shader over a quad,
   a mesh and a textured mesh (ADR-0457) under the modes whose partial coverage folds into the
   source alpha, the Y'CbCr pipeline of an external surface (ADR-0444), the 3D pipelines, and last
-  the filtered image, isolated and under the twelve modes other than `SrcOver` and `Plus`, which
+  the filtered image, isolated and under the thirteen modes other than `SrcOver` and `Plus`, which
   costs more than half of the list's time and is the rarest drawn. A gradient under a mode that
   needs the portable compositor is drawn isolated, so the list holds no pipeline for it. A frame
   and the warm-up build an entry through the same method, so the two cannot disagree on a
@@ -525,8 +494,8 @@ Failure paths:
   a draw through the isolated path could stand in for a blend mode not yet built (option 5).
 - Bad, because the first frame of a format waits for every pipeline of its first set, where
   Impeller's waits for the ones it draws with (option 10), and that wait is in no counter.
-- Bad, because a folded pipeline's fragment stage switches on the mode, and the per-fragment cost
-  of that switch is not measured.
+- Bad, because the fragment stage of a pipeline of several modes switches on the mode and gives the blender two sources,
+  which over a whole window costs 1.9 to 2.8 times what a pipeline of one mode and one source does (ADR-0527).
 - Bad, because a registration that races an order already sent is served only by waiting for
   that order's answer.
 - Good, because a first frame waits for about its longest shaders and not for the sum of them, wherever the
@@ -560,7 +529,6 @@ Failure paths:
   `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for` (the same on a device
   without the second blend source).
 - `crates/flui-engine/src/replay/pipeline_deferred.rs`:
-  `a_two_source_device_draws_fourteen_modes_with_eight_pipelines`,
   `building_every_deferred_pipeline_leaves_none_to_build`,
   `a_shader_is_compiled_once_for_every_pipeline_of_every_format`,
   `entries_built_side_by_side_compile_no_shader_twice`.
@@ -581,13 +549,8 @@ Failure paths:
   `a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipelines`,
   `warming_a_window_decides_no_operations_outcome` (a panic in the warm-up, and a configure
   refused for its size), `a_panic_warming_a_rebuilt_devices_slots_loses_no_refusal`.
-- The fold's pixels: `coverage_blend_reads_back_as_specified`
-  (`folded_modes_match_the_coverage_correct_definition`, a shape and each gradient kind under an
-  anti-aliased clip), `gradients_read_back_as_specified`
-  (`every_gradient_kind_renders_every_porter_duff_mode`),
-  `every_blend_mode_has_one_number_in_wgsl_and_rust` (the folded assemblies' numbers),
-  `a_gradients_folded_mode_reads_back_from_its_own_bits_of_the_flags_word`,
-  `every_shader_text_parses_and_validates_as_wgsl`.
+- The pipelines a second blend source spares and their pixels: ADR-0527's Confirmation.
+- `every_shader_text_parses_and_validates_as_wgsl`: each assembly of each shader.
 - Held by no test, and read in review: the order at a window's attach and at a restored surface
   (the no-op adapter presents to no surface, so neither path gets past its support check
   headless; they are the lines the colour change's test runs, and the frame's own order serves a
@@ -671,7 +634,7 @@ take up a lot of memory" (`pipeline_compilations.rst:28-31`).
 
 - Good, because no draw waits and none is wrong.
 - Good, because FLUI has a stand-in for a blend mode already: `PortableCoveragePipeline` reads
-  the mode from a uniform and composites any of the fourteen (`PreparedCoverage::composite`,
+  the mode from a uniform and composites each whose coverage does not fold (`PreparedCoverage::composite`,
   `crates/flui-engine/src/replay/portable_coverage.rs`), and the frame path draws through it,
   isolated, whenever a mode cannot be a blend state on the device. A draw whose blend-mode
   pipeline is not built yet could take that path until the worker arrives.
@@ -713,7 +676,7 @@ With `Features::DUAL_SOURCE_BLENDING` a fragment shader hands the blend unit a s
 under one state a mode the stage selects covers every mode whose result is `S + D·W` with `S` and
 `W` computed from the source and the coverage alone.
 
-- Good, because it removes pipelines instead of building them earlier: six of the fourteen modes
+- Good, because it removes pipelines instead of building them earlier: eight of the fifteen that modes of one source take
   of the shape's and of each gradient's cache at each sample count.
 - Good, because a mode change between two draws stops being a pipeline change, so runs of mixed
   modes batch.
@@ -726,8 +689,8 @@ under one state a mode the stage selects covers every mode whose result is `S + 
 - Bad, because the fragment stage branches on the draw's mode, and the mode travels with the draw
   (the shape's batch uniform, a gradient's instance flags).
 
-Chosen (§2), with `SrcOver` kept fixed-function, for the shape and the gradients. The texture
-composite and the filtered image composite, whose shaders have no second-source assembly, keep a
+Chosen for the shape and the gradients, with a state of one source for `SrcOver`, `SrcAtop`, `Plus` and `Screen` (§2,
+ADR-0527). The texture composite and the filtered image composite, whose shaders have no second-source assembly, keep a
 pipeline per mode.
 
 ### 8. Compile into the driver's cache and let the pipeline objects go

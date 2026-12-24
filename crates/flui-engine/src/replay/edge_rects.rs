@@ -224,7 +224,7 @@ impl EdgeRects {
         let mut triangles = 0;
         for run in &segment.runs[runs] {
             if let DrawRun::Tess(range) = &run.kind {
-                for batch in &segment.tess_batches[range.clone()] {
+                for batch in segment.batches_with_edges(range.clone()) {
                     triangles += batch.index_count as usize / 3;
                 }
                 if triangles > Self::MAX_TRIANGLES {
@@ -244,7 +244,7 @@ impl EdgeRects {
     fn add_run(&mut self, segment: &DrawSegment, run: &DrawRun) -> Option<()> {
         match run {
             DrawRun::Tess(range) => {
-                for batch in &segment.tess_batches[range.clone()] {
+                for batch in segment.batches_with_edges(range.clone()) {
                     let start = batch.index_start as usize;
                     let indices = &segment.indices[start..start + batch.index_count as usize];
                     let Some(scissor) = self.cut(batch.scissor) else {

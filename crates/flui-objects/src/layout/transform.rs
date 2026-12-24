@@ -21,8 +21,8 @@ use flui_rendering::{
 ///
 /// # Performance
 ///
-/// Transform creates a compositing layer when `needs_compositing` is true,
-/// which has some performance cost but enables hardware acceleration.
+/// A translation at rest moves its child without a layer; any other matrix, and a translation
+/// in motion, is a layer, so a new matrix replays the child instead of painting it again.
 ///
 /// # Example
 ///
@@ -59,8 +59,6 @@ pub struct RenderTransform {
     origin: Option<Offset>,
     /// Whether we have a child.
     has_child: bool,
-    /// Whether to use compositing layers.
-    needs_compositing: bool,
     /// Whether hit-testing goes through the transform.
     ///
     /// `true` by default. With `false` the child is hit where it was LAID
@@ -87,7 +85,6 @@ impl RenderTransform {
             alignment: None,
             origin: None,
             has_child: false,
-            needs_compositing: true,
             transform_hit_tests: true,
             motion: Motion::AtRest,
             track: None,
@@ -311,18 +308,6 @@ impl RenderTransform {
     pub fn with_origin(mut self, origin: Offset) -> Self {
         self.origin = Some(origin);
         self
-    }
-
-    /// Sets whether this transform needs compositing.
-    ///
-    /// When true, a transform layer is created for hardware acceleration.
-    /// When false, the transform is applied directly to the canvas.
-    pub fn set_needs_compositing(&mut self, value: bool) -> flui_rendering::RenderUpdateImpact {
-        if self.needs_compositing == value {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.needs_compositing = value;
-        flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
     }
 
     /// Returns the alignment, or `None` when the pivot has no alignment term.

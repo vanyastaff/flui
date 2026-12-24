@@ -510,7 +510,8 @@ taken, and the window around each act, wait and failure.
 taps, types, swipes, presses keys and does what a screen reader is offered in it, led towards the code no
 step has reached yet, until
 something goes wrong: the app panics or hangs, its log tells of a failure, input is left held, or a
-control that offers a press cannot be pressed.
+control that offers a press cannot be pressed. A button or a command that takes arguments is given the least and the
+greatest of each, one between, a text that is not ASCII, and what it found names the argument and its value.
 
 ```bash
 flui drive explore                                          # 300 steps, until the first failure
@@ -520,7 +521,8 @@ flui drive explore -o tests/basket.rs                       # writes what it fin
 ```
 
 What it finds is shortened first: the app is started again and again, until no step can be left out.
-It prints the steps that are left, how often they fail, and the taps that did nothing at all, and exits 1
+It prints the steps that are left, how often they fail, the taps that did nothing at all and the operations the app
+refused with all the values they were given, and exits 1
 where it found a failure or the app did not start. With `--json` that is one `drive.exploration` event.
 Ctrl-C ends the search and tells what it found by then. `--example` and `--package` explore another binary
 of the workspace in the directory of its package, with its own identifier, assets and `[platforms]`, and what

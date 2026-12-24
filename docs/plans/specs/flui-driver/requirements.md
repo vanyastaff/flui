@@ -547,7 +547,7 @@ and each idea was accepted or rejected there with a reason.
   - frame-path fields are primitives only (`u64`, `i64`, `bool`, `f64`, `&'static str`); ids are
     `u64` that map back to generational ids, and kinds are `&'static str`. No `?x` or `%x` on a hot
     path;
-  - the hierarchy is a `frame` span, then phase spans (build, layout, compositing, paint,
+  - the hierarchy is a `frame` span, then phase spans (build, layout, paint,
     semantics, commit, submit) at DEBUG, then per-node spans at TRACE only at relayout-boundary and
     rebuild roots. `element_rebuild` moves from INFO to TRACE, and carries the rebuild reasons as a
     bitmask;

@@ -7,10 +7,10 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{
     DevicePixelRatio, EdgeInsets, Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size,
 };
+use flui_foundation::{Single, TextDirection};
 use flui_objects::{
     RenderBackdropFilter, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect,
     RenderCustomPaint, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
@@ -25,10 +25,13 @@ use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui_painting::{TextConstraints, TextPainter};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, ContrastUnknown, TextContrast};
 use flui_rendering::{
-    PipelineOwner, TextContextHandle,
+    PipelineOwner, RenderResult, TextContextHandle,
     constraints::BoxConstraints,
+    context::BoxLayoutContext,
     delegates::{CustomPaintContext, CustomPainter},
+    parent_data::BoxParentData,
     testing::{SceneHost, TreeNode, box_node, tree},
+    traits::{PaintEffects, PaintOpacity, RenderBox},
 };
 
 const TEXT: &str = "Contrast";
@@ -77,6 +80,35 @@ impl CustomPainter for Draw {
 
 fn draw(paint: impl Fn(&mut CustomPaintContext<'_>) + 'static) -> Rc<dyn CustomPainter> {
     Rc::new(Draw(Box::new(paint)))
+}
+
+/// Holds its child under an opacity layer of 1, which `RenderOpacity` never pushes.
+#[derive(Debug)]
+struct FullOpacity;
+
+impl flui_foundation::inspect::Inspect for FullOpacity {
+    fn kind(&self) -> &'static str {
+        "FullOpacity"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for FullOpacity {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        ctx.layout_child(0, constraints)
+    }
+
+    fn paint_effects(&self, _size: Size) -> PaintEffects {
+        PaintEffects::NONE.with_opacity(PaintOpacity::new(1.0))
+    }
 }
 
 /// A leaf that paints with `paint`.
@@ -1166,11 +1198,6 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             write_black,
         )
     };
-    let full_opacity = || {
-        let mut opacity = RenderOpacity::new(1.0);
-        let _ = opacity.set_always_needs_compositing(true);
-        opacity
-    };
     let (link, follow) = (flui_layer::LayerLink::new(), flui_layer::LayerLink::new());
     let rows: Vec<(&'static str, TreeNode, Expect)> = vec![
         (
@@ -1225,14 +1252,14 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
         ),
         (
             "a fill under an opacity layer of 1, behind the text",
-            under(box_node(full_opacity())),
+            under(box_node(FullOpacity)),
             Expect::Meets(4.5),
         ),
         (
             "a text under an opacity layer of 1",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(full_opacity()).child(leaf(write_black)),
+                box_node(FullOpacity).child(leaf(write_black)),
                 nothing,
             ),
             Expect::Meets(4.5),

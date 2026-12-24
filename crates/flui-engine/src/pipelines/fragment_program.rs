@@ -9,7 +9,9 @@ use smallvec::{SmallVec, smallvec};
 
 use super::registered::ProgramTable;
 use super::samplers::Tiling;
-use super::variants::{blend_state_for, coverage_must_not_fold, isolation_targets};
+use super::variants::{
+    blend_state_for, coverage_must_not_fold, folded_entry_point, isolation_targets,
+};
 use crate::device::{
     built_once::Found,
     pipeline_descriptor::{PipelineDescriptor, Stage},
@@ -386,9 +388,10 @@ impl FillOutput {
         outputs
     }
 
-    const fn entry_point(self) -> &'static str {
+    /// The entry point that leaves it in a target of `format`.
+    fn entry_point(self, format: wgpu::TextureFormat) -> &'static str {
         match self {
-            Self::Folded(_) => "fs_main",
+            Self::Folded(mode) => folded_entry_point(mode, format),
             Self::Isolated => "fs_isolated",
         }
     }
@@ -514,6 +517,7 @@ impl FragmentProgramPipelines {
                         "FLUI ImageShader Pipeline",
                         &shader,
                         output,
+                        self.surface_format,
                         &fill_targets(self.surface_format, output),
                         geometry,
                         PassDepth::single_coverage(stroke_depth),
@@ -670,6 +674,7 @@ fn fill_descriptor<'a>(
     label: &'a str,
     shader: &'a Shader,
     output: FillOutput,
+    format: wgpu::TextureFormat,
     targets: &'a [Option<wgpu::ColorTargetState>],
     geometry: ShaderGeometryKind,
     depth: PassDepth,
@@ -678,7 +683,7 @@ fn fill_descriptor<'a>(
         label,
         vertex: Stage::new(shader, shader_geometry_entry_point(geometry)),
         buffers: shader_geometry_vertex_buffers(geometry),
-        fragment: Some((Stage::new(shader, output.entry_point()), targets)),
+        fragment: Some((Stage::new(shader, output.entry_point(format)), targets)),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: depth.state(),
         multisample: wgpu::MultisampleState::default(),
@@ -726,6 +731,7 @@ pub(super) fn create_program_pipeline(
                 program.label(),
                 shader,
                 output,
+                format,
                 &fill_targets(format, output),
                 geometry.kind(),
                 geometry.depth(),
@@ -787,6 +793,7 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
         ("vs_filter", ShaderStage::Vertex),
         ("fs_filter", ShaderStage::Fragment),
         ("fs_main", ShaderStage::Fragment),
+        ("fs_screen", ShaderStage::Fragment),
         ("fs_isolated", ShaderStage::Fragment),
     ];
     if parsed.entry_points.len() != expected_entries.len()
@@ -840,9 +847,9 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
     }
     // `@group(0) @binding(0)` (`viewport`) has `ShaderStages::VERTEX` visibility only in
     // `PipelineVariants::viewport_bind_group_layout`, so fragment entry points (`fs_filter` at 3,
-    // `fs_main` at 4, `fs_isolated` at 5) must not reference it.
+    // `fs_main` at 4, `fs_screen` at 5, `fs_isolated` at 6) must not reference it.
     if let Some(vp) = viewport_handle {
-        for idx in [3, 4, 5] {
+        for idx in [3, 4, 5, 6] {
             let fs_info = module_info.get_entry_point(idx);
             if !fs_info[vp].is_empty() {
                 return Err(reject(

@@ -23,7 +23,7 @@ struct ClipShape {
     // Where the first axis passes from the corners of its first side to those of its last.
     turn_across: f32,
     // Bit 0 of any shape at all, the `CLIP_*` bits of its kind, and from
-    // `CLIP_MODE_SHIFT` up the blend mode of a path batch, read by `foldedBlendMode`.
+    // `CLIP_MODE_SHIFT` up the blend mode of a path batch, read by `weightedBlendMode`.
     kind: u32,
     // The box in which the shape covers each pixel whole (`isInMiddle`).
     middle: vec4<f32>,

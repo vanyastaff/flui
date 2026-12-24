@@ -354,8 +354,8 @@ pub(crate) fn local_marks_survive_a_failed_wake_and_coalesce() {
     owner.insert(probe(log.clone()));
     let handle = log.captured_handle();
     owner.set_on_need_visual_update(|| panic!("local wake failure"));
-    let impact = flui_rendering::RenderUpdateImpact::PAINT
-        | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS;
+    let impact =
+        flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS;
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             handle.request_update(impact).expect("live attachment");

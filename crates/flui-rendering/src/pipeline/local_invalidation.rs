@@ -56,10 +56,9 @@ pub(crate) struct DrainedMarks {
 pub(crate) fn bit(kind: DirtyKind) -> u8 {
     match kind {
         DirtyKind::Layout => 1,
-        DirtyKind::Compositing => 2,
-        DirtyKind::Paint => 4,
-        DirtyKind::Semantics => 8,
-        DirtyKind::CompositedLayerUpdate => 16,
+        DirtyKind::Paint => 2,
+        DirtyKind::Semantics => 4,
+        DirtyKind::CompositedLayerUpdate => 8,
     }
 }
 
@@ -323,10 +322,6 @@ impl LocalRenderInvalidationHandle {
         for (needed, kind) in [
             (impact.needs_layout(), DirtyKind::Layout),
             (impact.needs_paint(), DirtyKind::Paint),
-            (
-                impact.needs_compositing_bits_update(),
-                DirtyKind::Compositing,
-            ),
             (impact.needs_semantics_update(), DirtyKind::Semantics),
             (
                 impact.needs_composited_layer_update(),
@@ -363,14 +358,6 @@ impl LocalRenderInvalidationHandle {
     /// Returns [`SendError::OwnerGone`] after detach or owner release.
     pub fn mark_needs_paint(&self) -> Result<(), SendError> {
         self.mark(DirtyKind::Paint)
-    }
-
-    /// Retain a compositing-bits mark and request a frame.
-    ///
-    /// # Errors
-    /// Returns [`SendError::OwnerGone`] after detach or owner release.
-    pub fn mark_needs_compositing_bits_update(&self) -> Result<(), SendError> {
-        self.mark(DirtyKind::Compositing)
     }
 
     /// Retain an effect-layer update and request a frame.

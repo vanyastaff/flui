@@ -657,7 +657,7 @@ fn quality(quality: FilterQuality) -> Paint {
 /// colour map, is applied channel by channel on every path an image is
 /// sampled through: bilinear, nearest, minified through the taps and through
 /// the hardware sampler, an image shader under rotation, a rounded clip, a
-/// translucent layer and an advanced blend. Headrooms below, between and above
+/// translucent layer and a blend that reads what is under it. Headrooms below, between and above
 /// the two of the metadata cover the clamp of the weight at both ends, with
 /// the headrooms in either order.
 #[test]
@@ -735,8 +735,8 @@ fn a_per_channel_gain_map_reads_alike_on_every_sampling_path() {
                 painter.draw_image(&image, whole(), BlendMode::SrcOver);
                 painter.restore_layer();
             }),
-            ("a screen blend over black", &|painter| {
-                painter.draw_image(&image, whole(), BlendMode::Screen);
+            ("a lighten blend over black", &|painter| {
+                painter.draw_image(&image, whole(), BlendMode::Lighten);
             }),
         ];
         for headroom in [1.0, 2.0, 16.0] {

@@ -8,7 +8,7 @@
 //! - composes other widgets (a [`StatelessView`]), or
 //! - configures parent-layout data on its single child (a [`ParentDataView`]).
 //!
-//! The render *machine* (layout/paint/compositing) lives in [`flui_rendering`] and
+//! The render *machine* (layout/paint) lives in [`flui_rendering`] and
 //! [`flui_objects`]; this crate is the declarative surface over it.
 //!
 //! ## Architecture
@@ -201,23 +201,24 @@ pub use image::{FileImage, MemoryImage};
 pub use interaction::{
     AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent,
     ActivationPressIntent, Alternative, AlternativeKind, AnimatedCrossFade, AnimatedCrossFadeState,
-    BackIntent, ButtonActivateIntent, CallbackAction, CallbackShortcuts, CommandAppearance,
-    CommandHandle, CompanionGap, CompanionLink, CompanionRegistration, CompanionSpec,
-    ContactAdmission, ContentShape, ControlPlacement, ControlSpec, CopySelectionTextIntent,
-    CrossFadeState, DefaultFocusRingStyle, DefaultFocusTraversal, DefaultFocusTraversalState,
-    DirectionalFocusAction, DirectionalFocusIntent, DismissIntent, DragAnchor, DragCommands,
-    Draggable, DraggableState, DropCommands, DropHover, DropTarget, DropTargetState, ExcludeFocus,
-    FirstClick, Focus, FocusChangeHandler, FocusRing, FocusScope, FocusScopeState, FocusState,
-    FocusTraversalGroup, FocusTraversalGroupState, GestureAlternatives, GestureAlternativesError,
-    GestureAlternativesState, GestureCommand, GestureDetector, GestureDetectorState,
-    GestureRecognizerFactory, HitSlop, Intent, Listener, MenuCause, MenuItem, MenuPresenter,
-    MenuRequest, MenuSpec, Metadata, MouseRegion, NextFocusAction, NextFocusIntent, Offstage,
-    PanClaimRegion, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent, RawButton,
-    RawGestureDetector, RawGestureDetectorState, RecognizerContext, SelectAllTextIntent,
-    ShortcutCallback, Shortcuts, ShortcutsState, ShowContextMenuIntent, SingleActivator,
-    SystemGestureExclusion, TapRegion, TapRegionScope, TapRegionState, TextHistoryIntent,
-    TransformationController, Visibility, VisibilityGate, WindowCaptionButton, WindowChromeState,
-    WindowMovePassThrough, WindowResizeArea, WindowTitleBar,
+    BackIntent, BoundPress, ButtonActivateIntent, CallbackAction, CallbackShortcuts,
+    CommandAppearance, CommandHandle, CompanionGap, CompanionLink, CompanionRegistration,
+    CompanionSpec, ContactAdmission, ContentShape, ControlPlacement, ControlSpec,
+    CopySelectionTextIntent, CrossFadeState, DefaultFocusRingStyle, DefaultFocusTraversal,
+    DefaultFocusTraversalState, DirectionalFocusAction, DirectionalFocusIntent, DismissIntent,
+    DragAnchor, DragCommands, Draggable, DraggableState, DropCommands, DropHover, DropTarget,
+    DropTargetState, ExcludeFocus, FirstClick, Focus, FocusChangeHandler, FocusRing, FocusScope,
+    FocusScopeState, FocusState, FocusTraversalGroup, FocusTraversalGroupState,
+    GestureAlternatives, GestureAlternativesError, GestureAlternativesState, GestureCommand,
+    GestureDetector, GestureDetectorState, GestureRecognizerFactory, HitSlop, Intent, Listener,
+    MenuCause, MenuItem, MenuPresenter, MenuRequest, MenuSpec, Metadata, MouseRegion,
+    NextFocusAction, NextFocusIntent, Offstage, PanClaimRegion, PasteTextIntent, Press,
+    PreviousFocusAction, PreviousFocusIntent, RawButton, RawGestureDetector,
+    RawGestureDetectorState, RecognizerContext, SelectAllTextIntent, ShortcutCallback, Shortcuts,
+    ShortcutsState, ShowContextMenuIntent, SingleActivator, SystemGestureExclusion, TapRegion,
+    TapRegionScope, TapRegionState, TextHistoryIntent, TransformationController, Visibility,
+    VisibilityGate, WindowCaptionButton, WindowChromeState, WindowMovePassThrough,
+    WindowResizeArea, WindowTitleBar,
 };
 pub use interaction::{DragSlot, ForcePressSlot, TransformSlot};
 pub use layout::{

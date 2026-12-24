@@ -66,3 +66,15 @@
   asked of that object again: `PipelineOwner::transform_to` answers `None` through it.
 - **`flui-rendering`**: a child whose layout failed under new constraints is laid out again when the
   former ones come back, not served the layout from before the failure.
+
+### Removed
+
+- **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,
+  `run_compositing` and the `Compositing` marker, so `into_paint` follows layout;
+  `RenderUpdateImpact::COMPOSITING_BITS`, in place of which a setter returns `PAINT`; the hook
+  `always_needs_compositing` of a render object, which is deleted from an implementation with nothing
+  in its place; `mark_needs_compositing_bits_update` and `DirtyKind::Compositing`.
+- **`flui-objects`**: the switches that forced a layer: `set_always_needs_compositing` of
+  `RenderOpacity` and `RenderSliverOpacity`, `needs_compositing` of both, and
+  `RenderTransform::set_needs_compositing`. No widget set them.
+- **`flui-devtools`**: `Phase::Compositing`, which no span reports now.

@@ -40,7 +40,7 @@
 //! - **raster** is the sink's `submit` (the runtime's `flui.frame` `submit`
 //!   span): the snapshot sent, the executor's turn (walking the retained
 //!   version, encoding, submitting, presenting) and the settlement drained;
-//! - **owner** is the rest of the pump: build, layout, paint, compositing,
+//! - **owner** is the rest of the pump: build, layout, paint,
 //!   the scene patch and publish, and the frame's begin and end;
 //! - **present** is the part of raster from the window's `pre_present_notify`
 //!   (which the slot calls after its submit) to the end of the turn. On a
@@ -597,8 +597,8 @@ mod grid {
             self.inner.frame_sent_notify(frame);
         }
 
-        fn frames_settled_notify(&self, frame: Option<FrameStamp>) {
-            self.inner.frames_settled_notify(frame);
+        fn frames_settled_notify(&self, settled: flui_platform::SettledFrames) {
+            self.inner.frames_settled_notify(settled);
         }
 
         fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {

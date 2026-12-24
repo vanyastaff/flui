@@ -56,7 +56,7 @@ pub(crate) enum ChainState {
     Shows { seen: Instant },
     /// Nothing says what it holds, or the frame is not for it: it waits for nothing and
     /// tells nothing.
-    #[cfg(any(windows, x11_host, test))]
+    #[cfg(any(room_host, test))]
     Unawaited,
 }
 
@@ -578,7 +578,7 @@ impl FrameLead {
             ChainState::Holds { presents, room } => (presents, room, None),
             #[cfg(any(wayland_host, test))]
             ChainState::Shows { seen } => (u32::from(seen > now), true, Some(seen)),
-            #[cfg(any(windows, x11_host, test))]
+            #[cfg(any(room_host, test))]
             ChainState::Unawaited => {
                 self.wait = None;
                 self.started.clear();
@@ -609,7 +609,13 @@ impl FrameLead {
             self.started.clear();
         }
         let period = pace.refresh();
-        self.taken_before = steps_of(asked.taken_before, pace.interval());
+        let taken_before = steps_of(asked.taken_before, pace.interval());
+        if self.taken_before.abs_diff(taken_before) > steps_of(period / 2, pace.interval()) {
+            // The last frames were late for another refresh than the next one is made for: no
+            // step more of the lead helps those.
+            self.started.clear();
+        }
+        self.taken_before = taken_before;
         let counts = |at: &Instant| {
             now.saturating_duration_since(*at) <= COUNTED
                 && at.saturating_duration_since(now) <= period
@@ -767,21 +773,24 @@ impl FrameLead {
             next = next.max(follows.min(seen + 2 * shown_for - 1));
         }
         let due = refreshes.after(next);
-        let steps = self.before_refresh(self.lead.unwrap_or(unknown));
-        let lead = span(steps, pace.interval());
+        let steps = self.lead.unwrap_or(unknown);
+        let lead = span(self.before_refresh(steps), pace.interval());
         let latest = due.checked_sub(lead).unwrap_or(now);
         // The wait for room is no part of the frame's time: no lead shortens it.
         let planned = latest.max(ready.since()).min(now);
-        // Without what the system takes of it.
-        let given = |steps: usize, longest| GivenLead {
-            steps: steps.saturating_sub(self.taken_before),
-            longest,
-        };
         let given = if planned <= latest {
-            Some(given(steps, false))
+            Some(GivenLead {
+                steps,
+                longest: false,
+            })
         } else {
-            let there_was = steps_of(due.saturating_duration_since(planned), pace.interval());
-            (ready.wanted <= latest).then(|| given(there_was, true))
+            // Without what the system takes of it.
+            let taken = span(self.taken_before, pace.interval());
+            let there_was = due.saturating_duration_since(planned + taken);
+            (ready.wanted <= latest).then(|| GivenLead {
+                steps: steps_of(there_was, pace.interval()),
+                longest: true,
+            })
         };
         // Whatever makes one frame late may make the next ones so too. As many as fill the
         // chain start as soon as there is room, so that no more is lost than without a lead;
@@ -801,7 +810,7 @@ impl FrameLead {
     }
 
     /// The refresh the frame that waits for its time is to be seen at, where one is known.
-    #[cfg(any(windows, wayland_host, test))]
+    #[cfg(any(lead_host, test))]
     pub(crate) fn due(&self) -> Option<Instant> {
         self.plan.and_then(|plan| plan.due)
     }
@@ -832,9 +841,9 @@ impl FrameLead {
     }
 
     /// How many steps before its refresh a frame starts that takes so many `steps`: the system
-    /// takes it for the refresh a while before.
+    /// takes it for the refresh a while before, and holds as many more meanwhile.
     fn before_refresh(&self, steps: usize) -> usize {
-        (steps + self.taken_before).min(FULL)
+        steps + self.taken_before
     }
 
     /// The frame starts, in a window of that `pace`; as an `overrun`
@@ -910,8 +919,9 @@ impl FrameLead {
         let lead = due.saturating_duration_since(starts).as_nanos();
         let refreshes = lead.div_ceil(pace.refresh().as_nanos().max(1));
         let refreshes = u32::try_from(refreshes).unwrap_or(u32::MAX);
-        let most = pace.shown_for().saturating_mul(CHAIN);
-        self.ahead = self.ahead.max(refreshes).clamp(1, most.get());
+        let taken = (self.taken_before * pace.shown_for().get() as usize).div_ceil(STEPS);
+        let most = pace.shown_for().get() * CHAIN.get() + u32::try_from(taken).unwrap_or(0);
+        self.ahead = self.ahead.max(refreshes).clamp(1, most);
         due.checked_sub(pace.refresh().checked_mul(self.ahead)?)
     }
 
@@ -1953,15 +1963,19 @@ mod tests {
     /// ended, over a chain that is empty from refresh to refresh. Answers it, and a refresh
     /// that just began.
     fn learned(work: Duration) -> (FrameLead, Instant) {
+        learned_at(work, FramePace::of(REFRESH, false))
+    }
+
+    fn learned_at(work: Duration, pace: FramePace) -> (FrameLead, Instant) {
         let (mut lead, mut refresh) = (FrameLead::default(), Instant::now());
         for _ in 0..500 {
             let starts = asks(&mut lead, 0, Some(refresh), None, refresh).expect("room");
             let now = starts.max(refresh);
             asks(&mut lead, 0, Some(refresh), None, now);
-            if let Some(start) = lead.starts(false, every(REFRESH)) {
+            if let Some(start) = lead.starts(false, Some(pace)) {
                 lead.took(start.ticket, work);
             }
-            refresh += REFRESH;
+            refresh += pace.interval();
         }
         (lead, refresh)
     }
@@ -2014,6 +2028,43 @@ mod tests {
             let start = lead.starts(false, every(REFRESH)).expect("measured");
             assert_eq!(start.planned, Some(planned), "{wanted:?}");
             assert_eq!(start.due, Some(refresh + REFRESH));
+        }
+    }
+
+    /// A frame starts sooner by as long as the system takes it before its refresh, which is no
+    /// part of its own time: neither of what it was given where the chain had room late, nor of
+    /// how long the longest lead is.
+    /// Red-check: count it to what the frame was given, and one that was late for want of room
+    /// has the next ones start sooner; leave it out of the refreshes that a frame starts before
+    /// its own, and animations show a time to come.
+    #[test]
+    fn what_the_system_takes_is_no_part_of_a_frames_time() {
+        let ms = Duration::from_millis;
+        let (mut lead, refresh) = learned(ms(3));
+        let asked = |room| Asked {
+            chain: ChainState::Holds { presents: 1, room },
+            refreshed: Some(refresh),
+            left: None,
+            taken_before: REFRESH,
+            wanted: Some(refresh),
+            drawn_between: false,
+        };
+        assert_eq!(lead.asked(asked(false), refresh), None);
+        let freed = refresh + ms(8);
+        assert!(lead.asked(asked(true), freed) <= Some(freed));
+        let plan = lead.plan.expect("a refresh is known");
+        assert_eq!(plan.due, Some(refresh + REFRESH * 2));
+        let given = plan.given.expect("it was asked for in time");
+        assert_eq!(
+            (given.steps, given.longest),
+            (steps_of(ms(2), REFRESH), true)
+        );
+
+        let now = refresh + REFRESH * 9;
+        for (steps, refreshes) in [(STEPS + 8, 2), (FULL + STEPS, 3), (FULL + STEPS * 2, 3)] {
+            let starts = now.checked_sub(span(steps, REFRESH)).unwrap();
+            let follows = lead.follows(now, starts, FramePace::of(REFRESH, false));
+            assert_eq!(follows, now.checked_sub(REFRESH * refreshes), "{steps}");
         }
     }
 
@@ -2389,6 +2440,33 @@ mod tests {
                 lead.took(start.ticket, frame);
             }
             assert_eq!(lead.unseen.steps, 1, "told first: {told_first}");
+        }
+    }
+
+    /// A frame that was late because the system turned out to take it a refresh sooner says
+    /// nothing of the time others need, on a machine that shows every second refresh too.
+    /// Red-check: judge it as any other; or measure what changed by the frames' interval, and
+    /// the machine that saves energy does.
+    #[test]
+    fn a_frame_late_for_another_refresh_teaches_nothing() {
+        let (frame, quick) = (Duration::from_millis(3), Duration::from_millis(8));
+        for pace in [FramePace::of(REFRESH, false), FramePace::of(quick, true)] {
+            for sooner in [false, true] {
+                let (mut lead, refresh) = learned_at(frame, pace);
+                let now = asks(&mut lead, 0, Some(refresh), None, refresh).expect("room");
+                asks(&mut lead, 0, Some(refresh), None, now);
+                let start = lead.starts(false, Some(pace)).expect("measured");
+                let missed = refresh + pace.interval();
+                let asked = Asked {
+                    taken_before: pace.refresh() * u32::from(sooner),
+                    ..at_once(1, false, missed)
+                };
+                lead.asked(asked, missed + pace.refresh() / 2);
+                assert!(lead.starts(false, Some(pace)).is_some());
+                lead.took(start.ticket, frame);
+                let steps = lead.unseen.steps;
+                assert_eq!(steps, usize::from(!sooner), "{pace:?}, sooner: {sooner}");
+            }
         }
     }
 

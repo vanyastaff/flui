@@ -94,7 +94,7 @@ pub use assertions::{
 pub use frame::{DrawList, RenderGeometry, RenderObjectCount, RenderReads};
 pub use frame_paint::FramePaint;
 pub use harness::{
-    CompositingRun, FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
+    FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
     update_render_object,
 };
 pub use heap::{BoxLayoutHeapMeter, SliverLayoutHeapMeter};

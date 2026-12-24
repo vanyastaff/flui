@@ -387,7 +387,7 @@ impl RasterSlot {
             .try_read(|host| host.settled_target(address))
             .flatten();
         if let Some(target) = target {
-            target.frames_settled_notify(None);
+            target.frames_settled_notify(flui_platform::SettledFrames::All);
         }
     }
 

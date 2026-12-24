@@ -4,12 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Mix};
+use flui_driver::explore::{Exploration, Mix, Step};
 use flui_driver::trace::CodegenOptions;
 use flui_driver::{Driver, Error, Explore, Interrupt};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::explore::{
-    ExploreParams, ExploreReport, FoundFailure, MAX_SILENT, SHORTENING_SECONDS,
+    ExploreParams, ExploreReport, FoundFailure, MAX_REFUSED, MAX_SILENT, SHORTENING_SECONDS,
 };
 
 use super::BuildOf;
@@ -83,12 +83,11 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
     report.launches = explored.launches;
     report.screens = count(explored.screens);
     report.places = count(explored.places.len());
-    report.silent = explored
-        .silent
-        .iter()
-        .take(MAX_SILENT)
-        .map(ToString::to_string)
-        .collect();
+    let steps = |of: &[Step], most: usize| -> Vec<String> {
+        of.iter().take(most).map(ToString::to_string).collect()
+    };
+    report.silent = steps(&explored.silent, MAX_SILENT);
+    report.refused = steps(&explored.refused, MAX_REFUSED);
     report.cut_short.clone_from(&explored.cut_short);
     report.found = explored.found.first().map(|found| {
         let launch = format!("Launch::executable(env!(\"CARGO_BIN_EXE_{binary}\"))");
@@ -109,7 +108,7 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Exploration, MAX_SILENT, told};
+    use super::{Exploration, MAX_REFUSED, MAX_SILENT, told};
 
     fn tap(name: &str) -> Value {
         json!({ "act": { "on": [{ "role": "button", "name": { "match": "exact", "text": name } }, "tap"] } })
@@ -119,11 +118,12 @@ mod tests {
     /// that do nothing than it was promised, and a test that starts the binary by the name cargo gives it.
     #[test]
     fn a_report_says_what_the_exploration_came_to() {
-        let silent: Vec<_> = (0..=MAX_SILENT)
-            .map(|at| tap(&format!("Mute {at}")))
-            .collect();
+        let taps = |name: &str, most: usize| -> Vec<Value> {
+            (0..=most).map(|at| tap(&format!("{name} {at}"))).collect()
+        };
         let explored: Exploration = serde_json::from_value(json!({
-            "seed": 7, "steps": 41, "launches": 3, "screens": 5, "silent": silent,
+            "seed": 7, "steps": 41, "launches": 3, "screens": 5,
+            "silent": taps("Mute", MAX_SILENT), "refused": taps("Let", MAX_REFUSED),
             "places": ["handler src/lib.rs:46:26", "write src/lib.rs:47:9"],
             "found": [{
                 "violation": { "broken": { "name": "total", "message": "three is too many" } },
@@ -142,6 +142,8 @@ mod tests {
         assert_eq!(report.seed, 7);
         assert_eq!(report.silent.len(), MAX_SILENT);
         assert!(report.silent[0].contains("Mute 0"), "{report:?}");
+        assert_eq!(report.refused.len(), MAX_REFUSED);
+        assert!(report.refused[0].contains("Let 0"), "{report:?}");
         assert_eq!(
             report.cut_short.as_deref(),
             Some("the app did not start again")

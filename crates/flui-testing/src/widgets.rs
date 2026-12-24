@@ -1205,11 +1205,10 @@ impl LaidOut {
     /// The opacity component of the [`RenderOpacity`] node's `paint_effects`
     /// — `None` when the node paints via a fast-path passthrough (opacity
     /// `1.0`, no `OpacityLayer` needed) or when it is fully transparent
-    /// without `always_needs_compositing` (opacity `0.0`, subtree skipped,
-    /// also no layer needed); `Some(alpha)` otherwise. This is the exact
-    /// quantity the pipeline reads through `&dyn RenderObject<BoxProtocol>`
-    /// to decide whether to allocate a compositing layer. Panics if `id` is
-    /// not a `RenderOpacity`.
+    /// (opacity `0.0`, subtree skipped, also no layer needed); `Some(alpha)`
+    /// otherwise. This is the exact quantity the pipeline reads through
+    /// `&dyn RenderObject<BoxProtocol>` to decide whether to push an opacity
+    /// layer. Panics if `id` is not a `RenderOpacity`.
     pub fn opacity_paint_alpha(&self, id: RenderId) -> Option<f64> {
         self.pipeline_owner.with(|owner| {
             let node = owner
@@ -1244,9 +1243,8 @@ impl LaidOut {
     /// The opacity component of the [`RenderSliverOpacity`] node's
     /// `paint_effects` — the sliver-protocol analog of
     /// [`opacity_paint_alpha`](Self::opacity_paint_alpha) (same fast-path
-    /// rule: `None` at full opacity or full transparency without
-    /// `always_needs_compositing`, `Some(alpha)` for a genuine partial
-    /// blend). Panics if `id` is not a `RenderSliverOpacity`.
+    /// rule: `None` at full opacity or full transparency, `Some(alpha)` for
+    /// a partial blend). Panics if `id` is not a `RenderSliverOpacity`.
     pub fn sliver_opacity_paint_alpha(&self, id: RenderId) -> Option<f64> {
         self.pipeline_owner.with(|owner| {
             let node = owner

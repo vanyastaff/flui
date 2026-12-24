@@ -144,6 +144,7 @@ impl FramePainter {
             order: &mut self.draw_order,
             pool: &mut self.segment_pool,
             ramps: &mut self.ramps,
+            blends: self.blends,
         };
         crate::record::batches::DrawBatcher::record_fragment_mask(
             &mut target,

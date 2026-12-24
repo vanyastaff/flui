@@ -85,10 +85,6 @@ impl RenderBox for RenderPaintAnchor {
         true
     }
 
-    fn always_needs_compositing(&self) -> bool {
-        true
-    }
-
     fn is_paint_anchor(&self) -> bool {
         true
     }

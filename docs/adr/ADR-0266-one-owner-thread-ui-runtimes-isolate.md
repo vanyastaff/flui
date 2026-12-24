@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Superseded-by:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) for §4 (where
   parallel work leaves the owner thread).
 - **Supersedes:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md), the verdict's sentence "Multiple
@@ -91,7 +92,7 @@ Telemetry carries a `PresentationAddress` (`ui_runtime_id`, `presentation_id`), 
 frame-failure events, `FrameSnapshot::address`, the `flui.frame` `frame_telemetry` event's
 `ui_runtime_id` field and the devtools timeline's frame names carry it. `FrameTiming` and
 `TimingsCallback` are unchanged: the callback is registered on one runtime's `UpdateScheduler`, so the
-runtime is known where they are read. The build, layout, paint and compositing spans get their
+runtime is known where they are read. The build, layout and paint spans get their
 runtime partition with ADR-0242 decision 8.
 
 ### §4. Parallelism is where the work is parallel

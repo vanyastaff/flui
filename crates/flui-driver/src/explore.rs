@@ -36,21 +36,25 @@
 
 mod map;
 mod run;
+mod sample;
 mod screen;
 mod shrink;
 mod step;
 mod violation;
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fastrand::Rng;
+use flui_protocol::arguments::{ArgumentForm, ArgumentValues};
 use flui_protocol::locator::{Locator, LocatorParams};
 use flui_protocol::method;
 use flui_protocol::tree::{ElementId, ElementRef, Node, Tree};
+use flui_protocol::wire::ActionName;
 
+pub use sample::{Sample, Samples};
 pub use screen::Mix;
 pub use step::{Act, Gesture, Step};
 pub use violation::Violation;
@@ -62,8 +66,9 @@ use crate::trace::{CodegenOptions, TestLine};
 use crate::window::Window;
 use map::{Map, Next, Outcome};
 use run::{Came, Opened, Place, Run};
-use screen::{Attempt, Move, Offer, Offered};
+use screen::{Attempt, Given, Move, Offer, Offered};
 use shrink::{Allowed, Failing, Stop};
+use step::arguments_of;
 
 /// One step in this many is taken while what the one before it began still runs.
 const HURRY: u32 = 10;
@@ -301,10 +306,10 @@ impl<'a> Explore<'a> {
     ///
     /// # Errors
     ///
-    /// The app not starting, or leaving at once; a lane or a connection that fails; a call the app
-    /// refuses for what the exploration asked, not for what the app is. What is wrong with the app is
-    /// no error: it is in [`Exploration::found`], and where something was found before such an error, the
-    /// error is told beside it ([`Exploration::cut_short`]).
+    /// The app not starting, or leaving at once; a lane or a connection that fails; a call the app refuses for what
+    /// the exploration asked, not for what the app is, and not for the values it gave ([`Exploration::refused`]).
+    /// What is wrong with the app is no error: it is in [`Exploration::found`], and where something was found before
+    /// such an error, the error is told beside it ([`Exploration::cut_short`]).
     pub fn run(mut self) -> Result<Exploration> {
         let began = Instant::now();
         let mut search = Search {
@@ -313,6 +318,7 @@ impl<'a> Explore<'a> {
             places: BTreeSet::new(),
             silent: Vec::new(),
             silent_moves: BTreeSet::new(),
+            given: BTreeMap::new(),
             taken: 0,
             launches: 0,
             met: VecDeque::new(),
@@ -348,6 +354,7 @@ impl<'a> Explore<'a> {
             screens: search.map.screens(),
             places: search.places.into_iter().map(|place| place.0).collect(),
             silent: search.silent,
+            refused: search.given.into_values().flatten().collect(),
             found: search.found,
             cut_short,
         })
@@ -383,6 +390,7 @@ impl<'a> Explore<'a> {
                     violation,
                     path: Vec::new(),
                     idle: Vec::new(),
+                    given: BTreeMap::new(),
                     guess: None,
                 });
                 return Ok(());
@@ -394,6 +402,8 @@ impl<'a> Explore<'a> {
         let mut path: Vec<Step> = Vec::new();
         // The places in it of the steps that could not be taken.
         let mut idle = Vec::new();
+        // What those with arguments gave, by theirs.
+        let mut given = BTreeMap::new();
         let mut dull = 0;
         // Whether the step before was hurried. What comes of the next one is then no news of the screen it
         // was chosen on, which may be gone.
@@ -440,9 +450,16 @@ impl<'a> Explore<'a> {
             // that would have reached what is left alone was not tried, and is no step of anything.
             let step = step.filter(|_| came != Came::Barred);
             path.extend(step.clone());
-            let is_missed = matches!(came, Came::Missed(_));
+            let is_missed = matches!(came, Came::Missed(_) | Came::Refused);
             if step.is_some() && is_missed {
                 idle.push(path.len() - 1);
+            }
+            let values = run.take_values();
+            if let Some(step) = &step
+                && !values.is_empty()
+            {
+                search.gave(what.of, step, &came);
+                given.insert(path.len() - 1, values);
             }
             tell(&mut self.watched, search.progress());
             let was_worth_it = match (came, step) {
@@ -467,6 +484,7 @@ impl<'a> Explore<'a> {
                         violation,
                         path,
                         idle,
+                        given,
                         guess,
                     });
                     return Ok(());
@@ -497,7 +515,7 @@ impl<'a> Explore<'a> {
                     here = there;
                     was_worth_it
                 }
-                (Came::Barred | Came::Missed(None) | Came::Taken { .. }, _) => {
+                (Came::Barred | Came::Missed(None) | Came::Refused | Came::Taken { .. }, _) => {
                     if is_awaited {
                         search.map.missed(&here, what);
                     }
@@ -516,6 +534,7 @@ impl<'a> Explore<'a> {
                     violation,
                     path,
                     idle,
+                    given,
                     guess: None,
                 });
             }
@@ -555,13 +574,13 @@ impl<'a> Explore<'a> {
         let mut fails = |steps: &[Step]| -> std::result::Result<Option<Failing>, Stop<Error>> {
             let came = self.run_again(&found.violation, steps, until, &mut others);
             let came = came.map_err(Stop::Broke)?;
-            if let Rerun::Failed(failing, _) = &came {
+            if let Rerun::Failed(failing, ..) = &came {
                 progress.shortening = progress.shortening.min(Some(failing.length));
             }
             tell(&mut self.watched, progress);
             match came {
-                Rerun::Failed(failing, met) => {
-                    latest = Some((failing.idle.clone(), met));
+                Rerun::Failed(failing, given, met) => {
+                    latest = Some((failing.idle.clone(), given, met));
                     Ok(Some(failing))
                 }
                 Rerun::Otherwise => Ok(None),
@@ -574,19 +593,19 @@ impl<'a> Explore<'a> {
             match self.run_again(&found.violation, &shrunk.list, over, &mut others) {
                 Ok(Rerun::CutOff) => break,
                 Ok(Rerun::Otherwise) => found.again.runs += 1,
-                Ok(Rerun::Failed(failing, met)) => {
+                Ok(Rerun::Failed(failing, given, met)) => {
                     found.again.runs += 1;
                     found.again.failed += 1;
                     // One that failed before its last step says nothing of the rest.
                     if failing.length == shrunk.list.len() {
-                        latest = Some((failing.idle, met));
+                        latest = Some((failing.idle, given, met));
                     }
                 }
                 Err(error) => broke = Some(error),
             }
         }
-        if let Some((idle, violation)) = latest {
-            (found.idle, found.violation) = (idle, violation);
+        if let Some((idle, given, violation)) = latest {
+            (found.idle, found.given, found.violation) = (idle, given, violation);
         }
         found.steps = shrunk.list;
         found.runs = shrunk.runs;
@@ -614,12 +633,13 @@ impl<'a> Explore<'a> {
             return Ok(Rerun::Otherwise);
         };
         if met.is_like(violation) {
-            return Ok(Rerun::Failed(taken.steps, met));
+            return Ok(Rerun::Failed(taken.steps, taken.given, met));
         }
         others.push(Failed {
             violation: met,
             path: steps[..taken.steps.length].to_vec(),
             idle: taken.steps.idle,
+            given: taken.given,
             guess: None,
         });
         Ok(Rerun::Otherwise)
@@ -670,12 +690,16 @@ impl<'a> Explore<'a> {
             }
             taken.steps.length = at + 1;
             let came = run.take(step, at + 1 == steps.len())?;
-            if matches!(came, Came::Barred | Came::Missed(_)) {
+            let values = run.take_values();
+            if !values.is_empty() {
+                taken.given.insert(at, values);
+            }
+            if matches!(came, Came::Barred | Came::Missed(_) | Came::Refused) {
                 taken.steps.idle.push(at);
             }
             match came {
                 Came::Barred => taken.is_barred = true,
-                Came::Missed(None) | Came::Taken { .. } => {}
+                Came::Missed(None) | Came::Refused | Came::Taken { .. } => {}
                 Came::Left => break,
                 Came::Wrong(violation) | Came::Missed(Some(violation)) => {
                     taken.violation = Some(violation);
@@ -729,6 +753,8 @@ struct Search {
     places: BTreeSet<Place>,
     silent: Vec<Step>,
     silent_moves: BTreeSet<Move>,
+    /// The operations that were given values, each with the first step that gave some while the app refused them all.
+    given: BTreeMap<Move, Option<Step>>,
     taken: u32,
     launches: u32,
     /// The failures come upon and not shortened yet, each once.
@@ -746,6 +772,24 @@ impl Search {
             places: self.places.len(),
             failures: self.found.len() + self.met.len(),
             shortening: None,
+        }
+    }
+
+    /// `step`, a move of `of`, was given values and came to `came`.
+    fn gave(&mut self, of: Move, step: &Step, came: &Came) {
+        let Some((_, operation, _)) = step.operation() else {
+            return;
+        };
+        let of = of.whatever_given(operation);
+        match came {
+            Came::Refused => {
+                self.given.entry(of).or_insert_with(|| Some(step.clone()));
+            }
+            Came::Taken { .. } | Came::Wrong(_) | Came::Left => {
+                self.given.insert(of, None);
+            }
+            // It says nothing of the values: the element may have gone.
+            Came::Missed(_) | Came::Barred => {}
         }
     }
 
@@ -775,6 +819,8 @@ struct Failed {
     path: Vec<Step>,
     /// The places in it of those that were seen to find nothing to be done on.
     idle: Vec<usize>,
+    /// What those with arguments gave, by their places in it.
+    given: BTreeMap<usize, ArgumentValues>,
     /// The shortest way known to where the last one was taken, and that one.
     guess: Option<Vec<Step>>,
 }
@@ -786,6 +832,7 @@ impl Failed {
             violation: self.violation.clone(),
             steps: self.path.clone(),
             idle: self.idle.clone(),
+            given: self.given.clone(),
             first: self.path.len(),
             runs: 0,
             is_minimal: false,
@@ -798,8 +845,8 @@ impl Failed {
 
 /// What a list of steps that failed once came to when it was run again.
 enum Rerun {
-    /// It failed the same way.
-    Failed(Failing, Violation),
+    /// It failed the same way, its steps with arguments giving these.
+    Failed(Failing, BTreeMap<usize, ArgumentValues>, Violation),
     /// It did not, or it is none to answer.
     Otherwise,
     /// Its time was over before its steps were.
@@ -811,6 +858,8 @@ enum Rerun {
 struct Taken {
     /// How far it was run, and which steps were not there to take.
     steps: Failing,
+    /// What those with arguments gave, by their places.
+    given: BTreeMap<usize, ArgumentValues>,
     /// Whether one of those would have reached what is left alone. Such a list is none to answer: whoever
     /// takes its steps elsewhere does reach that.
     is_barred: bool,
@@ -828,13 +877,29 @@ fn aim(
     let gesture = match &offer.act {
         Offered::Press(chord) => return Ok(Some(Step::press(*chord))),
         Offered::Gesture(gesture) => gesture.clone(),
-        Offered::Command { nth, .. } => {
-            let mut nodes = run.tree.nodes.iter();
-            let node = nodes.find(|place| place.node().id == element);
-            let Some(label) = node.and_then(|place| place.node().commands.get(*nth)) else {
+        Offered::Command { nth, given, .. } => {
+            let node = shown(run, element);
+            let Some((node, label)) = node.and_then(|node| Some((node, node.commands.get(*nth)?)))
+            else {
                 return Ok(None);
             };
-            Gesture::Command(label.clone())
+            let takes = arguments_of(node, (ActionName::Command, Some(label)));
+            Gesture::Command {
+                label: label.clone(),
+                given: given
+                    .as_ref()
+                    .map_or_default(|given| draw(rng, takes, given)),
+            }
+        }
+        Offered::Action { action, given } => {
+            let Some(node) = shown(run, element) else {
+                return Ok(None);
+            };
+            let takes = arguments_of(node, (*action, None));
+            Gesture::Action {
+                action: *action,
+                given: draw(rng, takes, given),
+            }
         }
         Offered::DragToAnother => {
             let elements = offer.elements.iter().map(|(_, other)| *other);
@@ -849,6 +914,37 @@ fn aim(
         }
     };
     Ok(locator(run, element)?.map(|element| Step::on(element, gesture)))
+}
+
+/// `element` as the run saw it last.
+fn shown<'r>(run: &'r Run<'_, '_>, element: ElementId) -> Option<&'r Node> {
+    let mut nodes = run.tree.nodes.iter().map(flui_protocol::tree::Place::node);
+    nodes.find(|node| node.id == element)
+}
+
+/// `given`, and each other argument that is taken half of the time as it is filled and otherwise at one of its
+/// samples: what goes wrong for one value alone is found by the first, what does for two by the others.
+fn draw(rng: &mut Rng, takes: &[ArgumentForm], given: &Given) -> Samples {
+    let mut drawn = Samples::new();
+    for form in takes {
+        let sample = if form.name == given.name {
+            Some(given.sample)
+        } else if rng.bool() {
+            let samples = Sample::all_of(form);
+            rng.choice(samples)
+        } else {
+            None
+        };
+        let sample = sample.map(|sample| match sample {
+            // Anywhere between, but for where that is the value it is filled with.
+            Sample::Between(_) => Some(Sample::Between(rng.u8(..)))
+                .filter(|drawn| drawn.value(form).as_ref() != Some(&form.default))
+                .unwrap_or(sample),
+            _ => sample,
+        });
+        drawn.extend(sample.map(|sample| (form.name.to_string(), sample)));
+    }
+    drawn
 }
 
 /// A locator that finds `element` alone, in whichever window the steps are taken in.
@@ -907,6 +1003,11 @@ pub struct Exploration {
     /// Taps on a control that did nothing at all: no code ran for them, the application's or the
     /// framework's, and the tree stayed as it was. Such a control is likely not wired up.
     pub silent: Vec<Step>,
+    /// Operations the app refused with all the values they were given, though each value lay within what the app
+    /// says the operation takes. It takes less than it says, or its fields bound one another and were not met
+    /// together; such an operation was performed only as it is filled in, if at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<Step>,
     /// What went wrong, each failure once, and no more than were [looked for](Explore::failures).
     pub found: Vec<Found>,
     /// What ended the exploration before its time: the word of whoever [waited for it](Explore::interruptible),
@@ -950,9 +1051,15 @@ impl fmt::Display for Exploration {
         if let Some(why) = &self.cut_short {
             write!(f, "\ncut short: {why}")?;
         }
-        if !self.silent.is_empty() {
-            f.write_str("\nnothing came of:")?;
-            for step in &self.silent {
+        let lists = [
+            ("nothing came of", &self.silent),
+            ("refused with all the values given", &self.refused),
+        ];
+        for (what, steps) in lists {
+            if !steps.is_empty() {
+                write!(f, "\n{what}:")?;
+            }
+            for step in steps {
                 write!(f, "\n  {step}")?;
             }
         }
@@ -983,6 +1090,10 @@ pub struct Found {
     /// failed: their element was not there or would not have it, and all they did was take their time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub idle: Vec<usize>,
+    /// The values the steps with arguments gave when the list last failed, by their places in
+    /// [`steps`](Self::steps): what each [`Sample`] came to then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub given: BTreeMap<usize, ArgumentValues>,
     /// How many steps had led to it when it was come upon, those tried in vain among them.
     pub first: usize,
     /// How many runs of the app shortening it took.
@@ -1029,7 +1140,8 @@ impl Found {
         }
         for (at, step) in self.steps.iter().enumerate() {
             let is_last = Some(at) == last;
-            let (method, params) = step.call();
+            let filled = ArgumentValues::new();
+            let (method, params) = step.call(self.given.get(&at).unwrap_or(&filled));
             let is_idle = self.idle.contains(&at);
             lines.push(if is_idle {
                 TestLine::Attempt(method, params, self.patience)
@@ -1104,6 +1216,10 @@ impl fmt::Display for Found {
         }
         for (at, step) in self.steps.iter().enumerate() {
             write!(f, "\n  {}. {step}", at + 1)?;
+            if let Some(given) = self.given.get(&at) {
+                let given = given.iter().map(|(name, value)| format!("{name}: {value}"));
+                write!(f, " ({})", given.collect::<Vec<_>>().join(", "))?;
+            }
         }
         Ok(())
     }
@@ -1111,15 +1227,51 @@ impl fmt::Display for Found {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::time::Duration;
 
+    use flui_protocol::arguments::{ArgumentForm, ArgumentKind};
     use flui_protocol::locator::Locator;
 
-    use super::{Again, Found, Gesture, Step, Violation};
+    use super::{Again, Found, Gesture, Given, Rng, Sample, Step, Violation, draw};
     use crate::trace::CodegenOptions;
 
     fn tap(name: &str) -> Step {
         Step::on(Locator::identifier(name), Gesture::Tap)
+    }
+
+    /// An offer of one argument between its ends gives another value than the operation is filled with, whatever is
+    /// drawn, and the arguments beside it are given now and then.
+    #[test]
+    fn a_draw_between_the_ends_is_not_what_is_filled_in() {
+        let names = ["Small", "Medium", "Large"].map(Into::into).into();
+        let whole = ArgumentKind::Integer {
+            least: 1_i64.into(),
+            most: 12_i64.into(),
+        };
+        let takes = [
+            ArgumentForm::new("count", whole, 1.into()),
+            ArgumentForm::new("size", ArgumentKind::Variant { names }, "Small".into()),
+        ];
+        for tried in &takes {
+            let given = Given {
+                name: tried.name.to_string(),
+                sample: Sample::MIDDLE,
+            };
+            let mut together = 0;
+            for seed in 0..200 {
+                let drawn = draw(&mut Rng::with_seed(seed), &takes, &given);
+                together += usize::from(drawn.len() == takes.len());
+                for form in &takes {
+                    let Some(sample) = drawn.get(&*form.name) else {
+                        assert_ne!(form.name, tried.name, "it is the one tried");
+                        continue;
+                    };
+                    assert_ne!(sample.value(form), Some(form.default.clone()), "{sample:?}");
+                }
+            }
+            assert!((50..150).contains(&together), "{together} of 200");
+        }
     }
 
     /// The body of the test written of an app that ended after `steps`.
@@ -1132,6 +1284,7 @@ mod tests {
             first: steps.len(),
             steps,
             idle,
+            given: BTreeMap::new(),
             runs: 0,
             is_minimal: false,
             again: Again { failed: 0, runs: 0 },

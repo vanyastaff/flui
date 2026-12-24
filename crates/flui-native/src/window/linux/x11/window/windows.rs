@@ -32,8 +32,8 @@ use crate::owner::OpenWindows;
 use crate::owner::frame_hold::FrameHold;
 use crate::owner::linux::LinuxPreferences;
 use crate::owner::linux::x11::{
-    InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, PeerWindows,
-    WindowRef, WindowScale, X11Connection, X11Loop,
+    DriverConnection, InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect,
+    PeerWindows, WindowRef, WindowScale, X11Connection, X11Loop,
 };
 use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
@@ -55,6 +55,8 @@ use crate::window::state::WindowStateCell;
 pub struct X11Windows {
     positions: WindowPositions<WindowRef>,
     pub(super) connection: Arc<X11Connection>,
+    /// What a renderer presents the windows on.
+    pub(super) driver: Arc<DriverConnection>,
     /// What the platform's features hear of peers' windows, the window
     /// manager's among them, shared with the drag and the loop.
     peers: Rc<PeerWindows>,
@@ -124,6 +126,7 @@ impl X11Windows {
     pub(crate) fn new(
         positions: WindowPositions<WindowRef>,
         peers: Rc<PeerWindows>,
+        driver: Arc<DriverConnection>,
         atoms: WindowAtoms,
         class: AppClass,
     ) -> Self {
@@ -174,6 +177,7 @@ impl X11Windows {
             last_focused: Cell::new(None),
             forwarded_activation: Cell::new(None),
             connection,
+            driver,
             peers,
         };
         windows.read_support();
@@ -465,14 +469,17 @@ impl X11Windows {
         delivery.resume_through_signal(owner.signal(), owner.turn_slot());
         // Before the window is mapped or a renderer knows it: the first
         // present is heard, which says how the driver numbers them.
-        let presents = self
-            .hears_presents
-            .then(|| PresentEvents::select(xcb, xid, delivery.presentation_reports()))
-            .flatten();
+        let presents = PresentEvents::select(
+            xcb,
+            xid,
+            self.hears_presents,
+            delivery.presentation_reports(),
+        );
         let window = Rc::new(X11Window {
             id,
             xid,
             connection: Arc::clone(&self.connection),
+            driver: Arc::clone(&self.driver),
             atoms: self.atoms,
             windows: Rc::downgrade(self),
             delivery,
@@ -646,10 +653,9 @@ impl X11Windows {
         let Some(window) = self.window_of(completed.window) else {
             return;
         };
-        let Some(presents) = &window.presents else {
-            return;
-        };
-        match presents.completed(self.connection.xcb(), completed, window.mapped.get()) {
+        // The completion may be of the present a frame sent before has become.
+        window.follow_sent_frame();
+        match (window.presents).completed(self.connection.xcb(), completed, window.mapped.get()) {
             Completed::Nothing => {}
             Completed::Taken { present, reported } => {
                 window.present_shown(present);
@@ -805,10 +811,11 @@ impl LoopWindows for X11Windows {
     }
 
     fn read_stale(&self) {
+        self.driver.settle();
         // Read now if no window asked for it in this turn.
         let _: WindowManagerSupport = self.support();
         let now = Instant::now();
-        self.answer_overdue_resizes(now);
+        self.follow_resizes(now);
         self.mark_waits_over(now);
         if !self.unread.take() {
             return;
@@ -853,14 +860,11 @@ impl LoopWindows for X11Windows {
     /// One handler's panic leaves the other windows their frames, and the
     /// first goes on after the last.
     fn deliver_frames(&self) {
-        // As `read_stale` read it earlier in the turn: no request and no
-        // `tracing` here, outside every window's containment.
-        let paced = self.support.get().paces_frames;
         let mut failure = FirstPanic::new();
         for window in self.roster.walk() {
             // The handle goes inside the containment: it may be the last one
             // of a window its handler closed.
-            failure.contain(move || window.deliver_frame(paced));
+            failure.contain(move || window.deliver_frame());
         }
         failure.resume();
     }

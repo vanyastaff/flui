@@ -5,7 +5,7 @@
 //! phase by value, so `run_paint` cannot even be named before a pass has come
 //! through layout. What the type system cannot express is COMPLETENESS — a
 //! caller may legally drive the passes directly
-//! (`layout_pass().into_compositing().into_paint()`) and skip `run_layout`
+//! (`layout_pass().into_paint()`) and skip `run_layout`
 //! with empty queues, which is exactly the manual-phase pattern the
 //! benches and the direct-chain tests use. The one runtime gate paint keeps
 //! is therefore completeness: entering `run_paint` with the scheduler's
@@ -59,11 +59,7 @@ pub(crate) fn run_paint_refuses_to_start_with_layout_work_pending() {
     );
 
     let (result, _) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
 
     match result {

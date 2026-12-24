@@ -150,7 +150,7 @@ impl HitTestOutcome {
 /// render object holds no pipeline-owner handle and cannot reach the dirty
 /// queues itself. The real reassemble is a pipeline-owner operation —
 /// [`PipelineOwner::reassemble`](crate::pipeline::PipelineOwner::reassemble)
-/// traverses the tree and marks all four phases. This object-level
+/// traverses the tree and marks all three phases. This object-level
 /// hook exists for a concrete object that must do additional per-object work on
 /// reload; the framework's tree-wide reassemble does not depend on it.
 ///
@@ -520,16 +520,6 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
-    /// Returns whether this widget always needs compositing.
-    ///
-    /// Use for widgets that apply effects requiring their own layer
-    /// (like clip or backdrop filters).
-    ///
-    /// Default: `false`
-    fn always_needs_compositing(&self) -> bool {
-        false
-    }
-
     // ========================================================================
     // Geometry Access
     // ========================================================================
@@ -550,7 +540,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ///
     /// Returns `true` when the node is fully transparent and no children
     /// should be painted (e.g. `RenderOpacity` / `RenderSliverOpacity`
-    /// at `alpha == 0` without the `always_needs_compositing` flag).
+    /// at `alpha == 0`).
     ///
     /// A paint takes the subtree for one that draws nothing and does not ask
     /// again until it is told, so whatever changes the answer marks the node

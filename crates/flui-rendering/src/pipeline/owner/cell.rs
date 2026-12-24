@@ -511,7 +511,7 @@ impl PipelineCell {
     }
 
     /// Runs one frame of the owner: layout of whatever is dirty,
-    /// compositing, paint and semantics
+    /// paint and semantics
     /// ([`PipelineOwner::run_frame`]). The owner stays in this cell
     /// on every exit: success, error, and a panic that unwinds out of a phase
     /// (a `tracing` subscriber, a visual-update callback), which resumes only
@@ -561,7 +561,7 @@ impl PipelineCell {
     }
 
     /// Drains the dirty channel and lays out whatever is dirty, without
-    /// compositing, painting or assembling semantics: one pass of the
+    /// painting or assembling semantics: one pass of the
     /// build-during-layout fixpoint (ADR-0017). As with [`Self::run_frame`],
     /// the owner stays in this cell on every exit, an unwind included.
     ///
@@ -727,7 +727,7 @@ mod tests {
     // `BuildOwner::run_frame_with_layout_builders` uses
     // (`flui-view/src/owner/layout_builder.rs`) is `PipelineCell::run_layout`
     // then `PipelineCell::run_frame`, both running the owner in place (layout
-    // -> compositing -> paint -> semantics, every node entered for real inside
+    // -> paint -> semantics, every node entered for real inside
     // `layout_dirty_root`), so miri interprets the whole frame through the
     // checkout seam, not just the raw `layout_dirty_root` call the older
     // `subtree_arena` walks use.

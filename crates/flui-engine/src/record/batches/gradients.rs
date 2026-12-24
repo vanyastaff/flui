@@ -652,7 +652,7 @@ impl DrawBatcher {
         .with_clip_id(clip_id)
         .with_flags(
             pack_gradient_flags(tile_mode, ramp.encoding())
-                | crate::record::effects::gradient::folded_mode_flags(blend),
+                | crate::record::effects::gradient::weighted_mode_flags(blend),
         );
 
         let _ = segment
@@ -734,7 +734,7 @@ impl DrawBatcher {
         .with_clip_id(clip_id)
         .with_flags(
             pack_gradient_flags(tile_mode, ramp.encoding())
-                | crate::record::effects::gradient::folded_mode_flags(blend),
+                | crate::record::effects::gradient::weighted_mode_flags(blend),
         );
 
         let _ = segment
@@ -817,7 +817,7 @@ impl DrawBatcher {
         .with_clip_id(clip_id)
         .with_flags(
             pack_gradient_flags(tile_mode, ramp.encoding())
-                | crate::record::effects::gradient::folded_mode_flags(blend),
+                | crate::record::effects::gradient::weighted_mode_flags(blend),
         );
 
         let _ = segment
@@ -842,24 +842,22 @@ impl DrawBatcher {
 
     /// Dispatch a shader paint over `geometry` — a filled rect/rrect/circle's
     /// rounded box, or a tessellated path's mesh — to the correct gradient
-    /// pipeline, or divert to an isolated `DrawItem::AdvancedShape` when the
-    /// paint carries an advanced (dst-read) blend mode.
+    /// pipeline, or divert to an isolated `DrawItem::AdvancedShape` when the device
+    /// mixes the mode of the paint with a copy of what is under it.
     ///
     /// Returns `true` if the shader was handled; `false` means fall through to
     /// solid-color fill. [`Self::shades_with_gradient_pipeline`] answers the
     /// same question before a caller tessellates.
     ///
-    /// When `paint.blend_mode.is_advanced()`:
-    ///   1. The current segment is sealed (Z-order guarantee: prior content lands
-    ///      on the surface before the backdrop is copied).
-    ///   2. The gradient instance + its stops are isolated in a fresh
+    /// Under a mode the device draws in place ([`BlendSources::draws_in_place`](crate::shaders::keys::BlendSources::draws_in_place)) the instance is
+    /// a draw of the open segment and its run carries `paint.blend_mode`, which keys the
+    /// pipeline. Under another:
+    ///   1. The current segment is sealed, so prior content lands
+    ///      on the surface before the backdrop is copied.
+    ///   2. The gradient instance and its stops are isolated in a fresh
     ///      `DrawSegment` with stop offsets relative to that fresh buffer.
     ///   3. The `DrawSegment` is wrapped in `DrawItem::AdvancedShape` and pushed
     ///      onto the draw order, where `flush_advanced_layer` picks it up at replay.
-    ///
-    /// Every non-advanced mode reaches the instanced gradient pipelines with
-    /// `paint.blend_mode` recorded on its draw run, which is what keys the
-    /// pipeline; `SrcOver` is one of them rather than the only one.
     ///
     /// # AA note
     ///
@@ -1010,17 +1008,10 @@ impl DrawBatcher {
             }
         }
 
-        // Advanced (dst-read) modes have no fixed-function blend state, and a
-        // gradient never reaches the tessellated funnel that diverts them. Seal
-        // prior content so it lands before the backdrop is sampled, record the
-        // gradient `SrcOver` into an isolated segment (its stop offsets start at
-        // 0), and let `flush_advanced_layer` apply the mode when compositing
-        // it. Keying the run by the advanced mode would ask `GradientPipelines`
-        // for a pipeline that cannot exist. Every other mode is expressible as
-        // a blend state, so its run carries `paint.blend_mode` and
-        // `GradientPipelines` keys the pipeline by it.
         let single_coverage = match geometry {
-            ShaderGeometry::Mesh { .. } => Self::classify_tessellated_coverage(paint, state),
+            ShaderGeometry::Mesh { .. } => {
+                Self::classify_tessellated_coverage(paint, state, target.blends)
+            }
             ShaderGeometry::RoundedBox { .. } => crate::device::samples::SingleCoverage::NotNeeded,
         };
         let draw = |recorded_into: &mut DrawSegment, clip_id: u32, blend: BlendMode| -> bool {
@@ -1115,7 +1106,7 @@ impl DrawBatcher {
             }
             true
         };
-        if !paint.blend_mode.is_advanced() {
+        if target.blends.draws_in_place(paint.blend_mode) {
             // A segment's stops are one texture at replay, whose rows no
             // device keeps below `GRADIENT_STOP_TABLE_ROWS`: a draw that
             // would overflow them opens the next segment instead.

@@ -355,27 +355,10 @@ pub(crate) fn active_global_key_move_through_build_scope_updates_render_parent_l
 
         assert!(render_tree.get(parent_a_render).unwrap().needs_layout());
         assert!(render_tree.get(destination_render).unwrap().needs_layout());
-        assert!(
-            render_tree
-                .get(parent_a_render)
-                .unwrap()
-                .needs_compositing_bits_update()
-        );
-        assert!(
-            render_tree
-                .get(destination_render)
-                .unwrap()
-                .needs_compositing_bits_update()
-        );
         assert_eq!(
             pipeline.queued_for_layout(),
             vec![root_render],
             "both changed parents propagate layout to their shared relayout boundary",
-        );
-        assert_eq!(
-            pipeline.queued_for_compositing_bits(),
-            vec![root_render],
-            "both membership changes share the root compositing walk",
         );
         let semantics_ids = pipeline.queued_for_semantics();
         assert_eq!(semantics_ids.len(), 3, "{semantics_ids:?}");

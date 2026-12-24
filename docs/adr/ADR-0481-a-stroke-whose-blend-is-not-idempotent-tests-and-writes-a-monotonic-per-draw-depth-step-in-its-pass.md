@@ -306,8 +306,8 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
     on demand when a pass downgrades);
   - `ShapeIsolation` and `GradientIsolation` at `Samples::One` (`isolation_pass`);
   - `ImageShader` with `ShaderGeometryKind::Mesh` at `Samples::One` for every `mode` in
-    `PORTER_DUFF_MODES` where `!coverage_must_not_fold(mode)` (`SrcOver`, `Dst`, `DstOver`,
-    `DstOut`, `SrcAtop`, `Xor`; an advanced mode draws by `SrcOver` into a layer, and any other by the one
+    `COEFFICIENT_MODES` where `!coverage_must_not_fold(mode)` (`SrcOver`, `Dst`, `DstOver`,
+    `DstOut`, `SrcAtop`, `Xor`, `Screen`; an advanced mode draws by `SrcOver` into a layer, and any other by the one
     pipeline that leaves colour and coverage apart, `FillOutput`, `pipelines/fragment_program.rs`);
   - `FragmentProgram` stroked-mesh draws at `Samples::One`: `ProgramPipelineKey` and
     `ProgramDraws` (`pipelines/registered.rs:25`, gaining `ProgramDraws::stroked_mesh(self, stroked: bool) -> Self`)

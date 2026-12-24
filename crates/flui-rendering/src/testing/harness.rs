@@ -12,7 +12,7 @@
 //!   `Layout` phase, for inspecting committed geometry/offsets without a
 //!   full frame (Box and Sliver alike);
 //! - [`run_frame`](RenderTester::run_frame) -> [`FrameRun`]: a full frame
-//!   (layout -> compositing -> paint -> semantics), adding layer-tree structure, picture
+//!   (layout -> paint -> semantics), adding layer-tree structure, picture
 //!   bounds, dirty-state checks, and multi-frame helpers ([`pump`](FrameRun::pump),
 //!   [`pump_frames`](FrameRun::pump_frames), [`advance_layout`](FrameRun::advance_layout),
 //!   [`advance_paint`](FrameRun::advance_paint), [`simulate`](FrameRun::simulate)).
@@ -44,24 +44,15 @@ fn default_constraints() -> BoxConstraints {
     BoxConstraints::new(0.0, 800.0, 0.0, 600.0)
 }
 
-/// Marks `id` for repaint: compositing bits (layer structure may change when
-/// paint effects like opacity cross the fully-opaque threshold) then paint.
-fn mark_needs_paint(owner: &mut PipelineOwner, id: RenderId) {
-    owner.mark_needs_compositing_bits_update(id);
-    owner.mark_needs_paint(id);
-}
-
-/// Lays out `owner` and recomputes its compositing bits, the phases a run
-/// takes before it paints.
-fn lay_out_and_composite(owner: &mut PipelineOwner) {
+/// Lays out `owner`, which a run does before it paints.
+fn lay_out(owner: &mut PipelineOwner) {
     let mut layout = owner.layout_pass();
     layout
         .run_layout()
         .expect("run_layout must succeed for a well-formed test tree");
-    layout.into_compositing().run_compositing();
 }
 
-/// Paints `owner`, already laid out and composited, into `writer`.
+/// Paints `owner`, already laid out, into `writer`.
 ///
 /// # Panics
 ///
@@ -72,7 +63,6 @@ fn lay_out_and_composite(owner: &mut PipelineOwner) {
 fn paint(owner: &mut PipelineOwner, writer: &mut flui_layer::SceneWriter<'_>) {
     owner
         .layout_pass()
-        .into_compositing()
         .into_paint()
         .run_paint(writer)
         .expect("run_paint must succeed for a well-formed test tree");
@@ -83,7 +73,6 @@ fn paint(owner: &mut PipelineOwner, writer: &mut flui_layer::SceneWriter<'_>) {
 fn assemble_semantics(owner: &mut PipelineOwner) {
     owner
         .layout_pass()
-        .into_compositing()
         .into_paint()
         .into_semantics()
         .run_semantics()
@@ -350,12 +339,12 @@ impl LayoutRun {
     /// Panics if the id is stale or is not a `T`.
     pub fn update_paint<T: 'static>(&mut self, id: RenderId, edit: impl FnOnce(&mut T)) {
         edit_render_object(&mut self.owner, id, edit);
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Marks `id` paint-dirty without mutating its render object.
     pub fn mark_needs_paint(&mut self, id: RenderId) {
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Re-runs the layout phase, committing fresh geometry/offsets for any
@@ -679,12 +668,12 @@ impl FrameRun {
     /// Panics if the id is stale or is not a `T`.
     pub fn update_paint<T: 'static>(&mut self, id: RenderId, edit: impl FnOnce(&mut T)) {
         edit_render_object(&mut self.owner, id, edit);
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Marks `id` paint-dirty without mutating its render object.
     pub fn mark_needs_paint(&mut self, id: RenderId) {
-        mark_needs_paint(&mut self.owner, id);
+        self.owner.mark_needs_paint(id);
     }
 
     /// Drive a SECOND frame over the same tree.
@@ -738,7 +727,7 @@ impl Probe for FrameRun {
 // ============================================================================
 
 impl RenderTester {
-    /// Drives the tree through layout → compositing → paint, then stops,
+    /// Drives the tree through layout → paint, then stops,
     /// returning a [`PaintRun`] parked in the `PaintPhase`.
     ///
     /// Use this when a test needs only the painted [`LayerTree`] and does not
@@ -776,7 +765,7 @@ impl RenderTester {
     #[must_use]
     pub fn run_to_paint(self) -> PaintRun {
         let (mut owner, root_id, registry) = self.build();
-        lay_out_and_composite(&mut owner);
+        lay_out(&mut owner);
         let mut scene = super::SceneHost::new();
         let ((), layer_tree) = scene.drive(&mut owner, |owner, writer| {
             paint(owner, writer);
@@ -789,24 +778,7 @@ impl RenderTester {
         }
     }
 
-    /// Drives the tree through layout → compositing, then stops, returning a
-    /// [`CompositingRun`] parked in the `Compositing` phase.
-    ///
-    /// The compositing pass updates each node's compositing-bits flags but
-    /// produces no layer tree. Use [`run_to_paint`](Self::run_to_paint) or
-    /// [`run_frame`](Self::run_frame) when you need the painted output.
-    #[must_use]
-    pub fn run_to_compositing(self) -> CompositingRun {
-        let (mut owner, root_id, registry) = self.build();
-        lay_out_and_composite(&mut owner);
-        CompositingRun {
-            owner,
-            root_id,
-            registry,
-        }
-    }
-
-    /// Drives the tree through all four phases (layout → compositing → paint →
+    /// Drives the tree through all three phases (layout → paint →
     /// semantics), then stops, returning a [`SemanticsRun`] parked in the
     /// `Semantics` phase.
     ///
@@ -816,7 +788,7 @@ impl RenderTester {
     #[must_use]
     pub fn run_to_semantics(self) -> SemanticsRun {
         let (mut owner, root_id, registry) = self.build();
-        lay_out_and_composite(&mut owner);
+        lay_out(&mut owner);
         let _ = super::SceneHost::new().drive(&mut owner, |owner, writer| {
             paint(owner, writer);
         });
@@ -897,47 +869,11 @@ impl Probe for PaintRun {
 }
 
 // ============================================================================
-// CompositingRun
-// ============================================================================
-
-/// The result of [`RenderTester::run_to_compositing`]: a pipeline parked in
-/// the `Compositing` phase after compositing-bits have been updated but before
-/// any paint or layer-tree work.
-///
-/// No snapshot helpers are provided because the compositing pass produces no
-/// layer tree. Use [`run_to_paint`](RenderTester::run_to_paint) or
-/// [`run_frame`](RenderTester::run_frame) when you need painted output.
-#[derive(Debug)]
-pub struct CompositingRun {
-    owner: PipelineOwner,
-    root_id: RenderId,
-    registry: RenderLabelRegistry,
-}
-
-impl CompositingRun {
-    /// The root node's id.
-    #[must_use]
-    pub fn root(&self) -> RenderId {
-        self.root_id
-    }
-}
-
-impl Probe for CompositingRun {
-    fn pipeline(&self) -> &PipelineOwner {
-        &self.owner
-    }
-
-    fn registry(&self) -> &RenderLabelRegistry {
-        &self.registry
-    }
-}
-
-// ============================================================================
 // SemanticsRun
 // ============================================================================
 
 /// The result of [`RenderTester::run_to_semantics`]: a pipeline parked in the
-/// `Semantics` phase after all four pipeline phases have executed.
+/// `Semantics` phase after all three pipeline phases have executed.
 ///
 /// Semantics inspection goes through raw owner access via [`Probe::pipeline`].
 #[derive(Debug)]
@@ -949,7 +885,7 @@ pub struct SemanticsRun {
 
 impl SemanticsRun {
     /// Edit the render object at `id` and drive a SECOND pass through layout,
-    /// compositing, paint and semantics.
+    /// paint and semantics.
     ///
     /// The single-pass runs answer "what does this tree publish"; this answers
     /// "what changes when it publishes again", which is the only way to observe
@@ -966,7 +902,7 @@ impl SemanticsRun {
         } = self;
         edit_render_object(&mut owner, id, edit);
         owner.mark_needs_layout(id);
-        lay_out_and_composite(&mut owner);
+        lay_out(&mut owner);
         let _ = super::SceneHost::new().drive(&mut owner, |owner, writer| {
             paint(owner, writer);
         });

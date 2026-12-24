@@ -29,7 +29,7 @@ use crate::{
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
-        command_ir::{FillPass, PathFill, RecordedRun, ResidentMeshDraw, spans_within},
+        command_ir::{FillPass, PathFill, RecordedRun, ResidentMeshDraw, TessEdges, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
         instancing::GlyphInstance,
     },
@@ -92,12 +92,31 @@ impl QuadReplayState {
     }
 }
 
+/// Which triangles of a segment a pass draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Triangles {
+    /// Each batch.
+    All,
+    /// Those of [`TessEdges::OnPixels`], which one sample draws whole. The pass leaves the rest
+    /// to its rects (ADR-0482).
+    OnPixels,
+}
+
+impl Triangles {
+    /// Whether the pass draws the batches of `edges`.
+    pub(super) fn hold(self, edges: TessEdges) -> bool {
+        self == Self::All || edges == TessEdges::OnPixels
+    }
+}
+
 /// A segment and what one flush uploaded for it: everything its runs read,
 /// whichever pass replays them.
 #[derive(Clone, Copy)]
 pub(super) struct PreparedSegment<'a> {
     pub(super) segment: &'a DrawSegment,
     pub(super) tess: Option<&'a PreparedTess>,
+    /// Which batches of `tess` the pass draws.
+    pub(super) triangles: Triangles,
     pub(super) resident_meshes: Option<&'a PreparedResidentMeshes<'a>>,
     /// What the tiles of fills draw from: the uploads of `resident_meshes`.
     /// A pass that leaves the edges of triangles to its rects drops that
@@ -856,15 +875,6 @@ fn arena_slot(run: &DrawRun) -> Option<usize> {
     }
 }
 
-/// The run of the `kind` instances `range`.
-pub(super) fn gradient_run(kind: GradientKind, range: Range<usize>) -> DrawRun {
-    match kind {
-        GradientKind::Linear => DrawRun::LinearGradient(range),
-        GradientKind::Radial => DrawRun::RadialGradient(range),
-        GradientKind::Sweep => DrawRun::SweepGradient(range),
-    }
-}
-
 /// Refuses `segment` before any of it draws when a run isolates its coverage
 /// and `target` or the device cannot hold the isolation.
 fn check_coverage_blends(
@@ -901,8 +911,8 @@ fn check_coverage_blends(
                     check(mode, needs_portable(device, mode))?;
                 }
             }
-            // A fill is recorded as tiles only under a mode its coverage
-            // folds into (`DrawBatcher::draw_path`).
+            // A fill is recorded as tiles only under a mode their coverage is exact under
+            // (`PipelineKey::for_tiles`).
             DrawRun::PathTiles(_) => {}
             DrawRun::ShaderFill(range) => {
                 for fill in &segment.shader_fills[range.clone()] {
@@ -1001,6 +1011,7 @@ impl GpuReplay {
         let inputs = PreparedSegment {
             segment,
             tess: tess.as_ref(),
+            triangles: Triangles::All,
             resident_meshes: resident_meshes.as_ref(),
             path_tiles: resident_meshes.as_ref(),
             cached_images: cached_images.as_ref(),
@@ -1498,10 +1509,20 @@ impl GpuReplay {
         let draws_outside_rects = refused
             || inputs.segment.runs[pass.runs.clone()]
                 .iter()
-                .any(|run| !matches!(run.kind, DrawRun::Tess(_) | DrawRun::ResidentMesh(_)));
+                .any(|run| match &run.kind {
+                    DrawRun::Tess(range) => inputs.segment.tess_batches[range.clone()]
+                        .iter()
+                        .any(|batch| Triangles::OnPixels.hold(batch.edges)),
+                    DrawRun::ResidentMesh(_) => false,
+                    _ => true,
+                });
         if draws_outside_rects || !matches!(load, wgpu::LoadOp::Load) {
             let base = PreparedSegment {
-                tess: inputs.tess.filter(|_| refused),
+                triangles: if refused {
+                    Triangles::All
+                } else {
+                    Triangles::OnPixels
+                },
                 resident_meshes: inputs.resident_meshes.filter(|_| refused),
                 gradient_mesh: inputs.gradient_mesh.filter(|_| refused),
                 ..*inputs
@@ -1639,7 +1660,13 @@ impl GpuReplay {
             match run {
                 DrawRun::Tess(range) => {
                     if let Some(tess) = tess {
-                        self.replay_tessellated_geometry(segment, range.clone(), tess, &mut open);
+                        self.replay_tessellated_geometry(
+                            segment,
+                            range.clone(),
+                            tess,
+                            inputs.triangles,
+                            &mut open,
+                        );
                         // Tessellation changes indices, vertex inputs, clip uniforms,
                         // pipeline and scissor. The next quad must restore them all.
                         state = QuadReplayState::default();

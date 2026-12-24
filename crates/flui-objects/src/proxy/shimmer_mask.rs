@@ -124,10 +124,6 @@ impl RenderBox for RenderShimmerMask {
         self.has_child && ctx.hit_test_child_at_offset(0, Offset::ZERO)
     }
 
-    fn always_needs_compositing(&self) -> bool {
-        self.has_child
-    }
-
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         self.sweep.attach(&handle, RenderUpdateImpact::PAINT);
     }

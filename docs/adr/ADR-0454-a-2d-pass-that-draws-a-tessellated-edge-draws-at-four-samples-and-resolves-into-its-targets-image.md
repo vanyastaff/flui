@@ -39,6 +39,10 @@
   - [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
     for the strokes its §1 draws as tiles only: such a stroke is tiles of its outline, at one
     sample and at its true width, so §4 and §5 hold for the strokes that are still tessellated.
+  - [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)
+    for §4's close of a segment after a tessellated draw of another mode than `SrcOver` only, and for
+    `Screen` and `Multiply`, which it draws in the pass of their neighbours where §4 counts them among the
+    advanced modes: two draws that may be isolated are kept apart as batches, and a segment goes on.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of
@@ -544,10 +548,10 @@ it stays as it is.
 - `path_edges_match_the_coverage_oracle` in `crates/flui-engine/src/tests/path_coverage_readback.rs`:
   a 6x6 px fill, a 300 px fill rotated 17°, a self-intersecting star under even-odd and nonzero,
   strokes 0.25, 0.5, 1 and 3 px wide at 0°, 17° and 45° in `SrcOver` with a shader (so they
-  tessellate), in `Src`, `Plus`, `DstIn` and `Multiply`, a dash and a hairline. Every edge run of
+  tessellate), in `Src`, `Plus`, `DstIn` and `Darken`, a dash and a hairline. Every edge run of
   a 17° edge holds the three fractional levels 1/4, 1/2 and 3/4, which two samples cannot
   produce; the mean error against the 8x8 oracle of `src/tests/aa_oracle.rs` is at most 1/8; a
-  thin `SrcOver`, `Plus` or `Multiply` stroke's summed alpha across its width is within 1/8 of its
+  thin `SrcOver`, `Plus` or `Darken` stroke's summed alpha across its width is within 1/8 of its
   device width; a 0.25 px `Src` or `DstIn` stroke at 17° covers its width within 1/4 summed along
   32 px. Under a (1, 3) scale: a 0.5 px stroke (lengths 0.5 and 1.5, not thin) sums within 1/8 of
   1.5 horizontally and of 0.5 vertically; a 0.25 px stroke (lengths 0.25 and 0.75, thin) sums

@@ -35,13 +35,11 @@ use super::notifier::SharedNotifier;
 // Private channel protocol
 // ---------------------------------------------------------------------------
 
-/// The four pipeline phases that mark-dirty can target.
+/// The work a mark can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DirtyKind {
     /// Mark for next-frame layout.
     Layout,
-    /// Mark for next-frame compositing-bits update.
-    Compositing,
     /// Mark for next-frame paint.
     Paint,
     /// Mark for next-frame semantics update.
@@ -200,7 +198,7 @@ impl DirtySender {
 
 /// A node-bound, attachment-interval-scoped render invalidation capability.
 ///
-/// Its four verbs enqueue layout, compositing-bits, paint, or semantics work
+/// Its verbs enqueue layout, paint, or semantics work
 /// for one specific render node and wake the platform. The owner replays each
 /// accepted request through the corresponding canonical dirty-mark path.
 ///
@@ -265,25 +263,6 @@ impl RenderInvalidationHandle {
     pub fn mark_needs_layout(&self) -> Result<(), SendError> {
         self.sender
             .request_mark_dirty(self.id, self.attachment_epoch, DirtyKind::Layout)
-    }
-
-    /// Requests a compositing-bits update of the bound node on the next
-    /// frame and wakes the platform. Callable from any thread.
-    ///
-    /// This is the verb an object whose compositing requirement depends on
-    /// out-of-band state (e.g. an animated alpha crossing the
-    /// layered/unlayered threshold) calls when that threshold crosses, so
-    /// the owner's compositing-bits walk revisits this node on the next
-    /// frame.
-    ///
-    /// # Errors
-    ///
-    /// [`SendError::ChannelFull`] under backpressure (back off and
-    /// retry), [`SendError::OwnerGone`] once the pipeline owner is
-    /// dropped.
-    pub fn mark_needs_compositing_bits_update(&self) -> Result<(), SendError> {
-        self.sender
-            .request_mark_dirty(self.id, self.attachment_epoch, DirtyKind::Compositing)
     }
 
     /// Requests a rebuild of only the layers the bound node pushes, reusing

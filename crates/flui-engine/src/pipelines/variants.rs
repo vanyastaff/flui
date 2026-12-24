@@ -7,7 +7,7 @@
 //! pipeline it has built before; it also owns the viewport and clip bind-group
 //! layouts every variant is created against. [`PipelineKey::from_paint`]
 //! decides which variant a [`Paint`](flui_painting::paint::Paint) needs, and the free functions are the mode
-//! tables for how a mode blends (`blend_state_for`, `coverage_blend_state_for`)
+//! tables for how a mode blends (`blend_state_for`, `weighted_blend_state`)
 //! and whether its coverage folds into alpha (`coverage_must_not_fold`,
 //! `needs_portable`). The name is `Variants`, not `Cache`, because
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
@@ -24,7 +24,7 @@ use crate::device::pipeline_table::GroupLayout;
 use crate::device::samples::{PassDepth, Samples, StrokeDepth};
 use crate::shaders::{
     ShaderText,
-    keys::{CoverageShaderSources, FOLDED_MODES, PipelineKey},
+    keys::{BlendSources, CoverageShaderSources, PipelineKey, SourceFactor},
 };
 
 /// Validates that `device` supports the two-attachment coverage isolation
@@ -101,54 +101,50 @@ pub(crate) fn validate_portable_coverage_limits(
     Ok(())
 }
 
-/// Whether `device` folds the modes of [`FOLDED_MODES`] into one pipeline:
-/// it has a second blend source.
-pub(crate) fn folds_porter_duff(device: &wgpu::Device) -> bool {
-    device
-        .features()
-        .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
-}
-
 /// The blend a coverage-correct pipeline (a shape's or a gradient's) is
 /// built for, and so the key of its cache beside the pass sample count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BlendKey {
     /// No blending: an opaque shape.
     Opaque,
-    /// One mode's fixed-function state.
+    /// One mode's state of one blend source ([`blend_state_for`]).
     Fixed(BlendMode),
-    /// Every mode of [`FOLDED_MODES`], under [`folded_blend_state`]: the
-    /// fragment stage reads the draw's mode and computes both sources.
-    Folded,
+    /// Every mode of this source factor ([`SourceFactor::of`]), on a device with two blend
+    /// sources ([`weighted_blend_state`]): the fragment stage reads the draw's mode and gives the
+    /// source and the weight of the destination.
+    Weighted(SourceFactor),
 }
 
 impl BlendKey {
-    /// The pipeline a blended draw under `mode` takes, on a device that
-    /// folds ([`folds_porter_duff`]) or not.
-    pub(crate) fn of_mode(mode: BlendMode, folds: bool) -> Self {
-        if folds && FOLDED_MODES.contains(&mode) {
-            Self::Folded
-        } else {
-            Self::Fixed(mode)
+    /// The pipeline a blended draw under `mode` takes on a device of `sources`: one of two
+    /// sources where the mode has a [`SourceFactor`], and its own state of one elsewhere.
+    pub(crate) fn of_mode(mode: BlendMode, sources: BlendSources) -> Self {
+        match (sources, SourceFactor::of(mode)) {
+            (BlendSources::Two, Some(factor)) => Self::Weighted(factor),
+            (BlendSources::One, _) | (_, None) => Self::Fixed(mode),
         }
     }
 
     /// The pipeline a shape drawn with `key` takes.
-    pub(crate) fn of_key(key: PipelineKey, folds: bool) -> Self {
+    pub(crate) fn of_key(key: PipelineKey, sources: BlendSources) -> Self {
         if key.is_alpha_blended() {
-            Self::of_mode(key.blend_mode(), folds)
+            Self::of_mode(key.blend_mode(), sources)
         } else {
             Self::Opaque
         }
     }
 }
 
-/// The one blend state of a folded pipeline: the fragment stage hands the
-/// blender `coverage * source` and the destination's weight as its two
-/// sources, so the result is `src0 + dst * src1` (ADR-0456 §2).
-pub(crate) fn folded_blend_state() -> wgpu::BlendState {
+/// The blend state of the pipeline that draws every mode of `factor`: the fragment stage hands
+/// the blender `coverage * source` and the destination's weight as its two
+/// sources, so the result is `src0 * factor + dst * src1` (ADR-0527 §2).
+pub(crate) fn weighted_blend_state(factor: SourceFactor) -> wgpu::BlendState {
     let component = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
+        src_factor: match factor {
+            SourceFactor::One => wgpu::BlendFactor::One,
+            SourceFactor::DestinationAlpha => wgpu::BlendFactor::DstAlpha,
+            SourceFactor::OneMinusDestinationAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
+        },
         dst_factor: wgpu::BlendFactor::Src1,
         operation: wgpu::BlendOperation::Add,
     };
@@ -158,8 +154,7 @@ pub(crate) fn folded_blend_state() -> wgpu::BlendState {
     }
 }
 
-/// Map a fixed-function Porter-Duff [`BlendMode`] to its premultiplied-alpha
-/// [`wgpu::BlendState`].
+/// The state of one blend source that `mode` is drawn by, for premultiplied colours.
 ///
 /// These factors assume PREMULTIPLIED source and destination color (the
 /// tessellated `shape.wgsl` fragment emits `rgb * a`), which is the only form in
@@ -168,10 +163,9 @@ pub(crate) fn folded_blend_state() -> wgpu::BlendState {
 ///
 /// `SrcOver` is exactly [`wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING`].
 ///
-/// Advanced (separable/non-separable, dst-reading) modes have no fixed-function
-/// blend state, and answer `None`: shape records divert to
-/// `DrawItem::AdvancedShape` before a pipeline key is built (see
-/// `DrawBatcher::add_tessellated_with_key`), and a shader fill draws `SrcOver`
+/// The modes of [`CoverageClass::Advanced`] have no such state and answer `None`: a shape or a
+/// gradient under one is recorded apart (`BlendSources::draws_in_place`, `DrawItem::AdvancedShape`)
+/// before a pipeline key is built, and a shader fill draws `SrcOver`
 /// into an isolated target, so a caller names the routing that kept the mode
 /// away rather than drawing it as `SrcOver`.
 pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
@@ -221,8 +215,16 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
                 operation: BlendOperation::Add,
             },
         },
-        BlendMode::Screen
-        | BlendMode::Overlay
+        // Screen: src + dst - src * dst, a channel at a time.
+        BlendMode::Screen => BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::OneMinusSrc,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::OVER,
+        },
+        BlendMode::Overlay
         | BlendMode::Darken
         | BlendMode::Lighten
         | BlendMode::ColorDodge
@@ -239,67 +241,19 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
     })
 }
 
-/// The `k` in a blend mode's destination factor `D = k * srcAlpha`, for the
-/// modes where folding clip coverage into the source alpha is WRONG; `None`
-/// for the modes where it is exact.
-///
-/// ## Why folding is not always exact
-///
-/// The shape shader reports partial clip coverage by scaling its premultiplied
-/// output, so the blender computes
-///
-/// ```text
-/// S * (src * coverage) + D(alpha * coverage) * dst
-/// ```
-///
-/// where the coverage-correct answer is
-///
-/// ```text
-/// mix(dst, S * src + D(alpha) * dst, coverage)
-/// ```
-///
-/// The SOURCE halves always agree: no mode's source factor `S` reads source
-/// alpha (they read `0`, `1`, `dstAlpha`, `1 - dstAlpha`, or `dst`), so the
-/// `coverage` scale factors straight out. The DESTINATION halves agree iff
-/// `D(alpha * coverage) == 1 - coverage * (1 - D(alpha))` for all inputs,
-/// which holds exactly when `D` has the absorbing form `1 - k*srcAlpha` (or is
-/// `One`). Those modes return `None` here and need no correction.
-///
-/// The rest have `D = k * srcAlpha`, and `k` is what this returns. They are
-/// the `Replacing` and `Masking` classes of [`BlendMode::coverage_class`]:
-///
-/// | `k`   | destination factor | class       | modes                                     |
-/// |-------|--------------------|-------------|-------------------------------------------|
-/// | `0.0` | `Zero`             | `Replacing` | `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate` |
-/// | `1.0` | `SrcAlpha`         | `Masking`   | `DstIn`, `DstAtop`                        |
-///
-/// Note `DstOut` is in neither list: it is the erase-by-alpha mode one would
-/// expect to break alongside `Clear`, and its `(Zero, OneMinusSrcAlpha)` pair
-/// has exactly the absorbing shape, so it is already correct.
-///
-/// The value is handed to `include/fragment_second_source.wgsl` as the
-/// `destination_alpha_scale` overridable constant, which turns it into the
-/// second blend source `coverage * (1 - k*alpha)`;
-/// [`coverage_blend_state_for`] pairs that with `dst_factor = OneMinusSrc1`.
-///
-/// Advanced (dst-reading) modes never reach a fixed-function blend state and
-/// return `None`, as does `Plus`, whose saturation no blend factor corrects.
-pub(crate) fn destination_alpha_scale_for(mode: BlendMode) -> Option<f32> {
-    match mode.coverage_class() {
-        CoverageClass::Replacing => Some(0.0),
-        CoverageClass::Masking => Some(1.0),
-        CoverageClass::Absorbing | CoverageClass::Saturating | CoverageClass::Advanced => None,
-    }
-}
-
 /// Whether folding partial coverage into the source alpha gives a wrong
-/// result for `mode`, so an anti-aliased edge must composite
-/// `mix(destination, blend(source, destination), coverage)` with the coverage
-/// kept apart from the source: the `Saturating`, `Replacing` and `Masking`
+/// result for `mode`: the `Saturating`, `Replacing` and `Masking`
 /// classes of [`BlendMode::coverage_class`].
 ///
-/// `Absorbing` modes fold exactly. `Advanced` modes fold exactly too, and
-/// composite through a destination read of their own.
+/// An anti-aliased edge is `mix(dst, blend(src, dst), coverage)`. A shader that folds the
+/// coverage into its premultiplied output has the blender compute
+/// `S * (src * coverage) + D(src * coverage) * dst` instead. No source factor `S` reads the
+/// source, so the source terms agree; the destination terms agree for every coverage exactly
+/// where `D` is one, or one less the source or its alpha, which are the `Absorbing` modes. The
+/// others need their coverage apart from their colour: by the weight a device with two blend
+/// sources takes ([`BlendKey::Weighted`]), or in the portable compositor.
+///
+/// `Advanced` modes fold exactly too, and mix through a copy of what is under them.
 pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
     match mode.coverage_class() {
         CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking => true,
@@ -317,104 +271,68 @@ pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
 pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
     match mode.coverage_class() {
         CoverageClass::Saturating => true,
-        CoverageClass::Replacing | CoverageClass::Masking => !device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING),
+        CoverageClass::Replacing | CoverageClass::Masking => {
+            BlendSources::of(device) == BlendSources::One
+        }
         CoverageClass::Absorbing | CoverageClass::Advanced => false,
     }
 }
 
-/// [`blend_state_for`], corrected so partial coverage feathers the blend
-/// instead of applying it at full strength.
+/// The entry point that folds coverage into the source, for `mode` over a target of `format`.
 ///
-/// Identical to [`blend_state_for`] except for the modes
-/// [`destination_alpha_scale_for`] names: their destination factor becomes
-/// `OneMinusSrc1`, which reads the coverage term
-/// `include/fragment_second_source.wgsl` emits as its second blend source.
-///
-/// Only valid on a device with [`wgpu::Features::DUAL_SOURCE_BLENDING`], and
-/// only paired with that shader. `PipelineVariants` owns both halves of that
-/// pairing.
-pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
-    let folded = blend_state_for(mode)
-        .expect("BUG: a mode with a coverage blend state has a fixed-function one");
-    if destination_alpha_scale_for(mode).is_none() {
-        return folded;
-    }
-
-    let feathered = |component: wgpu::BlendComponent| wgpu::BlendComponent {
-        dst_factor: wgpu::BlendFactor::OneMinusSrc1,
-        ..component
-    };
-    wgpu::BlendState {
-        color: feathered(folded.color),
-        alpha: feathered(folded.alpha),
+/// `Screen` weighs what is under a draw by one less the source. A target of 0 to 1 holds the
+/// source to 1.0 before it blends. One that holds more takes a brighter source as it is, whose
+/// weight is below nothing: two highlights would leave a dark spot. The shader holds it there.
+pub(crate) fn folded_entry_point(mode: BlendMode, format: wgpu::TextureFormat) -> &'static str {
+    if mode == BlendMode::Screen && crate::shaders::is_extended_range(format) {
+        "fs_screen"
+    } else {
+        "fs_main"
     }
 }
 
-/// The name of the overridable constant `include/fragment_second_source.wgsl`
-/// declares, through which [`PipelineVariants`] hands each pipeline the
-/// `destination_alpha_scale` for its blend mode.
-///
-/// Shared with the WGSL by spelling, not by type, so
-/// `override_constant_names_match_their_shaders` pins the two together.
-const DESTINATION_ALPHA_SCALE_OVERRIDE: &str = "destination_alpha_scale";
-
-const DESTINATION_ALPHA_SCALE_ZERO: &[(&str, f64)] = &[(DESTINATION_ALPHA_SCALE_OVERRIDE, 0.0)];
-const DESTINATION_ALPHA_SCALE_ONE: &[(&str, f64)] = &[(DESTINATION_ALPHA_SCALE_OVERRIDE, 1.0)];
-
 /// The shader assembly a pipeline of one [`BlendKey`] is built from, with the
-/// blend state and the override constants its output is valid for: three
+/// blend state its output is valid for: two
 /// parts of one decision, since a pipeline that mixes them draws wrong and
 /// still validates.
 ///
-/// The assemblies emit premultiplied alpha, so a blended pipeline takes the
-/// premultiplied Porter-Duff factors of its mode. A mode whose destination
-/// factor cannot absorb `1 - coverage` takes the second-source assembly and
-/// the `OneMinusSrc1` factors instead, so a partially covered fragment
-/// feathers the blend. Where the device has no second source, ordered replay
-/// isolates fractional coverage before such a pipeline is selected, and the
-/// folded factors remain exact for binary coverage. Fractional `Plus` is
+/// The folded assembly emits premultiplied alpha with the coverage in it, for the
+/// premultiplied factors of one mode. Where the device has no second source, ordered replay
+/// isolates the fractional coverage of a mode that does not fold before such a pipeline is
+/// selected, and the folded factors remain exact for binary coverage. Fractional `Plus` is
 /// isolated on either device.
 pub(crate) struct BlendAssembly {
     pub(crate) shader: ShaderText,
     /// `None` draws without blending.
     pub(crate) blend_state: Option<wgpu::BlendState>,
-    pub(crate) constants: &'static [(&'static str, f64)],
+    /// The fragment entry point of `shader`.
+    pub(crate) entry_point: &'static str,
 }
 
 impl BlendAssembly {
-    /// The assembly of `sources` for `blend`, on a device that has a second
-    /// blend source ([`folds_porter_duff`]) or not.
-    pub(crate) fn of(blend: BlendKey, sources: &CoverageShaderSources, folds: bool) -> Self {
+    /// The assembly of `sources` for `blend` over a target of `format`.
+    pub(crate) fn of(
+        blend: BlendKey,
+        sources: &CoverageShaderSources,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         match blend {
             BlendKey::Opaque => Self {
                 shader: sources.folded,
                 blend_state: None,
-                constants: &[],
+                entry_point: "fs_main",
             },
-            BlendKey::Folded => Self {
-                shader: sources.folded_modes,
-                blend_state: Some(folded_blend_state()),
-                constants: &[],
+            BlendKey::Fixed(mode) => Self {
+                shader: sources.folded,
+                blend_state: Some(blend_state_for(mode).expect(
+                    "BUG: a mode no blend state of one source expresses is mixed with a copy",
+                )),
+                entry_point: folded_entry_point(mode, format),
             },
-            BlendKey::Fixed(mode) => match destination_alpha_scale_for(mode) {
-                Some(destination_alpha_scale) if folds => Self {
-                    shader: sources.second_source,
-                    blend_state: Some(coverage_blend_state_for(mode)),
-                    constants: if destination_alpha_scale == 0.0 {
-                        DESTINATION_ALPHA_SCALE_ZERO
-                    } else {
-                        DESTINATION_ALPHA_SCALE_ONE
-                    },
-                },
-                _ => Self {
-                    shader: sources.folded,
-                    blend_state: Some(blend_state_for(mode).expect(
-                        "BUG: an advanced mode diverts to an isolated composite before a pipeline is selected",
-                    )),
-                    constants: &[],
-                },
+            BlendKey::Weighted(factor) => Self {
+                shader: sources.weighted,
+                blend_state: Some(weighted_blend_state(factor)),
+                entry_point: "fs_main",
             },
         }
     }
@@ -499,12 +417,11 @@ pub(crate) struct PipelineVariants {
     /// Pipelines created so far, by the blend, sample count, and depth mode
     /// they were built for.
     cache: FxHashMap<(BlendKey, Samples, PassDepth), RenderPipeline>,
-    /// Whether the device has a second blend source ([`folds_porter_duff`]):
-    /// [`FOLDED_MODES`] then share one pipeline, and a mode that cannot
-    /// absorb `1 - coverage` takes the second-source assembly. Without it,
-    /// partial coverage under such a mode uses the portable isolation
+    /// How many colours the device's blender takes: with two, modes of one [`SourceFactor`]
+    /// share a pipeline, which weighs partial coverage exactly. With one,
+    /// partial coverage under a mode that does not fold it uses the portable isolation
     /// pipeline rather than this cache.
-    folds: bool,
+    sources: BlendSources,
     // Isolation has no blend state and draws into single-sample scratch,
     // indexed by `StrokeDepth::index()` (`Absent` depth-free, `Present`
     // single-coverage `Depth16Unorm`).
@@ -557,7 +474,7 @@ impl PipelineVariants {
         Self {
             geometry,
             cache: FxHashMap::default(),
-            folds: folds_porter_duff(gpu.device()),
+            sources: BlendSources::of(gpu.device()),
             isolation: [None, None],
             isolation_bind_group_layout: isolation_bind_group_layout(gpu),
             format,
@@ -590,19 +507,13 @@ impl PipelineVariants {
         samples: Samples,
         depth: PassDepth,
     ) -> &RenderPipeline {
-        // Invariant: advanced (dst-read) modes are NOT fixed-function and must never
-        // build a `PipelineVariants` entry: shape records divert to
-        // `DrawItem::AdvancedShape` in `add_tessellated_with_key` before a key is
-        // created. A stray advanced key here is a routing logic error; catch it
-        // loudly in debug/tests (release degrades to the defensive SrcOver arm in
-        // `blend_state_for`).
         debug_assert!(
-            !key.blend_mode().is_advanced(),
-            "advanced blend key {:?} reached PipelineVariants; advanced shapes must \
-             divert to DrawItem::AdvancedShape via add_tessellated_with_key",
+            self.sources.draws_in_place(key.blend_mode()),
+            "{:?} is mixed with a copy of what is under it and has no pipeline of its own: \
+             `DrawBatcher::add_tessellated_with_key` records it apart",
             key.blend_mode()
         );
-        let blend = BlendKey::of_key(key, self.folds);
+        let blend = BlendKey::of_key(key, self.sources);
         if !self.cache.contains_key(&(blend, samples, depth)) {
             let pipeline = self.create_pipeline_inner(gpu, blend, samples, depth, false);
             self.cache.insert((blend, samples, depth), pipeline);
@@ -670,23 +581,23 @@ impl PipelineVariants {
 
         // The isolation pass writes source and coverage to attachments of
         // their own, unblended; every other draw takes its key's assembly.
-        let (shader, targets, constants) = if isolation {
+        let (shader, entry_point, targets) = if isolation {
             (
                 self.geometry
                     .sources()
                     .isolation
                     .expect("BUG: only a mesh in one colour is isolated"),
+                "fs_main",
                 isolation_targets(self.format).to_vec(),
-                [].as_slice(),
             )
         } else {
-            let assembly = BlendAssembly::of(blend, &self.geometry.sources(), self.folds);
+            let assembly = BlendAssembly::of(blend, &self.geometry.sources(), self.format);
             let target = wgpu::ColorTargetState {
                 format: self.format,
                 blend: assembly.blend_state,
                 write_mask: wgpu::ColorWrites::ALL,
             };
-            (assembly.shader, vec![Some(target)], assembly.constants)
+            (assembly.shader, assembly.entry_point, vec![Some(target)])
         };
         let shader = gpu.shader(self.geometry.shader_label(), shader);
 
@@ -710,10 +621,7 @@ impl PipelineVariants {
                 label: self.geometry.pipeline_label(),
                 vertex: Stage::new(&shader, if isolation { "vs_isolation" } else { "vs_main" }),
                 buffers: &buffers,
-                fragment: Some((
-                    Stage::new(&shader, "fs_main").with_constants(constants),
-                    &targets,
-                )),
+                fragment: Some((Stage::new(&shader, entry_point), &targets)),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     strip_index_format: None,
@@ -749,21 +657,6 @@ impl PipelineVariants {
     }
 }
 
-/// Helper to determine pipeline key from paint properties.
-///
-/// Blend-mode routing (fixed-function Porter-Duff now; advanced blends later):
-/// - A non-`SrcOver` Porter-Duff mode always selects a blended pipeline keyed by
-///   that mode (the blend stage is required even for fully opaque source, e.g.
-///   `Clear`/`DstOut` punch-outs and `Plus` additive).
-/// - An advanced (dst-reading) mode — `Screen`, `Multiply`, `Overlay`, the HSL
-///   modes, etc. — is carried through in the key so that
-///   `DrawBatcher::add_tessellated_with_key` can detect `is_advanced()` and divert
-///   the shape into `DrawItem::AdvancedShape` before the key is used for a
-///   pipeline-cache lookup. The advanced key must never reach the cache:
-///   [`PipelineVariants::get_or_create`] debug-asserts against it.
-/// - `SrcOver` keeps the legacy fast heuristic: opaque source (`alpha == 1`) skips
-///   the blend stage entirely; translucent source uses the SrcOver blend.
-///
 /// The two targets an isolation pass writes: the paint in `paint_format`, and
 /// its geometric coverage in `R8Unorm`.
 ///
@@ -809,43 +702,101 @@ mod blend_logic {
 
     use super::*;
 
-    /// The overridable constant is shared with the WGSL by spelling. A rename on
-    /// one side alone is caught here rather than on a device: naga answers a
-    /// name it cannot find with `PipelineConstantError::NotFound` and pipeline
-    /// creation fails. What no error catches is the other direction — a
-    /// pipeline that needs the constant passing none, leaving the shader on its
-    /// `0.0` default and every `DstIn`/`DstAtop` fringe subtly wrong.
-    ///
-    /// One declaration serves every assembly — they all end in the same
-    /// `include/fragment_second_source.wgsl`, so checking the shape's checks
-    /// the gradients' too.
-    #[test]
-    fn override_constant_names_match_their_shaders() {
-        let declaration = format!("override {DESTINATION_ALPHA_SCALE_OVERRIDE}:");
-        assert!(
-            crate::shaders::SHAPE
-                .second_source
-                .wgsl()
-                .contains(&declaration),
-            "no `{declaration}` in the second-source shape shader"
-        );
-    }
-
-    /// The modes a warm-up builds each keyed cache for are the modes
-    /// `blend_state_for` has a state of its own for: every mode but the
-    /// advanced ones, in declaration order. A Porter-Duff mode added to
-    /// `BlendMode` and left out of the list would be built on a frame.
+    /// The modes a warm-up builds each keyed cache for are the modes `blend_state_for` has a
+    /// state for, in declaration order. One left out of the list would be built on a frame.
     #[test]
     fn the_keyed_modes_are_every_mode_with_a_fixed_function_state() {
         let fixed_function: Vec<BlendMode> = flui_painting::testing::EVERY_BLEND_MODE
             .iter()
             .copied()
-            .filter(BlendMode::is_porter_duff)
+            .filter(|mode| blend_state_for(*mode).is_some())
             .collect();
         assert_eq!(
-            crate::shaders::keys::PORTER_DUFF_MODES.as_slice(),
+            crate::shaders::keys::COEFFICIENT_MODES.as_slice(),
             fixed_function.as_slice()
         );
+    }
+
+    /// `source * factor + destination * weight`, the factor `SourceFactor::of` names and a
+    /// weight from 0 to 1 that no destination changes, is what `Color::blend` gives under every mode the
+    /// table has a factor for. A mode it leaves out is one a single source draws, or one no
+    /// factor reaches (ADR-0527 §1).
+    ///
+    /// Red-check: move `DstAtop` to `SourceFactor::One`, or take `Multiply` out.
+    #[test]
+    fn a_mode_takes_a_second_source_unless_one_draws_it_or_no_factor_does() {
+        use crate::tests::blend_oracle::premultiplied;
+        use flui_painting::styling::Color;
+
+        const FACTORS: [SourceFactor; 3] = [
+            SourceFactor::One,
+            SourceFactor::DestinationAlpha,
+            SourceFactor::OneMinusDestinationAlpha,
+        ];
+        let at = |factor, alpha: f32| match factor {
+            SourceFactor::One => 1.0,
+            SourceFactor::DestinationAlpha => alpha,
+            SourceFactor::OneMinusDestinationAlpha => 1.0 - alpha,
+        };
+        // Dim enough that `Plus` clamps nothing, and one brighter than half, for which the
+        // weight of `Exclusion` by the factor `One`, `1 - 2 * s`, is below nothing.
+        let sources = [
+            [0.6, 0.2, 0.4, 0.5],
+            [0.1, 0.7, 0.3, 0.3],
+            [1.0, 0.5, 0.0, 0.6],
+        ];
+        // Of alpha one half and black, of alpha one half and light, and nothing.
+        let probes = [[0.0, 0.0, 0.0, 0.5], [0.8, 0.8, 0.8, 0.5], [0.0; 4]];
+        let destinations = [
+            [0.3, 0.6, 0.9, 0.4],
+            [0.7, 0.1, 0.2, 0.25],
+            [0.2, 0.9, 0.5, 0.4],
+            [0.45, 0.5, 0.3, 0.1],
+        ];
+        let blended = |mode, source, destination| {
+            let [source, destination] = [source, destination].map(Color::from_rgba_f32_array);
+            premultiplied(source.blend(destination, mode), 1.0)
+        };
+        let is_reached_by = |mode, factor| {
+            sources.into_iter().all(|source| {
+                let [black, light, nothing] = probes.map(|under| blended(mode, source, under));
+                (0..3).all(|channel| {
+                    // Two unknowns of one source, its term and the weight, from three probes.
+                    let weight = (light[channel] - black[channel]) / (0.8 * 0.5);
+                    let term = if factor == SourceFactor::DestinationAlpha {
+                        black[channel] / 0.5
+                    } else {
+                        nothing[channel]
+                    };
+                    (-1e-4..=1.0001).contains(&weight)
+                        && destinations.into_iter().all(|under| {
+                            let expected = blended(mode, source, under)[channel];
+                            let alpha = under[3];
+                            let got = term * at(factor, alpha) + under[channel] * alpha * weight;
+                            (got - expected).abs() < 1e-4
+                        })
+                })
+            })
+        };
+        for &mode in flui_painting::testing::EVERY_BLEND_MODE {
+            if let Some(factor) = SourceFactor::of(mode) {
+                assert!(is_reached_by(mode, factor), "{mode:?} by {factor:?}");
+                continue;
+            }
+            // A mode one source draws needs no second: two make no coverage exact that one does
+            // not. Any other is one that no factor reaches.
+            let is_drawn_by_one = matches!(
+                mode.coverage_class(),
+                CoverageClass::Absorbing | CoverageClass::Saturating
+            );
+            assert!(
+                is_drawn_by_one
+                    || !FACTORS
+                        .into_iter()
+                        .any(|factor| is_reached_by(mode, factor)),
+                "{mode:?} asks for a second source"
+            );
+        }
     }
 
     /// Every mode's class names the destination factor `blend_state_for`
@@ -883,16 +834,19 @@ mod blend_logic {
         for &mode in flui_painting::testing::EVERY_BLEND_MODE {
             let class = mode.coverage_class();
             let state = blend_state_for(mode);
-            // The destination factors the class allows, and the
-            // `destination_alpha_scale_for` it implies.
+            // The destination factors the class allows.
             let expected = match class {
-                CoverageClass::Absorbing => Some((
-                    [BlendFactor::One, BlendFactor::OneMinusSrcAlpha].as_slice(),
-                    None,
-                )),
-                CoverageClass::Saturating => Some(([BlendFactor::One].as_slice(), None)),
-                CoverageClass::Replacing => Some(([BlendFactor::Zero].as_slice(), Some(0.0))),
-                CoverageClass::Masking => Some(([BlendFactor::SrcAlpha].as_slice(), Some(1.0))),
+                CoverageClass::Absorbing => Some(
+                    [
+                        BlendFactor::One,
+                        BlendFactor::OneMinusSrcAlpha,
+                        BlendFactor::OneMinusSrc,
+                    ]
+                    .as_slice(),
+                ),
+                CoverageClass::Saturating => Some([BlendFactor::One].as_slice()),
+                CoverageClass::Replacing => Some([BlendFactor::Zero].as_slice()),
+                CoverageClass::Masking => Some([BlendFactor::SrcAlpha].as_slice()),
                 CoverageClass::Advanced => None,
             };
             match (expected, state) {
@@ -900,7 +854,7 @@ mod blend_logic {
                     assert_eq!(state, None, "{mode:?} has no fixed-function state");
                 }
                 (Some(_), None) => panic!("{mode:?} is {class:?} and has a fixed-function state"),
-                (Some((factors, scale)), Some(state)) => {
+                (Some(factors), Some(state)) => {
                     assert!(
                         factors.contains(&state.color.dst_factor)
                             && factors.contains(&state.alpha.dst_factor),
@@ -909,7 +863,6 @@ mod blend_logic {
                         state.color.dst_factor,
                         state.alpha.dst_factor
                     );
-                    assert_eq!(destination_alpha_scale_for(mode), scale, "{mode:?}");
                     for (source, destination) in pairs {
                         let fixed = fixed_function(mode, source, destination);
                         let exact = premultiplied(source.blend(destination, mode), 1.0);

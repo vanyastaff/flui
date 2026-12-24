@@ -128,7 +128,7 @@ impl PipelineOwner {
     // Full-frame orchestrator
     // ========================================================================
 
-    /// Runs a full frame on the owner in place: layout, compositing bits,
+    /// Runs a full frame on the owner in place: layout,
     /// paint and semantics, each through its [`FramePass`](super::FramePass).
     /// Returns whether the frame painted: buffered a patch in `writer`, which
     /// the caller applies and reports with
@@ -162,10 +162,7 @@ impl PipelineOwner {
         layout.text.trim();
         laid_out?;
 
-        let mut compositing = layout.into_compositing();
-        compositing.run_compositing();
-
-        let mut paint = compositing.into_paint();
+        let mut paint = layout.into_paint();
         paint
             .run_paint(writer)
             .map_err(|error| paint.in_tree(error))?;

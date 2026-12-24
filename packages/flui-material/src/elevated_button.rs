@@ -8,9 +8,8 @@ use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{WidgetState, WidgetStateProperty};
+use flui_sdk::widgets::{BoundPress, Intent, Press, WidgetState, WidgetStateProperty};
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
@@ -43,7 +42,7 @@ use crate::theme::Theme;
 /// `fixed_size` either, so neither field is populated here.
 #[derive(Clone, StatelessView)]
 pub struct ElevatedButton {
-    on_pressed: Option<EventCallback>,
+    press: Option<Press>,
     style: Option<Rc<ButtonStyle>>,
     identifier: Option<Arc<str>>,
     child: BoxedView,
@@ -54,7 +53,7 @@ pub struct ElevatedButton {
 impl std::fmt::Debug for ElevatedButton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ElevatedButton")
-            .field("enabled", &self.on_pressed.is_some())
+            .field("press", &self.press)
             .field("style", &self.style)
             .finish_non_exhaustive()
     }
@@ -66,7 +65,7 @@ impl ElevatedButton {
     #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
-            on_pressed: None,
+            press: None,
             style: None,
             identifier: None,
             child: BoxedView::new(child.into_view()),
@@ -74,15 +73,25 @@ impl ElevatedButton {
         }
     }
 
-    /// Sets the press handler. Presence of a handler is what makes this
-    /// button enabled.
+    /// Sets the press handler. A button with neither a handler nor an intent it
+    /// [`performs`](Self::performs) is disabled.
     #[must_use]
     #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(event_callback(callback));
+        self.press = Some(Press::calls(callback));
+        self
+    }
+
+    /// Performs `intent` when the button is pressed, through the action the
+    /// [`Actions`](flui_sdk::widgets::Actions) above it bind to it, in place of a handler. The button is
+    /// enabled while that action is, and an agent that presses it may set the fields the intent opens: see
+    /// [`RawButton::performs`](flui_sdk::widgets::RawButton::performs).
+    #[must_use]
+    pub fn performs<I: Intent>(mut self, intent: I) -> Self {
+        self.press = Some(Press::performs(intent));
         self
     }
 
@@ -106,6 +115,13 @@ impl ElevatedButton {
 
 impl StatelessView for ElevatedButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Press::host(self.press.as_ref(), self, ctx, Self::styled)
+    }
+}
+
+impl ElevatedButton {
+    /// The button in its resolved style, enabled where it has a press to run.
+    fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
         let theme = Theme::of(ctx);
         let mut core = ButtonStyleButtonCore::new(
             DefaultStyle::new(Rc::clone(&theme), default_style),
@@ -124,10 +140,9 @@ impl StatelessView for ElevatedButton {
         {
             core = core.theme_style(Rc::new(theme_style));
         }
-        if let Some(on_pressed) = self.on_pressed.clone() {
-            core = core.on_pressed(on_pressed);
-        }
-        core.identifier(self.identifier.clone())
+        core.press(press)
+            .identifier(self.identifier.clone())
+            .boxed()
     }
 }
 

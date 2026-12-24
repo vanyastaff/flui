@@ -12,12 +12,12 @@ use crate::{
         fragment_program::FillOutput,
         runs::{EarlyZPipeline, RunPipeline},
         textures::TextureCompositeKey,
-        variants::{BlendKey, ShapeGeometry, folds_porter_duff},
+        variants::{BlendKey, ShapeGeometry},
     },
     record::image_source::ImageSourceFilter,
     replay::{pipeline_set::PipelineSet, portable_coverage::PortableCoveragePipeline},
     resources::texture_cache::TexelRoute,
-    shaders::keys::{PORTER_DUFF_MODES, PipelineKey, ShaderGeometryKind},
+    shaders::keys::{BlendSources, COEFFICIENT_MODES, PipelineKey, ShaderGeometryKind},
 };
 
 /// A pipeline, or the few of one route: what a thread of a warm-up asks for at a time.
@@ -138,7 +138,7 @@ impl DeferredPipeline {
     /// What draws the glyphs of a window whose display has stripes, those of a page of text
     /// first; none where `device` has no second blend source (ADR-0528 §3).
     pub(crate) fn stripes(device: &wgpu::Device) -> Vec<Self> {
-        if !folds_porter_duff(device) {
+        if BlendSources::of(device) == BlendSources::One {
             return Vec::new();
         }
         let early = [
@@ -218,12 +218,12 @@ impl DeferredPipeline {
     }
 
     /// Every pipeline a frame in `format` can ask for beside [`Self::LIKELY`], the likeliest to
-    /// be drawn first: the closed key space of the set (ADR-0456 §2), narrowed to what `device`
+    /// be drawn first: the closed key space of the set (ADR-0456 §6), narrowed to what `device`
     /// can build.
     pub(crate) fn unlikely(device: &wgpu::Device, format: wgpu::TextureFormat) -> Vec<Self> {
         let can_isolate = PortableCoveragePipeline::validate_device_limits(device, format).is_ok();
         let can_filter_image = ImageSourceFilter::can_build_pipelines(device);
-        let folds = folds_porter_duff(device);
+        let sources = BlendSources::of(device);
         // An unfiltered texture under a mode, in each pass a frame opens.
         let composites = |mode, route| PASSES.map(|pass| Self::composite(mode, route, pass));
 
@@ -282,21 +282,20 @@ impl DeferredPipeline {
         // `Plus` first: it is the mode an additive glow or a cross-fade draws.
         let modes = || {
             std::iter::once(BlendMode::Plus).chain(
-                PORTER_DUFF_MODES
+                COEFFICIENT_MODES
                     .into_iter()
                     .filter(|mode| !matches!(mode, BlendMode::SrcOver | BlendMode::Plus)),
             )
         };
-        // The shape and the gradients build one pipeline for every mode that folds into the
-        // dual-source state (ADR-0456 §2): the first such mode names it, and the rest have no
-        // entry.
-        let mut shapes: Vec<BlendKey> = Vec::new();
-        let mut gradients: Vec<BlendKey> = Vec::new();
-        let mut tiles: Vec<BlendKey> = Vec::new();
+        // On a device with two blend sources one pipeline draws a shape or a gradient under each
+        // mode of a source factor (ADR-0527 §2): the first such mode names it, and the rest have
+        // no entry.
+        let mut blends: Vec<BlendKey> = Vec::new();
         for mode in modes() {
-            let blend = BlendKey::of_mode(mode, folds);
-            if !shapes.contains(&blend) {
-                shapes.push(blend);
+            let blend = BlendKey::of_mode(mode, sources);
+            let is_first_of_its_blend = !blends.contains(&blend);
+            if is_first_of_its_blend {
+                blends.push(blend);
                 for geometry in MESHES {
                     let shape = |samples, depth| {
                         Self::Shape(geometry, PipelineKey::with_blend(mode), samples, depth)
@@ -309,25 +308,23 @@ impl DeferredPipeline {
                     // Unclipped `Clear` and `Src` are idempotent (`SingleCoverage::NotNeeded`),
                     // and under an antialiased clip on a one-source device they divert to
                     // `isolation_pass` (`ShapeIsolation`), so a four-sample `SingleCoverage`
-                    // pipeline for them is only reachable when folded on a two-source device.
-                    if folds || !matches!(mode, BlendMode::Clear | BlendMode::Src) {
+                    // pipeline for them is only reachable on a two-source device.
+                    if sources == BlendSources::Two
+                        || !matches!(mode, BlendMode::Clear | BlendMode::Src)
+                    {
                         list.push(shape(Samples::Four, PassDepth::SingleCoverage));
                     }
                 }
-            }
-            // A fill is drawn as tiles under the modes its coverage folds into, and asks no
-            // single-coverage step.
-            if let Some(key) = PipelineKey::for_tiles(mode).filter(|_| !tiles.contains(&blend)) {
-                tiles.push(blend);
-                list.extend(TILE_PASSES.map(|(samples, depth)| {
-                    Self::Shape(ShapeGeometry::Tiles, key, samples, depth)
-                }));
+                // A fill is drawn as tiles under the modes its coverage reaches the blender
+                // exactly under, and asks no single-coverage step.
+                if let Some(key) = PipelineKey::for_tiles(mode, sources) {
+                    list.extend(TILE_PASSES.map(|(samples, depth)| {
+                        Self::Shape(ShapeGeometry::Tiles, key, samples, depth)
+                    }));
+                }
             }
             list.extend(composites(mode, TexelRoute::Sampled));
-            if !crate::pipelines::variants::needs_portable(device, mode)
-                && !gradients.contains(&blend)
-            {
-                gradients.push(blend);
+            if is_first_of_its_blend && !crate::pipelines::variants::needs_portable(device, mode) {
                 list.extend(GradientKind::ALL.into_iter().flat_map(|kind| {
                     [
                         (Samples::One, PassDepth::None),
@@ -349,7 +346,7 @@ impl DeferredPipeline {
             (ShaderGeometryKind::Mesh, StrokeDepth::Present),
         ] {
             let mut outputs = SmallVec::<[FillOutput; 16]>::new();
-            for output in PORTER_DUFF_MODES
+            for output in COEFFICIENT_MODES
                 .into_iter()
                 .flat_map(|mode| FillOutput::all_of(mode, geometry))
             {
@@ -526,7 +523,7 @@ mod tests {
         replay::pipeline_set::PipelineSet,
         resources::texture_cache::TexelRoute,
         shaders::ShaderText,
-        shaders::keys::{PORTER_DUFF_MODES, PipelineKey},
+        shaders::keys::{COEFFICIENT_MODES, PipelineKey},
         tests::support,
     };
 
@@ -561,27 +558,29 @@ mod tests {
         set.take_pipeline_builds()
     }
 
-    /// A device that blends from two sources draws the fourteen Porter-Duff
-    /// modes of the shape and of each gradient kind with eight pipelines at
-    /// a sample count: one for the seven modes that fold into the
-    /// dual-source state, `SrcOver` and the six that read the destination's
-    /// alpha (ADR-0456 §2). A device without the feature builds fourteen.
+    /// A device that blends from two sources draws the shape under every mode with a blend state
+    /// by seven pipelines at a sample count: one each for `SrcOver`, `SrcAtop`, `Plus` and
+    /// `Screen`, and one a source factor for the others (ADR-0527 §2). A gradient has the same
+    /// but `Plus`, under which the portable compositor mixes its edge. A device with one source
+    /// builds one a mode, and a gradient's are the seven modes that absorb its coverage.
     ///
     /// Red-check: answer `BlendKey::Fixed` from `BlendKey::of_mode`
-    /// for every mode and the two-source device builds fourteen as well.
+    /// for every mode and the two-source device builds fifteen as well.
     #[test]
-    fn a_two_source_device_draws_fourteen_modes_with_eight_pipelines() {
-        for (features, per_family) in DEVICES.into_iter().zip([8, 14]) {
+    fn the_modes_of_a_source_factor_share_a_pipeline() {
+        for (features, (of_shape, of_gradient)) in DEVICES.into_iter().zip([(7, 6), (15, 7)]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let mut set = support::pipeline_set(&device, FORMAT);
-            let modes = PORTER_DUFF_MODES.map(PipelineKey::with_blend);
+            let modes = COEFFICIENT_MODES.map(PipelineKey::with_blend);
             for key in std::iter::once(PipelineKey::opaque()).chain(modes) {
                 for geometry in MESHES {
                     let _ =
                         set.shape_pipeline(&device, geometry, key, Samples::One, PassDepth::None);
                 }
             }
-            for mode in PORTER_DUFF_MODES {
+            let drawn =
+                |mode: &BlendMode| !crate::pipelines::variants::needs_portable(&device, *mode);
+            for mode in COEFFICIENT_MODES.into_iter().filter(drawn) {
                 for kind in GradientKind::ALL {
                     let _ = set.gradient(&device, kind, mode, Samples::One, PassDepth::None);
                 }
@@ -589,25 +588,25 @@ mod tests {
             for geometry in MESHES {
                 assert_eq!(
                     set.shapes[geometry as usize].built(),
-                    per_family + 1,
+                    of_shape + 1,
                     "{geometry:?}: the modes and the opaque pipeline"
                 );
             }
             for kind in GradientKind::ALL {
-                assert_eq!(set.gradients.built(kind), per_family, "{kind:?}");
+                assert_eq!(set.gradients.built(kind), of_gradient, "{kind:?}");
             }
         }
     }
 
-    /// The tiles of a fill are listed under each mode their coverage folds into, at the three
-    /// pairs of sample count and depth a pass asks them at (ADR-0512 §4). The modes a two-source
-    /// device folds share a pipeline.
+    /// The tiles of a fill are listed under each mode their coverage is exact under, at the
+    /// three pairs of sample count and depth a pass asks them at (ADR-0512 §4): the seven modes
+    /// that absorb coverage on a device with one source, and on one with two the three of them
+    /// with a pipeline of their own and one a source factor.
     ///
-    /// Red-check: list them where the meshes of a mode are and a device that folds lists none
-    /// for the modes that fold after `Clear`.
+    /// Red-check: list them without asking `PipelineKey::for_tiles` and `Plus` has three too.
     #[test]
-    fn a_fills_tiles_are_listed_under_each_mode_their_coverage_folds_into() {
-        for (features, modes) in DEVICES.into_iter().zip([5, 6]) {
+    fn a_fills_tiles_are_listed_under_each_mode_their_coverage_is_exact_under() {
+        for (features, modes) in DEVICES.into_iter().zip([6, 7]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let of_tiles = |which: &DeferredPipeline| {
                 matches!(which, DeferredPipeline::Shape(ShapeGeometry::Tiles, ..))
@@ -623,18 +622,18 @@ mod tests {
     }
 
     /// The list a one-source device that isolates and filters builds beside the likely ones
-    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, its folded modes
-    /// sharing one: its only ones more are the shape's four-sample `SingleCoverage` pipelines of
-    /// `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 411;
-    const UNLIKELY_PIPELINES: u32 = 429;
+    /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
+    /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
+    /// pipeline of `Clear` and `Src`, which a device with one source isolates.
+    const UNLIKELY_ENTRIES: usize = 446;
+    const UNLIKELY_PIPELINES: u32 = 464;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
     /// frame clears its damage, a rounded clip is the likeliest of the rest. An image read texel
     /// by texel is the rarest.
     ///
-    /// Red-check: list an entry twice, or a mode a device folds into another's pipeline, and
+    /// Red-check: list an entry twice, or a mode that draws with another's pipeline, and
     /// the count of pipelines falls behind the entries'.
     #[test]
     fn building_every_deferred_pipeline_leaves_none_to_build() {
@@ -795,7 +794,7 @@ mod tests {
             ] {
                 let isolation = sources.isolation.expect("a shader some draw isolates");
                 assert!(!holds(isolation), "{features:?}");
-                assert!(!holds(sources.second_source), "{features:?}");
+                assert!(!holds(sources.weighted), "{features:?}");
             }
             assert!(!holds(crate::shaders::SHAPE_INSTANCED.folded));
             assert!(!holds(crate::shaders::CLIP_MASK));

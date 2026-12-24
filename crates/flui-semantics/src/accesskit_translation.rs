@@ -1663,7 +1663,7 @@ mod tests {
             character_index,
         };
         let cases: Vec<(Ak, Option<Data>, Result<ActionCall, ActionDecodeError>)> = vec![
-            (Ak::Click, None, Ok(ActionCall::Click)),
+            (Ak::Click, None, Ok(ActionCall::click())),
             (
                 Ak::ScrollDown,
                 Some(Data::ScrollUnit(accesskit::ScrollUnit::Item)),

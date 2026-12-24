@@ -341,7 +341,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                     ]),
                     tile_mode: flui_painting::paint::TileMode::Clamp,
                 })
-                .with_blend_mode(BlendMode::Multiply),
+                .with_blend_mode(BlendMode::Darken),
         );
     });
     let frame = painter.replay_resources.frame_graph();

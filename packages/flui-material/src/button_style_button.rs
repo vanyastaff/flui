@@ -43,7 +43,7 @@
 //! ```text
 //! ConstrainedBox(min/fixed/max size)
 //!   Material(color and elevation read from the state's source at paint, shape)
-//!     InkWell(overlay_color, shared states controller, enabled = on_pressed.is_some(),
+//!     InkWell(overlay_color, shared states controller, enabled = press.is_some(),
 //!             description: button, identifier, toggled: selected when a toggle)
 //!       Padding(padding)
 //!         Align(alignment, as large as the label)
@@ -64,7 +64,7 @@
 //! the *current* interactive state, which only changes through
 //! hover/press/focus events the inner `InkWell` observes. So this type owns
 //! its own [`WidgetStatesController`] — created once in `create_state`,
-//! seeded with `Disabled` from `on_pressed.is_some()` before its listener
+//! seeded with `Disabled` from `press.is_some()` before its listener
 //! attaches, and handed to the inner `InkWell` via
 //! [`InkWell::states_controller`] — mirroring
 //! `crate::ink_well::InkWellState`'s own `create_state`/`did_update_view`
@@ -129,7 +129,7 @@ use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, ConstrainedBox, DefaultTextStyle, Padding, WidgetState, WidgetStateProperty,
+    Align, BoundPress, ConstrainedBox, DefaultTextStyle, Padding, WidgetState, WidgetStateProperty,
     WidgetStates, WidgetStatesController,
 };
 
@@ -138,7 +138,6 @@ use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
 use crate::theme_data::ThemeData;
-use flui_sdk::view::handler::EventCallback;
 use flui_sdk::widgets::__private::node::Description;
 
 /// Resolves one [`ButtonStyle`] property through the widget → theme →
@@ -208,7 +207,7 @@ impl DefaultStyle {
 /// text style around `child` — see the module docs.
 #[derive(Clone, StatefulView)]
 pub(crate) struct ButtonStyleButtonCore {
-    on_pressed: Option<EventCallback>,
+    press: Option<BoundPress>,
     style: Option<Rc<ButtonStyle>>,
     theme_style: Option<Rc<ButtonStyle>>,
     default_style: DefaultStyle,
@@ -224,7 +223,7 @@ impl ButtonStyleButtonCore {
     /// core's state.
     pub(crate) fn new(default_style: DefaultStyle, child: BoxedView) -> Self {
         Self {
-            on_pressed: None,
+            press: None,
             style: None,
             theme_style: None,
             default_style,
@@ -234,12 +233,12 @@ impl ButtonStyleButtonCore {
         }
     }
 
-    /// Sets the press handler. Its presence is what makes this button
+    /// Sets what the button does when it is pressed. Its presence is what makes this button
     /// [`enabled`](Self::is_interactive) (a long-press handler is not part of
     /// this crate).
     #[must_use]
-    pub(crate) fn on_pressed(mut self, callback: EventCallback) -> Self {
-        self.on_pressed = Some(callback);
+    pub(crate) fn press(mut self, press: Option<BoundPress>) -> Self {
+        self.press = press;
         self
     }
 
@@ -281,7 +280,7 @@ impl ButtonStyleButtonCore {
     }
 
     fn is_interactive(&self) -> bool {
-        self.on_pressed.is_some()
+        self.press.is_some()
     }
 
     fn is_selected(&self) -> bool {
@@ -919,7 +918,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         if let Some(selected) = view.selected {
             description = description.toggled(Toggled::from_bool(selected));
         }
-        let mut ink_well = InkWell::new()
+        let ink_well = InkWell::new()
             .child(
                 Padding::new(padding).child(
                     // A button larger than its label is not stretched by the `Align`: its factors keep
@@ -936,10 +935,8 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             // The switch this button seeds `Disabled` from, given to the
             // well whose node writes it.
             .enabled(view.is_interactive())
-            .description(description);
-        if let Some(on_pressed) = view.on_pressed.clone() {
-            ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
-        }
+            .description(description)
+            .press(view.press.clone());
 
         // The surface reads its fill and elevation from the source at paint,
         // through one subscription, so a state change that moves only them

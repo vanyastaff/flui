@@ -54,7 +54,6 @@ use flui_protocol::{
 use rustc_hash::FxHashMap;
 
 use crate::action::{ActionCall, CustomActionId, SemanticsAction, SemanticsActionRequest};
-use crate::configuration::SemanticsConfiguration;
 use crate::identity::AccessibilityNodeId;
 use crate::owner::SemanticsOwner;
 use crate::role::SemanticsRole;
@@ -188,6 +187,11 @@ pub(crate) fn semantics_action_for_wire(action: ActionName) -> Option<SemanticsA
         ActionName::Command => SemanticsAction::CustomAction,
         _ => return None,
     })
+}
+
+/// Whether `action` is one of the names a click goes by, after what the element is.
+fn clicks(action: ActionName) -> bool {
+    semantics_action_for_wire(action) == Some(SemanticsAction::Click)
 }
 
 /// The `accesskit_windows` release [`wire_role`], `offers_selection_item` and
@@ -1077,22 +1081,33 @@ impl SemanticsOwner {
         }
     }
 
-    /// `node` with the arguments its commands take. They are read off the configuration that gave the
-    /// commands their labels: the tree a read asks is that of the owner's present state, delivered or not.
+    /// `node` with the arguments its click and its commands take. They are read off the configuration that
+    /// gave the commands their labels: the tree a read asks is that of the owner's present state, delivered
+    /// or not.
     pub(super) fn with_forms(&self, mut node: Node) -> Node {
-        if node.commands.is_empty() {
+        let mut clicks = node
+            .actions
+            .iter()
+            .copied()
+            .filter(|&action| clicks(action))
+            .peekable();
+        if clicks.peek().is_none() && node.commands.is_empty() {
             return node;
         }
         let config = self
             .node_of(node.id)
             .and_then(|id| Some(self.tree().get(id)?.config()));
-        let offered = config
-            .into_iter()
-            .flat_map(SemanticsConfiguration::offered_custom_actions);
-        node.forms = offered
-            .filter(|command| !command.handler.arguments().is_empty())
-            .map(|command| ActionForm::command(command.label, command.handler.arguments().to_vec()))
-            .collect();
+        let Some(config) = config else {
+            return node;
+        };
+        let click = config.offered_click_arguments();
+        let clicks = clicks.map(|action| ActionForm::new(action, click.to_vec()));
+        let commands = config.offered_custom_actions().map(|command| {
+            ActionForm::command(command.label, command.handler.arguments().to_vec())
+        });
+        let forms = clicks.chain(commands);
+        let forms: Vec<ActionForm> = forms.filter(|form| !form.arguments.is_empty()).collect();
+        node.forms = forms;
         node
     }
 
@@ -1201,6 +1216,9 @@ impl SemanticsOwner {
                     })
                 }
                 _ if !wire.actions.contains(&request.action) => Err(unsupported),
+                Asked::Click(arguments) => Ok(ActionCall::Click {
+                    arguments: arguments.clone(),
+                }),
                 Asked::Value(text) => value_for(&node, text),
                 Asked::Plain(action) => semantics_action_for_wire(action)
                     .and_then(ActionCall::without_payload)
@@ -1226,6 +1244,8 @@ enum Asked<'a> {
     Command(&'a str, &'a ArgumentValues),
     /// The value to set.
     Value(&'a str),
+    /// The click, with these fields of its operation set otherwise.
+    Click(&'a ArgumentValues),
     /// An action that takes nothing.
     Plain(ActionName),
 }
@@ -1240,7 +1260,7 @@ impl<'a> Asked<'a> {
             ..
         } = request;
         let reason = match (*action, value.as_deref(), command.as_deref()) {
-            (ActionName::Command, None, Some(_))
+            (ActionName::Command, None, Some(_)) | (_, None, None)
                 if arguments.bytes() > ArgumentValues::MAX_BYTES =>
             {
                 "the arguments of a call are larger than 64 KiB"
@@ -1248,8 +1268,9 @@ impl<'a> Asked<'a> {
             (ActionName::Command, None, Some(label)) => {
                 return Ok(Self::Command(label, arguments));
             }
+            (action, None, None) if clicks(action) => return Ok(Self::Click(arguments)),
             (action, _, _) if action != ActionName::Command && !arguments.is_empty() => {
-                "only command takes arguments"
+                "only a click and command take arguments"
             }
             (ActionName::SetValue, Some(value), None) => return Ok(Self::Value(value)),
             (ActionName::Command, _, None) => {

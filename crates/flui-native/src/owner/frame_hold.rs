@@ -4,12 +4,14 @@
 //! the present, or inside the swap chain's next image, on the thread that takes
 //! input: every other window waits with it, and what the frame shows was read a
 //! refresh before it is seen. So a desktop host holds the frame back instead,
-//! until the system says it takes another (ADR-0495):
+//! until the system takes another (ADR-0495):
 //!
 //! - Wayland: the frame before it is committed, and the frame callback its present
 //!   carried is answered;
 //! - X11: the server completed enough of the window's presents;
-//! - Win32: the swap chain's own signal gives room for one.
+//! - Win32: the swap chain's own signal gives room for one;
+//! - macOS: the window server took the present before it out of the window's Metal
+//!   layer, by the refreshes counted from the last one that Metal showed.
 //!
 //! A frame with room starts as late as the frames before it say it may, so that it
 //! shows the newest input ([`super::frame_lead`], ADR-0514).
@@ -25,10 +27,10 @@ use std::time::Duration;
 use web_time::Instant;
 
 use super::frame_lead::Start;
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(room_host, test))]
 use super::frame_lead::{Asked, ChainState, FrameLead};
 use super::frame_pace::FramePace;
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(room_host, test))]
 use super::frame_times::Took;
 
 /// How long a frame waits for a system that answered the last one.
@@ -73,6 +75,7 @@ pub(crate) enum FrameHold {
 /// answer, as the runtime's in-flight floor does while a raster thread holds a
 /// frame, would otherwise wake the loop at its own pace for frames no window
 /// delivers.
+#[cfg(any(windows, linux_host, test))]
 pub(crate) fn deadline_wake(
     deadline: Option<Instant>,
     first: Option<FrameHold>,
@@ -87,7 +90,7 @@ pub(crate) fn deadline_wake(
 }
 
 /// The wait of one window's frames for its swap chain.
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(room_host, test))]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RoomWait {
     /// When the frame held back goes ahead without room.
@@ -101,7 +104,7 @@ pub(crate) struct RoomWait {
     paced_from: Option<Instant>,
 }
 
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(room_host, test))]
 impl RoomWait {
     /// What holds back a frame asked for at `now`, by what the host `asked` with, after
     /// those before it `took` so long. Room ends a wait for it and its backoff, and the
@@ -135,7 +138,7 @@ impl RoomWait {
 
     /// The refresh the frame held back is to be seen at, where that is known
     /// ([`FrameLead::due`]).
-    #[cfg(any(windows, test))]
+    #[cfg(any(room_host, test))]
     pub(crate) fn due(&self) -> Option<Instant> {
         self.lead.due()
     }
@@ -170,7 +173,7 @@ impl RoomWait {
 }
 
 /// How a window's frame started.
-#[cfg(any(windows, linux_host, test))]
+#[cfg(any(lead_host, test))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Begun {
     /// It went ahead without room, having waited its grace out unanswered.

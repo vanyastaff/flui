@@ -9,6 +9,7 @@ use flui_foundation::{FrameStamp, GpuFrameTime};
 use smallvec::SmallVec;
 use web_time::Instant;
 
+use super::frame_hold::FrameHold;
 use super::frame_lead::Start;
 use super::frame_times::{FrameTimes, FramesTook};
 
@@ -77,7 +78,7 @@ enum WindowThread {
 }
 
 /// What the window's thread waits for.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, x11_host, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Awaits {
     /// Room for its next frame, or that frame's time.
@@ -100,17 +101,39 @@ pub(crate) enum Turn {
     TickBeforeFrame,
 }
 
+impl Turn {
+    /// How much room in the chain the renderer's tick needs, `None` where the refresh is not
+    /// its own; `shown` whether the display took every present the chain was given.
+    #[cfg(any(windows, x11_host, test))]
+    pub(crate) fn tick_needs(self, shown: impl FnOnce() -> bool) -> Option<u32> {
+        match self {
+            Self::Window => None,
+            Self::Tick => Some(1),
+            Self::TickOnceShown => shown().then_some(1),
+            Self::TickBeforeFrame => Some(2),
+        }
+    }
+}
+
 impl FrameTurns {
-    /// The window's next frame asked at `now` and waits: for room, or for the time to start
-    /// that has it seen at the refresh `due`.
-    pub(crate) fn frame_waits(&mut self, due: Option<Instant>, now: Instant) {
+    /// The window's next frame asked at `now` and was told to `hold`: until it is `due` at
+    /// a refresh, where it waits for its time.
+    pub(crate) fn frame_asked(&mut self, hold: FrameHold, due: Option<Instant>, now: Instant) {
+        if hold == FrameHold::Free {
+            self.frame_may_start(now);
+        } else {
+            self.frame_waits(due, now);
+        }
+    }
+
+    /// It waits: for room, or for the time to start that has it seen at the refresh `due`.
+    fn frame_waits(&mut self, due: Option<Instant>, now: Instant) {
         self.window = WindowThread::AwaitsStart { asked: now, due };
     }
 
-    /// The window's next frame asked at `now` and starts then. One asked for again before it
-    /// started keeps its first time, or input that comes without end and lets no frame start
-    /// would let no tick be drawn either.
-    pub(crate) fn frame_may_start(&mut self, now: Instant) {
+    /// It starts at once. One asked for again before it started keeps its first time, or input
+    /// that comes without end and lets no frame start would let no tick be drawn either.
+    fn frame_may_start(&mut self, now: Instant) {
         if !matches!(self.window, WindowThread::Draws | WindowThread::MayStart(_)) {
             self.window = WindowThread::MayStart(now);
         }
@@ -135,7 +158,7 @@ impl FrameTurns {
     }
 
     /// What the window's thread waits for, if for anything.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, x11_host, test))]
     pub(crate) fn awaits(&self) -> Option<Awaits> {
         match self.window {
             WindowThread::AwaitsStart { .. } => Some(Awaits::Start),
@@ -170,6 +193,26 @@ impl FrameTurns {
             presented: false,
         });
         self.times.starts(start);
+    }
+
+    /// Whether `frame` is on its way to a present.
+    #[cfg(any(x11_host, test))]
+    pub(crate) fn is_on_its_way(&self, frame: FrameStamp) -> bool {
+        self.sent.contains(&frame)
+    }
+
+    /// The newest frame on its way to a present.
+    #[cfg(any(x11_host, test))]
+    pub(crate) fn newest_sent(&self) -> Option<FrameStamp> {
+        self.sent.last().copied()
+    }
+
+    /// The first frame sent after `frame` that is on its way to a present.
+    #[cfg(any(x11_host, test))]
+    pub(crate) fn sent_after(&self, frame: FrameStamp) -> Option<FrameStamp> {
+        let is_later =
+            |sent: &&FrameStamp| sent.address == frame.address && sent.epoch > frame.epoch;
+        self.sent.iter().find(is_later).copied()
     }
 
     /// Since when a frame of the window is on its way to a present, if one is.
@@ -246,7 +289,7 @@ impl FrameTurns {
 
     /// How many presents are on their way to the chain: of the frames sent that
     /// have yet to end, and of a tick.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, x11_host, test))]
     pub(crate) fn on_their_way(&self) -> usize {
         self.sent.len() + usize::from(self.tick)
     }

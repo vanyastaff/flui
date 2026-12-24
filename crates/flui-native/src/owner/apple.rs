@@ -27,10 +27,14 @@
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
 #[cfg(any(target_os = "macos", test))]
+pub(crate) mod layer_frames;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod loop_state;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod low_power;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(crate) mod metal_layer;
 #[cfg(apple_host)]
 mod native_owner;
@@ -38,6 +42,8 @@ mod native_owner;
 pub(crate) mod opened_urls;
 #[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
 pub(crate) mod pump_delivery;
+#[cfg(any(target_os = "macos", test))]
+mod server_depth;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod terminate_gate;
 #[cfg(target_os = "macos")]

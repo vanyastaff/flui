@@ -243,6 +243,6 @@ pub use window::state::{
 };
 pub use window::surface_target::{
     DisplayConnection, DxgiFrameStatistics, DxgiShown, DxgiStatistics, FramePacing,
-    RedrawRequester, SurfaceTarget, SwapChainStatistics,
+    RedrawRequester, SettledFrames, SurfaceTarget, SwapChainStatistics,
 };
 pub use window::swap_chain::{NewSwapChain, RoomSignal};

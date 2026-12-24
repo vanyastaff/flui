@@ -3,7 +3,7 @@
 - **Render-tree edits on `PipelineOwner`** (`flui-rendering`): each edit applies the dirty marks
   it owes, so a caller never follows it with `apply_render_update_impact`.
   `set_render_children(parent, children) -> bool` replaces a child list and marks the parent and
-  every donor for layout, compositing bits and semantics; `edit_render_children` runs a batch of
+  every donor for layout and semantics; `edit_render_children` runs a batch of
   `RenderChildrenEdit::set_children` / `detach_child` edits and marks each changed parent once (a
   pure reorder for layout only); `update_render_object::<R>(id, f)` runs `f` on the typed render
   object and applies the `RenderUpdateImpact` it returns; `render_object::<R>(id)` reads one;

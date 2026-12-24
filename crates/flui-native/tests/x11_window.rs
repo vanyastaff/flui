@@ -243,12 +243,8 @@ mod cases {
             a_synchronised_resize_is_answered_after_its_frame,
         ),
         (
-            "a_window_manager_that_paces_no_frames_hears_the_answer_alone",
-            a_window_manager_that_paces_no_frames_hears_the_answer_alone,
-        ),
-        (
-            "a_window_manager_that_paces_frames_sees_each_one_drawn",
-            a_window_manager_that_paces_frames_sees_each_one_drawn,
+            "the_extended_counter_tells_the_answer_alone",
+            the_extended_counter_tells_the_answer_alone,
         ),
         (
             "a_frame_handlers_panic_leaves_the_other_windows_their_frames",
@@ -2148,8 +2144,8 @@ mod cases {
     /// manager reads it as the window is shown.
     ///
     /// Red-check: write one of the two marks, leave the hint once the window
-    /// has the focus or is hidden, or ask for the end of no mark but the
-    /// window's own.
+    /// has the focus or is hidden, ask for the end of no mark but the window's
+    /// own, or leave the mark out as a hidden window is shown.
     fn a_window_asks_for_attention_until_it_has_the_focus() {
         const URGENCY: u32 = 1 << 8;
         /// `_NET_WM_STATE`'s actions.
@@ -2241,6 +2237,56 @@ mod cases {
             ask(&fixture, command);
             turn_until(&fixture, &what, || marks(&fixture) == marked);
         }
+
+        // A window manager empties the state of a window it lets go of, and may do so after
+        // the window wrote its mark there.
+        ask(
+            &fixture,
+            WindowCommand::RequestAttention(Some(Attention::UntilSeen)),
+        );
+        turn_until(&fixture, "the hidden window's marks", || {
+            marks(&fixture) == (true, true)
+        });
+        (fixture.server.delete_property(fixture.xid, state))
+            .expect("request")
+            .check()
+            .expect("a state emptied");
+        watcher
+            .change_window_attributes(
+                fixture.xid,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            )
+            .expect("request")
+            .check()
+            .expect("the window's property notifies");
+        ask(&fixture, WindowCommand::Show);
+        let mut marked_when_taken = None;
+        turn_until(&fixture, "the window manager to take the window", || {
+            while let Some(event) = watcher.poll_for_event().expect("the X server answers") {
+                let told = match event {
+                    x11rb::protocol::Event::PropertyNotify(written) if written.atom == state => {
+                        Some(true)
+                    }
+                    // openbox writes a state of its own once the window is in its frame.
+                    x11rb::protocol::Event::ReparentNotify(taken)
+                        if taken.window == fixture.xid && taken.parent != fixture.root() =>
+                    {
+                        Some(false)
+                    }
+                    _ => None,
+                };
+                marked_when_taken = marked_when_taken.or(told);
+            }
+            marked_when_taken.is_some()
+        });
+        assert_eq!(marked_when_taken, Some(true), "marked before it is mapped");
+        // openbox flashes the frame of a marked window on a timer of 600 ms, and loses it where
+        // the flash stops and starts again meanwhile (3.6.1, `frame_flash_start`): it would
+        // fire on the frame of a window closed by then.
+        turn_until(&fixture, "the shown window's focus", || {
+            fixture.window.state().focus.is_focused()
+        });
+        run_for(&fixture.platform, Duration::from_millis(700)).expect("the loop turns");
     }
 
     /// A window of a host started with an application id carries it as both
@@ -3614,14 +3660,15 @@ mod cases {
         );
     }
 
-    /// A window manager that waits on the extended counter and lists no
-    /// `_NET_WM_FRAME_DRAWN` may take any change of the counter for its answer
-    /// (xfwm4 does): the counter reads as it was while the frame at the new size
-    /// draws, and changes once, to an even value no lower than the request's.
-    fn a_window_manager_that_paces_no_frames_hears_the_answer_alone() {
+    /// A window manager that waits on the extended counter may take any change of the
+    /// counter for its answer (xfwm4 does): the counter reads as it was while the frame at
+    /// the new size draws, and changes once, to an even value no lower than the request's.
+    /// The basic counter tells nothing of it. A frame whose handler panics leaves no request
+    /// waiting.
+    fn the_extended_counter_tells_the_answer_alone() {
         let handler = RecordingWindowHandler::new();
-        let fixture = X11Fixture::open_with("unpaced", Rc::clone(&handler));
-        let [_, extended] = resize_counters(&fixture.server, fixture.xid);
+        let fixture = X11Fixture::open_with("extended", Rc::clone(&handler));
+        let [basic, extended] = resize_counters(&fixture.server, fixture.xid);
         let reader = Rc::new(counter_reader());
         // What each frame at the new size finds.
         let during = Rc::new(RefCell::new(Vec::new()));
@@ -3635,164 +3682,54 @@ mod cases {
                 if width == Some(470.0) {
                     during.borrow_mut().push(counter_value(&reader, extended));
                 }
+                assert_ne!(width, Some(480.0), "a frame's handler panics");
             }
         });
-        send_sync_request(&fixture.server, fixture.xid, 41, true);
-        fixture
-            .server
-            .configure_window(
-                fixture.xid,
-                &ConfigureWindowAux::new().width(470).height(340),
-            )
-            .expect("request");
-        fixture.server.flush().expect("flush");
+        let resize = |value: i64, width: u32| {
+            send_sync_request(&fixture.server, fixture.xid, value, true);
+            fixture
+                .server
+                .configure_window(fixture.xid, &ConfigureWindowAux::new().width(width))
+                .expect("request");
+            fixture.server.flush().expect("flush");
+        };
+        resize(41, 470);
         turn_until(&fixture, "the extended answer", || {
             counter_value(&reader, extended) == 42
         });
-        let during = during.borrow();
-        assert_eq!(during.first(), Some(&0), "told nothing yet: {during:?}");
-        assert!(
-            during.iter().all(|value| [0, 42].contains(value)),
-            "told once: {during:?}"
-        );
-    }
-
-    /// `_NET_SUPPORTED` with `name` added beside what the window manager lists,
-    /// put back as it drops.
-    struct Listed<'a> {
-        fixture: &'a X11Fixture,
-        supported: Vec<u32>,
-    }
-
-    impl<'a> Listed<'a> {
-        fn add(fixture: &'a X11Fixture, name: &str) -> Self {
-            let server = &fixture.server;
-            let supported_atom = atom(server, "_NET_SUPPORTED");
-            let supported: Vec<u32> = server
-                .get_property(
-                    false,
-                    fixture.root(),
-                    supported_atom,
-                    AtomEnum::ATOM,
-                    0,
-                    1024,
-                )
-                .expect("request")
-                .reply()
-                .expect("the property")
-                .value32()
-                .map_or_default(Iterator::collect);
-            let mut listed = supported.clone();
-            listed.push(atom(server, name));
-            server
-                .change_property32(
-                    PropMode::REPLACE,
-                    fixture.root(),
-                    supported_atom,
-                    AtomEnum::ATOM,
-                    &listed,
-                )
-                .expect("request");
-            server.flush().expect("flush");
-            Self { fixture, supported }
-        }
-    }
-
-    impl Drop for Listed<'_> {
-        fn drop(&mut self) {
-            let server = &self.fixture.server;
-            let _ = server.change_property32(
-                PropMode::REPLACE,
-                self.fixture.root(),
-                atom(server, "_NET_SUPPORTED"),
-                AtomEnum::ATOM,
-                &self.supported,
+        {
+            let during = during.borrow();
+            assert_eq!(during.first(), Some(&0), "told nothing yet: {during:?}");
+            assert!(
+                during.iter().all(|value| [0, 42].contains(value)),
+                "told once: {during:?}"
             );
-            let _ = server.flush();
         }
-    }
 
-    /// Under a window manager that synchronises frames (it lists
-    /// `_NET_WM_FRAME_DRAWN`), a window's extended counter is odd while each
-    /// frame draws and even once it is drawn, also after a frame whose
-    /// handler panicked, which would otherwise leave the compositor showing
-    /// the window frozen; a request on the extended counter is answered
-    /// there, even and no lower than its value, and never on the basic one.
-    fn a_window_manager_that_paces_frames_sees_each_one_drawn() {
-        let handler = RecordingWindowHandler::new();
-        let fixture = X11Fixture::open_with("paced", Rc::clone(&handler));
-        let [basic, extended] = resize_counters(&fixture.server, fixture.xid);
-        let reader = Rc::new(counter_reader());
-        let listed = Listed::add(&fixture, "_NET_WM_FRAME_DRAWN");
-        run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
-        let during = Rc::new(RefCell::new(Vec::new()));
-        let panic_next = Rc::new(std::cell::Cell::new(false));
-        handler.react_to_frame({
-            let (reader, during) = (Rc::clone(&reader), Rc::clone(&during));
-            let panic_next = Rc::clone(&panic_next);
-            move |_| {
-                during.borrow_mut().push(counter_value(&reader, extended));
-                assert!(!panic_next.replace(false), "a frame's handler panics");
-            }
-        });
-        let drawn = |above: i64| {
-            let value = counter_value(&reader, extended);
-            value > above && value % 2 == 0
-        };
-
-        fixture.window.request_redraw();
-        turn_until(&fixture, "a frame drawn", || drawn(0));
-        assert!(
-            !during.borrow().is_empty() && during.borrow().iter().all(|value| value % 2 == 1),
-            "odd while each frame draws: {:?}",
-            during.borrow()
-        );
-
-        // A request on the extended counter, then the resize.
-        send_sync_request(&fixture.server, fixture.xid, 41, true);
-        fixture
-            .server
-            .configure_window(
-                fixture.xid,
-                &ConfigureWindowAux::new().width(480).height(340),
-            )
-            .expect("request");
-        fixture.server.flush().expect("flush");
-        turn_until(&fixture, "the extended answer", || drawn(40));
-        assert!(
-            during.borrow().iter().all(|value| value % 2 == 1),
-            "{:?}",
-            during.borrow()
-        );
-        assert_eq!(
-            counter_value(&reader, basic),
-            0,
-            "an extended request is not answered on the basic counter"
-        );
-
-        // A frame whose handler panics.
-        let before = counter_value(&reader, extended);
-        panic_next.set(true);
-        fixture.window.request_redraw();
+        resize(50, 480);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             turn_until(&fixture, "the panicking frame", || false);
         }))
         .expect_err("the handler's panic goes on");
-        assert_eq!(
-            flui_foundation::panic::payload_text(unwound.as_ref()),
-            Some("a frame's handler panics"),
-            "the handler's own panic, not a timeout"
+        let text = flui_foundation::panic::payload_text(unwound.as_ref()).unwrap_or_default();
+        assert!(
+            text.contains("a frame's handler panics"),
+            "not a timeout: {text}"
         );
         // Another connection reads the counter, so the server may answer it
-        // before it takes the window's last request; no turn of the loop runs
-        // meanwhile, so no later frame ends this one.
+        // before it takes the window's last request.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !drawn(before) {
-            assert!(Instant::now() < deadline, "the panicking frame ended even");
+        while counter_value(&reader, extended) != 50 {
+            assert!(Instant::now() < deadline, "the resize is answered");
             std::thread::sleep(Duration::from_millis(5));
         }
-        drop(listed);
-        run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+        assert_eq!(
+            counter_value(&reader, basic),
+            0,
+            "asked on the other counter"
+        );
+        // A later frame of that width would panic as the fixture closes.
+        handler.react_to_frame(|_| {});
     }
 
     /// Two windows of one platform whose frame handlers both panic in one

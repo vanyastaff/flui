@@ -215,7 +215,8 @@ impl RasterHost {
                     let held = slot.pending.remove(at);
                     frame.tainted |= held.tainted;
                     let ended = FrameStamp::new(address, replaced, held.key.generation);
-                    slot.surface_target.frames_settled_notify(Some(ended));
+                    let ended = flui_platform::SettledFrames::Undrawn(ended);
+                    slot.surface_target.frames_settled_notify(ended);
                 }
                 SubmitVerdict::QueuedReplacing(replaced)
             }

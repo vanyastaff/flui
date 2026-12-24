@@ -18,7 +18,6 @@
 //! Every command sits inside the [`Alternative`], so no command can exist
 //! without its single-pointer path.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::{Rc, Weak};
@@ -45,12 +44,12 @@ use smallvec::SmallVec;
 
 use super::actions::{
     Action, ActionChain, ActionOutcome, Actions, EnclosingActions, Intent, ShowContextMenuIntent,
-    resolve,
 };
 use super::companion::{CompanionGap, CompanionLink, LinkedCompanions};
 use super::focus::Focus;
 use super::focus_ring::FocusRing;
 use super::listener::Listener;
+use super::operation::{Availability, Operation};
 use super::raw_button::RawButton;
 use super::raw_gesture_detector::{
     GestureRecognizerFactory, RawGestureDetector, RecognizerContext,
@@ -69,7 +68,6 @@ use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::parent_data::FlexFit;
 use flui_semantics::SemanticsAnchor;
-use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 
 // ============================================================================
 // Commands
@@ -90,12 +88,8 @@ use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 #[derive(Clone)]
 pub struct GestureCommand {
     label: Rc<str>,
-    intent: Rc<dyn Intent>,
-    intent_name: &'static str,
+    operation: Operation,
     keys: Vec<CommandKey>,
-    /// What the intent takes. `None` where a field it is filled with lies out of its own bounds: such a
-    /// command does nothing, and nobody is offered it.
-    arguments: Option<ArgumentForms>,
 }
 
 /// One key of a [`GestureCommand`], before the platform resolves it.
@@ -128,16 +122,10 @@ impl GestureCommand {
     #[must_use]
     pub fn new<I: Intent>(label: impl Into<String>, intent: I) -> Self {
         let label: Rc<str> = Rc::from(label.into());
-        let arguments = intent.arguments().map(ArgumentForms::from);
-        if let Err(filled) = &arguments {
-            tracing::debug!(%label, %filled, "a command filled out of its own bounds is offered to nobody");
-        }
         Self {
+            operation: Operation::new(Some(Rc::clone(&label)), intent),
             label,
-            intent: Rc::new(intent),
-            intent_name: std::any::type_name::<I>(),
             keys: Vec::new(),
-            arguments: arguments.ok(),
         }
     }
 
@@ -175,7 +163,7 @@ impl GestureCommand {
     /// the command is filled with lies out of its own bounds.
     pub fn keys(&self, platform: TargetPlatform) -> impl Iterator<Item = SingleActivator> + '_ {
         self.resolved_keys(platform).filter(move |activator| {
-            self.arguments.is_some() && reserved_key(platform, activator).is_none()
+            self.operation.is_in_bounds() && reserved_key(platform, activator).is_none()
         })
     }
 
@@ -209,18 +197,15 @@ impl GestureCommand {
     /// answers one intent itself checks the commands it was given.
     #[must_use]
     pub fn performs<I: Intent>(&self) -> bool {
-        let intent: &dyn Any = &*self.intent;
+        let intent = self.operation.as_any();
         intent.is::<I>()
     }
 
     /// Whether `other` is shown as this command and performs an intent of
     /// the same type.
     pub(crate) fn same_command(&self, other: &Self) -> bool {
-        self.label == other.label && self.intent_any().type_id() == other.intent_any().type_id()
-    }
-
-    fn intent_any(&self) -> &dyn Any {
-        &*self.intent
+        self.label == other.label
+            && self.operation.as_any().type_id() == other.operation.as_any().type_id()
     }
 
     /// Whether assistive technology is offered this command as a custom
@@ -229,67 +214,18 @@ impl GestureCommand {
     /// with no action bound stays offered, so the missing binding is reported
     /// when the command is performed rather than hidden.
     fn is_offered_in(&self, chain: Option<&ActionChain>) -> bool {
-        let intent = self.intent_any();
-        self.arguments.is_some()
-            && chain
-                .and_then(|chain| chain.get(intent.type_id()))
-                .is_none_or(|action| action.is_enabled(intent))
+        self.operation.availability_in(chain) != Availability::Off
     }
 
     /// The signal that this command's offer may have changed, from the action
     /// bound to its intent in `chain`.
     fn offer_changes_in(&self, chain: Option<&ActionChain>) -> Option<ChangeNotifier> {
-        chain
-            .and_then(|chain| chain.get(self.intent_any().type_id()))
-            .and_then(|action| action.enablement_changes().cloned())
+        self.operation.changes_in(chain)
     }
 
     /// Perform the intent through `chain`, as it is filled in.
     fn perform(&self, ctx: &mut EventContext<'_>, chain: Option<&ActionChain>) -> ActionOutcome {
-        if self.arguments.is_none() {
-            return ActionOutcome::NotPerformed;
-        }
-        self.perform_as(&*self.intent, ctx, chain)
-    }
-
-    /// Perform the intent through `chain` with the fields `given` set otherwise.
-    ///
-    /// # Errors
-    ///
-    /// [`WrongArguments`] where the intent does not take a value: no action was asked anything.
-    fn perform_with(
-        &self,
-        given: &ArgumentValues,
-        ctx: &mut EventContext<'_>,
-        chain: Option<&ActionChain>,
-    ) -> Result<ActionOutcome, WrongArguments> {
-        Ok(match self.intent.with_arguments(given)? {
-            Some(made) => self.perform_as(&*made, ctx, chain),
-            None => self.perform(ctx, chain),
-        })
-    }
-
-    /// Perform `intent`, this command's or one made of it.
-    fn perform_as(
-        &self,
-        intent: &dyn Intent,
-        ctx: &mut EventContext<'_>,
-        chain: Option<&ActionChain>,
-    ) -> ActionOutcome {
-        let intent: &dyn Any = intent;
-        let Some(action) = chain.and_then(|chain| resolve(chain, intent)) else {
-            if chain.is_none_or(|chain| !chain.declares(intent.type_id())) {
-                tracing::warn!(
-                    target: "flui.a11y",
-                    intent = self.intent_name,
-                    command = &*self.label,
-                    "a gesture command's intent has no action above its GestureAlternatives; \
-                     bind it with Actions"
-                );
-            }
-            return ActionOutcome::NotPerformed;
-        };
-        action.invoke(ctx, intent)
+        self.operation.perform(ctx, chain)
     }
 
     /// Report this command's keys reserved on `platform`, except those
@@ -316,9 +252,8 @@ impl fmt::Debug for GestureCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GestureCommand")
             .field("label", &self.label)
-            .field("intent", &self.intent_name)
+            .field("operation", &self.operation)
             .field("keys", &self.keys)
-            .field("arguments", &self.arguments)
             .finish()
     }
 }
@@ -601,7 +536,7 @@ impl CompanionSpec {
     /// [`CompanionGap::Unregistered`] when no companion is registered,
     /// [`CompanionGap::Unavailable`] when none has a node for the command.
     pub fn node_for(&self, command: &GestureCommand) -> Result<SemanticsAnchor, CompanionGap> {
-        self.link.node_for(command.intent_any())
+        self.link.node_for(command.operation.as_any())
     }
 }
 
@@ -1004,7 +939,7 @@ impl GestureAlternatives {
                 }
             }
             if let Alternative::Companion(spec) = &alternatives.alternative
-                && !spec.link.accepts(command.intent_any())
+                && !spec.link.accepts(command.operation.as_any())
             {
                 return Err(GestureAlternativesError::ForeignIntent {
                     label: command.label().to_owned(),
@@ -1407,19 +1342,19 @@ impl GestureAlternatives {
         let mut shortcuts_bindings = Vec::new();
         for command in self.commands() {
             for activator in command.keys(platform) {
-                shortcuts_bindings.push((activator, Rc::clone(&command.intent)));
+                shortcuts_bindings.push((activator, Rc::clone(command.operation.intent())));
             }
             if let Some(changes) = command.offer_changes_in(chain.as_ref()) {
                 semantics = semantics.refresh_on(changes);
             }
             let (gate, command, chain) = (command.clone(), command.clone(), chain.clone());
             let gate_chain = chain.clone();
-            let arguments = command.arguments.clone().unwrap_or_default();
+            let arguments = command.operation.arguments();
             semantics = semantics.custom_action_with(
                 command.label().to_owned(),
                 move || gate.is_offered_in(gate_chain.as_ref()),
                 arguments,
-                move |ctx, given| command.perform_with(given, ctx, chain.as_ref()),
+                move |ctx, given| Ok(command.operation.with(given)?.perform(ctx, chain.as_ref())),
             );
         }
 

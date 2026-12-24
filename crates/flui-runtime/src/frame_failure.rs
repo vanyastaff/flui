@@ -296,7 +296,7 @@ pub enum SegmentPhase {
     Build,
     /// Inactive-element finalization immediately after the build drain.
     Finalize,
-    /// Layout, compositing, paint, and semantics pipeline orchestration.
+    /// Layout, paint and semantics pipeline orchestration.
     Pipeline,
     /// Post-pipeline link extraction and lazy-child service work.
     Tail,
