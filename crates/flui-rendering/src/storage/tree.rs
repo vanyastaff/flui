@@ -50,9 +50,6 @@ pub struct RenderTree {
     /// slab, so collecting a window's regions starts from them instead of walking the tree.
     input_region_sources: SlotSet<RenderId>,
 
-    /// Root node ID (None if tree is empty).
-    root: Option<RenderId>,
-
     /// How many times the tree's nodes were opened for writing: each exclusive
     /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
     /// starts from is the owner's, which counts its own changes. See
@@ -94,7 +91,6 @@ impl RenderTree {
         Self {
             nodes: NodeSlab::new(),
             input_region_sources: SlotSet::new(),
-            root: None,
             revision: 0,
         }
     }
@@ -105,7 +101,6 @@ impl RenderTree {
         Self {
             nodes: NodeSlab::with_capacity(capacity),
             input_region_sources: SlotSet::new(),
-            root: None,
             revision: 0,
         }
     }
@@ -140,24 +135,6 @@ impl RenderTree {
     /// a time as it reaches them. See [`TreeLease`].
     pub(crate) fn lease(&mut self) -> TreeLease<'_> {
         self.slab_mut().lease()
-    }
-
-    // ========================================================================
-    // Root Management
-    // ========================================================================
-
-    /// Returns the root node ID.
-    #[inline]
-    #[must_use]
-    pub fn root(&self) -> Option<RenderId> {
-        self.root
-    }
-
-    /// Sets the root node ID.
-    #[inline]
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn set_root(&mut self, root: Option<RenderId>) {
-        self.root = root;
     }
 
     // ========================================================================
@@ -201,8 +178,7 @@ impl RenderTree {
         self.slab_mut().get_mut(id)
     }
 
-    /// Inserts `node` without a parent and returns its id; the caller links it and
-    /// sets the root.
+    /// Inserts `node` without a parent and returns its id; the caller links it.
     pub(crate) fn insert(&mut self, node: RenderNode) -> RenderId {
         self.insert_node(node)
     }
@@ -476,10 +452,6 @@ impl RenderTree {
     /// Takes one node out of the slab; `edge` says whether its parent's child
     /// list loses the id now or the caller compacts that list afterwards.
     fn take_node(&mut self, id: RenderId, edge: ParentEdge) -> Option<RenderNode> {
-        if self.root == Some(id) {
-            self.root = None;
-        }
-
         if edge == ParentEdge::Detach
             && let Some(parent_id) = self.parent(id)
             && let Some(parent) = self.get_mut(parent_id)
@@ -581,7 +553,6 @@ impl RenderTree {
     /// destructor runs.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn clear(&mut self) {
-        self.root = None;
         self.input_region_sources.clear();
         let nodes = self.slab_mut().take_all();
         drop(nodes);
@@ -746,64 +717,6 @@ impl RenderTree {
     /// Returns an iterator over (RenderId, &RenderNode) pairs.
     pub fn iter(&self) -> impl Iterator<Item = (RenderId, &RenderNode)> + '_ {
         self.nodes.iter()
-    }
-
-    // ========================================================================
-    // Depth-First Traversal
-    // ========================================================================
-
-    /// Visits all nodes in depth-first pre-order starting from root.
-    ///
-    /// The callback receives (RenderId, &RenderNode) for each node.
-    ///
-    /// # Implementation
-    ///
-    /// Uses an iterative loop with a `SmallVec<[RenderId; 32]>` work-stack
-    /// rather than a recursive `visit_depth_first_from`. Three wins:
-    /// - **No stack overflow** on pathological tree depths
-    ///   (recursion blew at ~5000 with default Rust stack; the
-    ///   iterative version is unbounded).
-    /// - **Inline 32-deep buffer** via `SmallVec` covers the typical
-    ///   widget tree depth (render trees measure ~20-40 deep in
-    ///   practice) without heap allocation.
-    ///   Deeper trees spill to heap automatically.
-    /// - **No per-node child clone.** The recursive path called
-    ///   `node.children().to_vec()` on every visit to dodge a borrow
-    ///   conflict; the iterative path borrows the slice in-place and
-    ///   pushes child ids onto the work-stack directly. The
-    ///   `RenderId` push is a `Copy` of two `usize`s -- no heap
-    ///   traffic -- and the `SmallVec` doubles its inline buffer to
-    ///   absorb the children without reallocating until depth 32+.
-    ///
-    /// Pre-order semantics preserved: children are pushed in
-    /// **reverse** order so the work-stack pops them in original
-    /// child-order.
-    ///
-    /// A prior version of this comment claimed `extend_from_slice`.
-    /// That was a copy-paste error from an earlier draft; reversing
-    /// in-place via `iter().rev()` is required for pre-order
-    /// pop-order and `extend_from_slice` would need a temporary
-    /// reversed allocation, defeating the no-alloc goal. The body
-    /// matches the doc now.
-    pub fn visit_depth_first<F>(&self, mut f: F)
-    where
-        F: FnMut(RenderId, &RenderNode),
-    {
-        let Some(root_id) = self.root else {
-            return;
-        };
-        let mut stack: smallvec::SmallVec<[RenderId; 32]> = smallvec::SmallVec::new();
-        stack.push(root_id);
-        while let Some(id) = stack.pop() {
-            if let Some(node) = self.get(id) {
-                f(id, node);
-                // Push children in reverse so pop() yields them
-                // in original child-order (pre-order traversal).
-                for &child_id in node.children().iter().rev() {
-                    stack.push(child_id);
-                }
-            }
-        }
     }
 }
 

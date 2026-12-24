@@ -17,6 +17,11 @@
 //! path, and most unit tests) simply accumulates a dirty flag that is never
 //! read — those positions have no external subscriber to notify.
 //!
+//! The flush tells the listeners of [`ScrollPosition::listenable`]. It tells the viewport too only
+//! when that viewport reported its length and held its content's extent back, as one over a builder
+//! still being built does: any other viewport has laid out under the extents it reported, and a
+//! mark would lay it out again for nothing.
+//!
 //! A render object whose semantics describe the position is not a listener: it is marked
 //! where the state changes, in layout too, so the frame that changed the extents also
 //! publishes them ([`ScrollPosition::invalidate_semantics_of`]).
@@ -79,6 +84,10 @@ struct State {
     /// concurrent `apply_content_dimensions` clamp on `pixels` cannot
     /// corrupt — until the viewport resizes back to a real dimension.
     cached_page: Option<f64>,
+    /// Whether a layout has told the length of the viewport and not yet the extent of the
+    /// content, which a viewport holds back while a builder below it is still being built. The
+    /// build may end behind a relayout boundary, so the viewport is then owed one more layout.
+    owes_content_extents: bool,
 }
 
 impl State {
@@ -126,6 +135,7 @@ impl State {
             has_applied_viewport_dimension: false,
             has_applied_content_dimensions: false,
             cached_page: None,
+            owes_content_extents: false,
         }
     }
 }
@@ -219,6 +229,7 @@ impl State {
             }
             self.has_applied_viewport_dimension = true;
             self.viewport_dimension = viewport_dimension;
+            self.owes_content_extents = true;
             true
         }
     }
@@ -239,6 +250,7 @@ impl State {
             );
             return (false, true);
         }
+        self.owes_content_extents = false;
         if self.has_applied_content_dimensions
             && (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
             && (self.max_scroll_extent - max_scroll_extent).abs() < f64::EPSILON
@@ -466,10 +478,9 @@ impl Inner {
         recovery.finish();
     }
 
-    /// The single fusion point that fires both listener channels. Every
-    /// mutation that must be observable — a [`ScrollOffsetWriter`] write and
-    /// the coalesced post-frame flush — routes through here so there is
-    /// exactly one place that decides who gets told.
+    /// Tells both listener channels, once each: what a [`ScrollOffsetWriter`] write and an owner's
+    /// [`notify`](ScrollPosition::notify) do. Extents a layout reported go through
+    /// [`tell_flushed_extents`](Self::tell_flushed_extents).
     fn notify_listeners(&self) {
         let mut recovery = flui_foundation::panic::PanicRecovery::new();
         self.notify_with_recovery(&mut recovery.scope());
@@ -495,6 +506,18 @@ impl Inner {
         self.described
             .notify_listeners_with_recovery(&mut recovery.scope());
         recovery.finish();
+    }
+
+    /// Tells of extents after the frame that laid them out: the position's listeners alone. The
+    /// viewport that reported the extents has laid out under them, so telling it would lay it
+    /// out again for nothing. The exception is a viewport that held its content's extent back.
+    fn tell_flushed_extents(&self) {
+        let owed = self.state.borrow().owes_content_extents;
+        if owed {
+            self.notify_listeners();
+        } else {
+            self.notifier.notify_listeners();
+        }
     }
 
     /// Mark the extents dirty and, if a flush handle is installed and no
@@ -524,7 +547,7 @@ impl Inner {
                     std::mem::take(&mut flush.metrics_dirty)
                 };
                 if was_dirty {
-                    inner.notify_listeners();
+                    inner.tell_flushed_extents();
                 }
             })
             .is_err()
@@ -1143,7 +1166,7 @@ mod tests {
 
         let notified = Rc::new(AtomicUsize::new(0));
         let counter = Rc::clone(&notified);
-        position.add_listener(Rc::new(move || {
+        let _listening = position.listenable().listen(Rc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         }));
 

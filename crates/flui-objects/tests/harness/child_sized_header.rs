@@ -20,7 +20,8 @@ use flui_objects::{
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout,
     HeaderPrototypes, RenderCenter, RenderColoredBox, RenderConstrainedBox,
     RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderShrinkWrappingViewport,
-    RenderSliverCrossAxisGroup, RenderSliverFloatingHeader, RenderSliverMainAxisGroup,
+    RenderSliverCrossAxisGroup, RenderSliverFloatingHeader, RenderSliverFloatingPersistentHeader,
+    RenderSliverFloatingPinnedPersistentHeader, RenderSliverMainAxisGroup,
     RenderSliverPinnedPersistentHeader, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
     RenderViewport, SnapAction, SnapCommand,
 };
@@ -2282,6 +2283,84 @@ pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() 
                 "{case}"
             );
         }
+    }
+}
+
+/// The persistent floating headers return below a preceding pinned sliver as the child-sized one
+/// does: 20 px scrolled back show 20 px of the header, all of them clear of that sliver. The one
+/// that stays pinned keeps its minimum there while the other is hidden.
+pub(super) fn harness_persistent_floating_headers_return_under_a_preceding_pinned_sliver() {
+    use ScrollDirection::{Forward, Reverse};
+    for axis in AXES {
+        for (pins, min) in [(false, 0.0), (true, 10.0)] {
+            let header = if pins {
+                sliver_node(RenderSliverFloatingPinnedPersistentHeader::new(
+                    min, 50.0, None,
+                ))
+            } else {
+                sliver_node(RenderSliverFloatingPersistentHeader::new(min, 50.0, None))
+            };
+            let mut run = frame(
+                axis,
+                viewport(
+                    axis,
+                    0.0,
+                    [
+                        sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+                            .label("pinned")
+                            .child(leaf(axis, 30.0, "bar")),
+                        header.label("header").child(leaf(axis, 1_000.0, "child")),
+                        adapted(axis, 1_000.0, "after"),
+                    ],
+                ),
+            );
+            for (pixels, direction, shown) in [(400.0, Reverse, min), (380.0, Forward, 20.0)] {
+                user_scroll_to(&mut run, pixels, direction);
+                let case = format!("{axis:?}, pins {pins}, at {pixels} {direction:?}");
+                let geometry = run.sliver_geometry(run.id("header"));
+                assert_eq!(geometry.paint_origin, 30.0, "{case}");
+                assert_eq!(geometry.paint_extent, shown, "{case}");
+                assert_eq!(geometry.layout_extent, 0.0, "{case}");
+                assert!(hits(&run, "bar", at(axis, 29.0, 10.0)), "{case}");
+                if shown > 0.0 {
+                    assert!(hits(&run, "child", at(axis, 31.0, 10.0)), "{case}");
+                    assert!(hits(&run, "child", at(axis, 29.0 + shown, 10.0)), "{case}");
+                }
+                assert!(hits(&run, "after", at(axis, 31.0 + shown, 10.0)), "{case}");
+            }
+        }
+    }
+}
+
+/// A pinned header whose child stands shorter than the header is still as long as the room it
+/// takes from the layout, so what follows is placed where the header ends.
+pub(super) fn harness_pinned_persistent_header_paints_the_room_it_takes_over_a_short_child() {
+    for axis in AXES {
+        let run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [
+                    sliver_node(RenderSliverPinnedPersistentHeader::new(20.0, 60.0))
+                        .label("header")
+                        .child(leaf(axis, 25.0, "child")),
+                    adapted(axis, 1_000.0, "after"),
+                ],
+            ),
+        );
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(geometry.content_contract_violation(), None, "{axis:?}");
+        assert_eq!(
+            (geometry.layout_extent, geometry.paint_extent),
+            (60.0, 60.0),
+            "{axis:?}"
+        );
+        assert_eq!(
+            leading_edge(&run, axis, run.id("child"), 25.0),
+            0.0,
+            "{axis:?}: the child stays at the leading edge"
+        );
     }
 }
 

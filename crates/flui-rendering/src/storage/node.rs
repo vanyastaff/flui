@@ -441,20 +441,7 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().flags().take_paint_changed())
     }
 
-    /// Returns true if `NEEDS_SEMANTICS` is set on this node's state.
-    /// Legacy accessor for future flag-based callers; current semantics
-    /// scheduling uses queue-scan dedup, not this flag.
-    #[inline]
-    pub fn needs_semantics(&self) -> bool {
-        with_entry!(self, entry => entry
-            .state()
-            .flags()
-            .contains(crate::storage::flags::RenderFlags::NEEDS_SEMANTICS))
-    }
-
-    /// Returns true if `NEEDS_COMPOSITING` is set on this node's
-    /// state. Additive accessor (see
-    /// [`Self::needs_semantics`] doc for usage notes).
+    /// Returns true if `NEEDS_COMPOSITING` is set on this node's state.
     #[inline]
     pub fn needs_compositing(&self) -> bool {
         with_entry!(self, entry => entry.state().needs_compositing())
@@ -997,14 +984,6 @@ impl RenderNode {
     #[inline]
     pub(crate) fn clear_needs_compositing_bits_update(&self) {
         with_entry!(self, entry => entry.state().flags().clear_needs_compositing_bits_update());
-    }
-
-    /// Clears the semantics dirty flag without scheduling work.
-    pub(crate) fn clear_needs_semantics(&self) {
-        match self {
-            Self::Box(entry) => entry.state().flags().clear_needs_semantics(),
-            Self::Sliver(entry) => entry.state().flags().clear_needs_semantics(),
-        }
     }
 }
 

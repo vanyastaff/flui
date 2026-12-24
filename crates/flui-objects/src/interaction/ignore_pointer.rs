@@ -84,6 +84,15 @@ impl RenderBox for RenderIgnorePointer {
 
     // paint: default pass-through (splices the child in order).
 
+    /// What a pointer cannot reach here, an assistive technology cannot act on either: the
+    /// subtree stays announced and its actions are blocked.
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        config.set_blocks_user_actions(self.ignoring);
+    }
+
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
         if self.ignoring {
             // Pointer events pass straight through to siblings below.

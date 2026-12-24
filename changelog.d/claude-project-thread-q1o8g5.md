@@ -22,3 +22,17 @@
 - **`flui-rendering`**: a child moved to another parent starts at that parent's origin, not at the
   offset the former parent gave it.
 - **`flui-rendering`**: a `SliverGridLayout` of no columns is read as one column, not divided by zero.
+- **`flui-objects`**: the boxes and the sliver that ignore or absorb pointers withhold the
+  accessibility actions of what they hold, so a screen reader cannot press what a finger cannot.
+- **`flui-objects`**: a floating header brought back by a scroll stands below a pinned sliver before
+  it, not under it, and a pinned header whose child is shorter than its room reports what it paints.
+- **`flui-objects`**: a `RenderLimitedBox` predicts the baseline it lays out.
+- **`flui-objects`**: the toolbar pages report the clip they paint, and hit and publish nothing
+  outside it.
+- **`flui-objects`**: a list that has measured its rows keeps its own estimate of the rest, and a new
+  default estimate moves nothing.
+- **`flui-rendering`**: a parent that hands a child constraints no size satisfies is told so by its
+  own name in the error, and the child is not laid out under them.
+- **`flui-rendering`**: an intrinsic size, dry layout or dry baseline asked over a child whose layout
+  failed is computed again once the child is repaired.
+- **`flui-rendering`**: a viewport is not laid out a second time by the extents it has just reported.

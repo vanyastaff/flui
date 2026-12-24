@@ -109,6 +109,15 @@ impl RenderSliver for RenderSliverIgnorePointer {
         pass_through::hit_test_child(ctx)
     }
 
+    /// What a pointer cannot reach here, an assistive technology cannot act on either: the
+    /// subtree stays announced and its actions are blocked.
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        config.set_blocks_user_actions(self.ignoring);
+    }
+
     /// Presses here reach nothing of the subtree, so under an application's title bar a
     /// press-taking descendant keeps moving the window instead of leaving a dead cut-out.
     fn describe_input_regions(
