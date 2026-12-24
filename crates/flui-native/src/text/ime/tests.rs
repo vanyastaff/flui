@@ -2,11 +2,8 @@
 //! (`text::ime`): the one edit between two versions of its text, a protected
 //! field's text, and the scalars a character-bounds request covers.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use super::{PROTECTED_UNIT, TextDiff, diff, document_text, scalar_spans};
-use flui_platform::text::store::{LockGrant, LockTiming, TextStore};
+use flui_platform::text::store::TextStore;
 use flui_testing::text_store_kit::InMemoryTextStore;
 
 fn units(text: &str) -> Vec<u16> {
@@ -103,16 +100,11 @@ fn an_edit_in_a_run_lands_at_the_caret() {
 fn a_protected_field_is_mirrored_as_bullets() {
     let store = InMemoryTextStore::new("secret");
     store.set_protected(true);
-    let read: Rc<RefCell<String>> = Rc::default();
-    let out = Rc::clone(&read);
-    store
-        .request_lock(
-            LockGrant::read(move |session| *out.borrow_mut() = document_text(session)),
-            LockTiming::Sync,
-        )
-        .map(drop)
-        .expect("a free store grants a read");
-    assert_eq!(*read.borrow(), PROTECTED_UNIT.to_string().repeat(6));
+    let store: &dyn TextStore = &*store;
+    let read = store
+        .read_now(document_text)
+        .expect("a free store reads at once");
+    assert_eq!(read, PROTECTED_UNIT.to_string().repeat(6));
 }
 
 /// A character-bounds request names code units; each lands on the scalar

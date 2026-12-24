@@ -15,7 +15,19 @@ use flui_platform::PlatformTextInput;
 use flui_platform::text::store::{
     CommitGate, LockGrant, LockOutcome, LockTiming, TextStore, TextStoreError, TextStoreObserver,
     TextStoreStatus,
+    utf16::{Utf16Offset, Utf16Range},
 };
+
+/// The whole text of `store`, read at once.
+fn whole_text(store: &dyn TextStore) -> String {
+    store
+        .read_now(|session| {
+            let all = Utf16Range::try_new(Utf16Offset::ZERO, session.document_len())
+                .expect("a document starts at 0");
+            session.text(all).expect("the whole document reads")
+        })
+        .expect("a free store reads at once")
+}
 
 #[derive(Default)]
 struct Platform {
@@ -850,27 +862,8 @@ fn failed_nested_gate_reservation_preserves_the_valid_outer_attachment() {
         );
         assert!(owner.is_attached(token));
         owner.dispatch(&flui_platform::ImeEvent::Commit("healthy".into()));
-        let text = Rc::new(RefCell::new(String::new()));
-        let read = Rc::clone(&text);
-        let outcome = incoming
-            .request_lock(
-                LockGrant::read(move |session| {
-                    *read.borrow_mut() = session
-                        .text(
-                            flui_platform::text::store::utf16::Utf16Range::try_new(
-                                flui_platform::text::store::utf16::Utf16Offset::ZERO,
-                                session.document_len(),
-                            )
-                            .expect("document range"),
-                        )
-                        .expect("document text");
-                }),
-                LockTiming::Sync,
-            )
-            .expect("read admitted store");
-        assert!(matches!(outcome, LockOutcome::Granted));
         assert!(
-            text.borrow().contains("healthy"),
+            whole_text(&*incoming).contains("healthy"),
             "later IME reaches valid outer store"
         );
     }
@@ -901,26 +894,8 @@ fn commit_reentry_preserves_the_newer_attachment() {
     assert_eq!(handle.attach(client()), Err(TextInputError::Superseded));
     assert!(owner.is_attached(nested.get().expect("nested token")));
     owner.dispatch(&flui_platform::ImeEvent::Commit("!".into()));
-    let text = Rc::new(RefCell::new(String::new()));
-    let read = text.clone();
-    let _ = nested_store
-        .request_lock(
-            LockGrant::read(move |session| {
-                *read.borrow_mut() = session
-                    .text(
-                        flui_platform::text::store::utf16::Utf16Range::try_new(
-                            flui_platform::text::store::utf16::Utf16Offset::ZERO,
-                            session.document_len(),
-                        )
-                        .expect("ordered range"),
-                    )
-                    .expect("document text");
-            }),
-            LockTiming::Sync,
-        )
-        .expect("read");
     assert!(
-        text.borrow().contains('!'),
+        whole_text(&*nested_store).contains('!'),
         "subsequent IME events reach the newer client"
     );
 }

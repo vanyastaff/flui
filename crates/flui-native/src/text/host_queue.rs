@@ -5,19 +5,13 @@
 //! and they may ask the host to focus another field or end a composition while
 //! the host is still on the stack under them. The host cannot apply such a
 //! request then: it would re-enter state the outer call holds. Every backend
-//! (Android, Web, Windows TSF) counts its calls into a store with
-//! [`HostQueue::enter`], queues what arrives meanwhile with
-//! [`HostQueue::defer`], and applies the queue once the outermost call returns
-//! ([`HostQueue::next`]). What a backend does with a failure an operation
-//! raises stays the backend's own: TSF keeps the first one (ADR-0142).
+//! counts its calls into a store with [`HostQueue::enter`], queues what arrives
+//! meanwhile with [`HostQueue::defer`], and applies the queue once the outermost
+//! call returns ([`HostQueue::next`]). Both owners of a queue, `mirror_host` and
+//! TSF (ADR-0142), keep the first failure an operation raises.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-#[cfg(any(mirrored_text, test, feature = "testing"))]
-use std::rc::Rc;
-
-#[cfg(any(mirrored_text, test, feature = "testing"))]
-use flui_platform::text::store::TextStore;
 
 #[cfg(test)]
 mod tests;
@@ -100,41 +94,5 @@ impl<Op> HostQueue<Op> {
     /// The newest queued request `pick` answers for.
     pub(crate) fn newest<T>(&self, pick: impl FnMut(&Op) -> Option<T>) -> Option<T> {
         self.pending.borrow().iter().rev().find_map(pick)
-    }
-
-    /// Forget every queued request: the host retired with its window.
-    #[cfg(any(target_os = "android", linux_host, target_arch = "wasm32", test))]
-    pub(crate) fn clear(&self) {
-        // Taken out before dropping, so a store a request held cannot reach
-        // the queue from its destructor while it is borrowed.
-        let pending = std::mem::take(&mut *self.pending.borrow_mut());
-        drop(pending);
-    }
-}
-
-#[cfg(any(mirrored_text, test, feature = "testing"))]
-/// A request of a host that mirrors one field to the platform (Android's
-/// view, the browser's surface).
-pub(crate) enum MirrorHostOp {
-    /// Focus this store, or none.
-    Focus(Option<Rc<dyn TextStore>>),
-    /// End the composition in this store, the one focused when the request
-    /// was made.
-    Complete(Rc<dyn TextStore>),
-}
-
-#[cfg(any(mirrored_text, test, feature = "testing"))]
-impl HostQueue<MirrorHostOp> {
-    /// The store focused once the queue has run: the newest queued focus
-    /// change's, else `current`'s.
-    pub(crate) fn focus_after_queue(
-        &self,
-        current: impl FnOnce() -> Option<Rc<dyn TextStore>>,
-    ) -> Option<Rc<dyn TextStore>> {
-        self.newest(|op| match op {
-            MirrorHostOp::Focus(store) => Some(store.clone()),
-            MirrorHostOp::Complete(_) => None,
-        })
-        .unwrap_or_else(current)
     }
 }

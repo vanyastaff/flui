@@ -25,7 +25,6 @@
 #[path = "backend_conformance/recordings.rs"]
 mod recordings;
 
-use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::time::Duration;
@@ -78,7 +77,7 @@ use flui_platform::input::pointer::{
 };
 use flui_platform::input::regions::{CaptionButton, InputRegionKind, ResizeEdge};
 use flui_platform::text::store::{
-    LockGrant, LockTiming, TextStore,
+    TextStore,
     utf16::{Utf16Offset, Utf16Range},
 };
 use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
@@ -383,19 +382,13 @@ impl Editable {
 
     /// The editor holding `store`'s text, the caret at its end.
     fn reading(store: &Rc<dyn TextStore>) -> Self {
-        let text = Rc::new(RefCell::new(String::new()));
-        let out = Rc::clone(&text);
-        let _granted = store
-            .request_lock(
-                LockGrant::read(move |session| {
-                    let all = Utf16Range::try_new(Utf16Offset::new(0), session.document_len())
-                        .expect("a document starts at 0");
-                    *out.borrow_mut() = session.text(all).expect("the whole document reads");
-                }),
-                LockTiming::Sync,
-            )
-            .expect("a free store grants a sync read");
-        let text = text.take();
+        let text = store
+            .read_now(|session| {
+                let all = Utf16Range::try_new(Utf16Offset::new(0), session.document_len())
+                    .expect("a document starts at 0");
+                session.text(all).expect("the whole document reads")
+            })
+            .expect("a free store reads at once");
         Self::holding(&text)
     }
 

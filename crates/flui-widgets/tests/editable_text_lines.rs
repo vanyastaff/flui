@@ -19,9 +19,7 @@ use flui_objects::{RenderEditable, RenderFollowerLayer};
 use flui_painting::typography::{TextPosition, TextStyle};
 use flui_platform::TargetPlatform;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
-use flui_platform::text::store::{
-    EnterAction, LockGrant, LockOutcome, LockTiming, PointMode, TextInputOptions, TextStoreRead,
-};
+use flui_platform::text::store::{EnterAction, PointMode, TextInputOptions, TextStoreRead};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
@@ -1040,16 +1038,7 @@ fn ask<T: 'static>(
     let store = harness
         .active_text_store()
         .expect("the field has the input");
-    let answer = Rc::new(RefCell::new(None));
-    let sink = Rc::clone(&answer);
-    assert_eq!(
-        store.request_lock(
-            LockGrant::read(move |session| *sink.borrow_mut() = Some(ask(session))),
-            LockTiming::Sync,
-        ),
-        Ok(LockOutcome::Granted)
-    );
-    answer.take().expect("the grant ran")
+    store.read_now(ask).expect("a free store reads at once")
 }
 
 /// The input method is told how many lines the field takes, and told again

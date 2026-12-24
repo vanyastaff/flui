@@ -3,7 +3,9 @@
 //!
 //! The model is what more than one platform uses: `ime`, what the Android
 //! and web hosts mirror of a focused field (its text with a protected field
-//! masked, and the one edit between two versions of it), `sizing`, the native
+//! masked, and the one edit between two versions of it), `mirror_host`, how
+//! every host but Windows moves the input method between fields, over the
+//! `host_queue` of requests made inside a store call, `sizing`, the native
 //! text size an owner captures for a presentation, and [`TextInput`], the
 //! text position of a host's table. Beside it:
 //!
@@ -57,6 +59,8 @@ pub(crate) mod host_queue;
 pub(crate) mod ime;
 #[cfg(any(linux_host, test))]
 pub(crate) mod linux;
+#[cfg(any(mirrored_text, test, feature = "testing"))]
+pub(crate) mod mirror_host;
 // Every host that commits a composition in place: TSF, the web and Android
 // mirrors, AppKit and UIKit, the Wayland text input.
 #[cfg(any(native_loop, test, feature = "testing"))]

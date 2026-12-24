@@ -21,12 +21,12 @@ use std::time::Duration;
 use flui_foundation::sync::CrossThreadMutex;
 use futures_util::StreamExt;
 use rustc_hash::{FxHashMap, FxHashSet};
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::TrySendError};
 use zbus::message::Type as MessageType;
 use zbus::{Connection, Message, MessageStream};
 use zbus::{OwnedObjectPath, Variant as Value};
 
-use super::Fence;
+use super::fence::Fence;
 use super::xim::{self, XimReach};
 use crate::owner::linux::x11::ForwardedKey;
 use crate::text::linux::input_context::{
@@ -367,6 +367,24 @@ impl Bus {
         self.commands
             .try_send(Command::Send(context, request))
             .is_ok()
+    }
+
+    /// Ask `requests` of `context` in order, as far as there is room: the rest stays in
+    /// them. One behind it, taken without it, could be of a field the daemon was not
+    /// told of.
+    pub(crate) fn send_all(&self, context: ContextId, requests: &mut VecDeque<Request>) {
+        while !requests.is_empty() {
+            match self.commands.try_reserve() {
+                Ok(room) => {
+                    if let Some(request) = requests.pop_front() {
+                        room.send(Command::Send(context, request));
+                    }
+                }
+                Err(TrySendError::Full(())) => return,
+                // The task ended, and its connection with it.
+                Err(TrySendError::Closed(())) => requests.clear(),
+            }
+        }
     }
 
     /// Destroy `context`; nothing more is heard of it.

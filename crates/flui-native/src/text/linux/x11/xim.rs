@@ -29,8 +29,8 @@ use x11rb::protocol::xproto::{self, ConnectionExt as _};
 
 use self::link::{Display, Link, Received};
 use self::wire::{AttrDecl, AttrValue, FORWARD_SYNCHRONOUS, KEY_PRESS, KEY_RELEASE, Message};
-use super::Fence;
 use super::bus::{CREATE_TIMEOUT, Command, ContextId, Heard, Inbox, MAX_WAITING, Request};
+use super::fence::Fence;
 use crate::text::linux::input_context::Ticket;
 
 /// How long the server has to answer each step of opening the input method.
