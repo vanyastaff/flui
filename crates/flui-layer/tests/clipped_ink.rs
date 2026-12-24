@@ -196,7 +196,7 @@ fn distance_to(quad: [Point<f64>; 4], at: Point<f64>) -> f64 {
 
 /// The pixels of the surface that show some of the ink through the clip, as the renderer draws
 /// them: each covers a part of the pixel, and it multiplies the two. A blur is as wide along both
-/// axes of the surface, by the longer side the map makes of a unit; past two sigmas it is a trace.
+/// axes of the surface, three sigmas by the longer side the map makes of a unit.
 fn pixels(case: &Case) -> Vec<Rect<f64>> {
     let map = case.map();
     let quad = |rect: Rect<f64>| {
@@ -213,7 +213,7 @@ fn pixels(case: &Case) -> Vec<Rect<f64>> {
     };
     let (clip, ink) = (quad(case.clip), quad(case.ink));
     let m = &map.m;
-    let blurred = 2.0 * case.sigma * m[0].hypot(m[1]).max(m[4].hypot(m[5]));
+    let blurred = 3.0 * case.sigma * m[0].hypot(m[1]).max(m[4].hypot(m[5]));
     let window = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let Some(near) = map
         .transform_rect(&case.clip)
@@ -240,9 +240,8 @@ fn pixels(case: &Case) -> Vec<Rect<f64>> {
     shown
 }
 
-/// The content of the boundary that holds the ink: its part of the map, the clip where a layer
-/// has it, and the ink.
-fn content(case: &Case, version: ContentVersion) -> BoundaryContent {
+/// The ink as its display list draws it, clipped there where the list does it.
+fn ink(case: &Case, version: ContentVersion) -> Arc<Chunk> {
     let mut canvas = Canvas::new();
     if case.clipped == Clipped::ByItsList {
         canvas.clip_rect(case.clip);
@@ -252,6 +251,12 @@ fn content(case: &Case, version: ContentVersion) -> BoundaryContent {
         paint = paint.with_mask_filter(blur);
     }
     canvas.draw_rect(case.ink, &paint);
+    Arc::new(Chunk::new(RenderId::new(3), 0, version, canvas.finish()))
+}
+
+/// The content of the boundary that holds the ink: its part of the map, the clip where a layer
+/// has it, and the ink.
+fn content(case: &Case, ink: Arc<Chunk>) -> BoundaryContent {
     let mut effects = Vec::new();
     if case.turned != Turned::AboveTheBoundary {
         effects.push(Effect::from(TransformLayer::at_rest(case.inner)));
@@ -264,12 +269,7 @@ fn content(case: &Case, version: ContentVersion) -> BoundaryContent {
     for (ordinal, effect) in (0..).zip(effects) {
         content.push_effect(effect, RenderId::new(2), ordinal);
     }
-    content.chunk(Arc::new(Chunk::new(
-        RenderId::new(3),
-        0,
-        version,
-        canvas.finish(),
-    )));
+    content.chunk(ink);
     for _ in 0..depth {
         content.pop_effect();
     }
@@ -297,11 +297,23 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         clipped: Clipped::ByALayer,
         turned: Turned::InBoth,
     };
+    // Two turns that cancel out, one above the clip's layer and one above its boundary: how far
+    // the blur reaches past its sigma is told by what the two make together, and neither says it.
+    let turned_back = Case {
+        clip: Rect::from_ltrb(100.0, 205.0, 102.0, 400.0),
+        ink: Rect::from_ltrb(0.0, 0.0, 200.0, 200.0),
+        inner: Matrix4::rotation_z(std::f64::consts::FRAC_PI_4),
+        outer: Matrix4::scaling(1.0, 0.7, 1.0) * Matrix4::rotation_z(-std::f64::consts::FRAC_PI_4),
+        sigma: 6.0,
+        clipped: Clipped::ByALayer,
+        turned: Turned::InBoth,
+    };
     let random = (1..=1_500_u64).map(|round| {
         let seed = 0x9E37_79B9_7F4A_7C15 ^ round.wrapping_mul(0x2545_F491_4F6C_DD1D);
         (Some(seed), any_case(&mut Rng(seed)))
     });
-    for (seed, case) in std::iter::once((None, turned_and_shrunk)).chain(random) {
+    let directed = [turned_and_shrunk, turned_back].map(|case| (None, case));
+    for (seed, case) in directed.into_iter().chain(random) {
         let pixels = pixels(&case);
         let shared = case.ink.intersect(&case.clip).unwrap_or(Rect::ZERO);
         let shared = case.map().transform_rect(&shared);
@@ -325,18 +337,18 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         around.pop_effect();
         writer.push(publish(root, around.finish()));
         let version = writer.next_content_version().expect("a version");
-        writer.push(publish(node, content(&case, version)));
+        writer.push(publish(node, content(&case, ink(&case, version))));
         owner.apply(SURFACE).expect("ink under a clip under a map");
         oracle.diff(owner.current());
 
         let mut writer = owner.writer();
         let version = writer.next_content_version().expect("a version");
-        writer.push(publish(node, content(&case, version)));
+        writer.push(publish(node, content(&case, ink(&case, version))));
         owner.apply(SURFACE).expect("the ink painted again");
         let damage = shown(owner.patch_damage());
         let diffed = shown(oracle.diff(owner.current()).0);
-        let entries = content(&case, version).entries().len();
-        for pixel in pixels {
+        let entries = content(&case, ink(&case, version)).entries().len();
+        for &pixel in &pixels {
             let name = format!("seed {seed:x?}: {case:?}, {pixel:?}");
             let at = DamageRect::try_covering(pixel, SURFACE.size)
                 .expect("finite")
@@ -350,6 +362,35 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
             for entry in usize::from(case.turns_a_clip_it_holds())..entries {
                 let missed = version.subtree_cull(pixel).missed(address(node, entry));
                 assert_eq!(missed, 0, "{name}, entry {entry} of the content");
+            }
+        }
+
+        // What showed is drawn over where the ink loses its map and its clip, and where it goes.
+        let mut bare = BoundaryContent::builder();
+        bare.chunk(ink(&case, version));
+        let gone = BoundaryContent::builder().finish();
+        for (named, left) in [("bare", bare.finish()), ("gone", gone)] {
+            if left.entries().len() == entries {
+                continue;
+            }
+            owner
+                .writer()
+                .push(publish(node, content(&case, ink(&case, version))));
+            owner.apply(SURFACE).expect("the ink as it was");
+            oracle.diff(owner.current());
+            owner.writer().push(publish(node, left));
+            owner.apply(SURFACE).expect("the ink without its effects");
+            let damage = shown(owner.patch_damage());
+            let diffed = shown(oracle.diff(owner.current()).0);
+            for &pixel in &pixels {
+                let name = format!("seed {seed:x?}: {case:?}, {named}, {pixel:?}");
+                let at = DamageRect::try_covering(pixel, SURFACE.size)
+                    .expect("finite")
+                    .expect("on the surface");
+                assert!(covered(&damage, at), "{name}, damaged {damage:?}");
+                if case.clipped == Clipped::ByItsList {
+                    assert!(covered(&diffed, at), "{name}, a diff found {diffed:?}");
+                }
             }
         }
     }

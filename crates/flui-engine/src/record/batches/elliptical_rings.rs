@@ -25,9 +25,8 @@ use super::{
     corners::BoxCorners,
 };
 
-/// The horizontal and vertical semi-axes of the corners of `rrect`, whose
-/// radii already fit it, `[top_left, top_right, bottom_right, bottom_left]`;
-/// a corner zero on either axis is square.
+/// The horizontal and vertical semi-axes of the corners of `rrect`, as [`RRect::normalized`]
+/// leaves them, `[top_left, top_right, bottom_right, bottom_left]`.
 fn corner_axes(rrect: &RRect) -> ([f64; 4], [f64; 4]) {
     let corners = [
         rrect.top_left,
@@ -35,10 +34,9 @@ fn corner_axes(rrect: &RRect) -> ([f64; 4], [f64; 4]) {
         rrect.bottom_right,
         rrect.bottom_left,
     ];
-    let rounded = |axis: f64, other: f64| if axis > 0.0 && other > 0.0 { axis } else { 0.0 };
     (
-        corners.map(|radius| rounded(radius.x, radius.y)),
-        corners.map(|radius| rounded(radius.y, radius.x)),
+        corners.map(|radius| radius.x),
+        corners.map(|radius| radius.y),
     )
 }
 

@@ -9,6 +9,8 @@
   on both axes before they fit the others, so it takes no room from them: `contains`, a rounded clip and
   `Canvas::draw_rrect` have the corners `Path::from_rrect` draws. A corner of `(200, 0)` on a box 100 wide halved the
   radii of the other three.
+- **`flui-objects`**: a sliver clip that keeps its corners as they are (`PreserveShape`) counts a corner without a
+  positive radius on both axes as the square one it draws, so its edge moves with the visible part as a rectangle's does.
 
 ### Added
 

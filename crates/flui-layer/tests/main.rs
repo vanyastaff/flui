@@ -667,6 +667,10 @@ fn scene_bounds_follow_the_scene() {
                 b::a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel,
             ),
             (
+                "magnifiers_past_f64_publish_no_reach",
+                b::magnifiers_past_f64_publish_no_reach,
+            ),
+            (
                 "a_patch_over_a_list_reads_only_what_it_has_to",
                 b::a_patch_over_a_list_reads_only_what_it_has_to,
             ),

@@ -189,12 +189,15 @@ fn grown(
         let mut links = Links::new();
         new.content_links(node, slot, &mut links, 0);
         let (before, after) = (old.slot_scope(child), new.slot_scope(child));
-        if before.kernel != after.kernel || before.spread != after.spread {
+        // One that begins or ends to blur changes what a clip keeps of its siblings.
+        let blurs = |scope: Scope| scope.spread > 0.0;
+        if before.kernel != after.kernel || blurs(before) != blurs(after) {
             return None;
         }
         let before = before.through_by_side(&links, held.spread)?;
         let after = after.through_by_side(&links, held.spread)?;
-        if before.spread != after.spread {
+        // The widest blur that draws in leaves it to a sibling unread here.
+        if after.spread < before.spread && before.spread >= held.spread {
             return None;
         }
         if !held.local.can_replace(before.local, after.local)

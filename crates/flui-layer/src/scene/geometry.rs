@@ -310,8 +310,9 @@ impl Scope {
     /// but the clip still bounds all they draw. A clip keeps what a pixel of the
     /// surface shows of the scope in it (`cut_by`), a pixel its anti-aliased edge
     /// shares with the scope included, by `to`, the map from outside the step to
-    /// the surface. A blur crosses it on: whether siblings hold one is read from
-    /// their union, whatever clips stand above them ([`Self::through_by_side`]). A map
+    /// the surface. In a bound that is stored a blur crosses it on, since whether
+    /// siblings hold one is read from their union, whatever clips stand above them ([`Self::through_by_side`]); under a chain
+    /// that is known the cut spends it. A map
     /// that turns what it takes grows it first by what a pixel reaches there: a cut
     /// inside it kept what two boxes share, which a turned pixel that touches both can
     /// stand beside ([`ToSurface::reached`]).
@@ -347,17 +348,27 @@ impl Scope {
             Link::Clip(clip) if self.kernel > 0.0 && self.local != Reach::Nothing => Self {
                 local: Reach::rect(clip),
                 kernel: 0.0,
-                ..self
+                spread: if to.whole { 0.0 } else { self.spread },
             },
-            Link::Clip(clip) => Self {
-                local: cut_by(clip, self, to),
-                ..self
-            },
-            Link::Filter(filter, _) => Self {
-                local: filtered(filter, self.local, &Matrix4::IDENTITY, Spread::Kernel),
-                spread: self.spread * magnification(filter),
-                kernel: device_spread(filter, self.kernel),
-            },
+            Link::Clip(clip) => cut_by(clip, self, to),
+            Link::Filter(filter, _) => {
+                let spread = self.spread * magnification(filter);
+                // Magnifiers past what `f64` holds say no reach for the blurs they take.
+                let (local, spread) = if spread.is_finite() {
+                    let kernel = Spread::Kernel;
+                    (
+                        filtered(filter, self.local, &Matrix4::IDENTITY, kernel),
+                        spread,
+                    )
+                } else {
+                    (Reach::Unbounded, 0.0)
+                };
+                Self {
+                    local,
+                    spread,
+                    kernel: device_spread(filter, self.kernel),
+                }
+            }
             Link::Extent(rect) => Self {
                 local: self.local.union(Reach::rect(rect)),
                 ..self
@@ -373,42 +384,59 @@ impl Scope {
 /// What of `clip` a pixel shows with some of `content` in it, both in one
 /// space, whose map to the surface is `to` ([`Scope::crossing`]).
 ///
-/// Under a map that keeps the sides of a rect upright a pixel that touches the
-/// two touches what they share, or the edge of the clip between them, whatever
-/// its size ([`Rect::shown_through`]). A turned one can touch each beside a
-/// corner of that, so where the chain is known what is kept reaches a pixel
-/// past the part they share, or past the content: content a pixel cannot span
-/// to is cut away. A chain that bounds no distance keeps the clip whole.
+/// The maps above a bound that is stored are not known. A pixel under any that keep
+/// the sides of a rect upright touches what the two share, or the edge of the clip
+/// between them, whatever its size ([`Rect::shown_through`]). Where a turn stands
+/// between the clip and them the clip is kept whole, and so it is where it cuts a
+/// blur: how far that reaches is told on the surface, and neither what the clip and
+/// the box share nor a strip of the clip says what a map that turns and scales the
+/// axes apart brings of it into the clip.
 ///
-/// So does a blur the clip cuts, but under a known chain that keeps the sides
-/// upright. How far it reaches is told on the surface: neither what the clip and
-/// the box share nor a strip of the clip says what a map that turns and scales
-/// the axes apart brings of it into the clip.
-fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Reach {
-    let shown = clipped(content.local, Reach::rect(clip));
-    let Reach::Rect(ink) = content.local else {
-        return shown;
+/// Under a chain that is known the box is grown to all the blur reaches before it is
+/// cut ([`ToSurface::blur`]), and the blur is spent there, as a kernel is at a clip:
+/// no map further out adds what the clip took away. A turned pixel can touch the
+/// clip and the box each beside a corner of what they share, so what is kept reaches a
+/// pixel past that, or past the content, and content a pixel cannot span to is cut
+/// away. A chain that bounds no distance keeps the clip whole.
+fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
+    let clip = Reach::rect(clip);
+    let (Reach::Rect(ink), Reach::Rect(open)) = (content.local, clip) else {
+        return Scope {
+            local: clipped(content.local, clip),
+            ..content
+        };
     };
-    if shown == content.local {
-        return shown;
-    }
-    let blurs = content.spread > 0.0;
     let upright = to.keeps_sides();
-    if blurs && !(to.whole && upright) {
-        return Reach::rect(clip);
+    if !to.whole {
+        let local = if clipped(content.local, clip) == content.local {
+            content.local
+        } else if upright && content.spread == 0.0 {
+            Reach::rect(ink.shown_through(&open))
+        } else {
+            clip
+        };
+        return Scope { local, ..content };
     }
-    let within = match shown {
-        Reach::Rect(_) if upright => return shown,
+    let spent = |local| Scope {
+        local,
+        spread: 0.0,
+        ..content
+    };
+    let Some(blur) = to.blur(content.spread) else {
+        return spent(clip);
+    };
+    let ink = outset(ink, blur);
+    let within = match clipped(Reach::Rect(ink), clip) {
+        Reach::Rect(shared) if shared == ink => return content,
+        Reach::Rect(shared) if upright => return spent(Reach::Rect(shared)),
         Reach::Rect(shared) => shared,
-        _ if upright && (blurs || !to.whole) => return Reach::rect(ink.shown_through(&clip)),
         _ => ink,
     };
-    let Some(reach) = to.pixel().filter(|_| to.whole) else {
-        return Reach::rect(clip);
+    let Some(pixel) = to.pixel() else {
+        return spent(clip);
     };
-    outset(within, reach)
-        .intersect(&clip)
-        .map_or(Reach::Nothing, Reach::rect)
+    let kept = outset(within, pixel).intersect(&open);
+    spent(kept.map_or(Reach::Nothing, Reach::rect))
 }
 
 /// `rect` grown by `x` and `y` on both sides of each axis.
@@ -483,14 +511,37 @@ impl ToSurface {
         }
     }
 
+    /// How far past `spread` a blur that reaches it in the space does along x and along
+    /// y there: the renderer blurs as wide on both axes of the surface as the map stretches
+    /// the longer one ([`Scope::spread`]). `None` where the map collapses a direction or
+    /// bounds no distance.
+    fn blur(self, spread: f64) -> Option<(f64, f64)> {
+        if spread == 0.0 {
+            return Some((0.0, 0.0));
+        }
+        let widest = widened(&self.matrix()?, spread)?;
+        let [xx, xy, yx, yy] = self.plane?;
+        // The inverse takes a circle of the surface to an ellipse, as far along each axis as
+        // the length of its row for the axis.
+        let area = (xx * yy - xy * yx).abs();
+        let past = |row: f64| (widest * row / area - spread).max(0.0);
+        let (along_x, along_y) = (past(yx.hypot(yy)), past(xx.hypot(xy)));
+        (along_x.is_finite() && along_y.is_finite()).then_some((along_x, along_y))
+    }
+
+    /// The map with no translation; `None` under a perspective.
+    fn matrix(self) -> Option<Matrix4> {
+        let [xx, xy, yx, yy] = self.plane?;
+        let mut to = Matrix4::IDENTITY;
+        (to.m[0], to.m[1], to.m[4], to.m[5]) = (xx, xy, yx, yy);
+        Some(to)
+    }
+
     /// How far apart along x and along y two points of one device pixel can lie
     /// in the space; `None` where the map collapses a direction or bounds no
     /// distance.
     fn pixel(self) -> Option<(f64, f64)> {
-        let [xx, xy, yx, yy] = self.plane?;
-        let mut to = Matrix4::IDENTITY;
-        (to.m[0], to.m[1], to.m[4], to.m[5]) = (xx, xy, yx, yy);
-        to.pixel_reach()
+        self.matrix()?.pixel_reach()
     }
 
     /// What of the space the pixels that show the cut `rect` can stand in. A display list
@@ -1055,7 +1106,8 @@ impl<'v> Geometry<'v> {
     /// paint order keeps the effects open around the entry it reads
     /// ([`Self::fold`]), so a chain of effects of any depth costs no call
     /// stack. `outer` is the map to the surface from the space that holds the
-    /// scope, the surface's own where the caller does not know it.
+    /// scope, or [`ToSurface::STORED`] for a bound a version stores, which holds
+    /// whatever stands above.
     fn scope(
         self,
         key: NodeKey,

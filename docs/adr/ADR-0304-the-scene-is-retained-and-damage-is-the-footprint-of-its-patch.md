@@ -136,7 +136,7 @@ struct NodeRecord {
     depth: u32,
     placement: Placement,                                  // in the parent's slot space
     content: Arc<BoundaryContent>,
-    subtree_bounds: Bounds,                                // §4
+    drawn: Scope,                                          // its box, how far a blur in it reaches, its kernel: §4
 }
 pub struct SceneNode<'a> { lineage: Lineage, record: &'a NodeRecord }   // read through a version
 ```
@@ -355,9 +355,9 @@ over its effects and slots, O(entries). Where the content stands, the change of 
 its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
 the child gave up: the parent's bound lies further out there, or one of the few entries next to its
 slot holds that side too, as the rows of a list do. Otherwise the parent is folded, and so it is when
-the child's kernel or how far it blurs changed, when a map that mixes the four sides, one that scales the
-axes apart where anything blurs, a filter or a clip that cuts the
-child away stands above its slot, and when half of the parent's effects and slots changed at once
+the child's kernel changed, when it begins or ends to blur or alone was blurred widest and draws in, when
+a map that mixes the four sides, one that scales the axes apart where anything blurs, a filter or a
+clip that cuts the child away stands above its slot, and when half of the parent's effects and slots changed at once
 (`bounds_reads` counts the effects and slots read). A fold on each change would be exact and simple,
 and reads a list of 10,000 rows for a row that repaints inside it; bounds that only grow, as this
 record had them, read O(depth) and keep every place a boundary ever drew; an extreme kept for each
@@ -374,10 +374,9 @@ space of the clip, and keeps there what a pixel of the surface can show of the t
 along each axis of that space is read from the map to the surface that the footprint knows. Where
 the map keeps the sides of a rect upright, a pixel that touches the clip and the content touches
 what they share, and the cut is exact. Where it turns, a pixel can touch both beside a corner of
-that, so what is kept grows by that reach, within the clip. Where they share nothing, an upright
-pixel that touches the two touches the edge or the corner of the clip nearest to the content, however
-large it is, and a strip of the clip there is kept; where the map turns, it is the strip within the
-pixel's reach of the content; a perspective
+that, so what is kept grows by that reach, within the clip. Where they share nothing, what is kept is the
+strip of the clip within that reach of the content, and nothing where the clip stands further. A blur is in
+the content by then, as far as the renderer takes it on the surface, and a cut spends it; a perspective
 bounds no reach and keeps the whole clip. A display list is cut the same way by the clips it
 records, in its own space and with no map to read: its extent holds the box a draw and its clips
 share, or a strip of the clip where they share nothing. An upright pixel that touches the two

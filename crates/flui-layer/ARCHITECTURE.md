@@ -260,7 +260,8 @@ brings them up to date deepest node first. A content that changed is folded in o
 effects and slots (`bounds_reads`); where the content stands, a child's change is taken from the
 parent's bounds, the child and its nearest slots. The parent is folded instead when the child drew
 back from a side that neither the bound nor those slots show another part to hold, when its kernel
-or how far it blurs changed, when a map that mixes the four sides, one that scales the axes apart
+changed, when it begins or ends to blur or alone was blurred widest and draws in, when a map that mixes
+the four sides, one that scales the axes apart
 where anything blurs, a filter, a clip that cuts it away or one that cuts a sharp child beside a
 blurred one stands above its slot, and when half the parent's effects and slots changed. A footprint
 is a rect, so it can
@@ -288,10 +289,11 @@ them. A scope's footprint folds only its effects and slots, in one pass in paint
 the effects open around the entry it reads, each effect starting from its direct chunks' union; a
 clip over
 filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the
-scope in it (`cut_by`), by the map from it to the surface that the fold knows: what the two share
+scope in it (`cut_by`), by the map from it to the surface that the fold knows, with the scope first grown
+to all its blur reaches under that map and the blur spent at the cut: what the two share
 where that map keeps the sides of a rect upright, grown by a pixel's reach there where it turns, the
 strip of the clip within a pixel's reach of the scope where they share nothing, and the whole clip
-under a perspective or of a blur under a turn, since an anti-aliased edge shows
+under a perspective, since an anti-aliased edge shows
 content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4).
 Of what a clip cut in a stored bound, which no chain above is known for, the strip nearest to it stands
 for a clip that cut everything away, however far, and the whole clip for one that cuts a blur or

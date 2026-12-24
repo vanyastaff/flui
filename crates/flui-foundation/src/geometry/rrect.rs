@@ -474,8 +474,9 @@ impl RRect {
     /// more than that edge, every radius shrinks by the same factor, keeping
     /// each corner's x/y ratio, the CSS and Skia rule, so a
     /// `BorderRadius::circular(100)` on a 200x20 box is the 10-radius pill it
-    /// paints as. Each corner of the copy is positive on both axes or zero on
-    /// both, and radii that already fit are returned unchanged.
+    /// paints as. Curved corners that already fit keep their radii. A radius that
+    /// is not a number, on a corner nothing else squares, squares them all. Each
+    /// corner of the copy is positive and finite on both axes or zero on both.
     #[must_use]
     pub fn normalized(&self) -> Self {
         let [top_left, top_right, bottom_right, bottom_left] = drawn_radii(
@@ -598,7 +599,7 @@ impl RRect {
 /// The radii a rounded shape with `radii` is drawn with in a `width` x `height` box, both
 /// `[top_left, top_right, bottom_right, bottom_left]`: a corner without a positive radius on both
 /// axes is square, and the others are scaled by the one factor that fits them
-/// ([`radii_fit_factor`]). Each is positive on both axes or [`Radius::ZERO`].
+/// ([`radii_fit_factor`]). Each is positive and finite on both axes or [`Radius::ZERO`].
 pub(super) fn drawn_radii(radii: [Radius<f64>; 4], width: f64, height: f64) -> [Radius<f64>; 4] {
     // Squared before the rest are fitted: a corner that is not drawn takes no room. A radius that is
     // not a number, beside one that is not zero or less, is left to the factor, which is zero for it.
@@ -612,8 +613,10 @@ pub(super) fn drawn_radii(radii: [Radius<f64>; 4], width: f64, height: f64) -> [
     let factor = radii_fit_factor(curved, width, height);
     curved.map(|radius| {
         let scaled = Radius::new(radius.x * factor, radius.y * factor);
-        // An infinite radius scaled by zero is not a number, and a tiny one may scale to nothing.
-        if scaled.x > 0.0 && scaled.y > 0.0 {
+        // No curve is left of a tiny radius that scales to nothing, nor of an infinite one: scaled by
+        // zero it is not a number, and along an infinite side it stays infinite.
+        let is_curved = |length: f64| length > 0.0 && length.is_finite();
+        if is_curved(scaled.x) && is_curved(scaled.y) {
             scaled
         } else {
             Radius::ZERO

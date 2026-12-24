@@ -87,11 +87,12 @@ upright scale, so there is nothing to pick between.
   its own clips. Neither a strip nor the part the two share says how much of the blur a map that turns
   and scales the axes apart brings into the clip: under `scale(1, 0.1)` over a turn of 45° a blur of
   31 units reaches 220 along each axis of the node.
-- **A known chain.** A footprint of an entry and the cull of a chunk know the whole chain, and content
-  farther from a clip than a pixel is cut away there. A blur is cut there as sharp ink is where the
-  chain keeps the sides upright, and keeps the whole clip where it does not. An effect whose
-  update a patch composites over the same content is the exception: what it holds is folded once for
-  both versions, as a stored bound is, and taken through each one's chain.
+- **A known chain.** A footprint of an entry and the cull of a chunk know the whole chain. The box is
+  grown there to all its blur reaches along each axis of its space, which the map to the surface as a
+  whole tells and no single step of it does (two turns that cancel out), and is then cut as sharp ink
+  is, its blur spent: content whose ink and blur end further from a clip than a pixel is cut away. An
+  effect whose update a patch composites over the same content is the exception: what it holds is
+  folded once for both versions, as a stored bound is, and taken through each one's chain.
 
 ### Consequences
 
@@ -104,8 +105,9 @@ upright scale, so there is nothing to pick between.
 - Bad, because one length cannot say along which axis a blur was stretched: one that a scale of
   `(10, 1)` in the node stretched, and a scale of `(0.1, 1)` above it undoes, is bounded as ten times
   as wide as it is drawn. The bound over-reports for as long as the two stand.
-- Neutral, because a child whose blur changed, or one under a map that scales the axes apart beside
-  any blur, has its parent folded, as one whose kernel changed has.
+- Neutral, because a child that begins or ends to blur, one that alone was blurred widest and draws in,
+  or one under a map that scales the axes apart beside any blur, has its parent folded, as one whose
+  kernel changed has. One whose blur grows, or changes under a wider one, is taken alone.
 
 ### Confirmation
 
@@ -114,9 +116,11 @@ upright scale, so there is nothing to pick between.
   (`crates/flui-layer/tests/scene_damage.rs`) and
   `a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts` (`scene_bounds.rs`).
 - `a_pixel_that_shows_ink_through_a_clip_is_never_lost` (`crates/flui-layer/tests/clipped_ink.rs`) over
-  random clips, sharp and blurred ink, scales, stretches and turns, against the pixels they share.
+  random clips, sharp and blurred ink, scales, stretches and turns, against the pixels they share, as the
+  ink is painted again, loses its effects and goes.
 - `stored_bounds_are_a_function_of_the_version` and `rows_under_one_effect_keep_the_lists_bound`: what
-  patches leave equals a fold of the version.
+  patches leave equals a fold of the version. `a_patch_over_a_list_reads_only_what_it_has_to`: a blur that
+  grows in one row of a list reads none of the others.
 
 ## Pros and cons of the options
 

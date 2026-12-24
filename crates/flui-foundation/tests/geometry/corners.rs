@@ -1,7 +1,7 @@
 //! The radii a rounded shape is drawn with (`RRect::normalized`, `RSuperellipse::normalized`): a
 //! corner square on one axis is square on both and takes no room, and the others fit their edges.
 
-use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
+use flui_foundation::geometry::{Point, RRect, RSuperellipse, Radius, Rect};
 
 /// The four radii each shape is drawn with, top left first and clockwise.
 fn drawn(rect: Rect<f64>, corners: [Radius<f64>; 4]) -> [[Radius<f64>; 4]; 2] {
@@ -87,6 +87,29 @@ fn a_radius_that_is_not_a_number_squares_every_corner() {
     }
 }
 
+fn an_infinite_radius_is_no_curve_in_an_infinite_box() {
+    let infinite = Radius::circular(f64::INFINITY);
+    for (rect, corner, inside) in [
+        (
+            Rect::from_ltrb(0.0, 0.0, f64::INFINITY, f64::INFINITY),
+            infinite,
+            Point::new(10.0, 10.0),
+        ),
+        (
+            Rect::from_ltrb(0.0, 0.0, f64::INFINITY, 40.0),
+            Radius::elliptical(f64::INFINITY, 5.0),
+            Point::new(10.0, 2.0),
+        ),
+    ] {
+        for shape in drawn(rect, [corner; 4]) {
+            assert_eq!(shape, [Radius::ZERO; 4], "{corner:?} in {rect:?}");
+        }
+        let superellipse =
+            RSuperellipse::from_rect_and_corners(rect, corner, corner, corner, corner);
+        assert!(superellipse.contains(inside), "{corner:?} in {rect:?}");
+    }
+}
+
 #[test]
 fn drawn_corners() {
     crate::run_table(&[
@@ -101,6 +124,10 @@ fn drawn_corners() {
         (
             "a_radius_that_is_not_a_number_squares_every_corner",
             a_radius_that_is_not_a_number_squares_every_corner,
+        ),
+        (
+            "an_infinite_radius_is_no_curve_in_an_infinite_box",
+            an_infinite_radius_is_no_curve_in_an_infinite_box,
         ),
     ]);
 }

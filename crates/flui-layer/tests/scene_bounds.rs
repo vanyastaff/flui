@@ -157,17 +157,17 @@ struct ListScene {
     list: SceneNodeId,
     content: Arc<BoundaryContent>,
     rows: Vec<SceneNodeId>,
-    blurs: fn(usize) -> bool,
+    /// How wide each row is blurred, 0 for a sharp one.
+    sigmas: Vec<f64>,
 }
 
 const ROW: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 100.0, 20.0);
 
-/// A row that shows `rect`, blurred or not.
-fn row_content(rect: Rect<f64>, blurred: bool, version: ContentVersion) -> BoundaryContent {
-    if !blurred {
+/// A row that shows `rect`, blurred by `sigma`, 0 for a sharp one.
+fn row_content(rect: Rect<f64>, sigma: f64, version: ContentVersion) -> BoundaryContent {
+    let Some(blur) = MaskFilter::blur(BlurStyle::Normal, sigma) else {
         return badge_content(None, rect, version);
-    }
-    let blur = MaskFilter::blur(BlurStyle::Normal, 3.0).expect("a positive sigma");
+    };
     let mut canvas = Canvas::new();
     canvas.draw_rect(rect, &Paint::fill(Color::RED).with_mask_filter(blur));
     let mut content = BoundaryContent::builder();
@@ -186,11 +186,11 @@ fn row_top(at: usize) -> f64 {
 
 impl ListScene {
     fn showing(rects: &[Rect<f64>], over: &[Effect]) -> Self {
-        Self::blurring(rects, over, |_| false)
+        Self::blurring(rects, over, &vec![0.0; rects.len()])
     }
 
-    /// The rows `blurs` names drawn with a blur.
-    fn blurring(rects: &[Rect<f64>], over: &[Effect], blurs: fn(usize) -> bool) -> Self {
+    /// The rows blurred each by its own of `sigmas`.
+    fn blurring(rects: &[Rect<f64>], over: &[Effect], sigmas: &[f64]) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();
@@ -223,7 +223,7 @@ impl ListScene {
         });
         for (at, (&row, &rect)) in rows.iter().zip(rects).enumerate() {
             let version = writer.next_content_version().expect("a version");
-            writer.push(publish(row, row_content(rect, blurs(at), version)));
+            writer.push(publish(row, row_content(rect, sigmas[at], version)));
             writer.push(place(row, 0.0, row_top(at)));
         }
         owner.apply(SURFACE).expect("a list of rows");
@@ -232,7 +232,7 @@ impl ListScene {
             list,
             content,
             rows,
-            blurs,
+            sigmas: sigmas.to_vec(),
         }
     }
 
@@ -267,11 +267,17 @@ impl ListScene {
         let mut writer = self.owner.writer();
         for &(at, rect) in rows {
             let version = writer.next_content_version().expect("a version");
-            let content = row_content(rect, (self.blurs)(at), version);
+            let content = row_content(rect, self.sigmas[at], version);
             writer.push(publish(self.rows[at], content));
         }
         self.owner.apply(SURFACE).expect("the rows repaint");
         self.owner.bounds_reads() - reads
+    }
+
+    /// Repaints row `at` as `rect` blurred by `sigma`, and answers what [`Self::reads_to_show`] does.
+    fn reads_to_blur(&mut self, at: usize, rect: Rect<f64>, sigma: f64) -> u64 {
+        self.sigmas[at] = sigma;
+        self.reads_to_show(&[(at, rect)])
     }
 
     fn bounds(&self) -> SubtreeBounds {
@@ -344,12 +350,12 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
             ],
         ),
     ] {
-        for (drawn, blurs) in [
-            ("sharp", (|_| false) as fn(usize) -> bool),
-            ("some blurred", |at| at % 3 == 2),
+        for (drawn, mut sigmas) in [
+            ("sharp", [0.0; 8]),
+            ("some blurred", [0.0, 0.0, 3.0, 0.0, 0.0, 3.0, 0.0, 0.0]),
         ] {
             let mut rects = [ROW; 8];
-            let mut list = ListScene::blurring(&rects, &over, blurs);
+            let mut list = ListScene::blurring(&rects, &over, &sigmas);
             for (at, rect) in [
                 (6, Rect::from_ltrb(200.0, 0.0, 400.0, 20.0)),
                 (3, Rect::from_ltrb(200.0, 0.0, 300.0, 20.0)),
@@ -364,8 +370,27 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
                 list.show_row(at, rect);
                 assert_eq!(
                     list.bounds(),
-                    ListScene::blurring(&rects, &over, blurs).bounds(),
+                    ListScene::blurring(&rects, &over, &sigmas).bounds(),
                     "{named}, {drawn}: row {at} shows {rect:?}"
+                );
+            }
+            for (at, sigma) in [
+                (2, 5.0),
+                (5, 4.0),
+                (4, 6.0),
+                (2, 2.0),
+                (4, 4.5),
+                (4, 0.0),
+                (5, 0.0),
+                (2, 0.0),
+                (3, 1.0),
+            ] {
+                sigmas[at] = sigma;
+                list.reads_to_blur(at, rects[at], sigma);
+                assert_eq!(
+                    list.bounds(),
+                    ListScene::blurring(&rects, &over, &sigmas).bounds(),
+                    "{named}, {drawn}: row {at} is blurred by {sigma}"
                 );
             }
         }
@@ -402,11 +427,11 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
         let mut list = ListScene::blurring(
             &[ROW; 4],
             &[Effect::from(ClipRectLayer::hard_edge(clip))],
-            |at| at == 0,
+            &[3.0, 0.0, 0.0, 0.0],
         );
         let mut writer = list.owner.writer();
         let version = writer.next_content_version().expect("a version");
-        let shadow = row_content(ROW, true, version);
+        let shadow = row_content(ROW, 3.0, version);
         let mut panel = BoundaryContent::builder();
         for (at, over) in (3..).zip([
             Effect::from(ImageFilterLayer::new(ImageFilter::blur(3.0))),
@@ -435,6 +460,23 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     list.owner.apply(SURFACE).expect("the collapsed row moves");
     assert_eq!(list.bounds(), collapsed_at(5.0).bounds());
     assert_eq!(list.bounds().bounds, Bounds::Finite(clip));
+}
+
+/// Magnifiers whose product is past what `f64` holds leave a boundary under them unbounded, and
+/// how far its blurs reach a number: no reach of theirs is one.
+pub(crate) fn magnifiers_past_f64_publish_no_reach() {
+    let huge = ImageFilter::Transform {
+        transform: ImageTransform::try_new(1e150, 0.0, 0.0, 1e150, 0.0, 0.0)
+            .expect("a scale with a finite inverse"),
+        sampling: ImageSampling::Linear,
+    };
+    let huge = ImageFilter::Compose(vec![huge; 3]);
+    for sigma in [0.0, 3.0] {
+        let over = [Effect::from(ImageFilterLayer::new(huge.clone()))];
+        let list = ListScene::blurring(&[ROW], &over, &[sigma]).bounds();
+        assert_eq!(list.bounds, Bounds::Unbounded, "blurred by {sigma}");
+        assert_eq!(list.spread, 0.0, "blurred by {sigma}");
+    }
 }
 
 /// A mirror about the block axis.
@@ -542,6 +584,27 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
                 "{} of {rows} rows reach out, under {} effects",
                 changed.len(),
                 over.len()
+            );
+        }
+
+        // A shadow that grows frame by frame reads the root alone, and one that draws in while a
+        // row beside is blurred as wide reads nothing: only the widest leaves its list to be folded.
+        let mut sigmas = vec![3.0; rows];
+        sigmas[0] = 6.0;
+        let mut list = ListScene::blurring(&shown, &[faded(1.0)], &sigmas);
+        let entries = u64::try_from(rows + 1).expect("a short list");
+        for (at, sigma, read, named) in [
+            (rows / 2, 4.0, 0, "grows under a wider one"),
+            (rows / 2, 8.0, 1, "grows to the widest"),
+            (rows / 2, 9.0, 1, "grows as the widest"),
+            (1, 1.0, 0, "draws in beside the widest"),
+            (rows / 2, 5.0, entries + 1, "alone was the widest"),
+            (1, 0.0, entries, "is blurred no more"),
+        ] {
+            assert_eq!(
+                list.reads_to_blur(at, ROW, sigma),
+                read,
+                "one of {rows} rows {named}"
             );
         }
 
@@ -653,15 +716,12 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
     }
     // How far a blur reaches is told on the surface, so of one the clip cuts it keeps itself whole.
     let window = Rect::from_ltrb(50.5, -40.0, 300.0, 90.0);
-    for (blurs, kept) in [
-        (
-            (|_| false) as fn(usize) -> bool,
-            Rect::from_ltrb(50.5, 0.0, 100.0, 20.0),
-        ),
-        (|_| true, window),
+    for (sigma, kept) in [
+        (0.0, Rect::from_ltrb(50.5, 0.0, 100.0, 20.0)),
+        (3.0, window),
     ] {
         let clip = Effect::from(ClipRectLayer::hard_edge(window));
-        let list = ListScene::blurring(&[ROW], &[clip], blurs);
+        let list = ListScene::blurring(&[ROW], &[clip], &[sigma]);
         assert_eq!(list.bounds().bounds, Bounds::Finite(kept));
     }
     let turned_by_a_leader = Effect::from(FollowerLayer::new(LayerLink::new()));
