@@ -64,13 +64,13 @@ impl DrawBatcher {
         paint: &Paint,
     ) -> bool {
         let rrect = rrect.normalized();
-        // A coordinate that is not finite places no contour, and the
-        // tessellator asserts on the path it would make of it.
+        // A coordinate that is not finite places no contour, and its
+        // path is refused.
         if !rrect.rect.is_finite() {
             return true;
         }
-        // An inverted box has no contour to centre the stroke on; the
-        // tessellated route strokes the path it makes of it.
+        // An inverted box has no contour to centre the stroke on; its
+        // path is stroked instead.
         if !(rrect.rect.width() > 0.0 && rrect.rect.height() > 0.0) {
             return false;
         }

@@ -8,7 +8,7 @@ use super::{
     super::{
         command_ir::DrawRun,
         command_ir::DrawSegment,
-        state_stack::{GpuStateStack, NotSnapped},
+        state_stack::{Fitted, GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
@@ -328,15 +328,22 @@ impl DrawBatcher {
                 );
             }
         } else {
-            // A stroke's ink is a ring, which goes through the grid by both its
-            // edges (ADR-0425 §4). A dash, a bevel or a stroke wider than its
-            // rectangle is the stroke of its path, between pixels.
+            // A stroke's ink is a ring: one instance, or its path where both its
+            // edges go through the grid (ADR-0425 §4) and its sides are whole
+            // pixels. A dash, a bevel, a stroke wider than its rectangle, and
+            // a ring between pixels are the stroke of the rectangle's path, which
+            // knows how wide it is where that is less than a pixel.
             if let Ok((outer, inner)) = rect_stroke_ink(rect, paint) {
-                self.draw_drrect(target, state, outer, inner, paint);
-                return;
+                let placed = state.fit_ring(outer.rect, inner.rect);
+                if Self::try_record_ring(target, state, (outer, inner), placed, paint) {
+                    return;
+                }
+                if placed.is_ok() {
+                    self.draw_ring_path(target, state, (outer, inner), placed, paint);
+                    return;
+                }
             }
             let path = flui_painting::paint::Path::rectangle(rect);
-
             self.draw_path(target, state, &path, paint);
         }
     }
@@ -1027,21 +1034,42 @@ impl DrawBatcher {
         if target.segment.recording_result().is_err() {
             return;
         }
-        let solid = super::bands::solid_source_over(paint);
-        let band_width = super::bands::concentric_band_width(&outer, &inner);
-        if solid
-            && let Some(width) = band_width
-            && Self::try_record_concentric_band(target, state, &outer, width, paint)
-        {
-            return;
-        }
         let placed = state.fit_ring(outer.rect, inner.rect);
-        if solid
-            && band_width.is_none()
-            && Self::try_record_elliptical_ring(target, state, (outer, inner), placed, paint)
-        {
-            return;
+        if !Self::try_record_ring(target, state, (outer, inner), placed, paint) {
+            self.draw_ring_path(target, state, (outer, inner), placed, paint);
         }
+    }
+
+    /// Records the ring `outer` less `inner`, whose bounds went through the grid as
+    /// `placed`, as the one instance that covers it; `false` where none does.
+    fn try_record_ring(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        (outer, inner): (RRect, RRect),
+        placed: Result<(Fitted, Fitted), NotSnapped>,
+        paint: &Paint,
+    ) -> bool {
+        super::bands::solid_source_over(paint)
+            && match super::bands::concentric_band_width(&outer, &inner) {
+                Some(width) => {
+                    Self::try_record_concentric_band(target, state, &outer, width, paint)
+                }
+                None => {
+                    Self::try_record_elliptical_ring(target, state, (outer, inner), placed, paint)
+                }
+            }
+    }
+
+    /// Draws the ring `outer` less `inner` as a path, filled whatever the paint's
+    /// style.
+    fn draw_ring_path(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        (outer, inner): (RRect, RRect),
+        placed: Result<(Fitted, Fitted), NotSnapped>,
+        paint: &Paint,
+    ) {
         let Some(ring) = super::rings::ring_path(&outer, &inner, placed) else {
             return;
         };

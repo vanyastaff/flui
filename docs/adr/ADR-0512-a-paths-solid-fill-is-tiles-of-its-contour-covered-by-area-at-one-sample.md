@@ -10,7 +10,7 @@
 - **Superseded-by:** [ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)
   for §4 only, and only for two of its rules: the refusal of a crowded fill, and that a fill the
   tiles take is drawn as tiles whatever else its frame draws
-- **Superseded-by:** [ADR-0517](ADR-0517-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
+- **Superseded-by:** [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
   for §4 only, and only for the stroke among what it lists as drawn as before
 - **Related:** [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the batch, the instance and the cache entry a fill's tiles reuse),
@@ -157,7 +157,7 @@ The tiles refuse:
   bounded by it;
 - a fill with no area.
 
-What is refused, a stroke (tiles of its outline by ADR-0517), a gradient or an image over a path, a masked or aliased fill and a fill
+What is refused, a stroke (tiles of its outline by ADR-0520), a gradient or an image over a path, a masked or aliased fill and a fill
 in another mode are drawn as before.
 
 A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles`, in a run of its
@@ -296,7 +296,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 
 - Good, because fills that share an edge would need no triangles, and the choice of §5 would go.
 - Bad, because it draws in a four-sample pass again, with its attachment, and a device or a format
-  without four samples has none. It is the way to drop `lyon` for fills, now that strokes are tiles too (ADR-0517).
+  without four samples has none. It is the way to drop `lyon` for fills, now that strokes are tiles too (ADR-0520).
 
 ### 8. Signed area added up into a mask on the GPU
 

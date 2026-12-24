@@ -850,7 +850,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   drawn one pixel wide about its centre line and scaled by its width (`bandCoverage`); each side
   so drawn reaches a pixel either way, so `bands.rs` (`band_sides_stay_apart`) keeps an instance
   only where the box is at least `2 + width` device pixels across, and sends a narrower one to the
-  tiles of its contour, which cover the area at any width (ADR-0517). Readbacks against the exact
+  tiles of its contour, which cover the area at any width (ADR-0520). Readbacks against the exact
   area in each pixel are in `tests/thin_shape_coverage.rs`
   (`a_rectangle_thinner_than_a_pixel_covers_its_area`, `a_band_thinner_than_a_pixel_covers_its_area`,
   `a_band_whose_sides_meet_covers_its_area`,
@@ -991,11 +991,12 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   bounds or a sheet's, or under a transform that leans its axes past 30 degrees is drawn from
   triangles (`path_tiles_readback.rs`; `a_shape_has_one_set_of_tiles_wherever_it_starts`).
 - **A solid stroke is the tiles of its outline**
-  ([ADR-0517](../../docs/adr/ADR-0517-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
-  `StrokeOutliner` (`record/path_tiles/stroke.rs`) cuts the dashes and makes the outline with
-  `kurbo::stroke_with` in tile space, from the start of the path's first contour; the outline is
-  filled by the non-zero rule, so a crossing, a join and overlapping caps cover once with no depth
-  step. A stroke keeps its true width below a pixel. A ring no instance draws is a path whose hole
+  ([ADR-0520](../../docs/adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
+  `StrokeOutliner` (`record/path_tiles/stroke.rs`) cuts the dashes and makes the outline in tile space, from the start of the path's first
+  contour. The outline (`path_tiles/stroke/expand.rs`) winds the same way round every part of the
+  stroke, by the crossings of the contour's normals where it turns tighter than half the width, and is
+  filled by the non-zero rule: a crossing, a join and overlapping caps cover once with no depth step,
+  and a circle stroked wider than itself has no hole. A stroke keeps its true width below a pixel. A ring no instance draws is a path whose hole
   runs against its box (`rings.rs`). A stroked circle, oval or arc, and a dashed,
   bevelled or blended stroke of a rectangle, is `DrawBatcher::draw_path` of the shape's path. A
   stroke that is shaded, aliased, shares its edges or blends in another mode is still `lyon`'s, with

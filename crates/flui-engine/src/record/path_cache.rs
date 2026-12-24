@@ -659,7 +659,7 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// The tiles of `path` drawn with `paint`, a fill or a stroke, in the tile
     /// space of `scale` at world scale `max_scale`, cut and placed on a miss
-    /// (ADR-0512, ADR-0517). `None` where the path is not drawn as tiles, which
+    /// (ADR-0512, ADR-0520). `None` where the path is not drawn as tiles, which
     /// the entry remembers, or the cache has no room for one more entry: the
     /// triangles of [`Self::key`] draw the path then.
     pub(crate) fn tiles(
@@ -709,7 +709,7 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// The dashed strokes cut into tiles without their dashes since the last call.
     pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
-        self.tiler.strokes().take_dashed_strokes_drawn_solid()
+        self.tiler.take_dashed_strokes_drawn_solid()
     }
 
     /// The pieces the tiles at `(slot, generation)` list; none when the entry
@@ -728,7 +728,7 @@ impl<S: BuildHasher> PathCache<S> {
     /// the space of its tiles, once, and answers how many vertices they have:
     /// none for an entry that is gone, which draws nothing either way. `None`
     /// when the path cannot be tessellated, or is a stroke that may be thinner
-    /// than half a pixel (ADR-0517 §5).
+    /// than half a pixel (ADR-0520 §5).
     ///
     /// The curves are flattened for the largest transform the tiles serve, so
     /// one mesh serves them all too.

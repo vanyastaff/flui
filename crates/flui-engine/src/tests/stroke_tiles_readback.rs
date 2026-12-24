@@ -1,4 +1,4 @@
-//! A solid stroke drawn as the tiles of its outline at one sample (ADR-0517):
+//! A solid stroke drawn as the tiles of its outline at one sample (ADR-0520):
 //! the area each pixel holds against a supersampled oracle for paths and for
 //! the shapes that have no instance of their own, a stroke that crosses
 //! itself, strokes thinner than a pixel, dashes, and the triangles of the
@@ -284,6 +284,64 @@ fn the_dashes_of_a_shape_start_where_its_path_does() {
     // The middles of the sides, clockwise from the top.
     let on_rect = [(64, 24), (104, 64), (64, 104), (24, 64)].map(|(x, y)| red_at(&rect, x, y));
     assert_eq!(on_rect, [255, 0, 0, 0]);
+}
+
+/// A stroke wider than what it goes round covers its middle, as tiles and from
+/// triangles.
+#[test]
+fn a_stroke_wider_than_its_circle_has_no_hole() {
+    let Some(mut bench) = Bench::new("wide strokes") else {
+        return;
+    };
+    let center = Point::new(64.0, 64.0);
+    for route in [FillRoute::Tiles, FillRoute::Triangles] {
+        for width in [11.0, 14.0, 30.0] {
+            bench.painter.follow_fills(Some(route));
+            let (_, pixels) = bench.frame(|painter| {
+                painter.draw_circle(center, 5.0, &Paint::stroke(Color::WHITE, width));
+            });
+            assert_eq!(bench.painter.fills_drawn(), route);
+            let reach = 5.0 + width / 2.0;
+            for (index, pixel) in pixels.iter().enumerate() {
+                let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
+                let away = (f64::from(x) + 0.5 - 64.0).hypot(f64::from(y) + 0.5 - 64.0);
+                if (away - reach).abs() > 1.0 {
+                    let expected = if away < reach { 255 } else { 0 };
+                    assert_eq!(pixel[3], expected, "{route:?} {width} wide at {x}, {y}");
+                }
+            }
+        }
+    }
+}
+
+/// A rectangle's stroke thinner than a pixel is an unbroken line under a turn,
+/// whatever draws it: a blend the tiles do not have, or a frame asked for
+/// triangles, which keeps to the tiles for it.
+#[test]
+fn a_turned_thin_border_is_not_broken() {
+    let Some(mut bench) = Bench::new("thin borders") else {
+        return;
+    };
+    for (blend, route) in [
+        (BlendMode::Plus, FillRoute::Tiles),
+        (BlendMode::DstOver, FillRoute::Triangles),
+    ] {
+        for width in [0.05, 0.2] {
+            bench.painter.follow_fills(Some(route));
+            let (_, pixels) = bench.frame(|painter| {
+                painter.translate(Offset::new(20.0, 20.0));
+                painter.rotate(0.05);
+                painter.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 80.0, 60.0),
+                    &Paint::stroke(Color::WHITE, width).with_blend_mode(blend),
+                );
+            });
+            for x in 30..90 {
+                let inked = (15..40).any(|y| pixels[(y * SIZE + x) as usize][3] > 0);
+                assert!(inked, "{blend:?} {width} wide is broken at {x}");
+            }
+        }
+    }
 }
 
 /// Copies of a stroked path are one draw of one set of tiles; another width,

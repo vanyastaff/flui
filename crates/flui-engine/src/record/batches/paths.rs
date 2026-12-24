@@ -954,7 +954,7 @@ impl DrawBatcher {
     ///    A gradient or solid shader then takes `draw_shaded_path` instead.
     /// 2. A solid anti-aliased path in a mode [`PipelineKey::for_tiles`] has a
     ///    key for, whose paint does not share its edges, is an instance of
-    ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0517). What the tiles
+    ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
     ///    refuse goes on.
     /// 3. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
     ///    positions with the *current* `paint.color`, then submit. A dashed
@@ -1067,7 +1067,7 @@ impl DrawBatcher {
         }
 
         // A solid anti-aliased path is drawn as tiles at one sample, a stroke as
-        // the tiles of its outline (ADR-0517), unless its paint asks for edges
+        // the tiles of its outline (ADR-0520), unless its paint asks for edges
         // without seams (`Paint::shares_edges`), under a blend mode its coverage
         // folds into (ADR-0512). What the tiles refuse is drawn from triangles
         // below.

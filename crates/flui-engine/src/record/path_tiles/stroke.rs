@@ -1,26 +1,29 @@
-//! A stroke as the fill of its outline, in tile space (ADR-0517).
+//! A stroke as the fill of its outline, in tile space (ADR-0520).
 //!
 //! The outline is made in the space its tiles are cut in, from the start of the
 //! path's first contour, so it is as exact for a path far from the origin as
-//! for one at it, and its curves are kept within the error the tiles allow.
-//! It winds the same way round every part of the stroke, joins and caps
-//! included, so filled by the non-zero rule a stroke that crosses itself
+//! for one at it, and its edges are kept within the error the tiles allow.
+//! It winds the same way round every part of the stroke ([`expand`]), joins and
+//! caps included, so filled by the non-zero rule a stroke that crosses itself
 //! covers a pixel once.
+
+mod expand;
 
 use flui_foundation::geometry::Point;
 use flui_painting::paint::{DashPattern, Path, PathCommand, StrokeCap, StrokeJoin};
 use glam::{DVec2, dvec2};
-use kurbo::PathEl;
 use lyon::path::PathEvent;
 
-use super::{TileRefusal, TileScale};
+use self::expand::{Expander, Style};
+use super::{FARTHEST, TileRefusal, TileScale};
 use crate::record::tessellator::{
     LyonPathEvents, MITER_LIMIT_SLACK,
     dash::{Cut, DashCut},
 };
 
-/// The most elements an outline may have and its room be kept for the next.
-const KEPT_ELEMENTS: usize = 1 << 14;
+/// The most points a stroke or its outline may have and their room be kept for
+/// the next.
+const KEPT_POINTS: usize = 1 << 14;
 
 /// What a stroke's outline depends on beside its path, in the path's space.
 #[derive(Clone, Copy, Debug)]
@@ -35,22 +38,18 @@ pub(crate) struct Stroke<'a> {
 /// Outlines strokes, in room it keeps from one stroke to the next.
 #[derive(Default)]
 pub(crate) struct StrokeOutliner {
-    expander: kurbo::StrokeCtx,
+    expander: Expander,
     dash: DashCut,
     /// The stroked contours in tile space, the dashes of a dashed one.
-    stroked: Vec<PathEl>,
-    /// Where a contour that is drawn goes nowhere.
-    dots: Vec<kurbo::Point>,
-    outline: Vec<PathCommand>,
-    /// Dashed strokes outlined without their dashes since
-    /// [`Self::take_dashed_strokes_drawn_solid`].
-    drawn_solid: u64,
+    stroked: Vec<PathCommand>,
+    /// Whether the last stroke has a dash pattern and was outlined without it.
+    lost_its_dashes: bool,
 }
 
 impl std::fmt::Debug for StrokeOutliner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StrokeOutliner")
-            .field("outline", &self.outline.len())
+            .field("outline", &self.expander.outline().len())
             .finish_non_exhaustive()
     }
 }
@@ -68,14 +67,16 @@ impl StrokeOutliner {
     ) -> Result<&[PathCommand], TileRefusal> {
         let units = scale.units();
         let width = stroke.width * units;
-        if !(width.is_finite() && width > 0.0 && stroke.miter_limit.is_finite()) {
+        if !(width > 0.0 && width <= FARTHEST && stroke.miter_limit.is_finite()) {
             return Err(TileRefusal::OutOfRange);
         }
         let to_tiles = |at: Point<f64>| {
             let at = (dvec2(at.x, at.y) - anchor) * units;
             Point::new(at.x, at.y)
         };
+        self.lost_its_dashes = false;
         self.stroked.clear();
+        self.stroked.shrink_to(KEPT_POINTS);
         let dashed = match stroke.dash {
             Some(dash) => self.cut_dashes(
                 path.commands().map(|c| placed(c, to_tiles)),
@@ -86,62 +87,32 @@ impl StrokeOutliner {
             None => false,
         };
         if !dashed {
-            self.stroked.extend(
-                path.commands()
-                    .map(|command| element(placed(command, to_tiles))),
-            );
+            self.stroked
+                .extend(path.commands().map(|command| placed(command, to_tiles)));
         }
-        self.find_dots();
-
-        let style = kurbo::Stroke::new(width)
-            .with_caps(match stroke.cap {
-                StrokeCap::Butt => kurbo::Cap::Butt,
-                StrokeCap::Round => kurbo::Cap::Round,
-                StrokeCap::Square => kurbo::Cap::Square,
-            })
-            .with_join(match stroke.join {
-                StrokeJoin::Miter => kurbo::Join::Miter,
-                StrokeJoin::Round => kurbo::Join::Round,
-                StrokeJoin::Bevel => kurbo::Join::Bevel,
-            })
-            .with_miter_limit(stroke.miter_limit.max(0.0) * (1.0 + MITER_LIMIT_SLACK));
-        kurbo::stroke_with(
-            self.stroked.iter().copied(),
-            &style,
-            &kurbo::StrokeOpts::default(),
-            scale.flat(),
-            &mut self.expander,
-        );
-        self.outline.clear();
-        self.outline
-            .extend(self.expander.output().iter().map(command));
-        if self.expander.output().elements().len() > KEPT_ELEMENTS {
-            self.expander = kurbo::StrokeCtx::default();
+        if !self.stroked.iter().copied().all(within_range) {
+            return Err(TileRefusal::OutOfRange);
         }
-        for &dot in &self.dots {
-            let half = 0.5 * width;
-            match stroke.cap {
-                StrokeCap::Butt => {}
-                StrokeCap::Round => self.outline.extend(
-                    kurbo::Shape::path_elements(&kurbo::Circle::new(dot, half), scale.flat())
-                        .map(command),
-                ),
-                StrokeCap::Square => self.outline.extend(
-                    kurbo::Shape::path_elements(
-                        &kurbo::Rect::from_center_size(dot, (width, width)),
-                        scale.flat(),
-                    )
-                    .map(command),
-                ),
-            }
-        }
-        Ok(&self.outline)
+        self.expander.clear(KEPT_POINTS);
+        self.expander
+            .stroke(
+                &self.stroked,
+                Style {
+                    half: 0.5 * width,
+                    cap: stroke.cap,
+                    join: stroke.join,
+                    miter_limit: stroke.miter_limit.max(0.0) * (1.0 + MITER_LIMIT_SLACK),
+                    flat: scale.flat(),
+                },
+            )
+            .map_err(|_too_many| TileRefusal::TooManyPieces)?;
+        Ok(self.expander.outline())
     }
 
-    /// The dashed strokes outlined solid since the last call, since their
-    /// pattern is not valid or too fine to walk.
-    pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
-        std::mem::take(&mut self.drawn_solid)
+    /// Whether the last stroke outlined is solid where its pattern dashes it, since
+    /// the pattern is not valid or too fine to walk.
+    pub(crate) const fn lost_its_dashes(&self) -> bool {
+        self.lost_its_dashes
     }
 
     /// Puts the dashes `pattern` cuts `contours`, in tile space, into
@@ -172,7 +143,7 @@ impl StrokeOutliner {
             )
             .map_err(|_stalled| TileRefusal::OutOfRange)?;
         if let Cut::Solid(reason) = cut {
-            self.drawn_solid = self.drawn_solid.saturating_add(1);
+            self.lost_its_dashes = true;
             tracing::debug!(
                 ?reason,
                 intervals = pattern.intervals.len(),
@@ -180,57 +151,23 @@ impl StrokeOutliner {
             );
             return Ok(false);
         }
-        let at = |at: lyon::math::Point| kurbo::Point::new(at.x.into(), at.y.into());
+        let at = |at: lyon::math::Point| Point::new(at.x.into(), at.y.into());
         self.stroked
             .extend(self.dash.events().iter().filter_map(|&event| {
                 Some(match event {
-                    PathEvent::Begin { at: from } => PathEl::MoveTo(at(from)),
-                    PathEvent::Line { to, .. } => PathEl::LineTo(at(to)),
-                    PathEvent::Quadratic { ctrl, to, .. } => PathEl::QuadTo(at(ctrl), at(to)),
+                    PathEvent::Begin { at: from } => PathCommand::MoveTo(at(from)),
+                    PathEvent::Line { to, .. } => PathCommand::LineTo(at(to)),
+                    PathEvent::Quadratic { ctrl, to, .. } => {
+                        PathCommand::QuadraticTo(at(ctrl), at(to))
+                    }
                     PathEvent::Cubic {
                         ctrl1, ctrl2, to, ..
-                    } => PathEl::CurveTo(at(ctrl1), at(ctrl2), at(to)),
-                    PathEvent::End { close: true, .. } => PathEl::ClosePath,
+                    } => PathCommand::CubicTo(at(ctrl1), at(ctrl2), at(to)),
+                    PathEvent::End { close: true, .. } => PathCommand::Close,
                     PathEvent::End { close: false, .. } => return None,
                 })
             }));
         Ok(true)
-    }
-
-    /// Finds the contours of `self.stroked` that are drawn and go nowhere,
-    /// which the expander leaves out: a round or a square cap makes a dot of
-    /// one (SVG 2 §13.5.4).
-    fn find_dots(&mut self) {
-        self.dots.clear();
-        let mut start = kurbo::Point::ZERO;
-        let (mut drawn, mut moved) = (false, false);
-        for element in &self.stroked {
-            match *element {
-                PathEl::MoveTo(to) => {
-                    if drawn && !moved {
-                        self.dots.push(start);
-                    }
-                    (start, drawn, moved) = (to, false, false);
-                }
-                PathEl::LineTo(to) => (drawn, moved) = (true, moved || to != start),
-                PathEl::QuadTo(control, to) => {
-                    (drawn, moved) = (true, moved || control != start || to != start);
-                }
-                PathEl::CurveTo(from, into, to) => {
-                    let still = [from, into, to].iter().all(|&point| point == start);
-                    (drawn, moved) = (true, moved || !still);
-                }
-                PathEl::ClosePath => {
-                    if !moved {
-                        self.dots.push(start);
-                    }
-                    (drawn, moved) = (false, false);
-                }
-            }
-        }
-        if drawn && !moved {
-            self.dots.push(start);
-        }
     }
 }
 
@@ -249,25 +186,14 @@ fn placed(command: PathCommand, place: impl Fn(Point<f64>) -> Point<f64>) -> Pat
     }
 }
 
-fn element(command: PathCommand) -> PathEl {
-    let at = |at: Point<f64>| kurbo::Point::new(at.x, at.y);
+/// Whether each point of `command` is one the tiles take.
+fn within_range(command: PathCommand) -> bool {
+    let near = |at: Point<f64>| at.x.abs() <= FARTHEST && at.y.abs() <= FARTHEST;
     match command {
-        PathCommand::MoveTo(to) => PathEl::MoveTo(at(to)),
-        PathCommand::LineTo(to) => PathEl::LineTo(at(to)),
-        PathCommand::QuadraticTo(control, to) => PathEl::QuadTo(at(control), at(to)),
-        PathCommand::CubicTo(from, into, to) => PathEl::CurveTo(at(from), at(into), at(to)),
-        PathCommand::Close => PathEl::ClosePath,
-    }
-}
-
-fn command(element: PathEl) -> PathCommand {
-    let at = |at: kurbo::Point| Point::new(at.x, at.y);
-    match element {
-        PathEl::MoveTo(to) => PathCommand::MoveTo(at(to)),
-        PathEl::LineTo(to) => PathCommand::LineTo(at(to)),
-        PathEl::QuadTo(control, to) => PathCommand::QuadraticTo(at(control), at(to)),
-        PathEl::CurveTo(from, into, to) => PathCommand::CubicTo(at(from), at(into), at(to)),
-        PathEl::ClosePath => PathCommand::Close,
+        PathCommand::MoveTo(to) | PathCommand::LineTo(to) => near(to),
+        PathCommand::QuadraticTo(control, to) => near(control) && near(to),
+        PathCommand::CubicTo(from, into, to) => near(from) && near(into) && near(to),
+        PathCommand::Close => true,
     }
 }
 
@@ -345,20 +271,29 @@ mod tests {
         const SAMPLES: u32 = 32;
         let mut lines = Vec::new();
         let (mut start, mut pen) = (DVec2::ZERO, DVec2::ZERO);
-        let contours = path.commands().map(element);
-        kurbo::flatten(contours, 1e-3, |piece| {
-            let to = match piece {
-                PathEl::MoveTo(to) => {
-                    start = dvec2(to.x, to.y);
-                    pen = start;
-                    return;
-                }
-                PathEl::LineTo(to) => dvec2(to.x, to.y),
-                _ => start,
+        for command in path.commands() {
+            let at = |at: Point<f64>| dvec2(at.x, at.y);
+            let from = pen;
+            let mut line = |to: DVec2| {
+                lines.push((pen, to));
+                pen = to;
             };
-            lines.push((pen, to));
-            pen = to;
-        });
+            match command {
+                PathCommand::MoveTo(to) => {
+                    start = at(to);
+                    pen = start;
+                }
+                PathCommand::LineTo(to) => line(at(to)),
+                PathCommand::Close => line(start),
+                PathCommand::QuadraticTo(..) => unreachable!("the shapes here are cubic"),
+                PathCommand::CubicTo(first, second, to) => {
+                    let curve = [from, at(first), at(second), at(to)];
+                    for step in 1..=100 {
+                        line(expand::point_at(curve, f64::from(step) / 100.0));
+                    }
+                }
+            }
+        }
         let distance = |&(from, to): &(DVec2, DVec2), at: DVec2| {
             let along = to - from;
             let part = (at - from).dot(along) / along.length_squared().max(1e-12);
@@ -477,7 +412,7 @@ mod tests {
     }
 
     /// The dashes lie where the pattern puts them, in the path's own lengths,
-    /// and a pattern that dashes nothing leaves the stroke solid and counted.
+    /// and a pattern that dashes nothing leaves the stroke solid and says so.
     #[test]
     fn a_dashed_stroke_covers_its_dashes() {
         let path = path_through([(4.0, 8.5), (44.0, 8.5)]);
@@ -507,8 +442,10 @@ mod tests {
         let nothing = DashPattern::new(vec![0.0, 0.0], 0.0);
         let outline = outliner.outline(&path, butt(Some(&nothing)), scale, DVec2::ZERO);
         assert_eq!(outline.unwrap(), solid);
-        assert_eq!(outliner.take_dashed_strokes_drawn_solid(), 1);
-        assert_eq!(outliner.take_dashed_strokes_drawn_solid(), 0);
+        assert!(outliner.lost_its_dashes());
+        let dashed = outliner.outline(&path, butt(Some(&dash)), scale, DVec2::ZERO);
+        dashed.unwrap();
+        assert!(!outliner.lost_its_dashes());
     }
 
     /// A right angle's miter is √2 widths long: that limit keeps it.

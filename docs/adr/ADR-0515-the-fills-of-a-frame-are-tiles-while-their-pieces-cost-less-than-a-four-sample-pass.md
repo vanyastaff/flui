@@ -13,7 +13,7 @@
   (what the pass costs)
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the recordings kept between frames),
-  [ADR-0517](ADR-0517-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
+  [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
   (strokes, which are weighed and drawn with the fills)
 
 ## Context and problem statement

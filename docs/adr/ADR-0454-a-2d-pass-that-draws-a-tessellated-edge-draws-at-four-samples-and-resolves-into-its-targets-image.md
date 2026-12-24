@@ -35,7 +35,7 @@
     at one sample, and two of them that meet leave at most a quarter of the background along
     their edge. A fill whose paint sets `Paint::shares_edges` and a fill the tiles refuse keep
     §4.
-  - [ADR-0517](ADR-0517-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
+  - [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
     for the strokes its §1 draws as tiles only: such a stroke is tiles of its outline, at one
     sample and at its true width, so §4 and §5 hold for the strokes that are still tessellated.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences

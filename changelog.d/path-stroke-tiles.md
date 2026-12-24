@@ -9,6 +9,6 @@
   gradient or an image, aliased ones, those whose paint sets `Paint::shares_edges`, those in the modes
   outside `SrcOver`, `DstOver`, `SrcAtop`, `DstOut` and `Xor`, and all the strokes of a frame drawn from
   triangles because it has too many edges
-  ([ADR-0517](/docs/adr/ADR-0517-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
+  ([ADR-0520](/docs/adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
 - **`flui-engine`**: a solid stroke of a rectangle is one instance where its sides fit to one width, and rows of
   bordered rectangles are one draw, where each border was cut into triangles in each frame.

@@ -593,7 +593,7 @@ fn tall(across: f64) -> Rect<f64> {
 
 /// The band instance draws a side thinner than a pixel over a pixel and scales it,
 /// and in a box this narrow the two sides so drawn would meet: the band is the
-/// tiles of its contour there (ADR-0517), each pixel its share.
+/// tiles of its contour there (ADR-0520), each pixel its share.
 #[test]
 fn a_band_whose_sides_meet_covers_its_area() {
     let Some(renderer) = renderer_or_skip() else {
