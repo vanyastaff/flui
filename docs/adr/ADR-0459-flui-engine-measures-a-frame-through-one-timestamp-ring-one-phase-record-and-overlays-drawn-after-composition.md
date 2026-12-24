@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Supersedes:** [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md)
-  items 2 to 7 and 9 (its mechanism); its items 1, 8 and 10 stand
+  items 2 to 7 and 9 (its mechanism)
 - **Superseded-by:** [ADR-0516](ADR-0516-a-frames-gpu-time-is-the-span-of-its-own-passes.md) for §1's layout, stamps and discard only: a frame's
   time is the span of its own passes
 - **Related:** [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) (span names and targets),

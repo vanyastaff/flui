@@ -98,7 +98,8 @@ fn query_base(index: usize) -> u32 {
 /// stamp left 0 (never written, or a counter that reads zeros), or an `end`
 /// not after `begin` (a counter that wrapped or reset between them, or a
 /// host whose stamps are quantized coarser than the work, which reads
-/// `end == begin`). A discarded pair publishes nothing anywhere.
+/// `end == begin`). A pass of such a pair has no time of its own; the
+/// frame's rests on its earliest begin and latest end.
 pub(crate) fn kept_pair(begin: u64, end: u64) -> Option<u64> {
     if begin == 0 || end == 0 {
         return None;
@@ -137,6 +138,38 @@ fn stamp(resolved: &[u8], index: usize) -> Option<u64> {
 fn written(resolved: &[u8], previous: &[u64], index: usize) -> Option<u64> {
     let value = stamp(resolved, index)?;
     (value != 0 && value != u64::MAX && previous.get(index) != Some(&value)).then_some(value)
+}
+
+/// What each query of an entry held when it was last read back, as far as
+/// anyone read it: the values a frame's own stamps are told from.
+struct LastStamps {
+    values: Box<[u64]>,
+    /// The queries whose values are known, counted from the first.
+    known: usize,
+}
+
+impl LastStamps {
+    /// The queries of a new set, which hold nothing.
+    fn unwritten() -> Self {
+        Self {
+            values: vec![0; ENTRY_QUERIES as usize].into_boxed_slice(),
+            known: ENTRY_QUERIES as usize,
+        }
+    }
+
+    /// A frame wrote queries nobody read: an old stamp now looks like a new
+    /// one.
+    fn forget(&mut self) {
+        self.known = 0;
+    }
+
+    /// Keeps what the first `queries` queries hold now.
+    fn keep(&mut self, resolved: &[u8], queries: usize) {
+        for (at, value) in self.values.iter_mut().enumerate().take(queries) {
+            *value = stamp(resolved, at).unwrap_or(0);
+        }
+        self.known = self.known.max(queries);
+    }
 }
 
 /// What one encoded or submitted frame of an entry is.
@@ -182,9 +215,7 @@ struct Entry {
     mapped: Arc<AtomicU8>,
     in_use: Use,
     drawn: Arc<Drawn>,
-    /// What each query held when the entry was last read back; `None` when
-    /// a frame wrote queries nobody read.
-    previous: Option<Box<[u64]>>,
+    last: LastStamps,
     /// The label of each pass of the frame, empty for a pass nobody named.
     #[cfg(any(
         feature = "testing",
@@ -206,7 +237,7 @@ impl Entry {
             mapped: Arc::new(AtomicU8::new(MAP_PENDING)),
             in_use: Use::Free,
             drawn: Arc::default(),
-            previous: Some(vec![0; ENTRY_QUERIES as usize].into_boxed_slice()),
+            last: LastStamps::unwritten(),
             #[cfg(any(
                 feature = "testing",
                 all(feature = "tracy", not(target_arch = "wasm32"))
@@ -484,7 +515,7 @@ impl GpuTimestamps {
                 // took it leaves the mapping live: a new readback and flag
                 // leave whatever that mapping does to the old ones.
                 if matches!(entry.in_use, Use::Encoded(stamped) if stamped.offered) {
-                    entry.previous = None;
+                    entry.last.forget();
                 }
                 entry.reclaim(&self.device);
             }
@@ -724,17 +755,17 @@ impl GpuTimestamps {
                     if copied.is_some() {
                         self.read(index, stamped, &resolved);
                     } else {
-                        self.entries[index].previous = None;
+                        self.entries[index].last.forget();
                     }
                 }
                 MAP_FAILED => {
-                    entry.previous = None;
+                    entry.last.forget();
                     entry.in_use = Use::Free;
                 }
                 // wgpu may leave the buffer mapped when it drops the
                 // callback, so the entry takes a new readback.
                 MAP_DROPPED => {
-                    entry.previous = None;
+                    entry.last.forget();
                     entry.reclaim(&self.device);
                 }
                 _ => return,
@@ -743,23 +774,18 @@ impl GpuTimestamps {
     }
 
     /// Takes a readback of the entry `index`: publishes what `stamped`'s
-    /// frame has to tell, and keeps every value for the entry's next frame to
-    /// tell its own stamps from. After values nobody read, an old stamp looks
-    /// like a new one, so that one frame publishes nothing.
+    /// frame has to tell, and keeps the values it read for the entry's next
+    /// frames to tell their stamps from. A frame that wrote a query whose
+    /// last value is not known publishes nothing.
     fn read(&mut self, index: usize, stamped: Stamped, resolved: &[u8]) {
-        let Some(mut previous) = self.entries[index].previous.take() else {
-            let kept = (0..ENTRY_QUERIES as usize).map(|at| stamp(resolved, at).unwrap_or(0));
-            self.entries[index].previous = Some(kept.collect());
-            return;
-        };
-        if !stamped.faulted {
-            self.publish_stamps(index, stamped, resolved, &previous);
-        }
         let queries = 2 * stamped.passes as usize;
-        for (at, value) in previous.iter_mut().enumerate().take(queries) {
-            *value = stamp(resolved, at).unwrap_or(0);
+        let last = &mut self.entries[index].last;
+        if !stamped.faulted && queries <= last.known {
+            let values = std::mem::take(&mut last.values);
+            self.publish_stamps(index, stamped, resolved, &values);
+            self.entries[index].last.values = values;
         }
-        self.entries[index].previous = Some(previous);
+        self.entries[index].last.keep(resolved, queries);
     }
 
     /// The earliest begin and the latest end of `stamped`'s passes, or `None`

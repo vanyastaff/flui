@@ -454,7 +454,7 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
 }
 
 /// A slot's frames are timed on the GPU where the device writes
-/// timestamps: a later frame of the slot reads an earlier one's two
+/// timestamps: a later frame of the slot reads an earlier one's
 /// timestamps back, and the owner drains a time that names that frame's
 /// epoch. A device without timestamp queries times no frame, and that is
 /// no error (ADR-0388).
@@ -554,9 +554,9 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
 /// opens no timed pass reads none, from the same painter. A device without
 /// timestamps arms nothing and reads nothing.
 ///
-/// Red-check: lend one context-wide seat of pass scopes instead of the
-/// slot's own (`GpuTimestamps::begin` handing back scopes of the first ring
-/// armed) and the plain slot reads the blurred slot's passes.
+/// Red-check: publish the pass times of both rings into one list shared by the
+/// context instead of each ring's own (`GpuTimestamps::publish_stamps`)
+/// and the plain slot reads the blurred slot's passes.
 #[cfg(feature = "testing")]
 #[test]
 fn two_armed_slots_each_read_only_their_own_passes() {

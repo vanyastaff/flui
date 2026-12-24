@@ -263,10 +263,158 @@ fn a_stamp_left_by_an_earlier_frame_is_not_this_frames() {
     ring.read(0, faulted, &resolved(&[(30_000, 30_200)]));
     assert_eq!(read_frame(&mut ring, &[(30_000, 40_200)], &[]), None);
 
-    // Queries nobody read back: the next frame only says what they hold.
-    ring.entries[0].previous = None;
+    // Queries nobody read back: a frame says what its own queries hold, and
+    // a longer one after it has queries still unknown.
+    ring.entries[0].last.forget();
     assert_eq!(read_frame(&mut ring, &[(50_000, 50_200)], &[]), None);
     assert_eq!(read_frame(&mut ring, &[(60_000, 60_200)], &[]), Some(200));
+    assert_eq!(
+        read_frame(&mut ring, &[(70_000, 70_200), (45_000, 70_300)], &[]),
+        None,
+        "the second begin may be the unread frame's"
+    );
+    assert_eq!(
+        read_frame(&mut ring, &[(80_000, 80_200), (80_100, 80_300)], &[]),
+        Some(300)
+    );
+}
+
+/// An entry forgets what its queries hold when the queue may have run a frame
+/// whose stamps nobody reads, and keeps it when the frame never reached the
+/// queue.
+///
+/// Red-check: drop any one `forget` from `claim` or `collect` and its case
+/// still knows every query.
+#[cfg(feature = "testing")]
+#[test]
+fn an_entry_forgets_stamps_that_nobody_read() {
+    let every = 2 * PASS_PAIRS;
+    let mut ring = noop_ring();
+    for (state, case) in [
+        (MAP_FAILED, "a failed mapping"),
+        (MAP_DROPPED, "a dropped callback"),
+    ] {
+        ring.entries[0].last = super::LastStamps::unwritten();
+        ring.entries[0].mapped.store(state, Ordering::Release);
+        ring.entries[0].in_use = Use::Submitted(stamped(1, 0, 1));
+        ring.collect();
+        assert_eq!(ring.entries[0].last.known, 0, "{case}");
+        assert_eq!(ring.entries[0].in_use, Use::Free, "{case}");
+    }
+    for (offered, known) in [(true, 0), (false, every)] {
+        ring.entries[0].last = super::LastStamps::unwritten();
+        ring.entries[0].in_use = Use::Encoded(Stamped {
+            offered,
+            ..stamped(1, 0, 1)
+        });
+        assert_eq!(ring.claim(FrameEpoch::from_raw(2)), Some(0));
+        assert_eq!(
+            ring.entries[0].last.known, known,
+            "an unwound frame, offered to the queue: {offered}"
+        );
+        ring.entries[0].in_use = Use::Free;
+    }
+}
+
+/// A pass tells its entry that it drew, by either draw call and from another
+/// encoder as a scene's worker does; one that only clears does not. A drawn
+/// pass owes its end, so a missing one makes the frame untimed.
+///
+/// Red-check: drop `mark_drawn` from `CountedPass`'s `Drop`, or `drew = true`
+/// from either draw, and the pass counts as a clear.
+#[cfg(feature = "testing")]
+#[test]
+fn a_pass_that_draws_owes_its_end() {
+    let (mut ring, _queue) = noop_ring_and_queue();
+    let device = ring.device.clone();
+    let view = crate::tests::support::create_target(
+        &device,
+        "Drawn Passes",
+        1,
+        1,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    )
+    .1;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "@vertex fn v() -> @builtin(position) vec4f { return vec4f(); }
+             @fragment fn f() -> @location(0) vec4f { return vec4f(); }"
+                .into(),
+        ),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let indices = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 12,
+        usage: wgpu::BufferUsages::INDEX,
+        mapped_at_creation: false,
+    });
+    let desc = wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    };
+
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    let timed = ring
+        .begin(&mut encoder, FrameEpoch::from_raw(1))
+        .expect("a free entry");
+    clear_pass(&mut encoder, &view);
+    {
+        let mut pass = encoder.begin_render_pass(&desc);
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    {
+        let mut pass = encoder.begin_render_pass(&desc);
+        pass.set_pipeline(&pipeline);
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..3, 0, 0..1);
+    }
+    let reserved = encoder.reserve_pass("");
+    let mut worker = crate::device::encoder::FrameEncoder::new(&device, None);
+    {
+        let mut pass = worker.begin_reserved_pass(reserved, &desc);
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    let timed = ring.close_frame(&mut encoder, timed).expect("four passes");
+    let drawn = &ring.entries[timed.0].drawn;
+    assert_eq!(
+        [0, 1, 2, 3].map(|pair| drawn.has(pair)),
+        [false, true, true, true],
+        "a clear, a draw, an indexed draw, a draw on another encoder"
+    );
 }
 
 /// Begins a pass over one texel of `view`, drawing nothing.
@@ -324,7 +472,7 @@ fn a_frame_with_more_passes_than_pairs_has_no_time() {
         let stamps: Vec<(u64, u64)> = (0..PASS_PAIRS as u64)
             .map(|pass| (1_000 + pass, 2_000 + pass))
             .collect();
-        ring.entries[timed.0].previous = Some(vec![0; 2 * PASS_PAIRS].into());
+        ring.entries[timed.0].last = super::LastStamps::unwritten();
         ring.read(timed.0, stamped, &resolved(&stamps));
         assert_eq!(ring.take().is_none(), overflowed, "{passes} passes");
         ring.abandon(timed);
@@ -393,7 +541,7 @@ fn every_pass_of_a_timed_frame_carries_a_pair() {
 /// only ones read.
 ///
 /// Red-check: read the pass scopes of any readback while armed (drop the
-/// `stamped.generation == self.generation` test in `GpuTimestamps::read`)
+/// `stamped.generation == self.generation` test in `publish_stamps`)
 /// and the earlier arm's pass reaches the reader.
 #[cfg(feature = "testing")]
 #[test]
@@ -467,7 +615,7 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
 /// command buffer after the frame's last, and the copy in the one after
 /// that, all of one submission.
 ///
-/// Red-check: drop either `encoder.split()` in `GpuTimestamps::end` and the
+/// Red-check: drop either `encoder.split()` in `resolve_and_copy` and the
 /// resolve shares a buffer with the frame or with the copy.
 #[test]
 fn a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own() {

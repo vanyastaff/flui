@@ -60,7 +60,8 @@ frame's `PassStamps`, lent by the slot's ring, and gives each pass the next pair
 - **A stamp is one the GPU wrote for this frame.** 0 is not, nor is `u64::MAX` (`MTLCounterErrorValue`), nor the value the
   query held at the entry's last readback: `wgpu-hal` resets no query on Metal and Direct3D 12, so a query a driver
   skips keeps an older frame's stamp, and an older begin would make the time several frames long. After values nobody
-  read (a dropped mapping, an unwind past the submission) the entry's next frame publishes nothing.
+  read (a dropped mapping, an unwind past the submission) a frame that writes a query whose value is not known publishes
+  nothing.
 - **The bound** is 128 passes, one query set of `3 × 128 × 2` queries a slot, 6 KiB. A frame with more has no time, and
   the slot says so once: the pass without a pair may be the one that ends last.
 - **A frame that begins no pass** (a presentation that only copies) has no time, and its entry is free at once, with the
@@ -102,7 +103,9 @@ after is not timed. The resolve and the copy keep their own command buffers in t
 
 - `a_frames_time_is_the_span_of_its_stamps`: a table over resolved stamps, with passes side by side, a clear without an
   end, a drawn pass without one, an error stamp and clears alone.
-- `a_stamp_left_by_an_earlier_frame_is_not_this_frames`: an unchanged query, a faulted frame, an entry nobody read.
+- `a_stamp_left_by_an_earlier_frame_is_not_this_frames`: an unchanged query, a faulted frame, an entry nobody read, then a
+  longer frame; `an_entry_forgets_stamps_that_nobody_read`: when that is.
+- `a_pass_that_draws_owes_its_end`: which passes tell the entry that they drew.
 - `every_pass_of_a_timed_frame_carries_a_pair`: over a scene with a blur, a clip mask and a 3D scene the worker records,
   the pairs taken equal `GpuWork::render_passes`, and the frame is timed.
 - `a_frame_with_more_passes_than_pairs_has_no_time` and `a_frame_without_a_pass_gives_its_entry_back`.
