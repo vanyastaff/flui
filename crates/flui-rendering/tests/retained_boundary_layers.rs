@@ -14,6 +14,7 @@ use flui_foundation::geometry::Size;
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderOpacity, RenderRepaintBoundary,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
@@ -33,8 +34,8 @@ fn spec(n: usize) -> TreeNode {
         // NESTED layer rather than one flat picture. Without it a graft that
         // reparented everything onto the boundary's root would produce an
         // identical fingerprint and the equivalence test would have no teeth.
-        let content =
-            box_node(RenderOpacity::new(0.5)).child(box_node(RenderColoredBox::red(10.0, 10.0)));
+        let content = box_node(Mounted::new(RenderOpacity::new(0.5)))
+            .child(box_node(RenderColoredBox::red(10.0, 10.0)));
         let mut boundary = box_node(RenderRepaintBoundary::new()).child(content);
         if i == 0 {
             boundary = boundary.label("first");
@@ -319,7 +320,7 @@ fn mount_opacity_under_boundary(
         box_node(RenderFlex::row())
             .child(
                 box_node(RenderRepaintBoundary::new()).child(
-                    box_node(RenderOpacity::new(opacity))
+                    box_node(Mounted::new(RenderOpacity::new(opacity)))
                         .label("opacity")
                         .child(box_node(PaintCounter(Arc::clone(&painted)))),
                 ),
@@ -340,7 +341,9 @@ fn mount_opacity_under_boundary(
 /// Applies a new opacity through the same seam a widget rebuild uses:
 /// the setter reports an impact, the owner applies it.
 fn set_opacity(owner: &mut PipelineOwner, id: flui_foundation::RenderId, value: f64) {
-    update_render_object::<RenderOpacity>(owner, id, |o| o.set_opacity(value));
+    update_render_object::<Mounted<RenderOpacity>>(owner, id, |o| {
+        o.update(&mut RenderOpacity::new(value))
+    });
 }
 
 /// An alpha change updates the emitted layer without repainting the subtree.
@@ -400,7 +403,7 @@ pub(crate) fn a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update
         &mut owner,
         box_node(RenderFlex::row()).child(
             box_node(RenderRepaintBoundary::new()).child(
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(box_node(PaintCounter(Arc::clone(&painted))).label("content")),
             ),
@@ -469,13 +472,15 @@ fn mount_nested_under_opacity() -> (PipelineOwner, [flui_foundation::RenderId; 5
                     ))))
                     .child(
                         box_node(RenderRepaintBoundary::new()).label("p").child(
-                            box_node(RenderOpacity::new(0.5)).label("opacity").child(
-                                box_node(RenderFlex::column()).label("column").child(
-                                    box_node(RenderRepaintBoundary::new())
-                                        .label("inner")
-                                        .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+                            box_node(Mounted::new(RenderOpacity::new(0.5)))
+                                .label("opacity")
+                                .child(
+                                    box_node(RenderFlex::column()).label("column").child(
+                                        box_node(RenderRepaintBoundary::new())
+                                            .label("inner")
+                                            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+                                    ),
                                 ),
-                            ),
                         ),
                     ),
                 ),

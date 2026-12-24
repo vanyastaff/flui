@@ -32,6 +32,7 @@
 //! - [`StatefulView`] - Views with persistent mutable state
 //! - [`InheritedView`] - Views that provide data to descendants
 //! - [`RenderView`] - Views that create RenderObjects
+//! - [`ConfiguredView`] - Views that say what their render object is configured with
 //! - [`ProxyView`] - Single-child wrapper Views
 //! - [`ParentDataView`] - Views that configure parent data on RenderObjects
 //!
@@ -182,8 +183,8 @@ pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 #[doc(hidden)]
 pub use view::equal as __equal;
 pub use view::{
-    AnimatedView, BoxedElement, BoxedView, ChildViews, ElementBase, ElementDepth, ErrorView,
-    ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
+    AnimatedView, BoxedElement, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth,
+    ErrorView, ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
     IntoElement, IntoView, Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderView, RenderViewState, StatefulRenderView, StatefulView,
     StatelessView, View, ViewExt, ViewState, ViewValue,
@@ -216,10 +217,11 @@ pub mod prelude {
     // the source a widget opens it from, the outcome a callback reports, and
     // the helpers that fix a `let`-bound callback's signature (ADR-0086).
     pub use crate::{
-        AnimatedView, AppLifecycleState, BoxedView, Child, Children, GlobalKey, InheritedView,
-        IntoView, LayoutChangedNotification, Memo, Notification, ObjectKey, ParentDataConfig,
-        ParentDataView, ProxyView, RebuildHandle, RebuildReason, RenderObjectContext,
-        RenderObjectContextError, RenderView, ValueKey, View, ViewExt, ViewState,
+        AnimatedView, AppLifecycleState, BoxedView, Child, Children, ConfiguredView, GlobalKey,
+        InheritedView, IntoView, LayoutChangedNotification, Memo, Notification, ObjectKey,
+        ParentDataConfig, ParentDataView, ProxyView, RebuildHandle, RebuildReason,
+        RenderObjectContext, RenderObjectContextError, RenderView, ValueKey, View, ViewExt,
+        ViewState,
         environment::{GestureArenaScope, GesturePolicy, MediaQuery, MediaQueryData, VsyncScope},
     };
     pub use crate::{

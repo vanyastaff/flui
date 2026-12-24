@@ -48,13 +48,14 @@ use flui_objects::{
     RenderAnimatedInset, RenderAnimatedOpacity, RenderAnimatedSize, RenderClipOval, RenderClipPath,
     RenderClipRRect, RenderClipRect, RenderConstraintsTransformBox, RenderContainer,
     RenderFittedBox, RenderGrid, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
-    RenderPhysicalModel, RenderPhysicalShape, RenderSliverOpacity, RenderStack, RenderWrap,
+    RenderPhysicalModel, RenderPhysicalShape, RenderStack, RenderWrap,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_platform::EventTime;
 use flui_rendering::constraints::{BoxConstraints, SliverGeometry};
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::inspect;
@@ -1192,8 +1193,8 @@ impl LaidOut {
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            if let Some(render) = node.downcast_render_object::<RenderOpacity>() {
-                return render.opacity();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderOpacity>>() {
+                return render.configuration().opacity();
             }
             if let Some(render) = node.downcast_render_object::<RenderAnimatedOpacity>() {
                 return render.opacity();
@@ -1215,7 +1216,7 @@ impl LaidOut {
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            node.downcast_render_object::<RenderOpacity>()
+            node.downcast_render_object::<Mounted<RenderOpacity>>()
                 .expect("render node should be a RenderOpacity");
             node.paint_effects()
                 .opacity
@@ -1226,55 +1227,14 @@ impl LaidOut {
     /// Whether the [`RenderOpacity`] node at `id` suppresses painting its
     /// child entirely (a fully transparent opacity paints nothing). Panics if `id` is not a `RenderOpacity`.
     pub fn opacity_skip_paint(&self, id: RenderId) -> bool {
-        use flui_rendering::traits::RenderBox;
-
         self.pipeline_owner.with(|owner| {
             let node = owner
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            let render = node
-                .downcast_render_object::<RenderOpacity>()
+            node.downcast_render_object::<Mounted<RenderOpacity>>()
                 .expect("render node should be a RenderOpacity");
-            render.skip_paint()
-        })
-    }
-
-    /// The opacity component of the [`RenderSliverOpacity`] node's
-    /// `paint_effects` — the sliver-protocol analog of
-    /// [`opacity_paint_alpha`](Self::opacity_paint_alpha) (same fast-path
-    /// rule: `None` at full opacity or full transparency, `Some(alpha)` for
-    /// a partial blend). Panics if `id` is not a `RenderSliverOpacity`.
-    pub fn sliver_opacity_paint_alpha(&self, id: RenderId) -> Option<f64> {
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            node.downcast_render_object::<RenderSliverOpacity>()
-                .expect("render node should be a RenderSliverOpacity");
-            node.paint_effects()
-                .opacity
-                .map(flui_rendering::traits::PaintOpacity::alpha)
-        })
-    }
-
-    /// Whether the [`RenderSliverOpacity`] node at `id` suppresses painting
-    /// its child entirely — the sliver-protocol analog of
-    /// [`opacity_skip_paint`](Self::opacity_skip_paint). Panics if `id` is
-    /// not a `RenderSliverOpacity`.
-    pub fn sliver_opacity_skip_paint(&self, id: RenderId) -> bool {
-        use flui_rendering::traits::RenderSliver;
-
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            let render = node
-                .downcast_render_object::<RenderSliverOpacity>()
-                .expect("render node should be a RenderSliverOpacity");
-            render.skip_paint()
+            node.skip_paint()
         })
     }
 

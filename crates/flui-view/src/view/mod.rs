@@ -12,11 +12,13 @@
 //! - [`AnimatedView`] - Views that automatically rebuild when animations change
 //! - [`InheritedView`] - Views that provide data to descendants
 //! - [`RenderView`] - Views that create RenderObjects
+//! - [`ConfiguredView`] - Views that say what their render object is configured with
 //! - [`ProxyView`] - Single-child wrapper Views
 //! - [`ParentDataView`] - Views that configure parent data on RenderObjects
 //! - [`ErrorView`] - View displayed when build fails
 
 mod animated;
+mod configured;
 pub mod equal;
 mod error;
 mod inherited;
@@ -33,6 +35,8 @@ mod stateless;
 mod view;
 
 pub use animated::AnimatedView;
+pub use configured::ConfiguredView;
+pub(crate) use configured::Replaced;
 pub use error::{ErrorView, ErrorViewBuilder, FrameworkError};
 // The containment substitute-view factory: `ErrorView`'s own
 // concept, so it lives beside `ErrorView` rather than in `tree::element_tree`.

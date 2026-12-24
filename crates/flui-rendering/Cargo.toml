@@ -70,6 +70,8 @@ serde = { workspace = true, optional = true }
 flui-painting = { workspace = true }
 flui-interaction = { workspace = true }
 flui-foundation = { workspace = true }
+# `#[derive(RenderConfig)]`, re-exported beside its trait.
+flui-macros = { workspace = true }
 flui-layer = { workspace = true }
 flui-semantics = { workspace = true }
 # `decode_semantics_action` takes the adapter's `ActionRequest` as it arrives.

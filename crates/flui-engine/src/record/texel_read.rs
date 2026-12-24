@@ -54,6 +54,8 @@ pub(crate) struct TexelWindow {
     pub(crate) size: [u32; 2],
     pub(crate) first: [u32; 2],
     pub(crate) end: [u32; 2],
+    /// The end of the source's own texels at level zero; those up to `end` repeat them.
+    own_end: [u32; 2],
 }
 
 impl TexelWindow {
@@ -71,6 +73,7 @@ impl TexelWindow {
             size,
             first: [left, top],
             end: [right, bottom],
+            own_end: [right, bottom],
         }
     }
 
@@ -106,18 +109,30 @@ impl TexelWindow {
             size: [x.0, y.0],
             first: [x.1, y.1],
             end: [x.2, y.2],
+            own_end: self.own_end,
         })
     }
 
-    /// Whether this window of some level holds enough texels to stand for `source` of level
-    /// zero: three quarters of the span `source` has there, or two, along both axes. With
-    /// fewer a texel would be stretched over the whole draw.
+    /// This window with the texels up to `end` after it, which repeat its last ones
+    /// (`CachedTexture::texels_held`): a read may take them, and they show nothing new.
+    pub(crate) fn repeated_to(self, end: [u32; 2]) -> Self {
+        Self { end, ..self }
+    }
+
+    /// Whether this window of some level holds enough of `source` of level zero to stand for
+    /// it: three quarters of the span `source` has there, and a whole texel, or two texels, or
+    /// all of it, along both axes. With fewer a texel would be stretched over the whole draw. Repeats are no part
+    /// of the source, nor is the part of a texel they fill.
     fn stands_for(&self, source: &Self) -> bool {
         (0..2).all(|axis| {
-            let span = f64::from(source.end[axis] - source.first[axis])
-                * f64::from(self.size[axis])
-                / f64::from(source.size[axis]);
-            f64::from(self.end[axis] - self.first[axis]) >= (span * 0.75).clamp(1.0, 2.0)
+            let scale = f64::from(self.size[axis]) / f64::from(source.size[axis]);
+            let span = f64::from(source.own_end[axis] - source.first[axis]) * scale;
+            let end = if source.own_end[axis] < source.end[axis] {
+                f64::from(self.end[axis]).min(f64::from(source.own_end[axis]) * scale)
+            } else {
+                f64::from(self.end[axis])
+            };
+            end - f64::from(self.first[axis]) >= (span * 0.75).clamp(1.0, 2.0).min(span)
         })
     }
 
@@ -530,6 +545,7 @@ mod tests {
                         size: [size, 1],
                         first: [first, 0],
                         end: [end, 1],
+                        own_end: [end, 1],
                     };
                     let halved = window.halved().map(|next| (next.first[0], next.end[0]));
                     assert_eq!(

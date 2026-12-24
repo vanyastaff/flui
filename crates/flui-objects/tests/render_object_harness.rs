@@ -26,7 +26,7 @@
 //! | `RenderLayoutBuilder` | `harness_layout_builder_*` | yes | — | — | yes | dry |
 //! | `RenderLimitedBox` | `harness_limited_box_*` | yes | — | — | yes | — |
 //! | `RenderOffstage` | `harness_offstage_*` | yes | yes | — | yes | — |
-//! | `RenderOpacity` | `harness_opacity_*` | yes | — | yes | yes | queries |
+//! | `RenderOpacity` | `harness_opacity_*`, `harness_sliver_opacity_*`, `harness_static_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | box and sliver, queries, compositing, pass-through |
 //! | `RenderVisibility` | `harness_visibility_*` | yes | — | yes | yes | queries |
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
@@ -109,7 +109,6 @@
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
 //! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
-//! | `RenderSliverOpacity` | `harness_sliver_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | compositing, pass-through |
 //! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, pass-through |
 //! | `RenderSliverLayoutBuilder` | `harness_sliver_layout_builder_*`, `harness_sliver_constraints_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | published constraints, pass-through |
 //! | `RenderSliverFractionalPadding` | `harness_sliver_fractional_padding_*` | yes | yes | no | yes | viewport fraction, refused fraction |
@@ -261,6 +260,7 @@ use flui_painting::{
     typography::{TextSpan, TextStyle},
 };
 use flui_rendering::constraints::AxisDirection;
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -407,7 +407,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverVariedExtentList",
     "RenderTreeSliver",
     "RenderSliverOffstage",
-    "RenderSliverOpacity",
     "RenderSliverAnimatedOpacity",
     "RenderSliverLayoutBuilder",
     "RenderSliverFractionalPadding",
@@ -4598,7 +4597,7 @@ fn harness_offstage_hidden_drops_its_semantics_subtree() {
 fn harness_opacity_paints_with_alpha_layer() {
     for alpha in [1e-17, 0.0025, 0.005, 0.5, 1.0 - f64::EPSILON] {
         let run = RenderTester::mount(
-            box_node(RenderOpacity::new(alpha))
+            box_node(Mounted::new(RenderOpacity::new(alpha)))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
         )
         .with_constraints(loose(200.0))
@@ -4612,8 +4611,8 @@ fn harness_opacity_paints_with_alpha_layer() {
 }
 
 fn exercise_static_opacity_updates(sliver: bool) {
+    let render = Mounted::new(RenderOpacity::transparent());
     let opacity = if sliver {
-        let render = RenderSliverOpacity::transparent();
         viewport(
             sliver_node(render)
                 .label("opacity")
@@ -4623,7 +4622,6 @@ fn exercise_static_opacity_updates(sliver: bool) {
                 )),
         )
     } else {
-        let render = RenderOpacity::transparent();
         box_node(RenderFlex::row()).child(
             box_node(render)
                 .label("opacity")
@@ -4635,19 +4633,7 @@ fn exercise_static_opacity_updates(sliver: bool) {
         .run_frame();
     let id = run.id("opacity");
     for value in [1e-17, 0.0025, 0.005, 1.0, 0.0, 0.005, 0.0025] {
-        if sliver {
-            flui_rendering::testing::update_render_object::<RenderSliverOpacity>(
-                run.owner_mut(),
-                id,
-                |render| render.set_opacity(value),
-            );
-        } else {
-            flui_rendering::testing::update_render_object::<RenderOpacity>(
-                run.owner_mut(),
-                id,
-                |render| render.set_opacity(value),
-            );
-        }
+        configure_opacity(&mut run, id, RenderOpacity::new(value));
         run.pump();
         assert_eq!(
             run.paint().opacities(),
@@ -4787,10 +4773,25 @@ fn harness_animated_opacity_semantics_follow_accepted_visibility() {
     }
 }
 
-/// Each static opacity setter reports what its change needs: the flag
+/// The impact of moving a mounted opacity from `(alpha, flag)` to `(alpha, flag)`, with the
+/// configuration it holds afterwards checked against the one it was given.
+fn opacity_change(from: (f64, bool), to: (f64, bool)) -> flui_rendering::RenderUpdateImpact {
+    let of = |(alpha, always)| RenderOpacity::new(alpha).with_always_include_semantics(always);
+    let mut mounted = Mounted::new(of(from));
+    let impact = mounted.update(&mut of(to));
+    let held = mounted.configuration();
+    assert_eq!(
+        (held.opacity(), held.always_include_semantics()),
+        to,
+        "{from:?} -> {to:?} is held"
+    );
+    impact
+}
+
+/// Each static opacity change reports what it needs: the flag
 /// republishes semantics only when it changes what is visited, and an alpha
 /// asks for a paint only when it adds or removes the layer or the subtree.
-fn harness_static_opacity_setters_report_their_exact_impact() {
+fn harness_static_opacity_changes_report_their_exact_impact() {
     use flui_rendering::RenderUpdateImpact as Impact;
     // (alpha, flag before, flag after, impact of the flag change)
     let flag_cases = [
@@ -4801,23 +4802,11 @@ fn harness_static_opacity_setters_report_their_exact_impact() {
         (0.0, true, true, Impact::NONE),
     ];
     for (alpha, before, after, expected) in flag_cases {
-        let mut boxed = RenderOpacity::new(alpha);
-        let _ = boxed.set_always_include_semantics(before);
-        let mut sliver = RenderSliverOpacity::new(alpha);
-        let _ = sliver.set_always_include_semantics(before);
-        let case = format!("alpha={alpha}, flag {before}->{after}");
         assert_eq!(
-            boxed.set_always_include_semantics(after),
+            opacity_change((alpha, before), (alpha, after)),
             expected,
-            "box {case}"
+            "alpha={alpha}, flag {before}->{after}"
         );
-        assert_eq!(
-            sliver.set_always_include_semantics(after),
-            expected,
-            "sliver {case}"
-        );
-        assert_eq!(boxed.always_include_semantics(), after, "box {case}");
-        assert_eq!(sliver.always_include_semantics(), after, "sliver {case}");
     }
     // Between the ends only the layer changes; at 0 there is no subtree and at 1 no layer.
     let layer = Impact::COMPOSITED_LAYER_UPDATE;
@@ -4832,33 +4821,83 @@ fn harness_static_opacity_setters_report_their_exact_impact() {
         (1.0, 0.0, layer | Impact::PAINT | Impact::SEMANTICS),
     ] {
         assert_eq!(
-            RenderOpacity::new(from).set_opacity(to),
+            opacity_change((from, false), (to, false)),
             expected,
-            "box {from}->{to}"
-        );
-        assert_eq!(
-            RenderSliverOpacity::new(from).set_opacity(to),
-            expected,
-            "sliver {from}->{to}"
+            "{from}->{to}"
         );
     }
     // An opacity crossing zero republishes semantics only without the flag.
     for always in [false, true] {
-        let mut boxed = RenderOpacity::new(0.0);
-        let _ = boxed.set_always_include_semantics(always);
-        let mut sliver = RenderSliverOpacity::new(0.0);
-        let _ = sliver.set_always_include_semantics(always);
         assert_eq!(
-            boxed.set_opacity(1.0).needs_semantics_update(),
+            opacity_change((0.0, always), (1.0, always)).needs_semantics_update(),
             !always,
-            "box 0->1, flag={always}"
-        );
-        assert_eq!(
-            sliver.set_opacity(1.0).needs_semantics_update(),
-            !always,
-            "sliver 0->1, flag={always}"
+            "0->1, flag={always}"
         );
     }
+}
+
+/// Every pair of configurations over a hidden, two translucent and an opaque alpha and both
+/// values of the flag: the impact is the alpha's change judged under the flag held before, then
+/// the flag's change judged at the alpha held after.
+///
+/// Fails if one of the 64 changes asks for more or for less.
+fn harness_static_opacity_impact_holds_for_every_pair_of_configurations() {
+    use flui_rendering::RenderUpdateImpact as Impact;
+    const NONE: Impact = Impact::NONE;
+    const SEM: Impact = Impact::SEMANTICS;
+    const LAYER: Impact = Impact::COMPOSITED_LAYER_UPDATE;
+    let repaint = LAYER | Impact::PAINT;
+    let appear = repaint | SEM;
+
+    // (alphas before, alphas after, the impact per (flag before, flag after)):
+    // off to off, off to on, on to off, on to on.
+    let table: [(&[f64], &[f64], [Impact; 4]); 6] = [
+        (&[0.0], &[0.0], [NONE, SEM, SEM, NONE]),
+        (&[0.0], &[0.3, 0.7, 1.0], [appear, appear, repaint, repaint]),
+        (&[0.3, 0.7, 1.0], &[0.0], [appear, appear, appear, repaint]),
+        (&[0.3, 0.7], &[1.0], [repaint; 4]),
+        (&[1.0], &[0.3, 0.7], [repaint; 4]),
+        // A pair of equal alphas in this row asks for nothing.
+        (&[0.3, 0.7], &[0.3, 0.7], [LAYER; 4]),
+    ];
+    let mut checked = 0;
+    for (before, after, impacts) in table {
+        for (&from, &to) in before
+            .iter()
+            .flat_map(|from| after.iter().map(move |to| (from, to)))
+        {
+            let flags = [(false, false), (false, true), (true, false), (true, true)];
+            for ((was, is), changed) in flags.into_iter().zip(impacts) {
+                let expected = if from == to && from > 0.0 {
+                    NONE
+                } else {
+                    changed
+                };
+                assert_eq!(
+                    opacity_change((from, was), (to, is)),
+                    expected,
+                    "({from}, {was}) -> ({to}, {is})"
+                );
+                checked += 1;
+            }
+        }
+    }
+    for (was, is) in [(false, false), (false, true), (true, false), (true, true)] {
+        assert_eq!(
+            opacity_change((1.0, was), (1.0, is)),
+            NONE,
+            "(1, {was}) -> (1, {is})"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 64, "every pair is checked once");
+}
+
+/// Hands the opacity at `id` its next configuration, as an element's update does.
+fn configure_opacity(run: &mut FrameRun, id: flui_foundation::RenderId, mut next: RenderOpacity) {
+    update_render_object::<Mounted<RenderOpacity>>(run.owner_mut(), id, |held| {
+        held.update(&mut next)
+    });
 }
 
 fn harness_static_opacity_visibility_controls_semantics_and_actions() {
@@ -4876,17 +4915,15 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
             )
             .label("content")
             .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("leaf"));
+            let at = |alpha| RenderOpacity::new(alpha).with_always_include_semantics(always);
+            let opacity = Mounted::new(at(0.0));
             let spec = if sliver {
-                let mut opacity = RenderSliverOpacity::new(0.0);
-                let _ = opacity.set_always_include_semantics(always);
                 viewport(
                     sliver_node(opacity)
                         .label("opacity")
                         .child(sliver_node(RenderSliverToBoxAdapter::new()).child(child)),
                 )
             } else {
-                let mut opacity = RenderOpacity::new(0.0);
-                let _ = opacity.set_always_include_semantics(always);
                 box_node(opacity).label("opacity").child(child)
             };
             let mut run = RenderTester::mount(spec)
@@ -4896,19 +4933,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
             let target = AccessibilityNodeId::from(run.id("content"));
             for alpha in [0.0, 0.0025, 1.0, 0.0, 0.5, 0.0] {
                 let id = run.id("opacity");
-                if sliver {
-                    flui_rendering::testing::update_render_object::<RenderSliverOpacity>(
-                        run.owner_mut(),
-                        id,
-                        |object| object.set_opacity(alpha),
-                    );
-                } else {
-                    flui_rendering::testing::update_render_object::<RenderOpacity>(
-                        run.owner_mut(),
-                        id,
-                        |object| object.set_opacity(alpha),
-                    );
-                }
+                configure_opacity(&mut run, id, at(alpha));
                 run.pump();
                 let owner = run.owner().semantics_owner().unwrap();
                 let included = owner
@@ -11994,7 +12019,7 @@ fn harness_sliver_offstage_hidden_reports_zero_geometry() {
 fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
     for alpha in [0.0, 1e-17, 0.0025, 0.005, 0.5, 1.0 - f64::EPSILON, 1.0] {
         let run = RenderTester::mount(viewport(
-            sliver_node(RenderSliverOpacity::new(alpha))
+            sliver_node(Mounted::new(RenderOpacity::new(alpha)))
                 .label("opacity")
                 .child(fixed_extent_list(
                     30.0,
@@ -13101,7 +13126,7 @@ fn harness_deep_proxy_nesting_preserves_live_baselines() {
         alphabetic_offset: Some(40.0),
     });
     for _ in 0..80 {
-        child = box_node(RenderOpacity::opaque()).child(child);
+        child = box_node(Mounted::new(RenderOpacity::opaque())).child(child);
     }
     let run = RenderTester::mount(
         box_node(
@@ -18246,8 +18271,12 @@ fn family_semantics() {
                 harness_static_opacity_visibility_controls_semantics_and_actions,
             ),
             (
-                "static_opacity_setters_report_their_exact_impact",
-                harness_static_opacity_setters_report_their_exact_impact,
+                "static_opacity_changes_report_their_exact_impact",
+                harness_static_opacity_changes_report_their_exact_impact,
+            ),
+            (
+                "static_opacity_impact_holds_for_every_pair_of_configurations",
+                harness_static_opacity_impact_holds_for_every_pair_of_configurations,
             ),
             (
                 "sliver_offstage_removes_hidden_semantics_and_stale_actions",

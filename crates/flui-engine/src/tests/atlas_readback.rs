@@ -284,7 +284,10 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         .expect("pack 64x64 cyan neighbor into 2D atlas");
     let upgraded_1x1 = painter
         .texture_cache_mut()
-        .load_image_with_options(&red_1x1, true)
+        .load_admitted(
+            TextureKey::as_given(&red_1x1, true),
+            &mut crate::resources::memory::MemoryLedger::default(),
+        )
         .expect("standalone 1x1 for 3D material");
     assert!(
         !upgraded_1x1.is_atlas_entry()

@@ -65,7 +65,7 @@ pub struct RenderLayoutBuilder {
     /// Shared with the element registered under this node's `RenderId`.
     cell: Rc<LayoutConstraintsCell>,
     /// Tracked in `perform_layout` because `BoxHitTestContext` exposes no
-    /// child count — the same reason `RenderOpacity` carries this flag.
+    /// child count, the same reason `RenderVisibility` carries this flag.
     has_child: bool,
 }
 

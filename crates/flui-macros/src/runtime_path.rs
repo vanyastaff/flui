@@ -12,6 +12,7 @@ pub(crate) enum Runtime {
     /// `flui-foundation`'s `geometry` module, which the facade and the SDK
     /// re-export under the same name.
     Geometry,
+    Rendering,
     Animation,
     Widgets,
     App,
@@ -33,6 +34,7 @@ impl Runtime {
             Self::View => ("flui-view", "view"),
             Self::Foundation => ("flui-foundation", "foundation"),
             Self::Geometry => ("flui-foundation", "geometry"),
+            Self::Rendering => ("flui-rendering", "rendering"),
             Self::Animation => ("flui-animation", "animation"),
             Self::Widgets => ("flui-widgets", "widgets"),
             Self::App => ("flui-app", "app"),

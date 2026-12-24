@@ -16,6 +16,8 @@
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the pipelines a process builds at its start)
 - **Revised:** 2026-12-23 (§6, and with it §1, §3, §4, Consequences and Confirmation: the image shader reads
   its image through the sampler too, where it weighed its texels one by one)
+- **Revised:** 2026-12-24 (§7, and with it §2, §6, Consequences and Confirmation: small images drawn at
+  `Medium` and `High` share an atlas page that has their levels, where each took a texture of its own)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
   `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
@@ -107,8 +109,9 @@ pixel and every picture is still the one the walk draws.
   level the first and the last texel centre a point may take.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
-  least three quarters of the source's span there, or two texels, along both axes: with fewer, one texel
-  would be stretched over the whole draw.
+  least three quarters of the source's span there and a whole texel, or two texels, or all of the source,
+  along both axes: with fewer, one texel would be stretched over the whole draw. The texels that repeat an
+  edge (§7) may be read and do not count.
 - Two reads are outside that rule: the levels of a `KTX2` image, whose author's filter may have reached
   past the crop, and a gain map, which is interpolated at the texel's place by a bilinear read of its
   own.
@@ -148,7 +151,7 @@ pixel and every picture is still the one the walk draws.
 ### §6. The image shader
 
 - `Shader::Image` asks for `TextureKey::standalone`: the draw's premultiplied entry, never packed into
-  the atlas. An image whose own draw is not packed either (a large one, one with a chain or a range)
+  the atlas. An image whose own draw is not packed either (a large one or one with a range)
   serves both from one texture.
 - The sampler tiles. `samplers::Tiling` gives each axis its tile mode as a hardware address mode
   (`ClampToEdge`, `Repeat`, `MirrorRepeat`), so a tile's last texel is interpolated with the first of the
@@ -172,6 +175,31 @@ pixel and every picture is still the one the walk draws.
   both ways (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot has no chain
   and applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
 
+### §7. Small images share a page that has levels
+
+- A premultiplied or opaque `RGBA8` image of at most 256 texels a side that a draw reads at `Medium` or
+  `High` is packed into an atlas page of five levels (`PageLevels::Five`), so different pictures drawn
+  small are one call. One read at `None` or `Low` is packed into a page of one level: those qualities are
+  the default, and pay nothing for the levels.
+- An image takes whole cells of 16 texels, so each of its levels starts and ends on a whole texel of the
+  page. The texels of its cells past its own edge repeat it, at every level. A page of levels has no
+  gutter: each level is read at the clamp of §2, inside the cells.
+- The CPU averages the levels as the image is packed (`PackedLevels`), at most 87 296 texels, and writes
+  them with the page's other uploads. A chain on the GPU is a pass a level of each image.
+- A level is the mean of two by two of the one before, and an odd last texel is its own mean. The
+  downsampler of a texture of its own stretches the next level over an odd side in place of that. Against
+  the mean of the texels under each pixel, whole images of 33, 47 and 101 texels shown at a half to a fifth
+  come out at least 15 % nearer from a page
+  (`an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own`).
+- The first page of levels is 1024 texels a side, 5.6 MB, and each one after it 2048. Four pages of each
+  kind are kept; an image past them has a texture and a chain of its own.
+- An image shown at under a thirty-second of its size is read from the last level and aliases: it is then
+  at most eight pixels.
+- Rejected: the levels as rectangles of one page of one level, which the instance would need a second map
+  for; levels on every page, which charges a third more memory and whole cells to applications that draw
+  at `Low` alone; and gutters as wide as the last level's reach, which take 16 texels on each side of an
+  icon.
+
 ### Consequences
 
 - **Good:** an image of bytes costs one fetch a pixel at `None`, `Low` and an unscaled `Medium` or `High`,
@@ -179,6 +207,7 @@ pixel and every picture is still the one the walk draws.
   other takes up to four points, so at most eight fetches where the shader loaded thirty-two texels.
 - **Good:** a crop is exact at every level the engine generates and an image at its own size is its own
   texels.
+- **Good:** different small images at `Medium` or `High` share a call, a texture and its binding (§7).
 - **Good:** a filtered image and its filter layer agree, and the filter runs once a pixel.
 - **Good:** a photograph with a gain map is read as any other, with one fetch of its map a point and the
   gain's arithmetic once a pixel.
@@ -194,6 +223,8 @@ pixel and every picture is still the one the walk draws.
 - **Bad:** an image drawn both by an image draw and by a fragment program or a 3D material holds two
   textures, even where every texel is opaque: the key is made before the bytes are read. So does a small
   one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.
+- **Bad:** a small image drawn both at `Low` and at `Medium` is on a page of each kind, and the first small
+  image at `Medium` takes a page of 5.6 MB.
 - **Bad:** a block-compressed photograph in `BC3`, `BC7`, `ETC2` RGBA or `ASTC` is walked though it is
   opaque.
 - **Bad:** a gain between two texels is the gain of their mean and not the mean of their gains: an edge
@@ -226,6 +257,7 @@ pixel and every picture is still the one the walk draws.
   - `subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed` and
     `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`
     (`painter/tests/image_sampling.rs`);
+  - the tests of `painter/tests/packed_levels.rs` and of `resources/atlas/page_levels.rs` for §7;
   - `a_filtered_image_is_what_the_filter_layer_over_it_draws` (`tests/mode_filter_readback.rs`);
   - the unit tests of `record/texel_read.rs`, which read the level, the share, the points and the
     clamps of a draw, and hold the constants the host packs a read with to the shader's;

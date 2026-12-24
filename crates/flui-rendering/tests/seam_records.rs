@@ -17,6 +17,7 @@ use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRe
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
@@ -244,7 +245,7 @@ fn the_paint_record_names_boundaries_and_runs_by_their_lines() {
             box_node(RenderFlex::column())
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)))
                 .child(
-                    box_node(RenderOpacity::new(0.5)).child(
+                    box_node(Mounted::new(RenderOpacity::new(0.5))).child(
                         box_node(RenderRepaintBoundary::new())
                             .child(box_node(RenderColoredBox::red(6.0, 6.0))),
                     ),

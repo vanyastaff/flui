@@ -17,6 +17,7 @@ use flui_objects::{
     RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
     RenderPaintAnchor, RenderRepaintBoundary, RenderSizedBox,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext, PaintAnchor, PaintContext},
@@ -548,7 +549,7 @@ fn generate(seed: u64, alphas: &[f64]) -> Spec {
                     let k = self.opacities;
                     self.opacities += 1;
                     let alpha = self.alphas.get(k).copied().unwrap_or(0.5);
-                    box_node(RenderOpacity::new(alpha))
+                    box_node(Mounted::new(RenderOpacity::new(alpha)))
                         .label(leak(format!("o{k}")))
                         .child(self.node(depth - 1))
                 }
@@ -618,9 +619,11 @@ fn retained_frames_match_a_full_repaint_over_random_trees_and_marks() {
             if opacities > 0 && step % 2 == 1 {
                 let k = rng.next(opacities);
                 alphas[k] = if alphas[k] > 0.4 { 0.3 } else { 0.7 };
-                update_render_object::<RenderOpacity>(&mut owner, id(format!("o{k}")), |o| {
-                    o.set_opacity(alphas[k])
-                });
+                update_render_object::<Mounted<RenderOpacity>>(
+                    &mut owner,
+                    id(format!("o{k}")),
+                    |o| o.update(&mut RenderOpacity::new(alphas[k])),
+                );
             }
             let retained = frame(&mut scene, &mut owner);
 
@@ -704,7 +707,7 @@ fn a_layer_update_under_the_root_boundary_patches_the_retained_root() {
     let tally = PaintTally::new();
     let build = |alpha: f64| {
         box_node(RenderRepaintBoundary::new()).child(
-            box_node(RenderOpacity::new(alpha))
+            box_node(Mounted::new(RenderOpacity::new(alpha)))
                 .label("opacity")
                 .child(box_node(tally.clone())),
         )
@@ -715,7 +718,9 @@ fn a_layer_update_under_the_root_boundary_patches_the_retained_root() {
     let _ = frame(&mut scene, &mut owner);
     let painted = tally.paints();
 
-    update_render_object::<RenderOpacity>(&mut owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     let patched = frame(&mut scene, &mut owner);
 
     assert_eq!(

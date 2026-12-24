@@ -25,6 +25,7 @@ use flui_painting::styling::{Color, LinearGradient, linear_to_srgb};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui_painting::{TextConstraints, TextPainter};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, ContrastUnknown, TextContrast};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     PipelineOwner, RenderResult, TextContextHandle,
     constraints::BoxConstraints,
@@ -575,7 +576,7 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a text under a half opacity layer",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderOpacity::new(0.5)).child(leaf(write_black)),
+                box_node(Mounted::new(RenderOpacity::new(0.5))).child(leaf(write_black)),
                 nothing,
             ),
             unresolved,
@@ -584,7 +585,8 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a fill under a half opacity layer, behind the text",
             around(
                 nothing,
-                box_node(RenderOpacity::new(0.5)).child(leaf(move |ctx| fill(ctx, white))),
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
+                    .child(leaf(move |ctx| fill(ctx, white))),
                 write_black,
             ),
             unresolved,

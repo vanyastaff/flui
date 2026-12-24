@@ -64,7 +64,7 @@ Four effects have no producer, and the pipeline answers for them in several plac
 | `ColorFilterLayer` and `ImageFilterLayer` exist and the engine lowers both, and no render object pushes either | `enter_layer` (`crates/flui-engine/src/layers/dispatcher/layer_scope.rs`) |
 | `OpacityLayer` carries a blend mode and the engine composites the group with that mode in one step, and only tests build one. The effect lowering and the scope lowering both drop the mode | `OpacityLayer::with_blend` (`crates/flui-layer/src/layer/opacity.rs`), `push_opacity_blend` (`crates/flui-engine/src/layers/dispatcher/state_stack.rs`), `own_effect_layers` and `scope_layer` (`effect_layers.rs`) |
 | The scene's `OpacityLayer` cannot ask for an isolated group at alpha 1. The engine has a flag for one, set after the layer is saved, by the shader mask alone | `force_current_layer_isolation` (`crates/flui-engine/src/layers/compositor.rs`), `crates/flui-engine/src/painter/shader_mask.rs` |
-| Whether a group's composite changes nothing is tested by each of its readers, in expressions that differ | `PaintContext::with_opacity` (the alpha alone), `opacity_is_identity` (`layer_scope.rs`), `composites` (`compositor.rs`), the contrast audit (`crates/flui-rendering/src/audit/backdrop.rs`), `RenderOpacity::paint_effects` and its sliver twin (`crates/flui-objects/src/proxy/opacity.rs`), `PaintedChild::keeps_plain_order`, `OpacityLayer::is_opaque` |
+| Whether a group's composite changes nothing is tested by each of its readers, in expressions that differ | `PaintContext::with_opacity` (the alpha alone), `opacity_is_identity` (`layer_scope.rs`), `composites` (`compositor.rs`), the contrast audit (`crates/flui-rendering/src/audit/backdrop.rs`), the `effects` and `skip_paint` hooks of `RenderOpacity` (`crates/flui-objects/src/proxy/opacity.rs`), `PaintedChild::keeps_plain_order`, `OpacityLayer::is_opaque` |
 | An alpha that is not a number hides the subtree in one constructor and shows it in the other | `PaintOpacity::new` (0), `unit_alpha` (`crates/flui-layer/src/layer.rs`, 1) |
 | `ShaderMaskLayer` masks by a shader. Nothing masks one widget by another | `crates/flui-layer/src/layer/shader_mask.rs` |
 | Each effect layer opens a saved layer of its own. A saved layer takes an alpha, a blend mode and a chain of colour filters together, or one image filter at alpha 1 and source-over | `enter_layer`, `LayerFilters` and `save_layer_with_image_filter` (`crates/flui-engine/src/painter/layer.rs`) |
@@ -401,7 +401,7 @@ becomes:
 | `composites` (`compositor.rs`), and through it `save_layer_impl` and `pop_layer` | takes the `GroupComposite` |
 | The contrast audit's `alpha() >= 1.0 && blend() == SrcOver` (`audit/backdrop.rs`) | `!composite.draws_as_recorded()` marks the group's children unresolved. An isolated group at alpha 1 and source-over marks nothing: its target is composited as drawn, so text in it has the backdrop it would have without the group. A group whose composite reaches past its content also pushes `UnresolvedEffect` over all its clips allow: text in a mask's content (§4) is not checked, since the mask's group changes it after it is drawn; under any other mode the marks of what the group draws say where |
 | `Layer`'s `Inspect` prints an opacity layer's `alpha`, `blend` and `offset` (`crates/flui-layer/src/inspect.rs`) | prints `isolated` beside them, so two trees that differ in an isolation do not print alike |
-| `RenderOpacity::paint_effects` and `skip_paint`, and their sliver twins, compare the alpha with 0 and 1 | `is_identity()` and `is_hidden()` of the composite they would state |
+| The `effects` and `skip_paint` hooks of `RenderOpacity` compare the alpha with 0 and 1 | `is_identity()` and `is_hidden()` of the composite they would state |
 | `PaintedChild` records a scope's `alpha()` (`paint.rs`), and `presented_nodes` multiplies a node's own `alpha()` | `shown_alpha()` in both |
 | `OpacityLayer::is_opaque`, with no caller outside its documentation | deleted |
 | `own_effect_layers` and `scope_layer` build `OpacityLayer::with_offset(alpha, …)` and drop the mode | `OpacityLayer::group(opacity.composite(), …)` |
@@ -420,7 +420,7 @@ transparent source and no filter of it colours transparent pixels (`RestoreOutco
 the node is painted and states the field. A producer chooses what it states at an end:
 
 - `RenderOpacity` states no field at alpha 1 and is skipped at alpha 0. A crossing of either end
-  is a `PAINT`, which its setter reports today (`set_opacity`). This record does not change it.
+  is a `PAINT`, which its configuration reports today (`Fade::change`). This record does not change it.
 - `RenderBlendGroup` states its composite at every alpha and mode. A change of the alpha or
   the mode is `COMPOSITED_LAYER_UPDATE`, except a change into or out of `is_hidden()`, which is
   a `PAINT`: a skipped node recorded nothing to patch.

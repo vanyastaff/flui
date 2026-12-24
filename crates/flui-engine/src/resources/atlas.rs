@@ -3,17 +3,21 @@
 //! assets, and sprite sheets up to [`ATLAS_MAX_DIMENSION`] per axis.
 //!
 //! Unlike an append-only shelf cursor, `etagere::AtlasAllocator` supports O(1)
-//! individual slot deallocation and coalescing when an entry is evicted, while
-//! preserving a 1-texel transparent [`GUTTER`] on all four sides of every
-//! packed image so bilinear sampling never bleeds across neighbours or stale
-//! evicted pixels.
+//! individual slot deallocation and coalescing when an entry is evicted. A page
+//! of one level keeps a 1-texel transparent [`GUTTER`] on all four sides of every
+//! image; a page of levels gives each image whole cells, filled with its own
+//! texels, and each read is clamped inside them ([`PageLevels`]).
 
 use std::num::NonZeroU64;
 
-use etagere::{AllocId, AtlasAllocator, size2};
+use etagere::{AllocId, AllocatorOptions, AtlasAllocator, DEFAULT_OPTIONS, size2};
 use flui_foundation::IdMint;
 
+mod page_levels;
+
 use super::generation::PageGeneration;
+use page_levels::PackedLevels;
+pub(crate) use page_levels::{PageLevels, whole_cells};
 use rustc_hash::FxHashMap;
 use wgpu::{
     Device, Extent3d, Queue, Texture, TextureDescriptor, TextureDimension, TextureFormat,
@@ -71,8 +75,12 @@ pub(crate) const ATLAS_MAX_DIMENSION: u32 = 256;
 /// Default atlas page size (`2048x2048`).
 pub(crate) const ATLAS_DEFAULT_SIZE: u32 = 2048;
 
+/// Side of the first page of the images drawn with levels: a quarter of the memory of the
+/// pages after it, for an application that draws a few.
+pub(crate) const ATLAS_FIRST_LEVELS_SIZE: u32 = 1024;
+
 /// Transparent padding, in pixels, reserved on every side (left, right, top,
-/// and bottom) of every packed entry.
+/// and bottom) of every entry of a page of one level.
 pub(crate) const GUTTER: u32 = 1;
 
 /// Returns `true` when the given image dimensions fit inside an atlas page.
@@ -86,12 +94,13 @@ pub(crate) fn fits_in_atlas(width: u32, height: u32) -> bool {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AtlasImageId(NonZeroU64);
 
-/// One `2048x2048` dynamic atlas page backed by `etagere::AtlasAllocator`.
+/// One dynamic atlas page backed by `etagere::AtlasAllocator`.
 pub(crate) struct TextureAtlas {
     texture: Texture,
     view: wgpu::TextureView,
     width: u32,
     height: u32,
+    levels: PageLevels,
     allocator: AtlasAllocator,
     entries: FxHashMap<AtlasImageId, AtlasEntry>,
     image_ids: IdMint<NonZeroU64>,
@@ -106,6 +115,7 @@ impl TextureAtlas {
         width: u32,
         height: u32,
         format: TextureFormat,
+        levels: PageLevels,
         generation: PageGeneration,
     ) -> Self {
         let texture = device.create_texture(&TextureDescriptor {
@@ -115,7 +125,7 @@ impl TextureAtlas {
                 height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: levels.count(),
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
@@ -124,13 +134,24 @@ impl TextureAtlas {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let cell = match levels {
+            PageLevels::One => 1,
+            PageLevels::Five => whole_cells(1) as i32,
+        };
 
         Self {
             texture,
             view,
             width,
             height,
-            allocator: AtlasAllocator::new(size2(width as i32, height as i32)),
+            levels,
+            allocator: AtlasAllocator::with_options(
+                size2(width as i32, height as i32),
+                &AllocatorOptions {
+                    alignment: size2(cell, cell),
+                    ..DEFAULT_OPTIONS
+                },
+            ),
             entries: FxHashMap::default(),
             image_ids: IdMint::new(),
             generation,
@@ -142,22 +163,28 @@ impl TextureAtlas {
         self.generation
     }
 
-    /// Allocates space (`width + 2 * GUTTER`, `height + 2 * GUTTER`) for an
-    /// image, returning `(image_id, rect)` with `rect` inset by [`GUTTER`] on
-    /// every side.
+    /// Allocates space for an image, returning `(image_id, rect)` with `rect` the image's own
+    /// texels: inset by [`GUTTER`] on every side on a page of one level, at the start of whole
+    /// cells on a page of levels.
     pub(crate) fn allocate(
         &mut self,
         width: u32,
         height: u32,
     ) -> Option<(AtlasImageId, AtlasRect)> {
-        let pad = GUTTER.saturating_mul(2);
-        let footprint_w = i32::try_from(width.saturating_add(pad)).ok()?;
-        let footprint_h = i32::try_from(height.saturating_add(pad)).ok()?;
-        let alloc = self.allocator.allocate(size2(footprint_w, footprint_h))?;
+        let (inset, taken) = match self.levels {
+            PageLevels::One => (
+                GUTTER,
+                [width, height].map(|side| side.saturating_add(2 * GUTTER)),
+            ),
+            PageLevels::Five => (0, [whole_cells(width), whole_cells(height)]),
+        };
+        let taken_w = i32::try_from(taken[0]).ok()?;
+        let taken_h = i32::try_from(taken[1]).ok()?;
+        let alloc = self.allocator.allocate(size2(taken_w, taken_h))?;
         let min_x = u32::try_from(alloc.rectangle.min.x).ok()?;
         let min_y = u32::try_from(alloc.rectangle.min.y).ok()?;
-        if min_x.saturating_add(width).saturating_add(pad) > self.width
-            || min_y.saturating_add(height).saturating_add(pad) > self.height
+        if min_x.saturating_add(taken[0]) > self.width
+            || min_y.saturating_add(taken[1]) > self.height
         {
             self.allocator.deallocate(alloc.id);
             return None;
@@ -167,7 +194,7 @@ impl TextureAtlas {
             return None;
         };
 
-        let rect = AtlasRect::new(min_x + GUTTER, min_y + GUTTER, width, height);
+        let rect = AtlasRect::new(min_x + inset, min_y + inset, width, height);
         let image_id = AtlasImageId(raw_id);
         self.entries.insert(
             image_id,
@@ -196,52 +223,71 @@ impl TextureAtlas {
         true
     }
 
-    /// Uploads `RGBA8` pixels with a zeroed [`GUTTER`]-texel transparent border
-    /// on all four sides in one `queue.write_texture` call.
+    /// Uploads the `RGBA8` texels of `image_id`: on a page of one level with a zeroed
+    /// [`GUTTER`]-texel border on all four sides, on a page of levels every level of whole
+    /// cells ([`PackedLevels`]).
     pub(crate) fn upload_image(&self, queue: &Queue, image_id: AtlasImageId, data: &[u8]) {
         let Some(entry) = self.entries.get(&image_id) else {
             return;
         };
         let rect = entry.rect;
-        let pad = GUTTER * 2;
-        let padded_w = rect.width + pad;
-        let padded_h = rect.height + pad;
-        let src_row_bytes = (rect.width as usize) * 4;
-        let dst_row_bytes = (padded_w as usize) * 4;
-        let x_off = (GUTTER as usize) * 4;
-
-        let mut padded = vec![0u8; dst_row_bytes * (padded_h as usize)];
-        for row in 0..(rect.height as usize) {
-            let src_start = row * src_row_bytes;
-            let dst_start = (row + GUTTER as usize) * dst_row_bytes + x_off;
-            if let Some(src_slice) = data.get(src_start..src_start + src_row_bytes) {
-                padded[dst_start..dst_start + src_row_bytes].copy_from_slice(src_slice);
+        match self.levels {
+            PageLevels::One => {
+                let pad = GUTTER * 2;
+                let size = [rect.width + pad, rect.height + pad];
+                let padded = with_gutter(data, rect);
+                self.write_level(queue, 0, [rect.x - GUTTER, rect.y - GUTTER], size, &padded);
+            }
+            PageLevels::Five => {
+                let mut level = PackedLevels::new(data, rect.width, rect.height);
+                for index in 0..self.levels.count() {
+                    if index > 0 {
+                        level = level.halved();
+                    }
+                    let origin = [rect.x >> index, rect.y >> index];
+                    self.write_level(queue, index, origin, level.size(), level.texels());
+                }
             }
         }
+    }
 
+    fn write_level(
+        &self,
+        queue: &Queue,
+        mip_level: u32,
+        [x, y]: [u32; 2],
+        [width, height]: [u32; 2],
+        texels: &[u8],
+    ) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: rect.x - GUTTER,
-                    y: rect.y - GUTTER,
-                    z: 0,
-                },
+                mip_level,
+                origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &padded,
+            texels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(padded_w * 4),
-                rows_per_image: Some(padded_h),
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
             },
             Extent3d {
-                width: padded_w,
-                height: padded_h,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
+    }
+
+    /// The levels this page holds of each of its images.
+    pub(crate) const fn levels(&self) -> PageLevels {
+        self.levels
+    }
+
+    /// The bytes of the page's texture.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.levels.page_bytes(self.width, self.height)
     }
 
     #[must_use]
@@ -265,6 +311,22 @@ impl TextureAtlas {
     }
 }
 
+/// The texels of `rect`'s image with a transparent border of [`GUTTER`] texels.
+fn with_gutter(data: &[u8], rect: AtlasRect) -> Vec<u8> {
+    let own_row = (rect.width as usize) * 4;
+    let row_bytes = ((rect.width + 2 * GUTTER) as usize) * 4;
+    let left = (GUTTER as usize) * 4;
+    let mut padded = vec![0u8; row_bytes * ((rect.height + 2 * GUTTER) as usize)];
+    for (row, own) in padded
+        .chunks_exact_mut(row_bytes)
+        .skip(GUTTER as usize)
+        .zip(data.chunks_exact(own_row))
+    {
+        row[left..left + own_row].copy_from_slice(own);
+    }
+    padded
+}
+
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
@@ -275,7 +337,14 @@ mod tests {
         let generation = crate::resources::generation::GenerationMint::default()
             .next_page()
             .expect("a fresh mint");
-        let mut atlas = TextureAtlas::new(&device, 64, 64, TextureFormat::Rgba8Unorm, generation);
+        let mut atlas = TextureAtlas::new(
+            &device,
+            64,
+            64,
+            TextureFormat::Rgba8Unorm,
+            PageLevels::One,
+            generation,
+        );
 
         let (_id_a, a) = atlas.allocate(16, 16).expect("first allocation fits");
         let (_id_b, b) = atlas.allocate(16, 16).expect("second allocation fits");
