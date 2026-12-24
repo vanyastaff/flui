@@ -870,11 +870,12 @@ impl FramePainter {
         } else {
             Some(FillRoute::Tiles)
         };
+        let policy = self.replay.edge_policy();
         let (fills, triangles_uploaded) = self.batcher.settle_fills(
             &mut items,
             route,
             self.size,
-            self.replay.edge_policy(),
+            &|reached, size| policy.price(reached, size),
             &self.device,
             &mut self.resources.memory,
         );

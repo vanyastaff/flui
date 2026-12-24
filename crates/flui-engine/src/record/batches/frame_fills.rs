@@ -18,8 +18,8 @@ use crate::{
         command_ir::{DrawItem, DrawSegment},
         ink::PixelBox,
         path_cache::RESIDENT_MESH_VERTICES,
+        stage_geometry::tight_attachment_bounds,
     },
-    replay::{GpuReplay, edge_rects::EdgePolicy},
     resources::{generation::Generation, memory::MemoryLedger, recency::EntryId},
 };
 
@@ -44,6 +44,10 @@ pub(crate) enum FillRoute {
     /// From triangles, at four samples.
     Triangles,
 }
+
+/// What a four-sample pass costs, in pixels, by the box its edges lie in and the
+/// size of its target.
+pub(crate) type PassPrice<'a> = &'a dyn Fn(PixelBox, (u32, u32)) -> f64;
 
 /// The fills of one target, whose first pixel is at `origin` in the pixels its
 /// draws are recorded in: what their tiles cost, and where they lie.
@@ -73,11 +77,11 @@ impl Fills {
     }
 
     /// The pieces that cost what the four-sample pass of these fills would.
-    fn pass_in_pieces(&self, policy: EdgePolicy) -> f64 {
+    fn pass_in_pieces(&self, price: PassPrice<'_>) -> f64 {
         let reached = self
             .reached
             .offset(-self.origin.x as f32, -self.origin.y as f32);
-        policy.price(reached, self.size) / PIXELS_A_PIECE
+        price(reached, self.size) / PIXELS_A_PIECE
     }
 }
 
@@ -91,7 +95,7 @@ struct Costs {
 impl DrawBatcher {
     /// Leaves the fills of `items` as tiles, or has them drawn from triangles:
     /// by `route` where the caller names one, else by what costs less for a
-    /// frame of `size` pixels whose passes are priced by `policy`. Answers which,
+    /// frame of `size` pixels whose four-sample passes cost `price`. Answers which,
     /// and the bytes uploaded for it.
     ///
     /// Runs once the frame is recorded and before its runs are joined, so that
@@ -103,11 +107,11 @@ impl DrawBatcher {
         items: &mut [DrawItem],
         route: Option<FillRoute>,
         size: (u32, u32),
-        policy: EdgePolicy,
+        price: PassPrice<'_>,
         device: &wgpu::Device,
         ledger: &mut MemoryLedger,
     ) -> (FillRoute, u64) {
-        match route.unwrap_or_else(|| self.cheaper_route(items, size, policy)) {
+        match route.unwrap_or_else(|| self.cheaper_route(items, size, price)) {
             FillRoute::Tiles => (FillRoute::Tiles, 0),
             FillRoute::Triangles => self.draw_fills_from_triangles(items, device, ledger),
         }
@@ -117,11 +121,11 @@ impl DrawBatcher {
         &self,
         items: &mut [DrawItem],
         size: (u32, u32),
-        policy: EdgePolicy,
+        price: PassPrice<'_>,
     ) -> FillRoute {
         let mut costs = Costs::default();
         let root = Fills::on(AttachmentOrigin::ROOT, size);
-        self.weigh_target(items, None, root, policy, &mut costs);
+        self.weigh_target(items, None, root, price, &mut costs);
         if costs.tiles > costs.passes.max(PIECES_AT_LEAST) {
             FillRoute::Triangles
         } else {
@@ -138,7 +142,7 @@ impl DrawBatcher {
         items: &mut [DrawItem],
         last: Option<&DrawSegment>,
         mut fills: Fills,
-        policy: EdgePolicy,
+        price: PassPrice<'_>,
         costs: &mut Costs,
     ) {
         for item in items {
@@ -146,24 +150,24 @@ impl DrawBatcher {
                 DrawItem::Segment(segment) => self.weigh_segment(segment, &mut fills),
                 DrawItem::OpacityLayer(layer) => {
                     let Some((origin, size)) =
-                        GpuReplay::tight_attachment_bounds(layer.bounds, fills.origin, fills.size)
+                        tight_attachment_bounds(layer.bounds, fills.origin, fills.size)
                     else {
                         continue;
                     };
                     let last = Some(&*layer.final_segment);
                     let target = Fills::on(origin, size);
-                    self.weigh_target(&mut layer.items, last, target, policy, costs);
+                    self.weigh_target(&mut layer.items, last, target, price, costs);
                 }
                 DrawItem::Filter(op) => {
                     let target = Fills::on(op.fb_origin, op.fb_dim);
-                    self.weigh_target(&mut op.items, Some(&op.input), target, policy, costs);
+                    self.weigh_target(&mut op.items, Some(&op.input), target, price, costs);
                 }
                 DrawItem::Spatial(op) => {
                     for surface in op.payload.surfaces_mut() {
                         let size = (surface.width, surface.height);
                         let target = Fills::on(AttachmentOrigin::ROOT, size);
                         let last = Some(&*surface.final_segment);
-                        self.weigh_target(&mut surface.items, last, target, policy, costs);
+                        self.weigh_target(&mut surface.items, last, target, price, costs);
                     }
                 }
                 DrawItem::AdvancedShape(_)
@@ -176,7 +180,7 @@ impl DrawBatcher {
             self.weigh_segment(last, &mut fills);
         }
         costs.tiles += fills.pieces;
-        costs.passes += fills.pass_in_pieces(policy);
+        costs.passes += fills.pass_in_pieces(price);
     }
 
     fn weigh_segment(&self, segment: &DrawSegment, fills: &mut Fills) {
