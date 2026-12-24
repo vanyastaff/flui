@@ -213,6 +213,14 @@ impl UiRuntime {
         presentation_id
     }
 
+    /// What presentation `id`'s next frame clears to: its window's colour, transparent where the
+    /// window system draws a backdrop behind it (ADR-0469 §1). `None` when the presentation is not
+    /// hosted here.
+    #[must_use]
+    pub fn scene_background(&self, id: PresentationId) -> Option<flui_layer::SceneBackground> {
+        Some(self.presentations.get(id)?.scene_background())
+    }
+
     /// The handle widgets start drag sessions with (ADR-0211). Weak: it does
     /// not keep the runtime's sessions alive. Widgets reach it through their
     /// presentation; a test drives sessions with it directly.

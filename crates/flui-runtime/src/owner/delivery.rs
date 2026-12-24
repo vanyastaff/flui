@@ -6,6 +6,7 @@ use flui_foundation::{PresentationAddress, UiRuntimeId, panic::FirstPanic};
 
 use crate::ui_runtime::UiRuntime;
 
+use super::text_sizing::{AnsweringDelivery, FrameRun};
 use super::{
     DeliveryClaim, InstallToken, OwnerCore, OwnerHost, OwnerWork, PublicationError, RecoveryState,
     Residence, RetiredRuntime, RuntimeWork, retire_value, retire_work,
@@ -186,7 +187,10 @@ impl FrameDispatcher {
         effects: &dyn OwnerEffects,
     ) -> Result<Delivery, DispatchError> {
         let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
-        core.deliver(RuntimeWork::Frame(self.address, request.into()), effects)
+        core.deliver(
+            RuntimeWork::Frame(self.address, FrameRun::first(request.into())),
+            effects,
+        )
     }
 }
 
@@ -809,6 +813,10 @@ impl OwnerCore {
                     // contained, and the FIFO tail runs, unless it closes the
                     // last UI runtime (§2), which ends the turn as terminal.
                     let terminal = self.state.borrow().closes_last_runtime(&work);
+                    let frame = match &work {
+                        RuntimeWork::Frame(_, frame) => Some(*frame),
+                        _ => None,
+                    };
                     self.state.borrow_mut().claim = DeliveryClaim::Executing;
                     let Ok(mut lease) = RuntimeLease::checkout(self, &work) else {
                         continue;
@@ -868,8 +876,12 @@ impl OwnerCore {
                         self.deliver_frame_rate_demands(effects, id, &demands, &mut failure);
                     }
                     deliver_owed_frames(owed, &mut failure);
+                    // An answer given before this loop ends runs the frame again at once.
+                    let answering =
+                        (!frontiers.is_empty()).then(|| AnsweringDelivery::new(address, frame));
                     for work in frontiers {
-                        let frontier = super::TextSizingFrontier::new(self, id, work);
+                        let answering = answering.as_ref().expect("BUG: made for these frontiers");
+                        let frontier = answering.frontier(self, work);
                         if failure.is_held()
                             || self.state.borrow().authorizer(frontier.address()).is_err()
                         {
