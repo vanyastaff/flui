@@ -58,6 +58,7 @@ mod uikit {
     use crate::apple::bookmark::AppleGrants;
     use crate::apple::main_thread;
     use crate::apple::os::AppleOs;
+    use crate::apple::secrets::Keychain;
     use crate::apple::user_dirs::AppleUserDirs;
     use crate::apple::version::{OnIOS, RunningVersion};
     use crate::dialog::{FileDialogCapability, FileDialogs, MessageBoxCapability, MessageBoxes};
@@ -65,6 +66,8 @@ mod uikit {
     use crate::off_owner::OffOwner;
     use crate::os::{Os, OsCapability};
     use crate::providers::{Providers, Provision};
+    use crate::secrets::Secrets;
+    use crate::secrets::lane::{LaneSecrets, blocking};
     use crate::share::{Share, ShareCapability};
     use crate::user_dirs::UserDirs;
 
@@ -100,6 +103,18 @@ mod uikit {
             }),
             user_dirs: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(UserDirs::new(AppleUserDirs::new(OffOwner::of(ctx)), ctx))
+            }),
+            secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
+                // The system tells one application's items from another's.
+                Ok::<_, Unsupported>(Secrets::new(
+                    LaneSecrets::new(
+                        ctx,
+                        blocking(OffOwner::clone(&OffOwner::of(ctx)), || {
+                            Keychain::new("dev.flui.secret")
+                        }),
+                    ),
+                    ctx,
+                ))
             }),
             grants: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Grants::new(

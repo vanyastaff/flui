@@ -734,10 +734,10 @@ app's trees, frames and input, and this crate composes that with what only the O
   `session.close` through one ends that session. What no end lists the driver composes, or refuses.
 - **The MCP server keeps sockets, not state** (`mcp`, feature `mcp`, ADR-0421 §7 to §10). What a
   call leaves is the app's, under the lease of the connection that made it, so a server that is
-  killed leaves nothing. It holds two connections, an observer's and a driver's, each opened by the
+  killed leaves nothing. It keeps two connections, an observer's and a driver's, each opened by the
   first call that needs its role and replaced when it broke: the call goes again only when
   `call_repeats`, or when another run of the app refused it unlooked at. Both are to one run of the app:
-  one that reaches another closes the one beside it, which would go on answering for the run before. An
+  one that reaches another closes those kept, which would go on answering for the run before. An
   idle connection closes only when
   `session.holds` says it holds nothing. A server that keeps traces (`mcp::traces`)
   makes every call over one connection, so a trace holds them in their order, starts the trace of
@@ -753,9 +753,15 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **Every request names its run** (`connection::Requests`): the epoch of the hello its connection
   read, so the app itself refuses one that reached another run, and nothing is asked before a hello.
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
-  came and owns the connections; the serving loop answers the rest, keeps the calls that wait (64,
+  came and owns the two kept connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,
   which the call that found out may not be: its client may have cancelled it.
+- **A wait holds up no other call** (`mcp::turns` says whose turn it is, `mcp::waits` makes the waits). A row
+  of the group `wait` is made in its turn like every other, over a connection and on a thread of its own;
+  `Event::Asked` lets the calls after it go on. What it came to goes to the loop as the end of any call,
+  by the ticket it was handed on with. One that lost its app comes back as `CameTo::Again` and is made
+  anew before those that wait. The idle clock of the two kept connections counts the waits beside them.
+  A server that keeps traces makes a wait as every other call: a trace is one line of steps.
 - **A cancelled call is withdrawn.** Each call has an `Interrupt`, which `notifications/cancelled`
   raises: a press the app had not begun is never made, one still waiting for its app to answer is not
   sent, and the client gets no response to either.

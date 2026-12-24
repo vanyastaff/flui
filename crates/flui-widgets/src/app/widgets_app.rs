@@ -72,7 +72,7 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 use crate::localization::{
-    BoxedLocalizationsDelegate, DefaultWidgetsLocalizationsDelegate, Localizations,
+    BoxedLocalizationsDelegate, GlobalWidgetsLocalizationsDelegate, Localizations,
     basic_locale_list_resolution,
 };
 use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
@@ -128,7 +128,7 @@ pub struct WidgetsApp {
     /// Explicit locale override, still resolved
     /// against [`supported_locales`](Self::supported_locales).
     locale: Option<Locale>,
-    supported_locales: Vec<Locale>,
+    supported_locales: Option<Vec<Locale>>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
     text_style: Option<TextStyle>,
     #[view(site)]
@@ -211,7 +211,7 @@ impl WidgetsApp {
             router,
             builder,
             locale: None,
-            supported_locales: vec![Locale::en_us()],
+            supported_locales: None,
             localizations_delegates: Vec::new(),
             text_style: None,
             site: CreationSite::here(),
@@ -243,7 +243,8 @@ impl WidgetsApp {
     }
 
     /// The locales this application supports, best-fit-resolved by
-    /// [`basic_locale_list_resolution`]. Defaults to US English.
+    /// [`basic_locale_list_resolution`]. Defaults to the languages `flui.toml`
+    /// declares (`[app] languages`), and to US English where it declares none.
     ///
     /// # Panics
     ///
@@ -257,17 +258,17 @@ impl WidgetsApp {
             "BUG: WidgetsApp::supported_locales requires at least one locale \
              (the oracle asserts supportedLocales.isNotEmpty)"
         );
-        self.supported_locales = locales;
+        self.supported_locales = Some(locales);
         self
     }
 
     /// The delegates producing this application's localized resources.
     ///
-    /// The default widgets-localizations delegate is appended **after**
-    /// these, and only the first delegate of a given resource type loads, so
-    /// a caller-supplied `WidgetsLocalizations` delegate (for example
-    /// [`GlobalWidgetsLocalizationsDelegate`](crate::GlobalWidgetsLocalizationsDelegate))
-    /// overrides the US-English default.
+    /// [`GlobalWidgetsLocalizationsDelegate`],
+    /// which lays the application out in the direction of its language, is
+    /// appended **after** these, and only the first delegate of a given
+    /// resource type loads, so a caller-supplied `WidgetsLocalizations`
+    /// delegate stands in its place.
     #[must_use]
     pub fn localizations_delegates(mut self, delegates: Vec<BoxedLocalizationsDelegate>) -> Self {
         self.localizations_delegates = delegates;
@@ -282,24 +283,37 @@ impl WidgetsApp {
         self
     }
 
-    /// Resolve the authored override, or subscribe to the nearest inherited
-    /// preferred languages. Missing observations use the first supported locale.
+    /// Resolve the authored locale, or else the preferred languages of the
+    /// nearest `MediaQuery`, against the authored list, or else the languages
+    /// it says the application declares. Missing observations use the first
+    /// supported locale.
     fn resolve_locale(&self, ctx: &dyn BuildContext) -> Locale {
-        match &self.locale {
-            Some(explicit) => basic_locale_list_resolution(
-                Some(std::slice::from_ref(explicit)),
-                &self.supported_locales,
-            ),
-            None => {
-                MediaQuery::depend_on_fields(ctx, MediaQueryData::FIELD_PREFERRED_LOCALES, |data| {
-                    basic_locale_list_resolution(
-                        data.preferred_locales.as_deref(),
-                        &self.supported_locales,
-                    )
-                })
-                .unwrap_or_else(|| basic_locale_list_resolution(None, &self.supported_locales))
+        let explicit = self.locale.as_ref().map(std::slice::from_ref);
+        let resolved = |preferred: Option<&[Locale]>, declared: Option<&[Locale]>| {
+            let preferred = explicit.or(preferred);
+            let declared = declared.filter(|locales| !locales.is_empty());
+            match self.supported_locales.as_deref().or(declared) {
+                Some(supported) => basic_locale_list_resolution(preferred, supported),
+                None => basic_locale_list_resolution(preferred, &[Locale::en_us()]),
             }
-        }
+        };
+        // Only what the answer depends on, so that no other change rebuilds
+        // the application.
+        let preferred = MediaQueryData::FIELD_PREFERRED_LOCALES;
+        let declared = MediaQueryData::FIELD_APPLICATION_LOCALES;
+        let fields = match (explicit, &self.supported_locales) {
+            (Some(_), Some(_)) => return resolved(None, None),
+            (Some(_), None) => declared,
+            (None, Some(_)) => preferred,
+            (None, None) => preferred | declared,
+        };
+        MediaQuery::depend_on_fields(ctx, fields, |data| {
+            resolved(
+                data.preferred_locales.as_deref(),
+                data.application_locales.as_deref(),
+            )
+        })
+        .unwrap_or_else(|| resolved(None, None))
     }
 }
 
@@ -437,10 +451,10 @@ impl ViewState<WidgetsApp> for WidgetsAppState {
             .boxed();
 
         // The application-level `Localizations`: caller delegates
-        // first, the default widgets delegate appended (first-of-type wins).
+        // first, the one that follows the language appended (first-of-type wins).
         let mut delegates = view.localizations_delegates.clone();
         delegates.push(BoxedLocalizationsDelegate::new(
-            DefaultWidgetsLocalizationsDelegate,
+            GlobalWidgetsLocalizationsDelegate,
         ));
         Localizations::new(view.resolve_locale(ctx), delegates, content)
     }

@@ -383,7 +383,11 @@ delivered as an XCFramework, whatever Xcode project the project's iOS directory 
 `ProjectName`, checked when `flui.toml` loads, so no generated Kotlin, XML, JSON or HTML file
 receives a name that breaks out of its string; the shown name is `[app] display_name`
 (`DisplayName`, free text that each writer escapes), used for `CFBundleDisplayName`, the desktop
-entry's `Name`, the Android label and the web title. The file is refused past `MAX_CONFIG_BYTES`
+entry's `Name`, the Android label and the web title. `[app] languages` is a `Languages`: at least
+one tag, none twice, each of the three subtags Android, Apple and Windows agree on, in one case,
+so every writer takes it as it is (`a_tag_the_systems_read_apart_is_refused`); the Android resource
+that lists them is linked by the packager without Gradle and lies where Gradle packs it
+(`build/android_locales.rs`). The file is refused past `MAX_CONFIG_BYTES`
 before it is decoded (`a_project_file_is_checked_when_it_loads`). Schemes and domains are the
 application's own: a crate another crate of the build links by a normal or build edge is refused
 when it declares them (`only_the_application_declares_the_links_it_opens`), since the run admits
@@ -395,8 +399,8 @@ build (ADR-0351), named by what the window carries and naming it again as `Start
 id `flui.toml` declares, else the executable's name in ASCII (`app_id::executable_class`, held to
 `flui_foundation::executable_class`), so two examples keep two entries
 (`the_entry_is_named_by_what_the_window_carries`). No build passes `FLUI_APP_ID` itself
-(`DesktopBuilder::cargo_env`, `a_build_compiles_no_application_id_in_by_itself`): the id reaches
-the application only from the cargo configuration every command writes from `flui.toml`, so one
+(`DesktopBuilder::cargo_env`, `a_build_compiles_no_application_id_in_by_itself`): the id, and the
+languages beside it, reach the application only from the cargo configuration every command writes from `flui.toml`, so one
 application is compiled with one identity whatever command, target or example builds it.
 
 `flui build windows --msix` (`build/msix/`) makes the package Windows installs, one module per

@@ -48,6 +48,14 @@ mod launcher;
 mod message_box;
 mod opened;
 mod os;
+#[cfg_attr(
+    not(any(test, target_os = "android")),
+    expect(
+        dead_code,
+        reason = "the form is tested here, the Keystore is Android's"
+    )
+)]
+mod secrets;
 mod share;
 mod user_dirs;
 

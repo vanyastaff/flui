@@ -1088,9 +1088,8 @@ impl WindowSlot {
         let planned = configured.needs_intermediate() || self.keep_image;
         let plan_phase = Phase::Plan.span().entered();
         let plan_started = web_time::Instant::now();
-        if self.frame.can_be_partial() {
-            self.frame.include_backdrop_dependencies(scene, size);
-        }
+        let at = painter.track_time();
+        self.frame.complete_damage(scene, size, at);
         let skipped = self.frame.plan(planned) == crate::frame::damage::FramePlan::Skip;
         clock.since(Phase::Plan, plan_started);
         drop(plan_phase);

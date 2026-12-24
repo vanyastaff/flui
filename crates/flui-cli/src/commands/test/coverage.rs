@@ -287,7 +287,7 @@ impl Lines {
         let (lines, ran_of_all) = self.sum();
         let files = self.files.iter().map(|(file, lines)| {
             json!({
-                "file": file.to_string_lossy(),
+                "file": ui::path(file),
                 "lines": lines.len(),
                 "ran": ran(lines),
                 "missed": missed(lines),

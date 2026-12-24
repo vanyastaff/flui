@@ -80,10 +80,7 @@ pub(crate) fn execute(deep: bool, platform: Option<String>) -> CliResult<()> {
 /// Emit a `clean.removed` event per path and, in human mode, list them.
 fn report_removed(removed: &[PathBuf]) -> CliResult<()> {
     for path in removed {
-        ui::emit(
-            "clean.removed",
-            &json!({ "path": path.display().to_string() }),
-        );
+        ui::emit("clean.removed", &json!({ "path": ui::path(path) }));
     }
     for path in removed {
         ui::info(format!("Removed {}", path.display()))?;

@@ -189,6 +189,11 @@ impl DamageTracker {
         self.region
     }
 
+    /// Whether the whole frame must repaint.
+    pub(crate) const fn owes_full(&self) -> bool {
+        self.full.is_some()
+    }
+
     /// Whether the scene itself owes pixels.
     #[must_use]
     pub(crate) fn has_scene_damage(&self) -> bool {

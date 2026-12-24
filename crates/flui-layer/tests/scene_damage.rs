@@ -1288,7 +1288,7 @@ pub(crate) fn a_texture_frame_damages_the_footprint_of_its_users() {
 
     let version = owner.current();
     // One scratch serves every call: each clears what it reads.
-    let mut scratch = flui_layer::TextureDamageScratch::default();
+    let mut scratch = flui_layer::RedrawScratch::default();
     let damage = rects(version.texture_damage([texture], SURFACE.size, &mut scratch));
     assert!(
         covered(&damage, covering(110.0, 110.0, 130.0, 130.0)),

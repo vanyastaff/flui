@@ -116,6 +116,12 @@ impl SegmentPool {
         self.run_order.keeps_every_slot = keep;
     }
 
+    /// Whether each draw keeps the scissor it was recorded under, to compare with.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn keep_every_scissor(&mut self, keep: bool) {
+        self.run_order.keeps_every_scissor = keep;
+    }
+
     /// Joins the runs of every segment in `items` ([`RunOrder::join`]), those
     /// of nested groups and surfaces included, once the frame is recorded.
     ///

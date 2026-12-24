@@ -572,8 +572,16 @@ impl Builds<'_> {
     ///
     /// # Errors
     ///
-    /// When a build fails, the workspace cannot be written, or a crate's units differ.
+    /// When `flui.toml` cannot be honoured, a build fails, the workspace cannot be written, or a
+    /// crate's units differ.
     pub(crate) fn dev_dylib(&self, plan: &Plan) -> Result<DevDylib, DevDylibError> {
+        // The dylib holds the runtime, which is compiled with the project's languages.
+        let package = self
+            .library_manifest
+            .parent()
+            .unwrap_or(self.workspace_root);
+        crate::config::sync_app_env_of_project_at(package)
+            .map_err(|error| DevDylibError::Project(error.to_string()))?;
         let library = self.library("build")?;
         let application =
             launch::messages(library, &Stop::default()).map_err(|errors| DevDylibError::Build {

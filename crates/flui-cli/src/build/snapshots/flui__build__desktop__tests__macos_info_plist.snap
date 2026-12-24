@@ -6,6 +6,8 @@ expression: plist
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en-US</string>
     <key>CFBundleDisplayName</key>
     <string>My &quot;R&amp;D&quot; Notes</string>
     <key>CFBundleDocumentTypes</key>
@@ -39,6 +41,11 @@ expression: plist
     <string>notes</string>
     <key>CFBundleIdentifier</key>
     <string>com.example.notes</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en-US</string>
+        <string>ar</string>
+    </array>
     <key>CFBundleName</key>
     <string>R&amp;D &lt;β&gt;</string>
     <key>CFBundlePackageType</key>

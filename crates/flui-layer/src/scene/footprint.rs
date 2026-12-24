@@ -18,6 +18,7 @@ use super::version::{Address, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
 use crate::layer::Layer;
+use crate::track::TrackTime;
 
 /// What the damage pass reads of the patch.
 pub(crate) struct PatchFacts<'p> {
@@ -247,16 +248,92 @@ fn placed_reach<'v>(
     reach
 }
 
-/// The working vectors of [`SceneVersion::texture_damage`], kept by the
-/// raster side between texture frames so a frame allocates only when it
-/// outgrows them. Each call clears what it uses before it reads it.
+/// The working vectors of [`SceneVersion::texture_damage`],
+/// [`SceneVersion::track_damage`] and [`SceneVersion::close_damage`], kept by
+/// the raster side between frames so a frame allocates only when it outgrows
+/// them. Each call clears what it uses before it reads it.
 ///
+/// [`SceneVersion::close_damage`]: super::SceneVersion::close_damage
 /// [`SceneVersion::texture_damage`]: super::SceneVersion::texture_damage
+/// [`SceneVersion::track_damage`]: super::SceneVersion::track_damage
 #[derive(Debug, Default)]
-pub struct TextureDamageScratch {
+pub struct RedrawScratch {
     /// The users' footprints, in surface pixels.
     rects: Vec<Rect<f64>>,
     closures: Closures,
+}
+
+/// The damage the tracks of `version` make as they move on from `from` to `to`, on a surface
+/// of `surface` device pixels (ADR-0530 §1): where each layer that a track shows otherwise at
+/// the two times stood and where it stands, closed over what filters read at either. The way
+/// between was never drawn. It costs the version's tracked nodes, the depth and the scope of
+/// each effect that moved, one inside another that moved left out, and as the closure of a
+/// patch's damage where anything moved.
+pub(crate) fn track_damage(
+    version: &VersionInner,
+    (from, to): (TrackTime, TrackTime),
+    surface: (u32, u32),
+    scratch: &mut RedrawScratch,
+) -> DamageRegion {
+    if from == to {
+        return DamageRegion::Unchanged;
+    }
+    let geometry = Geometry::new(version);
+    let (before, after) = (geometry.at(from), geometry.at(to));
+    let RedrawScratch { rects, closures } = scratch;
+    let mut footprints = Footprints::new(rects);
+    for (_, &key) in version.tracked.iter() {
+        let Some(record) = version.record(key) else {
+            continue;
+        };
+        let content = record.content();
+        // The end of the last scope damaged at both times, which holds all under it.
+        let mut held = 0;
+        for (entry, layer) in content.tracked_effects() {
+            if entry.get() < held {
+                continue;
+            }
+            match layer {
+                Layer::Transform(transform) if transform.sample(from) != transform.sample(to) => {
+                    held = content.scope_end(entry.get());
+                    footprints.add(before.entry_reach(key, entry));
+                    footprints.add(after.entry_reach(key, entry));
+                }
+                Layer::Opacity(opacity) if opacity.alpha_at(from) != opacity.alpha_at(to) => {
+                    footprints.add(after.entry_reach(key, entry));
+                }
+                _ => {}
+            }
+        }
+    }
+    let region = footprints.region(surface);
+    if region == DamageRegion::Unchanged {
+        return region;
+    }
+    close_filtered(
+        region,
+        &[(before, version), (after, version)],
+        surface,
+        &mut FootprintCost::default(),
+        closures,
+    )
+}
+
+/// [`SceneVersion::close_damage`](super::SceneVersion::close_damage) over `scratch`.
+pub(crate) fn close_damage(
+    version: &VersionInner,
+    region: DamageRegion,
+    surface: (u32, u32),
+    at: TrackTime,
+    scratch: &mut RedrawScratch,
+) -> DamageRegion {
+    close_filtered(
+        region,
+        &[(Geometry::shown(version).at(at), version)],
+        surface,
+        &mut FootprintCost::default(),
+        &mut scratch.closures,
+    )
 }
 
 /// The damage new images of `textures` make in `version`, on a surface of
@@ -269,10 +346,10 @@ pub(crate) fn texture_damage(
     version: &VersionInner,
     textures: impl IntoIterator<Item = flui_painting::paint::TextureId>,
     surface: (u32, u32),
-    scratch: &mut TextureDamageScratch,
+    scratch: &mut RedrawScratch,
 ) -> DamageRegion {
     let geometry = Geometry::new(version);
-    let TextureDamageScratch { rects, closures } = scratch;
+    let RedrawScratch { rects, closures } = scratch;
     let mut footprints = Footprints::new(rects);
     for texture in textures {
         for user in version.textures.get(texture.get()).into_iter().flatten() {
@@ -874,7 +951,7 @@ pub(crate) fn close_filtered(
             if !meets(current, reach, surface) {
                 return true;
             }
-            for (at, ctm, input) in geometry.filter_inputs(key, &mut cost.filter_input_reads) {
+            for (at, space, input) in geometry.filter_inputs(key, &mut cost.filter_input_reads) {
                 let Some(layer @ Layer::ImageFilter(filter)) = version
                     .record(key)
                     .and_then(|record| record.content().effect_layer(at.entry))
@@ -886,7 +963,9 @@ pub(crate) fn close_filtered(
                     continue;
                 }
                 match input {
-                    Reach::Rect(content) => closures.push_effect(layer, &ctm, content),
+                    Reach::Rect(content) => {
+                        closures.push_moving(layer, &space.ctm, content, space.sweep);
+                    }
                     Reach::Nothing => {}
                     Reach::Unbounded | Reach::NonFinite => closures.push(Closure::Unbounded),
                 }
@@ -932,8 +1011,8 @@ fn direct_closures(
                         node: key,
                         entry: index,
                     };
-                    if let Some(ctm) = geometry.effect_ctm(at) {
-                        out.push_effect(layer, &ctm, Rect::ZERO);
+                    if let Some(space) = geometry.effect_space(at) {
+                        out.push_moving(layer, &space.ctm, Rect::ZERO, space.sweep);
                     }
                     false
                 }

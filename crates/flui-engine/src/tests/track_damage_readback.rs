@@ -1,0 +1,228 @@
+//! A moving scene drawn tick by tick over its retained image (ADR-0530): each tick redraws
+//! where its tracks had a layer and where they have it, and leaves the picture a full frame of
+//! the same time draws.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use flui_foundation::RenderId;
+use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_layer::{
+    BackdropFilterLayer, BoundaryContent, Chunk, ContentBuilder, CubicBezier, CubicBezierTrack,
+    DamageRegion, Effect, FullReason, ImageFilterLayer, MotionTrack, OpacityLayer, Scene,
+    SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack, SurfaceKey, TrackTime,
+    TransformLayer, TransformTrack,
+};
+use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, Paint};
+use flui_painting::{Canvas, styling::Color};
+
+use crate::frame::damage::FramePlan;
+use crate::headless::RetainedCapture;
+
+/// Wide enough that a pass for each place costs less than one over all of them
+/// (`region_cost`): the ground between two places is then not drawn again, and a place left out shows.
+const SIDE: u32 = 1000;
+const SURFACE: SurfaceKey = SurfaceKey {
+    size: (SIDE, SIDE),
+    generation: flui_foundation::SurfaceGeneration::ZERO,
+};
+const START: TrackTime = TrackTime::from_nanos(5_000_000);
+
+fn after(millis: u64) -> TrackTime {
+    START.saturating_add(Duration::from_millis(millis))
+}
+
+fn curve(from: f64, to: f64) -> MotionTrack {
+    let whole = Duration::from_millis(100);
+    CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, START, whole, from, to)
+        .expect("a curve track")
+        .into()
+}
+
+/// A slide that swings past its rest.
+fn spring(from: f64) -> MotionTrack {
+    let spring = Spring::try_with_damping_ratio(1.0, 2_500.0, 0.4).expect("a spring");
+    SpringTrack::try_new(spring, START, from, 0.0, 0.5)
+        .expect("a spring track")
+        .into()
+}
+
+fn slide(x: MotionTrack, y: MotionTrack, base: Matrix4) -> Effect {
+    Effect::from(TransformLayer::tracked(
+        base,
+        TransformTrack::translation(x, y),
+    ))
+}
+
+/// A box of its own recording. A content version names one, and the engine keeps it by that name.
+fn fill(owner: usize, writer: &mut SceneWriter<'_>, rect: Rect<f64>, color: Color) -> Arc<Chunk> {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(rect, &Paint::fill(color));
+    Arc::new(Chunk::new(
+        RenderId::new(owner),
+        0,
+        writer.next_content_version().expect("a content version"),
+        canvas.finish(),
+    ))
+}
+
+/// Writes `node`: a background of bars, a turned card on a spring, a blurred one on a curve, a
+/// fade, a sheet of glass that lies over the way of the first and one that slides itself. The
+/// first card is `color`.
+fn write(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, color: Color) {
+    for bar in 0..8_u32 {
+        let shade = Color::rgba(40 + 25 * bar as u8, 120, 220 - 20 * bar as u8, 255);
+        let rect = Rect::from_xywh(f64::from(bar) * 125.0, 0.0, 125.0, f64::from(SIDE));
+        content.chunk(fill(10 + bar as usize, writer, rect, shade));
+    }
+    let turned = Matrix4::translation(900.0, 100.0, 0.0) * Matrix4::rotation_z(0.4);
+    content.push_effect(
+        slide(spring(-700.0), curve(0.0, 0.0), turned),
+        RenderId::new(1),
+        0,
+    );
+    content.chunk(fill(
+        20,
+        writer,
+        Rect::from_xywh(0.0, 0.0, 24.0, 24.0),
+        color,
+    ));
+    content.pop_effect();
+
+    let blur = ImageFilter::blur(FilterLength::new(2.0));
+    content.push_effect(
+        slide(curve(0.0, 700.0), curve(0.0, 60.0), Matrix4::IDENTITY),
+        RenderId::new(2),
+        0,
+    );
+    content.push_effect(
+        Effect::from(ImageFilterLayer::new(blur.clone())),
+        RenderId::new(3),
+        0,
+    );
+    let card = Rect::from_xywh(40.0, 400.0, 30.0, 20.0);
+    content.chunk(fill(21, writer, card, Color::rgba(255, 240, 0, 255)));
+    content.pop_effect();
+    content.pop_effect();
+
+    let fade = OpacityLayer::tracked(curve(1.0, 0.2), Offset::ZERO);
+    content.push_effect(Effect::from(fade), RenderId::new(4), 0);
+    let faded = Rect::from_xywh(940.0, 940.0, 20.0, 20.0);
+    content.chunk(fill(22, writer, faded, Color::WHITE));
+    content.pop_effect();
+
+    let glass = |rect| {
+        Effect::from(BackdropFilterLayer::new(
+            blur.clone(),
+            BlendMode::SrcOver,
+            rect,
+        ))
+    };
+    content.push_effect(
+        glass(Rect::from_xywh(600.0, 90.0, 40.0, 50.0)),
+        RenderId::new(5),
+        0,
+    );
+    content.pop_effect();
+    content.push_effect(
+        slide(curve(0.0, 0.0), spring(200.0), Matrix4::IDENTITY),
+        RenderId::new(6),
+        0,
+    );
+    content.push_effect(
+        glass(Rect::from_xywh(110.0, 700.0, 40.0, 30.0)),
+        RenderId::new(7),
+        0,
+    );
+}
+
+fn publish(owner: &mut SceneOwner, node: SceneNodeId, color: Color) -> DamageRegion {
+    let mut writer = owner.writer();
+    let mut content = BoundaryContent::builder();
+    write(&mut content, &mut writer, color);
+    writer.push(SceneOp::Publish {
+        node,
+        content: Arc::new(content.finish()),
+    });
+    owner.apply(SURFACE).expect("the scene applies");
+    owner.patch_damage()
+}
+
+fn draw(capture: &mut RetainedCapture, scene: &Scene, damage: DamageRegion, at: TrackTime) {
+    capture.apply_damage(damage);
+    capture.painter_mut().sample_tracks_at(at);
+    capture.render_scene(scene).expect("the frame renders");
+}
+
+/// Ticks a refresh apart, one late, over a change of the scene midway and on to rest: each is a
+/// partial frame, and its picture is the one a full frame draws at that time. A tick at rest
+/// after that owes nothing.
+///
+/// Red-check: leave out the call of `include_tracks` in `complete_damage`, and the first tick is
+/// skipped; have it keep the time of the first frame, or damage one of the two places, and a
+/// card stays where it was.
+#[test]
+fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut ticked = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    let mut whole = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    let first = DamageRegion::Full(FullReason::FirstFrame);
+
+    let mut owner = SceneOwner::new();
+    let root = owner.current().root();
+    let _first = publish(&mut owner, root, Color::RED);
+    let mut scene = Scene::from_version(owner.current().clone());
+    draw(&mut ticked, &scene, first, START);
+    // The first partial frame moves the capture onto the retained image.
+    draw(&mut ticked, &scene, DamageRegion::Unchanged, after(4));
+    assert_eq!(ticked.last_plan(), Some(FramePlan::RetainedFull));
+
+    let mut pictures = Vec::new();
+    for (tick, at) in [12, 20, 28, 60, 68, 76, 100, 108, 250, 900]
+        .into_iter()
+        .enumerate()
+    {
+        let damage = if tick == 4 {
+            let damage = publish(&mut owner, root, Color::GREEN);
+            scene = Scene::from_version(owner.current().clone());
+            damage
+        } else {
+            DamageRegion::Unchanged
+        };
+        draw(&mut ticked, &scene, damage, after(at));
+        let Some(FramePlan::RetainedPartial(redrawn)) = ticked.last_plan() else {
+            panic!("at {at} ms: {:?}", ticked.last_plan());
+        };
+        assert!(
+            tick == 4 || redrawn.rects().len() > 1,
+            "at {at} ms: {redrawn:?}"
+        );
+        draw(&mut whole, &scene, first, after(at));
+        let (part, full) = (
+            ticked.read_rgba().expect("readback"),
+            whole.read_rgba().expect("readback"),
+        );
+        let unlike = part
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(full.as_chunks::<4>().0)
+            .position(|(part, full)| part != full)
+            .map(|at| (at % SIDE as usize, at / SIDE as usize));
+        assert_eq!(unlike, None, "at {at} ms: a pixel unlike the full frame's");
+        pictures.push(part);
+    }
+    for pair in pictures.windows(2) {
+        assert!(pair[0] != pair[1], "every tick shows something new");
+    }
+
+    draw(
+        &mut ticked,
+        &scene,
+        DamageRegion::Unchanged,
+        TrackTime::REST,
+    );
+    assert_eq!(ticked.last_plan(), Some(FramePlan::Skip));
+}

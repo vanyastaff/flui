@@ -63,6 +63,7 @@ mod error;
 mod https;
 mod interrupt;
 mod keys;
+mod languages;
 mod output_lines;
 mod proc;
 mod process_tree;

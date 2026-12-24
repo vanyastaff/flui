@@ -1142,9 +1142,9 @@ note = "Every host reads the languages (Android from the configuration's `Locale
 [[group.section.row]]
 id = "layout-direction-and-per-app-language"
 feature = 'Layout direction and per-app language'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "missing", headless = "missing" }
-note = 'The platform layer exposes no layout direction and no per-app language override (Android 13 and iOS let the user pick a language for one app).'
-evidence = 'Android 13 adds per-app language preferences (`setApplicationLocales`), iOS has a per-app language setting, and a right-to-left layout follows from the locale. The check is a locale matrix (a right-to-left locale such as ar-EG among them) on every OS, not only a language list.'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = 'The layout direction follows from the locale the application resolves out of the preferred languages of the user. The packages but those of Linux state the languages of `[app] languages`, so Android 13 and later, iOS and macOS offer one for this application alone, which reaches the host as the first preferred language; Windows, Linux and a browser have no such setting. No run on a real system yet, and a choice made inside the application is not told to the setting of the system.'
+evidence = 'Headless: `preferred_locales_select_resources_and_direction` and `the_declared_languages_are_the_supported_ones` (Arabic turns the layout); the packages: `the_generated_manifest_matches_its_golden`, `a_bundle_holds_each_part_where_the_format_puts_it`, `the_info_plist_matches_its_golden`, `the_macos_info_plist_states_the_application_version`, `the_manifest_states_the_declared_languages`. The check is a locale matrix (a right-to-left locale such as ar-EG among them) on every OS, not only a language list.'
 
 [[group.section.row]]
 id = "system-fonts-and-fallback"
@@ -1360,8 +1360,8 @@ note = 'The widget `KeepScreenOn` and `WindowHandle::keep_screen_on` keep the di
 [[group.section.row]]
 id = "secure-storage"
 feature = 'Secure storage'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "na", headless = "missing" }
-note = 'Credential Manager or DPAPI, Keychain, Secret Service, Keystore'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "na", headless = "yes" }
+note = "`flui-system`'s `Secrets`: a value of at most 64 KiB read, written and removed by name, in the order asked on every host. Windows: a file under the user's `LocalAppData`, sealed by `CryptProtectData` for the application and the name; not the Credential Manager, whose values end at 2560 bytes. macOS: the data protection keychain, or the login keychain for an application whose signature carries no application identifier. iOS: the Keychain, `AfterFirstUnlockThisDeviceOnly`. Linux: the Secret Service, unlocking and asking through its prompts; its `plain` session, no window named to a prompt, no Flatpak `Secret` portal. Android: a file no backup takes, sealed with AES-GCM by a key of the Android Keystore. Run against a GNOME Keyring 46 without a desktop. Owed: a run on Windows, on a Mac with the entitlement and without it, on an iPhone and on an Android device, a GNOME Keyring that asks its user, KDE Wallet and KeePassXC"
 
 [[group.section.row]]
 id = "sandbox-aware-file-and-resource-access-the-layer-never-hands-an-app-a-path-it-cannot-use"

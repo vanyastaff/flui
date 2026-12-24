@@ -214,7 +214,7 @@ impl Artifact {
     fn to_json(&self) -> serde_json::Value {
         let mut json = serde_json::json!({
             "kind": self.kind,
-            "path": self.path.display().to_string(),
+            "path": ui::path(&self.path),
             "size_bytes": self.size_bytes,
         });
         if let Some(signing) = self.signing {
@@ -251,11 +251,12 @@ fn human_size(bytes: u64) -> String {
 /// into an immediate, exact diagnosis.
 ///
 /// A project with a `flui.toml` also gets its `.cargo/config.toml` brought in
-/// line with the application identifier there, before anything compiles.
+/// line with the application identifier and the languages there, before
+/// anything compiles.
 fn ensure_flui_project(root: &Path) -> CliResult<Option<crate::config::FluiConfig>> {
     let config = read_flui_project(root)?;
     if let Some(config) = &config {
-        crate::config::sync_app_id_env(root, config)?;
+        crate::config::sync_app_env(root, config)?;
     }
     Ok(config)
 }

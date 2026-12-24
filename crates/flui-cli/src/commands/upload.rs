@@ -77,7 +77,7 @@ fn deliver<W: Wire>(connect: &mut Connect<W>, archive: &Archive, no_wait: bool) 
     ui::emit(
         "upload.start",
         &json!({
-            "path": archive.path,
+            "path": ui::path(&archive.path),
             "bundle_id": archive.bundle_id,
             "version": archive.version,
             "build": archive.build,

@@ -389,6 +389,11 @@ pub(crate) async fn package_application(
         )?;
         // The bundle's root is its resources on iOS (ADR-0384 §3).
         crate::build::assets::stage(&assets, &staged)?;
+        crate::build::apple_languages::stage(
+            bundle.languages.as_ref(),
+            bundle.shown_name(),
+            &staged,
+        )?;
         // Signed in the scratch, so a bundle whose signing fails is never
         // published.
         let platform = if platform == "IOS" {
@@ -551,6 +556,9 @@ fn application_info_plist(
 ) -> serde_json::Value {
     let mut plist = application_base_plist(bundle, numbers, minimum, platform);
     if let serde_json::Value::Object(keys) = &mut plist {
+        keys.extend(crate::build::apple_languages::info_plist_keys(
+            bundle.languages.as_ref(),
+        ));
         keys.extend(crate::build::apple_opening::info_plist_keys(
             &bundle.identifier,
             declarations,
@@ -863,6 +871,10 @@ mod tests {
             Some(crate::types::DisplayName::try_new("My Notes").expect("a display name"));
         bundle.build =
             Some(crate::build::app_version::BuildNumber::try_new(17).expect("a build number"));
+        bundle.languages = Some(
+            crate::languages::Languages::try_from(vec!["en-US".to_owned(), "ar".to_owned()])
+                .expect("languages"),
+        );
         let numbers = numbers_of(&bundle, "1.4.0");
         let declarations = Declarations::of_table(
             "notes",

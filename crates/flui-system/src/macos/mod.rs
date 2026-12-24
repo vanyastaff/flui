@@ -50,6 +50,7 @@ mod appkit {
     use crate::apple::bookmark::AppleGrants;
     use crate::apple::main_thread;
     use crate::apple::os::AppleOs;
+    use crate::apple::secrets::Keychain;
     use crate::apple::user_dirs::AppleUserDirs;
     use crate::apple::version::{OnMacOS, RunningVersion};
     use crate::autostart::Autostart;
@@ -57,7 +58,9 @@ mod appkit {
     use crate::grant::Grants;
     use crate::off_owner::OffOwner;
     use crate::os::Os;
-    use crate::providers::{Providers, Provision};
+    use crate::providers::{NO_APP_ID, Providers, Provision};
+    use crate::secrets::Secrets;
+    use crate::secrets::lane::{LaneSecrets, blocking};
     use crate::share::{Share, ShareCapability};
     use crate::shortcuts::{GlobalShortcutCapability, GlobalShortcuts};
     use crate::taskbar::{TaskbarCapability, TaskbarEntry};
@@ -145,6 +148,19 @@ mod appkit {
             os: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let version = ctx.runtime_local::<RunningVersion<OnMacOS>>().0;
                 Ok::<_, Unsupported>(Os::new(AppleOs::new("macOS", version.components()), ctx))
+            }),
+            secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
+                let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
+                let service = app.as_str().to_owned();
+                Ok::<_, Unsupported>(Secrets::new(
+                    LaneSecrets::new(
+                        ctx,
+                        blocking(OffOwner::clone(&OffOwner::of(ctx)), move || {
+                            Keychain::new(service.as_str())
+                        }),
+                    ),
+                    ctx,
+                ))
             }),
             grants: Provision::provided(|ctx: &ProviderContext<'_>| {
                 // No Flatpak description on macOS: the App Sandbox is read from

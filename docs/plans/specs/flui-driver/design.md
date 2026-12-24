@@ -79,7 +79,7 @@ built (requirements R3), and Android and web drive no hook. ADR-0239 moves the s
 | Endpoint server, transports, launch contract, presented-frame capture | `flui-app` (`app::agent`) | The composition root owns windows, the raster lane and the platform; ADR-0239 |
 | Client: `Device`, transports, lanes, pixels, trace, reports | **`flui-driver`**, new, tier H between `flui-app` and `flui-cli`, published, Evolving `0.N` | It depends on `flui-protocol`, whose `client::Connection` `Device` implements, and has no edge to `flui-testing` and no `headless` feature (ADR-0400 §1). It never depends on `flui-platform` or `flui-app` |
 | CLI `flui drive …`, `flui mcp`, `flui inspect` | `flui-cli` | The `flui` binary is the user's entry point |
-| MCP adapter | `flui-driver`, feature `mcp`, its JSON-RPC written by hand | Reused by `flui mcp` and testable without the CLI; `rmcp` is async over tokio, for blocking code that makes a call at a time |
+| MCP adapter | `flui-driver`, feature `mcp`, its JSON-RPC written by hand | Reused by `flui mcp` and testable without the CLI; `rmcp` is async over tokio, and the client here blocks on threads |
 | Inspector | `tools/flui-inspector`, an application on the facade and `flui-driver` | Dogfoods FLUI (D10) |
 | Device scenarios | `tools/xtask/src/device/` (scenarios on `flui-driver`) | `cargo xtask device <check>` stays the entry point |
 

@@ -29,6 +29,7 @@ use crate::{
 mod clip_slots;
 mod filter;
 mod shader_fills;
+pub(crate) mod shared_scissors;
 
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
@@ -657,12 +658,13 @@ impl SealedSegment {
         self.0
     }
 
-    /// Has its draws read no clip that holds them whole, then joins its runs, which
+    /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
     /// nothing recorded after may name.
     pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
         order.uncut_held_draws(&mut self.0);
         order.join(&mut self.0);
         order.gather_copies(&mut self.0);
+        order.share_scissors(&mut self.0);
     }
 
     /// [`DrawSegment::settle_text`], once nothing is recorded into the segment any more.

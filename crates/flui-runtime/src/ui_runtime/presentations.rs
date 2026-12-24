@@ -185,6 +185,10 @@ impl UiRuntime {
         let presentation_id = presentation.id();
         let snapshot = self.preferences.borrow().clone();
         let unknown = flui_platform::SystemPreferences::default();
+        let application_locales = self.application_locales.borrow().clone();
+        presentation
+            .media_query
+            .update(|data| data.application_locales = application_locales);
         presentation.set_motion_override(self.motion_override.get());
         presentation.set_error_view_builder(self.error_view_builder.get());
         // A window installed covered owes its surface as one covered later does, in this

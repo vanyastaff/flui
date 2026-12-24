@@ -7,6 +7,7 @@ use super::{HostSlot, Placed, RasterHost, SlotTurn, device_retry};
 use flui_engine::{
     RasterExecutor,
     device::DeviceHealth,
+    executor::StepOutcome,
     executor::{
         PainterEpoch, RasterBackend, RasterCommand, RasterSendError, SendOutcome, SlotFailure,
         Ticks,
@@ -226,14 +227,16 @@ impl RasterHost {
         Self::turn_ticks(placed, address, Ticks::None).0
     }
 
-    /// [`turn_for`](Self::turn_for) with the `ticks` the turn draws, and how many it drew.
+    /// [`turn_for`](Self::turn_for) with the `ticks` the turn draws, and what the executor did.
     pub(super) fn turn_ticks(
         placed: &mut Placed,
         address: PresentationAddress,
         ticks: Ticks,
-    ) -> (SlotTurn, usize) {
+    ) -> (SlotTurn, StepOutcome) {
         let mut caught = FirstPanic::new();
-        let drawn = caught.contain(|| placed.turn_with(ticks)).unwrap_or(0);
+        let outcome = caught
+            .contain(|| placed.turn_with(ticks))
+            .unwrap_or_default();
         // A raster thread's failures are taken with its settlements alone
         // (`drain_settled`), so the frame they came with is the one refused.
         let Some(slot) = placed
@@ -242,7 +245,7 @@ impl RasterHost {
             .filter(|_| placed.executor.inline().is_some())
         else {
             caught.resume();
-            return (SlotTurn::Clean, drawn);
+            return (SlotTurn::Clean, outcome);
         };
         let failure = placed.sender.take_failure(slot.slot);
         // The turn's own panic (a retired scene's `Drop`, a trim, a device
@@ -254,7 +257,7 @@ impl RasterHost {
         let painters = placed.sender.device().painter_epoch;
         (
             Self::hold_slot_failure(slot, failure, caught, painters),
-            drawn,
+            outcome,
         )
     }
 

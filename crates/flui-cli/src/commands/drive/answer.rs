@@ -25,7 +25,7 @@ pub(super) fn print(
         row.qualify(&mut answer, run);
         let mut event = json!({ "method": row.name, "result": answer });
         if let Some(file) = file {
-            event["file"] = json!(file);
+            event["file"] = ui::path(file).into();
         }
         ui::emit("drive.answer", &event);
         return Ok(());
