@@ -2,7 +2,7 @@
 //!
 //! The project's own crates are built to count ([`instrumented`]), each test's process adds its
 //! counts to a file as it ends, and the toolchain's LLVM reads them. What a build without tests
-//! leaves out is not the app's, so it is left out here too ([`TestOnly`]): a test runs its own lines
+//! leaves out is not the app's, so it is left out here too ([`AppSources`]): a test runs its own lines
 //! always.
 
 use std::collections::BTreeMap;
@@ -12,14 +12,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use console::style;
+use object::read::archive::ArchiveFile;
+use object::{Object as _, ObjectSection as _};
 use serde_json::json;
 
 use super::CoverageReport;
-use super::instrumented::{self, StandIn};
-use super::programs::{Build, Project};
-use super::test_only::TestOnly;
+use super::app_sources::AppSources;
+use super::instrumented::{COUNTS, StandIn};
+use super::programs::{Build, Program, Project};
+
 use crate::build::util::environment::rust_sysroot;
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::interrupt::Stop;
+use crate::process_tree::{End, follow_stdout};
 use crate::runner::CargoCommand;
 use crate::ui;
 use crate::watch::canonical_or_given;
@@ -36,8 +41,11 @@ pub(super) struct Coverage<'a> {
     project: &'a Project,
     stand_in: StandIn,
     tools: Tools,
-    /// Holds the counts of each program.
-    counts: tempfile::TempDir,
+    /// Holds what is not kept, the counts of the tests among it.
+    scratch: tempfile::TempDir,
+    /// The directory the tests write their counts to, and the names of the files there.
+    counts: PathBuf,
+    count_files: String,
     /// Where the report is written.
     file: PathBuf,
 }
@@ -57,41 +65,57 @@ struct Lines {
 }
 
 impl<'a> Coverage<'a> {
-    /// Of the tests of `project`, reported as `report` says.
+    /// Of the tests of `project`, reported as `report` says. The report of an earlier run is removed.
     ///
     /// # Errors
     ///
     /// [`CliError::ToolNotFound`] when the toolchain has not the tools, and the directory that
     /// cannot be made.
     pub(super) fn try_of(project: &'a Project, report: &CoverageReport) -> CliResult<Self> {
-        let tools = Tools::try_of(project)?;
-        let stand_in = StandIn::try_new(project.directory(), project.build_directories())
-            .context("failed to have the compiler count lines")?;
         let directory = project.target_directory().join("flui-coverage");
-        let counts = std::fs::create_dir_all(&directory)
+        let file = match report {
+            CoverageReport::WithTheBuild => directory.join("lcov.info"),
+            CoverageReport::To(file) => file.clone(),
+        };
+        super::remove_earlier(&file)?;
+        let tools = Tools::try_of(project)?;
+        let scratch = std::fs::create_dir_all(&directory)
             .and_then(|()| {
                 tempfile::Builder::new()
                     .prefix("counts-")
                     .tempdir_in(&directory)
             })
             .context("failed to create a directory")?;
-        let file = match report {
-            CoverageReport::WithTheBuild => directory.join("lcov.info"),
-            CoverageReport::To(file) => file.clone(),
-        };
-        super::remove_earlier(&file)?;
+        let counts = scratch.path().join("counts");
+        std::fs::create_dir(&counts).context("failed to create a directory")?;
+        // Several processes of one program share a file, which each adds its counts to as it ends:
+        // `%m` is the program, and one of eight files is taken by the process's number.
+        let count_files = counts.join("%8m.profraw");
+        let count_files = count_files.to_str().map(str::to_owned);
+        let stand_in = StandIn::try_new(project.directory(), &directory)
+            .context("failed to have the compiler count lines")?;
         Ok(Self {
             project,
             stand_in,
             tools,
+            scratch,
             counts,
+            count_files: count_files.ok_or_else(|| {
+                let name = directory.display();
+                CliError::command_failed(format!("the path {name} is not Unicode"), None)
+            })?,
             file,
         })
     }
 
     /// `cargo`, a `cargo test`, whose programs count the lines of the project they run.
     pub(super) fn counted(&self, cargo: CargoCommand) -> CargoCommand {
-        instrumented::counting_in(self.stand_in.compiles_for(cargo), self.counts.path())
+        self.stand_in.compiles_for(cargo)
+    }
+
+    /// Has the tests of `program` write down what they count.
+    pub(super) fn count(&self, program: &mut Program) {
+        program.set_variable(COUNTS, &self.count_files);
     }
 
     /// Writes the report of what the programs of `build` counted, and tells of it. Nothing where
@@ -99,18 +123,27 @@ impl<'a> Coverage<'a> {
     ///
     /// # Errors
     ///
-    /// What the tools answered, and the file that cannot be written.
-    pub(super) fn report(&self, build: &Build) -> CliResult<()> {
-        let counts = files_in(self.counts.path()).context("failed to read the counts")?;
-        if counts.is_empty() {
+    /// What the tools answered, the file that cannot be written, and [`CliError::Interrupted`] once
+    /// `stop` says so.
+    pub(super) fn report(&self, build: &Build, stop: &Stop) -> CliResult<()> {
+        let mut counts = std::fs::read_dir(&self.counts).context("failed to read the counts")?;
+        if counts.next().is_none() {
             return Ok(());
         }
-        let merged = self.counts.path().join("merged.profdata");
+        let merged = self.scratch.path().join("merged.profdata");
+        let mut merge = Command::new(&self.tools.merge);
         // One program that was stopped as it wrote leaves a file that holds nothing.
-        run(Command::new(&self.tools.merge)
+        merge
             .args(["merge", "--sparse", "--failure-mode=all", "--output"])
             .arg(&merged)
-            .args(&counts))?;
+            .arg(&self.counts);
+        run(merge, stop)?;
+        // The names may be more than one command holds.
+        let objects = self.scratch.path().join("objects.txt");
+        self.name_objects(build, &objects)
+            .context("failed to read what the tests were built of")?;
+        let mut named = std::ffi::OsString::from("@");
+        named.push(&objects);
         let mut export = Command::new(&self.tools.export);
         export
             .args([
@@ -119,11 +152,9 @@ impl<'a> Coverage<'a> {
                 "--skip-functions",
                 "--instr-profile",
             ])
-            .arg(&merged);
-        for program in build.run_by_the_tests() {
-            export.arg("--object").arg(program);
-        }
-        let mut lines = Lines::read(&run(&mut export)?);
+            .arg(&merged)
+            .arg(named);
+        let mut lines = Lines::read(&run(export, stop)?);
         lines.keep_the_apps(self.project, build);
 
         if let Some(directory) = self.file.parent() {
@@ -134,6 +165,70 @@ impl<'a> Coverage<'a> {
         ui::emit("test.coverage", &lines.told(&self.file));
         Ok(ui::note(lines.title(), lines.summary(&self.file))?)
     }
+
+    /// Writes to `file` the arguments that name what tells where the project's lines are: the
+    /// programs the tests are and start, and the objects of the project's libraries. A linker takes
+    /// only the objects something refers to, so the programs alone hide a module that no test comes
+    /// near.
+    fn name_objects(&self, build: &Build, file: &Path) -> io::Result<()> {
+        let mut arguments = Vec::new();
+        let mut name = |object: &Path| {
+            arguments.extend_from_slice(b"--object\n");
+            arguments.extend(quoted(object));
+            arguments.push(b'\n');
+        };
+        build.run_by_the_tests().for_each(&mut name);
+        for (at, library) in self.project.libraries(build).into_iter().enumerate() {
+            let directory = self.scratch.path().join(format!("library-{at}"));
+            std::fs::create_dir(&directory)?;
+            for object in mapped_objects(library, &directory)? {
+                name(&object);
+            }
+        }
+        std::fs::write(file, arguments)
+    }
+}
+
+/// Copies the objects of `library` that map its lines to `directory`. LLVM's own reader stops at the
+/// first member of a library that maps none, which is where rustc keeps what it says of the crate.
+fn mapped_objects(library: &Path, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let library = std::fs::read(library)?;
+    let members = ArchiveFile::parse(&*library).map_err(io::Error::other)?;
+    let mut objects = Vec::new();
+    for member in members.members() {
+        let member = member.map_err(io::Error::other)?;
+        let member = member.data(&*library).map_err(io::Error::other)?;
+        if maps_lines(member) {
+            let object = directory.join(objects.len().to_string());
+            std::fs::write(&object, member)?;
+            objects.push(object);
+        }
+    }
+    Ok(objects)
+}
+
+/// Whether `object` tells where the lines are that it counts.
+fn maps_lines(object: &[u8]) -> bool {
+    object::File::parse(object).is_ok_and(|object| {
+        // Windows shortens it, and has what follows a `$` order the parts of one section.
+        let is_map = |name: &str| name == "__llvm_covmap" || name.starts_with(".lcovmap");
+        object
+            .sections()
+            .any(|section| section.name().is_ok_and(is_map))
+    })
+}
+
+/// `path` as LLVM reads one in a file of arguments, by the rules of the system's own shell.
+fn quoted(path: &Path) -> Vec<u8> {
+    let mut quoted = vec![b'"'];
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if cfg!(not(windows)) && matches!(byte, b'"' | b'\\') {
+            quoted.push(b'\\');
+        }
+        quoted.push(byte);
+    }
+    quoted.push(b'"');
+    quoted
 }
 
 impl Tools {
@@ -194,29 +289,15 @@ impl Lines {
             .build_directories()
             .map(canonical_or_given)
             .collect();
-        let mut for_tests = Vec::new();
-        let mut kept = BTreeMap::new();
-        for (file, mut lines) in std::mem::take(&mut self.files) {
-            let file = canonical_or_given(&file);
-            let is_generated = written_by_cargo.iter().any(|into| file.starts_with(into));
-            let Some(&is_root) = sources.get(&file).filter(|_| !is_generated) else {
-                continue;
-            };
-            if let Ok(source) = std::fs::read_to_string(&file) {
-                let of_tests = TestOnly::of(&source, &file, is_root);
-                lines.retain(|&line, _| !of_tests.holds_line(line));
-                for_tests.push(of_tests);
-            }
-            kept.insert(file, lines);
-        }
-        self.files = kept
-            .into_iter()
-            .filter(|(file, lines)| {
-                !lines.is_empty() && !for_tests.iter().any(|tests| tests.holds_file(file))
-            })
-            .map(|(file, lines)| {
+        let sources = AppSources::of(&sources, |file| std::fs::read_to_string(file).ok());
+        let files = std::mem::take(&mut self.files).into_iter();
+        self.files = files
+            .filter_map(|(file, mut lines)| {
+                let file = canonical_or_given(&file);
+                let is_generated = written_by_cargo.iter().any(|into| file.starts_with(into));
+                lines.retain(|&line, _| !is_generated && sources.holds(&file, line));
                 let name = file.strip_prefix(&root).unwrap_or(&file).to_path_buf();
-                (name, lines)
+                (!lines.is_empty()).then_some((name, lines))
             })
             .collect();
     }
@@ -355,31 +436,25 @@ fn percent(part: usize, whole: usize) -> String {
     format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
-/// The files in `directory`.
-fn files_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
-    std::fs::read_dir(directory)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect()
-}
-
-/// What `tool` printed.
-fn run(tool: &mut Command) -> CliResult<String> {
+/// What `tool` printed, which runs until `stop`. What it says of a failure goes where this program's
+/// own does.
+fn run(tool: Command, stop: &Stop) -> CliResult<String> {
     ui::debug(format!("running: {tool:?}"));
     let name = tool.get_program().to_string_lossy().into_owned();
-    let output = tool
-        .output()
+    let mut printed = Vec::new();
+    let end = follow_stdout(tool, stop, |chunk| printed.extend_from_slice(chunk))
         .with_context(|| format!("failed to start {name}"))?;
-    if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
-        return Err(CliError::command_failed(
-            format!(
-                "{name} did not read what the tests counted: {}",
-                said.trim()
-            ),
-            output.status.code(),
-        ));
+    match end {
+        End::Ended(status) if status.success() => {
+            Ok(String::from_utf8_lossy(&printed).into_owned())
+        }
+        // Ctrl-C reaches the tool as well.
+        End::Ended(status) if !stop.is_set() => Err(CliError::command_failed(
+            format!("{name} did not read what the tests counted: {status}"),
+            status.code(),
+        )),
+        _ => Err(CliError::Interrupted),
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(test)]

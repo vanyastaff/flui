@@ -9,7 +9,7 @@
 //! A program built for another target cannot be started here: cargo runs it whole in that second
 //! `cargo test`, through the runner configured for its target.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::num::NonZeroUsize;
@@ -26,7 +26,6 @@ use super::built_of::Artifacts;
 use super::harness_args::HarnessArgs;
 use super::harness_report::Target;
 use super::host_runner;
-use super::instrumented;
 use crate::build::util::cargo::metadata_failed;
 use crate::build::util::environment::rust_host_triple;
 use crate::error::{CliError, CliResult, ResultExt};
@@ -117,6 +116,12 @@ impl Program {
     /// Its file.
     pub(super) fn executable(&self) -> &Path {
         &self.start.executable
+    }
+
+    /// Has it started with `value` in the variable `name`.
+    pub(super) fn set_variable(&mut self, name: &str, value: &str) {
+        let variables = &mut self.start.variables;
+        variables.insert(name.to_owned(), value.to_owned());
     }
 
     /// The value cargo starts it with of the variable `name`.
@@ -321,7 +326,6 @@ impl Start {
         for variable in [COLLECT_VARIABLE, &host_runner::variable(host)] {
             self.variables.remove(variable);
         }
-        instrumented::forget_the_stand_in(&mut self.variables);
         let path = self
             .variables
             .iter_mut()
@@ -409,12 +413,21 @@ impl Project {
     /// The sources of the project's libraries and programs that `build` built, canonical, and
     /// whether each is the first of one.
     pub(super) fn sources(&self, build: &Build) -> BTreeMap<PathBuf, bool> {
-        let packages = self.metadata.packages.iter();
-        let packages = packages.filter_map(|package| package.manifest_path.parent());
-        let packages = packages
-            .map(cargo_metadata::camino::Utf8Path::as_std_path)
-            .collect();
+        let packages = self.package_roots();
         build.artifacts.sources_of_the_app(&packages, self.root())
+    }
+
+    /// The files of the project's libraries that `build` built for other crates.
+    pub(super) fn libraries<'a>(&self, build: &'a Build) -> Vec<&'a Path> {
+        let packages = self.package_roots();
+        build.artifacts.libraries_of_the_app(&packages).collect()
+    }
+
+    fn package_roots(&self) -> BTreeSet<&Path> {
+        let packages = self.metadata.packages.iter();
+        packages
+            .filter_map(|package| Some(package.manifest_path.parent()?.as_std_path()))
+            .collect()
     }
 
     /// Whether the library a run names `label` where it runs its documentation examples may hold

@@ -11,7 +11,6 @@ use super::TestOptions;
 use super::coverage::Coverage;
 use super::harness_args::HarnessArgs;
 use super::harness_report::{Case, Failure, HarnessReport, Outcome, Reported, Totals};
-use super::instrumented;
 use super::junit::JunitReport;
 use super::last_failed::{LastFailed, TestName};
 use super::narration::Narration;
@@ -153,7 +152,7 @@ impl<'a> Run<'a> {
         if let Err(error) = self.last_failed.write() {
             ui::debug(format!("the failed tests were not kept: {error}"));
         }
-        ran.and_then(|()| self.verdict())
+        ran
     }
 
     fn run(&mut self, scope: Scope, cargo: &impl Fn() -> CargoCommand) -> CliResult<()> {
@@ -161,7 +160,7 @@ impl<'a> Run<'a> {
             if let Some(up_to_date) = &mut self.up_to_date {
                 up_to_date.keep(&[], &[]);
             }
-            return Ok(());
+            return self.verdict();
         };
         let examples = self.reached(&mut programs, scope);
         let rules = self.rules(&programs);
@@ -184,16 +183,23 @@ impl<'a> Run<'a> {
         let ran = ran.and_then(|()| self.run_examples(examples, cargo));
         self.narration
             .done(&self.totals, self.unrun.len(), self.started.elapsed());
-        let ran = match self.coverage {
-            Some(coverage) if !self.stop.is_set() => ran.and(coverage.report(&build)),
-            _ => ran,
-        };
         // A watch runs them again by itself, once a save reaches them.
         let is_the_only_run = self.up_to_date.is_none();
         if is_the_only_run && self.totals.failed > 0 && !self.last_failed.holds_foreign() {
             ui::info("Run them again: flui test --failed")?;
         }
-        ran
+        let ran = ran.and_then(|()| self.verdict());
+        let Some(coverage) = self.coverage.filter(|_| !self.stop.is_set()) else {
+            return ran;
+        };
+        match coverage.report(&build, &self.stop) {
+            // What the tests say of the app is told whatever comes of the report.
+            Err(error) if ran.is_err() && !matches!(error, CliError::Interrupted) => {
+                ui::warning(format!("No lines are reported: {error}"))?;
+                ran
+            }
+            reported => reported.and(ran),
+        }
     }
 
     /// The libraries of `scope` whose examples are to run. In a watch, takes out of `programs` those
@@ -296,7 +302,12 @@ impl<'a> Run<'a> {
             self.last_failed.foreign_ran(has_foreign && has_failed);
         }
         let _is_told = ran?;
-        let programs = self.project.programs(&build, &starts)?;
+        let mut programs = self.project.programs(&build, &starts)?;
+        if let Some(coverage) = self.coverage {
+            for program in &mut programs {
+                coverage.count(program);
+            }
+        }
         Ok(Some((build, programs)))
     }
 
@@ -587,12 +598,6 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let mut cargo = cargo();
-        if self.coverage.is_some() {
-            // Rustdoc compiles an example itself, with what it takes in of the library, and neither
-            // counts: of the lines an example runs only some would be told. A program linked so
-            // writes no counts on Linux, and does on macOS and Windows.
-            cargo = instrumented::counting_nothing(cargo);
-        }
         if self.up_to_date.is_some() {
             for Examples { library, .. } in &examples {
                 cargo = cargo.arg("--package").arg(library.spec.as_str());

@@ -1,6 +1,7 @@
 //! `flui test`: cargo builds the project's test programs, and each test runs in a process of its
 //! own, those that failed last time first.
 
+mod app_sources;
 mod built_of;
 mod coverage;
 mod harness_args;
@@ -16,7 +17,7 @@ mod pool;
 mod programs;
 mod run;
 mod sources;
-mod test_only;
+
 mod up_to_date;
 mod watch;
 
@@ -151,7 +152,11 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
     if args.asks {
         return ask(options, args, &Project::at(directory)?, scope);
     }
-    if let Some(report) = &options.junit {
+    let coverage = match &options.coverage {
+        Some(CoverageReport::To(file)) => Some(file),
+        _ => None,
+    };
+    for report in options.junit.iter().chain(coverage) {
         remove_earlier(report)?;
     }
     interrupt::listen();
@@ -194,7 +199,8 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
             ui::outro_cancel("No test ran")?;
         }
         Err(CliError::TestsNotBuilt) => ui::outro_cancel("The tests do not build")?,
-        Err(_) => ui::outro_cancel("Tests failed")?,
+        Err(CliError::TestsFailed) => ui::outro_cancel("Tests failed")?,
+        Err(_) => ui::outro_cancel("The run failed")?,
     }
     told.end
 }

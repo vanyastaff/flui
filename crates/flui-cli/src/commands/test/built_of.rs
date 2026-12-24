@@ -32,7 +32,8 @@ impl Artifacts {
         };
         let files = artifact.filenames.iter().chain(&artifact.executable);
         let target = &artifact.target;
-        let is_the_apps = target.is_bin() || is_library(target);
+        // A procedural macro runs in the compiler: what the tests expand is not known.
+        let is_the_apps = target.is_bin() || (is_library(target) && !target.is_proc_macro());
         self.artifacts.push(Written {
             package: package.as_std_path().to_owned(),
             app: is_the_apps.then(|| target.src_path.as_std_path().to_owned()),
@@ -48,18 +49,33 @@ impl Artifacts {
         workspace: &Path,
     ) -> BTreeMap<PathBuf, bool> {
         let mut sources = BTreeMap::new();
-        for of in &self.artifacts {
-            let Some(first) = of.app.as_ref().filter(|_| packages.contains(&*of.package)) else {
-                continue;
-            };
-            let first = canonical_or_given(first);
+        for (of, first) in self.of_the_app(packages) {
             for info in of.files.iter().flat_map(|written| beside(written)) {
                 for source in dep_info::read_by_build(&info, workspace) {
-                    *sources.entry(source).or_default() |= source == first;
+                    sources.entry(source).or_insert(false);
                 }
             }
+            // Cargo leaves nothing beside a program it builds for the tests to start.
+            sources.insert(canonical_or_given(first), true);
         }
         sources
+    }
+
+    /// The libraries of the packages at `packages`, as other crates are linked with them.
+    pub(super) fn libraries_of_the_app(
+        &self,
+        packages: &BTreeSet<&Path>,
+    ) -> impl Iterator<Item = &Path> {
+        let files = self.of_the_app(packages).flat_map(|(of, _)| &of.files);
+        let files = files.map(PathBuf::as_path);
+        files.filter(|file| file.extension().is_some_and(|of| of == "rlib"))
+    }
+
+    /// The libraries and the programs of the packages at `packages`, each with its first source.
+    fn of_the_app(&self, packages: &BTreeSet<&Path>) -> impl Iterator<Item = (&Written, &Path)> {
+        let artifacts = self.artifacts.iter();
+        let artifacts = artifacts.filter(|of| packages.contains(&*of.package));
+        artifacts.filter_map(|of| Some((of, of.app.as_deref()?)))
     }
 
     /// Whether one of them was built of `file`, a canonical path. Rustc names the files of a package
