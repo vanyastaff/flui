@@ -3,6 +3,9 @@
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Revised:** 2026-12-23: §3, a raster thread asks the window for a tick's room, and again where it has none.
+  2026-12-24: §3 and §4, a frame's tracks are drawn as of its own time until it is seen, an owner that turns the
+  executor itself draws them in its windows' frames, and tracks cut on their way are owed a frame.
+  §6, every frame that shows its tracks at rest reports it.
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor and the slot record this builds on),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
@@ -147,20 +150,39 @@ that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is
 ### §3. The raster side draws a moving scene again at each tick of its cadence
 
 ```rust
-pub struct TrackCadence { anchor: TrackTime, interval: NonZeroU64 }
+pub struct TrackCadence { anchor: TrackTime, interval: NonZeroU64, held: u64 }
+impl TrackCadence { pub fn seen_at(self, seen: TrackTime) -> Self; pub fn tick_drawn_at(&self, now) -> TrackTime; }
 impl SceneSnapshot { pub fn cadence(self, cadence: TrackCadence) -> Self; }
 trait RasterBackend { fn render(&mut self, slot, frame, scene, damage, at: TrackTime) -> Result<PresentOutcome>; }
-pub struct StepOutcome { pub ticks: usize, pub next_tick: Option<TrackTime>, .. }
+pub enum Ticks { Due, None, InFrame { slot: SlotId, at: TrackTime } }
+impl RasterExecutor { pub fn step_with(&mut self, ticks: Ticks) -> StepOutcome; }
+impl RasterSender { pub fn take_tracks_cut(&self, slot: SlotId) -> bool; }
+trait FrameSink { fn draw_tracks(&mut self, at: TrackTime) -> TracksDrawn; } // `OnCadence` on a raster thread
 ```
 
-The owner states the cadence with the frame: the display's refresh interval from an anchor on the
-same clock. The executor draws a frame that carries a track and a cadence at the newest tick at or
-before its clock's reading. While a track of the frame still moves at that tick, the slot keeps
-the frame (`executor::tracks::TrackedScene`) and each later turn draws it again at the newest
-tick, once per tick, until the tick at or past `SceneVersion::tracks_settle_at()`. A raster thread
-waits for a ring or for the next tick, whichever is first, so it draws at the cadence while the
-owner sends nothing. A turn that comes several ticks late draws the newest one. A raster thread asks
-the slot's window before each tick but the last whether it has room
+The owner states the cadence with the frame: the frame's time, which its animations show, the display's
+refresh interval, and the refresh the frame is seen at, where the host names it
+(`FrameRequest::target_present`; an interval after the frame's time otherwise). While a track of the frame
+still moves, the slot keeps the frame (`executor::tracks::TrackedScene`) and draws it again once per tick,
+until the tick at or past `SceneVersion::tracks_settle_at()`. The tracks stand where the frame's animations
+do and move by whole refreshes beside them, in one of two ways:
+
+- **A raster thread** draws by its clock (`Ticks::Due`): it waits for a ring or for the next tick,
+  whichever is first, so it draws at the cadence while the owner sends nothing. A turn that comes several
+  ticks late draws the newest one. A picture drawn before the refresh its frame is seen at shows the tracks
+  at the frame's time, and one drawn within an interval from then on, which is seen an interval later, shows
+  them an interval later. By the clock alone a frame whose work ends now before a refresh and now after it
+  would show two times. A frame does not take back what a tick showed before it.
+- **An owner that turns the executor itself** draws them in its windows' frames, each at the frame's own
+  time: a frame with a scene draws it so, and after one without the kept scene is drawn again
+  (`Ticks::InFrame`). The runtime asks its sink for that in each frame, after the frame's scene is submitted
+  and before hover is read (`FrameSink::draw_tracks`), and asks for the next frame while a track moves, as
+  for a running animation of the tree. So the host paces them at the display's rate, and each frame draws the
+  scene once. No timer
+  does either: one that ends as a refresh begins races the display's callback of that refresh, and a frame
+  it asks for too late waits for the next.
+
+A raster thread asks the slot's window before each tick but the last whether it has room
 (`RasterBackend::tick_has_room`), and draws none without. The window refuses while its swap chain is
 full or shows a frame of its own yet to be seen, and for one about to come, which draws the same tracks:
 on Win32 a tick would take the room that it waits for (ADR-0495 §2). That frame may turn out to have
@@ -172,12 +194,14 @@ A frame with no cadence, or with no track, is drawn at `TrackTime::REST` and ask
 The executor reads its clock for a frame or a slot that has a track and for no other.
 
 A tick is not a frame of the owner's: it writes no settlement and takes no room in the slot's
-ring. The frame's stamp goes to the backend again with each tick. Dropping the kept frame is
-always sound, since the owner's next frame draws the same tracks at its own tick. So a tick that
-cannot draw ends the ticks: a slot hidden or configured again drops the frame and owes a full
-repaint, and a render that fails or panics leaves its failure in the slot's record
-(`SlotFailure`), drops the frame and wakes the owner. A slot dropped with a kept frame drops it
-contained.
+ring. The frame's stamp goes to the backend again with each tick. The ticks end with their tracks on
+their way when one was not shown, was refused or panicked, and when the slot was hidden, configured
+again or let its painter go. The owner is woken with the word that they were cut
+(`RasterSender::take_tracks_cut`), beside the failure (`SlotFailure`) if there is one, and repaints
+the window, a hidden one once it is seen: nothing else would ask for a frame where nothing else
+changes, and that frame draws the same tracks at its own time. From there it is a frame like any
+other: retried and paced where it is not shown (ADR-0335), not retried where the renderer panics on
+it as well (ADR-0334 §4). A slot dropped with a kept frame drops it contained.
 
 ### §4. A hit test reads the tracks at the tick the event's time falls on
 
@@ -191,9 +215,11 @@ trait RenderObject { fn hit_test_transform(&self, size: Size, at: TrackTime) -> 
 
 The walk hands the query's time to each node's `hit_test_transform`, and a tracked
 `RenderTransform` answers `TransformLayer::sample`'s matrix for it: the function the painter
-draws from. The owner maps an event's time through the cadence it stated
-(`TrackCadence::tick_at_or_before`), so the hit test reads the tick the raster side drew for that
-time and not a time between two frames. A `PointerKind` alone converts to a query at rest, so a
+draws from. Where a raster thread draws the ticks the owner maps an event's time through the cadence
+it stated last (`TrackCadence::tick_drawn_at`), so the hit test reads the tick drawn at that time and
+not a time between two frames. Where the windows' frames draw them it reads the time of the last
+frame that did: while the owner stands still, or a draw fails, the picture does not move, and an
+event that waited meanwhile finds it so. A `PointerKind` alone converts to a query at rest, so a
 caller that names no time keeps the answer it had.
 
 A position outside an ancestor's box does not reach its children, tracked or not: a track moves a
@@ -222,8 +248,9 @@ know that a track rests.
 rest: the stamp of the frame whose scene it is, and the tick it was drawn at. The stamp matches
 the report to what the owner sent, so an owner that has sent a later frame since can tell a
 report of a scene it replaced. The
-executor writes it into the slot's record when a tick, or a frame that replaces a moving scene,
-draws every track settled, and wakes the owner; `RasterSender::take_track_settled` takes it once.
+executor writes it into the slot's record when a tick or a frame draws every track settled, whatever
+the slot showed before, once for each settle time, since a render object may keep a settled track in
+its scenes. It wakes the owner, and `RasterSender::take_track_settled` takes the report once.
 It travels the path a settlement does and adds no lock.
 
 `try_retarget(at, to)` starts the new track from the old one's value and velocity at `at`. A
@@ -242,9 +269,9 @@ curve still arrives on time.
 - Good, because an interrupted spring or curve keeps its velocity.
 - Bad, because a tick repaints the whole target: a small moving layer costs a full raster of the
   scene at the display's rate until swept bounds or a layer texture bound the repaint.
-- Bad, because the screen shows a tick one or two refreshes after it was sampled, and the hit test
-  maps an event to the tick at its time, not to the tick on screen at that time: the two differ by
-  the track's velocity times the display latency.
+- Bad, because the screen shows a tick a refresh or more after it was drawn, and the hit test
+  maps an event to the tick drawn last at its time, not to the one on the screen then: the two differ
+  by the track's velocity times the display latency.
 - Bad, because `RasterBackend::render` and `RenderObject::hit_test_transform` each gained a
   parameter, which every implementation outside the workspace has to add.
 - Neutral, because a tick's raster counters and GPU time are reported under the epoch of the frame
@@ -259,10 +286,22 @@ curve still arrives on time.
 - `flui-layer` `motion_tracks`: the spring's three damping cases against the differential
   equation, the curve against its control points, every `TrackError`, a tracked layer's matrix and
   alpha, and `tracks_settle_at` across a patch.
+- `flui-layer` `a_frame_shows_its_own_time_until_it_is_seen`, `flui-engine`
+  `tracks::a_frame_shows_its_tracks_at_its_own_time_until_it_is_seen` and `flui-runtime`
+  `a_frame_states_when_its_tracks_are_seen`: the time each picture shows (§3).
+- `flui-engine` `tracks::an_owner_draws_the_tracks_in_its_windows_frames` and `flui-app`
+  `a_moving_track_is_drawn_once_in_each_frame_of_the_window`: the ticks of an owner that turns the
+  executor itself. `flui-app` `tracks_that_could_not_be_drawn_move_on_with_the_next_frame`,
+  `a_slide_in_a_window_that_hid_goes_on_once_it_is_seen` and
+  `a_tick_cut_on_a_raster_thread_asks_its_window_for_a_frame`: the frame owed after a cut.
+- `flui-engine` `tracks::a_frame_that_shows_its_tracks_at_rest_says_so`: the report of a scene that no
+  tick saw settle (§6).
+- `flui-runtime` `a_press_finds_the_tracks_where_the_last_frame_drew_them` and
+  `a_hover_ends_in_the_frame_that_moves_the_box_away`: the time a hit test reads (§4).
 - `flui-engine` `tracks::a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner`
   (one draw per tick, a late turn, the settle report and its wake),
   `tracks::a_frame_is_sampled_only_with_a_track_and_a_cadence` and
-  `tracks::a_tick_that_cannot_draw_ends_the_ticks` (hidden, resized, refused, panicked).
+  `tracks::a_tick_that_cannot_draw_ends_the_ticks` (hidden, resized, refused, panicked, each a cut).
 - `RasterBackend::render` takes the sample time, so a backend that ignores a track does not
   compile without naming the parameter.
 
@@ -319,8 +358,7 @@ curve still arrives on time.
   offers (`value(target:initialVelocity:time:)`, `settlingDuration`); FLUI's
   `flui_animation` springs integrate per tick on the UI thread and stay as they are.
 - What the code does not build yet is in `docs/gaps.md` under this record's number.
-- Revisit §3's sampling time when a host reports the display's next present time: sampling at the
-  predicted present, and mapping an event through the display latency, removes the second "Bad"
-  above.
+- Mapping an event to the tick that is on the screen at its time, which a cadence that knows when its
+  frame is seen allows, would remove the second "Bad" above.
 - Revisit §5 when a moving layer is promoted to a texture of its own or the scene computes a
   track's swept bounds.

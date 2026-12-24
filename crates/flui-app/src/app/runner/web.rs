@@ -303,16 +303,7 @@ impl WebFrameDriver {
         // frame of new content to be acted on.
         let _rebuilt = caught.contain(|| self.start_rebuild_if_owed(&liveness));
         let gpu_loss = &self.gpu_loss;
-        // A moving scene's next tick is drawn by this animation frame's turn of the executor
-        // (ADR-0439 §3), so a tick owed makes the frame run.
-        let tick_owed = caught
-            .contain(|| {
-                self.raster
-                    .host
-                    .try_read(|host| host.track_tick_at().is_some())
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
+
         let Some(action) = caught.contain(|| {
             ui_runtime.enter(|ui_runtime| {
                 // A rebuilt context draws on a canvas that starts empty.
@@ -331,7 +322,6 @@ impl WebFrameDriver {
                 let dirty = inbox_redraw
                     || ui_runtime.needs_redraw()
                     || has_pending
-                    || tick_owed
                     || self.raster.frame_deadline().is_some();
                 let scheduler = ui_runtime.scheduler();
                 wake_action(
@@ -405,11 +395,11 @@ impl WebFrameDriver {
             .window_display(ui_runtime.presentation_id())
             .and_then(|display| display.color);
         let now = crate::app::runner::run_now();
-        self.raster.show(true);
+        self.raster.show(ui_runtime, true);
         let _presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));
         let _hidden = caught.contain(|| {
             if !self.window.state().is_seen() {
-                self.raster.show(false);
+                self.raster.show(ui_runtime, false);
             }
         });
         caught.resume();

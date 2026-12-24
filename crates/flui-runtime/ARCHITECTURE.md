@@ -1980,14 +1980,18 @@ media-query field carries the period: nothing in animation reads it from there.
 Each frame states the cadence its scene's motion tracks are sampled on
 ([ADR-0439](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
 §3): `render_frame` anchors a `TrackCadence` at the frame's time on the runtime's clock, every
-`refresh_interval` of the presentation's display, and sets it on the `ScenePublication` the sink
+`refresh_interval` of the presentation's display, seen at the request's `target_present` where it
+names one, and sets it on the `ScenePublication` the sink
 receives, from which the host builds the raster side's snapshot
-(`presentation/tracks.rs`). The presentation keeps the same value, so a pointer route maps its
-event's `EventTime`, which counts from the same epoch, onto the tick of that cadence at or
-before it and hit-tests with `HitQuery::at` (§4): the node is found where the raster side drew
-it for that event. Before its first frame a presentation states none, and its hit tests read
-every track at rest, as a snapshot without a cadence is drawn. An event that carries no time
-(an OS drag, a hover refresh after a frame) is read at the tick of now.
+(`presentation/tracks.rs`). The presentation keeps the value stated last, so a pointer route maps its
+event's `EventTime`, which counts from the same epoch, onto the tick drawn at that time, and
+hit-tests with `HitQuery::at` (§4): the node is found where the raster side drew it for that event.
+Where the sink says that the window's frames move the tracks (`FrameSink::draw_tracks`, asked in each
+frame once its scene is submitted), the hit test reads the time of the last frame that did, and
+`render_frame` asks for the next one while a track moves. Before its first frame a presentation
+states no cadence, and its hit tests read every track at rest, as a snapshot without a cadence is
+drawn. An event that carries no time (an OS drag, a hover refresh after a frame) is read where the
+window shows the tracks now.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of

@@ -339,13 +339,14 @@ impl TransformTrack {
 }
 
 /// The times the raster side samples a scene's tracks at: `anchor`, then every `interval`
-/// after it (ADR-0439 §4).
+/// after it (ADR-0439 §3).
 ///
-/// The UI side states it with the frame, from the frame's time and the display's refresh
-/// interval. The raster side draws, at any time, the scene sampled at the last tick at or
-/// before that time, and the UI side maps an event's time to the same tick
-/// ([`tick_at_or_before`](Self::tick_at_or_before)), so a hit test reads the track at the
-/// time of the frame on screen.
+/// The UI side states it with the frame: the frame's own time, which its animations show, the
+/// display's refresh interval, and when the frame is seen ([`seen_at`](Self::seen_at)). A
+/// picture is as far behind the refresh it is seen at as the frame is behind its own, so the
+/// tracks move on by whole refreshes beside the frame's animations, whenever within a refresh
+/// it is drawn. The UI side maps an event's time to the same tick
+/// ([`tick_drawn_at`](Self::tick_drawn_at)), so a hit test reads the track as it is drawn.
 ///
 /// ```rust
 /// use std::time::Duration;
@@ -354,26 +355,56 @@ impl TransformTrack {
 ///
 /// let anchor = TrackTime::from_nanos(1_000);
 /// let cadence = TrackCadence::try_new(anchor, Duration::from_nanos(100)).expect("an interval");
-/// assert_eq!(cadence.tick_at_or_before(TrackTime::from_nanos(1_250)).as_nanos(), 1_200);
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::from_nanos(1_250)).as_nanos(), 1_200);
 /// assert_eq!(cadence.tick_after(TrackTime::from_nanos(1_200)).as_nanos(), 1_300);
-/// assert_eq!(cadence.tick_at_or_before(TrackTime::ZERO), anchor);
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::ZERO), anchor);
+///
+/// // A frame seen three refreshes after its time is drawn as of its time until then.
+/// let cadence = cadence.seen_at(TrackTime::from_nanos(1_300));
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::from_nanos(1_250)), anchor);
+/// assert_eq!(cadence.tick_drawn_at(TrackTime::from_nanos(1_300)).as_nanos(), 1_100);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrackCadence {
     anchor: TrackTime,
     interval: NonZeroU64,
+    /// How long after its own time each tick is drawn from: nothing for a frame seen within
+    /// an interval of its time.
+    held: u64,
 }
 
 impl TrackCadence {
-    /// Ticks at `anchor` and every `interval` after it; `None` for an interval of no time or
-    /// one past the end of the timeline.
+    /// The most intervals a tick is held for. A frame said to be seen later than one more
+    /// than that would hold its tracks still for as long.
+    const MOST_HELD: u64 = 4;
+
+    /// Ticks at `anchor` and every `interval` after it, for a frame seen within one of them;
+    /// `None` for an interval of no time or one past the end of the timeline.
     #[must_use]
     pub fn try_new(anchor: TrackTime, interval: Duration) -> Option<Self> {
         let interval = NonZeroU64::new(u64::try_from(interval.as_nanos()).ok()?)?;
-        Some(Self { anchor, interval })
+        Some(Self {
+            anchor,
+            interval,
+            held: 0,
+        })
     }
 
-    /// The first tick.
+    /// The frame at the anchor is seen at `seen`: a picture drawn before then is that frame, and
+    /// one drawn within an interval from then on is seen an interval later.
+    #[must_use]
+    pub const fn seen_at(mut self, seen: TrackTime) -> Self {
+        let interval = self.interval.get();
+        let held = seen
+            .0
+            .saturating_sub(self.anchor.0)
+            .saturating_sub(interval);
+        let most = interval.saturating_mul(Self::MOST_HELD);
+        self.held = if held < most { held } else { most };
+        self
+    }
+
+    /// The first tick: the time of the frame the cadence was stated with.
     #[must_use]
     pub const fn anchor(&self) -> TrackTime {
         self.anchor
@@ -385,24 +416,33 @@ impl TrackCadence {
         Duration::from_nanos(self.interval.get())
     }
 
-    /// The last tick at or before `at`; the first tick for a time before it.
+    /// The tick a picture drawn at `now` shows; the first one until its frame is seen.
     #[must_use]
-    pub const fn tick_at_or_before(&self, at: TrackTime) -> TrackTime {
-        let since = at.0.saturating_sub(self.anchor.0);
+    pub const fn tick_drawn_at(&self, now: TrackTime) -> TrackTime {
+        let since = now
+            .0
+            .saturating_sub(self.held)
+            .saturating_sub(self.anchor.0);
         TrackTime(self.anchor.0 + since / self.interval.get() * self.interval.get())
     }
 
-    /// The first tick after `at`; the end of the timeline when none is left.
+    /// The first tick after the time `at`; the end of the timeline when none is left.
     #[must_use]
     pub const fn tick_after(&self, at: TrackTime) -> TrackTime {
         if at.0 < self.anchor.0 {
             return self.anchor;
         }
+        let since = at.0 - self.anchor.0;
         TrackTime(
-            self.tick_at_or_before(at)
-                .0
+            (self.anchor.0 + since / self.interval.get() * self.interval.get())
                 .saturating_add(self.interval.get()),
         )
+    }
+
+    /// From when on `tick` is drawn: its own time, later by as much as a tick is held.
+    #[must_use]
+    pub const fn drawn_from(&self, tick: TrackTime) -> TrackTime {
+        TrackTime(tick.0.saturating_add(self.held))
     }
 }
 
@@ -429,7 +469,7 @@ mod tests {
         let cadence = TrackCadence::try_new(TrackTime::from_nanos(500), Duration::from_nanos(8))
             .expect("an interval");
         assert_eq!(
-            cadence.tick_at_or_before(TrackTime::from_nanos(3)),
+            cadence.tick_drawn_at(TrackTime::from_nanos(3)),
             cadence.anchor()
         );
         assert_eq!(
@@ -438,5 +478,35 @@ mod tests {
         );
         assert_eq!(cadence.tick_after(TrackTime::REST), TrackTime::REST);
         assert!(TrackCadence::try_new(TrackTime::ZERO, Duration::ZERO).is_none());
+    }
+
+    /// A frame drawn late within its time shows what one drawn at once does, and the ticks after
+    /// it go on from the refresh that shows it, each as far behind its own.
+    #[test]
+    fn a_frame_shows_its_own_time_until_it_is_seen() {
+        let at = |nanos| TrackTime::from_nanos(nanos);
+        let one = TrackCadence::try_new(at(500), Duration::from_nanos(8)).expect("an interval");
+        for (seen, held) in [
+            // Within an interval, or before the frame: as a cadence that says nothing.
+            (0, 0),
+            (507, 0),
+            (508, 0),
+            (516, 8),
+            // The frame's time need not be on a refresh.
+            (521, 13),
+            // No plan is that long.
+            (5_000, 32),
+        ] {
+            let cadence = one.seen_at(at(seen));
+            for (now, tick) in [(500, 500), (507, 500), (508, 508), (515, 508), (516, 516)] {
+                assert_eq!(
+                    cadence.tick_drawn_at(at(now + held)),
+                    at(tick),
+                    "{seen}, {now}"
+                );
+                assert_eq!(cadence.drawn_from(at(tick)), at(tick + held), "{seen}");
+            }
+            assert_eq!(cadence.tick_drawn_at(at(500)), at(500), "{seen}");
+        }
     }
 }

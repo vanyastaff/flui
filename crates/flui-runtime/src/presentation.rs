@@ -470,10 +470,9 @@ pub struct PresentationState {
     /// from the platform's snapshot (ADR-0236). `None` is an unknown display.
     /// Shared with the haptics host, whose frame deadline reads its period.
     pub(super) window_display: Rc<Cell<Option<flui_platform::WindowDisplay>>>,
-    /// The cadence this presentation's last submitted frame stated, which the raster side
-    /// samples its tracks on and a pointer event's time is mapped through (ADR-0439 §3, §4).
-    /// `None` until a frame is submitted: every track then reads at rest, as it is drawn.
-    pub(super) track_cadence: Cell<Option<flui_layer::TrackCadence>>,
+    /// Where the raster side shows the tracks of this presentation's scene, which a pointer
+    /// event's time is mapped through (ADR-0439 §4).
+    tracks_shown: Cell<tracks::TracksShown>,
     pub(super) window_execution: Cell<flui_platform::WindowExecutionState>,
     pub(super) closing_requested: Cell<bool>,
     /// Tells the providers that answer this window later (a dialog modal to
@@ -483,6 +482,10 @@ pub struct PresentationState {
     /// (`HostInput::Frame`): the interaction layer samples motion at its vsync and the pump takes
     /// the frame's time from it (ADR-0347).
     pub(super) frame_request: Cell<Option<flui_platform::FrameRequest>>,
+    /// When the frame that runs, or ran last, is seen, where its request named it
+    /// (`FrameRequest::target_present`): how long its tracks are drawn as of its own time
+    /// (ADR-0439 §3).
+    pub(super) frame_seen_at: Cell<Option<flui_platform::EventTime>>,
     /// The soft keyboard's occlusion as the window last reported it: sampled
     /// at each frame's vsync into `MediaQueryData::view_insets` while it moves
     /// (ADR-0277 §3).

@@ -1116,19 +1116,37 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 /// first frame presented.
 pub(in crate::app::runner) fn window_shown()
 -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
-    let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
+    window_showing(&flui_widgets::SizedBox::new(20.0, 20.0))
+}
+
+/// [`window_shown`] with `root` in the window.
+pub(super) fn window_showing(
+    root: &(impl flui_view::View + Clone + 'static),
+) -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
+    let (mut ui_runtime, mut slot, slots) = window_placed(root, RasterPlacement::Inline);
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the first frame presents"
+    );
+    (ui_runtime, slot, slots)
+}
+
+/// A window of `root` over scripted slots whose executor is placed on `placement`, before its
+/// first frame.
+pub(super) fn window_placed(
+    root: &(impl flui_view::View + Clone + 'static),
+    placement: RasterPlacement,
+) -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
+    let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
     ui_runtime
-        .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 20.0))
+        .attach_root_widget(root)
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
         presentation_id: ui_runtime.active_presentation_for_test(),
     };
     let slots = ScriptedSlots::new();
-    let shared = SharedRasterHost::new(
-        RasterFactory::Scripted(slots.clone()),
-        RasterPlacement::Inline,
-    );
+    let shared = SharedRasterHost::new(RasterFactory::Scripted(slots.clone()), placement);
     shared
         .try_with(|host| {
             host.attach_target(
@@ -1142,17 +1160,13 @@ pub(in crate::app::runner) fn window_shown()
         })
         .expect("the host is idle")
         .expect("the scripted backend attaches any window");
-    let mut slot = RasterSlot {
+    let slot = RasterSlot {
         host: shared,
         address: at,
         size: SIZE,
         device: DeviceHealth::Healthy,
         renderer_dead: false,
     };
-    assert!(
-        window_frame(&mut slot, &mut ui_runtime),
-        "the first frame presents"
-    );
     (ui_runtime, slot, slots)
 }
 
@@ -3427,13 +3441,12 @@ fn hiding_windows_keeps_the_shared_gpu_caches_warm() {
 }
 
 /// The cadence a frame states reaches the executor on the snapshot the host builds (ADR-0439
-/// §3): a scene whose track still moves leaves the host owing the executor's next tick, after
-/// the frame's time and on the executor's clock, which the loop's window deadline and the
-/// web's dirty gate read. The same scene stated with no cadence is drawn at rest and owes none.
+/// §3): the window's frames move the scene's tracks on from there. The same scene stated with
+/// no cadence is drawn at rest and moves in no frame.
 ///
-/// Fails if the host drops the publication's cadence, or forgets a turn's `next_tick`.
+/// Fails if the host drops the publication's cadence.
 #[test]
-fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
+fn a_frame_cadence_reaches_the_executor() {
     use flui_layer::{
         BoundaryContent, CubicBezier, CubicBezierTrack, MotionTrack, SceneOp, TrackCadence,
         TrackTime, TransformLayer, TransformTrack,
@@ -3482,9 +3495,8 @@ fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
         SubmitVerdict::Presented
     );
     scene.acknowledge(id);
-    assert_eq!(
-        host.track_tick_at(),
-        None,
+    assert!(
+        !host.tracks_move(address()),
         "a scene with no cadence is drawn at rest"
     );
 
@@ -3492,18 +3504,11 @@ fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
     let interval = std::time::Duration::from_millis(16);
     let mut publication = scene.publication();
     publication.cadence = TrackCadence::try_new(now, interval);
-    let framed_at = std::time::Instant::now();
     assert_eq!(
         host.submit(address(), SIZE, scene.next_epoch(), publication),
         SubmitVerdict::Presented
     );
-    let tick = host
-        .track_tick_at()
-        .expect("a moving track owes the next tick");
-    assert!(
-        tick > framed_at.checked_sub(interval).expect("a recent instant"),
-        "the tick follows the frame on the executor's clock: {tick:?}, framed at {framed_at:?}"
-    );
+    assert!(host.tracks_move(address()));
 }
 
 /// An inline executor's idle release is the owner's turn's work, not a frame's: the host

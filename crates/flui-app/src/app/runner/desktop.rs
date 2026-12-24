@@ -779,7 +779,7 @@ impl DesktopFrameDriver {
         // A window whose frames are off cannot be seen: its slot is not
         // drawn, and draws in full when frames come back (ADR-0305).
         if action != WakeAction::Skip {
-            self.raster.show(action == WakeAction::Render);
+            self.raster.show(ui_runtime, action == WakeAction::Render);
         }
         match action {
             WakeAction::Skip => {
@@ -822,7 +822,7 @@ impl DesktopFrameDriver {
                 .upgrade()
                 .is_none_or(|window| window.state().is_seen());
             if !seen || !window_seen {
-                self.raster.show(false);
+                self.raster.show(ui_runtime, false);
             }
         });
         caught.resume();

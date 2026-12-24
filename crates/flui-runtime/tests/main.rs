@@ -156,6 +156,8 @@ mod input_tap;
 #[path = "contracts/io_runtime.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod io_runtime;
+#[path = "contracts/motion_tracks.rs"]
+mod motion_tracks;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
