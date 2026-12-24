@@ -2221,7 +2221,13 @@ mod tests {
         let mut blurred = Paint::fill(Color::RED);
         blurred.mask_filter = MaskFilter::blur(BlurStyle::Normal, 2.0);
 
-        for paint in [Paint::fill(Color::RED), stroke, dashed, shaded, blurred] {
+        for paint in [
+            Paint::fill(Color::RED).with_shared_edges(true),
+            stroke,
+            dashed,
+            shaded,
+            blurred,
+        ] {
             let budget = crate::record::budget::RecordingBudget::default_frame;
             let (error, lyon_calls) = record_path(&path_through(1.0e39), &paint, budget(), &state);
             assert!(

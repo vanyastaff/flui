@@ -423,6 +423,21 @@ fn rustc_answer(dir: &Path, args: &[&str]) -> BuildResult<Option<String>> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }
 
+/// The directory of the Rust toolchain the project in `dir` selects, under a deadline.
+///
+/// # Errors
+///
+/// As [`rust_host_triple`].
+pub(crate) fn rust_sysroot(dir: &Path) -> BuildResult<PathBuf> {
+    rustc_answer(dir, &["--print", "sysroot"])?
+        .map(PathBuf::from)
+        .ok_or_else(|| BuildError::CommandFailed {
+            command: "rustc --print sysroot".to_string(),
+            exit_code: -1,
+            stderr: "rustc failed".to_owned(),
+        })
+}
+
 /// The host triple of the Rust toolchain the project in `dir` selects, from
 /// `rustc -vV`, under a deadline.
 ///

@@ -786,13 +786,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **No hover without `uinput`.** The pen goes only through the lane's `uinput` device; a device whose shell may not open `uinput` refuses the pen (`uinput_device`), and the touch screen and the mouse send no hover through `input`.
 - Each closes with a row of `android_lane` or `android_tree` holding it: an activation, and a read with a service on, through an instrumentation the lane installs, TalkBack's gestures, a read of the tree that holds still over a dump, a key held through a `uinput` keyboard, a touchpad gesture through the probed `uinput` touchpad and an `OsEvent` every other lane refuses before any event.
 
-### `flui test` measures no coverage
-
-> **Environments:** all · **Who it hurts:** Teams that follow how much of an app its tests run · **Parity:** none (a tool)
-
-- `flutter test --coverage` writes the lines the tests ran as an `lcov` file; a FLUI project takes `cargo-llvm-cov` for it, which runs the tests through `cargo test` or `cargo nextest`, and so without what `flui test` adds.
-- The check is an `lcov` file of a run whose lines are those `cargo llvm-cov` names.
-
 ### A test `flui test` runs outlives a `flui` that is killed
 
 > **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Authors who close the terminal on a running test, and scripts that end `flui` with `SIGKILL` · **Parity:** none (a tool)
@@ -1240,10 +1233,12 @@ What still draws from `lyon`'s triangles in a four-sample pass, and what the til
   path's shadow, a masked fill and an aliased one. `lyon` leaves the engine when these are tiles;
 - a fill in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and `Masking` modes,
   the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
-- a crowded fill, more than eight pieces to a tile of its box (`CROWDED` in
-  `record/path_tiles.rs`): a letter drawn as a path, a shape of a few pixels with many edges. The
-  bound is set from one run on two adapters and no perf scenario holds it. A mask cut on the CPU
-  into an atlas (ADR-0512, option 9) would draw these at one sample;
+- every fill of a frame whose tiles list more than a piece for each twenty pixels of the
+  four-sample pass they would open (`DrawBatcher::settle_fills`, [ADR-0515](adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)):
+  letters drawn as paths in their hundreds. The bound is set for an integrated GPU, so a fast one
+  draws such a frame up to 0.3 ms slower than it could, and the pass a frame has for its strokes is
+  not counted. A mask cut on the CPU into an atlas (ADR-0512, option 9) would draw these at one
+  sample;
 - a fill whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
   samples (ADR-0512, option 7) would fill a shared edge without triangles;
 - a fill whose transform leans the path's axes more than 30 degrees from a right angle, a shear
@@ -1268,9 +1263,11 @@ What still draws from `lyon`'s triangles in a four-sample pass, and what the til
 - a placement the pages have no room for is remembered as a refusal until the entry ages out;
 - the tiles have been drawn on lavapipe alone. Owed: the engine's readback tests of
   `path_tiles_readback.rs` on Direct3D 12, Metal, a mobile Vulkan driver and WebGL2, where the
-  sheet is a float texture read with `texelFetch`; and the times of the route in the engine's own
-  frames beside its four-sample pass bounded to rects (ADR-0482), since the numbers of ADR-0512
-  are of a bench outside it.
+  sheet is a float texture read with `texelFetch`; the times of a frame past the bound on the two
+  desktop adapters, whose triangles are drawn by instance and whose pass is bounded to rects
+  (ADR-0482), neither of which the bench of ADR-0515 had; and the times of the route on Metal and
+  on a mobile GPU, whose four-sample pass costs another share of a frame than on the desktop adapters
+  ADR-0515 set its bound on.
 
 The entry closes when each line is built, measured, or stated as the rule in an ADR.
 

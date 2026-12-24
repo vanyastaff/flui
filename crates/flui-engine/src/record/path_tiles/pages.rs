@@ -7,6 +7,8 @@
 
 use std::ops::Range;
 
+use rustc_hash::FxHashMap;
+
 use super::{PathTiles, TileSegment, TileVertex};
 use crate::resources::memory::{DroppedBytes, MemoryClass, MemoryLedger};
 
@@ -159,11 +161,10 @@ struct Page {
     /// Made by the first [`TilePages::prepare`] after the page's first
     /// placement.
     gpu: Option<PageGpu>,
-    /// The bytes placed since the last upload, one placement after another.
-    staged: Vec<u8>,
-    /// Where each placement of `staged` starts in the page, and its bytes
-    /// there.
-    pending: Vec<(u32, Range<usize>)>,
+    /// The bytes of each span placed since the last upload, by where the span
+    /// starts. A span given back takes its bytes along, so a page that no frame
+    /// uploads holds the bytes of what is lent and no more.
+    staged: FxHashMap<u32, Box<[u8]>>,
 }
 
 impl Page {
@@ -192,6 +193,8 @@ impl Span {
 struct Shelf {
     held: Held,
     pages: Vec<Option<Page>>,
+    /// The bytes staged in the pages.
+    staged: u64,
 }
 
 impl Shelf {
@@ -199,22 +202,20 @@ impl Shelf {
         Self {
             held,
             pages: Vec::new(),
+            staged: 0,
         }
     }
 
-    /// Places `bytes`, whole elements, in a page with room, or in a new one.
+    /// Places `bytes`, whole elements and at least one, in a page with room,
+    /// or in a new one.
     fn place(&mut self, bytes: &[u8]) -> Option<Span> {
         let len = u32::try_from(bytes.len() / self.held.each() as usize).ok()?;
-        let stage = |page: &mut Page, start: u32| {
-            let from = page.staged.len();
-            page.staged.extend_from_slice(bytes);
-            page.pending.push((start, from..page.staged.len()));
-        };
         for (index, page) in self.pages.iter_mut().enumerate() {
             if let Some(page) = page
                 && let Some(start) = page.spans.take(len)
             {
-                stage(page, start);
+                let _none = page.staged.insert(start, bytes.into());
+                self.staged += bytes.len() as u64;
                 return Some(Span {
                     page: index as u16,
                     start,
@@ -235,11 +236,11 @@ impl Shelf {
         let mut page = Page {
             spans: Spans::new(capacity),
             gpu: None,
-            staged: Vec::new(),
-            pending: Vec::new(),
+            staged: FxHashMap::default(),
         };
         let start = page.spans.take(len)?;
-        stage(&mut page, start);
+        let _none = page.staged.insert(start, bytes.into());
+        self.staged += bytes.len() as u64;
         self.pages[index] = Some(page);
         Some(Span {
             page: index as u16,
@@ -258,6 +259,9 @@ impl Shelf {
             return 0;
         };
         page.spans.give(span.range());
+        if let Some(bytes) = page.staged.remove(&span.start) {
+            self.staged -= bytes.len() as u64;
+        }
         if !page.spans.is_unused() {
             return 0;
         }
@@ -286,6 +290,13 @@ pub(crate) struct TilePlacement {
     pieces: Span,
     vertices: Span,
     indices: Span,
+}
+
+impl TilePlacement {
+    /// The pieces the path's tiles list.
+    pub(crate) const fn pieces(&self) -> u32 {
+        self.pieces.len
+    }
 }
 
 /// What a draw of a placed path binds and draws.
@@ -337,9 +348,9 @@ impl Default for TilePages {
 }
 
 impl TilePages {
-    /// The bytes of the pages on the GPU.
+    /// The bytes of the pages on the GPU, and of what waits to be uploaded.
     pub(crate) const fn bytes(&self) -> u64 {
-        self.bytes
+        self.bytes + self.pieces.staged + self.vertices.staged + self.indices.staged
     }
 
     /// Places the pieces, vertices and indices of `tiles`, whose vertices
@@ -409,7 +420,7 @@ impl TilePages {
         for shelf in [&mut self.pieces, &mut self.vertices, &mut self.indices] {
             let held = shelf.held;
             for page in shelf.pages.iter_mut().flatten() {
-                if page.pending.is_empty() {
+                if page.staged.is_empty() {
                     continue;
                 }
                 if page.gpu.is_none() {
@@ -418,24 +429,23 @@ impl TilePages {
                     page.gpu = Some(make(device, sheet_layout, held, page.spans.capacity));
                     self.bytes += bytes;
                 }
-                for (start, staged) in page.pending.drain(..) {
-                    let bytes = &page.staged[staged];
+                for (start, bytes) in page.staged.drain() {
                     uploaded += bytes.len() as u64;
+                    shelf.staged -= bytes.len() as u64;
                     match page.gpu.as_ref() {
                         Some(PageGpu::Sheet { texture, .. }) => {
-                            write_texels(queue, texture, start, bytes);
+                            write_texels(queue, texture, start, &bytes);
                         }
                         Some(PageGpu::Buffer(buffer)) => {
                             queue.write_buffer(
                                 buffer,
                                 u64::from(start) * u64::from(held.each()),
-                                bytes,
+                                &bytes,
                             );
                         }
                         None => {}
                     }
                 }
-                page.staged.clear();
             }
         }
         Ok(uploaded)
@@ -645,6 +655,24 @@ mod tests {
         pages.release(small, &mut dropped);
         let again = pages.place(&mut tiles(10, 8, 12), &mut dropped).unwrap();
         assert_eq!(again, small, "the first fit is the room given back");
+    }
+
+    /// A frame drawn from triangles uploads no page (ADR-0515 §2): what waits is
+    /// counted, and goes with the path it is of.
+    #[test]
+    fn bytes_no_frame_uploads_are_held_only_while_their_path_is() {
+        let mut pages = TilePages::default();
+        let mut dropped = DroppedBytes::default();
+        let one = 10 * 16 + 8 * size_of::<TileVertex>() as u64 + 12 * 4;
+        let kept = pages.place(&mut tiles(10, 8, 12), &mut dropped).unwrap();
+        for _ in 0..100 {
+            let passing = pages.place(&mut tiles(10, 8, 12), &mut dropped).unwrap();
+            assert_eq!(pages.bytes(), 2 * one);
+            pages.release(passing, &mut dropped);
+        }
+        assert_eq!(pages.bytes(), one);
+        pages.release(kept, &mut dropped);
+        assert_eq!(pages.bytes(), 0);
     }
 
     #[test]
