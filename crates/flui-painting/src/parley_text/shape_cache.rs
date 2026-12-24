@@ -17,9 +17,8 @@
 //! wrapping or ellipsis takes a copy of the shaping alone. A layout made so is kept beside
 //! the first the second time it is asked for, and shared from then on.
 //!
-//! A colour is in no key: the shaping has none
-//! ([`GlyphColors`](super::glyph_colors::GlyphColors)), and the painting kept is in the
-//! colours of the first painter, which the later ones in those share.
+//! A colour is in no key: the shaping has none ([`GlyphColors`]), and the painting kept is
+//! in the colours of the first painter, which the later ones in those share.
 //!
 //! A text is kept only the second time it is shaped. Text seen once (a
 //! counter, a clock, a field being typed into, the rows of a long list
