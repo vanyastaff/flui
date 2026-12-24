@@ -93,7 +93,7 @@ use raw_window_handle::{
 use crate::host::{self, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
 use crate::owner::apple::MacOSLoop;
-use crate::owner::apple::layer_frames::{LayerFrames, LayerRefresh, NewRefresh};
+use crate::owner::apple::layer_frames::{LayerFrames, LayerRefresh};
 use crate::owner::apple::macos::content_view::{self, ViewHooks};
 use crate::owner::apple::macos::{ContentViewRef, HostDisplays, WeakWakePump, WindowRegistry};
 use crate::owner::apple::pump_delivery::FollowedDelivery;
@@ -529,7 +529,7 @@ impl MacOSWindow {
             let display = state.display;
             state.layer_refresh.update(&snapshot, display)
         };
-        if let Some(NewRefresh(refresh)) = push {
+        if let Some(refresh) = push {
             content_view::frames(&self.view).set_refresh(refresh);
         }
     }

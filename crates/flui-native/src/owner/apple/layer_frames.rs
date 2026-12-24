@@ -69,7 +69,7 @@ const COUNTED: Duration = Duration::from_millis(250);
 /// of the first one.
 const UNTIMED: u64 = 8;
 
-/// By how many of the last frames the soonest end of the next one is told.
+/// By how many of the last frames the soonest and the latest end of the next one are told.
 const GPU_TIMES: usize = 8;
 
 /// A present that Metal has not told of.
@@ -80,8 +80,8 @@ struct Unshown {
     /// When the GPU is done with it, by how long the last frame known took there: the window
     /// server takes it no sooner.
     done: Instant,
-    /// When it is done at the soonest, by the shortest of the last ones.
-    soonest: Instant,
+    /// Between which times it is done, by the shortest and the longest of the last ones.
+    between: [Instant; 2],
 }
 
 /// What the renderer presented to a window's layer, and when the screen last showed a new
@@ -121,14 +121,18 @@ impl LayerPresents {
     /// A present is made at `now`. Answers its number.
     fn makes(&mut self, now: Instant) -> u64 {
         self.made += 1;
-        let began = (self.unshown.last())
-            .map_or([now; 2], |last| [last.done.max(now), last.soonest.max(now)]);
-        let took =
-            [self.gpu.back(), self.gpu.iter().min()].map(|took| took.copied().unwrap_or_default());
+        let last = self.unshown.last();
+        // The GPU begins with it once it is done with the one before.
+        let ends = |before: Option<Instant>, took: Option<&Duration>| {
+            before.map_or(now, |before| before.max(now)) + took.copied().unwrap_or_default()
+        };
         self.unshown.push(Unshown {
             number: self.made,
-            done: began[0] + took[0],
-            soonest: began[1] + took[1],
+            done: ends(last.map(|last| last.done), self.gpu.back()),
+            between: [
+                ends(last.map(|last| last.between[0]), self.gpu.iter().min()),
+                ends(last.map(|last| last.between[1]), self.gpu.iter().max()),
+            ],
         });
         self.made
     }
@@ -141,8 +145,8 @@ impl LayerPresents {
         self.gpu.push_back(took);
     }
 
-    /// The display runs at another rate, or is another one.
-    fn at_another_rate(&mut self) {
+    /// The window is on another display, or its display runs at another rate.
+    fn at_another_display(&mut self) {
         self.depth = ServerDepth::default();
         self.unjudged = self.made;
     }
@@ -151,12 +155,16 @@ impl LayerPresents {
     /// refresh, of a display that has one every `period`, or without showing it.
     fn shown(&mut self, number: u64, at: Option<Instant>, period: Option<Duration>) {
         let shown = self.unshown.iter().find(|present| present.number == number);
-        if let (Some(&Unshown { done, soonest, .. }), Some(at), Some(period)) = (shown, at, period)
+        if let (Some(&Unshown { between, .. }), Some(at), Some(period)) = (shown, at, period)
             && self.is_timed()
             && number > self.unjudged
         {
-            let (done, before) = ([soonest, done], self.refreshed);
-            self.depth.shown(ShownPresent { done, at, before }, period);
+            let present = ShownPresent {
+                done: between,
+                at,
+                before: self.refreshed,
+            };
+            self.depth.shown(present, period);
         }
         self.unshown.retain(|present| present.number > number);
         self.refreshed = at.or(self.refreshed);
@@ -287,14 +295,14 @@ impl LayerFrames {
         let _ = self.looks_again.set(looks_again);
     }
 
-    /// The display under the window refreshes every `refresh`; `None` when its rate is
-    /// variable or unknown.
-    pub(crate) fn set_refresh(&self, refresh: Option<Duration>) {
-        let nanos = refresh.map_or(0, |refresh| {
-            u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX)
+    /// The display under the window refreshes as `new` says from now on.
+    pub(crate) fn set_refresh(&self, new: NewRefresh) {
+        let nanos = new.period.map_or(0, |period| {
+            u64::try_from(period.as_nanos()).unwrap_or(u64::MAX)
         });
-        if self.refresh_nanos.swap(nanos, Ordering::Relaxed) != nanos {
-            self.presents.lock().at_another_rate();
+        let is_another_rate = self.refresh_nanos.swap(nanos, Ordering::Relaxed) != nanos;
+        if is_another_rate || new.is_another_display {
+            self.presents.lock().at_another_display();
         }
     }
 
@@ -492,7 +500,10 @@ impl FrameRoom {
 /// The refresh a layer is told its display has now: `None` when the display
 /// has none, or the window is on no display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NewRefresh(pub(crate) Option<Duration>);
+pub(crate) struct NewRefresh {
+    period: Option<Duration>,
+    is_another_display: bool,
+}
 
 /// The refresh a window's layer reports carry, kept current from the display
 /// snapshot: what was last pushed, by the snapshot revision and the display
@@ -504,7 +515,7 @@ pub(crate) struct LayerRefresh {
 
 impl LayerRefresh {
     /// What to push to the layer of a window on `display` under `snapshot`:
-    /// the display's refresh period, `None` inside when it has none or the
+    /// the display's refresh period, without one when it has none or the
     /// window is on no display; nothing to push when neither the snapshot nor
     /// the display moved since the last push. A rate change on the same
     /// display is a new snapshot revision, so it is pushed too.
@@ -517,12 +528,13 @@ impl LayerRefresh {
         if self.pushed == Some(read) {
             return None;
         }
-        self.pushed = Some(read);
-        Some(NewRefresh(
-            display
+        let before = self.pushed.replace(read);
+        Some(NewRefresh {
+            period: display
                 .and_then(|id| snapshot.get(id)?.refresh_period)
                 .map(RefreshPeriod::get),
-        ))
+            is_another_display: before.is_none_or(|(_, before)| before != display),
+        })
     }
 }
 
@@ -552,6 +564,14 @@ mod tests {
         )
     }
 
+    /// The same display, at another rate or none.
+    const fn at(period: Option<Duration>) -> NewRefresh {
+        NewRefresh {
+            period,
+            is_another_display: false,
+        }
+    }
+
     /// The GPU's word of a frame that took it no time.
     const AT_ONCE: GpuFrameTime = GpuFrameTime::new(FrameEpoch::ZERO, Duration::ZERO);
 
@@ -568,7 +588,7 @@ mod tests {
     /// how often the window was asked to look again.
     fn frames_of_two() -> (LayerFrames, Arc<AtomicUsize>) {
         let frames = LayerFrames::default();
-        frames.set_refresh(Some(PERIOD));
+        frames.set_refresh(at(Some(PERIOD)));
         frames.configured(Some(FrameLatency::Balanced));
         let looks = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&looks);
@@ -588,7 +608,7 @@ mod tests {
             let frames = LayerFrames::default();
             let reports = PresentationReports::default();
             frames.report_to(reports.clone());
-            frames.set_refresh(refresh);
+            frames.set_refresh(at(refresh));
             let slot = frames.arm();
             frames.presenting(Some(stamp(3)));
             frames.shown(&slot, at_secs, now);
@@ -731,7 +751,7 @@ mod tests {
         let refresh = Duration::from_nanos(6_944_444);
         let told = |start| {
             let (frames, _) = frames_of_two();
-            frames.set_refresh(Some(refresh));
+            frames.set_refresh(at(Some(refresh)));
             let slot = frames.arm();
             frames.presenting(Some(stamp(1)));
             frames.shown(&slot, 1.0, reading(1.0, 1));
@@ -1130,32 +1150,44 @@ mod tests {
     /// Another display has another window server's word to wait for: what the last one needed,
     /// and presents made for it, say nothing of this one.
     ///
-    /// Red-check: keep the depth, or judge those presents by the new rate.
+    /// Red-check: keep the depth, there or at another rate, or judge those presents by the new
+    /// display.
     #[test]
-    fn another_rate_starts_the_depth_over() {
+    fn another_display_starts_the_depth_over() {
         let ms = Duration::from_millis;
         let (frames, _) = frames_of_two();
         frames.presents.lock().drawn_in(ms(0));
         // Three presents, held for 22 ms with refreshes free between them, on a display that
-        // tells of `rate` after they were made.
-        let slow = |from: Instant, rate: Duration| {
+        // tells of its `refresh` after they were made.
+        let slow = |from: Instant, refresh: NewRefresh| {
             frames.presents.lock().refreshed = Some(from);
             let shown = [(18, 40), (28, 50), (48, 70)];
             let made = shown.map(|(made, at)| {
                 let number = frames.presents.lock().makes(from + ms(made));
                 (number, from + ms(at))
             });
-            frames.set_refresh(Some(rate));
+            frames.set_refresh(refresh);
             let mut presents = frames.presents.lock();
             for (number, at) in made {
                 presents.shown(number, Some(at), Some(PERIOD));
             }
             presents.depth.refreshes()
         };
-        let start = Instant::now();
-        assert_eq!(slow(start, PERIOD), 2);
-        assert_eq!(slow(start + ms(100), ms(9)), 1);
-        assert_eq!(slow(start + ms(200), ms(9)), 2, "made since then");
+        let mut start = Instant::now();
+        let another_at_that_rate = NewRefresh {
+            is_another_display: true,
+            ..at(Some(ms(9)))
+        };
+        for (refresh, depth, of) in [
+            (at(Some(PERIOD)), 2, "the one it was made for"),
+            (at(Some(ms(9))), 1, "one at another rate"),
+            (at(Some(ms(9))), 2, "that one, and presents made for it"),
+            (another_at_that_rate, 1, "another one at that rate"),
+            (at(Some(ms(9))), 2, "that one, and presents made for it"),
+        ] {
+            start += ms(100);
+            assert_eq!(slow(start, refresh), depth, "{of}");
+        }
     }
 
     /// A frame is done at an unknown time, by how long the GPU took for others, so one long
@@ -1177,6 +1209,29 @@ mod tests {
             presents.shown(number, Some(start + ms(shown)), Some(PERIOD));
         }
         assert_eq!(presents.depth.refreshes(), 2);
+    }
+
+    /// Nor does a short frame before a long one make the long one's present look held: it was
+    /// done later than the short one says.
+    ///
+    /// Red-check: take the time of the last frame told alone, and the depth grows.
+    #[test]
+    fn long_frames_among_short_ones_make_no_slow_server() {
+        let ms = Duration::from_millis;
+        let mut presents = LayerPresents::default();
+        let start = Instant::now();
+        presents.refreshed = Some(start + ms(10));
+        for took in [9, 1] {
+            presents.drawn_in(ms(took));
+        }
+        // By turns one that takes 9 ms, so it is done after a refresh that shows nothing new,
+        // and one of 1 ms behind it: each is taken at the next refresh and seen at the one after.
+        for (made, took, shown) in [(8, 9, 30), (18, 1, 40), (38, 9, 60), (48, 1, 70)] {
+            let number = presents.makes(start + ms(made));
+            presents.shown(number, Some(start + ms(shown)), Some(PERIOD));
+            presents.drawn_in(ms(took));
+        }
+        assert_eq!(presents.depth.refreshes(), 1);
     }
 
     /// A window that another covers, before AppKit says so, has frames that nobody takes: it
@@ -1240,29 +1295,35 @@ mod tests {
             display.refresh_period = RefreshPeriod::from_hz(hz).ok();
             display
         };
-        let period = |hz: f64| NewRefresh(RefreshPeriod::from_hz(hz).ok().map(RefreshPeriod::get));
+        let pushed = |hz: Option<f64>, is_another_display| {
+            let period = hz.and_then(|hz| RefreshPeriod::from_hz(hz).ok());
+            Some(NewRefresh {
+                period: period.map(RefreshPeriod::get),
+                is_another_display,
+            })
+        };
         let first = DisplaySnapshot::empty()
             .successor(vec![at(100.0)])
             .expect("revisions are not exhausted");
         let mut refresh = LayerRefresh::default();
-        assert_eq!(refresh.update(&first, Some(id)), Some(period(100.0)));
+        assert_eq!(refresh.update(&first, Some(id)), pushed(Some(100.0), true));
         assert_eq!(refresh.update(&first, Some(id)), None, "nothing moved");
         let slower = first
             .successor(vec![at(60.0)])
             .expect("revisions are not exhausted");
         assert_eq!(
             refresh.update(&slower, Some(id)),
-            Some(period(60.0)),
+            pushed(Some(60.0), false),
             "the same display at 60 Hz"
         );
         assert_eq!(
             refresh.update(&slower, Some(other)),
-            Some(NewRefresh(None)),
+            pushed(None, true),
             "a display the snapshot lacks"
         );
         assert_eq!(
             refresh.update(&slower, None),
-            Some(NewRefresh(None)),
+            pushed(None, true),
             "on no display"
         );
     }

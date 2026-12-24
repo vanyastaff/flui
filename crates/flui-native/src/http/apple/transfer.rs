@@ -129,6 +129,25 @@ impl TransferState {
             } => (Instant::now() >= *until).then(|| Err(without_response.clone())),
         }
     }
+
+    /// Settles an end that awaits the metrics once they came, or once
+    /// something else told of a response.
+    fn settle_awaited(&mut self) {
+        if !self.measured && self.reached == Reached::Nothing {
+            return;
+        }
+        self.end = self.end.take().map(|end| match end {
+            End::AwaitsMetrics {
+                without_response,
+                inside_response,
+                ..
+            } => End::Settled(Err(match self.reached {
+                Reached::Nothing => without_response,
+                Reached::Response => inside_response,
+            })),
+            settled @ End::Settled(_) => settled,
+        });
+    }
 }
 
 impl Transfer {
@@ -283,17 +302,7 @@ impl Transfer {
             state.measured = true;
             state.multiplexed = measured.multiplexed;
             state.reached = state.reached.max(measured.reached);
-            state.end = state.end.take().map(|end| match end {
-                End::AwaitsMetrics {
-                    without_response,
-                    inside_response,
-                    ..
-                } => End::Settled(Err(match state.reached {
-                    Reached::Nothing => without_response,
-                    Reached::Response => inside_response,
-                })),
-                settled @ End::Settled(_) => settled,
-            });
+            state.settle_awaited();
         }
         self.changed.notify_all();
     }
@@ -333,6 +342,8 @@ impl Transfer {
                         until: Instant::now() + METRICS_WAIT,
                     });
                 }
+                // The metrics may have come while the failure was read.
+                state.settle_awaited();
                 drop(state);
                 self.changed.notify_all();
                 return;
@@ -619,6 +630,20 @@ mod tests {
         assert_eq!(known(&transfer), None, "the reason awaits the metrics");
         transfer.end(Err(HttpError::Cancelled));
         assert_eq!(known(&transfer), Some(Err(HttpError::Cancelled)));
+
+        let transfer = Transfer::default();
+        transfer.completed(|reached| {
+            transfer.measured(|| Measured {
+                reached: Reached::Response,
+                ..Measured::default()
+            });
+            read_differently(reached)
+        });
+        assert_eq!(
+            known(&transfer),
+            Some(Err(HttpError::Cancelled)),
+            "the metrics came as the failure was read, and saw a response"
+        );
 
         let transfer = Transfer::default();
         transfer.end(Err(HttpError::Cancelled));
