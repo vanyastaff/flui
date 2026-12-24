@@ -40,7 +40,7 @@ use flui_painting::paint::{
 use hashbrown::HashTable;
 
 use crate::record::path_tiles::{
-    FillTiler, TileScale,
+    FillTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
 };
 use crate::resources::generation::{Generation, GenerationMint};
@@ -108,8 +108,11 @@ pub(crate) struct TileHit {
     pub(crate) slot: EntryId,
     pub(crate) generation: Generation,
     /// The box the fill colours a pixel in, `[left, top, right, bottom]` in
-    /// tile space.
+    /// tile space, which starts at `anchor`.
     pub(crate) bounds: [f32; 4],
+    /// Where the drawn path's first contour starts, in the path's own space:
+    /// the origin of the tile space its instance places.
+    pub(crate) anchor: [f64; 2],
 }
 
 /// What the entry of a tile key holds in place of triangles.
@@ -341,7 +344,10 @@ impl CachedPath {
         self.hash == key.hash
             && self.params == key.params
             && same_dash(self.dash.as_ref(), key.dash)
-            && same_geometry(&self.path, key.path)
+            && match self.params.cut_for {
+                CutFor::Mesh(_) => same_geometry(&self.path, key.path),
+                CutFor::Tiles(scale) => same_shape(&self.path, key.path, scale),
+            }
     }
 }
 
@@ -485,8 +491,18 @@ impl<S: BuildHasher> PathCache<S> {
         let mut hasher = self.hasher.build_hasher();
         params.hash(&mut hasher);
         path.fill_type().hash(&mut hasher);
-        for command in path.commands() {
-            hash_command(command, &mut hasher);
+        match params.cut_for {
+            CutFor::Mesh(_) => {
+                for command in path.commands() {
+                    hash_command(command, &mut hasher);
+                }
+            }
+            CutFor::Tiles(scale) => {
+                let from = ShapeFrom::of(path, scale);
+                for command in path.commands() {
+                    from.steps(command).hash(&mut hasher);
+                }
+            }
         }
         TessellationKey {
             path,
@@ -577,11 +593,12 @@ impl<S: BuildHasher> PathCache<S> {
     /// more entry: the triangles of [`Self::key`] draw the path then.
     pub(crate) fn tiles(&mut self, path: &Path, scale: TileScale) -> Option<TileHit> {
         let key = self.tile_key(path, scale);
+        let anchor = contours::anchor(path);
         let place = if let Some(place) = self.find(&key) {
             place
         } else {
             self.room_for(&key)?;
-            let fill = match self.tiler.tiles(path, scale) {
+            let fill = match self.tiler.tiles(path, scale, anchor) {
                 Ok(tiles) => {
                     let bounds = tiles.bounds;
                     self.tile_pages.place(tiles, &mut self.dropped).map_or(
@@ -599,6 +616,7 @@ impl<S: BuildHasher> PathCache<S> {
                 slot: place,
                 generation,
                 bounds,
+                anchor: anchor.to_array(),
             }),
             _ => None,
         }
@@ -1014,6 +1032,73 @@ fn same_geometry(cached: &Path, drawn: &Path) -> bool {
         })
 }
 
+/// The steps to a tile unit at which the points of two fills are told apart.
+/// The sum that places a path's point rounds, so two paths that differ by a
+/// translation are compared from where each starts, to a part of a pixel no
+/// draw shows.
+const SHAPE_STEPS: f64 = 4096.0;
+
+/// What the points of a path are counted from when its fill is tiles
+/// (ADR-0512 §1): its anchor, in steps of [`SHAPE_STEPS`] to a tile unit.
+#[derive(Clone, Copy)]
+struct ShapeFrom {
+    anchor: [f64; 2],
+    steps: f64,
+}
+
+impl ShapeFrom {
+    fn of(path: &Path, scale: TileScale) -> Self {
+        Self {
+            anchor: contours::anchor(path).to_array(),
+            steps: scale.units() * SHAPE_STEPS,
+        }
+    }
+
+    /// A command's variant and how many steps each coordinate of its points
+    /// lies from the anchor, unused slots zero. A coordinate that is no
+    /// number is its own value, apart from every number.
+    fn steps(self, command: PathCommand) -> (u8, [i64; 6]) {
+        let (variant, bits) = command_bits(command);
+        let mut steps = [0; 6];
+        for (index, slot) in steps[..coordinates(variant)].iter_mut().enumerate() {
+            let away = (f64::from_bits(bits[index]) - self.anchor[index % 2]) * self.steps;
+            *slot = if away.is_finite() {
+                away.round() as i64
+            } else {
+                i64::MIN
+            };
+        }
+        (variant, steps)
+    }
+}
+
+/// Whether two paths have the same fill rule and, each from its own anchor,
+/// the same commands, as the hash of a tile key reads them.
+fn same_shape(cached: &Path, drawn: &Path, scale: TileScale) -> bool {
+    cached.fill_type() == drawn.fill_type()
+        && (cached.shares_commands_with(drawn) || {
+            let (cached_from, drawn_from) =
+                (ShapeFrom::of(cached, scale), ShapeFrom::of(drawn, scale));
+            let (mut cached, mut drawn) = (cached.commands(), drawn.commands());
+            cached.len() == drawn.len()
+                && cached
+                    .by_ref()
+                    .zip(drawn.by_ref())
+                    .all(|(a, b)| cached_from.steps(a) == drawn_from.steps(b))
+        })
+}
+
+/// The coordinates the points of a command of `variant` hold, as
+/// [`command_bits`] numbers the variants.
+fn coordinates(variant: u8) -> usize {
+    match variant {
+        0 | 1 => 2,
+        2 => 4,
+        3 => 6,
+        _ => 0,
+    }
+}
+
 /// A command's variant and the bits of its points, unused slots zero.
 fn command_bits(command: PathCommand) -> (u8, [u64; 6]) {
     let bits = |p: flui_foundation::geometry::Point<f64>| [p.x.to_bits(), p.y.to_bits()];
@@ -1042,13 +1127,7 @@ fn command_bits(command: PathCommand) -> (u8, [u64; 6]) {
 fn hash_command(command: PathCommand, hasher: &mut impl Hasher) {
     let (variant, bits) = command_bits(command);
     variant.hash(hasher);
-    let points = match variant {
-        0 | 1 => 2,
-        2 => 4,
-        3 => 6,
-        _ => 0,
-    };
-    bits[..points].hash(hasher);
+    bits[..coordinates(variant)].hash(hasher);
 }
 
 #[cfg(test)]
@@ -1109,6 +1188,58 @@ mod tests {
             .get(&cache.key(&high, &paint, 1.0))
             .expect("high cached");
         assert_eq!(high_vertices[2], [5.0, 9.0]);
+    }
+
+    /// A shape has one set of tiles wherever it starts, found where every key
+    /// hashes alike too, and the hit names where the drawn path starts.
+    /// Another shape, another fill rule and a path that draws before it
+    /// moves, which starts at the origin, each have a set of their own.
+    #[test]
+    fn a_shape_has_one_set_of_tiles_wherever_it_starts() {
+        use flui_painting::paint::PathFillType;
+
+        use crate::record::path_tiles::TileScale;
+
+        let mut cache = PathCache::with_hasher(8, BuildHasherDefault::<OneBucket>::default());
+        let scale = TileScale::of([1.0, 0.0, 0.0, 1.0]).expect("the scale of no transform");
+        let wedge = |x: f64, y: f64, apex: f64| {
+            let mut path = Path::new();
+            path.move_to(Point::new(x, y));
+            path.line_to(Point::new(x + 30.0, y + 4.0));
+            path.line_to(Point::new(x + 8.0, y + apex));
+            path.close();
+            path
+        };
+        let first = cache.tiles(&wedge(3.0, 4.0, 40.0), scale).expect("tiles");
+        assert_eq!(first.anchor, [3.0, 4.0]);
+        let moved = cache
+            .tiles(&wedge(1000.37, -52.9, 40.0), scale)
+            .expect("tiles");
+        assert!(
+            moved.slot == first.slot && moved.generation == first.generation,
+            "the shape is found where it was moved to"
+        );
+        assert_eq!(moved.anchor, [1000.37, -52.9]);
+
+        let taller = cache.tiles(&wedge(3.0, 4.0, 41.0), scale).expect("tiles");
+        assert!(taller.slot != first.slot, "another shape");
+        let mut ruled = wedge(3.0, 4.0, 40.0);
+        ruled.set_fill_type(PathFillType::EvenOdd);
+        let ruled = cache.tiles(&ruled, scale).expect("tiles");
+        assert!(ruled.slot != first.slot, "another fill rule");
+
+        let from_origin = |x: f64, y: f64| {
+            let mut path = Path::new();
+            path.line_to(Point::new(x, y));
+            path.line_to(Point::new(x + 8.0, y + 40.0));
+            path.close();
+            path
+        };
+        let near = cache.tiles(&from_origin(30.0, 4.0), scale).expect("tiles");
+        let far = cache.tiles(&from_origin(60.0, 8.0), scale).expect("tiles");
+        assert!(near.slot != far.slot, "each starts at the origin");
+        assert_eq!(far.anchor, [0.0, 0.0]);
+        assert_eq!(cache.len(), 5);
     }
 
     #[test]

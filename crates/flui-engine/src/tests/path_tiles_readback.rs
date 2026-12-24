@@ -629,3 +629,67 @@ fn a_kept_recording_draws_its_fills_as_tiles_until_one_is_evicted() {
     assert!(recorded > 0, "and its chunk is recorded again");
     assert_eq!(again, first);
 }
+
+/// Fills that differ by where they start are one set of tiles and one draw,
+/// whatever part of a pixel each starts at (ADR-0512 §1), and each holds the
+/// share of every pixel it covers there. A fill of another shape is a set and
+/// a draw of its own.
+#[test]
+fn fills_that_differ_by_their_place_are_one_set_of_tiles_and_one_draw() {
+    let Some(mut bench) = Bench::new("path tiles placed") else {
+        return;
+    };
+    let places = [
+        (6.0, 5.0),
+        (47.3, 9.61),
+        (88.77, 4.2),
+        (20.5, 70.25),
+        (71.125, 66.9),
+    ];
+    let wedge = |(x, y): (f64, f64)| [(x, y), (x + 31.4, y + 7.3), (x + 9.2, y + 43.6)];
+    let draw = |painter: &mut FramePainter| {
+        for place in places {
+            painter.draw_path(
+                &polygon(&wedge(place), PathFillType::NonZero),
+                &Paint::fill(Color::WHITE),
+            );
+        }
+    };
+    let (work, pixels) = bench.frame(draw);
+    assert_eq!(
+        bench.painter.batcher.path_cache.len(),
+        1,
+        "one set of tiles"
+    );
+    assert_eq!(work.draws, 1, "one draw of five instances");
+    assert_eq!(work.multisample_passes, 0);
+    let inside = |x: f64, y: f64| {
+        places
+            .iter()
+            .any(|&place| winding(&wedge(place), x, y) != 0)
+    };
+    let error = edge_error(&pixels, inside, EXACT);
+    assert!(
+        error.edge_pixels > 200 && error.past == 0 && error.mean <= 1.0 / 64.0,
+        "{error:?}"
+    );
+    let (warm, _) = bench.frame(draw);
+    assert_eq!(
+        warm.uploaded_bytes,
+        5 * 40,
+        "a warm frame uploads the instances"
+    );
+
+    let (work, _) = bench.frame(|painter| {
+        draw(painter);
+        painter.draw_path(
+            &polygon(
+                &[(100.0, 90.0), (120.0, 96.0), (104.0, 120.0), (96.0, 100.0)],
+                PathFillType::NonZero,
+            ),
+            &Paint::fill(Color::WHITE),
+        );
+    });
+    assert_eq!(bench.painter.batcher.path_cache.len(), 2);
+    assert_eq!(work.draws, 2);
+}

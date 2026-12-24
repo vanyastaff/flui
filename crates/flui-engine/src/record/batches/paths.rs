@@ -1138,8 +1138,8 @@ impl DrawBatcher {
         if paint.style == PaintStyle::Fill
             && paint.anti_alias
             && !paint.shares_edges
-            && crate::pipelines::variants::coverage_folds(paint.blend_mode)
-            && self.draw_fill_as_tiles(target, state, path, paint)
+            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode)
+            && self.draw_fill_as_tiles(target, state, path, paint, key)
         {
             return;
         }
@@ -1263,14 +1263,17 @@ impl DrawBatcher {
     }
 
     /// Records `path`'s fill as tiles (ADR-0512): one instance of the tiles
-    /// the path cache keeps for the scale of the current transform. `false`
-    /// where the fill is not drawn as tiles, and nothing was recorded.
+    /// the path cache keeps for the scale of the current transform, drawn
+    /// with `pipeline_key`, which blends whatever the paint's alpha, since
+    /// the coverage is in the colour. `false` where the fill is not drawn as
+    /// tiles, and nothing was recorded.
     fn draw_fill_as_tiles(
         &mut self,
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         path: &Path,
         paint: &Paint,
+        pipeline_key: PipelineKey,
     ) -> bool {
         use crate::record::command_ir::{PathGeometry, ResidentMeshBatch, ResidentMeshDraw};
         let transform = state.current_transform();
@@ -1287,18 +1290,27 @@ impl DrawBatcher {
             return false;
         };
         // The instance takes tile space to device pixels: the path's
-        // transform over the tile units to a unit of the path.
+        // transform over the tile units to a unit of the path, from where
+        // the transform puts the path's anchor.
         let [m00, m01, m10, m11] = linear.map(|m| (f64::from(m) / scale.units()) as f32);
-        let affine = [m00, m01, m10, m11, transform.w_axis.x, transform.w_axis.y];
+        let [across, down] = tiles.anchor;
+        let placed = |x: f32, y: f32, w: f32| {
+            (f64::from(x) * across + f64::from(y) * down + f64::from(w)) as f32
+        };
+        let affine = [
+            m00,
+            m01,
+            m10,
+            m11,
+            placed(transform.x_axis.x, transform.y_axis.x, transform.w_axis.x),
+            placed(transform.x_axis.y, transform.y_axis.y, transform.w_axis.y),
+        ];
         let Ok(instance_start) = u32::try_from(target.segment.resident_mesh_instances.len()) else {
             return true;
         };
         if !affine.iter().all(|v| v.is_finite()) {
             return true;
         }
-        // The coverage is in the colour, so the draw blends whatever the
-        // paint's alpha.
-        let pipeline_key = PipelineKey::with_blend(paint.blend_mode);
         target.segment.resident_mesh_instances.push(
             &mut target.segment.budget,
             ResidentMeshDraw {

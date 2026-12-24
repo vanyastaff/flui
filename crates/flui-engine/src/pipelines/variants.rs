@@ -304,14 +304,6 @@ pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
     }
 }
 
-/// Whether partial coverage under `mode` folds exactly into the source a
-/// fixed-function blend takes: the `Absorbing` class of
-/// [`BlendMode::coverage_class`]. A fill under such a mode is drawn as tiles,
-/// whose coverage is in their colour on every device (ADR-0512).
-pub(crate) fn coverage_folds(mode: BlendMode) -> bool {
-    matches!(mode.coverage_class(), CoverageClass::Absorbing)
-}
-
 /// Whether a tessellated draw or a gradient with `mode` under anti-aliased
 /// coverage needs the portable compositor: `Plus` always, since no blend
 /// factor undoes its clamp, and the `Replacing` and `Masking` modes when the

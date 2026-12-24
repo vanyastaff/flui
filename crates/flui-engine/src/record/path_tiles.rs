@@ -262,14 +262,15 @@ pub(crate) struct FillTiler {
 }
 
 impl FillTiler {
-    /// The tiles of `path`'s fill in the tile space of `scale`, good until
-    /// the next call.
+    /// The tiles of `path`'s fill laid out from `anchor` in the tile space of
+    /// `scale`, good until the next call.
     pub(crate) fn tiles(
         &mut self,
         path: &flui_painting::paint::Path,
         scale: TileScale,
+        anchor: DVec2,
     ) -> Result<&mut PathTiles, TileRefusal> {
-        contours::lay_out(path, scale, &mut self.edges)?;
+        contours::lay_out(path, scale, anchor, &mut self.edges)?;
         let even_odd = path.fill_type() == flui_painting::paint::PathFillType::EvenOdd;
         self.binner.bin(&self.edges, even_odd, &mut self.tiles)?;
         if self.tiles.is_empty() {

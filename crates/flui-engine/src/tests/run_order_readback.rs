@@ -338,17 +338,12 @@ fn rows_of_mixed_content_draw_each_kind_once() {
                     Rect::from_xywh(6.0, y + 2.0, 12.0, 12.0),
                     None,
                 );
-                // One icon for every row, placed by the transform: its fill
-                // is one entry of the path cache, drawn once with a row each.
                 let mut icon = Path::new();
-                icon.move_to(Point::new(100.0, 2.0));
-                icon.line_to(Point::new(112.0, 8.0));
-                icon.line_to(Point::new(100.0, 14.0));
+                icon.move_to(Point::new(100.0, y + 2.0));
+                icon.line_to(Point::new(112.0, y + 8.0));
+                icon.line_to(Point::new(100.0, y + 14.0));
                 icon.close();
-                canvas.save();
-                canvas.translate(0.0, y);
                 canvas.draw_path(&icon, &Paint::fill(Color::rgb(90, 90, 90)));
-                canvas.restore();
                 canvas.draw_rect(
                     Rect::from_xywh(2.0, y + 17.0, 120.0, 1.0),
                     &Paint::fill(Color::rgb(200, 200, 200)),

@@ -286,7 +286,7 @@ impl PipelineSet {
             }
             // A fill is drawn as tiles under the modes its coverage folds
             // into, and its batches ask no single-coverage step.
-            if crate::pipelines::variants::coverage_folds(mode) && !tiles.contains(&blend) {
+            if PipelineKey::for_tiles(mode).is_some() && !tiles.contains(&blend) {
                 tiles.push(blend);
                 deferred.extend(
                     [

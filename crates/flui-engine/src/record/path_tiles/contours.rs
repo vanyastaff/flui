@@ -94,11 +94,24 @@ impl TileScale {
     }
 }
 
-/// Lays the contours of `path` out in the tile space of `scale`, as closed
+/// Where the tiles of `path` are laid out from: the start of its first
+/// contour. Paths that differ by a translation then have the same contours
+/// and one set of tiles, which each draw places (ADR-0512 §1). A path that
+/// draws before it moves starts at the origin wherever its points are, and is
+/// laid out from there.
+pub(crate) fn anchor(path: &Path) -> DVec2 {
+    match path.commands().next() {
+        Some(PathCommand::MoveTo(at)) if at.x.is_finite() && at.y.is_finite() => dvec2(at.x, at.y),
+        _ => DVec2::ZERO,
+    }
+}
+
+/// Lays the contours of `path` out from `anchor` in the tile space of `scale`, as closed
 /// chains of straight edges, each closed whether the path closes it or not.
 pub(crate) fn lay_out(
     path: &Path,
     scale: TileScale,
+    anchor: DVec2,
     edges: &mut Vec<TileEdge>,
 ) -> Result<(), TileRefusal> {
     edges.clear();
@@ -107,7 +120,7 @@ pub(crate) fn lay_out(
         flat: scale.flat(),
         edges,
     };
-    let point = |point: Point<f64>| dvec2(point.x, point.y) * units;
+    let point = |point: Point<f64>| (dvec2(point.x, point.y) - anchor) * units;
     // Where the contour began, and whether it is open. A drawing command
     // with none open starts one at the pen, as `Path` says.
     let (mut first, mut last, mut open) = (DVec2::ZERO, DVec2::ZERO, false);
@@ -310,7 +323,7 @@ mod tests {
             for scale in [0.3, 1.0, 1.9, 7.0, 40.0] {
                 let tiles = TileScale::of(turn(0.0, DVec2::splat(scale))).unwrap();
                 let mut edges = Vec::new();
-                lay_out(&path, tiles, &mut edges).unwrap();
+                lay_out(&path, tiles, DVec2::ZERO, &mut edges).unwrap();
                 // How far a point in tile space lies from the parabola, in
                 // device pixels, to first order.
                 let off = |point: DVec2| {
@@ -360,7 +373,7 @@ mod tests {
         path.line_to(Point::new(30.0, 30.0));
         let mut edges = Vec::new();
         let scale = TileScale::of([1.0, 0.0, 0.0, 1.0]).unwrap();
-        lay_out(&path, scale, &mut edges).unwrap();
+        lay_out(&path, scale, DVec2::ZERO, &mut edges).unwrap();
         let ends: Vec<(DVec2, DVec2)> = edges.iter().map(|edge| (edge.from, edge.to)).collect();
         let at = |x: f64, y: f64| dvec2(x, y);
         assert_eq!(
@@ -392,7 +405,7 @@ mod tests {
         let scale = TileScale::of([1.0, 0.0, 0.0, 1.0]).unwrap();
         let mut edges = Vec::new();
         assert_eq!(
-            lay_out(&path, scale, &mut edges),
+            lay_out(&path, scale, DVec2::ZERO, &mut edges),
             Err(TileRefusal::TooDense)
         );
     }
