@@ -7,6 +7,8 @@
 
 use std::borrow::Borrow;
 use std::fmt::Display;
+use std::ops::Deref;
+use std::rc::Rc;
 use std::str::FromStr;
 
 use flui_foundation::inspect::ToValue;
@@ -277,6 +279,35 @@ impl<A: Argument> Argument for Option<A> {
 
     fn shown(&self) -> ArgumentValue {
         self.as_ref().map_or(ArgumentValue::Null, A::shown)
+    }
+}
+
+/// The arguments an operation is offered with, none for most: what an agent reads of the fields it may set.
+/// A clone shares them, and two are equal where an agent reads the same of both.
+#[derive(Debug, Clone, Default)]
+pub struct ArgumentForms(Option<Rc<[ArgumentForm]>>);
+
+impl From<Vec<ArgumentForm>> for ArgumentForms {
+    fn from(forms: Vec<ArgumentForm>) -> Self {
+        Self((!forms.is_empty()).then(|| forms.into()))
+    }
+}
+
+impl Deref for ArgumentForms {
+    type Target = [ArgumentForm];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
+impl PartialEq for ArgumentForms {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(one), Some(other)) => Rc::ptr_eq(one, other) || one == other,
+            (None, None) => true,
+            _ => false,
+        }
     }
 }
 

@@ -8,6 +8,7 @@
 use std::rc::Rc;
 
 use flui_interaction::pointer::{LocalPayloadTarget, resolve_local_payload};
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{ActionCall, ActionOutcome, SemanticsAction};
 use flui_view::{EventContext, WriterSource};
 
@@ -16,6 +17,11 @@ use flui_view::handler::ValueCallback;
 /// One owner-local action handler: the dispatch's `EventContext` and the call,
 /// payload included, answered with what it did.
 pub(super) type EventActionHandler = Rc<dyn Fn(&mut EventContext<'_>, ActionCall) -> ActionOutcome>;
+
+/// What a labelled custom action does: it reads the fields of its operation a call sets otherwise, or
+/// refuses them and does nothing.
+pub(super) type CustomActionHandler =
+    Rc<dyn Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>>;
 
 /// The owner-local action handlers one [`Semantics`](super::Semantics) registered, in
 /// registration order: one per action (a later registration replaces an
@@ -36,7 +42,9 @@ pub(super) struct EventActions {
 #[derive(Clone)]
 pub(super) struct CustomEntry {
     pub(super) label: String,
-    pub(super) handler: EventActionHandler,
+    pub(super) handler: CustomActionHandler,
+    /// What an agent reads that it takes.
+    pub(super) arguments: ArgumentForms,
     pub(super) enabled: Option<Rc<dyn Fn() -> bool>>,
 }
 
@@ -118,14 +126,21 @@ pub(super) fn deliver_assistive_focus(target: LocalPayloadTarget, within: bool) 
     cell.writer.write(|ctx| handler(ctx, within));
 }
 
-/// Run `action`'s owner-local handler for the node whose table `target`
+/// Run the owner-local handler of what `call` asks for, for the node whose table `target`
 /// names.
 ///
 /// Reached through the `Send + Sync` handler the configuration advertises,
 /// which the semantics owner invokes on the owner thread while the UI runtime is
 /// entered. Every failure is a dropped action, never a panic: the platform
 /// asked for something the tree can no longer do. Whoever asked is told that nothing was done.
-pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) -> ActionOutcome {
+///
+/// # Errors
+///
+/// [`WrongArguments`] where a custom action does not take the values the call gives it.
+pub(super) fn deliver(
+    target: LocalPayloadTarget,
+    call: ActionCall,
+) -> Result<ActionOutcome, WrongArguments> {
     let action = call.action();
     let payload = match resolve_local_payload(target) {
         Ok(payload) => payload,
@@ -136,7 +151,7 @@ pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) -> ActionOut
                 "a semantics action was dropped: its handler is owner-local and runs only \
                  inside its ui_runtime"
             );
-            return ActionOutcome::NotPerformed;
+            return Ok(ActionOutcome::NotPerformed);
         }
     };
     let Ok(cell) = payload.downcast::<SemanticsActionCell>() else {
@@ -144,27 +159,29 @@ pub(super) fn deliver(target: LocalPayloadTarget, call: ActionCall) -> ActionOut
             ?action,
             "BUG: a semantics action ticket resolved to a payload of another type"
         );
-        return ActionOutcome::NotPerformed;
+        return Ok(ActionOutcome::NotPerformed);
     };
-    let handler = if let ActionCall::CustomAction(id) = &call {
+    let did = if let ActionCall::CustomAction { id, arguments } = &call {
         // The id is the one the node's configuration gave the action; the
         // widget's own follow any the configuration declared before them.
         // A gated-off action is refused here too: a request may name one the
         // platform was shown before its enablement last changed.
-        id.index()
+        let handler = id
+            .index()
             .checked_sub(cell.custom_base)
             .and_then(|index| cell.actions.custom.get(index))
             .filter(|entry| entry.is_offered())
-            .map(|entry| Rc::clone(&entry.handler))
+            .map(|entry| Rc::clone(&entry.handler));
+        handler.map(|handler| cell.writer.write(|ctx| handler(ctx, arguments)))
     } else {
-        cell.actions.get(action)
+        let handler = cell.actions.get(action);
+        handler.map(|handler| Ok(cell.writer.write(|ctx| handler(ctx, call))))
     };
-    let Some(handler) = handler else {
+    did.unwrap_or_else(|| {
         tracing::debug!(
             ?action,
             "a semantics action arrived after its handler was removed; dropped"
         );
-        return ActionOutcome::NotPerformed;
-    };
-    cell.writer.write(|ctx| handler(ctx, call))
+        Ok(ActionOutcome::NotPerformed)
+    })
 }

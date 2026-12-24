@@ -69,6 +69,7 @@ use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::parent_data::FlexFit;
 use flui_semantics::SemanticsAnchor;
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 
 // ============================================================================
 // Commands
@@ -92,6 +93,9 @@ pub struct GestureCommand {
     intent: Rc<dyn Intent>,
     intent_name: &'static str,
     keys: Vec<CommandKey>,
+    /// What the intent takes. `None` where a field it is filled with lies out of its own bounds: such a
+    /// command does nothing, and nobody is offered it.
+    arguments: Option<ArgumentForms>,
 }
 
 /// One key of a [`GestureCommand`], before the platform resolves it.
@@ -118,13 +122,18 @@ const COMMAND_FAMILIES: [TargetPlatform; 2] = [TargetPlatform::MacOS, TargetPlat
 
 impl GestureCommand {
     /// A command performing `intent`, shown as `label`, with no keys.
+    ///
+    /// An intent with open fields (`#[argument]` of [`Intent`](macro@crate::Intent)) is offered to an agent
+    /// with them, and to nobody while a field it is filled with lies out of its own bounds.
     #[must_use]
     pub fn new<I: Intent>(label: impl Into<String>, intent: I) -> Self {
+        let arguments = intent.arguments().ok().map(ArgumentForms::from);
         Self {
             label: Rc::from(label.into()),
             intent: Rc::new(intent),
             intent_name: std::any::type_name::<I>(),
             keys: Vec::new(),
+            arguments,
         }
     }
 
@@ -158,10 +167,13 @@ impl GestureCommand {
     }
 
     /// The keys bound to the command on `platform`: its own, resolved for
-    /// that platform, less any the platform reserves.
+    /// that platform, less any the platform reserves, and none while a value
+    /// the command is filled with lies out of its own bounds.
     pub fn keys(&self, platform: TargetPlatform) -> impl Iterator<Item = SingleActivator> + '_ {
         self.resolved_keys(platform)
-            .filter(move |activator| reserved_key(platform, activator).is_none())
+            .filter(move |activator| {
+                self.arguments.is_some() && reserved_key(platform, activator).is_none()
+            })
     }
 
     /// Every key of the command resolved for `platform`, reserved or not.
@@ -209,14 +221,16 @@ impl GestureCommand {
     }
 
     /// Whether assistive technology is offered this command as a custom
-    /// action: unless the action bound to its intent in `chain` is disabled.
-    /// An intent with no action bound stays offered, so the missing binding
-    /// is reported when the command is performed rather than hidden.
+    /// action: where the values it is filled with lie in their own bounds,
+    /// unless the action bound to its intent in `chain` is disabled. An intent
+    /// with no action bound stays offered, so the missing binding is reported
+    /// when the command is performed rather than hidden.
     fn is_offered_in(&self, chain: Option<&ActionChain>) -> bool {
         let intent = self.intent_any();
-        chain
-            .and_then(|chain| chain.get(intent.type_id()))
-            .is_none_or(|action| action.is_enabled(intent))
+        self.arguments.is_some()
+            && chain
+                .and_then(|chain| chain.get(intent.type_id()))
+                .is_none_or(|action| action.is_enabled(intent))
     }
 
     /// The signal that this command's offer may have changed, from the action
@@ -227,9 +241,39 @@ impl GestureCommand {
             .and_then(|action| action.enablement_changes().cloned())
     }
 
-    /// Perform the intent through `chain`.
+    /// Perform the intent through `chain`, as it is filled in.
     fn perform(&self, ctx: &mut EventContext<'_>, chain: Option<&ActionChain>) -> ActionOutcome {
-        let intent: &dyn Any = &*self.intent;
+        if self.arguments.is_none() {
+            return ActionOutcome::NotPerformed;
+        }
+        self.perform_as(&*self.intent, ctx, chain)
+    }
+
+    /// Perform the intent through `chain` with the fields `given` set otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where the intent does not take a value: no action was asked anything.
+    fn perform_with(
+        &self,
+        given: &ArgumentValues,
+        ctx: &mut EventContext<'_>,
+        chain: Option<&ActionChain>,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        Ok(match self.intent.with_arguments(given)? {
+            Some(made) => self.perform_as(&*made, ctx, chain),
+            None => self.perform(ctx, chain),
+        })
+    }
+
+    /// Perform `intent`, this command's or one made of it.
+    fn perform_as(
+        &self,
+        intent: &dyn Intent,
+        ctx: &mut EventContext<'_>,
+        chain: Option<&ActionChain>,
+    ) -> ActionOutcome {
+        let intent: &dyn Any = intent;
         let Some(action) = chain.and_then(|chain| resolve(chain, intent)) else {
             if chain.is_none_or(|chain| !chain.declares(intent.type_id())) {
                 tracing::warn!(
@@ -1366,10 +1410,12 @@ impl GestureAlternatives {
             }
             let (gate, command, chain) = (command.clone(), command.clone(), chain.clone());
             let gate_chain = chain.clone();
-            semantics = semantics.custom_action_when(
+            let arguments = command.arguments.clone().unwrap_or_default();
+            semantics = semantics.custom_action_with(
                 command.label().to_owned(),
                 move || gate.is_offered_in(gate_chain.as_ref()),
-                move |ctx| command.perform(ctx, chain.as_ref()),
+                arguments,
+                move |ctx, given| command.perform_with(given, ctx, chain.as_ref()),
             );
         }
 

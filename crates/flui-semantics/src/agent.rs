@@ -47,13 +47,14 @@ use flui_foundation::geometry::{
     AxisDirection, DevicePixelRatio, Rect as LogicalRect, device_rect_covering,
 };
 use flui_protocol::{
-    act::ActionRequest, tree::ElementId, tree::Node, tree::Preorder, tree::PreorderWriter,
+    act::ActionRequest, arguments::ActionForm, arguments::ArgumentValues, tree::ElementId, tree::Node, tree::Preorder, tree::PreorderWriter,
     tree::ReadQuery, tree::Rect, tree::Tree, tree::TreeDiagnostic, tree::WindowId,
     wire::ActionName, wire::Checked, wire::Role,
 };
 use rustc_hash::FxHashMap;
 
 use crate::action::{ActionCall, CustomActionId, SemanticsAction, SemanticsActionRequest};
+use crate::configuration::SemanticsConfiguration;
 use crate::identity::AccessibilityNodeId;
 use crate::owner::SemanticsOwner;
 use crate::role::SemanticsRole;
@@ -577,6 +578,7 @@ fn needs_the_focus(node: &NodeRef<'_>) -> bool {
 
 /// A read's budget and what it left out.
 struct Walk<'q> {
+    owner: &'q SemanticsOwner,
     query: &'q ReadQuery,
     placement: Placement,
     /// The ratio the owner scales its published root by, which every
@@ -690,7 +692,9 @@ impl Walk<'_> {
         id: ElementId,
         depth: usize,
     ) -> (Node, std::vec::IntoIter<NodeRef<'s>>) {
-        let mut out = wire_node(node, id, self.root_claims_focus);
+        let mut out = self
+            .owner
+            .with_forms(wire_node(node, id, self.root_claims_focus));
         out.surface_rect = self.rect(node);
         let filter = self.filter;
         let children: Vec<NodeRef<'s>> = node
@@ -1073,6 +1077,25 @@ impl SemanticsOwner {
         }
     }
 
+    /// `node` with the arguments its commands take. They are read off the configuration that gave the
+    /// commands their labels: the tree a read asks is that of the owner's present state, delivered or not.
+    pub(super) fn with_forms(&self, mut node: Node) -> Node {
+        if node.commands.is_empty() {
+            return node;
+        }
+        let config = self
+            .node_of(node.id)
+            .and_then(|id| Some(self.tree().get(id)?.config()));
+        let offered = config
+            .into_iter()
+            .flat_map(SemanticsConfiguration::offered_custom_actions);
+        node.forms = offered
+            .filter(|command| !command.handler.arguments().is_empty())
+            .map(|command| ActionForm::command(command.label, command.handler.arguments().to_vec()))
+            .collect();
+        node
+    }
+
     /// The tree as an agent reads it: ADR-0080's wire nodes, projected from
     /// the AccessKit tree this owner publishes (see the module doc).
     ///
@@ -1103,6 +1126,7 @@ impl SemanticsOwner {
                 }
             };
             let walk = Walk {
+                owner: self,
                 query,
                 placement,
                 published_ratio: self.device_pixel_ratio(),
@@ -1170,8 +1194,11 @@ impl SemanticsOwner {
                 action: request.action,
             };
             match asked {
-                Asked::Command(label) => {
-                    command_labelled(&node, element, label).map(ActionCall::CustomAction)
+                Asked::Command(label, arguments) => {
+                    command_labelled(&node, element, label).map(|id| ActionCall::CustomAction {
+                        id,
+                        arguments: arguments.clone(),
+                    })
                 }
                 _ if !wire.actions.contains(&request.action) => Err(unsupported),
                 Asked::Value(text) => value_for(&node, text),
@@ -1191,12 +1218,12 @@ impl SemanticsOwner {
     }
 }
 
-/// What a request asks for, with the one field its action takes. A request that leaves the field out
-/// or fills another is wrong whatever the tree shows, so it is told that before the element is looked at.
+/// What a request asks for, with the fields its action takes. A request that leaves one out or fills
+/// another is wrong whatever the tree shows, so it is told that before the element is looked at.
 #[derive(Clone, Copy)]
 enum Asked<'a> {
-    /// The command of this label.
-    Command(&'a str),
+    /// The command of this label, with these fields of its operation set otherwise.
+    Command(&'a str, &'a ArgumentValues),
     /// The value to set.
     Value(&'a str),
     /// An action that takes nothing.
@@ -1205,9 +1232,25 @@ enum Asked<'a> {
 
 impl<'a> Asked<'a> {
     fn by(request: &'a ActionRequest) -> Result<Self, WireActionError> {
-        let value = request.value.as_deref();
-        let reason = match (request.action, value, request.command.as_deref()) {
-            (ActionName::Command, None, Some(label)) => return Ok(Self::Command(label)),
+        let ActionRequest {
+            action,
+            value,
+            command,
+            arguments,
+            ..
+        } = request;
+        let reason = match (*action, value.as_deref(), command.as_deref()) {
+            (ActionName::Command, None, Some(_))
+                if arguments.bytes() > ArgumentValues::MAX_BYTES =>
+            {
+                "the arguments of a call are larger than 64 KiB"
+            }
+            (ActionName::Command, None, Some(label)) => {
+                return Ok(Self::Command(label, arguments));
+            }
+            (action, _, _) if action != ActionName::Command && !arguments.is_empty() => {
+                "only command takes arguments"
+            }
             (ActionName::SetValue, Some(value), None) => return Ok(Self::Value(value)),
             (ActionName::Command, _, None) => {
                 "command needs the label of one of the element's commands"

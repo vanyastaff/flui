@@ -21,6 +21,7 @@ use crate::{
         ActionCall, ActionOutcome, HandlerIdentity, Reveal, SemanticsAction,
         SemanticsActionHandler, SemanticsActionRequest,
     },
+    arguments::{ArgumentForms, WrongArguments},
     identity::AccessibilityNodeId,
     node::SemanticsNode,
     relation::SemanticsAnchor,
@@ -205,7 +206,11 @@ impl SemanticsActionInvocation {
     /// the way shows the element, by a move or as it stood: one that does not hides it from whoever looks.
     ///
     /// No semantics-tree borrow is held while user code runs.
-    pub fn invoke(mut self) -> ActionOutcome {
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where the call gives values the operation does not take: nothing was done.
+    pub fn invoke(mut self) -> Result<ActionOutcome, WrongArguments> {
         match self
             .delivery
             .take()
@@ -220,11 +225,11 @@ impl SemanticsActionInvocation {
                     let live = !unwinding && path.iter().all(|member| member.strong_count() != 0);
                     let call = ActionCall::ScrollIntoView(Some(reveal));
                     let did = live.then(|| first.contain(|| handler.run(call))).flatten();
-                    shown &= did == Some(ActionOutcome::Performed);
+                    shown &= did == Some(Ok(ActionOutcome::Performed));
                     first.contain(|| drop(handler));
                 }
                 finish_reveal(first, unwinding);
-                ActionOutcome::performed_if(shown)
+                Ok(ActionOutcome::performed_if(shown))
             }
         }
     }
@@ -491,6 +496,8 @@ struct PublishedCustomAction {
     handler: HandlerIdentity,
     own_id: crate::CustomActionId,
     label: smol_str::SmolStr,
+    /// What an agent read that it takes, which its AccessKit node does not say.
+    arguments: ArgumentForms,
 }
 
 impl PublishedCustomAction {
@@ -525,6 +532,7 @@ impl OfferRecord {
                     handler: HandlerIdentity::of(declared.handler),
                     own_id: declared.own_id,
                     label: declared.label.into(),
+                    arguments: declared.handler.arguments().clone(),
                 })
                 .collect(),
             text_as_number: reads_text_as_number(config),
@@ -533,6 +541,12 @@ impl OfferRecord {
 
     fn is_empty(&self) -> bool {
         self.custom.is_empty() && !self.text_as_number
+    }
+
+    /// Whether the commands of `other` take what an agent read that these do.
+    fn takes_as(&self, other: &Self) -> bool {
+        let theirs = other.custom.iter().map(|action| &action.arguments);
+        self.custom.iter().map(|action| &action.arguments).eq(theirs)
     }
 }
 
@@ -1478,19 +1492,19 @@ impl SemanticsOwner {
             call = ActionCall::SetNumericValue(value);
         }
         let routed = call.action();
-        let handler = if let ActionCall::CustomAction(id) = call {
+        let handler = if let ActionCall::CustomAction { id, .. } = &mut call {
             // An id is a place in the node's list, so a request from an older
             // publication runs only while that place still holds the action
             // the platform was shown.
-            let Some(declared) = config.custom_action(id) else {
+            let Some(declared) = config.custom_action(*id) else {
                 return Err(unsupported);
             };
-            if !delivered.custom_action_is(id, &declared) {
+            if !delivered.custom_action_is(*id, &declared) {
                 return Err(unsupported);
             }
             // The handler hears the id its own configuration gave the action,
             // not the one a merge published it under.
-            call = ActionCall::CustomAction(declared.own_id);
+            *id = declared.own_id;
             declared.handler.clone()
         } else {
             let Some(handler) = (actions & routed.value() != 0)
@@ -2477,16 +2491,23 @@ impl SemanticsOwner {
         }
 
         if changed.is_empty() && focus == state.focus {
-            // Everything the dirty bits pointed at translated identically —
-            // a rebuild that reproduced the same tree. The adapter hears
-            // nothing; the dirt is simply consumed. A rebuilt handler behind
-            // an unchanged action is still that action.
+            // Everything the dirty bits pointed at translated to what the
+            // adapter holds, so it hears nothing and the dirt is consumed. A
+            // rebuilt handler behind an unchanged action is still that action.
+            // The arguments a command takes are no part of its AccessKit node:
+            // where they are others, an agent alone reads another tree, and the
+            // revision tells it so (ADR-0523).
             let _ = self.tree.take_removed_accessibility_ids();
             for id in &dropped {
                 state.forget(*id);
                 self.reach.forget(*id);
             }
+            let mut takes_other_arguments = false;
             for (id, record) in offer_updates.drain(..) {
+                takes_other_arguments |= state
+                    .offers
+                    .get(&id)
+                    .is_some_and(|before| !before.takes_as(&record));
                 state.update_offers(id, record);
             }
             state.scratch = PublishScratch {
@@ -2496,6 +2517,9 @@ impl SemanticsOwner {
             self.agent_tree.settle();
             self.tree.mark_all_clean();
             self.queue_diagnostics(findings);
+            if takes_other_arguments {
+                self.revision = self.next_revision();
+            }
             return Some(0);
         }
 
@@ -2672,8 +2696,10 @@ impl SemanticsOwner {
         self.device_pixel_ratio
     }
 
-    /// The revision of the tree the platform was last told: it grows by one at
-    /// every publication that delivered something, so two readings compare by
+    /// The revision of the tree an agent reads: it grows by one at
+    /// every publication that told the platform something, and at one that did
+    /// not where a command takes other arguments than before, which only an
+    /// agent is told (ADR-0523). So two readings compare by
     /// revision (`Match::revision`, `Actionability::revision`).
     ///
     /// A flush that finds nothing changed, or no root yet, leaves it as it was.

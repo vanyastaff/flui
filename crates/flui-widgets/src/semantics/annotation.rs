@@ -13,6 +13,7 @@ use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{InteractionDispatchError, LocalPayloadTarget};
 use flui_objects::{GatedCustomAction, RenderSemanticsAnnotations, SemanticsActionRoute};
 use flui_rendering::protocol::BoxProtocol;
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{
     ActionCall, ActionOutcome, AutoComplete, CellPosition, Current, HasPopup, HeadingLevel,
     Invalid, LiveSetting, Reveal, ScrollUnit, SemanticsAction, SemanticsActionHandler,
@@ -27,8 +28,8 @@ use flui_view::{
 use flui_view::handler::{Handler, value_callback};
 
 use super::actions::{
-    CustomEntry, EventActionHandler, EventActions, SemanticsActionCell, deliver,
-    deliver_assistive_focus,
+    CustomActionHandler, CustomEntry, EventActionHandler, EventActions, SemanticsActionCell,
+    deliver, deliver_assistive_focus,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -996,7 +997,12 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.push_custom_action(label.into(), handler, None)
+        self.push_custom_action(CustomEntry {
+            label: label.into(),
+            handler: argument_free(handler),
+            arguments: ArgumentForms::default(),
+            enabled: None,
+        })
     }
 
     /// Offer a custom action only while `enabled` returns `true`.
@@ -1020,7 +1026,40 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.push_custom_action(label.into(), handler, Some(Rc::new(enabled)))
+        self.push_custom_action(CustomEntry {
+            label: label.into(),
+            handler: argument_free(handler),
+            arguments: ArgumentForms::default(),
+            enabled: Some(Rc::new(enabled)),
+        })
+    }
+
+    /// Offer a custom action that takes `arguments`, only while `enabled` returns `true`.
+    ///
+    /// Like [`Self::custom_action_when`]; assistive technology does it as it is filled in, and an agent may
+    /// give values for the arguments (ADR-0523). `handler` reads them, none where assistive technology
+    /// asks, or refuses them before it does anything. A [`GestureCommand`](crate::GestureCommand) whose
+    /// intent opens fields offers this action by itself.
+    #[must_use]
+    #[track_caller]
+    pub fn custom_action_with<F>(
+        self,
+        label: impl Into<String>,
+        enabled: impl Fn() -> bool + 'static,
+        arguments: ArgumentForms,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>
+            + 'static,
+    {
+        let handler = Handler::new(handler);
+        self.push_custom_action(CustomEntry {
+            label: label.into(),
+            handler: Rc::new(move |ctx, given| handler.enter(ctx)(ctx, given)),
+            arguments,
+            enabled: Some(Rc::new(enabled)),
+        })
     }
 
     /// Describe this node's semantics again, without rebuilding anything,
@@ -1032,23 +1071,7 @@ impl Semantics {
         self
     }
 
-    #[track_caller]
-    fn push_custom_action<F, R>(
-        mut self,
-        label: String,
-        handler: F,
-        enabled: Option<Rc<dyn Fn() -> bool>>,
-    ) -> Self
-    where
-        F: Fn(&mut EventContext<'_>) -> R + 'static,
-        R: EventOutcome,
-    {
-        let handler = plain_action(handler);
-        let entry = CustomEntry {
-            label,
-            handler,
-            enabled,
-        };
+    fn push_custom_action(mut self, entry: CustomEntry) -> Self {
         // A label names one action of this widget: a second with the same
         // label replaces the first at its place, as a repeated `on_*` does.
         // Two same-labelled entries would be indistinguishable to the user,
@@ -1130,7 +1153,7 @@ impl Semantics {
             .map(|entry| {
                 GatedCustomAction::new(
                     entry.label.as_str(),
-                    route.handler().clone(),
+                    route.handler().clone().offering(entry.arguments.clone()),
                     entry.enabled.clone(),
                 )
             })
@@ -1172,7 +1195,9 @@ impl Semantics {
             Ok(target) => {
                 let deliver_target = target.clone();
                 let handler: SemanticsActionHandler =
-                    SemanticsActionHandler::new(move |call| deliver(deliver_target.clone(), call));
+                    SemanticsActionHandler::reading_arguments(move |call| {
+                        deliver(deliver_target.clone(), call)
+                    });
                 let route = SemanticsActionRoute::new(target, handler);
                 Some(self.with_assistive_focus_route(route))
             }
@@ -1267,6 +1292,20 @@ where
 {
     let handler = Handler::new(handler);
     Rc::new(move |ctx: &mut EventContext<'_>, _call| handler.enter(ctx)(ctx).report())
+}
+
+/// Keeps the handler of a custom action that takes no arguments: a call that gives any is refused.
+#[track_caller]
+fn argument_free<F, R>(handler: F) -> CustomActionHandler
+where
+    F: Fn(&mut EventContext<'_>) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx, given| {
+        given.none_is_known::<()>()?;
+        Ok(handler.enter(ctx)(ctx).report())
+    })
 }
 
 /// Keeps a handler of what `read` finds in the call; a call without it does nothing.
