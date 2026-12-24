@@ -188,7 +188,7 @@ pub(crate) fn draw_label(
             overflow: flui_painting::typography::TextOverflow::Visible,
             max_height: None,
         })?
-        .to_shaped(None);
+        .to_shaped();
     canvas.draw_paragraph(&Arc::new(paragraph), at, color);
     Ok(())
 }
@@ -339,7 +339,7 @@ mod tests {
                 max_height: None,
             })
             .expect("the reference paragraph fixture has valid layout inputs")
-            .to_shaped(None)
+            .to_shaped()
         };
         let mut given = TextContext::new(&FontCollection::new());
         let mut other = TextContext::new(&FontCollection::new());

@@ -10,9 +10,8 @@ use super::blocks::LaidBlock;
 use super::{Block, Laid, LongTextPainter};
 use crate::canvas::Canvas;
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::DecoratedStretch;
-use crate::styling::Color;
-use crate::text_layout::SpanPaint;
+use crate::parley_text::{DecoratedStretch, GlyphColors};
+use crate::text_layout::{SpanPaint, drawn_color};
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
 use crate::text_painter::decoration::{self, Drawn, Pass};
 use crate::text_painter::footprint::Footprint;
@@ -133,7 +132,7 @@ impl LongTextPainter {
             }
         }
 
-        let color = paint.glyph.unwrap_or(Color::BLACK);
+        let color = drawn_color(Some(&self.style));
         let decorated: SmallVec<[_; INLINE_BLOCKS]> = blocks
             .iter()
             .map(|shown| {
@@ -141,7 +140,7 @@ impl LongTextPainter {
                 let mut stretches: std::borrow::Cow<'_, [DecoratedStretch<Drawn>]> = shown
                     .decor
                     .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
-                        decor.decorated(layout, color)
+                        decor.decorated(layout, &GlyphColors::default(), color)
                     });
                 for (range, decoration) in ranges {
                     let range = within(shown.block, range);
@@ -151,7 +150,7 @@ impl LongTextPainter {
                     stretches
                         .to_mut()
                         .extend(layout.decorated_stretches(&|site| {
-                            let drawn = Drawn::of(*decoration, site.glyph, color);
+                            let drawn = Drawn::of(*decoration, None, color);
                             drawn.filter(|_| site.is_in(&range))
                         }));
                 }

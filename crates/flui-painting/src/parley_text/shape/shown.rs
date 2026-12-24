@@ -9,11 +9,12 @@ use std::ops::Range;
 use parley::{Alignment, Cluster, Layout, Line};
 
 use super::cutting::{CutLine, Hidden};
-use super::{ParagraphLayout, SpanBrush};
+use super::display::Placed;
+use super::{ParagraphLayout, Unpainted};
 
 /// A kept line and the box it stands in.
 pub(super) struct Standing<'l> {
-    line: Line<'l, SpanBrush>,
+    line: Line<'l, Unpainted>,
     cut: Option<&'l CutLine>,
     top: f32,
     pub(super) baseline: f32,
@@ -34,7 +35,7 @@ fn narrow(height: f64) -> f32 {
 
 /// The first `count` lines of `layout` one below the other, the last of them cut as `cuts` says.
 pub(super) fn standing<'l>(
-    layout: &'l Layout<SpanBrush>,
+    layout: &'l Layout<Unpainted>,
     count: usize,
     cuts: &'l [CutLine],
 ) -> impl Iterator<Item = Standing<'l>> {
@@ -80,7 +81,7 @@ pub(super) fn standing<'l>(
 
 /// A kept line where it is seen.
 pub(in crate::parley_text) struct ShownLine<'l> {
-    pub(in crate::parley_text) line: Line<'l, SpanBrush>,
+    pub(in crate::parley_text) line: Line<'l, Unpainted>,
     pub(in crate::parley_text) top: f32,
     pub(in crate::parley_text) baseline: f32,
     pub(in crate::parley_text) bottom: f32,
@@ -103,7 +104,7 @@ pub(in crate::parley_text) struct Piece<'l> {
 }
 
 pub(in crate::parley_text) enum Shows<'l> {
-    Cluster(Cluster<'l, SpanBrush>),
+    Cluster(Cluster<'l, Unpainted>),
     /// The ellipsis, for these bytes of the text.
     Ellipsis(&'l Range<usize>),
 }
@@ -141,15 +142,15 @@ impl<'l> ShownLine<'l> {
             })
     }
 
-    /// Adds to `moved`, for each glyph of the line in the order its runs come in, how far it is
-    /// moved: `across` until what is hidden, and past it by what the ellipsis is wider than that.
-    /// `None` for a hidden one, and one whose cluster starts at a byte that `shows` nothing.
+    /// Adds to `placed`, for each glyph of the line in the order its runs come in, what `place`
+    /// makes of the byte its cluster starts at and how far it is moved: `across` until what is
+    /// hidden, and past it by what the ellipsis is wider than that. `None` for a hidden one.
     /// Answers where the ellipsis stands.
-    pub(super) fn move_glyphs(
+    pub(super) fn place_glyphs(
         &self,
         mut across: f32,
-        shows: impl Fn(usize) -> bool,
-        moved: &mut impl Extend<Option<f32>>,
+        place: impl Fn(usize, f32) -> Option<Placed>,
+        placed: &mut impl Extend<Option<Placed>>,
     ) -> Option<f32> {
         let mut ellipsis_at = None;
         let mut set = self.start - across;
@@ -164,8 +165,8 @@ impl<'l> ShownLine<'l> {
                 across -= advance;
             }
             set += advance;
-            let to = (hidden.is_none() && shows(start)).then_some(across);
-            moved.extend(cluster.glyphs().map(|_| to));
+            let to = hidden.is_none().then(|| place(start, across)).flatten();
+            placed.extend(cluster.glyphs().map(|_| to));
             let is_carriage_return = |hidden: &Hidden| hidden.carriage_return == Some(start);
             if self.hidden.is_some_and(is_carriage_return) {
                 across -= advance;

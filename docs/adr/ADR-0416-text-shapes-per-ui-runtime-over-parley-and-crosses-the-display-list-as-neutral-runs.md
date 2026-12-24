@@ -38,9 +38,10 @@
   (the GPU context whose painter owns the atlas), [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md)
   (decorations), [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   §4 (a restart renews the collection)
-- **Revised:** 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and the cache's largest
-  entry is 36 KiB, with the table of where a paragraph's lines may end in it
-- **Sources:** `linebender/parley@v0.13.0` (the version `Cargo.lock` holds) and
+- **Revised:** 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
+  finds a text by what shapes it, without its colours and its box; its largest entry is 36 KiB, with the table of
+  where a paragraph's lines may end in it
+- **Sources:** `linebender/parley@v0.13.0` (the version of the record) and
   `linebender/parley@v0.14.0 CHANGELOG.md`; fontique at `linebender/parley@v0.13.0
   fontique/src/collection/mod.rs:585-599` (`sync_shared`) and `linebender/parley@v0.13.0
   fontique/src/source_cache.rs:95-104` (`SourceCache::get`);
@@ -78,14 +79,14 @@ Where ADR-0092's text and the code disagree and no record's `Supersedes` line na
 
 | ADR-0092 says | The code does | Evidence |
 |---|---|---|
-| Parley 0.11.1 and fontique 0.11.1 | Parley 0.13.0, over `parley_engine` 0.13 and fontique 0.13 | `Cargo.toml:543`, `Cargo.lock` |
+| Parley 0.11.1 and fontique 0.11.1 | Parley 0.14.0, over `parley_engine` 0.14 and fontique 0.14 | `Cargo.lock` |
 | `deny.toml` lets `winit` and `convert_case` depend on `unicode-segmentation` | `convert_case` alone; no `winit` in the graph depends on it | `deny.toml:153-155`, `Cargo.lock` |
 | Each painter owns its atlas, one per window; a shared `GpuContext` atlas is ADR-0091's proposal | The painter of a `GpuContext` owns the atlas, and one context's painter serves every surface of it (ADR-0305) | `crates/flui-engine/src/gpu_context/warmup.rs` (`take_painter`), `painter.rs:304-316` |
 | `clippy.toml` holds no `#[expect]`ed lock site in `flui-painting` since step 6a | One: `HostFaceCache`, off the text path (ADR-0408) | `crates/flui-painting/src/text_layout/context.rs:526-530` |
 | The collection is fed once per app | Once per app; a development restart builds a fresh collection from the faces the feed delivered, without a second scan (ADR-0393 §4) | `HostFaceCache::collection`, `context.rs:513-631` |
 | Without `bundled-fonts`, an unbound generic takes the host scan's pick | That, and with no host face either, the first registered family that sets Latin text binds every generic | `FontCollection::new` docs, `context.rs:77-88` |
 | A `GlyphKey` holds face, glyph, size, variation, x bin, hinting and synthesis | Those and an MSDF flag (ADR-0413 §3) | `crates/flui-painting/src/glyphs/key.rs:149-165` |
-| Each `RenderParagraph` shapes its own `Layout` | Still one layout per paragraph; the context's cache keeps a paragraph the second time an equal spec is laid out, and later layouts of that spec share it (at most 128 paragraphs and 512 KiB by its estimate) | `crates/flui-painting/src/parley_text/shape_cache.rs`, flui-painting `ARCHITECTURE.md` ("Text") |
+| Each `RenderParagraph` shapes its own `Layout` | Still one layout per paragraph; the context's cache keeps a text the second time it is shaped, and later layouts of it share or break that shaping (§1) | `crates/flui-painting/src/parley_text/shape_cache.rs`, flui-painting `ARCHITECTURE.md` ("Text") |
 
 How does FLUI shape, measure, paint and rasterize text, with fonts that an application, a package
 or the host adds at any time, on several UI runtimes, without process-global state and without a
@@ -142,14 +143,15 @@ measurement.
 - A caret is per scalar (a proportional slice inside a cluster of several), a hit snaps to the
   nearest grapheme boundary, a selection box covers one bidi direction on one line, and a caret
   never passes the kept text (flui-painting `ARCHITECTURE.md`, mapping decisions 15 and 19).
-- The context's shape cache is keyed by every field of the spec, the width, alignment and line
-  limit among them. A spec laid out once is remembered by its hash alone; the second time it is
-  laid out the paragraph is kept, and later layouts of an equal spec share the kept layout and
-  its painting without shaping. It remembers 16 384 hashes and holds at most 16 384 paragraphs
+- The context's shape cache finds a text by what shapes it: its characters and the sizes, fonts,
+  spacing and direction of its spans, and no colour, box, alignment, line limit or ellipsis. A
+  layout of a kept text in the same box, or in one its lines fit as they stand, shares the kept one
+  and its painting; any other finds its lines anew from the shaping (ADR-0491) and shapes nothing. A
+  text shaped once is remembered by its hash alone and kept the second time, and so is each further
+  layout of it. The cache remembers 16 384 hashes and holds at most 16 384 paragraphs
   and 32 MiB by its estimate, none above 36 KiB, least recently used out: the labels of a page of
   a few thousand rows, so a page shown again is not shaped again, where Skia's 128 entries hold
   one screen. It drops them all on a collection generation change and on `reclaim`.
-
 ### §2. One add-only font collection per app, handed down; its generation is the change event
 
 `flui_painting::FontCollection` wraps a fontique `Collection` in shared mode. It offers

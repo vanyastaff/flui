@@ -278,7 +278,7 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
                 max_height: None,
             })
             .expect("the overlay reference uses valid text layout inputs")
-            .to_shaped(None);
+            .to_shaped();
         shaped
             .runs()
             .map(|run| run.face().blob().id())

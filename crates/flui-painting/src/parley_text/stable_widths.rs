@@ -37,7 +37,7 @@
 use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData, YieldData};
 use parley::{Layout, Line};
 
-use super::shape::SpanBrush;
+use super::shape::Unpainted;
 
 /// How far past the width it broke at [`break_lines`] looks, in ems: a word or
 /// so, which a drag crosses in several frames.
@@ -70,13 +70,24 @@ impl StableWidths {
     /// a letter in a narrow box, may still move. How narrow a box they fit takes a
     /// breaking to find: letters set closer than they are wide reach past the
     /// end of the line they add up to.
-    pub(super) fn of(layout: &Layout<SpanBrush>, width: f32) -> Self {
+    pub(super) fn of(layout: &Layout<Unpainted>, width: f32) -> Self {
         let max = if all_fit(layout, width) {
             f32::INFINITY
         } else {
             width
         };
         Self::around(width, width, max)
+    }
+
+    /// The widths that keep the lines of `layout` where each ends the text or at a hard break
+    /// and fits a box `width` wide, no cluster of it moving the pen back: Parley's breaker
+    /// compares the same sum with the width that a line's advance is.
+    pub(super) fn of_lines_that_fit(layout: &Layout<Unpainted>, width: f32) -> Option<Self> {
+        let widest = |layout: &Layout<Unpainted>| {
+            let advances = layout.lines().map(|line| line.metrics().advance);
+            advances.fold(0.0, f32::max)
+        };
+        all_fit(layout, width).then(|| Self::around(width, widest(layout), f32::INFINITY))
     }
 
     /// `width` alone.
@@ -107,7 +118,7 @@ impl StableWidths {
 
 /// Whether every line of `layout` ends the text or at a hard break, and is no wider than a box
 /// `width` wide with the spaces that end it.
-pub(super) fn all_fit(layout: &Layout<SpanBrush>, width: f32) -> bool {
+pub(super) fn all_fit(layout: &Layout<Unpainted>, width: f32) -> bool {
     layout.lines().all(|line| {
         let metrics = line.metrics();
         !is_wrapped(line.break_reason())
@@ -126,7 +137,7 @@ pub(super) fn all_fit(layout: &Layout<SpanBrush>, width: f32) -> bool {
 /// tried. Its alignment alone reads them, and `break_above`, which places lines by
 /// their box, breaks them again at the width it aligns them in.
 pub(super) fn break_lines(
-    layout: &mut Layout<SpanBrush>,
+    layout: &mut Layout<Unpainted>,
     before: StableWidths,
     width: f32,
     em: f32,
@@ -186,7 +197,7 @@ pub(super) fn break_lines(
 
 /// Whether a cluster of `layout` moves the pen back: one spaced closer than it
 /// is wide.
-pub(super) fn steps_back(layout: &Layout<SpanBrush>) -> bool {
+pub(super) fn steps_back(layout: &Layout<Unpainted>) -> bool {
     layout
         .lines()
         .flat_map(|line| line.runs())
@@ -195,8 +206,8 @@ pub(super) fn steps_back(layout: &Layout<SpanBrush>) -> bool {
 }
 
 /// By how much the clusters of one of `lines` move the pen back at most, all of them together.
-pub(super) fn steps_back_by<'l>(lines: impl Iterator<Item = Line<'l, SpanBrush>>) -> f32 {
-    let of_line = |line: Line<'l, SpanBrush>| {
+pub(super) fn steps_back_by<'l>(lines: impl Iterator<Item = Line<'l, Unpainted>>) -> f32 {
+    let of_line = |line: Line<'l, Unpainted>| {
         let clusters = line.runs().flat_map(|run| run.clusters());
         clusters
             .map(|cluster| (-cluster.advance()).max(0.0))
@@ -247,7 +258,7 @@ impl LineEnd {
 /// Parley's breaker with the start of a line saved, to break that line again at
 /// another width.
 struct LineBreaker<'a> {
-    lines: BreakLines<'a, SpanBrush>,
+    lines: BreakLines<'a, Unpainted>,
     line_start: BreakerState,
 }
 

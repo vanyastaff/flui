@@ -45,7 +45,7 @@ use flui_foundation::memory::MemoryPressureLevel;
 use super::host::{HostData, HostFaces, HostFonts};
 use super::system_fallback::{SystemFallback, ask_contained};
 use crate::error::RegisterFontError;
-use crate::parley_text::SpanBrush;
+use crate::parley_text::Unpainted;
 
 /// The app's font collection: shared, add-only, passed explicitly.
 ///
@@ -1171,12 +1171,12 @@ pub struct TextContext {
     #[cfg(any(test, feature = "testing"))]
     lent: u64,
     pub(crate) font_ctx: parley::FontContext,
-    pub(crate) layout_ctx: parley::LayoutContext<SpanBrush>,
+    pub(crate) layout_ctx: parley::LayoutContext<Unpainted>,
     /// A dropped layout the next shaping builds into, keeping its buffers.
-    pub(crate) spare_layout: Option<parley::Layout<SpanBrush>>,
+    pub(crate) spare_layout: Option<parley::Layout<Unpainted>>,
     /// The style properties of the paragraph being shaped, its root's and then
     /// each span's in order; empty between shapings, which keep its capacity.
-    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, SpanBrush>>,
+    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, Unpainted>>,
     /// Each span of the paragraph being shaped: its byte range and where its
     /// properties end in `style_scratch`; empty between shapings.
     pub(crate) span_scratch: Vec<(std::ops::Range<usize>, usize)>,
@@ -1914,7 +1914,7 @@ mod tests {
                 })
                 .expect("valid fixture shapes");
             let emboldened: Vec<u16> = layout
-                .to_shaped(None)
+                .to_shaped()
                 .runs()
                 .map(|run| run.synthesis().embolden_weight)
                 .collect();
@@ -2015,7 +2015,7 @@ mod tests {
                 max_height: None,
             })
             .expect("valid fixture shapes")
-            .to_shaped(None);
+            .to_shaped();
         let run = paragraph.runs().next().expect("Roboto shapes a run");
         if let Some(registry) = registry {
             registry.prepare_run(&run).expect("Roboto registers");
@@ -2051,7 +2051,7 @@ mod tests {
         use crate::glyphs::FontRegistry;
 
         // The prune a critical reclaim runs, with the layout context and the spare
-        // layout it drops: under Parley 0.13 they keep the blob alive.
+        // layout it drops: under Parley 0.14 they keep the blob alive.
         let pruned = |ctx: &mut TextContext| ctx.reclaim(MemoryPressureLevel::Critical);
 
         let (fonts, path) = file_backed_roboto("held");
@@ -2358,7 +2358,7 @@ mod tests {
                     max_height: None,
                 })
                 .expect("valid fixture shapes")
-                .to_shaped(None);
+                .to_shaped();
             let glyphs: Vec<_> = paragraph
                 .runs()
                 .flat_map(|run| {

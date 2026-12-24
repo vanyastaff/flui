@@ -10,7 +10,10 @@
 use flui_foundation::TextDirection;
 use flui_painting::ShapedParagraph;
 use flui_painting::TextPainter;
+use flui_painting::testing::text_context_shapings;
 use flui_painting::typography::{TextOverflow, TextSpan};
+
+use crate::text_rewrap::keeping_nothing;
 
 /// The rightmost device column any glyph of `paragraph` inks at scale 1 from
 /// the origin, drawn by the rasterizer the engine uses.
@@ -117,15 +120,14 @@ pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
     assert!(std::sync::Arc::ptr_eq(layout, &second));
 }
 
-/// A recolour paints what a fresh layout of the new text paints, and shapes
-/// again only when it must: a root-only recolour keeps the painted paragraph
-/// (the same `Arc`), a span recolour rebuilds it from the kept layout, and
-/// only a recolour that splits a run of one colour lays out again.
+/// A recolour paints what a fresh layout of the new text paints, and lays nothing out: a
+/// root-only recolour keeps the painted paragraph (the same `Arc`), and one of a span
+/// rebuilds it from the kept layout, a span that had the root's colour included.
 ///
 /// Each row lays a painter out on `before`, recolours it to `after`, and
-/// compares what it paints with a fresh painter laid out on `after`: the
+/// compares what it paints with a painter whose text was shaped for it on `after`: the
 /// placed glyphs with their colours, the size, the span descriptions and the
-/// command's colour. A paint-only row then lays out again under the same
+/// command's colour. It then lays out again under the same
 /// constraints and must keep the recoloured paragraph.
 pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
     use flui_foundation::geometry::Offset;
@@ -192,9 +194,10 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         }
     }
 
-    // One context for every painter: the faces, and so the glyph keys, are
+    // One collection for every painter: the faces, and so the glyph keys, are
     // the same ones.
-    let mut ctx: TextContext = text_ctx();
+    let fonts = flui_painting::FontCollection::new();
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
     let mut rasterizer = FontRasterizer::new();
     fn painter_on(
         text: TextSpan,
@@ -217,11 +220,11 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
 
     struct Row {
         name: &'static str,
-        steps: Vec<(TextSpan, Invalidation)>,
+        steps: Vec<TextSpan>,
         before: TextSpan,
         width: f64,
         truncate: bool,
-        /// Whether a paint-only step keeps the paragraph painted before it.
+        /// Whether a step keeps the paragraph painted before it.
         keeps: Vec<bool>,
     }
     let wide = f64::INFINITY;
@@ -230,7 +233,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a root recolour keeps the painted paragraph",
             before: styled(red, blue),
-            steps: vec![(styled(green, blue), Invalidation::Paint)],
+            steps: vec![styled(green, blue)],
             width: wide,
             truncate: false,
             keeps: vec![true],
@@ -238,15 +241,15 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a span recolour repaints from the kept layout",
             before: styled(red, blue),
-            steps: vec![(styled(red, green), Invalidation::Paint)],
+            steps: vec![styled(red, green)],
             width: wide,
             truncate: false,
             keeps: vec![false],
         },
         Row {
-            name: "a recolour that splits a run of one colour lays out again",
+            name: "a recolour that splits a run of one colour repaints from the kept layout",
             before: styled(red, red),
-            steps: vec![(styled(red, green), Invalidation::Layout)],
+            steps: vec![styled(red, green)],
             width: wide,
             truncate: false,
             keeps: vec![false],
@@ -254,7 +257,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a root recolour of a cut text",
             before: cut_in_child(red, blue),
-            steps: vec![(cut_in_child(green, blue), Invalidation::Paint)],
+            steps: vec![cut_in_child(green, blue)],
             width: narrow,
             truncate: true,
             keeps: vec![true],
@@ -262,7 +265,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a recolour of a span the cut falls in",
             before: cut_in_child(red, blue),
-            steps: vec![(cut_in_child(red, green), Invalidation::Paint)],
+            steps: vec![cut_in_child(red, green)],
             width: narrow,
             truncate: true,
             keeps: vec![false],
@@ -270,7 +273,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a recolour of a span the ellipsis stands for",
             before: cut_in_root(red, blue),
-            steps: vec![(cut_in_root(red, green), Invalidation::Paint)],
+            steps: vec![cut_in_root(red, green)],
             width: narrow,
             truncate: true,
             keeps: vec![false],
@@ -278,7 +281,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a span takes the colour the root had",
             before: styled(red, blue),
-            steps: vec![(styled(green, red), Invalidation::Paint)],
+            steps: vec![styled(green, red)],
             width: wide,
             truncate: false,
             keeps: vec![false],
@@ -286,7 +289,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a span takes the root's colour",
             before: styled(red, blue),
-            steps: vec![(styled(red, red), Invalidation::Paint)],
+            steps: vec![styled(red, red)],
             width: wide,
             truncate: false,
             keeps: vec![false],
@@ -294,10 +297,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         Row {
             name: "a root recolour after a span recolour keeps its paragraph",
             before: styled(red, blue),
-            steps: vec![
-                (styled(red, green), Invalidation::Paint),
-                (styled(blue, green), Invalidation::Paint),
-            ],
+            steps: vec![styled(red, green), styled(blue, green)],
             width: wide,
             truncate: false,
             keeps: vec![false, true],
@@ -308,20 +308,15 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         let name = row.name;
         let mut painter = painter_on(row.before, &mut ctx, row.width, row.truncate);
         let mut previous = painted(&painter, &mut rasterizer);
-        for ((after, expected), keeps) in row.steps.into_iter().zip(row.keeps) {
+        for (after, keeps) in row.steps.into_iter().zip(row.keeps) {
             assert_eq!(
                 painter.set_text(Some(after.clone().into())),
-                expected,
+                Invalidation::Paint,
                 "{name}: what the recolour invalidates"
             );
-            if expected == Invalidation::Layout {
-                painter
-                    .layout(&mut ctx, 0.0, row.width)
-                    .expect("valid fixture lays out");
-            }
             let recoloured = painted(&painter, &mut rasterizer);
             let fresh = painted(
-                &painter_on(after, &mut ctx, row.width, row.truncate),
+                &painter_on(after, &mut fresh_ctx, row.width, row.truncate),
                 &mut rasterizer,
             );
             assert_eq!(recoloured.glyphs, fresh.glyphs, "{name}: placed glyphs");
@@ -341,18 +336,15 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
                 keeps,
                 "{name}: whether the painted paragraph is kept"
             );
-            if expected == Invalidation::Paint {
-                // A layout under the same constraints is a cache hit, and
-                // paints the recoloured paragraph.
-                painter
-                    .layout(&mut ctx, 0.0, row.width)
-                    .expect("valid fixture lays out");
-                let again = painted(&painter, &mut rasterizer);
-                assert!(
-                    Arc::ptr_eq(&recoloured.paragraph, &again.paragraph),
-                    "{name}: the next layout keeps the recoloured paragraph"
-                );
-            }
+            // The next layout under the same constraints paints the recoloured paragraph.
+            painter
+                .layout(&mut ctx, 0.0, row.width)
+                .expect("valid fixture lays out");
+            let again = painted(&painter, &mut rasterizer);
+            assert!(
+                Arc::ptr_eq(&recoloured.paragraph, &again.paragraph),
+                "{name}: the next layout keeps the recoloured paragraph"
+            );
             previous = recoloured;
         }
     }
@@ -443,9 +435,13 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         out
     }
 
-    // One context for every layout: a fresh collection per layout would
-    // miss the shaping cache and prove nothing about what was kept.
-    let mut ctx = text_ctx();
+    // One collection for every layout, so that a face is the same face in each; the layouts
+    // compared with are each shaped for themselves.
+    let fonts = flui_painting::FontCollection::new();
+    let (mut ctx, mut fresh_ctx) = (
+        flui_painting::TextContext::new(&fonts),
+        keeping_nothing(&fonts),
+    );
 
     // Every field set, none defaulted: a new field fails to compile here.
     let TextStyle {
@@ -622,17 +618,14 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
             Layout,
             None,
         ),
-        // The base child paints in the root's colour, in one glyph run with
-        // the root text: a colour of its own splits that run. A span that
-        // already has its own colour recolours paint-only
-        // (`a_recolour_paints_what_a_fresh_layout_paints`).
+        // The one field that changes what the glyphs paint: they are collected again, not shaped.
         (
             "child color",
             child_style(TextStyle {
                 color,
                 ..TextStyle::new()
             }),
-            Layout,
+            Paint,
             None,
         ),
         (
@@ -753,6 +746,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
     for (field, varied, expected, command_color) in rows {
         let mut painter = laid_out(&mut ctx, base.clone());
         let (before, _) = recorded(&painter);
+        let shaped = text_context_shapings(&ctx);
         let answer = painter.set_text(Some(varied.clone()));
         painter
             .layout(&mut ctx, 0.0, WIDTH)
@@ -765,9 +759,16 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
             continue;
         }
         if answer == Paint {
-            let fresh = recorded(&laid_out(&mut ctx, varied)).0;
-            if !Arc::ptr_eq(&before, &after) {
+            let fresh = recorded(&laid_out(&mut fresh_ctx, varied)).0;
+            let colors = |paragraph: &ShapedParagraph| -> Vec<Option<Color>> {
+                paragraph.runs().map(|run| run.color()).collect()
+            };
+            if text_context_shapings(&ctx) != shaped {
                 failures.push(format!("{field}: a paint change reshaped"));
+            } else if Arc::ptr_eq(&before, &after) != (colors(&before) == colors(&after)) {
+                failures.push(format!(
+                    "{field}: glyphs are collected again where one paints in another colour"
+                ));
             } else if geometry(&after) != geometry(&fresh) {
                 failures.push(format!(
                     "{field}: the kept layout differs from a fresh layout of the new text"

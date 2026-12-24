@@ -1,6 +1,8 @@
 //! A text context keeps the paragraphs it lays out a second time, and a
 //! third layout of the same spec shares the kept layout instead of shaping.
 
+use std::sync::Arc;
+
 use flui_foundation::TextDirection;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_painting::parley_text::ParagraphSpec;
@@ -9,6 +11,9 @@ use flui_painting::testing::{bound_shape_cache, text_context_shapings};
 use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextSpan, TextStyle};
 
 use flui_painting::{FontCollection, TextContext, TextLayoutResult, TextPainter};
+
+use crate::text_overflow::in_box;
+use crate::text_rewrap::{edge_cases, everything, keeping_nothing, painted};
 
 const ROBOTO: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
 const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
@@ -111,57 +116,66 @@ pub(crate) fn a_paragraph_seen_once_is_not_kept() {
     }
 }
 
-/// Each field of the spec is part of what a kept paragraph is found by: a
-/// spec that differs from a kept one in any field is shaped.
-pub(crate) fn every_field_of_the_spec_keys_a_kept_paragraph() {
-    let mut context = TextContext::new(&fonts());
-    let spans = plain(TEXT);
-    let base = spec(&spans);
-    keep(&mut context, &base);
-    assert_eq!(lay_out(&mut context, &base).1, 0, "the base spec is kept");
-
-    let bold = TextStyle {
-        font_weight: Some(FontWeight::W700),
-        ..Default::default()
-    };
+/// A kept text is shaped again only for a field of the spec that says what its glyphs are.
+/// For one that ends its lines, places them or paints them the kept shaping is laid out,
+/// as a text shaped for that spec is.
+pub(crate) fn a_kept_text_is_shaped_again_only_for_other_glyphs() {
+    let fonts = fonts();
+    let mut context = TextContext::new(&fonts);
+    let mut shaped_for_it = keeping_nothing(&fonts);
+    let unstyled = TextStyle::default();
+    let bold = TextStyle::default().with_font_weight(FontWeight::W700);
     let red = TextStyle::default().with_color(Color::rgb(255, 0, 0));
-    let styled = vec![(TEXT.to_owned(), Some(bold.clone()))];
-    let recolored = vec![(TEXT.to_owned(), Some(red))];
+    let of_style = |style: &TextStyle| vec![(TEXT.to_owned(), Some(style.clone()))];
+    let (spans, bolder, recolored) = (of_style(&unstyled), of_style(&bold), of_style(&red));
     let (head, tail) = TEXT.split_at(4);
-    let split = vec![(head.to_owned(), None), (tail.to_owned(), None)];
-    let variants: [(&str, ParagraphSpec<'_>); 14] = [
+    let split = vec![
+        (head.to_owned(), Some(unstyled.clone())),
+        (tail.to_owned(), Some(unstyled.clone())),
+    ];
+    let base = ParagraphSpec {
+        default_style: Some(&unstyled),
+        max_width: Some(200.0),
+        ..spec(&spans)
+    };
+    let cut = ParagraphSpec {
+        overflow: TextOverflow::Ellipsis,
+        max_lines: Some(1),
+        ..base
+    };
+    // The ellipsis is a text of its own, which every text of its style shares.
+    let other = vec![("Another text, cut too.".to_owned(), Some(unstyled.clone()))];
+    keep(
+        &mut context,
+        &ParagraphSpec {
+            spans: &other,
+            max_width: Some(60.0),
+            ..cut
+        },
+    );
+    keep(&mut context, &base);
+    let (of_base, shaped) = lay_out(&mut context, &base);
+    assert_eq!(shaped, 0, "the base spec is kept");
+
+    let lines: [(&str, ParagraphSpec<'_>); 6] = [
         (
             "max_width",
             ParagraphSpec {
-                max_width: Some(200.0),
+                max_width: Some(120.0),
                 ..base
             },
         ),
         (
             "min_width",
             ParagraphSpec {
-                min_width: 500.0,
+                min_width: 200.0,
                 ..base
             },
         ),
         (
             "text_align",
             ParagraphSpec {
-                text_align: TextAlign::Center,
-                ..base
-            },
-        ),
-        (
-            "line_height",
-            ParagraphSpec {
-                line_height: Some(30.0),
-                ..base
-            },
-        ),
-        (
-            "direction",
-            ParagraphSpec {
-                direction: TextDirection::Rtl,
+                text_align: TextAlign::Justify,
                 ..base
             },
         ),
@@ -173,16 +187,42 @@ pub(crate) fn every_field_of_the_spec_keys_a_kept_paragraph() {
             },
         ),
         (
-            "overflow",
+            "wrap",
             ParagraphSpec {
-                overflow: TextOverflow::Ellipsis,
+                wrap: false,
+                ..base
+            },
+        ),
+        ("overflow", cut),
+    ];
+    let paints: [(&str, ParagraphSpec<'_>); 2] = [
+        (
+            "a span's colour",
+            ParagraphSpec {
+                spans: &recolored,
                 ..base
             },
         ),
         (
-            "wrap",
+            "the default style's colour",
             ParagraphSpec {
-                wrap: false,
+                default_style: Some(&red),
+                ..base
+            },
+        ),
+    ];
+    let glyphs: [(&str, ParagraphSpec<'_>); 7] = [
+        (
+            "line_height",
+            ParagraphSpec {
+                line_height: Some(30.0),
+                ..base
+            },
+        ),
+        (
+            "direction",
+            ParagraphSpec {
+                direction: TextDirection::Rtl,
                 ..base
             },
         ),
@@ -208,79 +248,209 @@ pub(crate) fn every_field_of_the_spec_keys_a_kept_paragraph() {
             },
         ),
         (
-            "span style",
+            "a span's style",
             ParagraphSpec {
-                spans: &styled,
+                spans: &bolder,
                 ..base
             },
         ),
         (
-            "span colour",
-            ParagraphSpec {
-                spans: &recolored,
-                ..base
-            },
-        ),
-        (
-            "span boundaries",
+            "the spans' boundaries",
             ParagraphSpec {
                 spans: &split,
                 ..base
             },
         ),
     ];
-    for (field, variant) in variants {
-        assert!(
-            lay_out(&mut context, &variant).1 > 0,
-            "a spec that differs in {field} is shaped, not found"
-        );
+    let same = |one: &TextLayoutResult, other: &TextLayoutResult| {
+        format!("{one:?}") == format!("{other:?}")
+    };
+    for (rows, shapes, moves) in [
+        (&lines[..], 0, Some(true)),
+        (&paints[..], 0, Some(false)),
+        (&glyphs[..], 1, None),
+    ] {
+        for (field, variant) in rows {
+            let (metrics, shaped) = lay_out(&mut context, variant);
+            assert_eq!(shaped, shapes, "{field}: shapings");
+            let (own, _) = lay_out(&mut shaped_for_it, variant);
+            assert!(same(&metrics, &own), "{field}: {metrics:?}, not {own:?}");
+            if let Some(moves) = moves {
+                assert_ne!(same(&metrics, &of_base), moves, "{field}: {metrics:?}");
+            }
+        }
     }
 }
 
 /// The greatest height of its box is part of what a kept paragraph is found by where the paragraph
-/// reads it, a text of several lines an ellipsis cuts, and nowhere else.
+/// reads it, a text of several lines an ellipsis cuts, and nowhere else: painters of it in boxes
+/// of any height then paint the glyphs the first one built.
 pub(crate) fn a_height_keys_only_a_paragraph_that_reads_it() {
-    let spans = plain(TEXT);
-    let cut = |overflow, max_lines, wrap| ParagraphSpec {
-        overflow,
-        max_lines,
-        wrap,
-        max_width: Some(100.0),
-        ..spec(&spans)
-    };
-    for (name, base, reads) in [
-        ("visible", cut(TextOverflow::Visible, None, true), false),
-        ("clipped", cut(TextOverflow::Clip, None, true), false),
-        (
-            "one line",
-            cut(TextOverflow::Ellipsis, Some(1), true),
-            false,
-        ),
-        (
-            "not wrapped",
-            cut(TextOverflow::Ellipsis, None, false),
-            false,
-        ),
-        ("cut", cut(TextOverflow::Ellipsis, None, true), true),
-        (
-            "of three",
-            cut(TextOverflow::MiddleEllipsis, Some(3), true),
-            true,
-        ),
+    for (name, overflow, max_lines, reads) in [
+        ("visible", TextOverflow::Visible, None, false),
+        ("clipped", TextOverflow::Clip, None, false),
+        ("one line", TextOverflow::Ellipsis, Some(1), false),
+        ("cut", TextOverflow::Ellipsis, None, true),
+        ("of three", TextOverflow::MiddleEllipsis, Some(3), true),
     ] {
         let mut context = TextContext::new(&fonts());
-        let within = |max_height| ParagraphSpec { max_height, ..base };
-        keep(&mut context, &within(Some(40.0)));
-        assert_eq!(
-            lay_out(&mut context, &within(Some(40.0))).1,
-            0,
-            "{name}: kept"
-        );
-        for other in [Some(60.0), None] {
-            let shaped = lay_out(&mut context, &within(other)).1;
-            assert_eq!(shaped > 0, reads, "{name} in a box {other:?} high");
+        let mut within = |max_height| {
+            let mut painter = TextPainter::new()
+                .with_text(TextSpan::new(TEXT))
+                .with_text_direction(TextDirection::Ltr)
+                .with_max_lines(max_lines)
+                .with_overflow(overflow);
+            in_box(&mut painter, &mut context, 100.0, max_height);
+            painted(&painter)
+        };
+        within(20.0);
+        let kept = within(20.0);
+        assert!(Arc::ptr_eq(&within(20.0), &kept), "{name}: kept");
+        for other in [60.0, f64::INFINITY] {
+            assert_eq!(
+                Arc::ptr_eq(&within(other), &kept),
+                !reads,
+                "{name} in a box {other:?} high"
+            );
         }
     }
+}
+
+/// A text shaped twice is kept whatever boxes it was laid out in, and is shaped for none
+/// after them.
+pub(crate) fn a_text_is_kept_the_second_time_it_is_shaped_in_any_box() {
+    let mut context = TextContext::new(&fonts());
+    let spans = plain(TEXT);
+    let shapings = [400.0, 300.0, 200.0, 90.0, 400.0].map(|width| {
+        let within = ParagraphSpec {
+            max_width: Some(width),
+            ..spec(&spans)
+        };
+        lay_out(&mut context, &within).1
+    });
+    assert_eq!(shapings, [1, 1, 0, 0, 0]);
+}
+
+/// A kept text laid out in any box and by any rules lays out what it does where it is shaped
+/// for them, and so do the layouts of it that are kept after the first.
+pub(crate) fn a_kept_text_lays_out_what_one_shaped_for_its_box_does() {
+    type Rules = fn(TextPainter) -> TextPainter;
+    let rules: [(&str, Rules); 9] = [
+        ("start", |text| text),
+        ("center", |text| text.with_text_align(TextAlign::Center)),
+        ("justify", |text| text.with_text_align(TextAlign::Justify)),
+        ("two lines", |text| text.with_max_lines(Some(2))),
+        ("not wrapped", |text| text.with_wrap(false)),
+        ("cut to two lines", |text| {
+            text.with_max_lines(Some(2))
+                .with_overflow(TextOverflow::Ellipsis)
+        }),
+        ("cut in the middle of a line", |text| {
+            text.with_max_lines(Some(1))
+                .with_overflow(TextOverflow::MiddleEllipsis)
+        }),
+        ("cut lines, not wrapped", |text| {
+            text.with_wrap(false)
+                .with_overflow(TextOverflow::StartEllipsis)
+        }),
+        ("cut, at the right", |text| {
+            text.with_overflow(TextOverflow::Ellipsis)
+                .with_text_align(TextAlign::Right)
+        }),
+    ];
+    let boxes = [
+        (320.0, f64::INFINITY),
+        (96.0, f64::INFINITY),
+        (f64::INFINITY, f64::INFINITY),
+        (61.0, 50.0),
+        (180.0, 30.0),
+    ];
+    // Which rules and box the text is kept in.
+    let kept = [
+        (0, 0, TextDirection::Ltr),
+        (2, 1, TextDirection::Ltr),
+        (5, 1, TextDirection::Ltr),
+        (4, 3, TextDirection::Rtl),
+    ];
+    for (name, text) in edge_cases() {
+        for (first, first_box, direction) in kept {
+            let fonts = FontCollection::new();
+            let mut context = TextContext::new(&fonts);
+            let mut shaped_for_it = keeping_nothing(&fonts);
+            let text_len = text.to_plain_text().len();
+            let lay_out = |context: &mut TextContext, rules: Rules, (width, height)| {
+                let mut painter = rules(
+                    TextPainter::new()
+                        .with_text(text.clone())
+                        .with_text_direction(direction),
+                );
+                in_box(&mut painter, context, width, height);
+                everything(&painter, context, text_len)
+            };
+            for _ in 0..2 {
+                lay_out(&mut context, rules[first].1, boxes[first_box]);
+            }
+            let before = text_context_shapings(&context);
+            for (rule, rules) in rules {
+                for within in boxes {
+                    let own = lay_out(&mut shaped_for_it, rules, within);
+                    // From the first one kept, twice, and then from the second time's.
+                    for time in 1..=3 {
+                        assert_eq!(
+                            lay_out(&mut context, rules, within),
+                            own,
+                            "{name}, {direction:?}: {rule} in {within:?}, time {time}, where the \
+                             text is kept in {:?}",
+                            boxes[first_box]
+                        );
+                    }
+                }
+            }
+            let shaped = text_context_shapings(&context) - before;
+            assert!(shaped <= 2, "{name}: {shaped}, two of its ellipsis");
+        }
+    }
+}
+
+/// Where the lines of a kept text may end was read without what an ellipsis hides: a layout
+/// that cuts the same text reads it again, and is cut at every width as one shaped for it.
+pub(crate) fn a_text_cut_from_a_kept_one_is_cut_right_at_every_width() {
+    let fonts = fonts();
+    let mut context = TextContext::new(&fonts);
+    let mut shaped_for_it = keeping_nothing(&fonts);
+    let whole = || {
+        TextPainter::new()
+            .with_text(TextSpan::new(TEXT))
+            .with_text_direction(TextDirection::Ltr)
+    };
+    let cut = || {
+        whole()
+            .with_max_lines(Some(2))
+            .with_overflow(TextOverflow::Ellipsis)
+    };
+    let widths = [300.0, 220.0, 160.0, 120.0, 80.0];
+    // The second is kept. The third moves with what is kept of it, and its second move reads
+    // where the lines of that shaping may end.
+    for _ in 0..3 {
+        let mut text = whole();
+        for width in widths {
+            in_box(&mut text, &mut context, width, f64::INFINITY);
+        }
+    }
+    let before = text_context_shapings(&context);
+    let (mut text, mut own) = (cut(), cut());
+    for width in widths {
+        in_box(&mut text, &mut context, width, f64::INFINITY);
+        in_box(&mut own, &mut shaped_for_it, width, f64::INFINITY);
+        assert_eq!(
+            everything(&text, &mut context, TEXT.len()),
+            everything(&own, &mut shaped_for_it, TEXT.len()),
+            "in a box {width} wide"
+        );
+    }
+    assert!(own.hidden_text().next().is_some(), "the text is cut");
+    let shaped = text_context_shapings(&context) - before;
+    assert_eq!(shaped, 1, "the ellipsis, and not the text");
 }
 
 /// A face registered on the collection may shape the same text in another
@@ -580,22 +750,6 @@ pub(crate) fn an_evicted_layout_is_built_into() {
     );
 }
 
-/// The paragraph `painter` paints, as its display list carries it.
-fn painted(painter: &TextPainter) -> std::sync::Arc<flui_painting::ShapedParagraph> {
-    use flui_foundation::geometry::Offset;
-    use flui_painting::{Canvas, DrawOp};
-    let mut canvas = Canvas::new();
-    painter.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(std::sync::Arc::clone(paragraph)),
-            _ => None,
-        })
-        .expect("a laid-out painter paints its paragraph")
-}
-
 /// A painter of `span`, laid out on `context` at 400 pixels.
 fn laid_out(context: &mut TextContext, span: TextSpan) -> TextPainter {
     let mut painter = TextPainter::new()
@@ -617,11 +771,11 @@ pub(crate) fn the_painters_of_a_kept_paragraph_share_its_glyphs() {
     let kept = laid_out(&mut context, TextSpan::new(TEXT));
     let shared = laid_out(&mut context, TextSpan::new(TEXT));
     assert!(
-        std::sync::Arc::ptr_eq(&painted(&kept), &painted(&shared)),
+        Arc::ptr_eq(&painted(&kept), &painted(&shared)),
         "a layout of a kept paragraph paints the glyphs its first painting built"
     );
     assert!(
-        !std::sync::Arc::ptr_eq(&painted(&first), &painted(&kept)),
+        !Arc::ptr_eq(&painted(&first), &painted(&kept)),
         "a paragraph laid out once is not kept, and its painter's glyphs are its own"
     );
     let glyphs = |painter: &TextPainter| -> Vec<flui_painting::ShapedGlyph> {
@@ -637,35 +791,127 @@ pub(crate) fn the_painters_of_a_kept_paragraph_share_its_glyphs() {
     );
 }
 
-/// A root colour is part of what keys a kept paragraph, through the root
-/// style its spans inherit: a painter under another root over the same span
-/// lays its own paragraph out and paints its own glyphs, and a painter under
-/// the kept root shares them.
-pub(crate) fn a_kept_paragraph_under_another_root_colour_is_painted_apart() {
+/// A colour is no part of what a kept paragraph is found by, a span's or the root's: a painter
+/// of the text in other colours shapes nothing and paints glyphs of its own, and one in the
+/// colours it was first painted in shares those.
+pub(crate) fn a_kept_paragraph_in_another_colour_is_painted_apart() {
     let mut context = TextContext::new(&fonts());
-    let blue = TextStyle::default().with_color(Color::rgb(0, 0, 255));
-    let under = |root: Color| {
-        TextSpan::with_children(vec![TextSpan::styled(TEXT, blue.clone())])
-            .with_style(TextStyle::default().with_color(root))
+    let [red, green, blue] = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+        .map(|(red, green, blue)| Color::rgb(red, green, blue));
+    let of = |root: Color, span: Color| {
+        TextSpan::with_children(vec![TextSpan::styled(
+            TEXT,
+            TextStyle::default().with_color(span),
+        )])
+        .with_style(TextStyle::default().with_color(root))
     };
-    let red = Color::rgb(255, 0, 0);
-    laid_out(&mut context, under(red));
-    let kept = laid_out(&mut context, under(red));
+    let colors = |painter: &TextPainter| -> Vec<_> {
+        painted(painter).runs().map(|run| run.color()).collect()
+    };
+    laid_out(&mut context, of(red, blue));
+    let kept = laid_out(&mut context, of(red, blue));
+    assert_eq!(colors(&kept), [Some(blue)]);
     let before = text_context_shapings(&context);
-    let other_root = laid_out(&mut context, under(Color::rgb(0, 255, 0)));
+    // The colour of the root is the command's, which no glyph names.
+    for (root, span, runs, shared) in [
+        (red, green, Some(green), false),
+        (green, blue, Some(blue), true),
+        (blue, blue, None, false),
+        (red, blue, Some(blue), true),
+    ] {
+        let other = laid_out(&mut context, of(root, span));
+        assert_eq!(colors(&other), [runs], "{span:?} under {root:?}");
+        assert_eq!(
+            Arc::ptr_eq(&painted(&kept), &painted(&other)),
+            shared,
+            "{span:?} under {root:?}: whether the kept painting is its own"
+        );
+    }
+    assert_eq!(text_context_shapings(&context), before, "none is shaped");
+}
+
+/// A label that fits its box is one shaping and one painting in every box it fits, however many
+/// painters it has; a box too narrow for it breaks its lines, and it is kept so the second time.
+pub(crate) fn a_kept_label_shares_its_glyphs_in_every_box_it_fits() {
+    let mut context = TextContext::new(&fonts());
+    let within = |context: &mut TextContext, width| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::new("Some words, then more\nof them"))
+            .with_text_direction(TextDirection::Ltr);
+        painter.layout(context, 0.0, width).expect("lays out");
+        painter
+    };
+    within(&mut context, 400.0);
+    let kept = within(&mut context, 400.0);
+    let fitted = kept.width();
+    for width in [fitted, 300.0, f64::INFINITY, 1000.0, fitted + 0.5] {
+        let other = within(&mut context, width);
+        assert_eq!((other.width(), other.line_metrics().len()), (fitted, 2));
+        assert!(Arc::ptr_eq(&painted(&other), &painted(&kept)), "{width}");
+    }
+    for width in [fitted - 1.0, 60.0] {
+        let [first, second, third] = [0; 3].map(|_| {
+            let narrow = within(&mut context, width);
+            assert!(narrow.line_metrics().len() > 2, "{width} wraps it");
+            painted(&narrow)
+        });
+        assert!(!Arc::ptr_eq(&first, &painted(&kept)), "{width}");
+        assert!(!Arc::ptr_eq(&first, &second), "{width}: not kept yet");
+        assert!(Arc::ptr_eq(&second, &third), "{width}: kept");
+    }
+}
+
+/// A text stays as long as one of its layouts is kept: the one the others are found by leaves
+/// after them, whether they were laid out again since or not, and one that takes its room
+/// takes its place.
+pub(crate) fn a_text_leaves_after_its_other_layouts() {
+    let spans = plain(TEXT);
+    let within = |width| ParagraphSpec {
+        max_width: Some(width),
+        ..spec(&spans)
+    };
+    let others = [plain("Another row"), plain("One more row")];
+
+    // Used since, in the second box alone, between two other rows.
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 3, usize::MAX, 64);
+    keep(&mut context, &within(400.0));
+    keep(&mut context, &within(90.0));
+    keep(&mut context, &spec(&others[0]));
+    assert_eq!(lay_out(&mut context, &within(90.0)).1, 0, "it is kept");
+    keep(&mut context, &spec(&others[1]));
     assert_eq!(
-        text_context_shapings(&context) - before,
+        lay_out(&mut context, &spec(&others[0])).1,
         1,
-        "another root colour is another paragraph to the cache"
+        "the row before the last left for it"
     );
-    let same_root = laid_out(&mut context, under(red));
-    assert!(
-        std::sync::Arc::ptr_eq(&painted(&kept), &painted(&same_root)),
-        "under the root it was painted with, the kept paragraph's glyphs are shared"
+    assert_eq!(
+        lay_out(&mut context, &within(200.0)).1,
+        0,
+        "the text is still found in a third box"
     );
-    assert!(
-        !std::sync::Arc::ptr_eq(&painted(&kept), &painted(&other_root)),
-        "under another root the paragraph is painted apart"
+
+    // Not laid out again: the row takes the room of the second box, not of the text.
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 2, usize::MAX, 64);
+    keep(&mut context, &within(400.0));
+    keep(&mut context, &within(90.0));
+    keep(&mut context, &spec(&others[0]));
+    assert_eq!(
+        lay_out(&mut context, &within(200.0)).1,
+        0,
+        "the text is found in a third box"
+    );
+
+    // Room for one: the second box takes the text's place and is what it is found by.
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 1, usize::MAX, 64);
+    keep(&mut context, &within(400.0));
+    keep(&mut context, &within(90.0));
+    assert_eq!(
+        lay_out(&mut context, &within(200.0)).1,
+        0,
+        "the text is found by its layout in the second box"
     );
 }
 

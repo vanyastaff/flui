@@ -594,6 +594,10 @@ fn text_rewrap_contract() {
                 tr::a_paragraph_nobody_reads_is_laid_out_by_addition,
             ),
             (
+                "a_paragraph_nobody_read_in_a_narrow_box_is_right_in_a_wide_one",
+                tr::a_paragraph_nobody_read_in_a_narrow_box_is_right_in_a_wide_one,
+            ),
+            (
                 "a_second_move_reads_where_the_lines_may_end",
                 tr::a_second_move_reads_where_the_lines_may_end,
             ),
@@ -2033,12 +2037,32 @@ fn shape_cache_contract() {
                 sc::a_paragraph_seen_once_is_not_kept,
             ),
             (
-                "every_field_of_the_spec_keys_a_kept_paragraph",
-                sc::every_field_of_the_spec_keys_a_kept_paragraph,
+                "a_kept_text_is_shaped_again_only_for_other_glyphs",
+                sc::a_kept_text_is_shaped_again_only_for_other_glyphs,
             ),
             (
                 "a_height_keys_only_a_paragraph_that_reads_it",
                 sc::a_height_keys_only_a_paragraph_that_reads_it,
+            ),
+            (
+                "a_text_is_kept_the_second_time_it_is_shaped_in_any_box",
+                sc::a_text_is_kept_the_second_time_it_is_shaped_in_any_box,
+            ),
+            (
+                "a_kept_text_lays_out_what_one_shaped_for_its_box_does",
+                sc::a_kept_text_lays_out_what_one_shaped_for_its_box_does,
+            ),
+            (
+                "a_text_cut_from_a_kept_one_is_cut_right_at_every_width",
+                sc::a_text_cut_from_a_kept_one_is_cut_right_at_every_width,
+            ),
+            (
+                "a_kept_label_shares_its_glyphs_in_every_box_it_fits",
+                sc::a_kept_label_shares_its_glyphs_in_every_box_it_fits,
+            ),
+            (
+                "a_text_leaves_after_its_other_layouts",
+                sc::a_text_leaves_after_its_other_layouts,
             ),
             (
                 "a_registered_face_drops_the_kept_paragraphs",
@@ -2097,8 +2121,8 @@ fn shape_cache_contract() {
                 sc::the_painters_of_a_kept_paragraph_share_its_glyphs,
             ),
             (
-                "a_kept_paragraph_under_another_root_colour_is_painted_apart",
-                sc::a_kept_paragraph_under_another_root_colour_is_painted_apart,
+                "a_kept_paragraph_in_another_colour_is_painted_apart",
+                sc::a_kept_paragraph_in_another_colour_is_painted_apart,
             ),
             (
                 "same_text_with_distinct_styles_coexists_in_shape_cache",

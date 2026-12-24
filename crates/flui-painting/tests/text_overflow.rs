@@ -21,7 +21,7 @@ use proptest::prelude::{ProptestConfig, prop_assert, prop_assert_eq};
 use proptest::sample::select;
 use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
-use crate::text_rewrap::{PROSE, everything, fonts, painted, painter};
+use crate::text_rewrap::{PROSE, everything, fonts, keeping_nothing, painted, painter};
 
 const CUTS: [TextOverflow; 3] = [
     TextOverflow::Ellipsis,
@@ -745,7 +745,12 @@ pub(crate) fn the_ellipsis_is_painted_as_the_root_is() {
     assert!(std::sync::Arc::ptr_eq(&before, &painted(&painter)));
 }
 
-fn in_box(painter: &mut TextPainter, ctx: &mut TextContext, width: f64, max_height: f64) {
+pub(crate) fn in_box(
+    painter: &mut TextPainter,
+    ctx: &mut TextContext,
+    width: f64,
+    max_height: f64,
+) {
     let constraints = TextConstraints {
         max_height,
         ..TextConstraints::of_width(0.0, width)
@@ -1014,7 +1019,7 @@ pub(crate) fn a_drag_of_a_cut_label_shapes_nothing() {
             );
             assert_eq!(text_context_shapings(&ctx), shaped, "{name}, {overflow:?}");
             assert_eq!(text_context_rebreaks(&ctx), broken, "{name}, {overflow:?}");
-            let mut fresh_ctx = TextContext::new(&fonts);
+            let mut fresh_ctx = keeping_nothing(&fonts);
             let mut fresh = set();
             fresh.layout(&mut fresh_ctx, 0.0, 178.0).expect("lays out");
             assert_eq!(

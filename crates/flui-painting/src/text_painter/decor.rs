@@ -13,7 +13,7 @@ use super::footprint::Footprint;
 use crate::canvas::Canvas;
 use crate::display_list::{BlurSigma, ShapedParagraph};
 use crate::paint::Paint;
-use crate::parley_text::{DecoratedStretch, ParagraphLayout};
+use crate::parley_text::{DecoratedStretch, GlyphColors, ParagraphLayout};
 use crate::styling::{Color, Shadow};
 use crate::text_layout::SpanPaint;
 use crate::typography::{TextDecoration, TextStyle};
@@ -160,31 +160,31 @@ impl SpanDecor {
         }
     }
 
-    /// The stretches the spans' decorations are drawn along, over glyphs
-    /// whose root colour is `root`.
+    /// The stretches the spans' decorations are drawn along, over glyphs in `colors`
+    /// of a paragraph drawn in `root`. The colours of one layout stand while its decor does.
     pub(super) fn decorated(
         &self,
         layout: &ParagraphLayout,
+        colors: &GlyphColors,
         root: Color,
     ) -> Cow<'_, [DecoratedStretch<Drawn>]> {
         if self.decorations.is_empty() {
             return Cow::Borrowed(&[]);
         }
-        let cache = self.cache.get_or_init(Box::default);
-        let (cached_root, cached_stretches) = cache.decorations.get_or_init(|| {
-            let built = layout.decorated_stretches(&|site| {
+        let stretches = || {
+            layout.decorated_stretches(&|site| {
                 let decoration = self.decorations.get(site.span).copied().flatten()?;
-                Drawn::of(decoration, site.glyph, root)
-            });
-            (root, built.into_boxed_slice())
-        });
+                Drawn::of(decoration, colors.at(site.span), root)
+            })
+        };
+        let cache = self.cache.get_or_init(Box::default);
+        let (cached_root, cached_stretches) = cache
+            .decorations
+            .get_or_init(|| (root, stretches().into_boxed_slice()));
         if *cached_root == root {
             return Cow::Borrowed(cached_stretches);
         }
-        Cow::Owned(layout.decorated_stretches(&|site| {
-            let decoration = self.decorations.get(site.span).copied().flatten()?;
-            Drawn::of(decoration, site.glyph, root)
-        }))
+        Cow::Owned(stretches())
     }
 
     /// Whether some span has a background.
