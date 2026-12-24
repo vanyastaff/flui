@@ -261,6 +261,9 @@ pub(super) struct QueryPoisonContext<'a> {
         Option<crate::storage::ErasedConstraints>,
     )>,
     successes: Vec<RenderId>,
+    /// How often the walk answered for a poisoned node. An answer computed over a rise of it is
+    /// built on a stand-in, and is not kept.
+    stand_ins: u64,
 }
 
 impl<'a> QueryPoisonContext<'a> {
@@ -271,6 +274,7 @@ impl<'a> QueryPoisonContext<'a> {
             text,
             failures: Vec::new(),
             successes: Vec::new(),
+            stand_ins: 0,
         }
     }
 
@@ -440,6 +444,7 @@ fn intrinsic_query_impl(
     // below. A walk that bypasses the caches computes a poisoned node
     // again too: it answers what the node says now, and records no poison.
     if ctx.memo == Memo::Cache && ctx.is_poisoned(id) {
+        ctx.stand_ins += 1;
         let value = node
             .as_box()
             .and_then(|entry| {
@@ -468,6 +473,7 @@ fn intrinsic_query_impl(
             return Ok(hit);
         }
 
+        let stand_ins_before = ctx.stand_ins;
         let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
             SmallVec::from_slice(entry.links().children());
 
@@ -509,7 +515,7 @@ fn intrinsic_query_impl(
                 .render_object()
                 .intrinsic_raw(dimension, extent, &mut query)
         }?;
-        if ctx.memo == Memo::Cache {
+        if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
             entry
                 .state_mut()
                 .layout_cache_mut()
@@ -567,6 +573,7 @@ fn dry_layout_query_impl(
             return Ok(hit);
         }
 
+        let stand_ins_before = ctx.stand_ins;
         let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
             SmallVec::from_slice(entry.links().children());
 
@@ -612,7 +619,7 @@ fn dry_layout_query_impl(
                 .render_object()
                 .dry_layout_raw(constraints, &mut query)
         }?;
-        if ctx.memo == Memo::Cache {
+        if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
             entry
                 .state_mut()
                 .layout_cache_mut()
@@ -673,6 +680,7 @@ fn dry_baseline_query_impl(
             return Ok(hit);
         }
 
+        let stand_ins_before = ctx.stand_ins;
         let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
             SmallVec::from_slice(entry.links().children());
 
@@ -720,7 +728,7 @@ fn dry_baseline_query_impl(
                 .render_object()
                 .dry_baseline_raw(constraints, baseline, &mut query)
         }?;
-        if ctx.memo == Memo::Cache {
+        if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
             entry
                 .state_mut()
                 .layout_cache_mut()

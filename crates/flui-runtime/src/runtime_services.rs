@@ -309,11 +309,11 @@ impl RuntimeServices {
 }
 
 /// The wake of a UI runtime whose host gives its owner turns: the frame `wake`
-/// asks for and, while `scheduler`'s frames are off, a turn of the owner, since
-/// the window system may hold that frame until the window is seen again.
+/// asks for and, while `scheduler`'s frames do not run, a turn of the owner,
+/// since the window system may hold that frame until the window is seen again.
 ///
 /// The work a wake is for was queued before it, so it asks after `wake` and
-/// reads the frames last ([`FrameWaker::frames_enabled`](flui_scheduler::FrameWaker::frames_enabled)).
+/// reads the frames last ([`FrameWaker::frames_run`](flui_scheduler::FrameWaker::frames_run)).
 fn wake_with_turn(
     wake: Arc<dyn Fn() + Send + Sync>,
     owner_turn: Arc<dyn Fn() + Send + Sync>,
@@ -322,7 +322,7 @@ fn wake_with_turn(
     let frames = scheduler.frame_waker();
     Arc::new(move || {
         wake();
-        if !frames.frames_enabled() {
+        if !frames.frames_run() {
             owner_turn();
         }
     })

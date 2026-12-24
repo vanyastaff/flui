@@ -15,7 +15,10 @@
 
 use crate::{
     device::{
-        RenderTarget, pipeline_device::PipelineDevice, pipeline_table::GroupLayout,
+        RenderTarget,
+        pipeline_descriptor::{PipelineDescriptor, Stage},
+        pipeline_device::PipelineDevice,
+        pipeline_table::GroupLayout,
         samples::Samples,
     },
     pixel_space::AttachmentOrigin,
@@ -47,31 +50,24 @@ impl BackgroundClearPipeline {
                 count: None,
             }],
         );
-        let shader = gpu.shader_module("Background Clear Shader", crate::shaders::BACKGROUND_CLEAR);
+        let shader = gpu.shader("Background Clear Shader", crate::shaders::BACKGROUND_CLEAR);
         let pipeline_layout =
             gpu.pipeline_layout("Background Clear Pipeline Layout", &[Some(&layout)]);
         let pipeline = gpu.render_pipeline(
             &pipeline_layout,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("Background Clear Pipeline"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
+            &PipelineDescriptor {
+                label: "Background Clear Pipeline",
+                vertex: Stage::new(&shader, "vs_main"),
+                buffers: &[],
+                fragment: Some((
+                    Stage::new(&shader, "fs_main"),
+                    &[Some(wgpu::ColorTargetState {
                         format,
                         // Blending off: the clear replaces, it never composites.
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
+                )),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState {
@@ -79,8 +75,6 @@ impl BackgroundClearPipeline {
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
-                multiview_mask: None,
-                cache: None,
             },
         );
         Self { pipeline, layout }

@@ -16,6 +16,9 @@ pub struct RuntimeStatus {
     pub phase: SchedulerPhase,
     /// Whether the runtime's lifecycle currently allows frames.
     pub frames_enabled: bool,
+    /// Whether frames serve the runtime: they are enabled, and the window
+    /// system gives the ones it asks for (ADR-0507 §1).
+    pub frames_run: bool,
     /// Whether the runtime is leased to an operation now: its own code is
     /// running, so none of its callbacks (subscribers, close handlers) can
     /// run until the lease returns.
@@ -38,6 +41,7 @@ impl RuntimeEntry {
             },
             phase: scheduler.phase(),
             frames_enabled: scheduler.frames_enabled(),
+            frames_run: scheduler.frames_run(),
             checked_out: !matches!(self.residence, Residence::Resident(_)),
         }
     }
@@ -156,9 +160,9 @@ impl OwnerHost {
         Ok(first)
     }
 
-    /// Earliest cached wall-clock deadline of the runtimes that run frames, which a frame of
-    /// their windows serves, after all checkouts return: the
-    /// minimum of each such resident runtime's `UiRuntime::next_wake`, so a presentation's in-flight
+    /// Earliest cached wall-clock deadline that a frame of the runtimes' windows serves, after
+    /// all checkouts return: the
+    /// minimum of each resident runtime's `UiRuntime::frame_due`, so a presentation's in-flight
     /// floor counts only where that runtime's host owes it (its
     /// `RuntimeHostServices::with_floor_owed` rule, the one its half of what keeps the
     /// application from being idle reads too). That rule runs under the registry borrow, so it
@@ -170,22 +174,47 @@ impl OwnerHost {
     /// # Errors
     /// Returns `Busy` during runtime execution or a pure publication.
     pub fn next_wake(&self) -> Result<Option<web_time::Instant>, DispatchError> {
-        self.earliest_deadline(UiRuntime::runs_frames)
+        self.earliest(UiRuntime::frame_due)
     }
 
-    /// The same of the runtimes that run no frames ([`Self::runtimes_without_frames`]). A
-    /// deadline of theirs that waited for a frame would wait until their window is seen again:
-    /// the host gives them a turn of its own for it (ADR-0507).
+    /// When a window of runtime `id` is to be asked for a frame that serves `at`, a deadline of the
+    /// host's own ([`UiRuntime::frame_due_for`]).
+    ///
+    /// # Errors
+    /// Refuses an absent runtime or closed host, and `Busy` during runtime execution or a pure
+    /// publication.
+    pub fn frame_due_for(
+        &self,
+        id: UiRuntimeId,
+        at: web_time::Instant,
+    ) -> Result<Option<web_time::Instant>, DispatchError> {
+        let state = self
+            .core
+            .state
+            .try_borrow()
+            .map_err(|_| DispatchError::Busy)?;
+        let index = state.runtime_index(id).map_err(DispatchError::from)?;
+        match &state.runtimes[index].residence {
+            Residence::Resident(runtime) => Ok(runtime.frame_due_for(at)),
+            Residence::CheckedOut | Residence::RetiringCheckedOut => Err(DispatchError::Busy),
+        }
+    }
+
+    /// When the host gives the runtimes a turn of its own that carries no frame: at the earliest
+    /// deadline of those that run no frames, and where a frame that was to serve one does not
+    /// come, a bound after its work began to wait
+    /// ([`UiRuntime::owner_turn_due`](crate::ui_runtime::UiRuntime::owner_turn_due), ADR-0507).
     ///
     /// # Errors
     /// Returns `Busy` during runtime execution or a pure publication.
     pub fn next_background_wake(&self) -> Result<Option<web_time::Instant>, DispatchError> {
-        self.earliest_deadline(|runtime| !runtime.runs_frames())
+        self.earliest(UiRuntime::owner_turn_due)
     }
 
-    fn earliest_deadline(
+    /// The earliest instant `of` names for a resident runtime.
+    fn earliest(
         &self,
-        counts: impl Fn(&UiRuntime) -> bool,
+        of: impl Fn(&UiRuntime) -> Option<web_time::Instant>,
     ) -> Result<Option<web_time::Instant>, DispatchError> {
         let state = self
             .core
@@ -199,18 +228,17 @@ impl OwnerHost {
             .runtimes
             .iter()
             .filter_map(|entry| match &entry.residence {
-                Residence::Resident(runtime) if !state.closed && counts(runtime) => {
-                    runtime.next_wake()
-                }
+                Residence::Resident(runtime) if !state.closed => of(runtime),
                 _ => None,
             })
             .min())
     }
 
-    /// The runtimes that run no frames now
-    /// ([`UiRuntime::runs_frames`](crate::ui_runtime::UiRuntime::runs_frames)), in
-    /// installation order: a window system gives a window nobody sees no frame, so
-    /// the host gives each of them a turn of its own
+    /// The runtimes a turn of the owner serves now, in installation order: those that run no
+    /// frames, and those whose frames do not come
+    /// ([`UiRuntime::owner_turn_due`](crate::ui_runtime::UiRuntime::owner_turn_due)), which run
+    /// none from here until a window of theirs is given one. A window system gives a window
+    /// nobody sees no frame, so the host gives each of them a turn of its own
     /// ([`RuntimeOperation::Background`](super::RuntimeOperation::Background),
     /// ADR-0507). Empty for a closed host; a runtime leased now is left out.
     ///
@@ -227,7 +255,7 @@ impl OwnerHost {
             .iter()
             .filter(|entry| {
                 !state.closed
-                    && matches!(&entry.residence, Residence::Resident(runtime) if !runtime.runs_frames())
+                    && matches!(&entry.residence, Residence::Resident(runtime) if runtime.served_by_owner_turn())
             })
             .map(|entry| entry.id)
             .collect())

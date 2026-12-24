@@ -12,6 +12,7 @@ use super::{BlitPipeline, SurfaceBlitter};
 use crate::device::clear::ClearColor;
 use crate::device::color::OutputEncoding;
 use crate::device::encoder::FrameEncoder;
+use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::pipeline_table::GroupLayout;
 
@@ -234,22 +235,16 @@ pub(super) fn blit_pipeline(
         }],
     );
     let layout = gpu.pipeline_layout("Blit Pipeline Layout", &[Some(&bind_group_layout)]);
-    let shader_module = gpu.shader_module("Blit Shader", crate::shaders::BLIT);
+    let shader = gpu.shader("Blit Shader", crate::shaders::BLIT);
     let pipeline = gpu.render_pipeline(
         &layout,
-        &wgpu::RenderPipelineDescriptor {
-            label: Some("Intermediate Blit Pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader_module,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
+        &PipelineDescriptor {
+            label: "Intermediate Blit Pipeline",
+            vertex: Stage::new(&shader, "vs_main"),
+            buffers: &[],
+            fragment: Some((
+                Stage::new(&shader, "fs_main"),
+                &[Some(wgpu::ColorTargetState {
                     format,
                     // No blend: every surface texel is replaced by the
                     // intermediate. Any blend equation would composite over
@@ -258,13 +253,10 @@ pub(super) fn blit_pipeline(
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
+            )),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
         },
     );
     (pipeline, bind_group_layout)

@@ -1133,8 +1133,10 @@ trait depends on `flui-platform` instead.
   loop; work ready now asks for a turn through the signal instead of answering
   a past instant. Every host asks it after every owner turn: the Win32 loop
   and its modal loops and the X11, Wayland and Android loops before each wait;
-  AppKit, UIKit and the web after each turn and once the handler bootstrapped,
-  through a timer of the main queue or the page; the headless host when a test
+  AppKit, UIKit and the web after each turn, once the handler bootstrapped and
+  where a window's request for a frame brings no turn, through one timer of the main
+  queue or the page (`wake_deadline::TurnTimer`), which asks again as it fires; the headless
+  host when a test
   drives `HeadlessOwnerTurns::drive_at(now)`. A handler that moves the deadline
   outside an owner turn asks for one. `a_turn_deadline_gives_the_owner_a_turn_with_no_window`
   (the `app_handler` table on Win32, `x11_window`, `wayland_window`),

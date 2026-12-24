@@ -427,14 +427,15 @@ That predicate has two halves, and only the first belongs to the registry:
   clearer besides `handle_begin_frame`: background preparation inside
   `OwnerFrame::pump_background`. If
   nothing else acted, a later push would then see that live entry, stay
-  silent, and both wait forever. Two independent mechanisms recover it,
-  covering the two ways the revoke is reached:
+  silent, and both wait forever. Three independent mechanisms recover it,
+  covering the three ways the revoke is reached:
 
   - **Background preparation re-issues the demand**, at
     the exact point that would otherwise drop it: once the latch is clear,
-    it checks `frames_enabled` and the registry's own `has_live_waiter()`
-    and calls `request_frame()` if both hold. This is the leg that matters
-    when frames are ALREADY enabled at the moment the pump runs — no
+    it checks `frames_run` (frames enabled, and not withheld by the window
+    system) and the registry's own `has_live_waiter()` and calls
+    `request_frame()` if both hold. This is the leg that matters
+    when frames ALREADY run at the moment the pump does: no
     disable→enable edge ever happens for such a waiter to ride, so nothing
     but the pump's own re-check can recover it. The complete public background
     operation is also available to embedders while frames are enabled; raw
@@ -443,8 +444,11 @@ That predicate has two halves, and only the first belongs to the registry:
     `end_of_frame` resolves an outcome, and a dropped scheduler resolves
     `Err(SchedulerClosed)` entry's own **Ordering:** note for why this needs
     `SeqCst`, not `Acquire`/`Release`.
+  - **The first frame given after some were withheld** (`frame_given`,
+    ADR-0507 §1) asks for a frame anew, for the demand the turns without one
+    revoked meanwhile.
   - **A frames-enabled edge re-issues a demand the pump left for dead while
-    frames were disabled** — the case the pump's own re-check cannot reach,
+    frames were disabled**: the case the pump's own re-check cannot reach,
     since it reads `frames_enabled` false there and stays silent on purpose.
     **The carrier is `handle_app_lifecycle_state_change`**, which requests a
     frame on exactly the disabled→enabled edge, pinned by
@@ -634,7 +638,7 @@ transition `request_frame_impl` needs never happens, since the latch was
 never cleared by disabling frames), so a later background turn that
 unconditionally clears the same latch would silently drop the demand with no
 mechanism left to re-issue it. Background preparation recovers it by
-re-checking `frames_enabled && completion_waiters.has_live_waiter()` after
+re-checking `frames_run() && completion_waiters.has_live_waiter()` after
 clearing the latch and re-issuing the demand itself — see the "Survival"
 paragraph above for the full mechanism and its sibling (the frames-enabled
 edge covers the case this can't reach). That re-check races a concurrent
@@ -651,7 +655,9 @@ interleaving. `SeqCst` on all four accesses this race instance touches — the
 pump's `frame_scheduled` swap AND its `frames_enabled` load; the edge's
 `frames_enabled` swap AND (via `request_frame_impl`) its `frame_scheduled`
 swap — puts them on one global total order, which rules that outcome out.
-Marked at each of the four sites. No single-threaded test can redden a regression from
+Marked at each of the four sites. `frames_run` also reads `frames_withheld`,
+which is in no race here: the owner's thread alone writes it, and runs the
+pump. No single-threaded test can redden a regression from
 `SeqCst` back to `Acquire`/`Release` here; only a `loom` model could prove
 it, and none exists in this crate yet.
 

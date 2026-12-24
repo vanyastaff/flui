@@ -1232,8 +1232,8 @@ impl AppRuntime {
     /// them in.
     ///
     /// Folds logical runtime, native text-sizing, window placement, desktop
-    /// presentation deadlines and the raster work of each window whose frames
-    /// run (`RasterHost::wake_deadline`). Logical runtime checkout must have
+    /// presentation deadlines and the raster work each window's frames serve
+    /// (`RasterHost::wake_deadline`). Logical runtime checkout must have
     /// returned; desktop pacing metadata remains readable while a native frame
     /// driver is leased. The wake hook of every window loop asks it.
     #[must_use]
@@ -1259,12 +1259,17 @@ impl AppRuntime {
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
         let frame = None;
         // The raster work a window's own frame serves (its owed surface, the
-        // device's next rebuild), for each window whose frames run: a window
+        // device's next rebuild), as its runtime has it asked for: a window
         // whose frames are off would hand the loop a deadline no wake moves.
         // `None` while the raster host is turning: that turn answers it.
+        let logical = self.installed_host.logical();
         let raster = self
             .raster_host
-            .try_read(|host| host.wake_deadline(|address| self.frames_run(address)))
+            .try_read(|host| {
+                host.wake_deadline(|address, at| {
+                    (logical.frame_due_for(address.ui_runtime_id, at).ok()).flatten()
+                })
+            })
             .flatten();
         [
             runtime,
@@ -1280,8 +1285,8 @@ impl AppRuntime {
     /// When the owner needs a turn for work no frame serves: an expiring
     /// clipboard entry's clear (ADR-0363), an inline raster executor's idle
     /// release, a paced fragment-program sync retry (`RasterHost::turn_deadline`),
-    /// and the timers of the runtimes no window of which is seen (ADR-0507),
-    /// on every host; on the desktop, a
+    /// and the work of the runtimes no window of which is seen, or whose
+    /// frames do not come (ADR-0507), on every host; on the desktop, a
     /// window placement held back by the write throttle or retrying a refused
     /// write, and a window waiting for its placement read, which opens at the
     /// read's bound. The loop gives that turn with or without a window open
@@ -1314,7 +1319,7 @@ impl AppRuntime {
             .raster_host
             .try_read(super::runner::raster_host::RasterHost::turn_deadline)
             .flatten();
-        // The timers and tasks of the runtimes no window of which is seen
+        // The timers and tasks of the runtimes whose windows get no frame
         // (`serve_unseen_runtimes`), at the pace of their turns. No deadline
         // while an owner turn runs: the loop asks again after it.
         let background = self.background_pace.next_turn(
@@ -1329,15 +1334,6 @@ impl AppRuntime {
             .chain([clipboard, raster_turn, background])
             .flatten()
             .min()
-    }
-
-    /// Whether `address`'s UI runtime runs frames, which is what serves the
-    /// raster work of its window.
-    fn frames_run(&self, address: flui_foundation::PresentationAddress) -> bool {
-        self.installed_host
-            .logical()
-            .runtime_status(address.ui_runtime_id)
-            .is_ok_and(|status| status.frames_enabled)
     }
 
     pub(super) fn close_requests(&self) -> Rc<flui_runtime::owner_turn::CloseRequestRouter> {

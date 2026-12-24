@@ -1712,11 +1712,14 @@ fn a_surface_deadline_is_only_its_own_windows() {
         .try_read(|host| {
             assert_eq!(host.window_deadline(other), None);
             assert_eq!(
-                host.wake_deadline(|address| address == other),
+                host.wake_deadline(|address, at| (address == other).then_some(at)),
                 None,
                 "the loop does not wake for it while only the other window's frames run"
             );
-            assert!(host.wake_deadline(|address| address != other).is_some());
+            assert!(
+                host.wake_deadline(|address, at| (address != other).then_some(at))
+                    .is_some()
+            );
         })
         .expect("the host is idle");
 }
@@ -1782,7 +1785,7 @@ pub(in crate::app::runner) fn attach_a_window(
 
 /// What the loop would wake for if every window's frames ran.
 fn owed_surface(host: &RasterHost) -> Option<web_time::Instant> {
-    host.wake_deadline(|_| true)
+    host.wake_deadline(|_, at| Some(at))
 }
 
 /// Each verdict the executor settles a frame with reaches the UI runtime as
@@ -3543,7 +3546,7 @@ fn an_inline_executors_idle_release_is_the_owners_turns_and_no_frames() {
         "the release follows the frame on the executor's clock: {release:?}, framed at {framed_at:?}"
     );
     assert_eq!(host.window_deadline(address()), None, "no frame serves it");
-    assert_eq!(host.wake_deadline(|_| true), None);
+    assert_eq!(host.wake_deadline(|_, at| Some(at)), None);
 
     // A turn before the release is not the executor's: nothing is asked of the backend.
     let calls = slots.calls().len();

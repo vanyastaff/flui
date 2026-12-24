@@ -53,9 +53,10 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
+use crate::shown::OverflowClip;
 use flui_foundation::TextDirection;
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
 use flui_rendering::{
@@ -159,7 +160,8 @@ pub struct RenderToolbarPages {
     shown: Vec<bool>,
     /// The dividers of the last layout, in the toolbar's coordinates.
     dividers: Vec<Rect>,
-    clipped: bool,
+    /// Whether the last layout's shown children reach past the size (`crate::shown`).
+    overflow: OverflowClip,
     /// The page shown and the page count of the last layout.
     laid: (usize, usize),
 }
@@ -177,7 +179,7 @@ impl RenderToolbarPages {
             child_count: 0,
             shown: Vec::new(),
             dividers: Vec::new(),
-            clipped: false,
+            overflow: OverflowClip::new(),
             laid: (0, 0),
         }
     }
@@ -422,6 +424,7 @@ impl RenderBox for RenderToolbarPages {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, Self::ParentData>,
     ) -> flui_rendering::RenderResult<Size> {
+        self.overflow.begin();
         let constraints = *ctx.constraints();
         let count = ctx.child_count();
         let pages = self.arrange(constraints, count, |i, c| ctx.layout_child(i, c))?;
@@ -438,10 +441,9 @@ impl RenderBox for RenderToolbarPages {
             .map(|&rect| self.mirrored(rect, width))
             .collect::<Vec<Rect>>();
         self.child_count = count;
-        self.clipped = pages.clipped;
         self.laid = (pages.page, pages.page_count);
         self.report.record.set(Some((pages.page, pages.page_count)));
-        Ok(pages.size)
+        self.overflow.commit(ctx, Ok((pages.size, pages.clipped)))
     }
 
     fn compute_dry_layout(
@@ -528,6 +530,11 @@ impl RenderBox for RenderToolbarPages {
         self.shows(child_slot)
     }
 
+    /// Semantics and input-region walks clip the shown children where paint does.
+    fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
+        self.overflow.clip(Clip::HardEdge, size)
+    }
+
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let paint_shown = |ctx: &mut PaintContext<'_, Variable>| {
             for i in 0..self.child_count {
@@ -542,8 +549,7 @@ impl RenderBox for RenderToolbarPages {
                 }
             }
         };
-        if self.clipped {
-            let bounds = Rect::from_origin_size(Point::ZERO, ctx.size());
+        if let Some(bounds) = self.overflow.clip(Clip::HardEdge, ctx.size()) {
             ctx.with_clip_rect(bounds, Clip::HardEdge, paint_shown);
         } else {
             paint_shown(ctx);

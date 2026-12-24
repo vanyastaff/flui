@@ -18,6 +18,7 @@ use flui_layer::DamageRect;
 use super::{PreparedCost, SurfaceBlitter};
 use crate::device::color::OutputEncoding;
 use crate::device::encoder::FrameEncoder;
+use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
 use crate::device::pipeline_device::PipelineDevice;
 use crate::error::{Error, Result};
 pub(crate) use crate::painter::overlay_marks::{
@@ -387,7 +388,7 @@ pub(super) fn overlay_pipeline(
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let layout = gpu.pipeline_layout("Debug Overlay Pipeline Layout", &[]);
-    let module = gpu.shader_module("Debug Overlay Shader", crate::shaders::DEBUG_OVERLAY);
+    let module = gpu.shader("Debug Overlay Shader", crate::shaders::DEBUG_OVERLAY);
     let attributes = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x4,
@@ -407,34 +408,25 @@ pub(super) fn overlay_pipeline(
     ];
     gpu.render_pipeline(
         &layout,
-        &wgpu::RenderPipelineDescriptor {
-            label: Some("Debug Overlay Pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<OverlayQuad>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &attributes,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
+        &PipelineDescriptor {
+            label: "Debug Overlay Pipeline",
+            vertex: Stage::new(&module, "vs_main"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<OverlayQuad>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+            fragment: Some((
+                Stage::new(&module, "fs_main"),
+                &[Some(wgpu::ColorTargetState {
                     format,
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
+            )),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
         },
     )
 }

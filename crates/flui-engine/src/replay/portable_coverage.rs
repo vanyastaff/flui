@@ -1,7 +1,12 @@
 //! One ordered draw isolated into independent paint and geometric coverage.
 use crate::{
     device::domain::PreparedCost,
-    device::{RenderTarget, pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
+    device::{
+        RenderTarget,
+        pipeline_descriptor::{PipelineDescriptor, Stage},
+        pipeline_device::PipelineDevice,
+        pipeline_table::GroupLayout,
+    },
     error::{Error, Result},
     pixel_space::TexelRect,
     resources::GpuResources,
@@ -50,39 +55,28 @@ impl PortableCoveragePipeline {
         });
         let layout = gpu.bind_group_layout("Portable Coverage Composite", &entries);
         let pipeline_layout = gpu.pipeline_layout("Portable Coverage Composite", &[Some(&layout)]);
-        let shader = gpu.shader_module(
+        let shader = gpu.shader(
             "Portable Coverage Composite",
             crate::shaders::PORTABLE_COVERAGE,
         );
         let pipeline = gpu.render_pipeline(
             &pipeline_layout,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("Portable Coverage Composite"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
+            &PipelineDescriptor {
+                label: "Portable Coverage Composite",
+                vertex: Stage::new(&shader, "vs_main"),
+                buffers: &[],
+                fragment: Some((
+                    Stage::new(&shader, "fs_main")
+                        .with_constants(&crate::shaders::clamp_plus_constant(format)),
+                    &[Some(wgpu::ColorTargetState {
                         format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &crate::shaders::clamp_plus_constant(format),
-                        ..Default::default()
-                    },
-                }),
+                )),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
             },
         );
         Self {

@@ -46,6 +46,9 @@
   for §1's `GpuContext::pipelines` field, §7's clause that the pipeline library of a painter a panic took
   is kept for the next painter, and §9's clause that a frame waits for the warm-up worker only: the
   pipelines are the device's, in one table, and a frame waits for the build of one it draws with.
+  [ADR-0519](ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md)
+  for §1's clause that nothing is kept between runs on a backend but Vulkan: on Direct3D 12 the engine keeps
+  bytecode under the same name and in the same envelope.
   [ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)
   for §2's "The executor makes no surface either" only, on a window its host composes of layers: the
   slot makes a surface on each layer, and asks for a replacement where the window shows neither them

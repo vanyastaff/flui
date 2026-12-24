@@ -629,6 +629,10 @@ fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
     for _ in 0..3 {
         t.pump();
     }
+    // The first small layout after the mount grows the buffers every later one reuses. It goes to a
+    // string of its own, whose layouts the measured changes do not share.
+    label.set(String::from("label 0 again"));
+    t.pump();
     let texts: Vec<String> = (0..SCALING_FRAMES)
         .map(|frame| format!("label {}", frame % 2 + 1))
         .collect();

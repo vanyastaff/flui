@@ -13,7 +13,7 @@
   (§5, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (whose `FrameGraph` moves from `GpuResources` to `replay::ReplayResources` under §3 M12)
 - **Revised:** 2026-12-24: the warm-up is `gpu_context`'s, above `blit` (§1, §3 M8); `shaders` is
-  on row 0, below `device`, whose `ShaderModules` finds a compiled module by its `ShaderText` (§1)
+  on row 0, below `device`, whose `Shaders` finds a shader by its `ShaderText` (§1)
 - **Sources:** `google/skia@7888148c779c`, `flutter/flutter@3.50.3`, `linebender/vello@237b71a3e096`,
   `bevyengine/bevy@v0.17.0`, cited inline
 
@@ -85,7 +85,7 @@ each other. The crate root (`lib.rs`) sits above every row.
 | 1 | `device` | the device, queue, domain, adapter and backend choice, instance policy, GPU timers, phase clock (`Phase`, `PhaseClock`, `ContentPhases`), `ClearColor`, `Samples` (and `StrokeDepth` when added), device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
 | 2 | `resources` | pools, the image texture cache and atlas, mipmaps, KTX2, external textures, the glyph atlas, memory admission |
 | 3 | `record` | the Command IR and every datum it names (stage ids, spatial ops, clip-chain masks, filter descriptors, the layer compositor), the state stack, batches, tessellation, the recording and path caches, and the stage geometry the lowering and replay share |
-| 4 | `pipelines` | the kept driver cache (`PipelineStore`, `PIPELINE_CACHE`), program registration (`ProgramDraws`, `ProgramTable`), and the variant, run, effect, texture and fragment-program builders over `record`'s vertex formats |
+| 4 | `pipelines` | what is kept between runs (`PipelineStore`, `PIPELINE_CACHE`), program registration (`ProgramDraws`, `ProgramTable`), and the variant, run, effect, texture and fragment-program builders over `record`'s vertex formats |
 | 5 | `graph` | the frame graph and the lowering of a recording onto it |
 | 6 | `filters` | the filter passes and their pipeline types (`PassSet` included) |
 | 7 | `replay` | `GpuReplay` with every method it has, `ReplayContext`, `PipelineSet`, `PipelineLibrary`, the warm-up list, the replay passes, 3D replay with its resources and pipelines, and `ReplayResources`, the replay state kept across frames |

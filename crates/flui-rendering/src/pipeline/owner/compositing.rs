@@ -158,11 +158,7 @@ impl PipelineOwner {
         // Iterate the child slice in-place — both `tree.children(id)`
         // and the recursive `update_subtree_compositing_bits` call are
         // shared borrows of `&self.render_tree`, so they coexist
-        // without a clone. An earlier version of this loop cloned
-        // children into a fresh `Vec<RenderId>` per visited node (a
-        // per-node heap allocation), conflicting with the repo's
-        // documented "no per-node child clone" optimization in
-        // `RenderTree::visit_depth_first` (`storage/tree.rs:738-751`).
+        // without a clone.
         //
         // Index loop (not iterator) so the loop body can call `&self`
         // recursion without holding the slice iterator across the

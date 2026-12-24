@@ -11,7 +11,12 @@ pub(crate) mod tiles;
 use tiles::{MaskTile, MaskTiles};
 
 use crate::{
-    device::{domain::PreparedCost, encoder::FrameEncoder, pipeline_device::PipelineDevice},
+    device::{
+        domain::PreparedCost,
+        encoder::FrameEncoder,
+        pipeline_descriptor::{PipelineDescriptor, Stage},
+        pipeline_device::PipelineDevice,
+    },
     error::Result,
     resources::{GpuResources, texture_pool::PooledTexture},
 };
@@ -80,37 +85,28 @@ impl ClipMaskPipeline {
 }
 
 fn create_pipeline(gpu: PipelineDevice<'_>) -> wgpu::RenderPipeline {
-    let shader = gpu.shader_module("Clip Mask Tiles", crate::shaders::CLIP_MASK);
+    let shader = gpu.shader("Clip Mask Tiles", crate::shaders::CLIP_MASK);
     let layout = gpu.pipeline_layout("Clip Mask Tiles", &[]);
     gpu.render_pipeline(
         &layout,
-        &wgpu::RenderPipelineDescriptor {
-            label: Some("Clip Mask Tiles"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(MaskTile::layout())],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
+        &PipelineDescriptor {
+            label: "Clip Mask Tiles",
+            vertex: Stage::new(&shader, "vs_main"),
+            buffers: &[Some(MaskTile::layout())],
+            fragment: Some((
+                Stage::new(&shader, "fs_main"),
+                &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::R8Unorm,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
+            )),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleStrip,
                 ..Default::default()
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
         },
     )
 }

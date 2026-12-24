@@ -130,11 +130,6 @@ pub fn set_parent_data(tree: &mut impl RawTree, id: RenderId, data: Box<dyn Pare
     }
 }
 
-/// Records `root` as the bare tree's root.
-pub fn set_root(tree: &mut RenderTree, root: Option<RenderId>) {
-    tree.set_root(root);
-}
-
 /// Removes every node; see `RenderTree::clear` for the order it commits in.
 pub fn clear(tree: &mut impl RawTree) {
     tree.raw_tree().clear();

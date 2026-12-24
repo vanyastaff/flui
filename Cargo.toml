@@ -260,6 +260,8 @@ cargo_metadata = "0.23.1"
 # way cargo matches them (the version cargo_metadata already resolves).
 cargo-platform = "0.3.3"
 sha2 = { version = "0.11", default-features = false }
+# 128-bit SipHash: names what is kept between runs, the same in every build (flui-engine's bytecode).
+siphasher = { version = "1.0.3", default-features = false }
 # The SHA-1 a signing identity names a certificate by (flui-cli's Apple signing); the
 # version tungstenite already resolves.
 sha1 = { version = "0.11", default-features = false }
