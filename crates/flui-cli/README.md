@@ -1225,6 +1225,7 @@ version = "0.1.0"
 build = 12                 # optional: the store build number (versionCode, CFBundleVersion)
 id = "com.example.my_app"
 icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
+languages = ["en-US", "ar"] # optional: the languages it speaks, the one to fall back to first
 
 [build]
 target_platforms = ["macos", "ios", "web"]
@@ -1259,9 +1260,24 @@ it is the Android package as written, the Apple bundle identifier with `_` as
 `-` (`com.example.my-app`), and it names the application's data directory.
 `flui create` writes it into the project's `.cargo/config.toml` as
 `[env] FLUI_APP_ID`, so every cargo invocation builds the application with it,
-and `flui build` and `flui run` rewrite that one key when `flui.toml` changes,
-leaving the rest of the file alone. A `flui.toml` that still names
-`organization` is refused with the `id` line to write instead.
+and `flui build` and `flui run` rewrite that key and the one of the languages
+(below) to what `flui.toml` says, leaving the rest of the file alone: as they
+start, and while `flui run` runs with each build of the whole application (`R`
+on a desktop, any build on Android; in a browser, start the run again). A
+`flui.toml` that still names `organization` is refused with the `id` line to
+write instead.
+
+`[app].languages` lists the languages the application is translated into. The
+package states them (Android's `localeConfig`, an Apple bundle's
+`CFBundleLocalizations` and `.lproj` directories, the MSIX manifest's
+`Resource`s, the web page's `lang`), so Android 13 and later, iOS and macOS let
+the user pick a language for this application alone, and a store lists them; a
+Linux package states none. The application is compiled with them on every system
+(`[env] FLUI_APP_LANGUAGES`, kept in line as the identifier is, and removed when
+`flui.toml` lists none): they are the `supported_locales` of a `WidgetsApp`,
+`MaterialApp` or `CupertinoApp` that names none of its own, under its tests as
+well. A tag is a language,
+then a script, then a region (`en`, `pt-BR`, `zh-Hant`, `zh-Hant-HK`).
 
 `[platforms.<environment>] min` raises FLUI's floor ([version map](../../docs/version-map.md))
 for `windows` (a build number), `macos` and `ios` (a release in quotes) and

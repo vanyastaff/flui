@@ -1142,9 +1142,9 @@ note = "Every host reads the languages (Android from the configuration's `Locale
 [[group.section.row]]
 id = "layout-direction-and-per-app-language"
 feature = 'Layout direction and per-app language'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "missing", headless = "missing" }
-note = 'The platform layer exposes no layout direction and no per-app language override (Android 13 and iOS let the user pick a language for one app).'
-evidence = 'Android 13 adds per-app language preferences (`setApplicationLocales`), iOS has a per-app language setting, and a right-to-left layout follows from the locale. The check is a locale matrix (a right-to-left locale such as ar-EG among them) on every OS, not only a language list.'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = 'The layout direction follows from the locale the application resolves out of the preferred languages of the user. The packages but those of Linux state the languages of `[app] languages`, so Android 13 and later, iOS and macOS offer one for this application alone, which reaches the host as the first preferred language; Windows, Linux and a browser have no such setting. No run on a real system yet, and a choice made inside the application is not told to the setting of the system.'
+evidence = 'Headless: `preferred_locales_select_resources_and_direction` and `the_declared_languages_are_the_supported_ones` (Arabic turns the layout); the packages: `the_generated_manifest_matches_its_golden`, `a_bundle_holds_each_part_where_the_format_puts_it`, `the_info_plist_matches_its_golden`, `the_macos_info_plist_states_the_application_version`, `the_manifest_states_the_declared_languages`. The check is a locale matrix (a right-to-left locale such as ar-EG among them) on every OS, not only a language list.'
 
 [[group.section.row]]
 id = "system-fonts-and-fallback"

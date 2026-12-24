@@ -1515,22 +1515,26 @@ fn preferred_locales_select_resources_and_direction() {
         let owner = OwnerHost::new();
         let runtime = crate::owner_publication::runtime();
         let observed = Rc::new(RefCell::new(Vec::new()));
+        let supported = vec![
+            Locale::en_us(),
+            Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
+            "ca-ES".parse().expect("valid Catalan resource locale"),
+            "ca-ES-valencia"
+                .parse()
+                .expect("valid Valencian resource locale"),
+        ];
         let app = flui_widgets::WidgetsApp::new(LocalizedContent(Rc::clone(&observed)))
-            .supported_locales(vec![
-                Locale::en_us(),
-                Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
-                "ca-ES".parse().expect("valid Catalan resource locale"),
-                "ca-ES-valencia"
-                    .parse()
-                    .expect("valid Valencian resource locale"),
-            ])
             .localizations_delegates(vec![
                 BoxedLocalizationsDelegate::new(Greetings),
                 BoxedLocalizationsDelegate::new(GlobalWidgetsLocalizationsDelegate),
             ]);
-        let app = match explicit {
-            Some(locale) => app.locale(locale),
-            None => app,
+        let app = if let Some(locale) = explicit {
+            app.supported_locales(supported).locale(locale)
+        } else {
+            // The application names none, so it supports what its package
+            // declares.
+            runtime.set_application_locales(Some(supported.into()));
+            app
         };
         runtime
             .attach_root_widget(&app)

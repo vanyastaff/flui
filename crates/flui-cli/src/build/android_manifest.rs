@@ -59,6 +59,9 @@ pub(crate) struct ManifestFacts<'a> {
     /// What leads every provider's authority: the application id as the
     /// packager that reads the manifest knows it.
     pub(crate) application_id: ApplicationId<'a>,
+    /// Whether the application declares its languages, and so carries the
+    /// resource that lists them ([`android_locales`](super::android_locales)).
+    pub(crate) names_languages: bool,
 }
 
 /// The application id as the manifest names it.
@@ -101,6 +104,17 @@ pub(crate) fn render(facts: &ManifestFacts<'_>, declarations: &Declarations) -> 
                 &xml_escape(facts.application_id.as_manifest_text()),
                 declarations,
             ),
+        )
+        .replace(
+            "{{locale_config}}\n",
+            &if facts.names_languages {
+                format!(
+                    "        android:localeConfig=\"{}\"\n",
+                    super::android_locales::reference()
+                )
+            } else {
+                String::new()
+            },
         )
         .replace("{{app_name}}", &xml_escape(&literal(facts.label)))
         .replace("{{lib_name}}", &xml_escape(facts.lib_name))
@@ -264,6 +278,7 @@ mod tests {
         label: "R&D <Notes>",
         lib_name: "notes",
         application_id: ApplicationId::Written("com.example.notes"),
+        names_languages: true,
     };
 
     /// The declarations of the `flui` facade built for Android, as an

@@ -218,10 +218,12 @@ fn reported(error: &CliError) -> Diagnostics {
     Diagnostics::new()
 }
 
-/// The host floors of the project at `root`, as the environment the build and the app take; a
-/// `flui.toml` FLUI cannot honour is reported and answers no diagnostics.
-fn project_floors(root: &Path) -> Result<Vec<(&'static str, String)>, Diagnostics> {
-    crate::config::project_floors(root)
+/// What `flui.toml` of the project at `root` says now of a build: its identifier and languages go
+/// into the cargo configuration, and the answer is its host floors, as the environment the build
+/// and the app take. One FLUI cannot honour is reported and answers no diagnostics.
+fn read_project(root: &Path) -> Result<Vec<(&'static str, String)>, Diagnostics> {
+    crate::config::sync_app_env_of_project_at(root)
+        .and_then(|()| crate::config::project_floors(root))
         .map(|floors| floors.host_cargo_env())
         .map_err(|error| reported(&error))
 }
@@ -242,7 +244,7 @@ pub(super) fn build_staged(
 ) -> Result<Built, Diagnostics> {
     let mut outcome = Err(Diagnostics::new());
     timed_build_of(of, || {
-        outcome = project_floors(root).and_then(|floors| {
+        outcome = read_project(root).and_then(|floors| {
             run_cargo_build(build, root, &floors, profile, verbose, &of.stop())
                 .and_then(|built| stage(staging, built, floors))
         });
@@ -320,5 +322,31 @@ fn stage(
             floors,
         }),
         Err(error) => Err(refused(&built.path.display().to_string(), error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_project;
+
+    /// A save after an edit of `flui.toml` builds with what it says now, as
+    /// the package made beside it does.
+    #[test]
+    fn a_rebuild_is_compiled_with_the_languages_of_the_moment() {
+        let project = tempfile::tempdir().expect("a temporary directory");
+        for languages in ["[\"en\"]", "[\"en\", \"ar\"]"] {
+            std::fs::write(
+                project.path().join("flui.toml"),
+                format!(
+                    "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+                     languages = {languages}\n\n[build]\ntarget_platforms = [\"linux\"]\n"
+                ),
+            )
+            .expect("flui.toml");
+            read_project(project.path()).expect("a project FLUI can honour");
+        }
+        let cargo = std::fs::read_to_string(project.path().join(".cargo/config.toml"))
+            .expect("the cargo configuration");
+        assert!(cargo.contains("FLUI_APP_LANGUAGES = \"en,ar\""), "{cargo}");
     }
 }

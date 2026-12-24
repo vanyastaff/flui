@@ -144,7 +144,7 @@ pub struct CupertinoApp {
     builder: Option<AppBuilder>,
     theme: Option<CupertinoThemeData>,
     locale: Option<Locale>,
-    supported_locales: Vec<Locale>,
+    supported_locales: Option<Vec<Locale>>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
     #[view(site)]
     site: CreationSite,
@@ -168,7 +168,7 @@ impl CupertinoApp {
             builder: None,
             theme: None,
             locale: None,
-            supported_locales: vec![Locale::en_us()],
+            supported_locales: None,
             localizations_delegates: Vec::new(),
             site: CreationSite::here(),
         }
@@ -256,7 +256,7 @@ impl CupertinoApp {
     }
 
     /// The locales this application supports — see
-    /// `WidgetsApp::supported_locales`.
+    /// `WidgetsApp::supported_locales`, its default included.
     ///
     /// # Panics
     ///
@@ -270,7 +270,7 @@ impl CupertinoApp {
             "BUG: supported_locales requires at least one locale \
              (Flutter asserts supportedLocales.isNotEmpty)"
         );
-        self.supported_locales = locales;
+        self.supported_locales = Some(locales);
         self
     }
 
@@ -401,9 +401,12 @@ impl CupertinoApp {
                 .boxed()
         });
         let app = app
-            .supported_locales(self.supported_locales.clone())
             .localizations_delegates(self.localizations_delegates.clone())
             .text_style(text_style);
+        let app = match &self.supported_locales {
+            Some(locales) => app.supported_locales(locales.clone()),
+            None => app,
+        };
         match &self.locale {
             Some(locale) => app.locale(locale.clone()),
             None => app,

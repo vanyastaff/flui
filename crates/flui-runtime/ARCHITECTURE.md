@@ -156,7 +156,10 @@ host.
   unknown fallback and the seed seen by a later runtime's first build.
   `preferred_locales_select_resources_and_direction` checks actual localized
   resources and direction after publication and on a late runtime's first build
-  (ADR-0173).
+  (ADR-0173). The languages the build declares (`[app] languages` of `flui.toml`)
+  stand beside them from the first build on, read by the runtime and not by a
+  runner, so a test of an application resolves the language its window does
+  (`ui_runtime/application_locales.rs`).
   `bold_text_changes_the_painted_glyphs` checks actual painted font instances for
   Text, `Text::rich` and EditableText, live restoration, subtree overrides and late
   runtime seeds.

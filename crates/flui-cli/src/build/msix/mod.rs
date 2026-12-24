@@ -84,6 +84,8 @@ pub(crate) struct DeclaredPackage {
     identity: Identity,
     signer: Option<Signer>,
     shown_name: String,
+    /// The languages it speaks, where it declares them.
+    languages: Option<crate::languages::Languages>,
     oldest_build: u32,
     project_dir: PathBuf,
 }
@@ -125,6 +127,7 @@ impl DeclaredPackage {
             identity,
             signer,
             shown_name: app.shown_name().to_owned(),
+            languages: app.languages.clone(),
             oldest_build,
             project_dir: project.dir.clone(),
         })
@@ -143,6 +146,8 @@ impl DeclaredPackage {
 pub(crate) struct Plan {
     identity: Identity,
     shown_name: String,
+    /// The languages it speaks, where it declares them.
+    languages: Option<crate::languages::Languages>,
     oldest_build: u32,
     /// The signer and the `signtool` it runs.
     signing: Option<(Signer, PathBuf)>,
@@ -223,6 +228,7 @@ impl Plan {
         Ok(Self {
             identity: declared.identity,
             shown_name: declared.shown_name,
+            languages: declared.languages,
             oldest_build: declared.oldest_build,
             signing,
             packager,
@@ -249,6 +255,7 @@ impl Plan {
             executable: executable_name(executable)?,
             oldest_build: self.oldest_build,
             extensions: &self.extensions,
+            languages: self.languages.as_ref(),
         });
         let layout_dir = self.output_dir.join(LAYOUT_DIR);
         let content = stage(

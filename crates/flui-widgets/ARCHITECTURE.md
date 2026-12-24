@@ -4168,8 +4168,11 @@ wrapper remains present across permission and binding changes, retaining descend
 that continuity. Runtime publication is pinned by
 `system_motion_change_reaches_media_query_and_the_clock`.
 
-`WidgetsApp` resolves supported resources from ordered `preferred_locales`,
-subscribing only to that media field when no explicit locale is authored.
+`WidgetsApp` resolves its locale from the ordered `preferred_locales` against
+`application_locales`, the languages the build declares, and subscribes only to
+the field it reads: neither the preferred ones under an explicit locale, nor the
+declared ones beside a list of its own
+(`an_application_is_rebuilt_for_the_languages_it_reads`).
 Complete locale identity determines exact matches before the established
 script/region/language fallback (ADR-0173). A nested `MediaQuery` remains a whole
 replacement; it does not fall through to an ancestor for an unavailable field.

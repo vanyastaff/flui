@@ -228,6 +228,7 @@ impl UiRuntime {
             id: ui_runtime_id,
             preferences: RefCell::new(preferences),
             motion_override: Cell::new(flui_animation::MotionOverride::FollowSystem),
+            application_locales: RefCell::new(None),
             error_view_builder: Cell::new(None),
             open_declarations: Cell::new(flui_view::navigation::OpenDeclarations::new()),
             page_origin: RefCell::new(None),
@@ -279,6 +280,7 @@ impl UiRuntime {
             _owner_affine: PhantomData,
         };
         ui_runtime.seed_runtime_lifecycle();
+        ui_runtime.set_application_locales(super::application_locales::declared());
         Ok(ui_runtime)
     }
 

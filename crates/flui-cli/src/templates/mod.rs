@@ -294,7 +294,7 @@ impl TemplateBuilder {
         // Every cargo invocation in the project, an editor's included, builds
         // the application with its identifier; `flui build` and `flui run`
         // keep the key in line with `flui.toml`.
-        let cargo_config = crate::config::cargo_config_with_app_id(None, id_str)
+        let cargo_config = crate::config::cargo_config_with_app(None, &self.app_id, None)
             .expect("BUG: a new cargo configuration is valid TOML")
             .expect("BUG: a new cargo configuration has no identifier yet");
         let plan = plan.file(crate::config::CARGO_CONFIG, cargo_config);

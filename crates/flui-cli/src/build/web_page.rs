@@ -337,6 +337,9 @@ pub(crate) struct WebPage {
     /// The application's name; `None` leaves it to the package the build
     /// compiled.
     pub(crate) title: Option<String>,
+    /// The language the application falls back to, the first of
+    /// `[app] languages`; English when it declares none.
+    pub(crate) language: Option<crate::languages::Language>,
     /// `[web] description`.
     pub(crate) description: Option<String>,
     /// `[web] theme_color`.
@@ -493,10 +496,14 @@ pub(crate) fn render(title: &str, page: &WebPage, bundle: &BundleDir) -> String 
     } else {
         ""
     };
+    let language = page
+        .language
+        .as_ref()
+        .map_or("en", |language| language.as_str());
     let skeleton = format!(
         r#"<!DOCTYPE html>
 <!-- Written by `flui build` on every build; edits here are lost. -->
-<html lang="en">
+<html lang="{language}">
 <head>
     <meta charset="UTF-8">
     {{{{flui_base}}}}
@@ -549,6 +556,9 @@ pub(crate) fn manifest(name: &str, page: &WebPage) -> String {
     if let Some(description) = &page.description {
         manifest["description"] = serde_json::Value::from(description.as_str());
     }
+    if let Some(language) = &page.language {
+        manifest["lang"] = serde_json::Value::from(language.as_str());
+    }
     let mut text = serde_json::to_string_pretty(&manifest).expect("BUG: a JSON value serializes");
     text.push('\n');
     text
@@ -585,6 +595,11 @@ mod tests {
         }
     }
 
+    fn portuguese() -> crate::languages::Language {
+        let languages = crate::languages::Languages::try_from(vec!["pt-BR".to_owned()]);
+        languages.expect("a language").fallback().clone()
+    }
+
     #[test]
     fn the_page_matches_its_golden() {
         insta::assert_snapshot!(render("Demo", &page("/"), &bundle()));
@@ -599,8 +614,10 @@ mod tests {
         let mut described = page("/apps/demo/");
         described.description = Some("Cats & \"dogs\"".to_owned());
         described.theme_color = Some(ThemeColor::try_new("#1a73e8").expect("a colour"));
+        described.language = Some(portuguese());
         let html = render("Tom & \"Jerry\" <3", &described, &bundle());
         for (part, what) in [
+            (r#"<html lang="pt-BR">"#, "the language"),
             (r#"<base href="/apps/demo/">"#, "the base"),
             (
                 "viewport-fit=cover",
@@ -768,11 +785,13 @@ mod tests {
         let mut described = page("/");
         described.description = Some("A \"quoted\" app".to_owned());
         described.theme_color = Some(ThemeColor::try_new("#123456").expect("a colour"));
+        described.language = Some(portuguese());
         let manifest: serde_json::Value =
             serde_json::from_str(&manifest("Demo \"x\"", &described)).expect("JSON");
         assert_eq!(manifest["name"], "Demo \"x\"");
         assert_eq!(manifest["description"], "A \"quoted\" app");
         assert_eq!(manifest["theme_color"], "#123456");
+        assert_eq!(manifest["lang"], "pt-BR");
         assert_eq!(manifest["start_url"], ".");
     }
 }

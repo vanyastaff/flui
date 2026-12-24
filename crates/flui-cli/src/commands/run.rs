@@ -104,7 +104,7 @@ pub(crate) fn execute(
 
     let selected = application_target()?;
     let root = std::env::current_dir().context("failed to resolve application directory")?;
-    crate::config::sync_app_id_env_of_project_at(&root)?;
+    crate::config::sync_app_env_of_project_at(&root)?;
 
     let target = resolve_target(device.as_deref())?;
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;
@@ -2091,6 +2091,9 @@ impl AndroidSession {
     /// `None` and the loop keeps watching.
     fn build(&self) -> CliResult<Option<PathBuf>> {
         use crate::build::android::{AndroidBuilder, PackageFormats};
+        // The package takes its languages from `flui.toml` at each build, and
+        // the library must be compiled with the same ones.
+        crate::config::sync_app_env_of_project_at(&self.root)?;
         let native_abis = self.adb_ok(
             &["shell", "getprop", "ro.product.cpu.abilist"],
             Duration::from_secs(10),
