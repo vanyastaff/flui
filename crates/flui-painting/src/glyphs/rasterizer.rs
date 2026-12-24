@@ -101,7 +101,7 @@ impl HintingCache {
 }
 
 /// Reusable Y-up glyph outline buffer shared by coverage, `COLR`, and `MSDF` paths.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct OutlineBuf {
     pub points: Vec<Point>,
     pub verbs: Vec<Verb>,
