@@ -339,6 +339,27 @@ impl FramePainter {
         self.fills_to_follow = route;
     }
 
+    /// Throwaway, for the bench.
+    #[cfg(feature = "testing")]
+    pub fn zz_route(&mut self, triangles: Option<bool>) {
+        self.fills_to_follow = triangles.map(|triangles| {
+            if triangles {
+                FillRoute::Triangles
+            } else {
+                FillRoute::Tiles
+            }
+        });
+    }
+
+    /// Throwaway, for the bench.
+    #[cfg(feature = "testing")]
+    pub fn zz_drew(&self) -> &'static str {
+        match self.fills_drawn {
+            FillRoute::Tiles => "tiles",
+            FillRoute::Triangles => "triangles",
+        }
+    }
+
     /// How the last frame drew its fills.
     pub(crate) fn fills_drawn(&self) -> FillRoute {
         self.fills_drawn

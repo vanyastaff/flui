@@ -248,7 +248,7 @@ impl DrawBatcher {
             };
             let kept_from = match mesh.lives {
                 MeshLives::OnGpu => return false,
-                MeshLives::InTheCache => REUSED_MESH_VERTICES,
+                MeshLives::InTheCache => std::env::var("ZZ").map_or(REUSED_MESH_VERTICES, |v| v.parse().unwrap()),
                 MeshLives::SinceThisFrame => RESIDENT_MESH_VERTICES,
             };
             copies.in_gradients || mesh.vertices.saturating_mul(copies.count) >= kept_from
