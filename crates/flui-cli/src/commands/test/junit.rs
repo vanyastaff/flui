@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::harness_report::{Case, Failure, Outcome, Target};
-use crate::error::{CliError, CliResult};
+use crate::error::CliError;
 
 /// The report of one run, in the order its tests ended.
 #[derive(Debug, Default)]
@@ -23,21 +23,6 @@ pub(super) struct JunitReport {
 struct Suite {
     target: Target,
     cases: Vec<(Case, Option<Failure>)>,
-}
-
-/// Removes the report of an earlier run: a run that comes to no end would leave it as its own.
-///
-/// # Errors
-///
-/// When it cannot be removed, as the new one could not be written either.
-pub(super) fn remove_earlier(file: &Path) -> CliResult<()> {
-    match std::fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(CliError::command_failed(
-            format!("failed to replace the report {}: {error}", file.display()),
-            None,
-        )),
-        _ => Ok(()),
-    }
 }
 
 impl JunitReport {

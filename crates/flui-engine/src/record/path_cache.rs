@@ -33,7 +33,7 @@
 
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
-use flui_foundation::MemoryHolderKind;
+use flui_foundation::{MemoryHolderKind, geometry::Matrix4};
 use flui_painting::paint::{
     DashPattern, Paint, PaintStyle, Path, PathCommand, StrokeCap, StrokeJoin,
 };
@@ -43,6 +43,7 @@ use crate::record::path_tiles::{
     FillTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
 };
+use crate::record::tessellator::Tessellator;
 use crate::resources::generation::{Generation, GenerationMint};
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
@@ -115,6 +116,18 @@ pub(crate) struct TileHit {
     pub(crate) anchor: [f64; 2],
 }
 
+/// The triangles of a fill that is placed as tiles, in the tile space of its
+/// tiles: the instance that places one places the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileMesh {
+    /// No frame has asked for them.
+    NotCut,
+    /// In the entry's vertices and indices.
+    Cut,
+    /// The path cannot be tessellated.
+    Failed,
+}
+
 /// What the entry of a tile key holds in place of triangles.
 #[derive(Clone, Copy)]
 enum TileFill {
@@ -122,6 +135,9 @@ enum TileFill {
     Placed {
         placement: TilePlacement,
         bounds: [f32; 4],
+        /// The entry's own triangles, for a frame that draws its fills from
+        /// them (ADR-0515).
+        mesh: TileMesh,
     },
     /// The fill is not drawn as tiles: the triangles of its mesh key draw
     /// it, and no draw cuts it into tiles again to learn so.
@@ -603,7 +619,11 @@ impl<S: BuildHasher> PathCache<S> {
                     let bounds = tiles.bounds;
                     self.tile_pages.place(tiles, &mut self.dropped).map_or(
                         TileFill::Refused,
-                        |placement| TileFill::Placed { placement, bounds },
+                        |placement| TileFill::Placed {
+                            placement,
+                            bounds,
+                            mesh: TileMesh::NotCut,
+                        },
                     )
                 }
                 Err(_) => TileFill::Refused,
@@ -620,6 +640,114 @@ impl<S: BuildHasher> PathCache<S> {
             }),
             _ => None,
         }
+    }
+
+    /// The pieces the tiles at `(slot, generation)` list; none when the entry
+    /// is gone.
+    pub(crate) fn tile_pieces(&self, slot: EntryId, generation: Generation) -> u32 {
+        self.recency
+            .peek(slot)
+            .filter(|entry| entry.generation == Some(generation))
+            .map_or(0, |entry| match &entry.tiles {
+                Some(TileFill::Placed { placement, .. }) => placement.pieces(),
+                _ => 0,
+            })
+    }
+
+    /// Cuts the fill whose tiles are at `(slot, generation)` into triangles in
+    /// the space of its tiles, once, and answers how many vertices they have:
+    /// none for an entry that is gone, which draws nothing either way. `None`
+    /// when the path cannot be tessellated.
+    ///
+    /// The curves are flattened for the largest transform the tiles serve, so
+    /// one mesh serves them all too.
+    pub(crate) fn cut_tile_mesh(
+        &mut self,
+        slot: EntryId,
+        generation: Generation,
+        tessellator: &mut Tessellator,
+    ) -> Option<usize> {
+        let Some(entry) = self.recency.peek_mut(slot) else {
+            return Some(0);
+        };
+        if entry.generation != Some(generation) {
+            return Some(0);
+        }
+        let (Some(TileFill::Placed { mesh, .. }), CutFor::Tiles(scale)) =
+            (&mut entry.tiles, entry.params.cut_for)
+        else {
+            return Some(0);
+        };
+        match mesh {
+            TileMesh::Cut => return Some(entry.vertices.len()),
+            TileMesh::Failed => return None,
+            TileMesh::NotCut => {}
+        }
+        let units = scale.units();
+        let anchor = contours::anchor(&entry.path) * units;
+        let to_tiles =
+            Matrix4::translation(-anchor.x, -anchor.y, 0.0) * Matrix4::scaling(units, units, 1.0);
+        tessellator.set_max_scale((2.0 * scale.stretched()) as f32);
+        let cut = entry.path.transform(&to_tiles).and_then(|path| {
+            tessellator
+                .tessellate_flui_path_fill(&path, &Paint::default())
+                .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
+                .ok()
+        });
+        let Some((vertices, indices)) = cut else {
+            *mesh = TileMesh::Failed;
+            return None;
+        };
+        *mesh = TileMesh::Cut;
+        let held = entry.bytes();
+        entry
+            .vertices
+            .extend(vertices.iter().map(|vertex| vertex.position));
+        entry.indices.extend_from_slice(indices);
+        self.bytes = self
+            .bytes
+            .saturating_sub(held)
+            .saturating_add(entry.bytes());
+        Some(entry.vertices.len())
+    }
+
+    /// Has the triangles of [`Self::cut_tile_mesh`] at `slots` live on the GPU
+    /// from this frame on, where each copy is an instance, and answers the bytes
+    /// uploaded. `None` when the ledger has no room for all of them beside the
+    /// meshes that wait already: nothing is uploaded then, and the room is left
+    /// to the tiles.
+    pub(crate) fn keep_tile_meshes_on_gpu(
+        &mut self,
+        slots: &[EntryId],
+        device: &wgpu::Device,
+        ledger: &mut MemoryLedger,
+    ) -> Option<u64> {
+        let to_upload = |slot: &EntryId| {
+            self.recency
+                .peek(*slot)
+                .filter(|entry| entry.gpu.is_none())
+                .map_or(0, |entry| {
+                    size_of_val(&*entry.vertices) + size_of_val(&*entry.indices)
+                })
+        };
+        let bytes: usize = slots
+            .iter()
+            .chain(&self.pending_resident)
+            .map(to_upload)
+            .sum();
+        if !ledger.has_room(bytes as u64) {
+            return None;
+        }
+        for &slot in slots {
+            if let Some(entry) = self.recency.peek_mut(slot)
+                && entry.wanted.is_none()
+                && !entry.indices.is_empty()
+            {
+                entry.wanted = Some(position_bounds(&entry.vertices));
+                self.pending_resident.push(slot);
+            }
+        }
+        Some(self.prepare_resident_meshes(device, ledger))
     }
 
     /// Makes the tile pages placed in since the last call and uploads what

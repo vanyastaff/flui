@@ -15,7 +15,10 @@ use smallvec::SmallVec;
 
 use crate::{
     pixel_space::{AttachmentOrigin, RootRect},
-    record::command_ir::{DrawRun, DrawSegment, GradientRun, ScissorRect, spans_within},
+    record::{
+        command_ir::{DrawRun, DrawSegment, GradientRun, ScissorRect, spans_within},
+        ink::PixelBox,
+    },
     replay::sample_pass::partial_attachment_size,
 };
 
@@ -113,6 +116,28 @@ impl EdgePolicy {
             shape: EdgeShape::on(adapter),
             cost: RectCost::on(adapter),
         }
+    }
+
+    /// What a pass whose edges lie in `reached` costs on a target of `size`, in
+    /// pixels of a pass over a whole target: one rect around them, or the target
+    /// where that is less. Nothing where there are no edges.
+    pub(crate) fn price(self, reached: PixelBox, size: (u32, u32)) -> f64 {
+        if reached == PixelBox::EMPTY {
+            return 0.0;
+        }
+        let whole = u64::from(size.0).saturating_mul(u64::from(size.1));
+        let rect = flui_foundation::geometry::Rect::from_ltrb(
+            f64::from(reached.left),
+            f64::from(reached.top),
+            f64::from(reached.right),
+            f64::from(reached.bottom),
+        );
+        let priced = match (self.shape, DamageRect::try_enclosing(rect, size)) {
+            (EdgeShape::Whole, _) | (_, Err(_)) => whole,
+            (_, Ok(None)) => 0,
+            (_, Ok(Some(rect))) => self.cost.of(rect, size).min(whole),
+        };
+        priced as f64
     }
 }
 
@@ -565,5 +590,30 @@ mod tests {
         );
         assert_eq!(plan.cut(Some(RootRect::new(0, 0, 300, 300))), None);
         assert_eq!(plan.cut(None), Some(plan.whole));
+    }
+
+    /// A pass is priced by the rect around its edges on a GPU that shares the
+    /// system's memory, and by its target where that is less, where a pass is
+    /// dear, and on an adapter that draws whole targets.
+    #[test]
+    fn a_pass_costs_the_rect_around_its_edges_or_its_target() {
+        let size = (1920, 1080);
+        let whole = 1920.0 * 1080.0;
+        let policy = |shape, cost| EdgePolicy { shape, cost };
+        let shared = policy(EdgeShape::Cheaper, RectCost::SHARED_MEMORY);
+        let paragraph = PixelBox::from([100.0, 100.0, 484.0, 228.0]);
+        assert_eq!(
+            shared.price(paragraph, size),
+            100_000.0 + 2.0 * 384.0 * 128.0
+        );
+        let window = PixelBox::from([0.0, 0.0, 1920.0, 1000.0]);
+        assert_eq!(shared.price(window, size), whole);
+        for dear in [
+            policy(EdgeShape::Cheaper, RectCost::DEDICATED_MEMORY),
+            policy(EdgeShape::Whole, RectCost::SHARED_MEMORY),
+        ] {
+            assert_eq!(dear.price(paragraph, size), whole);
+        }
+        assert_eq!(shared.price(PixelBox::EMPTY, size), 0.0);
     }
 }

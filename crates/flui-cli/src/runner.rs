@@ -256,6 +256,7 @@ pub(crate) struct CargoCommand {
     separator_args: Vec<String>,
     /// Variables set in cargo's environment, and so in every process it starts.
     envs: Vec<(String, std::ffi::OsString)>,
+    removed_envs: Vec<String>,
     output_style: OutputStyle,
     failure_type: Option<CommandFailure>,
     stop: Stop,
@@ -299,6 +300,7 @@ impl CargoCommand {
             args: Vec::new(),
             separator_args: Vec::new(),
             envs: Vec::new(),
+            removed_envs: Vec::new(),
             output_style: OutputStyle::Streaming,
             failure_type: None,
             stop: Stop::default(),
@@ -320,6 +322,13 @@ impl CargoCommand {
         value: impl Into<std::ffi::OsString>,
     ) -> Self {
         self.envs.push((key.into(), value.into()));
+        self
+    }
+
+    /// Leave the variable `key` of this process out of cargo's environment.
+    #[must_use]
+    pub(crate) fn without_env(mut self, key: impl Into<String>) -> Self {
+        self.removed_envs.push(key.into());
         self
     }
 
@@ -431,6 +440,9 @@ impl CargoCommand {
     fn runner(self) -> CommandRunner {
         let mut cmd = Command::new("cargo");
         cmd.arg(&self.subcommand);
+        for key in &self.removed_envs {
+            cmd.env_remove(key);
+        }
         cmd.envs(self.envs.iter().map(|(key, value)| (key, value)));
         for arg in &self.args {
             cmd.arg(arg);

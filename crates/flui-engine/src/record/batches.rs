@@ -40,7 +40,9 @@ use flui_painting::styling::ColorStop;
 
 use crate::{
     record::budget::RecordingBudget,
-    record::command_ir::{AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, TessellatedBatch},
+    record::command_ir::{
+        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SealedSegment, TessellatedBatch,
+    },
     record::path_cache::PathCache,
     record::run_order::RunOrder,
     record::state_stack::GpuStateStack,
@@ -52,6 +54,8 @@ use crate::{
 mod bands;
 pub(crate) mod corners;
 mod elliptical_rings;
+mod frame_fills;
+pub(crate) use frame_fills::FillRoute;
 mod gradients;
 use gradients::ShaderGeometry;
 pub(crate) use gradients::{
@@ -111,30 +115,7 @@ impl SegmentPool {
     /// began in back out of the order and cuts it to the runs it held there
     /// (`FramePainter::rewind_to`), which a join would have merged.
     pub(crate) fn join_runs(&mut self, items: &mut [DrawItem]) {
-        for item in items {
-            match item {
-                DrawItem::Segment(segment) => segment.join_runs(&mut self.run_order),
-                DrawItem::OpacityLayer(layer) => {
-                    self.join_runs(&mut layer.items);
-                    layer.final_segment.join_runs(&mut self.run_order);
-                }
-                DrawItem::Filter(op) => {
-                    self.join_runs(&mut op.items);
-                    op.input.join_runs(&mut self.run_order);
-                }
-                DrawItem::Spatial(op) => {
-                    for surface in op.payload.surfaces_mut() {
-                        self.join_runs(&mut surface.items);
-                        surface.final_segment.join_runs(&mut self.run_order);
-                    }
-                }
-                // A shape on its own is one draw.
-                DrawItem::AdvancedShape(_)
-                | DrawItem::Backdrop(_)
-                | DrawItem::PathShadow(_)
-                | DrawItem::ShaderFill(_) => {}
-            }
-        }
+        for_each_segment(items, &mut |segment| segment.join_runs(&mut self.run_order));
     }
 
     pub(crate) fn park_segment(&mut self, mut segment: Box<DrawSegment>) {
@@ -268,6 +249,35 @@ impl RecordTarget<'_> {
         let successor = self.pool.successor(self.segment.budget.clone());
         let completed = std::mem::replace(self.segment, successor);
         self.order.push(DrawItem::Segment(completed.seal_boxed()));
+    }
+}
+
+/// Calls `visit` with every segment in `items`, in order, those of nested
+/// groups and surfaces included.
+fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSegment)) {
+    for item in items {
+        match item {
+            DrawItem::Segment(segment) => visit(segment),
+            DrawItem::OpacityLayer(layer) => {
+                for_each_segment(&mut layer.items, visit);
+                visit(&mut layer.final_segment);
+            }
+            DrawItem::Filter(op) => {
+                for_each_segment(&mut op.items, visit);
+                visit(&mut op.input);
+            }
+            DrawItem::Spatial(op) => {
+                for surface in op.payload.surfaces_mut() {
+                    for_each_segment(&mut surface.items, visit);
+                    visit(&mut surface.final_segment);
+                }
+            }
+            // A shape on its own is one draw.
+            DrawItem::AdvancedShape(_)
+            | DrawItem::Backdrop(_)
+            | DrawItem::PathShadow(_)
+            | DrawItem::ShaderFill(_) => {}
+        }
     }
 }
 

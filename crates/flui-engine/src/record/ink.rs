@@ -60,6 +60,26 @@ impl PixelBox {
         bottom: f32::INFINITY,
     };
 
+    /// The pixels of a target of `width` by `height`.
+    pub(crate) const fn of_size((width, height): (u32, u32)) -> Self {
+        Self {
+            left: 0.0,
+            top: 0.0,
+            right: width as f32,
+            bottom: height as f32,
+        }
+    }
+
+    /// The box moved by `x` and `y`.
+    pub(crate) fn offset(self, x: f32, y: f32) -> Self {
+        Self {
+            left: self.left + x,
+            top: self.top + y,
+            right: self.right + x,
+            bottom: self.bottom + y,
+        }
+    }
+
     pub(crate) fn union(self, other: Self) -> Self {
         Self {
             left: self.left.min(other.left),
@@ -84,11 +104,22 @@ impl PixelBox {
         let Some(scissor) = scissor else {
             return self;
         };
+        self.cut_to(Self {
+            left: scissor.x as f32,
+            top: scissor.y as f32,
+            right: scissor.right() as f32,
+            bottom: scissor.bottom() as f32,
+        })
+    }
+
+    /// The part of the box inside `other`, [`Self::EMPTY`] where the two share
+    /// no pixel.
+    pub(crate) fn cut_to(self, other: Self) -> Self {
         let cut = Self {
-            left: self.left.max(scissor.x as f32),
-            top: self.top.max(scissor.y as f32),
-            right: self.right.min(scissor.right() as f32),
-            bottom: self.bottom.min(scissor.bottom() as f32),
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
         };
         if cut.left < cut.right && cut.top < cut.bottom {
             cut
@@ -473,6 +504,28 @@ impl DrawSegment {
         let known =
             self.visit_resident_mesh_boxes(batch, &mut |drawn, _| held = held.union(drawn.into()));
         known.map_or(PixelBox::EVERYWHERE, |()| held).rounded_out()
+    }
+
+    /// Hands `visit` each copy `batch` draws on the target that holds `target`: the
+    /// box of what is drawn of it, and how much of the copy that is, from none
+    /// to one. A copy whose box is not finite is not drawn.
+    pub(crate) fn visit_copies_on(
+        &self,
+        batch: &ResidentMeshBatch,
+        target: PixelBox,
+        visit: &mut impl FnMut(PixelBox, f64),
+    ) {
+        let area = |held: PixelBox| {
+            f64::from(held.right - held.left).max(0.0) * f64::from(held.bottom - held.top).max(0.0)
+        };
+        let _finite = self.visit_resident_mesh_boxes(batch, &mut |copy, scissor| {
+            let copy = PixelBox::from(copy);
+            let drawn = copy.within(scissor).cut_to(target);
+            let (whole, drawn_area) = (area(copy), area(drawn));
+            if drawn_area > 0.0 {
+                visit(drawn, drawn_area / whole);
+            }
+        });
     }
 
     /// Whether `ink`, kept for `run` since it was recorded, still holds every

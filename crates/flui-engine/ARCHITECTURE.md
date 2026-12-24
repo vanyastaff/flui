@@ -526,7 +526,9 @@ Two IRs sit in a producer/consumer chain
   consumes the mutable segment into a `SealedSegment`, and once the frame is recorded
   `SegmentPool::join_runs` joins each run with the last of its kind where one of the two meets no run
   drawn between them (`record/run_order.rs`, ADR-0488), whatever clips their draws carry and
-  whichever pass draws them (ADR-0510). A join waits for the end of the recording because a list
+  whichever pass draws them (ADR-0510). In a run of paths the copies of one shape are then
+  brought together where a copy meets nothing drawn since the last one, so that rows of the same
+  icons are a draw an icon (`record/run_order/copies.rs`). A join waits for the end of the recording because a list
   that faults cuts a sealed segment back to the runs it held where the list began. Nested filters,
   opacity and advanced shapes carry the same read-only boundary. Gradient tables and viewport
   uniforms are immutable per encoded flush, and buffer-pool slots stay distinct until the frame's
@@ -990,9 +992,15 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   ledger admits (`record/path_tiles/pages.rs`), a draw is a 40-byte `ResidentMeshDraw`, the run
   is a `DrawRun::PathTiles` that opens no four-sample pass, and batches of one entry that follow
   each other under one scissor and one clip are one draw. A fill with no area, past a grid's
-  bounds, with more than eight pieces to a tile of its box, or under a transform that leans its
-  axes past 30 degrees is drawn from triangles
-  (`path_tiles_readback.rs`; `a_shape_has_one_set_of_tiles_wherever_it_starts`).
+  bounds or a sheet's, or under a transform that leans its axes past 30 degrees is drawn from
+  triangles (`path_tiles_readback.rs`; `a_shape_has_one_set_of_tiles_wherever_it_starts`).
+- **The fills of a frame are tiles while their pieces cost less than a four-sample pass**
+  ([ADR-0515](../../docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)).
+  `DrawBatcher::settle_fills` (`record/batches/frame_fills.rs`) adds up the pieces of the recorded
+  frame's tiles before its runs are joined, and past a piece for each twenty pixels of the
+  passes the fills would open (`EdgePolicy::price`) makes each run of tiles a run of the triangles their
+  cache entries hold beside them (`PathCache::cut_tile_mesh`). A recording kept between frames holds
+  the tiles, and each frame decides (`frame_fills_readback.rs`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
   batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment

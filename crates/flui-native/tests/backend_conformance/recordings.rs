@@ -173,7 +173,7 @@ fn entries_of(reads: Vec<Read>) -> Vec<Recorded> {
     reads
         .into_iter()
         .map(|read| match read {
-            Read::Preferences(Ok(values)) => Recorded::Preferences(Box::new(values)),
+            Read::Preferences(Ok(values)) => Recorded::Preferences(values),
             Read::Displays(Ok(displays)) => Recorded::Displays(
                 displays
                     .into_iter()

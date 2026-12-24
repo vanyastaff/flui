@@ -499,7 +499,7 @@ impl DesktopWakeDeadlines {
     ) -> web_time::Instant {
         self.fallback.arm_after_no_present(
             now,
-            ui_runtime.refresh_interval(presentation),
+            ui_runtime.frame_interval(presentation),
             ui_runtime.has_pending_tree_work(),
         )
     }

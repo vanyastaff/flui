@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use crate::device::domain::{DeviceDomain, PreparedCost, PreparedPermit, SubmissionSerial};
 use crate::error::{Error, Result};
+use crate::record::batches::FillRoute;
 use crate::resources::memory::{Charge, MemoryClass, MemoryLedger};
 use flui_foundation::{FrameStamp, MemoryHolderKind};
 
@@ -28,6 +29,9 @@ pub(crate) struct RetainedTarget {
     /// Stamp of the frame that last committed pixels into this retained image
     /// (ADR-0472 §2); cleared whenever `valid` is cleared.
     last_frame: Option<FrameStamp>,
+    /// How the image's fills are drawn, which a partial frame follows
+    /// (ADR-0515 §2).
+    fills: FillRoute,
     /// The charges of slots that went, each with the last submission that
     /// may read its image, until [`Self::settle`] hands them to the ledger.
     retiring: Vec<(SubmissionSerial, Charge)>,
@@ -74,13 +78,19 @@ impl RetainedTarget {
     }
 
     /// Marks the retained image valid after the frame's error-scope verdict
-    /// reports no fault (ADR-0464 §2).
-    pub(crate) fn commit(&mut self) {
+    /// reports no fault (ADR-0464 §2), its fills drawn by `fills`.
+    pub(crate) fn commit(&mut self, fills: FillRoute) {
         debug_assert!(
             self.slot.is_some(),
             "BUG: committing a retained frame requires an allocated slot"
         );
         self.valid = true;
+        self.fills = fills;
+    }
+
+    /// How the fills of the retained image are drawn.
+    pub(crate) fn fills(&self) -> FillRoute {
+        self.fills
     }
 
     /// Records the stamp of the frame whose pixels are held in this valid
@@ -283,7 +293,7 @@ mod tests {
         let tex1 = tex1.clone();
         assert_eq!(enc1.work().texture_creations, 1);
         assert_eq!(enc1.work().texture_copies, 0);
-        target.commit();
+        target.commit(FillRoute::Tiles);
         assert!(target.is_valid());
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 64 * 64 * 4);
 
@@ -336,7 +346,7 @@ mod tests {
                     .expect("the frame prepares"),
             )
             .expect("the frame submits");
-        target.commit();
+        target.commit(FillRoute::Tiles);
         assert_eq!(
             ledger.class_bytes(MemoryClass::Retained),
             float_bytes(64, 32)
@@ -372,7 +382,7 @@ mod tests {
             target
                 .prepare(&domain, size, format, false, &mut encoder, ledger)
                 .expect("a 4K float retained target");
-            target.commit();
+            target.commit(FillRoute::Tiles);
         }
         // The retained image plus four full-window layer targets: 5 x 63.3 MiB,
         // above the 256 MiB the device's old byte cap held.

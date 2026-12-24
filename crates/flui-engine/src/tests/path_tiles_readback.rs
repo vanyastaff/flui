@@ -29,29 +29,36 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ORACLE: u32 = 16;
 
 /// One painter and the target its frames are read back from.
-struct Bench {
+pub(super) struct Bench {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
-    painter: FramePainter,
+    pub(super) painter: FramePainter,
     texture: wgpu::Texture,
+    size: u32,
 }
 
 impl Bench {
-    fn new(label: &str) -> Option<Self> {
+    pub(super) fn new(label: &str) -> Option<Self> {
+        Self::of_size(label, SIZE)
+    }
+
+    /// A bench whose target is `size` pixels a side.
+    pub(super) fn of_size(label: &str, size: u32) -> Option<Self> {
         let (device, queue) = try_test_device_and_queue(label)?;
         let (texture, _view) =
-            crate::tests::support::create_sampleable_target(&device, label, SIZE, SIZE, FORMAT);
+            crate::tests::support::create_sampleable_target(&device, label, size, size, FORMAT);
         let painter = FramePainter::with_shared_device(
             Arc::clone(&device),
             Arc::clone(&queue),
             FORMAT,
-            (SIZE, SIZE),
+            (size, size),
         );
         Some(Self {
             device,
             queue,
             painter,
             texture,
+            size,
         })
     }
 
@@ -77,11 +84,20 @@ impl Bench {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.painter.finish_frame();
         rendered?;
-        let pixels = readback_pixels(&self.device, &self.queue, &self.texture, SIZE, SIZE);
+        let pixels = readback_pixels(
+            &self.device,
+            &self.queue,
+            &self.texture,
+            self.size,
+            self.size,
+        );
         Ok((work, pixels))
     }
 
-    fn frame(&mut self, record: impl FnOnce(&mut FramePainter)) -> (GpuWork, Vec<[u8; 4]>) {
+    pub(super) fn frame(
+        &mut self,
+        record: impl FnOnce(&mut FramePainter),
+    ) -> (GpuWork, Vec<[u8; 4]>) {
         self.try_frame(record).expect("the frame is drawn")
     }
 
@@ -94,7 +110,7 @@ impl Bench {
 }
 
 /// A closed polygon through `points`.
-fn polygon(points: &[(f64, f64)], fill_type: PathFillType) -> Path {
+pub(super) fn polygon(points: &[(f64, f64)], fill_type: PathFillType) -> Path {
     let mut path = Path::with_fill_type(fill_type);
     add_polygon(&mut path, points);
     path
@@ -588,11 +604,11 @@ fn a_fill_is_tiles_under_the_modes_its_coverage_folds_into() {
 }
 
 /// What the tiles do not take is drawn from triangles at four samples: a
-/// stroke, a fill whose paint says it shares edges, and a fill too small for
-/// its edges, which would sum more pieces at each pixel than four samples
-/// cost. The refusal is kept, so the next frame cuts nothing again.
+/// stroke, a fill whose paint says it shares edges, and a fill of more pieces
+/// than a sheet holds. The refusal is kept, so the next frame cuts nothing
+/// again.
 #[test]
-fn a_stroke_and_a_crowded_fill_are_drawn_from_triangles() {
+fn a_stroke_and_a_fill_past_a_sheet_are_drawn_from_triangles() {
     let Some(mut bench) = Bench::new("path tiles fallback") else {
         return;
     };
@@ -600,15 +616,16 @@ fn a_stroke_and_a_crowded_fill_are_drawn_from_triangles() {
         &[(20.3, 18.6), (104.2, 44.9), (48.7, 108.1)],
         PathFillType::NonZero,
     );
-    // 64 edges in a box of 7 pixels: four tiles of sixteen pieces each.
-    let speck: Vec<(f64, f64)> = (0..64)
-        .map(|corner| {
-            let angle = f64::from(corner) * std::f64::consts::TAU / 64.0;
-            let radius = if corner % 2 == 0 { 3.4 } else { 1.9 };
-            (60.5 + radius * angle.cos(), 60.5 + radius * angle.sin())
+    // A comb of teeth narrower than a pixel, each of whose sides crosses 25
+    // tiles or more.
+    let comb: Vec<(f64, f64)> = (0..12_000)
+        .map(|tooth| {
+            let across = 10.0 + f64::from(tooth) * 0.009;
+            (across, if tooth % 2 == 0 { 10.0 } else { 118.0 })
         })
+        .chain([(118.0, 120.0), (10.0, 120.0)])
         .collect();
-    let speck = polygon(&speck, PathFillType::NonZero);
+    let comb = polygon(&comb, PathFillType::NonZero);
     let draws: [(&str, &Path, Paint); 3] = [
         ("a stroke", &wedge, Paint::stroke(Color::WHITE, 3.0)),
         (
@@ -616,7 +633,7 @@ fn a_stroke_and_a_crowded_fill_are_drawn_from_triangles() {
             &wedge,
             Paint::fill(Color::WHITE).with_shared_edges(true),
         ),
-        ("a crowded fill", &speck, Paint::fill(Color::WHITE)),
+        ("a fill past a sheet", &comb, Paint::fill(Color::WHITE)),
     ];
     for (name, path, paint) in &draws {
         for frame in 0..2 {
@@ -628,7 +645,7 @@ fn a_stroke_and_a_crowded_fill_are_drawn_from_triangles() {
             );
         }
     }
-    // The wedge's mesh for its stroke and for its fill, and the speck's
+    // The wedge's mesh for its stroke and for its fill, and the comb's
     // refusal beside its mesh.
     assert_eq!(bench.painter.batcher.path_cache.len(), 4);
 }
@@ -858,6 +875,61 @@ fn fills_of_two_shapes_each_draw_their_own_tiles() {
     let inside = |x: f64, y: f64| winding(&triangle, x, y) != 0 || winding(&hexagon, x, y) != 0;
     let error = edge_error(&pixels, inside, EXACT);
     assert!(error.edge_pixels > 150 && error.past == 0, "{error:?}");
+}
+
+/// Icons drawn in turn, row after row, come to a draw a shape, and the frame
+/// is the one that draws each shape's copies together. A copy that meets the
+/// shape between it and the last of its own stays over it.
+#[test]
+fn icons_drawn_in_turn_are_a_draw_a_shape() {
+    let Some(mut bench) = Bench::new("path tiles of icons in turn") else {
+        return;
+    };
+    let shapes = [
+        polygon(&pentagram(0.0, 0.0, 8.0), PathFillType::EvenOdd),
+        polygon(
+            &[(-7.0, -6.0), (8.0, 0.5), (-5.5, 7.0)],
+            PathFillType::NonZero,
+        ),
+        polygon(
+            &[(0.0, -8.0), (6.5, 0.0), (0.0, 8.0), (-6.5, 0.0)],
+            PathFillType::NonZero,
+        ),
+    ];
+    // Six rows of three icons, each copy in a colour of its own.
+    let copies: Vec<(usize, f64, f64, Color)> = (0..18)
+        .map(|at| {
+            let (row, shape) = (at / 3, at % 3);
+            let (x, y) = (14.3 + shape as f64 * 30.0, 11.6 + row as f64 * 20.4);
+            let color = Color::rgba(250 - 9 * at as u8, 40 + 11 * at as u8, 90, 200);
+            (shape, x, y, color)
+        })
+        .collect();
+    let mut draw = |copies: &[(usize, f64, f64, Color)]| {
+        bench.frame(|painter| {
+            for &(shape, x, y, color) in copies {
+                painter.save();
+                painter.translate(Offset::new(x, y));
+                painter.draw_path(&shapes[shape], &Paint::fill(color));
+                painter.restore();
+            }
+        })
+    };
+    let (work, in_turn) = draw(&copies);
+    assert_eq!((work.multisample_passes, work.draws), (0, 3), "{work:?}");
+    let mut together = copies.clone();
+    together.sort_by_key(|copy| copy.0);
+    let (work, by_shape) = draw(&together);
+    assert_eq!(work.draws, 3, "{work:?}");
+    assert!(in_turn == by_shape, "the order changed the image");
+
+    // The second shape again, over the third one's first copy: it may not
+    // join the draw under it.
+    let over = [copies.clone(), vec![(1, 74.3, 11.6, Color::WHITE)]].concat();
+    let (work, pixels) = draw(&over);
+    assert_eq!(work.draws, 4, "{work:?}");
+    let centre = pixels[11 * SIZE as usize + 73];
+    assert_eq!(centre, [255; 4], "the last icon is on top");
 }
 
 /// Fills of one shape are one draw only under one scissor and one clip:

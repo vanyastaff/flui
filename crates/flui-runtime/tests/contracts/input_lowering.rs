@@ -77,6 +77,7 @@ fn shape(row: &TimedHostInput) -> (Duration, &'static str, EventTime, Option<(f6
         HostInput::Frame {
             vsync,
             target_present: None,
+            interval: None,
             presented: None,
         } => (row.at, "frame", *vsync, None),
         other => panic!("a row this test does not expect: {other:?}"),

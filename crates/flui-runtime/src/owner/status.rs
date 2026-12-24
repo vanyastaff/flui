@@ -99,7 +99,7 @@ impl OwnerHost {
     /// Refuses an absent presentation or closed host, and `Busy` while the
     /// runtime is leased to an operation or a publication holds the registry:
     /// its presentation is mid-turn and the hook is not consulted then.
-    pub fn presentation_refresh_interval(
+    pub fn presentation_frame_interval(
         &self,
         address: PresentationAddress,
     ) -> Result<std::time::Duration, DispatchError> {
@@ -112,7 +112,7 @@ impl OwnerHost {
             .presentation_index(address)
             .map_err(DispatchError::from)?;
         match &state.runtimes[index].residence {
-            Residence::Resident(runtime) => Ok(runtime.refresh_interval(address.presentation_id)),
+            Residence::Resident(runtime) => Ok(runtime.frame_interval(address.presentation_id)),
             Residence::CheckedOut | Residence::RetiringCheckedOut => Err(DispatchError::Busy),
         }
     }

@@ -64,9 +64,9 @@ mod observer_delivery;
 mod post_frame_dispatch;
 mod teardown;
 
-/// The display period a scheduler labels frames with until the runtime sets
+/// The interval a scheduler labels frames with until the runtime sets
 /// the real one: 60 Hz, the refresh most displays run at.
-const DEFAULT_DISPLAY_PERIOD: Duration = Duration::from_nanos(16_666_667);
+const DEFAULT_FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 
 /// How a frame that an [`end_of_frame`](UpdateScheduler::end_of_frame) waiter
 /// was pending for finished.
@@ -604,10 +604,9 @@ struct FrameState {
     /// The timeline frame times come from; timers and the frame telemetry
     /// are measured on it.
     clock: ClockSource,
-    /// The refresh period of the display the frames are produced for, which
-    /// the `frame` span reports as `period_us`. A label for profilers only:
-    /// nothing here is gated by it.
-    display_period: Cell<Duration>,
+    /// The time from one frame to the next, which the `frame` span reports as
+    /// `period_us`. A label for profilers only: nothing here is gated by it.
+    frame_interval: Cell<Duration>,
     /// Frame counter
     frame_count: Cell<u64>,
     /// Pending frame completion futures. See
@@ -877,7 +876,7 @@ impl UpdateScheduler {
     /// never knows a display, a surface, or a frame rate (that split lives
     /// in the presentation-owned `FrameClock`; see the ownership rule in
     /// ADR-0044). The display period the runtime hands it through
-    /// [`Self::set_display_period`] only labels the `frame` span.
+    /// [`Self::set_frame_interval`] only labels the `frame` span.
     pub fn new() -> Self {
         SchedulerBuilder::new().build()
     }
@@ -900,7 +899,7 @@ impl UpdateScheduler {
                 current_vsync_time: RefCell::new(None),
                 next_frame_id: Cell::new(Some(FrameId::FIRST)),
                 clock,
-                display_period: Cell::new(DEFAULT_DISPLAY_PERIOD),
+                frame_interval: Cell::new(DEFAULT_FRAME_INTERVAL),
                 frame_count: Cell::new(0),
                 completion_waiters: RefCell::new(FrameCompletionRegistry::new()),
             },
@@ -1405,21 +1404,22 @@ impl UpdateScheduler {
         self.inner.frame.frame_count.get()
     }
 
-    /// Label frames with `period`, the refresh period of the display being
-    /// produced for, from the next frame on: the `frame` span reports it as
-    /// `period_us`, which profilers read to judge a frame late. Nothing in the
-    /// scheduler is gated by it.
+    /// Label frames with `interval`, the time from one to the next, from the next
+    /// frame on: the refresh period of the display they are produced for, or
+    /// several of them where each frame is shown for as many. The `frame` span
+    /// reports it as `period_us`, which profilers read to judge a frame late.
+    /// Nothing in the scheduler is gated by it.
     ///
-    /// The runtime sets it before each frame begins, from the displays of the
-    /// presentations the frame is produced for.
-    pub fn set_display_period(&self, period: Duration) {
-        self.inner.frame.display_period.set(period);
+    /// The runtime sets it before each frame begins, from the presentations the
+    /// frame is produced for.
+    pub fn set_frame_interval(&self, interval: Duration) {
+        self.inner.frame.frame_interval.set(interval);
     }
 
-    /// The refresh period frames are labelled with: the last one
-    /// [`Self::set_display_period`] set, 60 Hz before that.
-    pub fn display_period(&self) -> Duration {
-        self.inner.frame.display_period.get()
+    /// The interval frames are labelled with: the last one
+    /// [`Self::set_frame_interval`] set, 60 Hz before that.
+    pub fn frame_interval(&self) -> Duration {
+        self.inner.frame.frame_interval.get()
     }
 
     // =========================================================================
