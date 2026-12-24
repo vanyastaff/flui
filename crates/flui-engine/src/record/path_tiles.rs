@@ -402,9 +402,6 @@ impl TileBinner {
     /// Lists the edge from `a` to `b` in every tile whose reach it enters,
     /// and counts it for the corners of the rows whose top it crosses.
     fn list(&mut self, a: DVec2, b: DVec2) {
-        if a == b {
-            return;
-        }
         // What an edge adds to the winding of a point to its right. A level
         // edge adds nothing and crosses no top, but it does cross a side.
         let step = if b.y < a.y { 1 } else { -1 };
@@ -1052,6 +1049,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A contour that names a point twice lists no piece for the edge between
+    /// the two: it covers nothing, and a texel for it is read by every pixel
+    /// of its tile.
+    #[test]
+    fn an_edge_of_no_length_lists_no_piece() {
+        let corners = [
+            dvec2(3.25, 5.5),
+            dvec2(40.0, 5.5),
+            dvec2(40.0, 37.0),
+            dvec2(3.25, 37.0),
+        ];
+        let doubled: Vec<DVec2> = corners.iter().flat_map(|&at| [at, at]).collect();
+        let mut plain = PathTiles::default();
+        TileBinner::default()
+            .bin(&closed(&corners), false, &mut plain)
+            .unwrap();
+        let mut repeated = PathTiles::default();
+        TileBinner::default()
+            .bin(&closed(&doubled), false, &mut repeated)
+            .unwrap();
+        assert_ne!(plain.segments, Vec::new());
+        assert_eq!(repeated, plain);
     }
 
     #[test]

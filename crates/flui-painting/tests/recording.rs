@@ -2669,6 +2669,12 @@ fn two_fills_that_differ_in_sharing_their_edges_have_distinct_fingerprints() {
     let alone = Paint::fill(Color::RED);
     let shared = Paint::fill(Color::RED).with_shared_edges(true);
     assert!(!alone.shares_edges && shared.shares_edges);
+    // No constructor sets it: a paint shares no edge until its author says so.
+    assert!(
+        !Paint::stroke(Color::RED, 2.0).shares_edges
+            && !Paint::default().shares_edges
+            && !PaintBuilder::new().build().shares_edges
+    );
     assert_eq!(record(&alone), record(&Paint::fill(Color::RED)));
     assert_ne!(record(&alone), record(&shared));
     assert_eq!(
