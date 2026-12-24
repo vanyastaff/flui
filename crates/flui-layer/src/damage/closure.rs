@@ -167,12 +167,6 @@ pub struct Closures {
 }
 
 impl Closures {
-    /// No closures.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Adds a closure that no layer gives: a chunk that reads the
     /// destination, or a filter with no bound. An effect layer goes through
     /// [`Closures::push_effect`], which keeps its backdrop group.
