@@ -21,6 +21,7 @@ use std::cell::Cell;
 use std::os::fd::{AsFd, BorrowedFd};
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
+use flui_platform::{CapabilityAbsence, SubpixelOrder};
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::Event;
@@ -31,7 +32,7 @@ use x11rb::rust_connection::RustConnection;
 use super::session::{DisplayError, Session, Step, wait_readable};
 use super::view::OutputView;
 use super::x11_model::{
-    RandrCrtc, RandrMode, RandrMonitor, RandrOutput, RandrState, XftStripes, bounded_monitors,
+    RandrCrtc, RandrMode, RandrMonitor, RandrOutput, RandrState, bounded_monitors,
     current_work_area, modes_run, outputs_to_read, xft_scale_factor, xft_stripes,
 };
 use crate::display::scale::ScaleStreak;
@@ -366,6 +367,7 @@ fn read_state(
                 id: crtc,
                 mode,
                 rotation: info.rotation.into(),
+                size: (info.width, info.height),
             });
         }
     }
@@ -378,6 +380,7 @@ fn read_state(
                 dot_clock: mode.dot_clock,
                 htotal: mode.htotal,
                 vtotal: mode.vtotal,
+                size: (mode.width, mode.height),
                 interlace: flags & u32::from(randr::ModeFlag::INTERLACE) != 0,
                 double_scan: flags & u32::from(randr::ModeFlag::DOUBLE_SCAN) != 0,
             }
@@ -457,7 +460,10 @@ fn xft_resources(
     connection: &RustConnection,
     root: xproto::Window,
     streak: &Cell<ScaleStreak>,
-) -> (Option<DevicePixelRatio>, Option<XftStripes>) {
+) -> (
+    Option<DevicePixelRatio>,
+    Result<Option<SubpixelOrder>, CapabilityAbsence>,
+) {
     let property = xproto::get_property(
         connection,
         false,
@@ -468,7 +474,7 @@ fn xft_resources(
         RESOURCES_LENGTH,
     );
     let Some(reply) = property.ok().and_then(|cookie| cookie.reply().ok()) else {
-        return (None, None);
+        return (None, Err(CapabilityAbsence::NOT_ON_THIS_DEVICE));
     };
     let resources = String::from_utf8_lossy(&reply.value);
     let stripes = xft_stripes(&resources);

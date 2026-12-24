@@ -134,8 +134,9 @@ to right as the user sees the screen.
 
 - **The display says what stripes it has.** `DisplayDescription::subpixels` is
   `Result<Option<SubpixelOrder>, CapabilityAbsence>`: `Ok(None)` where none stand side by side, for a pixel of
-  another shape or a panel turned by a quarter, and an absence where the host cannot tell. The host turns the
-  order with the panel: a panel with stripes one above another has them side by side once it is turned.
+  another shape or a panel turned by a quarter, and an absence where the host cannot tell. Where the system
+  tells the panel's own order, as Wayland does, the host turns it with the panel: stripes one above another
+  stand side by side once it is turned.
 - **The user says what they want.** `SystemPreferences::text_smoothing` is `Grayscale`, or `Subpixel` with the
   order the setting names beside the wish; none where the system has no such setting.
 - **`WindowDisplay::text_stripes` answers for a window.** `Grayscale` is none. Else the display's order stands,
@@ -150,7 +151,7 @@ fine to be missed. The UI runtime holds all of it (`UiRuntime::window_text_strip
 | Host | The display | The user |
 |---|---|---|
 | Windows | the pixel geometry of `IDWriteFactory::CreateMonitorRenderingParams`, `Ok(None)` on a turned monitor, since nothing says whether the geometry is the panel's or the picture's | `SPI_GETFONTSMOOTHING`, and `SPI_GETFONTSMOOTHINGTYPE` equal to ClearType |
-| X11 | `Xft.rgba`, with the rotation and reflection of the CRTC; `Ok(None)` with `Xft.antialias` off | the settings portal, where one runs |
+| X11 | `Xft.rgba`; `Ok(None)` with `Xft.antialias` off, and on a monitor its CRTC turns, mirrors or scales, since toolkits draw that one order on every monitor and nothing says of which it is | the same resources, which a desktop that is not GNOME sets too; its portal may answer with GNOME's default, so it is not asked |
 | Wayland | `wl_output`'s subpixel and transform | the settings portal: GNOME's `font-antialiasing` (`rgba`) and `font-rgba-order` |
 | macOS, iOS, Android, web | absent: the systems draw grayscale, or name no order | none |
 
@@ -199,9 +200,11 @@ snapshot of a window is a copy of the image it shows, stripes and all.
 - `a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in`: nothing is rasterized again.
 - `a_format_without_stripes_builds_no_twin`, and `a_window_is_ordered_the_pipelines_of_its_displays_stripes`.
 - `text_takes_the_stripes_of_a_display_whose_pixels_are_the_window_s`: the wish, the display and the two scales.
-- `a_monitor_shows_the_stripes_of_the_resources_as_it_stands` (X11), `an_output_shows_its_stripes_as_it_stands`
+- `a_monitor_shows_the_stripes_of_the_resources_as_it_stands` and
+  `the_x_resources_and_not_the_portal_say_how_text_is_smoothed_on_x11` (X11), `an_output_shows_its_stripes_as_it_stands`
   (Wayland), `pixel_geometries_map_to_the_stripes_of_an_upright_display` (Windows) and the portal's table.
 - `a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish`: the slot is told before the frame, once.
+  `another_smoothing_of_text_asks_for_a_frame`: a changed wish draws one without any other cause.
 - Runs on Windows, a drag of the window's edge among them, on X11 and on Wayland with a real panel: the row
   "Text in the stripes of the display" of `docs/platform-parity.md`.
 

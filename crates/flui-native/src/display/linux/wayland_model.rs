@@ -41,8 +41,39 @@ use flui_platform::{
     CapabilityAbsence, ColorGamut, DisplayColor, DisplayKey, Headroom, RefreshPeriod, SubpixelOrder,
 };
 
-use super::view::{Identity, OutputView, StripeDirection};
+use super::view::{Identity, OutputView};
 use crate::display::scale::{RefusedScale, ScaleStreak};
+
+/// Which way the stripes of a panel's pixels run: the clockwise turn that brings a panel with red
+/// on the left, then green, then blue, to them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StripeDirection(QuarterTurns);
+
+impl StripeDirection {
+    /// Red on the left.
+    pub(crate) const RGB: Self = Self(QuarterTurns::Zero);
+    /// Red at the top.
+    pub(crate) const VERTICAL_RGB: Self = Self(QuarterTurns::One);
+    /// Blue on the left.
+    pub(crate) const BGR: Self = Self(QuarterTurns::Two);
+    /// Blue at the top.
+    pub(crate) const VERTICAL_BGR: Self = Self(QuarterTurns::Three);
+
+    /// The order the user sees on such a panel stood `turned` clockwise, with its picture
+    /// `mirrored` from left to right: `None` where the stripes lie one above another.
+    pub(crate) fn seen(self, turned: QuarterTurns, mirrored: bool) -> Option<SubpixelOrder> {
+        let red_on_the_left = match QuarterTurns::from_int(self.0.as_int() + turned.as_int()) {
+            QuarterTurns::Zero => true,
+            QuarterTurns::Two => false,
+            QuarterTurns::One | QuarterTurns::Three => return None,
+        };
+        Some(if red_on_the_left == mirrored {
+            SubpixelOrder::Bgr
+        } else {
+            SubpixelOrder::Rgb
+        })
+    }
+}
 
 /// How a panel stands, as `wl_output.transform` says it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -610,6 +641,33 @@ mod tests {
     use super::*;
 
     const GLOBAL: u32 = 41;
+
+    #[test]
+    fn stripes_turn_with_the_panel_they_are_on() {
+        use QuarterTurns::{One, Three, Two, Zero};
+        use SubpixelOrder::{Bgr, Rgb};
+        for (panel, turned, mirrored, seen) in [
+            (StripeDirection::RGB, Zero, false, Some(Rgb)),
+            (StripeDirection::RGB, Zero, true, Some(Bgr)),
+            (StripeDirection::RGB, One, false, None),
+            (StripeDirection::RGB, Two, false, Some(Bgr)),
+            (StripeDirection::RGB, Two, true, Some(Rgb)),
+            (StripeDirection::BGR, Zero, false, Some(Bgr)),
+            (StripeDirection::BGR, Two, false, Some(Rgb)),
+            (StripeDirection::BGR, Three, true, None),
+            // Red at the top, and the top is on the right after a clockwise quarter.
+            (StripeDirection::VERTICAL_RGB, One, false, Some(Bgr)),
+            (StripeDirection::VERTICAL_RGB, Three, false, Some(Rgb)),
+            (StripeDirection::VERTICAL_BGR, One, false, Some(Rgb)),
+            (StripeDirection::VERTICAL_BGR, Zero, true, None),
+        ] {
+            assert_eq!(
+                panel.seen(turned, mirrored),
+                seen,
+                "{panel:?} turned {turned:?}, mirrored: {mirrored}"
+            );
+        }
+    }
 
     fn geometry(x: i32, y: i32) -> OutputEvent {
         OutputEvent::Geometry {

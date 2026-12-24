@@ -29,7 +29,7 @@ use crate::owner::linux::{LinuxNotices, LinuxPreferences};
 use crate::owner::notices::NoticeChannel;
 use crate::owner::signal::OwnerSignal;
 use crate::platform::HostPlatform;
-use crate::preferences::linux::PreferenceSource;
+use crate::preferences::linux::{PreferenceSource, SmoothingWish};
 use crate::storage::UserDataDirs;
 use crate::window::linux::class::AppClass;
 use flui_foundation::AppId;
@@ -50,8 +50,12 @@ fn system_notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {
 }
 
 /// The Settings portal on the session bus, for both hosts.
-fn portal(executor: &NativeExecutor, signal: &Arc<OwnerSignal>) -> Arc<dyn LinuxPreferences> {
-    PreferenceSource::new(executor, signal)
+fn portal(
+    executor: &NativeExecutor,
+    signal: &Arc<OwnerSignal>,
+    smoothing: SmoothingWish,
+) -> Arc<dyn LinuxPreferences> {
+    PreferenceSource::new(executor, signal, smoothing)
 }
 
 /// logind on the system bus and the kernel's memory pressure, for both hosts.
@@ -147,7 +151,7 @@ mod wayland {
             executor: &NativeExecutor,
             signal: &Arc<OwnerSignal>,
         ) -> Arc<dyn LinuxPreferences> {
-            super::portal(executor, signal)
+            super::portal(executor, signal, super::SmoothingWish::Portal)
         }
 
         fn host_notices(
@@ -301,7 +305,7 @@ mod x11 {
             executor: &NativeExecutor,
             signal: &Arc<OwnerSignal>,
         ) -> Arc<dyn LinuxPreferences> {
-            super::portal(executor, signal)
+            super::portal(executor, signal, super::SmoothingWish::Resources)
         }
 
         fn host_notices(

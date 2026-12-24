@@ -550,17 +550,19 @@ mod mapping {
                 id: 101,
                 mode: 10,
                 rotation: 1,
+                size: (100, 100),
             }],
             modes: vec![RandrMode {
                 id: 10,
                 dot_clock,
                 htotal: 100,
                 vtotal: 100,
+                size: (100, 100),
                 interlace: false,
                 double_scan: false,
             }],
             scale_factor: None,
-            stripes: None,
+            stripes: Err(flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE),
             work_area: None,
         };
         let views = state.views();

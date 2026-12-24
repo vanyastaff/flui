@@ -51,9 +51,10 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{
 use super::protocol::{Environment, Protocol};
 use super::session::{DisplayError, Session, Step, wait_readable};
 use super::source::LinuxDisplays;
-use super::view::{OutputView, StripeDirection};
+use super::view::OutputView;
 use super::wayland_model::{
-    ColorEvent, OutputEvent, PanelStance, PanelStripes, TransferRange, WaylandOutputs,
+    ColorEvent, OutputEvent, PanelStance, PanelStripes, StripeDirection, TransferRange,
+    WaylandOutputs,
 };
 use crate::error::PlatformError;
 use crate::owner::linux::wayland::{

@@ -113,6 +113,38 @@ struct Observation {
 pub(crate) struct PreferenceSource {
     observation: Arc<CrossThreadMutex<Observation>>,
     task: tokio::task::JoinHandle<()>,
+    smoothing: SmoothingWish,
+}
+
+/// Who says how the user wants the edges of text drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SmoothingWish {
+    /// The portal, with GNOME's `font-antialiasing`.
+    #[cfg_attr(
+        not(wayland_host),
+        expect(dead_code, reason = "Wayland's host asks for it")
+    )]
+    Portal,
+    /// The X resources, which the displays read (`Xft.antialias`, `Xft.rgba`). A desktop that is
+    /// not GNOME sets those, and its portal may still answer with GNOME's default.
+    #[cfg_attr(not(x11_host), expect(dead_code, reason = "X11's host asks for it"))]
+    Resources,
+}
+
+impl SmoothingWish {
+    /// `read` with the wish of the one who says it.
+    fn of(self, read: SystemPreferences) -> SystemPreferences {
+        match self {
+            Self::Portal => read,
+            Self::Resources => {
+                let mut parts = read.into_parts();
+                parts.text_smoothing = None;
+                parts
+                    .try_into_preferences()
+                    .expect("BUG: every other preference is as it was read")
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for PreferenceSource {
@@ -123,7 +155,8 @@ impl std::fmt::Debug for PreferenceSource {
 
 impl SystemPreferenceSource for PreferenceSource {
     fn sample(&self) -> Result<SystemPreferences, PlatformError> {
-        Ok(self.observation.lock().accepted.clone())
+        let read = self.observation.lock().accepted.clone();
+        Ok(self.smoothing.of(read))
     }
 
     /// The portal's worker accepts what it reads and wakes the owner for it.
@@ -147,7 +180,11 @@ impl PreferenceSource {
     /// Start watching the portal on `executor`, waking the owner behind
     /// `signal` when what it accepted changes. Waits a bounded moment for the
     /// first answer, so the first sample usually has one.
-    pub(crate) fn new(executor: &NativeExecutor, signal: &Arc<OwnerSignal>) -> Arc<Self> {
+    pub(crate) fn new(
+        executor: &NativeExecutor,
+        signal: &Arc<OwnerSignal>,
+        smoothing: SmoothingWish,
+    ) -> Arc<Self> {
         // The environment does not change under a running process.
         let var = |name: &str| std::env::var(name).ok();
         let locales = preferred_locales::from_posix_environment(var);
@@ -173,7 +210,11 @@ impl PreferenceSource {
         // missing or stalled bus cannot prevent the host from starting. Its
         // observation remains unknown until a later successful owner update.
         let _ = receiver.recv_timeout(BOOTSTRAP_TIMEOUT);
-        Arc::new(Self { observation, task })
+        Arc::new(Self {
+            observation,
+            task,
+            smoothing,
+        })
     }
 }
 
