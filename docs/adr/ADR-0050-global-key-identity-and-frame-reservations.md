@@ -61,6 +61,8 @@ So `retake_active_global_key` records the robbery against A, and **A rebuilding 
 
 A rebuild clears a parent's *reservations* at the same point, for the same reason: a parent's newest build is the whole truth about what it declares, so an earlier build in the same frame that named a keyed child it has since dropped must not linger as a competing claim.
 
+A lazy host builds first and goes through its items later, in the service of the frame's layout, so a list that is served before it may take a child whose item it has just given up. Going through the items drops the robberies recorded against the host, as the build of another parent does: an item under a key moves from one lazy list to another without a report, and a host that still wants the key declares it when it builds that item again.
+
 The two ledgers do not double-report: the verification passes over a robbery whose victim reserved the key itself in the frame, before it lost the child or after, and for that child or another, because the reservation walk reports that conflict. The order matters for lazy lists, which declare in the passes of the layout: one that held the child from an earlier frame is robbed first and declares the key in the next pass.
 
 ### 3. Verification, repair, then report — at the frame boundary

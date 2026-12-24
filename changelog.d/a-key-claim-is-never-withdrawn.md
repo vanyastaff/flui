@@ -9,3 +9,5 @@
 - **`flui-view`**: two lazy lists that hold one `GlobalKey` are reported to
   `BuildOwner::take_global_key_diagnostics` once in a frame, not once for each time they took the
   element from each other.
+- **`flui-view`**: an item under a `GlobalKey` that moves from one lazy list to another in one frame
+  is no longer reported as a duplicate where the list that gains it is served first.

@@ -497,6 +497,42 @@ fn a_closing_owner_destroys_its_captures_in_registration_order() {
     assert_eq!(*destroyed.borrow(), Vec::from_iter(0..64));
 }
 
+/// The close of an owner whose lane is gone lasts until its custody retires, as any close does: a
+/// handler offered meanwhile is destroyed behind the failure the close preserves.
+#[test]
+fn a_close_without_a_lane_lasts_until_its_custody_retires() {
+    use flui_interaction::__runtime::{
+        CloseMode, presentation_dispatch, retire_dispatch, withdraw_dispatch,
+    };
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    drop(lane);
+    let offer = || {
+        let captured = TellsOnDrop {
+            name: 0,
+            panics: true,
+            destroyed: std::rc::Rc::default(),
+        };
+        catch_unwind(AssertUnwindSafe(|| {
+            owner
+                .register_pointer(move |_| {
+                    let _ = &captured;
+                })
+                .map(|_| ())
+        }))
+    };
+    let custody = withdraw_dispatch(&owner, CloseMode::PreservingFailure)
+        .expect("a close without a lane has a custody");
+    assert_eq!(
+        offer().expect("the failure of the close stands before that of the handler"),
+        Err(InteractionDispatchError::OwnerGone)
+    );
+    retire_dispatch(custody, CloseMode::PreservingFailure);
+    offer().expect_err("after the close, the panic of a refused handler goes on");
+}
+
 /// What tells the axis of a scroll target goes when the target takes it back,
 /// and nothing is declared for a target that was withdrawn.
 #[test]

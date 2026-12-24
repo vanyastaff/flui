@@ -31,8 +31,9 @@
 //! reserves — so the reservation ledger alone is blind to the most ordinary
 //! cross-parent duplicate there is. Each such robbery is recorded against
 //! the parent that lost the child, and dropped again the moment that parent
-//! rebuilds (which is how it consents to the loss). Whatever is left at the
-//! frame boundary is a parent still describing a child it no longer has.
+//! rebuilds (which is how it consents to the loss), or, if it is a lazy host,
+//! the moment it goes through its items. Whatever is left at the frame boundary
+//! is a parent still describing a child it no longer has.
 //!
 //! A parent rebuilding clears **both** of its ledgers before the rebuild
 //! re-states them, so a parent's newest build is the whole truth about what
@@ -86,7 +87,7 @@ use rustc_hash::FxHashMap;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, ViewKey};
 
-use crate::tree::ElementTree;
+use crate::tree::{ElementNode, ElementTree};
 
 /// One reported duplicate: a single `GlobalKey` declared by two different
 /// parents within one frame.
@@ -201,7 +202,7 @@ impl<T> Ledger<T> {
         let withdrawn = self.records.remove(&parent)?;
         self.order[withdrawn.place] = None;
         if self.records.is_empty() {
-            // A frame that ends with nothing recorded clears nothing.
+            // The end of a frame that has nothing recorded clears nothing, the empty places too.
             self.order.clear();
         }
         Some(withdrawn)
@@ -288,6 +289,18 @@ impl GlobalKeyReservations {
         drop((declared, displaced));
     }
 
+    /// Drop the record of the children taken from `parent`, a lazy host about to
+    /// state its items anew.
+    ///
+    /// Such a host builds first and goes through its items in the frame's layout,
+    /// so another parent may take a child in between. The items are what it
+    /// consents by, as another parent does by its build: a key it still wants it
+    /// declares again. What it declared so far stands, since an item it keeps in
+    /// place is not declared a second time.
+    pub(crate) fn note_items_refresh(&mut self, parent: ElementId) {
+        drop(self.displaced.withdraw(parent));
+    }
+
     /// Whether anything was recorded this frame.
     pub(crate) fn is_empty(&self) -> bool {
         self.declared.is_empty() && self.displaced.is_empty()
@@ -354,13 +367,10 @@ impl<'a> SeenKeys<'a> {
 
     /// Whether `parent` has claimed `key`, for whichever child.
     fn is_claimant(&self, parent: ElementId, key: &dyn ViewKey) -> bool {
-        let Some(bucket) = self.buckets.get(&key.key_hash()) else {
-            return false;
-        };
-        let Some(seen) = bucket.iter().find(|seen| seen.key.key_eq(key)) else {
-            return false;
-        };
-        let mut claims = std::iter::once(&seen.first).chain(&seen.others);
+        let bucket = self.buckets.get(&key.key_hash()).into_iter().flatten();
+        let mut claims = bucket
+            .filter(|seen| seen.key.key_eq(key))
+            .flat_map(|seen| std::iter::once(&seen.first).chain(&seen.others));
         claims.any(|(claimant, _)| *claimant == parent)
     }
 }
@@ -453,15 +463,10 @@ fn verify_displacements(
             continue;
         }
         for entry in reservations.displaced.of(losing_parent) {
-            let Some(child_node) = tree.get(entry.child) else {
-                continue;
-            };
-            // The child came home — whatever moved it moved it back, so the
-            // parent it was taken from is the parent that has it.
-            if child_node.parent() == Some(losing_parent) {
-                continue;
-            }
-            if child_node.parent().is_none() {
+            // A child that came home is with the parent it was taken from, and
+            // one that left the tree is with none.
+            let holder = tree.get(entry.child).and_then(ElementNode::parent);
+            if holder.is_none_or(|holder| holder == losing_parent) {
                 continue;
             }
             let key = entry.key.as_ref();

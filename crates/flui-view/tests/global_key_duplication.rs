@@ -622,6 +622,90 @@ fn two_lazy_lists_that_hold_one_key_are_reported_once_a_frame() {
     }
 }
 
+/// A row robbed of two children, one of which left the tree in the same frame, is reported for the
+/// other.
+#[test]
+fn a_child_taken_that_left_the_tree_hides_no_other_that_was_taken() {
+    let keys = [GlobalKey::new(), GlobalKey::new()];
+    let held = |at: usize| {
+        Keyed {
+            key: keys[at].clone(),
+            tag: 1,
+        }
+        .boxed()
+    };
+    let row = |children: Vec<BoxedView>| Row { children };
+    let mut trees = Trees::new();
+    trees.declare(vec![
+        row(vec![held(0), held(1)]).boxed(),
+        row(vec![row(vec![]).boxed()]).boxed(),
+        row(vec![]).boxed(),
+    ]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+    let [robbed, outer, taker] = trees.children(trees.root)[..] else {
+        panic!("the root has three rows");
+    };
+    let inner = trees.children(outer)[0];
+
+    let hand = |trees: &mut Trees, id, children| {
+        let mut owner = trees.owner.element_owner_mut();
+        trees.tree.update(id, &row(children), &mut owner);
+        trees
+            .owner
+            .schedule_build_for(id, 1, flui_view::RebuildReason::ParentUpdate);
+        trees.build();
+    };
+    hand(&mut trees, inner, vec![held(0)]);
+    hand(&mut trees, taker, vec![held(1)]);
+    hand(&mut trees, outer, vec![]);
+    trees.owner.finalize_tree(&mut trees.tree);
+
+    let reports = trees.owner.take_global_key_diagnostics();
+    let named: Vec<_> = reports
+        .iter()
+        .map(|report| (report.first_parent, report.second_parent))
+        .collect();
+    assert_eq!(named, [(robbed, taker)]);
+}
+
+/// An item under a key moves from one lazy list to another in one frame, whichever of the two is
+/// served first, and no duplicate is reported.
+#[test]
+fn a_key_moves_between_lazy_lists_without_a_report() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let keys = [GlobalKey::new(), GlobalKey::new()];
+    let list = |held: &[usize]| {
+        let held: Vec<_> = held.iter().map(|&at| keys[at].clone()).collect();
+        list_of(held.len(), move |index| {
+            Keyed {
+                key: held[index].clone(),
+                tag: 1,
+            }
+            .boxed()
+        })
+    };
+    let page = |first: &[usize], second: &[usize]| LazyViewport {
+        slivers: vec![list(first), list(second)],
+    };
+    for (before, after) in [
+        (page(&[0], &[]), page(&[], &[0])),
+        (page(&[], &[0]), page(&[0], &[])),
+        (page(&[0, 1], &[]), page(&[0], &[1])),
+        (page(&[], &[0, 1]), page(&[1], &[0])),
+    ] {
+        let mut lists = LazyList::over(&before);
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+
+        lists.show(&after);
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+    }
+}
+
 /// A list robbed of the element that goes by a key, which builds a view of another type by the same
 /// key in that frame, has made one mistake with the list that robbed it.
 #[test]
