@@ -110,8 +110,8 @@ pixel and every picture is still the one the walk draws.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
   least three quarters of the source's span there and a whole texel, or two texels, or all of the source,
-  along both axes: with fewer, one texel
-  would be stretched over the whole draw. The texels that repeat an edge (§7) may be read and do not count.
+  along both axes: with fewer, one texel would be stretched over the whole draw. The texels that repeat an
+  edge (§7) may be read and do not count.
 - Two reads are outside that rule: the levels of a `KTX2` image, whose author's filter may have reached
   past the crop, and a gain map, which is interpolated at the texel's place by a bilinear read of its
   own.

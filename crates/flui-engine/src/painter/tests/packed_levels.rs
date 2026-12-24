@@ -172,6 +172,14 @@ fn an_odd_last_column_keeps_its_share_at_every_level() {
     assert_eq!(red(8), 0, "no other pixel has a part of it");
 }
 
+/// Images of 256 texels a side, one more than the pages of levels hold: 16 on the first, 64 on
+/// each of the three after it.
+fn more_than_the_pages_hold() -> Vec<Image> {
+    (0..=16 + 3 * 64)
+        .map(|_| Image::from_rgba8(256, 256, vec![255; 256 * 256 * 4]))
+        .collect()
+}
+
 /// The pages of one level and of five are counted, charged and freed apart: images that fill
 /// every page of levels leave the plain ones free, an image past them takes a texture with a
 /// chain of its own, and the first page of levels is the small one.
@@ -182,9 +190,7 @@ fn pages_of_levels_fill_and_go_by_themselves() {
     let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, SIZE);
     let cache = painter.resources.texture_cache_mut();
     let mut ledger = MemoryLedger::default();
-    let images: Vec<Image> = (0..16 + 3 * 64 + 1)
-        .map(|_| Image::from_rgba8(256, 256, vec![255; 256 * 256 * 4]))
-        .collect();
+    let images = more_than_the_pages_hold();
     let mut packed_at = Vec::new();
     for image in &images {
         let cached = cache
@@ -341,9 +347,7 @@ fn a_full_kind_of_page_frees_no_image_of_the_other() {
     let (device, queue) = noop_device_and_queue();
     let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, SIZE);
     let icon = Image::from_rgba8(8, 8, vec![255; 8 * 8 * 4]);
-    let images: Vec<Image> = (0..16 + 3 * 64 + 1)
-        .map(|_| Image::from_rgba8(256, 256, vec![255; 256 * 256 * 4]))
-        .collect();
+    let images = more_than_the_pages_hold();
     let cache = painter.resources.texture_cache_mut();
     for image in &images {
         cache
