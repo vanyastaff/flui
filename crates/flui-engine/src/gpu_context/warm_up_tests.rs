@@ -1047,10 +1047,11 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     assert_eq!(compiled.len(), texts.len(), "a shader compiled twice");
 }
 
-/// One pipeline draws an image of bytes at every quality, its mip chain made
-/// by a second, since the sampler reads it premultiplied, with a range or
-/// without; one of straight half floats takes the pipeline that walks its
-/// texels and the one that halves them.
+/// One pipeline draws an image of bytes at every quality, since the sampler reads it
+/// premultiplied, with a range or without. Its mip chain takes a second where it has a
+/// texture of its own, as one with a range does; the CPU averages the levels of one on
+/// an atlas page. One of straight half floats takes the pipeline that walks its texels
+/// and the one that halves them.
 ///
 /// Red-check: answer `TexelRoute::Walked` for premultiplied texels in
 /// `CachedTexture::route` and the third image builds one pipeline fewer;
@@ -1066,8 +1067,8 @@ fn an_image_of_bytes_draws_with_one_pipeline_at_every_quality() {
         .expect("decoded pixels take a range");
     let straight = half_float_image(4, 4, &bytes);
     for (image, expected) in [
-        (glass, [1, 1, 0]),
-        (ranged, [0, 0, 0]),
+        (glass, [1, 0, 0]),
+        (ranged, [0, 1, 0]),
         (straight, [1, 1, 0]),
     ] {
         let qualities = [
