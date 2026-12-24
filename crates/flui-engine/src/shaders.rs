@@ -171,13 +171,15 @@ macro_rules! image_sample_in_group {
     };
 }
 
-/// Where a point lies along a gradient and the colour there, the stops bound in group 1 at
+/// Where a point lies along a gradient and the colour there, the stops bound in `$group` at
 /// `$binding`.
 macro_rules! gradient_lookup {
-    ($binding:literal) => {
+    ($group:literal, $binding:literal) => {
         assembly![
             ShaderText::Piece(concat!(
-                "@group(1) @binding(",
+                "@group(",
+                $group,
+                ") @binding(",
                 $binding,
                 ")\nvar gradient_stops: texture_2d<f32>;\n"
             )),
@@ -234,9 +236,24 @@ macro_rules! texture_shader {
     };
 }
 
+/// The header of a gradient among the stops of the `gradient_lookup!` before it, and the
+/// colour it has at a place in its box.
+const GRADIENT_HEADER: ShaderText = wgsl_source!("gradients/header.wgsl");
+
+/// What fills a path with one colour.
+const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
+
+/// What fills a path with a gradient. Its stops are in group 2, which is the isolation
+/// mapping's where a path is isolated: one in a gradient never is.
+const PATH_FILL_GRADIENT: ShaderText = assembly![
+    gradient_lookup!(2, 0),
+    GRADIENT_HEADER,
+    wgsl_source!("path_fill_gradient.wgsl"),
+];
+
 // Coverage-correct assemblies
 //
-// Every shader whose blend mode is chosen per draw comes in four assemblies
+// Every shader whose blend mode is chosen per draw comes in up to four assemblies
 // differing only in the fragment entry point. A device without
 // `wgpu::Features::DUAL_SOURCE_BLENDING` cannot compile the second-source and
 // folded-modes ones at all: naga rejects `@blend_src` without the matching
@@ -267,20 +284,33 @@ macro_rules! coverage_correct_shader {
     (gradient $module:literal, $vertex:literal) => {
         coverage_correct_shader!(
             @of assembly![CLIP_CARRIED, CLIP_TABLE],
-            assembly![COVERAGE, gradient_lookup!(0), wgsl_source!($module)],
-            $vertex,
+            assembly![COVERAGE, gradient_lookup!(1, 0), wgsl_source!($module)],
+            [$vertex],
             "fn foldedBlendMode(input: VertexOutput) -> u32 { return gradientFoldedMode(input.clip_and_flags.y); }\n"
         )
     };
-    ($module:literal, $vertex:literal) => {
+    // A path: the pieces that fill it, which declare its `VertexOutput`, and the module.
+    // Without an isolation entry it is a shader no draw isolates.
+    ($([$($fill:expr),+])? $module:literal $(, $vertex:literal)?) => {
         coverage_correct_shader!(
             @of CLIP_CARRIED,
-            assembly![COVERAGE, wgsl_source!($module)],
-            $vertex,
+            assembly![COVERAGE, $($($fill,)+)? wgsl_source!($module)],
+            [$($vertex)?],
             "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind >> CLIP_MODE_SHIFT; }\n"
         )
     };
-    (@of $clip:expr, $shaded:expr, $vertex:literal, $mode_reader:literal) => {{
+    (@isolation $shaded:expr, []) => {
+        None
+    };
+    (@isolation $shaded:expr, [$vertex:literal]) => {
+        Some(assembly![
+            CLIP_MASKED,
+            $shaded,
+            wgsl_source!("include/fragment_isolation.wgsl"),
+            ShaderText::Piece($vertex),
+        ])
+    };
+    (@of $clip:expr, $shaded:expr, $vertex:tt, $mode_reader:literal) => {{
         const TWO_SOURCES: ShaderText = assembly![
             ShaderText::Piece("enable dual_source_blending;\n"),
             $clip,
@@ -288,12 +318,7 @@ macro_rules! coverage_correct_shader {
         ];
         CoverageShaderSources {
             folded: assembly![$clip, $shaded, FRAGMENT_FOLDED],
-            isolation: assembly![
-                CLIP_MASKED,
-                $shaded,
-                wgsl_source!("include/fragment_isolation.wgsl"),
-                ShaderText::Piece($vertex),
-            ],
+            isolation: coverage_correct_shader!(@isolation $shaded, $vertex),
             second_source: assembly![
                 TWO_SOURCES,
                 wgsl_source!("include/fragment_second_source.wgsl")
@@ -314,22 +339,32 @@ coverage_shaders! {
     /// arrives in a per-batch uniform rather than per instance; the clip block is
     /// the same either way.
     SHAPE = coverage_correct_shader!(
-        "shape.wgsl",
+        [wgsl_source!("path_vertex_color.wgsl")] "shape.wgsl",
         "@vertex fn vs_isolation(input: VertexInput) -> VertexOutput { return isolateVertex(vertexStage(input)); }\n"
     );
 
     /// Instanced tessellated shape shader for GPU-resident path meshes
     /// (ADR-0466 §2): folded, dual-source and isolation assemblies.
     SHAPE_INSTANCED = coverage_correct_shader!(
-        "shape_instanced.wgsl",
+        [wgsl_source!("path_vertex_color.wgsl"), PATH_FILL_COLOR] "shape_instanced.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 
-    /// A path's fill drawn as tiles at one sample (ADR-0512): folded,
-    /// dual-source and isolation assemblies.
+    /// [`SHAPE_INSTANCED`] in a gradient, for the outlines of [`PATH_TILES_GRADIENT`] in a
+    /// frame that draws its paths from triangles (ADR-0515): folded and dual-source assemblies.
+    SHAPE_INSTANCED_GRADIENT = coverage_correct_shader!(
+        [wgsl_source!("shape_instanced_gradient.wgsl"), PATH_FILL_GRADIENT] "shape_instanced.wgsl"
+    );
+
+    /// A path drawn as tiles at one sample (ADR-0512): folded and dual-source
+    /// assemblies, since the coverage of tiles is always in their colour.
     PATH_TILES = coverage_correct_shader!(
-        "path_tiles.wgsl",
-        "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
+        [wgsl_source!("path_tiles_color.wgsl"), PATH_FILL_COLOR] "path_tiles.wgsl"
+    );
+
+    /// [`PATH_TILES`] in a gradient.
+    PATH_TILES_GRADIENT = coverage_correct_shader!(
+        [wgsl_source!("path_tiles_gradient.wgsl"), PATH_FILL_GRADIENT] "path_tiles.wgsl"
     );
 
     /// Instanced linear gradient shader — folded, dual-source and isolation assemblies.
@@ -457,7 +492,8 @@ shader_texts! {
         CLIP_CARRIED,
         CLIP_TABLE,
         GLYPH_PAGE,
-        gradient_lookup!(4),
+        gradient_lookup!(1, 4),
+        GRADIENT_HEADER,
         wgsl_source!("glyph_gradient.wgsl")
     ];
     /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
@@ -480,7 +516,7 @@ shader_texts! {
     LINEAR_GRADIENT_UNCLIPPED = assembly![
         CLIP_NONE,
         COVERAGE,
-        gradient_lookup!(0),
+        gradient_lookup!(1, 0),
         wgsl_source!("gradients/linear.wgsl"),
         FRAGMENT_FOLDED,
     ];
@@ -642,7 +678,9 @@ mod tests {
             shaders.push((format!("{name}.folded"), sources.folded));
             shaders.push((format!("{name}.second_source"), sources.second_source));
             shaders.push((format!("{name}.folded_modes"), sources.folded_modes));
-            shaders.push((format!("{name}.isolation"), sources.isolation));
+            if let Some(isolation) = sources.isolation {
+                shaders.push((format!("{name}.isolation"), isolation));
+            }
         }
         shaders
     }

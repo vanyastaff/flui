@@ -18,6 +18,7 @@ mod frame_graph;
 mod glyph_coverage;
 mod glyph_page_growth;
 mod glyph_route;
+mod gradient_path;
 mod gradient_text;
 mod image_boundary;
 mod image_mip_chain;

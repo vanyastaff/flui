@@ -179,7 +179,8 @@ mod tests {
             clip_chain::ClipChain,
             clip_slot::ClipSlot,
             command_ir::{
-                DrawSegment, PathGeometry, ResidentMeshBatch, ResidentMeshDraw, ScissorRect,
+                DrawSegment, PathFill, PathGeometry, ResidentMeshBatch, ResidentMeshDraw,
+                ScissorRect,
             },
         },
         resources::{generation::GenerationMint, recency::RecencyList},
@@ -226,6 +227,7 @@ mod tests {
                     slot: slots[copy.shape],
                     generation,
                     geometry,
+                    fill: PathFill::Color,
                     mesh_bounds: [0.0, 0.0, 1.0, 1.0],
                     pipeline_key: PipelineKey::with_blend(BlendMode::SrcOver),
                     scissor: copy.scissor,

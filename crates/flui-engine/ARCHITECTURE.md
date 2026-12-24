@@ -896,10 +896,14 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `Shader::Solid` keeps its own RGBA). A gradient's stops are a `ColorRamp`, in order and one or more
   by its type; `gradient_rule` (valid radial circles and sweep angles) passes before any route draws it
   ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md);
-  `gradient_rrect_keeps_per_corner_radii`). A shader on a path, and on every closed form the
-  rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`), is
-  tessellated in local space as a path and draws one instance over the mesh
-  (`DrawBatcher::draw_shaded_path`, `GradientRun::mesh`); the `path_*` and `shape_*` rows
+  `gradient_rrect_keeps_per_corner_radii`). A shader on a closed form the rounded box cannot express
+  (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`) is one on a path. A gradient under
+  `SrcOver` there colours the path's tiles
+  ([ADR-0522](../../docs/adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)):
+  the instance names a `GradientHeader` among the segment's stops, as a glyph's does
+  (`TileInk`, `record/batches/paths.rs`; `gradient_tiles_readback.rs`). Any other, an image and a path the
+  tiles refuse are tessellated in local space and draw one instance over the mesh
+  (`DrawBatcher::draw_shaded_path`, `GradientRun::mesh`). The `path_*` and `shape_*` rows
   of `gradients_read_back_as_specified` read each.
 - **The blend mode chooses the pipeline.** `GradientPipelines` caches one pipeline per
   `(GradientKind, BlendKey, Samples)`, and the shape's `PipelineVariants` one per
@@ -985,7 +989,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `a_path_of_radii_past_its_sides_draws_the_fitted_shape`).
 - **A solid fill of a path is tiles of its contour, covered by area at one sample**
   ([ADR-0512](../../docs/adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
-  `DrawBatcher::draw_path` gives an anti-aliased solid fill in a mode `PipelineKey::for_tiles` has
+  `DrawBatcher::draw_path` gives an anti-aliased fill in a colour or a gradient, in a mode `PipelineKey::for_tiles` has
   a key for to `PathTiler` (`record/path_tiles.rs`), unless its paint sets `Paint::shares_edges`.
   The fill is cut once for its fill rule, its scale of two and its commands from the start of its
   first contour (`ShapeFrom`, `record/path_cache.rs`): a tile of four units lists the pieces of
@@ -1005,7 +1009,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   and a circle stroked wider than itself has no hole. A stroke keeps its true width below a pixel. A ring no instance draws is a path whose hole
   runs against its box (`rings.rs`). A stroked circle, oval or arc, and a dashed,
   bevelled or blended stroke of a rectangle, is `DrawBatcher::draw_path` of the shape's path. A
-  stroke that is shaded, aliased, shares its edges or blends in another mode is still `lyon`'s, with
+  stroke with an image, aliased, one that shares its edges or blends in another mode is still `lyon`'s, with
   ADR-0454 §5 and ADR-0481 (`stroke_tiles_readback.rs`, `single_coverage_stroke_readback.rs`).
 - **The fills and strokes of a frame are tiles while their pieces cost less than a four-sample pass**
   ([ADR-0515](../../docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)).

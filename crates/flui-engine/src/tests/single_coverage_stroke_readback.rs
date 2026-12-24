@@ -140,12 +140,14 @@ fn self_looping_path() {
     assert_channel_near(cross17[0], 128, 2, "17-deg solid crossing red");
 
     // 3. Linear gradient stroke at alpha = 0.5.
-    let grad_paint = Paint::stroke(Color::WHITE, 20.0).with_shader(Shader::linear_gradient(
-        Offset::new(0.0, 0.0),
-        Offset::new(f64::from(SIDE), 0.0),
-        [Color::rgba(255, 0, 0, 128), Color::rgba(255, 0, 0, 128)],
-        TileMode::Clamp,
-    ));
+    let grad_paint = Paint::stroke(Color::WHITE, 20.0)
+        .with_shared_edges(true)
+        .with_shader(Shader::linear_gradient(
+            Offset::new(0.0, 0.0),
+            Offset::new(f64::from(SIDE), 0.0),
+            [Color::rgba(255, 0, 0, 128), Color::rgba(255, 0, 0, 128)],
+            TileMode::Clamp,
+        ));
     let pixels = render_pixels(
         &renderer,
         &scene_from(|c| {

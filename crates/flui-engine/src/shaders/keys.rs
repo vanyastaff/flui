@@ -145,8 +145,9 @@ pub(crate) struct CoverageShaderSources {
     /// The two blend sources of every mode of [`FOLDED_MODES`], chosen by the
     /// draw's mode (ADR-0456 §2). Requires what [`Self::second_source`] does.
     pub folded_modes: ShaderText,
-    /// Source and coverage on independent unblended attachments.
-    pub isolation: ShaderText,
+    /// Source and coverage on independent unblended attachments; `None` for a
+    /// shader whose draws are never isolated.
+    pub isolation: Option<ShaderText>,
 }
 
 /// Geometry input layout for a shader fill: a quad over bounds, a tessellated
