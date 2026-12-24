@@ -197,10 +197,10 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
 
   | Scene | Intel UHD 770 | under no clip | RTX 3070 Ti | under no clip |
   |---|---|---|---|---|
-  | a page of cards in one rounded clip | 3507 → 590 | 480 | 172 → 78 | 75 |
+  | a page of cards in one rounded clip | 3506 → 590 | 480 | 172 → 79 | 75 |
   | 24 shadows, each in a card | 2312 → 1299 | 1300 | 109 → 78 | 78 |
   | 24 cards of text, each a clip | 1835 → 1181 | 463 | 109 → 101 | 72 |
-  | 192 round pictures | 1930 → 1776 | 1281 | 103 → 100 | 68 |
+  | 192 round pictures | 1931 → 1713 | 1281 | 102 → 89 | 68 |
 - Bad, because two draws under one clip can stand a sample's step apart on its edge when one of
   them reads the mask: a draw with a blend that isolates its coverage.
 - Bad, because a fill still feathers by a smoothstep (`sdfToAlpha`), so it stands up to a tenth of a
@@ -210,8 +210,12 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   clip, whose own box is a second shape.
 - Bad, because a pixel is handed two numbers more, under no clip too, which 192 pictures pay with 2 to 3 %
   of their GPU time.
-- Bad, because a pixel of a corner still asks for the shape, and so does each beside a side: 24
-  shadowed cards that reach the edge of their clip are what a mask was cheaper for on the UHD 770, by 5 to 15 %.
+- Bad, because a draw of a run its clip cuts is asked by itself, and a longer table is searched for
+  longer: a frame of 1200 boxes under one clip takes the processor 4 % more instructions, and one of 192
+  clips 8 %.
+- Neutral, because a pixel of a corner still asks for the shape, and so does each beside a side. 24
+  shadowed cards that reach the edge of their clip take the UHD 770 what they took with a mask a card,
+  within 2 %, and the RTX 3070 Ti 5 to 8 % less.
 
 ### Confirmation
 
