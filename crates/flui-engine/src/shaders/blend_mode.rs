@@ -55,6 +55,8 @@ pub(crate) const ALL_BLEND_MODES: [BlendMode; 29] = [
 mod tests {
     use flui_painting::paint::BlendMode;
 
+    use crate::shaders::ShaderText;
+
     use super::{ALL_BLEND_MODES, blend_mode_number};
 
     /// The WGSL constant that names `mode`. The match is exhaustive, so a new
@@ -123,8 +125,9 @@ mod tests {
     /// The constants of `text` against the Rust numbers: at least one is
     /// declared, every one names a mode and has its Rust number, and
     /// `complete` asks for every mode to be declared exactly once.
-    fn assert_numbers_match(shader: &str, text: &str, complete: bool) {
-        let declared = declared_numbers(shader, text);
+    fn assert_numbers_match(shader: &str, text: ShaderText, complete: bool) {
+        let text = text.wgsl();
+        let declared = declared_numbers(shader, &text);
         assert!(
             !declared.is_empty(),
             "{shader} declares no blend-mode number"
@@ -185,14 +188,14 @@ mod tests {
             assert_numbers_match(shader, text, complete);
         }
         for (shader, text) in shaders::TEXTS {
-            if text.contains("const BLEND_") {
-                assert_numbers_match(shader, text, false);
+            if text.wgsl().contains("const BLEND_") {
+                assert_numbers_match(shader, *text, false);
             }
         }
         // The folded assemblies switch on the modes the record encodes with
         // `folded_mode_number` (ADR-0456 §2).
         for (shader, sources) in shaders::COVERAGE_SHADERS {
-            assert_numbers_match(shader, &sources.folded_modes(), false);
+            assert_numbers_match(shader, sources.folded_modes, false);
         }
     }
 

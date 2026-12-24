@@ -108,7 +108,7 @@ impl AdvancedBlendPipeline {
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Advanced Blend Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout), Some(mask_layout)],
-                wgsl: crate::shaders::ADVANCED_BLEND,
+                shader: crate::shaders::ADVANCED_BLEND,
                 surface_format,
                 constants: &clamp_plus,
             },
