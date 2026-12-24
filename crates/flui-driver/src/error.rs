@@ -14,15 +14,18 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What a [`Error::Timeout`] waited on.
 ///
-/// The two are answered differently: a call the app's agent left unanswered may have run in the
-/// app, and the input it held is released there; a tool on the host that hung (an accessibility
-/// provider, `adb`, `xcrun`, a browser session, a capture) is the lane's failure, kept with its
-/// message.
+/// The app's and the host's are answered differently: a call the app left unanswered, or that its agent
+/// gave up waiting for, may have run in the app, and the input it held is released there; a tool on the
+/// host that hung (an accessibility provider, `adb`, `xcrun`, a browser session, a capture) is the lane's
+/// failure, kept with its message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Awaited {
-    /// The app's agent: its reply did not come within the call's budget, or it answered `timeout`.
+    /// The app's agent, which did not answer within the call's budget.
     Agent,
+    /// What the app was to come to, a frame or a turn at its input, say: its agent answered
+    /// `timeout`.
+    App,
     /// A tool on the host that the lane, a capture or a scripted double drives.
     Host,
 }
@@ -154,7 +157,7 @@ pub enum Error {
     /// carries `may_have_run` and is never resent: read the tree for its effect.
     #[error("timeout: {message}")]
     Timeout {
-        /// What did not answer: the app's agent or a tool on the host.
+        /// What did not come in time: the agent's answer, what the app was to come to, or a host tool's.
         awaited: Awaited,
         /// How much of a call that does not repeat may have reached the app.
         effect: Option<Effect>,
@@ -408,7 +411,7 @@ impl Error {
             ErrorCode::FocusElsewhere => Self::FocusElsewhere { message, retry },
             ErrorCode::OutsideTarget => Self::OutsideTarget { message, retry },
             ErrorCode::Timeout => Self::Timeout {
-                awaited: Awaited::Agent,
+                awaited: Awaited::App,
                 effect,
                 message,
                 retry,

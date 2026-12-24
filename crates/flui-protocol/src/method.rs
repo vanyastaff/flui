@@ -15,7 +15,7 @@
 //!
 //! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`,
 //! `device.*`), pixel baselines, recording and traces, layout facts, the other
-//! audits, review and reports, devices and exploration.
+//! audits, review and reports, and devices.
 
 use std::fmt;
 use std::time::Duration;

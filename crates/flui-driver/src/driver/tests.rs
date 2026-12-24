@@ -1,5 +1,6 @@
-//! The driver's own reads of [`Method::repeats`] (ADR-0421 §4): each of its paths to the app's
-//! agent hands its call's `repeats` to the transport, which a call left unanswered is reported by.
+//! What the driver makes of what its transport answers: each of its paths to the app's agent hands its
+//! call's [`Method::repeats`] on (ADR-0421 §4), which a call left unanswered is reported by, and an app
+//! that is shutting down is told by how it went.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +15,7 @@ use serde_json::json;
 use super::Driver;
 use crate::connection::{Call, Reply, Transport, unanswered};
 use crate::error::{Error, Result};
+use crate::launch::AppProcess;
 
 /// The calls a [`Silent`] transport was sent: each one's method and whether it repeats.
 type Sent = Arc<CrossThreadMutex<Vec<(&'static str, bool)>>>;
@@ -125,5 +127,112 @@ fn a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats() {
             (method::ElementTap::NAME, false),
         ],
         "each call is sent once, with its row's `repeats`"
+    );
+}
+
+/// An app that goes: it answers that it is shutting down until it has been asked `left` more times, and is
+/// then gone with `exit`.
+struct Going {
+    left: u32,
+    exit: Option<i32>,
+}
+
+impl Transport for Going {
+    fn call(&mut self, _call: Call) -> Result<Reply> {
+        if self.left == 0 {
+            return Err(Error::process_gone("it went", None));
+        }
+        self.left -= 1;
+        Err(Error::ShuttingDown {
+            message: "the app is ending".to_owned(),
+            retry: Retry::Never,
+        })
+    }
+
+    fn ended(&mut self) -> Option<String> {
+        (self.left == 0).then(|| "it went".to_owned())
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        self.exit
+    }
+
+    fn take_events(&mut self) -> (Vec<flui_protocol::events::Event>, u64) {
+        (Vec::new(), 0)
+    }
+
+    fn clock(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// What a driver answers that waits for an app to settle which goes as [`Going`] does; `process` is the app's,
+/// where the driver started it.
+fn settled(going: Going, process: Option<AppProcess>) -> Result<()> {
+    let epoch = "0000001".parse::<Epoch>().expect("an epoch");
+    let mut capabilities = Capabilities::default();
+    capabilities.methods = vec![method::WindowList::NAME.to_owned()];
+    let hello = HelloReply::new(PROTOCOL_VERSION, epoch).capabilities(capabilities);
+    let budget = Duration::from_millis(300);
+    let going = Box::new(going);
+    Driver::new(going, hello, process, Isolation::InProcess, budget).settle(Duration::ZERO)
+}
+
+/// An app that says it is shutting down is waited for until it is gone, and how it went is told: a panic of
+/// its last turns is not taken for an app that left. One that does not go, or of which nobody can say how it
+/// went, is still told as shutting down.
+#[test]
+fn an_app_that_is_going_is_told_by_how_it_went() {
+    for exit in [101, 0] {
+        let gone = settled(
+            Going {
+                left: 3,
+                exit: Some(exit),
+            },
+            None,
+        );
+        assert!(
+            matches!(gone, Err(Error::Gone { exit: Some(code), .. }) if code == exit),
+            "{gone:?}"
+        );
+    }
+    for (left, exit) in [(u32::MAX, Some(101)), (3, None)] {
+        let going = settled(Going { left, exit }, None);
+        assert!(
+            matches!(going, Err(Error::ShuttingDown { .. })),
+            "{going:?}"
+        );
+    }
+}
+
+/// A process the driver started tells how it went once it has ended, however long after its connection, and
+/// one that is not through by then is still going, not gone without a word.
+#[cfg(unix)]
+#[test]
+fn a_process_that_closes_its_connection_first_is_waited_for() {
+    let run = |does: &str| {
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell.args(["-c", does]);
+        let process = AppProcess::spawn(shell, None).expect("a shell starts");
+        let going = Going {
+            left: 1,
+            exit: None,
+        };
+        settled(going, Some(process))
+    };
+    let gone = run("exit 3");
+    assert!(
+        matches!(gone, Err(Error::Gone { exit: Some(3), .. })),
+        "{gone:?}"
+    );
+    let killed = run("kill -9 $$");
+    assert!(
+        matches!(killed, Err(Error::Gone { exit: None, .. })),
+        "{killed:?}"
+    );
+    let going = run("sleep 60");
+    assert!(
+        matches!(going, Err(Error::ShuttingDown { .. })),
+        "{going:?}"
     );
 }

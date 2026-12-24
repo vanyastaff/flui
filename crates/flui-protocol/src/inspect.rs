@@ -371,11 +371,11 @@ const fn opaque() -> f64 {
 }
 
 #[cfg(feature = "serde")]
-#[expect(
+#[allow(
     clippy::trivially_copy_pass_by_ref,
-    clippy::float_cmp,
-    reason = "serde hands the field by reference, and only the exact 1 is left out"
+    reason = "serde hands the field by reference; a 32-bit target finds no fault in that"
 )]
+#[expect(clippy::float_cmp, reason = "only the exact 1 is left out")]
 const fn is_opaque(opacity: &f64) -> bool {
     *opacity == 1.0
 }

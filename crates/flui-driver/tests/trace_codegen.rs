@@ -743,6 +743,79 @@ fn codegen_types_text_as_the_trace_says() {
     assert!(test.contains("Locator, TypeMode};"), "{test}");
 }
 
+/// Every gesture the driver's API has a call for is written as that call, in the recorded window where it
+/// is the main one, and with its parameters; one with a parameter the call does not take is sent as
+/// recorded, so that nothing it asked for is lost.
+#[test]
+fn codegen_writes_a_gesture_as_its_call() {
+    let on_card = |more: Value| {
+        let mut params = json!({ "target": { "locator": { "identifier": "card" } } });
+        let fields = params.as_object_mut().expect("the parameters");
+        fields.extend(more.as_object().cloned().unwrap_or_default());
+        params
+    };
+    let card = "locate(Locator::identifier(\"card\"))";
+    for (method, params, call) in [
+        (
+            "element.long_press",
+            on_card(json!({})),
+            format!("{card}.long_press(None)"),
+        ),
+        (
+            "element.swipe",
+            on_card(json!({ "direction": "left" })),
+            format!("{card}.swipe(Direction::Left)"),
+        ),
+        (
+            "element.fling",
+            on_card(json!({ "direction": "down", "via": {} })),
+            format!("{card}.fling(Direction::Down)"),
+        ),
+        (
+            "element.drag_to",
+            on_card(json!({ "to": { "locator": { "identifier": "bin" } } })),
+            format!("{card}.drag_to(Locator::identifier(\"bin\"))"),
+        ),
+        (
+            "element.press_keys",
+            json!({ "keys": ["Tab", "\""] }),
+            "press_keys(&[\"Tab\", \"\\\"\"])".to_owned(),
+        ),
+        // As `Window::press_keys` sends it.
+        (
+            "element.press_keys",
+            json!({ "window": "w5", "keys": ["Tab"], "via": {} }),
+            "press_keys(&[\"Tab\"])".to_owned(),
+        ),
+    ] {
+        let test = once(method, params, json!({}));
+        assert_eq!(
+            code(&test)[2],
+            format!("driver.main_window()?.{call}?;"),
+            "{test}"
+        );
+        let imports_direction = test.contains("use flui_driver::{Direction, ");
+        assert_eq!(imports_direction, call.contains("Direction::"), "{test}");
+    }
+    for (method, params) in [
+        ("element.long_press", on_card(json!({ "duration_ms": 900 }))),
+        (
+            "element.swipe",
+            on_card(json!({ "direction": "left", "distance": 40.0 })),
+        ),
+        (
+            "element.press_keys",
+            json!({ "keys": ["Tab"], "via": { "prefer": "os" } }),
+        ),
+    ] {
+        let test = once(method, params, json!({}));
+        assert!(
+            test.contains(&format!("driver.call_value(\"{method}\", ")),
+            "{test}"
+        );
+    }
+}
+
 /// A command of an older protocol can mean something else now, so the test says which one its
 /// trace was recorded at.
 #[test]
@@ -864,13 +937,8 @@ fn codegen_names_an_element_by_the_locator_its_trace_holds() {
         json!({ "/target": button("Card"), "/to": { "identifier": "bin" } }),
     );
     assert_eq!(
-        code(&test)[2..4],
-        [
-            "let window = driver.main_window()?.id();",
-            "driver.call_value(\"element.drag_to\", serde_json::json!({\"target\": {\"locator\": \
-             {\"name\": {\"match\": \"exact\", \"text\": \"Card\"}, \"role\": \"button\", \"window\": \
-             window}}, \"to\": {\"locator\": {\"identifier\": \"bin\", \"window\": window}}}))?;",
-        ]
+        code(&test)[2],
+        "driver.main_window()?.locate(Locator::role(Role::Button).name(\"Card\")).drag_to(Locator::identifier(\"bin\"))?;"
     );
 
     let by_handle = "it names an element or a window by the recorded run's handle";

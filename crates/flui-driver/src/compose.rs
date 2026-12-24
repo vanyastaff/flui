@@ -375,7 +375,7 @@ pub(crate) fn wait_until(
 /// presents no frame before the deadline ends the wait there. The answer is always read after the
 /// last wait: what came true on the frame that ended it counts. `Err` is why the last reading did
 /// not pass.
-fn until<T, W>(
+pub(crate) fn until<T, W>(
     driver: &mut Driver,
     window: WindowId,
     deadline: Duration,

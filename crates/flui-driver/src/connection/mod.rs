@@ -100,6 +100,12 @@ pub(crate) trait Transport: Send {
     /// after it fails with this before anything is sent.
     fn ended(&mut self) -> Option<String>;
 
+    /// The code the app exited with, where the conversation tells: a process the driver started tells
+    /// it itself.
+    fn exit_code(&self) -> Option<i32> {
+        None
+    }
+
     /// How long the connection has been open on the clock its budgets are counted in: the wall
     /// clock over a socket, the app's virtual clock on the headless target.
     fn clock(&self) -> Duration;

@@ -362,16 +362,18 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 
 ### Exploration
 
-- **R39.** `explore.run` performs seeded random actions over the actionable elements of a window:
+- **R39.** An exploration performs seeded random actions over the actionable elements of a window:
   taps, drags, scrolls and text on the elements it finds, through a chosen input path, for N steps
   or a time budget. After each step it checks these invariants:
   - no panic or contained frame failure;
-  - no visible enabled element is `not_actionable` unless covered by another app element;
-  - semantics stay consistent (unique refs, parents and children agree, bounds finite);
+  - the element of a step, visible and enabled, is not `not_actionable` unless another app element covers
+    it;
+  - semantics stay consistent (unique refs; a tree is sent in a form where parents and children agree and
+    bounds are whole numbers);
   - no injected input stays held after its step.
 
-  A failure stops the run and keeps the trace. The seed replays it exactly, and the run shrinks the
-  failing action list to a minimal trace that still fails. Shrinking works on the locator-level
+  A failure stops the run, which shrinks the failing action list to a minimal one that still fails in a
+  fresh start of the app. That list reproduces the failure, not the seed. Shrinking works on the locator-level
   action list, never on raw coordinates. The run takes Monkey-style knobs: action-mix weights,
   a throttle between steps, and a continue-after-failure mode that collects distinct failures. The
   spec promises reproducible faults, not coverage, since the literature's coverage rankings
@@ -607,9 +609,9 @@ and each idea was accepted or rejected there with a reason.
 - **F11 User interrupts an OS run.** The user moves the mouse or types mid-run. The lane
   stops before its next event, releases everything it pressed, and the run ends *cannot verify*
   ("interrupted by user input") with the trace kept. It never fails and never continues.
-- **F12 Exploration finds a fault.** The run stops at the first broken invariant, keeps the
-  trace, and shrinks it. A shrink step that no longer fails is discarded. The reported seed and
-  the minimal trace reproduce the failure on replay.
+- **F12 Exploration finds a fault.** The run stops at the first broken invariant and shrinks its
+  steps. A shrink step that no longer fails is discarded. The steps left reproduce the failure when
+  they are taken again; the seed alone does not promise it.
 
 ## Out of scope
 

@@ -34,9 +34,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   host's clock unless the launch names a longer period (`Launch::frame_period`, a window
   presenting more slowly),
   and the call's budget is counted in that time. A run is the same on every host.
-- **The headless app keeps a native app's edges.** A failure a frame contained is dropped and the
-  app serves on; the frame that closes its window ends it, and what the agent had not written goes
-  with it; the call waiting and every later one fail as the process gone.
+- **The headless app keeps a native app's edges.** What failed in a frame, a handler's panic included, is
+  told in its window's log and the app serves on (`HeadlessHost::pump_past_failures`); the frame that
+  closes its primary window ends it with exit code 0, or with 101 and the panic's text where that window's
+  end panicked, whatever else is open, and what the agent had not written goes with it; the
+  call waiting and every later one fail as the process gone.
 - **The socket goes with the driver.** One thread owns the stream, non-blocking; dropping the
   connection (a close, an error returned, a panic unwinding past it) closes its channel, and the
   thread shuts the stream down and is joined, so the app sees the driver leave on every exit. At
@@ -81,9 +83,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
   (a read, a build status); `call_repeats` reads the rule for a call named on the wire. A late
   answer is passed over by its id. `Error::Timeout`
-  says what it awaited (`Awaited`): only the app's agent leaving a call unanswered is a
-  `Connection`'s `CallError::Unanswered`, which releases the input of the connection's
-  window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its
+  says what it awaited (`Awaited`): the agent's answer or, where the agent answered `timeout`, what the
+  app was to come to. Either is a `Connection`'s `CallError::Unanswered`, which releases the input of the
+  connection's window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its
   message.
 - **A gesture the app's agent serves is the agent's, whole; its path is the driver's.** Every
   entry to a gesture, the method table's dispatch and the `Window`, `Element` and `ElementLocator`
@@ -637,6 +639,46 @@ app's trees, frames and input, and this crate composes that with what only the O
   span has none, so `trace::handles::Hold` names each start with its stop.
   `trace::no_field_the_trace_redacts_holds_a_handle` keeps the names the redaction goes by off
   every name that is a handle anywhere.
+- **An exploration answers steps, not a seed** (`explore`). A failure is reproduced by a list of steps
+  on locators that was run and seen to fail. A seed gives the same steps only while the app, its tree
+  and this crate stay as they are, so it is no part of what is kept: any small generator will do
+  (`fastrand`), and a trace names no seed. The list is data (`Step` is `serde`), taken again by
+  `Explore::replay` and written as a Rust test by `Found::to_test`.
+- **The search is led by what each act has brought** (`explore::map`). `app.trail` tells which handlers,
+  writes and views ran for a step. An act never tried on its screen promises as much as its like has
+  brought elsewhere, one tried there promises again on each element and in each state of the screen it was
+  not tried on, the less the more often that was so, and what is a way off promises the less the longer
+  the way; a fresh start of the app is such a way. One measure decides between them, so there is no order
+  of phases to get stuck in. A screen is its kinds of element, not its texts, so a counter is one
+  screen in many states, and a list of a thousand rows offers one act on a thousand elements, with the
+  buttons of a row told by their places in it. What one element came to is kept of that one (`Who`: its
+  name less the numbers, and its place among those of the name): the row that ends the app takes no other
+  row with it. Ways are known from state to state and from screen to screen: the first bring the
+  search back to a basket of three with something left to do in it, the second serve an app that never
+  shows the same state twice. An app without the trail is led by its screens and their states alone.
+- **What is left alone is held before each step, not in the choice of it** (`Run::take_guarded`). A list
+  being shortened or replayed was never chosen on the screen it now meets, so the rule stands where every
+  step passes, at each frame the step waits, against the tree of that frame: the focus for a key, and for a
+  pointer the point the agent says it would aim at. The act itself waits for nothing. A list with a step
+  that was barred is none a failure is told by: whoever takes its steps elsewhere does reach that. What the
+  search reads off a tree only spares it steps that would be barred.
+- **What a hurried step came to is news of no screen.** The next step was chosen on a screen that may be
+  gone, so neither teaches the map anything but what is shown after them. A failure of its own handler is
+  looked for at once, before the next step's handler can be taken for the one that failed.
+- **An app's own end is no failure.** A step that closes the last window, ends the app with exit code 0
+  or leaves `Explore::stay_within` starts the app again. One that answers that it is shutting down has said
+  only half of it: it is waited for until it is gone (`Driver::came_of`), for a panic of its last turns is a
+  failure, in the exploration and in the test written of it. A step whose element is gone or covered was not
+  taken, and stays so where a failure met it meanwhile; where the app ended under it nobody can say, and the
+  test written of it fails at that step until the element is there. What fails is `explore::Violation`, a
+  closed list, and every new kind of it says when two of them are the same failure (`is_like`): shortening
+  keeps to the failure it began with, and another one it comes upon is a failure of its own. A callback's
+  panic names no place, so it is told by the handler that ran last before it.
+- **What shortens a list only ever holds one that failed** (`explore::shrink`), so a budget that runs
+  out leaves a longer list and never a wrong one. The list an exploration hands it is run first, with the
+  steps that could not be taken: they took their time. One that does not fail again is told as it was.
+- **What was found outlives the app.** An error of the lane or of a start ends the exploration, and it is
+  answered in place of the result only while nothing was found.
 - **The verdict rule is one function.** `flui_protocol::report::Report::verdict`: `fail` when a
   check failed, else `cannot_verify` when a check could not be made or nothing was checked, else
   `pass`.

@@ -1426,6 +1426,32 @@ A variant added to the recorded vocabulary fails the `recording_vocabulary_table
 regenerates the variant table, and then `every_vocabulary_variant_round_trips_through_the_recording_dto` until the
 wire form mirrors it.
 
+### A run nobody wrote
+
+`flui_driver::Explore` taps, types, swipes and presses keys on what it finds in an application until
+something goes wrong: a panic the application contained, a process that ended or stopped answering, input
+left held, a control that offers a press and takes none, or a condition the test names. It answers the
+fewest steps it found that make it go wrong again, taken from a fresh start:
+
+```rust,ignore
+let explored = Explore::new(|| Driver::launch(Launch::headless(app)))
+    .steps(500)
+    .holds("the total is the sum of the rows", |window| total_is_the_sum(window))
+    .run()?;
+explored.assert_clean();
+```
+
+`Explore::holds_throughout` takes a condition on how the application changes in a run, made anew for each
+start: a total that never goes down.
+`Explore::avoid` names what no step may reach, a button that signs out or a link out of the application, and
+`Explore::stay_within` the screens it stays on.
+
+`Exploration::places` is the application's code that ran. What is not in it no step reached, but for what
+ran in the step the application ended with, which tells nothing any more.
+`Exploration::silent` lists the controls that did nothing at all. A failure becomes a test of its own by
+`Found::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
+reproduces it: the same seed takes the same steps only while the application stays as it is.
+
 ### Accessibility
 
 `laid.enable_semantics()` then `laid.a11y_tree()` (`HeadlessHost::enable_semantics` then

@@ -22,6 +22,13 @@ mod device;
 #[cfg(any(unix, windows))]
 mod events;
 mod expect;
+mod explore;
+// The tests `Found::to_test` writes from failures of the shop, compiled and run here as they were written.
+#[rustfmt::skip]
+mod explore_generated;
+#[rustfmt::skip]
+mod explore_generated_end;
+mod explore_stand_in;
 mod failure_matrix;
 mod fixtures;
 #[path = "../examples/scenario_app/form.rs"]
