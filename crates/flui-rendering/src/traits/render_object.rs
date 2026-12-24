@@ -229,7 +229,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// `size` is the node's laid-out paint size in local pixels — for
     /// the box protocol it is `RenderState::geometry` (the box's
     /// `Size`); for the sliver protocol it is the absolute paint size
-    /// (`absolute_size(paint_extent)`). The pipeline resolves it
+    /// (`RenderState::absolute_paint_size`). The pipeline resolves it
     /// from [`RenderState`](crate::storage::RenderState) — the **sole**
     /// owner of geometry — and hands it in, so paint code reads
     /// `ctx.size()` instead of a per-object `size` field (2B field

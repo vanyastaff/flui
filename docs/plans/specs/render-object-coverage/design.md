@@ -396,9 +396,9 @@ missing:
 1. **The hook.** `RenderSliver::apply_paint_transform` *(proposed)*, forwarded by the blanket
    implementation, defaulting to today's behaviour.
 2. **Hit testing.** A sliver's `HitTestContext` has no transform scope: `with_transform` and
-   `with_offset` are the box's (`crates/flui-rendering/src/context/hit_test.rs`). A scope of a
-   sliver reaches the driver as the box's
-   does, so a hit entry under a transformed sliver child carries the transform.
+   `with_offset` are the box's (`crates/flui-rendering/src/context/hit_test.rs`). *(Proposed)* a
+   sliver gets them too and its walk pushes the transform the callback carries, so a hit entry
+   under a transformed sliver child carries it.
 3. **A child painted twice is walked once.** Paint admits two `paint_child` calls for one child
    (`a_render_object_painted_twice_owes_paint_on_both_paints`), and `last_child_paint_orders`
    then holds two entries for the slot. The input-region walk and the presented-node walk visit

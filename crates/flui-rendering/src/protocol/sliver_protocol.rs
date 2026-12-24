@@ -41,6 +41,12 @@ impl sealed::Sealed for SliverProtocol {
     ) -> Option<&mut crate::storage::RenderEntry<Self>> {
         node.as_sliver_mut()
     }
+
+    fn erase_leaf<'a, 'text: 'a>(
+        leaf: &'a mut LeafLayoutContext<'text, Self>,
+    ) -> &'a mut <Self as Protocol>::ErasedLayoutContext<'a> {
+        leaf
+    }
 }
 
 impl Protocol for SliverProtocol {
@@ -100,12 +106,6 @@ impl Protocol for SliverProtocol {
             );
         }
         Ok(())
-    }
-
-    fn erase_leaf<'a, 'text: 'a>(
-        leaf: &'a mut LeafLayoutContext<'text, Self>,
-    ) -> &'a mut Self::ErasedLayoutContext<'a> {
-        leaf
     }
 }
 

@@ -83,14 +83,17 @@
   `ChildState`, `SliverChildState`, `LayoutContextApi`, `HitTestContextApi` and `IntoRenderObject`,
   with the hit results and cache keys of a protocol, `UsageByParent` and
   `Protocol::{CacheKey, LayoutContext, HitResult, HitEntry, HitTestContext, DefaultParentData}`. A
-  render object's `ctx` keeps its type and its methods, and a parent of a changing child count names it
+  render object's `ctx` keeps its type; `new`, `inner` and `inner_mut` of both contexts are gone,
+  since the pipeline alone builds them. A parent of a changing child count names it
   `LayoutContext<'_, P, A, PD>`.
 - **`flui-rendering`**: `push_transform`, `push_offset` and `pop_transform` of a hit-test context. A
   transform holds for a closure: `BoxHitTestContext::{with_transform, with_offset}`. A sliver's context
-  had them without effect and has none now.
-- **`flui-rendering`**: hooks of a render object nothing asked. An implementation deletes its override:
-  `RenderObject::{is_relayout_boundary, sized_by_parent, child_count}`,
+  had them without effect and has none now. `is_hit` is `is_within_bounds` on both contexts, and the
+  sliver's `is_within_main_axis_range` is gone: compare `ctx.position().main_axis`.
+- **`flui-rendering`**: hooks of a render object that nothing asked, or that answered the same
+  everywhere. An implementation deletes its override: `RenderObject::{is_relayout_boundary, child_count}`,
   `RenderBox::{hit_test_behavior, create_default_parent_data}` and `RenderSliver::{child_main_axis_position,
   child_cross_axis_position, child_scroll_offset, absolute_size, absolute_size_relative_to_origin,
-  create_default_parent_data}`. A node is a relayout boundary under tight constraints or at the root.
+  create_default_parent_data}`. `RenderObject::sized_by_parent` goes too: an object that answered `true`
+  was a relayout boundary under loose constraints, and now only tight constraints or the root make one.
 - **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.

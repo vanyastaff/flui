@@ -26,8 +26,8 @@ pub use box_protocol::{BoxProtocol, ErasedBoxLayoutContext};
 pub(crate) use box_protocol::{DriverBoxLayoutContext, ErasedChildState};
 #[doc(hidden)]
 pub use child_rects::ChildRects;
-pub(crate) use erased_layout::{DegradationProbe, ProvisionalProbe};
-pub use erased_layout::{ErasedLayoutContext, LeafLayoutContext};
+pub use erased_layout::ErasedLayoutContext;
+pub(crate) use erased_layout::{DegradationProbe, LeafLayoutContext, ProvisionalProbe};
 pub use protocol::Protocol;
 pub use sliver_protocol::{
     BoxChildLayoutCallback, BoxChildSize, ChildLayout, ErasedSliverLayoutContext, MainAxisPosition,

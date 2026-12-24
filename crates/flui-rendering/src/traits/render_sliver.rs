@@ -408,7 +408,7 @@ where
         // Same paint bridge shape as the BoxProtocol blanket: wrap the
         // recorder in the typed PaintContext<T::Arity> and call the user's
         // RenderSliver::paint. `size` is the sliver's absolute paint size
-        // (`absolute_size(paint_extent)`), resolved by the driver
+        // (`RenderState::absolute_paint_size`), resolved by the driver
         // from `RenderState` so paint reads `ctx.size()` (2B field dedup).
         let mut ctx =
             crate::context::PaintContext::<T::Arity>::new(recorder, text, child_count, size);

@@ -23,6 +23,13 @@ pub(crate) mod sealed {
         ) -> Option<&mut crate::storage::RenderEntry<Self>>
         where
             Self: super::Protocol;
+
+        /// The walk's answers to a node without children, as this protocol's trait object.
+        fn erase_leaf<'a, 'text: 'a>(
+            leaf: &'a mut super::LeafLayoutContext<'text, Self>,
+        ) -> &'a mut Self::ErasedLayoutContext<'a>
+        where
+            Self: super::Protocol;
     }
 }
 
@@ -137,9 +144,4 @@ pub trait Protocol: Debug + Clone + Copy + sealed::Sealed + 'static {
         let _ = (render_object, constraints, geometry);
         Ok(())
     }
-
-    /// The walk's answers to a node without children, as this protocol's trait object.
-    fn erase_leaf<'a, 'text: 'a>(
-        leaf: &'a mut LeafLayoutContext<'text, Self>,
-    ) -> &'a mut Self::ErasedLayoutContext<'a>;
 }

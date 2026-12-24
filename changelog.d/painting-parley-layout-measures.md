@@ -1,7 +1,7 @@
 ### Changed
 
 - `TextPainter`'s measuring methods take the `TextContext` they measure through: `layout`, `min_intrinsic_width`, `max_intrinsic_width`, `intrinsic_height`, `dry_size` and `dry_baseline` each take `&mut TextContext` first. A painter's cached layout, and the intrinsic widths it precomputed, are measured again when it is given a context over another font collection, or after a face is registered on the collection. Render objects pass their layout context's `ctx.text()`; elsewhere build one with `TextContext::new(&FontCollection::new())`.
-- `RenderObject::intrinsic_raw`, `dry_layout_raw` and `dry_baseline_raw`, `Protocol::with_leaf_erased_ctx`, `RenderEntry::layout_leaf_only`, `RenderNode::layout_leaf_erased` and `ErasedBoxLayoutCtx::new` take the realm's text context as a `TextSource<'_>`, an opaque token only flui-rendering can borrow; pass on the one received.
+- `RenderObject::intrinsic_raw`, `dry_layout_raw` and `dry_baseline_raw`, `RenderEntry::layout_leaf_only` and `RenderNode::layout_leaf_erased` take the realm's text context as a `TextSource<'_>`, an opaque token only flui-rendering can borrow; pass on the one received.
 - `RenderParagraph` and `RenderEditable` measure through the realm's text context, lent by each presentation's pipeline (ADR-0092 §10 step 3a). The default build measures as before.
 
 ### Added

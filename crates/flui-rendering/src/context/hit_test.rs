@@ -187,12 +187,12 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData> HitTestContext<'ctx, P, A, PD>
     /// over verbatim, so any reframing the caller performed to compute it
     /// is invisible here — it does not, by itself, tell the driver to
     /// record anything on the `HitTestResult` transform stack. Whether the
-    /// walk pushes something for THIS call depends on whether a transform
-    /// was pushed on this context before calling (see below) and, absent
+    /// walk pushes something for THIS call depends on whether it is made
+    /// inside an open transform scope (see below) and, absent
     /// that, on the parent/child pairing:
     ///
-    /// - box parent → any child, and sliver parent → sliver child: with no
-    ///   ctx-level push in effect, the driver pushes nothing on this path.
+    /// - box parent → any child, and sliver parent → sliver child: outside
+    ///   a scope, the driver pushes nothing on this path.
     ///   Sound only when the child is committed at `Offset::ZERO` (a
     ///   transparent passthrough that never repositions its child); a
     ///   nonzero offset here silently yields an un-localized position, and

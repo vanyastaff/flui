@@ -38,6 +38,12 @@ impl sealed::Sealed for BoxProtocol {
     ) -> Option<&mut crate::storage::RenderEntry<Self>> {
         node.as_box_mut()
     }
+
+    fn erase_leaf<'a, 'text: 'a>(
+        leaf: &'a mut LeafLayoutContext<'text, Self>,
+    ) -> &'a mut <Self as Protocol>::ErasedLayoutContext<'a> {
+        leaf
+    }
 }
 
 impl Protocol for BoxProtocol {
@@ -111,12 +117,6 @@ impl Protocol for BoxProtocol {
             ));
         }
         Ok(())
-    }
-
-    fn erase_leaf<'a, 'text: 'a>(
-        leaf: &'a mut LeafLayoutContext<'text, Self>,
-    ) -> &'a mut Self::ErasedLayoutContext<'a> {
-        leaf
     }
 }
 
