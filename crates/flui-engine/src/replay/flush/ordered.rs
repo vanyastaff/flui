@@ -1,5 +1,5 @@
 //! Ordered replay of one sealed segment: `flush_segment` walks the segment's
-//! typed runs in recorded order and replays each over the immutable arena
+//! typed runs in their order and replays each over the immutable arena
 //! slices, keeping contiguous geometry runs in one render pass and starting a
 //! fresh pass state (`QuadReplayState`) at every barrier.
 
@@ -9,6 +9,7 @@ use flui_foundation::MemoryHolderKind;
 use flui_layer::DamageRect;
 use smallvec::SmallVec;
 
+use super::clip_stretch::{ClipStretch, clip_stretches};
 use super::run_clip::run_clip;
 use super::{
     DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, OpenPass, PipelineSet,
@@ -922,15 +923,15 @@ struct PassRuns {
     load: wgpu::LoadOp<wgpu::Color>,
 }
 
-/// The label of every pass that draws a segment's runs in recorded order.
+/// The label of every pass that draws a segment's runs in their order.
 const PASS_LABEL: &str = "Ordered Geometry Runs";
 
 // Ordered replay over immutable typed arena slices.
 impl GpuReplay {
     /// Draws `segment` onto `target`, an attachment of `ctx.viewport_size`,
-    /// in the early-Z pass when it serves every run and else run by run in
-    /// recorded order. `initial_load` is the load of the first pass; a damage
-    /// rect of a partial frame takes its own (`ctx.partial_rect`).
+    /// in the early-Z pass when it serves every run and else in the ordered
+    /// one. `initial_load` is the load of the first pass; a damage rect of a
+    /// partial frame takes its own (`ctx.partial_rect`).
     pub(crate) fn flush_segment(
         &mut self,
         segment: &DrawSegment,
@@ -1125,7 +1126,7 @@ impl GpuReplay {
         })
     }
 
-    /// Draws every run of `inputs.segment` in recorded order: those one pass
+    /// Draws every run of `inputs.segment` in the order they lie in: those one pass
     /// can hold in it, and each that reads its target or isolates its coverage
     /// in passes of its own.
     fn flush_prepared_runs(
@@ -1714,11 +1715,18 @@ impl GpuReplay {
                     if let Some((kind, _)) = gradient_arena(run) {
                         self.replay_gradient_run(inputs, kind, run, &mut open, &mut state);
                     } else {
-                        // Under a clip of either form its draws name no shape.
-                        let unclipped = matches!(
-                            run_clip(open.device, segment, recorded),
-                            ClipForm::Unclipped | ClipForm::Scissor
-                        );
+                        let form = run_clip(open.device, segment, recorded);
+                        if form == ClipForm::Slot {
+                            for ClipStretch { draws, slots } in clip_stretches(segment, run) {
+                                let run = run.with_range(draws);
+                                self.replay_instanced_run(
+                                    inputs, &run, !slots, &mut open, &mut state,
+                                );
+                            }
+                            continue;
+                        }
+                        // Under no clip or a scissor its draws name no slot.
+                        let unclipped = form != ClipForm::Mask;
                         self.replay_instanced_run(inputs, run, unclipped, &mut open, &mut state);
                     }
                 }

@@ -3,13 +3,15 @@
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09
 - **Superseded-by:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
-  for which clipped runs §3 admits only
+  for which clipped runs §3 admits only,
+  [ADR-0510](ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md)
+  for the order §3 batches the families in and which of its draws take a clipped pipeline only
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (every pipeline
   here is built with the set, none on the frame path),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (a band's edges go through `fit_ring` like any ring),
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
-  (the runs of a segment that holds a kind early-Z has no batch for)
+  (how the runs of a segment are joined)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)

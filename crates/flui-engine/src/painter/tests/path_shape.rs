@@ -1376,7 +1376,8 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
 /// at the contours of those paths, antialiased and hard, on the grid, off
 /// it, stretched and turned. A circle and an oval are carried in each draw's
 /// clip slot (`ClipSlot`) and read no mask, whether the frame takes the early-Z path
-/// (ADR-0427 §3) or, turned, the ordered one.
+/// (ADR-0427 §3), which a fourth rectangle beside them lets it, or, turned, the
+/// ordered one.
 ///
 /// Red-check: with a clip to a path left at its contour, both circles and
 /// ovals resolve three masks where this expects none.
@@ -1412,6 +1413,11 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
             let mut clipped = |contour: bool, clip: Clip| {
                 stage
                     .frame(|painter| {
+                        // Black on black: it counts, and shows nowhere.
+                        painter.draw_rect(
+                            Rect::from_ltrb(0.0, 0.0, 4.0, 4.0),
+                            &Paint::fill(Color::BLACK),
+                        );
                         transform(painter);
                         for within in BOXES {
                             let path = shape(within);
@@ -1433,6 +1439,11 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
             for frame in [&soft, &hard] {
                 assert_eq!(frame.work.clip_masks, 0, "{what}: {:?}", frame.work);
                 assert_eq!(frame.clip_work, 0, "{what}: no work");
+                assert_eq!(
+                    frame.early_z_passes,
+                    usize::from(place != "turned"),
+                    "{what}: the pass"
+                );
             }
             let coverage = |frame: &Rendered, at: usize| frame.pixels[at * 4];
             let (mut covered, mut left) = (0, 0);

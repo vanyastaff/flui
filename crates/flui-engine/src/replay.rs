@@ -7,11 +7,11 @@
 //! (`items`), and opacity-layer recursion. Record and replay
 //! ownership stay separate: the IR crosses between them and nothing else.
 //!
-//! ## Recorded order invariant
+//! ## Order invariant
 //!
-//! Each sealed segment replays its typed ranges in insertion order. Contiguous
-//! geometry runs share a render pass; textures and destination reads remain barriers.
-//! Uploading arenas once does not regroup or reorder their recorded ranges.
+//! A pass draws the runs of a segment in the order the segment holds them, which recording settled
+//! (`record::run_order`). Contiguous geometry runs share a render pass; textures and destination
+//! reads remain barriers. Uploading arenas once does not regroup or reorder their ranges.
 //!
 //! ## Viewport bind-group layout
 //!
@@ -359,6 +359,13 @@ impl GpuReplay {
     pub(crate) fn reserve_scratch_for_test(&mut self) {
         self.early_z.reserve_scratch_for_test();
         self.gradient_stops.dirty_for_test();
+    }
+
+    /// The early-Z passes drawn so far
+    /// ([`flush::early_z::EarlyZState::passes_drawn`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn early_z_passes(&self) -> usize {
+        self.early_z.passes_drawn()
     }
 
     /// Whether an early-Z pass drew a compact rounded box and a compact
@@ -1219,7 +1226,7 @@ mod tests {
         replay.glyph_bindings = Some(atlas.bindings().clone());
         replay.clips.segment_bindings.push(clip_table);
         replay.gradient_stops.dirty_for_test();
-        replay.early_z.reserve_run_bounds_for_test(128);
+        replay.early_z.reserve_scratch_for_test();
 
         replay.reclaim(&mut pool);
         assert_eq!(replay.clips.segment_bindings.len(), 0);
@@ -1229,6 +1236,6 @@ mod tests {
         );
         assert_eq!(replay.gradient_stops.cursor(), 0);
         assert_eq!(replay.gradient_stops.scratch_capacity(), 0);
-        assert_eq!(replay.early_z.run_bounds_capacity(), 0);
+        assert_eq!(replay.early_z.retained_scratch_capacity(), 0);
     }
 }

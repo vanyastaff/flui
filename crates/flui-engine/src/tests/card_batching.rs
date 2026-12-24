@@ -1,6 +1,6 @@
 //! What a grid of cards costs the GPU: the draw calls of a warm frame and the
-//! calls into lyon, and the paint order early-Z keeps when it batches runs of
-//! one family out of their recorded order (ADR-0427 §1, §3).
+//! calls into lyon, and the paint order kept where runs of one family draw out
+//! of their recorded order (ADR-0427 §1, ADR-0510).
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, RRect, Rect};

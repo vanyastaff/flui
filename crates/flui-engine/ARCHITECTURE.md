@@ -511,13 +511,13 @@ Two IRs sit in a producer/consumer chain
 - **Order is the compositing order.** Recording appends typed `DrawRun` ranges in painter order,
   and items replay in recorded order through one loop (`replay/items.rs`). `RecordTarget::seal`
   consumes the mutable segment into a `SealedSegment`, and once the frame is recorded
-  `SegmentPool::join_runs` joins a run to the last of its kind where it meets no run between them,
-  in a segment early-Z has no batch for (`record/run_order.rs`, ADR-0488). A join waits for the end
-  of the recording because a list that faults cuts a sealed segment back to the runs it held where
-  the list began. Nested filters, opacity and advanced shapes carry
-  the same read-only boundary. Gradient tables and viewport uniforms are immutable per encoded
-  flush, and buffer-pool slots stay distinct until the frame's encoders are submitted or
-  discarded.
+  `SegmentPool::join_runs` joins each run with the last of its kind where one of the two meets no run
+  drawn between them (`record/run_order.rs`, ADR-0488), whatever clips their draws carry and
+  whichever pass draws them (ADR-0510). A join waits for the end of the recording because a list
+  that faults cuts a sealed segment back to the runs it held where the list began. Nested filters,
+  opacity and advanced shapes carry the same read-only boundary. Gradient tables and viewport
+  uniforms are immutable per encoded flush, and buffer-pool slots stay distinct until the frame's
+  encoders are submitted or discarded.
 - **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in the sealed order in
   one pass on one attachment; texture runs and portable destination-reading coverage end a pass.
   A tessellated run invalidates the quad state cache, so the next quad restores its inputs,
@@ -779,9 +779,10 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
   lean and opposite corners past each other both ways have no slot (`ClipSlot::placed`) and take a
   mask, which leaves nothing beside a clip squeezed to a line
-  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run of rectangles, circles or
-  glyphs that no rounded clip cuts takes the pipeline whose shader holds none, in the ordered pass
-  too (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
+  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). Rectangles, circles and glyphs that
+  no slot cuts take the pipeline whose shader holds none, in either pass, but for a small stretch of
+  them between draws with a slot (`replay/flush/clip_stretch.rs`,
+  `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
   drawn where its tiles cover every pixel the draws write (`contains_its_draws`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks

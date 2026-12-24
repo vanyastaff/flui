@@ -415,7 +415,7 @@ saturates at 0.05 px and a 0.1 px line draws five times its weight; flutter/flut
 
 Instanced shapes, analytic lines and glyphs keep computing coverage in the fragment shader, in a
 pass at either count. Their quads reach 1.5 device px past the shape
-(`shaders/rect_instanced.wgsl:103`, `FRINGE` in `replay/flush/early_z.rs`), where the analytic
+(`fringe_device` in `shaders/rect_instanced.wgsl` and `shaders/rect_rounded_z.wgsl`), where the analytic
 coverage is already 0. Every sample of a pixel whose coverage is above 0 lies inside the quad, so
 the sample mask is full there and an edge is not smoothed twice. Alpha-to-coverage stays off: it
 would quantise analytic coverage to five levels. An image quad computes no edge coverage, so in a
