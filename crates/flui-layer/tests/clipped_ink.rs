@@ -399,3 +399,43 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         "{beside} cases show ink beside the box, and {blurred} a blur"
     );
 }
+
+/// Ink without a bound beside a blur, under a clip: all that shows of the two is the clip, so a
+/// map that scales the axes apart above it adds nothing of the blur when the content goes.
+pub(crate) fn a_blur_beside_ink_without_a_bound_ends_at_the_clip() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let mut plain = Canvas::new();
+    plain.draw_paint(&Paint::fill(Color::RED));
+    let blur = MaskFilter::blur(BlurStyle::Normal, 30.0).expect("a positive sigma");
+    let ink = Rect::from_ltrb(10.0, 10.0, 90.0, 90.0);
+    let mut shadow = Canvas::new();
+    shadow.draw_rect(ink, &Paint::fill(Color::RED).with_mask_filter(blur));
+    let mut content = BoundaryContent::builder();
+    let above = Matrix4::translation(100.0, 200.0, 0.0) * Matrix4::scaling(1.0, 0.1, 1.0);
+    let clip = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
+    for (ordinal, effect) in (0..).zip([
+        Effect::from(TransformLayer::at_rest(above)),
+        Effect::from(ClipRectLayer::hard_edge(clip)),
+    ]) {
+        content.push_effect(effect, RenderId::new(2), ordinal);
+    }
+    for (owner, canvas) in (3..).zip([plain, shadow]) {
+        let version = writer.next_content_version().expect("a version");
+        let chunk = Chunk::new(RenderId::new(owner), 0, version, canvas.finish());
+        content.chunk(Arc::new(chunk));
+    }
+    content.pop_effect();
+    content.pop_effect();
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("two inks under a clip");
+    owner
+        .writer()
+        .push(publish(root, BoundaryContent::builder().finish()));
+    owner.apply(SURFACE).expect("they go");
+    let kept = DamageRect::try_covering(Rect::from_ltrb(100.0, 200.0, 200.0, 210.0), SURFACE.size)
+        .expect("finite")
+        .expect("on the surface");
+    assert_eq!(shown(owner.patch_damage()), [kept]);
+}

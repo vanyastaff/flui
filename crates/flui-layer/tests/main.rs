@@ -666,10 +666,7 @@ fn scene_bounds_follow_the_scene() {
                 "a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel",
                 b::a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel,
             ),
-            (
-                "magnifiers_past_f64_publish_no_reach",
-                b::magnifiers_past_f64_publish_no_reach,
-            ),
+            ("a_reach_past_f64_is_none", b::a_reach_past_f64_is_none),
             (
                 "a_patch_over_a_list_reads_only_what_it_has_to",
                 b::a_patch_over_a_list_reads_only_what_it_has_to,
@@ -794,6 +791,12 @@ fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
 #[test]
 fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
     clipped_ink::a_pixel_that_shows_ink_through_a_clip_is_never_lost();
+}
+
+/// A blur a clip cuts is spent there, beside ink that has no bound too (ADR-0517).
+#[test]
+fn a_blur_beside_ink_without_a_bound_ends_at_the_clip() {
+    clipped_ink::a_blur_beside_ink_without_a_bound_ends_at_the_clip();
 }
 
 /// A cull flattens each turn out of the plane as the renderer does (ADR-0437).

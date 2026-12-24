@@ -331,9 +331,9 @@ version before and after it:
   frame. The followers of a republished
   boundary pair with its old ones in one pass over each side's links (`follower_pairing_reads`).
 
-A subtree's footprint is its `subtree_bounds` mapped through the chain to the surface, grown by
-its kernel and rounded outward (ADR-0098 §6). A node's `subtree_bounds`, in its own space, covers
-its content's bounds and each child's `subtree_bounds` mapped through the child's placement and the
+A subtree's footprint is its stored bound (`NodeRecord::drawn`) mapped through the chain to the surface, grown by
+its kernel and rounded outward (ADR-0098 §6). A node's bound, in its own space, covers
+its content's bounds and each child's bound mapped through the child's placement and the
 effects above its slot. Its kernel is how far, in device pixels, the filters in the subtree spread
 past those bounds once mapped: the renderer takes a blur or morphology kernel in physical pixels
 whatever the transform, so a bound in the boundary's space, which a shrinking ancestor shrinks,
@@ -353,9 +353,9 @@ no later footprint. A track weighs for as long as the content holds it, settled 
 content, transform or children's bounds it changed, deepest first. Content that changed is folded
 over its effects and slots, O(entries). Where the content stands, the change of a child is taken on
 its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
-the child gave up: the parent's bound lies further out there, or one of the few entries next to its
-slot holds that side too, as the rows of a list do. Otherwise the parent is folded, and so it is when
-the child's kernel changed, when it begins or ends to blur or alone was blurred widest and draws in, when
+the child gave up, and blurs as wide where the child gave that up: the parent's bound lies further out
+there, or one of the few entries next to its slot holds it too, as the rows of a list do. Otherwise the
+parent is folded, and so it is when the child's kernel changed, when it begins or ends to blur, when
 a map that mixes the four sides, one that scales the axes apart where anything blurs, a filter or a
 clip that cuts the child away stands above its slot, and when half of the parent's effects and slots changed at once
 (`bounds_reads` counts the effects and slots read). A fold on each change would be exact and simple,

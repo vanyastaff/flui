@@ -230,6 +230,14 @@ impl Scope {
         }
     }
 
+    /// Whether `self`, the join of `before` and of scopes not read here, becomes the join of
+    /// those and `after` by joining `after` alone ([`Reach::can_replace`]): how far a blur
+    /// reaches is held as each side is, by another scope or by `after`.
+    pub(crate) fn can_replace(self, before: Self, after: Self) -> bool {
+        self.local.can_replace(before.local, after.local)
+            && (before.spread < self.spread || after.spread >= before.spread)
+    }
+
     /// What the boundary `child` draws in the space that slots it, from its
     /// stored bounds.
     fn slotted(child: &NodeRecord) -> Self {
@@ -400,11 +408,20 @@ impl Scope {
 /// away. A chain that bounds no distance keeps the clip whole.
 fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
     let clip = Reach::rect(clip);
-    let (Reach::Rect(ink), Reach::Rect(open)) = (content.local, clip) else {
-        return Scope {
-            local: clipped(content.local, clip),
-            ..content
-        };
+    let spent = |local| Scope {
+        local,
+        spread: 0.0,
+        ..content
+    };
+    let (ink, open) = match (content.local, clip) {
+        (Reach::Rect(ink), Reach::Rect(open)) => (ink, open),
+        (Reach::Unbounded, Reach::Rect(_)) if to.whole => return spent(clip),
+        (local, clip) => {
+            return Scope {
+                local: clipped(local, clip),
+                ..content
+            };
+        }
     };
     let upright = to.keeps_sides();
     if !to.whole {
@@ -417,11 +434,6 @@ fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
         };
         return Scope { local, ..content };
     }
-    let spent = |local| Scope {
-        local,
-        spread: 0.0,
-        ..content
-    };
     let Some(blur) = to.blur(content.spread) else {
         return spent(clip);
     };

@@ -259,8 +259,8 @@ boundary that drew far away once weighs on no later footprint. `BoundsRefit` (`s
 brings them up to date deepest node first. A content that changed is folded in one pass over its
 effects and slots (`bounds_reads`); where the content stands, a child's change is taken from the
 parent's bounds, the child and its nearest slots. The parent is folded instead when the child drew
-back from a side that neither the bound nor those slots show another part to hold, when its kernel
-changed, when it begins or ends to blur or alone was blurred widest and draws in, when a map that mixes
+back from a side, or its blur from the widest, that neither the bound nor those slots show another part
+to hold, when its kernel changed, when it begins or ends to blur, when a map that mixes
 the four sides, one that scales the axes apart
 where anything blurs, a filter, a clip that cuts it away or one that cuts a sharp child beside a
 blurred one stands above its slot, and when half the parent's effects and slots changed. A footprint

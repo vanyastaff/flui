@@ -463,8 +463,9 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
 }
 
 /// Magnifiers whose product is past what `f64` holds leave a boundary under them unbounded, and
-/// how far its blurs reach a number: no reach of theirs is one.
-pub(crate) fn magnifiers_past_f64_publish_no_reach() {
+/// how far its blurs reach a number: no reach of theirs is one. So does a scale that takes one
+/// row's blur past it, whether the row grew there or was published so.
+pub(crate) fn a_reach_past_f64_is_none() {
     let huge = ImageFilter::Transform {
         transform: ImageTransform::try_new(1e150, 0.0, 0.0, 1e150, 0.0, 0.0)
             .expect("a scale with a finite inverse"),
@@ -477,6 +478,18 @@ pub(crate) fn magnifiers_past_f64_publish_no_reach() {
         assert_eq!(list.bounds, Bounds::Unbounded, "blurred by {sigma}");
         assert_eq!(list.spread, 0.0, "blurred by {sigma}");
     }
+
+    let over = [Effect::from(TransformLayer::at_rest(Matrix4::scaling(
+        1e300, 1e300, 1.0,
+    )))];
+    let mut sigmas = [1e6, 1e7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut list = ListScene::blurring(&[ROW; 8], &over, &sigmas);
+    assert!(list.bounds().spread > 0.0, "{:?}", list.bounds());
+    sigmas[0] = 1e9;
+    list.reads_to_blur(0, ROW, 1e9);
+    let fresh = ListScene::blurring(&[ROW; 8], &over, &sigmas).bounds();
+    assert_eq!(list.bounds(), fresh);
+    assert_eq!((fresh.bounds, fresh.spread), (Bounds::Unbounded, 0.0));
 }
 
 /// A mirror about the block axis.
@@ -588,7 +601,7 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
         }
 
         // A shadow that grows frame by frame reads the root alone, and one that draws in while a
-        // row beside is blurred as wide reads nothing: only the widest leaves its list to be folded.
+        // row beside is blurred as wide reads that one: the widest alone leaves its list to be folded.
         let mut sigmas = vec![3.0; rows];
         sigmas[0] = 6.0;
         let mut list = ListScene::blurring(&shown, &[faded(1.0)], &sigmas);
@@ -598,8 +611,11 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             (rows / 2, 8.0, 1, "grows to the widest"),
             (rows / 2, 9.0, 1, "grows as the widest"),
             (1, 1.0, 0, "draws in beside the widest"),
-            (rows / 2, 5.0, entries + 1, "alone was the widest"),
+            (rows / 2, 5.0, 8 + entries + 1, "alone was the widest"),
             (1, 0.0, entries, "is blurred no more"),
+            (rows / 2 - 1, 6.0, 0, "grows as wide as the widest"),
+            (rows / 2, 6.0, 0, "grows as wide as the widest"),
+            (rows / 2, 5.0, 1, "draws in beside one blurred as wide"),
         ] {
             assert_eq!(
                 list.reads_to_blur(at, ROW, sigma),

@@ -105,9 +105,10 @@ upright scale, so there is nothing to pick between.
 - Bad, because one length cannot say along which axis a blur was stretched: one that a scale of
   `(10, 1)` in the node stretched, and a scale of `(0.1, 1)` above it undoes, is bounded as ten times
   as wide as it is drawn. The bound over-reports for as long as the two stand.
-- Neutral, because a child that begins or ends to blur, one that alone was blurred widest and draws in,
-  or one under a map that scales the axes apart beside any blur, has its parent folded, as one whose
-  kernel changed has. One whose blur grows, or changes under a wider one, is taken alone.
+- Neutral, because a child that begins or ends to blur, one whose blur draws in from the widest with no
+  slot beside it as wide, or one under a map that scales the axes apart beside any blur, has its parent
+  folded, as one whose kernel changed has. One whose blur grows, or changes under a wider one, is taken
+  alone.
 
 ### Confirmation
 

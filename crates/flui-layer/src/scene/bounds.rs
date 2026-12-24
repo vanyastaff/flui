@@ -156,9 +156,9 @@ impl BoundsRefit {
 /// neighbours; `None` where only a fold of its content can tell.
 ///
 /// Each side of a stored bound is the outermost of what the children and the
-/// chunks draw. It stands without a child that did not reach it, and it is
-/// the child's new side where the child reaches further than before. A child
-/// that held a side and drew back leaves it to the others: to a neighbour
+/// chunks draw, and how far it blurs is the widest of theirs. Either stands without a child that
+/// did not reach it, and is the child's where the child reaches further than before. A child
+/// that held one and drew back leaves it to the others: to a neighbour
 /// that reaches as far, as the rows of a list do ([`held_beside`]), or to one
 /// unread here. A child one of the steps above its slot does not take side by
 /// side ([`Scope::through_by_side`]) is left to the fold too.
@@ -196,14 +196,14 @@ fn grown(
         }
         let before = before.through_by_side(&links, held.spread)?;
         let after = after.through_by_side(&links, held.spread)?;
-        // The widest blur that draws in leaves it to a sibling unread here.
-        if after.spread < before.spread && before.spread >= held.spread {
+        // Where a map takes one past `f64` its blur goes with its bound, and its siblings' with it.
+        let anywhere = |scope: Scope| scope.local == Reach::Unbounded;
+        if anywhere(after) && !anywhere(before) {
             return None;
         }
-        if !held.local.can_replace(before.local, after.local)
+        if !held.can_replace(before, after)
             && !held_beside(new, node, slot, &links, reads, |beside| {
-                held.local
-                    .can_replace(before.local, after.local.union(beside))
+                held.can_replace(before, after.join(beside))
             })
         {
             return None;
@@ -226,14 +226,14 @@ fn held_beside<'v>(
     slot: EntryIndex,
     links: &Links<'v>,
     reads: &mut u64,
-    enough: impl Fn(Reach) -> bool,
+    enough: impl Fn(Scope) -> bool,
 ) -> bool {
     let record = next.record(node);
     let (content, widest_blur) = (record.content(), record.scope().spread);
     let (entries, structural) = (content.entries(), content.structural());
     let at = structural.partition_point(|&index| index < slot);
     let parent = entries[slot.get()].parent();
-    let mut beside = Reach::Nothing;
+    let mut beside = Scope::EMPTY;
     structural[..at]
         .iter()
         .rev()
@@ -261,7 +261,7 @@ fn held_beside<'v>(
             else {
                 return false;
             };
-            beside = beside.union(scope.local);
+            beside = beside.join(scope);
             enough(beside)
         })
 }
