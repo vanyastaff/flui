@@ -63,8 +63,8 @@ fn to<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("the answer is JSON")
 }
 
-fn refusal(code: ErrorCode, message: &str) -> Box<ErrorObject> {
-    Box::new(ErrorObject::new(code, message))
+fn refusal(code: ErrorCode, message: &str) -> ErrorObject {
+    ErrorObject::new(code, message)
 }
 
 fn window_id(id: u32) -> WindowId {
@@ -125,14 +125,16 @@ impl App {
         {
             return match how {
                 GivesOut::Ends | GivesOut::Closes => Ok(Reply::Close),
-                GivesOut::Hangs => Err(refusal(ErrorCode::Timeout, "the window took nothing")),
+                GivesOut::Hangs => {
+                    Err(refusal(ErrorCode::Timeout, "the window took nothing").into())
+                }
                 GivesOut::IsStuck => {
                     std::thread::sleep(Duration::from_millis(400));
-                    Err(refusal(ErrorCode::Busy, "nobody waits for this"))
+                    Err(refusal(ErrorCode::Busy, "nobody waits for this").into())
                 }
                 GivesOut::IsBusy => {
                     self.gives_out = None;
-                    Err(refusal(ErrorCode::Busy, "the tree is being written"))
+                    Err(refusal(ErrorCode::Busy, "the tree is being written").into())
                 }
             };
         }
@@ -144,7 +146,7 @@ impl App {
             _ if method == method::WindowSnapshot::NAME => {
                 if self.busy > 0 {
                     self.busy -= 1;
-                    return Err(refusal(ErrorCode::Busy, "the tree is being written"));
+                    return Err(refusal(ErrorCode::Busy, "the tree is being written").into());
                 }
                 if let Some((reads, _)) = &mut self.gives_out {
                     *reads -= 1;
@@ -195,7 +197,7 @@ impl App {
                 let window = params.pointer("/target/locator/window");
                 let (_, buttons) = self.window(window.unwrap_or(&to(&window_id(1))))?;
                 if !buttons.contains(&name) {
-                    return Err(refusal(ErrorCode::NotFound, "no such button"));
+                    return Err(refusal(ErrorCode::NotFound, "no such button").into());
                 }
                 self.pressed += 1;
                 let press = self.press;
@@ -399,7 +401,7 @@ fn an_app_that_is_busy_is_waited_for() {
     let slow: Press = |app, name| {
         app.busy = 2;
         (name == "slow")
-            .then(|| Reply::Error(*refusal(ErrorCode::Timeout, "no frame came for the input")))
+            .then(|| Reply::Error(refusal(ErrorCode::Timeout, "no frame came for the input")))
     };
     let explored = explore(&["slow", "quick"], slow);
     explored.assert_clean();
@@ -495,7 +497,7 @@ fn a_step_that_could_not_be_taken_is_kept_where_it_counts() {
     let press: Press = |app, name| {
         if name == "gone" {
             app.is_ready = true;
-            return Some(Reply::Error(*refusal(ErrorCode::NotFound, "it is gone")));
+            return Some(Reply::Error(refusal(ErrorCode::NotFound, "it is gone")));
         }
         if app.is_ready {
             app.failed(1);
@@ -525,7 +527,7 @@ fn a_failure_met_while_a_step_waits_in_vain_is_not_its_doing() {
     let press: Press = |app, name| {
         (name == "gone").then(|| {
             app.failed(1);
-            Reply::Error(*refusal(ErrorCode::NotFound, "it is gone"))
+            Reply::Error(refusal(ErrorCode::NotFound, "it is gone"))
         })
     };
     let explored = explore(&["gone", "well"], press);
@@ -607,7 +609,7 @@ fn what_the_steps_came_to_is_kept_when_they_fail_no_more() {
     let press: Press = |app, name| {
         if name == "gone" {
             app.is_ready = true;
-            return Some(Reply::Error(*refusal(ErrorCode::NotFound, "it is gone")));
+            return Some(Reply::Error(refusal(ErrorCode::NotFound, "it is gone")));
         }
         if app.is_ready {
             app.windows[0].1 = vec!["broken"];
