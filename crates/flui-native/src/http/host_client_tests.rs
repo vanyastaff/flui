@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use flui_platform::http::HttpUrl;
 use flui_platform::http::{
     HeaderName, HeaderValue, HttpClient, HttpError, HttpRequest, HttpResponse, Method,
 };
@@ -142,6 +144,38 @@ fn a_body_is_held_to_what_its_head_says() {
 
     let cut = fetch(&client, HttpRequest::get(server.url("/cut"))).map(|_| ());
     assert!(matches!(cut, Err(HttpError::Protocol { .. })), "{cut:?}");
+}
+
+/// A connection the server ends before any byte of an answer failed to
+/// connect: the cut above is a broken response only because its head came.
+/// Pinned where it ran, on `NSURLSession`; what WinHTTP and ureq answer has
+/// not been run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_connection_ended_before_an_answer_failed_to_connect() {
+    use std::io::BufRead as _;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener has an address");
+    // Every connection, a retry's too, is read to the end of its request's
+    // head and ended unanswered.
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = std::io::BufReader::new(stream);
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                if !matches!(reader.read_until(b'\n', &mut head), Ok(read) if read > 0) {
+                    break;
+                }
+            }
+        }
+    });
+    let url = HttpUrl::try_new(&format!("http://{address}/")).expect("an address");
+    let ended = fetch(&HostClient::new(), HttpRequest::get(url)).map(|_| ());
+    assert!(matches!(ended, Err(HttpError::Connect { .. })), "{ended:?}");
 }
 
 /// A redirect is followed by [`HttpRequest::follow`], not by the stack: a
