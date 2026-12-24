@@ -10,6 +10,7 @@ use flui_painting::{
     paint::Shader,
     styling::{Color, ColorRamp, ColorStop, GradientAlpha, GradientColorSpace, linear_to_srgb},
 };
+use glam::{Mat3A, Vec3A, Vec4};
 use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
 
@@ -331,9 +332,10 @@ fn hash_of(ramp: &ColorRamp) -> u64 {
 }
 
 /// `points`, two in an entry, the last one twice where they are odd.
-fn pairs(points: &[[f32; 4]]) -> Arc<[GradientStop]> {
-    let pair =
-        |pair: &[[f32; 4]]| GradientStop::of_points([pair[0], *pair.last().unwrap_or(&pair[0])]);
+fn pairs(points: &[Vec4]) -> Arc<[GradientStop]> {
+    let pair = |pair: &[Vec4]| {
+        GradientStop::of_points([pair[0], *pair.last().unwrap_or(&pair[0])].map(<[f32; 4]>::from))
+    };
     points.chunks(2).map(pair).collect()
 }
 
@@ -343,14 +345,14 @@ fn pairs(points: &[[f32; 4]]) -> Arc<[GradientStop]> {
 /// curve, but a ramp may cross its chord there: light from below zero to as far above it does.
 ///
 /// `None` where that takes more, as it does a hard edge.
-fn lay_points(ramp: &ColorRamp, most: u32) -> Option<Vec<[f32; 4]>> {
+fn lay_points(ramp: &ColorRamp, most: u32) -> Option<Vec<Vec4>> {
     let mut steps = steps_onto_stops(ramp, most)?;
     let sampler = Sampler::new(ramp);
     let at = |index: u32, steps: u32| sampler.point(f64::from(index) / f64::from(steps));
     // The colours halfway between the points of so many steps.
     let halves = |steps: u32| (0..steps).map(move |step| at(2 * step + 1, 2 * steps));
-    let mut points: Vec<[f32; 4]> = (0..=steps).map(|index| at(index, steps)).collect();
-    let mut middles: Vec<[f32; 4]> = halves(steps).collect();
+    let mut points: Vec<Vec4> = (0..=steps).map(|index| at(index, steps)).collect();
+    let mut middles: Vec<Vec4> = halves(steps).collect();
     loop {
         let mut off = furthest_off(&points, &middles);
         let mut quarters = Vec::new();
@@ -400,23 +402,18 @@ fn steps_onto_stops(ramp: &ColorRamp, most: u32) -> Option<u32> {
 
 /// How far the mixes of `points` are from the colours `between` them, as many of those in each step
 /// and each in the middle of an even share of it, in the channel that is furthest.
-fn furthest_off(points: &[[f32; 4]], between: &[[f32; 4]]) -> f32 {
-    let weighed =
-        |[red, green, blue, alpha]: [f32; 4]| [red * alpha, green * alpha, blue * alpha, alpha];
+fn furthest_off(points: &[Vec4], between: &[Vec4]) -> f32 {
+    let weighed = |color: Vec4| color * Vec4::splat(color.w).with_w(1.0);
     let each = between.len() / (points.len() - 1);
-    let mut furthest = 0.0_f32;
+    let mut furthest = Vec4::ZERO;
     for (around, between) in points.windows(2).zip(between.chunks_exact(each)) {
         for (place, color) in between.iter().enumerate() {
             let share = (2 * place + 1) as f32 / (2 * each) as f32;
-            let mixed: [f32; 4] = std::array::from_fn(|channel| {
-                around[0][channel] + (around[1][channel] - around[0][channel]) * share
-            });
-            for (mixed, color) in weighed(mixed).into_iter().zip(weighed(*color)) {
-                furthest = furthest.max((mixed - color).abs());
-            }
+            let mixed = around[0].lerp(around[1], share);
+            furthest = furthest.max((weighed(mixed) - weighed(*color)).abs());
         }
     }
-    furthest
+    furthest.max_element()
 }
 
 /// A ramp ready to be asked for many of its colours, each what [`ColorRamp::color_at`] answers in
@@ -424,12 +421,14 @@ fn furthest_off(points: &[[f32; 4]], between: &[[f32; 4]]) -> f32 {
 struct Sampler<'a> {
     ramp: &'a ColorRamp,
     /// The colour of each stop as the ramp blends it, and as it is.
-    stops: SmallVec<[[[f32; 4]; 2]; 8]>,
+    stops: SmallVec<[[Vec4; 2]; 8]>,
 }
 
 impl<'a> Sampler<'a> {
     fn new(ramp: &'a ColorRamp) -> Self {
-        let both = |stop: &ColorStop| [ramp.encoded(stop.color), stop.color.to_rgba_f32_array()];
+        let both = |stop: &ColorStop| {
+            [ramp.encoded(stop.color), stop.color.to_rgba_f32_array()].map(Vec4::from)
+        };
         Self {
             ramp,
             stops: ramp.stops().iter().map(both).collect(),
@@ -440,20 +439,20 @@ impl<'a> Sampler<'a> {
     ///
     /// Where a premultiplied ramp has no alpha there is no colour to divide out, and the shader
     /// mixes one all the same: it is the one the ramp fades to there.
-    fn point(&self, at: f64) -> [f32; 4] {
+    fn point(&self, at: f64) -> Vec4 {
         /// Nearer than any two points.
         const BESIDE: f64 = 1.0 / 65536.0;
 
         let color = self.color(at);
-        if color[3] > 0.0 || self.ramp.alpha() == GradientAlpha::Straight {
+        if color.w > 0.0 || self.ramp.alpha() == GradientAlpha::Straight {
             return color;
         }
         let beside = [at - BESIDE, at + BESIDE].map(|beside| self.color(beside));
-        let [red, green, blue, _] = *beside.iter().find(|color| color[3] > 0.0).unwrap_or(&color);
-        [red, green, blue, 0.0]
+        let fades_to = *beside.iter().find(|color| color.w > 0.0).unwrap_or(&color);
+        fades_to.with_w(0.0)
     }
 
-    fn color(&self, at: f64) -> [f32; 4] {
+    fn color(&self, at: f64) -> Vec4 {
         let places = self.ramp.stops();
         let after = places.partition_point(|stop| stop.at <= at);
         let Some(before) = after.checked_sub(1) else {
@@ -467,42 +466,64 @@ impl<'a> Sampler<'a> {
         if share == 0.0 {
             return from_color;
         }
-        let mixed: [f32; 4] =
-            std::array::from_fn(|channel| from[channel] + (to[channel] - from[channel]) * share);
-        let decoded = decode(self.ramp, mixed);
-        std::array::from_fn(|channel| {
-            let (low, high) = (from_color[channel], to_color[channel]);
-            decoded[channel].clamp(low.min(high).min(0.0), low.max(high).max(1.0))
-        })
+        let low = from_color.min(*to_color).min(Vec4::ZERO);
+        let high = from_color.max(*to_color).max(Vec4::ONE);
+        decode(self.ramp, from.lerp(*to, share)).clamp(low, high)
     }
 }
 
 /// A colour `ramp` encodes as `mixed` in straight sRGB, as `decodeGradientColor` of `stops.wgsl`
 /// decodes it.
-fn decode(ramp: &ColorRamp, mixed: [f32; 4]) -> [f32; 4] {
-    let [first, second, third, alpha] = mixed;
-    let weight = match ramp.alpha() {
-        GradientAlpha::Premultiplied if alpha > 0.0 => alpha.recip(),
-        GradientAlpha::Premultiplied | GradientAlpha::Straight => 1.0,
-    };
-    let [first, second, third] = [first * weight, second * weight, third * weight];
-    let [red, green, blue] = match ramp.color_space() {
-        GradientColorSpace::Srgb => [first, second, third],
-        GradientColorSpace::LinearSrgb => [first, second, third].map(linear_to_srgb),
+fn decode(ramp: &ColorRamp, mixed: Vec4) -> Vec4 {
+    const TO_CONES: Mat3A = Mat3A::from_cols(
+        Vec3A::ONE,
+        Vec3A::new(0.396_337_78, -0.105_561_346, -0.089_484_18),
+        Vec3A::new(0.215_803_76, -0.063_854_17, -1.291_485_5),
+    );
+    const TO_LIGHT: Mat3A = Mat3A::from_cols(
+        Vec3A::new(4.076_741_7, -1.268_438, -0.004_196_086_3),
+        Vec3A::new(-3.307_711_6, 2.609_757_4, -0.703_418_6),
+        Vec3A::new(0.230_969_94, -0.341_319_38, 1.707_614_7),
+    );
+
+    let alpha = mixed.w;
+    let mut color = Vec3A::from_vec4(mixed);
+    if ramp.alpha() == GradientAlpha::Premultiplied && alpha > 0.0 {
+        color /= alpha;
+    }
+    let color = match ramp.color_space() {
+        GradientColorSpace::Srgb => color,
+        GradientColorSpace::LinearSrgb => srgb_of_light(color),
         GradientColorSpace::Oklab => {
-            let cube = |a: f32, b: f32| (first + a * second + b * third).powi(3);
-            let long = cube(0.396_337_78, 0.215_803_76);
-            let medium = cube(-0.105_561_346, -0.063_854_17);
-            let short = cube(-0.089_484_18, -1.291_485_5);
-            [
-                4.076_741_7 * long - 3.307_711_6 * medium + 0.230_969_94 * short,
-                -1.268_438 * long + 2.609_757_4 * medium - 0.341_319_38 * short,
-                -0.004_196_086_3 * long - 0.703_418_6 * medium + 1.707_614_7 * short,
-            ]
-            .map(linear_to_srgb)
+            let cones = TO_CONES * color;
+            srgb_of_light(TO_LIGHT * (cones * cones * cones))
         }
     };
-    [red, green, blue, alpha]
+    color.extend(alpha)
+}
+
+/// [`linear_to_srgb`] of three channels at once. Up to 1 the power is a polynomial in the fourth
+/// root of a channel, off by 1e-5 at most: three calls of `powf` cost as much as the rest of a
+/// point.
+fn srgb_of_light(light: Vec3A) -> Vec3A {
+    let magnitude = light.abs();
+    if magnitude.max_element() > 1.0 {
+        return light.map(linear_to_srgb);
+    }
+    let root = magnitude.sqrt().sqrt();
+    let curve = [
+        0.272_752_26,
+        -0.557_555_7,
+        1.244_213_9,
+        0.164_974,
+        -0.061_629_705,
+    ]
+    .into_iter()
+    .fold(Vec3A::splat(-0.062_758_99), |sum, factor| {
+        sum * root + factor
+    });
+    let straight = magnitude.cmple(Vec3A::splat(0.003_130_8));
+    Vec3A::select(straight, 12.92 * magnitude, curve).copysign(light)
 }
 
 #[cfg(test)]
@@ -524,17 +545,17 @@ mod tests {
     }
 
     /// The mix of `points` at `at`, as `mixGradientPoints` makes it.
-    fn mix(points: &[[f32; 4]], at: f64) -> [f32; 4] {
+    fn mix(points: &[Vec4], at: f64) -> [f32; 4] {
         let steps = points.len() - 1;
         let place = at * steps as f64;
         let before = (place as usize).min(steps - 1);
         let share = (place - before as f64) as f32;
         let (from, to) = (points[before], points[before + 1]);
-        std::array::from_fn(|channel| from[channel] + (to[channel] - from[channel]) * share)
+        from.lerp(to, share).to_array()
     }
 
     /// How far the mixes of `points` are from `ramp`, weighed by alpha, at 4001 places.
-    fn furthest(ramp: &ColorRamp, points: &[[f32; 4]]) -> f32 {
+    fn furthest(ramp: &ColorRamp, points: &[Vec4]) -> f32 {
         let weighed =
             |[red, green, blue, alpha]: [f32; 4]| [red * alpha, green * alpha, blue * alpha, alpha];
         let at = (0..=4000).map(|place| f64::from(place) / 4000.0);
@@ -544,6 +565,16 @@ mod tests {
             std::array::from_fn::<f32, 4, _>(|channel| (mixed[channel] - exact[channel]).abs())
         })
         .fold(0.0, f32::max)
+    }
+
+    /// The channels of light are encoded as one at a time is, from below zero to above one.
+    #[test]
+    fn light_is_encoded_by_three() {
+        for step in -5000..=5000_i16 {
+            let light = Vec3A::new(0.5, 1.2, -0.03) * (f32::from(step) / 5000.0);
+            let off = srgb_of_light(light) - light.map(linear_to_srgb);
+            assert!(off.abs().max_element() < 1.2e-5, "{light}: {off}");
+        }
     }
 
     /// Each ramp has as few points as follow it to a quarter of a step of eight bits, whatever
