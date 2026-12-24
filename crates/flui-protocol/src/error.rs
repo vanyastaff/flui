@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 
 use crate::act::{ActionabilityCheck, Effect};
+use crate::arguments::WrongArguments;
 use crate::version::ProtocolVersion;
 
 vocabulary! {
@@ -260,6 +261,12 @@ pub struct ErrorFields {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub client: Option<ProtocolVersion>,
+    /// For `invalid_argument` of an action's `arguments`, each wrong one and what the action takes now.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub arguments: Option<WrongArguments>,
 }
 
 impl ErrorObject {
@@ -280,6 +287,7 @@ impl ErrorObject {
             capability: None,
             app: None,
             client: None,
+            arguments: None,
         }))
     }
 
@@ -301,6 +309,14 @@ impl ErrorObject {
         let mut error = Self::new(ErrorCode::NotActionable, message);
         error.failed = Some(failed);
         error.covered_by = covered_by;
+        error
+    }
+
+    /// `invalid_argument`: the action takes other values than the `arguments` it was given.
+    #[must_use]
+    pub fn wrong_arguments(arguments: WrongArguments) -> Self {
+        let mut error = Self::new(ErrorCode::InvalidArgument, arguments.to_string());
+        error.arguments = Some(arguments);
         error
     }
 
