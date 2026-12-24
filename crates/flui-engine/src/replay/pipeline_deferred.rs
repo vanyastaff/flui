@@ -626,6 +626,42 @@ mod tests {
         }
     }
 
+    /// The list names the pipeline of an image under each mode drawn in place, unfiltered and
+    /// filtered, once: a frame that draws one after the warm-up builds nothing.
+    ///
+    /// Red-check: leave `BlendKey::Weighted` out of the composites of the list.
+    #[test]
+    fn an_image_under_a_mode_drawn_in_place_finds_its_pipeline_listed() {
+        for features in DEVICES {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
+            let every = every_entry(&device);
+            let listed: FxHashSet<_> = every.iter().map(|which| format!("{which:?}")).collect();
+            assert_eq!(
+                listed.len(),
+                every.len(),
+                "{features:?}: one is listed twice"
+            );
+            let mut set = support::pipeline_set(&device, FORMAT);
+            let _ = find_all(&mut set, &device, every);
+            let sources = BlendSources::of(&device);
+            for &mode in flui_painting::testing::EVERY_BLEND_MODE {
+                if !sources.draws_in_place(mode) {
+                    continue;
+                }
+                for route in [TexelRoute::Sampled, TexelRoute::Walked] {
+                    let blend = BlendKey::of_mode(mode, sources);
+                    let of_pass = |pass| DeferredPipeline::composite(blend, route, pass);
+                    let asked = PASSES
+                        .map(of_pass)
+                        .into_iter()
+                        .chain([DeferredPipeline::FilteredComposite(blend, route)]);
+                    let built = find_all(&mut set, &device, asked);
+                    assert_eq!(built, 0, "{features:?} {mode:?} {route:?}");
+                }
+            }
+        }
+    }
+
     /// The list a one-source device that isolates and filters builds beside the likely ones
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`

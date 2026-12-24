@@ -12,6 +12,8 @@
     only: it is the weight of what is under the draw, not `coverage * (1 - k * alpha)`.
   - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md) §4 for the modes a
     fill is drawn as tiles under only.
+  - [ADR-0115](ADR-0115-image-source-affine-paint-boundary.md) for the
+    modes an image isolates and those the portable compositor mixes only.
 - **Revised:** 2026-12-24: §2 and §3 take in images and layers, whose shaders have the second source too.
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the portable compositor, which keeps coverage
   apart where a blend state cannot); [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §6
@@ -161,6 +163,9 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - Good, because a path under `Multiply` or a Porter-Duff mode is covered by area at one sample on a device with two sources.
 - Bad, because `DstOver` and `Xor`, which had a state of one source, run a fragment stage that chooses by the mode and a
   blender with two sources.
+- Bad, because a layer whose composite nothing cuts, under a mode one source draws exactly (`Src`, `DstIn`), is blended by
+  two: 24 of them cost 11% more on a UHD 770 and 3% more on an RTX 3070 Ti. Under `Multiply` 24
+  layers cost 13% more than with a copy each on the UHD, and 15% less on the RTX.
 - Good, because an image under `Multiply` draws in the pass of its neighbours, a layer under it is composited with no copy
   and through its clip's slot, and both draw onto a target that is only a view.
 - Bad, because a fill by an image shader or a program under `Multiply` keeps the copy: a program's module is validated once
@@ -204,6 +209,10 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
   | 8 sheets of the whole window, `SrcAtop` | 772, 140 | 12981, 2946 | 8, 1 |
   | 8 sheets, `Screen` | 932, 140 | 16610, 2945 | 17, 1 |
   | 8 sheets, `Multiply` | 920, 263 | 16691, 8237 | 17, 1 |
+  | 24 images, `Multiply` | 474, 59 | 6432, 1896 | 49, 1 |
+  | 24 images in a rounded clip each, `Multiply` | 483, 63 | 6653, 2138 | 49, 1 |
+  | 192 icons, `Multiply` | 3299, 35 | 15733, 1326 | 385, 1 |
+  | 24 layers, `Multiply` | 460, 389 | 5259, 5982 | 49, 49 |
 
   A sheet under `Screen` costs 0.53 and 0.56 times one under `SrcOver` (265 and 5259), which the shader of rounded boxes
   draws. Two blend sources cost a sheet 1.9 times what one does on the RTX and 2.8 times on the UHD. By option 3 the sheets

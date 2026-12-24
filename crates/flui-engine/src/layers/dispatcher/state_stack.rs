@@ -206,7 +206,7 @@ impl LayerDispatcher<'_> {
     ) {
         self.flush_active_transform();
         // Propagate the explicit blend mode into the saveLayer paint so the
-        // compositor reads it from `paint.blend_mode`: an advanced mode takes
+        // compositor reads it from `paint.blend_mode`: a mode no blend state has takes
         // the dst-read path, and any other mode composites the layer's whole
         // region (the clip, as the layer is unbounded) with its own factors.
         let paint = Paint::fill(Color::WHITE.with_opacity(f64::from(alpha))).with_blend_mode(blend);
