@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Superseded-by:**
   - [ADR-0467](ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md)
-    for §1's `ProgramDraws` fields and per-program twelve-pipeline cap only: `ProgramDraws` and
+    for §1's `ProgramDraws` fields only: `ProgramDraws` and
     `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`).
   - [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
     for §1's `ProgramDraws` mesh form and §6's deferred list and pipeline count only:

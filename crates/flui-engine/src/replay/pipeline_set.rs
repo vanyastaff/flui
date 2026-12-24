@@ -92,13 +92,6 @@ pub(crate) struct PipelineSet {
     clip_mask: ClipMaskPipeline,
 }
 
-/// Whether `device` binds what a fragment program or an image shader draws
-/// with: three bind groups, and three uniform buffers in one stage.
-pub(crate) fn draws_fragment_programs(device: &wgpu::Device) -> bool {
-    let limits = device.limits();
-    limits.max_bind_groups >= 3 && limits.max_uniform_buffers_per_shader_stage >= 3
-}
-
 impl PipelineSet {
     /// The set for `surface_format`, with its layouts and no pipeline yet.
     /// `programs` lists what the context's application registered.
@@ -418,27 +411,27 @@ impl PipelineSet {
     }
 
     /// The image-shader and fragment-program pipelines with the device a
-    /// frame finds one through, or `None` where the device's limits rule
-    /// them out.
+    /// frame finds one through. They bind no more than a shape under a slot does, three groups
+    /// and two uniform buffers a stage, so every device that draws at all has them.
     pub(crate) fn fragment_programs_on<'a>(
         &'a mut self,
         device: &'a wgpu::Device,
-    ) -> Option<(PipelineDevice<'a>, &'a mut FragmentProgramPipelines)> {
+    ) -> (PipelineDevice<'a>, &'a mut FragmentProgramPipelines) {
         let gpu = self.source.on_frame(device, &self.demanded);
-        if self.fragment_programs.is_none() && draws_fragment_programs(device) {
-            self.fragment_programs = Some(FragmentProgramPipelines::new(
+        let pipelines = self.fragment_programs.get_or_insert_with(|| {
+            FragmentProgramPipelines::new(
                 gpu,
                 self.surface_format,
                 self.shapes[0].viewport_bind_group_layout(),
                 &self.programs,
-            ));
-        }
-        Some((gpu, self.fragment_programs.as_mut()?))
+            )
+        });
+        (gpu, pipelines)
     }
 
     /// Finds the pipeline a registered program asks for under `key`; nothing
-    /// where no registration asks for it, or the device binds no program or
-    /// cannot keep the coverage of one apart.
+    /// where no registration asks for it, or the device cannot keep the
+    /// coverage of one apart.
     pub(crate) fn find_registered_program(
         &mut self,
         device: &wgpu::Device,
@@ -450,9 +443,8 @@ impl PipelineSet {
         {
             return;
         }
-        if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-            let _held = programs.find_registered(gpu, key);
-        }
+        let (gpu, programs) = self.fragment_programs_on(device);
+        let _held = programs.find_registered(gpu, key);
     }
 
     /// Lets go of the pipelines the registered programs ask for no more

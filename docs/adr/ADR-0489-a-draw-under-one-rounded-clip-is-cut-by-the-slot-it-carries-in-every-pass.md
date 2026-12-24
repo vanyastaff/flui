@@ -177,10 +177,11 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
 - Bad, because the composite of a group that reads its destination, for its blend or for the sake of
   its coverage, still takes a mask under a slot's shape, and so does a backdrop turned under another
   clip, whose own box is a second shape.
-- Bad, because every pixel of a clipped draw asks for the shape, a pixel deep inside it too. On an
-  Intel UHD 770 the 24 shadowed cards of one rounded clip take 5 to 15 % longer on the GPU than under a mask
-  (2.23 ms for 1.94 at 1920 by 1080), and on an Apple M1 up to 7 %, where the frame, a pass and a mask shorter, is 16
-  to 44 % faster. An RTX 3070 Ti takes the same.
+- Bad, because every pixel of a clipped draw asks for the shape, one deep inside it too. At 1920 by
+  1080 three frames, each of 24 shadowed cards under one rounded clip, take 5, 12 and 15 % longer on an
+  Intel UHD 770 than under a mask (the last 2.23 ms for 1.94); on an Apple M1 one of the three takes 7 %
+  longer. The frame with its processor time is 9 % longer on the first for that last one, 16 to 44 % shorter on the
+  second, and shorter on an RTX 3070 Ti, whose GPU takes as long as before.
 
 ### Confirmation
 

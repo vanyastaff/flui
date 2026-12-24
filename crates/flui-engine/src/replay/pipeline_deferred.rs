@@ -315,29 +315,27 @@ impl DeferredPipeline {
                 list.push(Self::FilteredComposite(mode, TexelRoute::Sampled));
             }
         }
-        if crate::replay::pipeline_set::draws_fragment_programs(device) {
-            for (geometry, stroke_depth) in [
-                (ShaderGeometryKind::Quad, StrokeDepth::Absent),
-                (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
-                (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
-                (ShaderGeometryKind::Mesh, StrokeDepth::Present),
-            ] {
-                let mut outputs = SmallVec::<[FillOutput; 16]>::new();
-                for output in PORTER_DUFF_MODES
-                    .into_iter()
-                    .flat_map(|mode| FillOutput::all_of(mode, geometry))
-                {
-                    let drawn = can_isolate || output != FillOutput::Isolated;
-                    if drawn && !outputs.contains(&output) {
-                        outputs.push(output);
-                    }
+        for (geometry, stroke_depth) in [
+            (ShaderGeometryKind::Quad, StrokeDepth::Absent),
+            (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
+            (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
+            (ShaderGeometryKind::Mesh, StrokeDepth::Present),
+        ] {
+            let mut outputs = SmallVec::<[FillOutput; 16]>::new();
+            for output in PORTER_DUFF_MODES
+                .into_iter()
+                .flat_map(|mode| FillOutput::all_of(mode, geometry))
+            {
+                let drawn = can_isolate || output != FillOutput::Isolated;
+                if drawn && !outputs.contains(&output) {
+                    outputs.push(output);
                 }
-                list.extend(outputs.into_iter().map(|output| Self::ImageShader {
-                    output,
-                    geometry,
-                    stroke_depth,
-                }));
             }
+            list.extend(outputs.into_iter().map(|output| Self::ImageShader {
+                output,
+                geometry,
+                stroke_depth,
+            }));
         }
         list.extend(PASSES.map(|(samples, stroke_depth)| Self::ExternalYuv(samples, stroke_depth)));
         list.push(Self::Scene3d);
@@ -460,9 +458,8 @@ impl PipelineSet {
                 geometry,
                 stroke_depth,
             } => {
-                if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-                    _ = programs.image_shader(gpu, output, geometry, stroke_depth);
-                }
+                let (gpu, programs) = self.fragment_programs_on(device);
+                _ = programs.image_shader(gpu, output, geometry, stroke_depth);
             }
             DeferredPipeline::BackgroundClear => _ = self.background_clear(device),
             DeferredPipeline::ClipMasks => _ = self.clip_mask().find(self.frame_device(device)),

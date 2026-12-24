@@ -271,8 +271,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         1.0,
         abs_sweep >= tau,
     );
-    // The clip takes derivatives too, so it is resolved here, before the
-    // first discard; with a coverage mask bound it returns the mask.
+    // With a coverage mask bound this returns the mask.
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 
     // Discard pixels fully outside the circle (fringe expansion safety) or

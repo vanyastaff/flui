@@ -178,20 +178,13 @@ pub(crate) fn apply_program_filter(
     input: FilterFrame,
     output: FilterFrame,
     target: &PassTarget,
-    fragment_programs: Option<(PipelineDevice<'_>, &mut FragmentProgramPipelines)>,
+    (gpu_dev, frag_pipes): (PipelineDevice<'_>, &mut FragmentProgramPipelines),
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::device::encoder::FrameEncoder,
     viewport_bind_group: &wgpu::BindGroup,
 ) -> bool {
     let Some(slots) = resolve_program_slots(&pass.shader, resources) else {
-        return false;
-    };
-    let Some((gpu_dev, frag_pipes)) = fragment_programs else {
-        tracing::warn!(
-            program = pass.shader.program().label(),
-            "fragment program filter pipelines unavailable for target format"
-        );
         return false;
     };
     let d2n = pass.device_to_node.to_cols_array();

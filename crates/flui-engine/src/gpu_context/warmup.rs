@@ -350,20 +350,13 @@ impl GpuContext {
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
-    /// when `naga` rejects the program, or the device binds no fragment
-    /// program, and
+    /// when `naga` rejects the program, and
     /// [`Error::RegisteredProgramLimit`](crate::error::Error::RegisteredProgramLimit)
     /// when the context keeps [`crate::MAX_REGISTERED_PROGRAMS`] other
     /// programs; nothing is registered then.
     pub fn register_fragment_program(&mut self, draws: ProgramDraws) -> Result<()> {
         let program = draws.program();
         crate::pipelines::fragment_program::validate_program(program)?;
-        if !crate::replay::pipeline_set::draws_fragment_programs(self.domain.device()) {
-            return Err(crate::error::Error::InvalidFragmentShader {
-                label: program.label().to_owned(),
-                reason: "the device binds no fragment program".to_owned(),
-            });
-        }
         self.programs.register(draws)?;
         self.follow_registrations();
         self.order_programs();

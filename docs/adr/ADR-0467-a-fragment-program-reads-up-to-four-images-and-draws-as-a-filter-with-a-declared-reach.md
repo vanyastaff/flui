@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Revised:** 2026-12-24: §1 gives the textures of a program and its uniform block a group each (ADR-0524).
 - **Supersedes:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
-  §1 for `ProgramDraws`' fields and per-program twelve-pipeline cap only: `ProgramDraws` and
+  §1 for `ProgramDraws`' fields only: `ProgramDraws` and
   `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`)
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (§1, a program registered and built off the frame: its `ProgramDraws` gains the program's use),

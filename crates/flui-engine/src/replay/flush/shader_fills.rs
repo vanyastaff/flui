@@ -23,15 +23,14 @@ use crate::{
     device::{
         RenderTarget,
         domain::PreparedCost,
-        pipeline_device::PipelineDevice,
         samples::{PassDepth, SingleCoverage, StrokeDepth},
     },
     error::{Error, Result},
     filters::program::{program_textures, resolve_program_slots},
     pipelines::{
         fragment_program::{
-            FillOutput, FragmentProgramHostUniforms, FragmentProgramPipelines, ImageShaderFlags,
-            ImageShaderUniforms, ProgramGeometry, ProgramUse, tile_code,
+            FillOutput, FragmentProgramHostUniforms, ImageShaderFlags, ImageShaderUniforms,
+            ProgramGeometry, ProgramUse, tile_code,
         },
         samplers::Tiling,
         textures::texture_bind_group,
@@ -98,35 +97,17 @@ pub(super) fn draws_over_a_region(fill: &ShaderFill) -> bool {
     keeps_coverage_apart(fill) || fill.blend.is_advanced()
 }
 
-/// The pipelines of fills of the format `pipelines` draws.
-///
-/// # Errors
-/// [`Error::InvalidFragmentShader`] where the device has none
-/// (`pipeline_set::draws_fragment_programs`).
-fn fill_pipelines<'p>(
-    pipelines: &'p mut PipelineSet,
-    device: &'p wgpu::Device,
-) -> Result<(PipelineDevice<'p>, &'p mut FragmentProgramPipelines)> {
-    pipelines
-        .fragment_programs_on(device)
-        .ok_or_else(|| Error::InvalidFragmentShader {
-            label: "fragment_program".to_owned(),
-            reason: "fragment program pipelines unavailable for target format".to_owned(),
-        })
-}
-
 /// The pipeline that draws `fill` in a pass of `stroke_depth`.
 ///
 /// # Errors
-/// [`Error::InvalidFragmentShader`] where the device has no pipelines of fills, or refuses the
-/// program of this one.
+/// [`Error::InvalidFragmentShader`] where the device refuses the program of the fill.
 fn pipeline_of<'p>(
     pipelines: &'p mut PipelineSet,
     device: &'p wgpu::Device,
     fill: &ShaderFill,
     stroke_depth: StrokeDepth,
 ) -> Result<&'p wgpu::RenderPipeline> {
-    let (gpu, pipelines) = fill_pipelines(pipelines, device)?;
+    let (gpu, pipelines) = pipelines.fragment_programs_on(device);
     let (output, geometry) = (output_of(fill), fill.geometry.kind());
     let (program, program_use) = match &fill.paint {
         ShaderFillPaint::Image(_) => {
@@ -214,7 +195,7 @@ impl GpuReplay {
             ctx.resources.record_shader_image_missing();
             return Ok(None);
         };
-        let (_, pipelines) = fill_pipelines(ctx.pipelines, ctx.device)?;
+        let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
 
         let (inv_row0, inv_row1) = invert_3x3_affine(shader.transform);
         let [x, y] = fill.translate;
@@ -295,7 +276,7 @@ impl GpuReplay {
         let Some(images) = resolve_program_slots(shader, ctx.resources) else {
             return Ok(None);
         };
-        let (_, pipelines) = fill_pipelines(ctx.pipelines, ctx.device)?;
+        let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
 
         let used = match (fill.is_mask(), &fill.geometry) {
             (true, _) => FragmentProgramHostUniforms::FOR_MASK,
