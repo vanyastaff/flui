@@ -7,7 +7,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{Layer, LayerTree, OpacityLayer, PictureLayer, Scene, TransformLayer};
 use flui_painting::{
     Canvas,
-    paint::{Clip, Paint, Path, PathFillType},
+    paint::{Clip, Paint, Path, PathFillType, Shader, TileMode},
     styling::Color,
 };
 
@@ -238,6 +238,56 @@ fn a_shape_is_kept_on_the_gpu_from_sixteen_vertices_on() {
                 on_gpu, expected,
                 "{copies} of {corners} corners, frame {frame}"
             );
+        }
+    }
+}
+
+/// The copies of a shape are counted together though something drawn between
+/// them keeps them in two draws, and one of them in a gradient, which only a
+/// mesh on the GPU can show, has them all there from the first frame.
+#[test]
+fn copies_apart_are_counted_together() {
+    let shape = polygon(
+        &[(4.0, 4.0), (28.0, 6.0), (30.0, 28.0), (12.0, 22.0)],
+        PathFillType::NonZero,
+    );
+    let wide = polygon(
+        &[(0.0, 0.0), (120.0, 0.0), (120.0, 100.0), (0.0, 100.0)],
+        PathFillType::NonZero,
+    );
+    let gradient = Shader::linear_gradient(
+        Offset::new(4.0, 4.0),
+        Offset::new(30.0, 28.0),
+        [Color::RED, Color::BLUE],
+        TileMode::Clamp,
+    );
+    let plain = Paint::fill(Color::WHITE);
+    let shaded = Paint::fill(Color::WHITE).with_shader(gradient);
+    for (what, paints, kept) in [
+        ("four copies", [&plain; 4], [0, 1]),
+        (
+            "a gradient first",
+            [&shaded, &plain, &plain, &plain],
+            [1, 1],
+        ),
+        ("a gradient last", [&plain, &plain, &plain, &shaded], [1, 1]),
+    ] {
+        let Some(mut bench) = Bench::new("copies of a shape apart") else {
+            return;
+        };
+        for (frame, kept) in kept.into_iter().enumerate() {
+            let _ = bench.frame(|painter| {
+                painter.follow_fills(Some(FillRoute::Triangles));
+                // Three copies of the wide one are twelve vertices.
+                for (copy, paint) in paints.into_iter().enumerate() {
+                    if copy > 0 {
+                        painter.draw_path(&wide, &Paint::fill(Color::rgba(0, 90, 0, 90)));
+                    }
+                    painter.draw_path(&shape, paint);
+                }
+            });
+            let on_gpu = bench.painter.batcher.path_cache.resident_count();
+            assert_eq!(on_gpu, kept, "{what}, frame {frame}");
         }
     }
 }

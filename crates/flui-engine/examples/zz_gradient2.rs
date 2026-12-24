@@ -26,7 +26,7 @@ struct Out {
     out.position = vec4<f32>(at * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
     out.place = at * vec2<f32>(1920.0, 1080.0);
     out.stops = vec4<u32>(COUNTu, 0u, ENCODINGu, 0u);
-    out.line = vec4<f32>(0.3 / 1920.0, 0.7 / 1080.0, 0.0, 0.0);
+    out.line = vec4<f32>(0.3 / 1920.0, 0.7 / 1080.0, 0.0, 32.0);
     let a = gradientStop(0u);
     let b = gradientStop(1u);
     out.c0 = a.color;
@@ -44,17 +44,54 @@ struct Out {
 }
 ";
 /// Name, stops, encoding, body.
-const WAYS: [(&str, u32, u32, &str); 9] = [
+const WAYS: [(&str, u32, u32, &str); 14] = [
     ("colour", 2, 6, "c = in.c0;"),
     ("exact_oklab_2", 2, 6, "c = interpolateGradientInSpace(t, in.stops.x, in.stops.y, in.stops.z, in.position.xy);"),
-    ("exact_oklab_5", 5, 6, "c = interpolateGradientInSpace(t, in.stops.x, in.stops.y, in.stops.z, in.position.xy);"),
-    ("exact_srgb_2", 2, 4, "c = interpolateGradientInSpace(t, in.stops.x, in.stops.y, in.stops.z, in.position.xy);"),
-    ("exact_no_dither", 2, 6, "c = decodeGradientColor(interpolateGradientRaw(t, in.stops.x, in.stops.y), in.stops.z);"),
-    ("carried_oklab_2", 2, 6, "c = ditherGradientColor(decodeGradientColor(GradientMix(mix(in.c0, in.c1, clamp(t, 0.0, 1.0)), in.low.xyz, in.high.xyz), in.stops.z), in.position.xy);"),
-    ("ramp_two_loads", 2, 6, "let x = clamp(t, 0.0, 1.0) * 255.0; let i = min(u32(x), 254u); let a = textureLoad(ramp, vec2<u32>(i, 0u), 0); let b = textureLoad(ramp, vec2<u32>(i + 1u, 0u), 0); c = ditherGradientColor(mix(a, b, x - f32(i)), in.position.xy);"),
-    ("ramp_sampled", 2, 6, "c = ditherGradientColor(textureSampleLevel(ramp, ramp_sampler, vec2<f32>((clamp(t, 0.0, 1.0) * 255.0 + 0.5) / 256.0, 0.5), 0.0), in.position.xy);"),
-    ("ramp_no_dither", 2, 6, "c = textureSampleLevel(ramp, ramp_sampler, vec2<f32>((clamp(t, 0.0, 1.0) * 255.0 + 0.5) / 256.0, 0.5), 0.0);"),
+    ("knots", 2, 6, "c = ditherGradientColor(knots(t, in.line.w), in.position.xy);"),
+    ("knots_branch", 2, 6, "if (in.stops.w < 4u) { c = knots(t, in.line.w); } else { c = decodeGradientColor(interpolateGradientRaw(t, in.stops.x, in.stops.y), in.stops.z); } c = ditherGradientColor(c, in.position.xy);"),
+    ("knots_branch_float", 2, 6, "if (in.stops.w < 4u) { c = knots(t, in.line.w); } else { c = decodeGradientColor(interpolateGradientRaw(t, in.stops.x, in.stops.y), in.stops.z); } c = ditherFloat(c, in.position.xy);"),
+    ("exact_float", 2, 6, "c = ditherFloat(decodeGradientColor(interpolateGradientRaw(t, in.stops.x, in.stops.y), in.stops.z), in.position.xy);"),
+    ("knots_undithered", 2, 6, "c = knots(t, in.line.w);"),
+    ("knots_float", 2, 6, "c = ditherFloat(knots(t, in.line.w), in.position.xy);"),
+    ("knots_float_max", 2, 6, "c = knots(t, in.line.w); c = vec4<f32>(max(c.rgb + vec3<f32>(offsetFloat(in.position.xy)), vec3<f32>(0.0)), c.a);"),
+    ("knots_float_mix", 2, 6, "c = knots(t, in.line.w); c = vec4<f32>(c.rgb + vec3<f32>(offsetFloat(in.position.xy)), c.a);"),
+    ("knots_table", 2, 6, "c = knots(t, in.line.w); c = keepSign(c, offsetTable(in.position.xy));"),
+    ("knots_texel", 2, 6, "c = knots(t, in.line.w); c = keepSign(c, offsetTexel(in.position.xy));"),
+    ("knots_noise", 2, 6, "c = knots(t, in.line.w); c = keepSign(c, (fract(52.9829189 * fract(dot(in.position.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0);"),
+    ("carried_srgb_float", 2, 4, "c = ditherFloat(mix(in.c0, in.c1, clamp(t, 0.0, 1.0)), in.position.xy);"),
 ];
+const MORE: &str = "
+fn knots(t: f32, last: f32) -> vec4<f32> {
+    let x = clamp(t, 0.0, 1.0) * last;
+    let at = min(floor(x), last - 1.0);
+    let i = u32(at) + 512u;
+    return mix(gradientStopTexel(i), gradientStopTexel(i + 1u), x - at);
+}
+fn keepSign(color: vec4<f32>, offset: f32) -> vec4<f32> {
+    let dithered = color.rgb + vec3<f32>(offset);
+    let kept = select(min(dithered, vec3<f32>(0.0)), max(dithered, vec3<f32>(0.0)), color.rgb >= vec3<f32>(0.0));
+    return vec4<f32>(kept, color.a);
+}
+fn offsetFloat(fragment: vec2<f32>) -> f32 {
+    let x = fract(floor(fragment.x * vec3<f32>(1.0, 0.5, 0.25)) * 0.5);
+    let y = fract(floor(fragment.y * vec3<f32>(1.0, 0.5, 0.25)) * 0.5);
+    return dot(fract(x + 1.5 * y), vec3<f32>(1.0, 0.25, 0.0625) / 255.0) + (0.0078125 - 0.5) / 255.0;
+}
+fn ditherFloat(color: vec4<f32>, fragment: vec2<f32>) -> vec4<f32> {
+    return keepSign(color, offsetFloat(fragment));
+}
+const ROWS = array<vec2<u32>, 8>(vec2<u32>(671621120u, 705307138u), vec2<u32>(406327344u, 440013362u), vec2<u32>(604253196u, 637939214u), vec2<u32>(338959420u, 372645438u), vec2<u32>(722150147u, 688464129u), vec2<u32>(456856371u, 423170353u), vec2<u32>(654782223u, 621096205u), vec2<u32>(389488447u, 355802429u));
+fn offsetTable(fragment: vec2<f32>) -> f32 {
+    let x = u32(fragment.x) & 7u;
+    let row = ROWS[u32(fragment.y) & 7u];
+    let four = select(row.x, row.y, x > 3u);
+    return ((f32((four >> ((x & 3u) * 8u)) & 63u) + 0.5) / 64.0 - 0.5) / 255.0;
+}
+fn offsetTexel(fragment: vec2<f32>) -> f32 {
+    let at = vec2<u32>(fragment) & vec2<u32>(7u);
+    return textureLoad(gradient_stops, vec2<u32>(at.x + at.y * 8u + 900u, 0u), 0).x;
+}
+";
 
 fn half(value: f32) -> u16 {
     // Enough for values in 0.0..=1.0.
@@ -103,6 +140,10 @@ fn main() {
         let t = at as f32 / 4.0;
         texels[at * 2] = [0.6 + 0.1 * t, 0.2 - 0.25 * t, 0.12 - 0.3 * t, 1.0];
         texels[at * 2 + 1] = [t, 0.8 - 0.6 * t, 0.2 + 0.1 * t, 0.1 + 0.8 * t];
+    }
+    for at in 0..=32 {
+        let t = at as f32 / 32.0;
+        texels[512 + at] = [0.8 - 0.6 * t, 0.2 + 0.1 * t, 0.1 + 0.8 * t, 1.0];
     }
     let write = |texture: &wgpu::Texture, bytes: &[u8]| {
         queue.write_texture(
@@ -164,7 +205,7 @@ fn main() {
                 .replace("BODY", body);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(name),
-                source: wgpu::ShaderSource::Wgsl(format!("{head}{STOPS}{PARAMETER}").into()),
+                source: wgpu::ShaderSource::Wgsl(format!("{head}{STOPS}{PARAMETER}{MORE}").into()),
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
