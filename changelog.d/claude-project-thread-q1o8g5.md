@@ -36,3 +36,5 @@
 - **`flui-rendering`**: an intrinsic size, dry layout or dry baseline asked over a child whose layout
   failed is computed again once the child is repaired.
 - **`flui-rendering`**: a viewport is not laid out a second time by the extents it has just reported.
+- **`flui-rendering`**: the place of a widget below a render object whose paint panicked is not
+  asked of that object again: `PipelineOwner::transform_to` answers `None` through it.

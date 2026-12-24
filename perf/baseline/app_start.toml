@@ -3,9 +3,9 @@
 # counts, not timings.
 
 [app_start]
-allocated_bytes = 1171229
-allocations = 5000
+allocated_bytes = 1159553
+allocations = 4956
 elements = 503
 instructions = 8928307
-reallocations = 220
+reallocations = 200
 render_objects = 248
