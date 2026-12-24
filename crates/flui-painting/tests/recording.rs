@@ -78,14 +78,14 @@ pub(crate) fn finish_panics_in_debug_on_unrestored_save() {
 
 pub(crate) fn isolated_append_preserves_bounds_and_scopes_the_run() {
     let rect = Rect::from_xywh(100.0, 200.0, 30.0, 40.0);
-    let run = flui_painting::testing::record(|canvas| {
+    let mut run = flui_painting::testing::record(|canvas| {
         canvas.clip_rect(rect);
         canvas.draw_rect(rect, &Paint::fill(Color::RED));
     });
     let mut combined = DisplayList::new();
-    combined.append_isolated(DisplayList::new());
+    combined.append_isolated(&mut DisplayList::new());
     assert!(combined.is_empty());
-    combined.append_isolated(run);
+    combined.append_isolated(&mut run);
     assert_eq!(combined.bounds(), Some(rect));
     let ops: Vec<&DrawOp> = combined.iter().map(|c| c.op).collect();
     assert!(matches!(
@@ -97,7 +97,7 @@ pub(crate) fn isolated_append_preserves_bounds_and_scopes_the_run() {
             DrawOp::Restore,
         ]
     ));
-    combined.append_isolated(DisplayList::new());
+    combined.append_isolated(&mut DisplayList::new());
     assert_eq!(combined.len(), 4);
     assert_eq!(combined.bounds(), Some(rect));
 }
@@ -114,14 +114,14 @@ pub(crate) fn isolated_append_scopes_only_a_run_that_changes_replay_state() {
             canvas.draw_rect(rect, &Paint::fill(Color::RED));
         })
     };
-    let clips = flui_painting::testing::record(|canvas| {
+    let mut clips = flui_painting::testing::record(|canvas| {
         canvas.clip_rect(clip);
         canvas.draw_rect(clip, &Paint::fill(Color::BLUE));
     });
     let mut combined = DisplayList::new();
-    combined.append_isolated(draws(first));
-    combined.append_isolated(clips);
-    combined.append_isolated(draws(last));
+    combined.append_isolated(&mut draws(first));
+    combined.append_isolated(&mut clips);
+    combined.append_isolated(&mut draws(last));
     let ops: Vec<&DrawOp> = combined.iter().map(|c| c.op).collect();
     assert!(
         matches!(
@@ -149,11 +149,11 @@ pub(crate) fn an_isolated_first_run_of_one_command_spills_once() {
         CountingAllocator::is_installed(),
         "the painting contracts count allocations"
     );
-    let run = flui_painting::testing::record(|canvas| {
+    let mut run = flui_painting::testing::record(|canvas| {
         canvas.clip_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
     });
     let mut combined = DisplayList::new();
-    let (spent, ()) = HeapCounts::during(|| combined.append_isolated(run));
+    let (spent, ()) = HeapCounts::during(|| combined.append_isolated(&mut run));
     assert_eq!(
         (combined.len(), spent.allocations, spent.reallocations),
         (3, 1, 0)
@@ -295,6 +295,160 @@ pub(crate) fn a_canvas_records_into_a_buffer_it_was_handed() {
         );
     }
 }
+/// The paints without a shader a canvas drew with stay with it: the next runs of a page draw
+/// with the same few dozen, whichever of them each run needs. A canvas that has met 64 begins
+/// again, so a colour animation does not fill it for good.
+pub(crate) fn a_page_of_plain_paints_is_shared_by_the_recordings_after() {
+    let rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+    let mut canvas = Canvas::new();
+    let mut run = |shades: &[u8]| {
+        for &shade in shades {
+            canvas.draw_rect(rect, &Paint::fill(Color::rgb(shade, 0, 0)));
+        }
+        canvas.take_recording()
+    };
+    let page: Vec<u8> = (0..63).collect();
+    let first = run(&page);
+    let backwards: Vec<u8> = page.iter().rev().copied().collect();
+    for shades in [&backwards[..], &[40], &backwards] {
+        for (command, &shade) in run(shades).iter().zip(shades) {
+            let before = first
+                .get(shade.into())
+                .expect("the page drew with every shade");
+            assert!(
+                Arc::ptr_eq(rect_paint(command), rect_paint(before)),
+                "shade {shade} is held once"
+            );
+        }
+    }
+    let _the_64th = run(&[200]);
+    let anew = run(&[40]);
+    let (anew, before) = (
+        anew.get(0).expect("drawn just now"),
+        first.get(40).expect("the page drew with every shade"),
+    );
+    assert!(
+        !Arc::ptr_eq(rect_paint(anew), rect_paint(before)),
+        "the canvas began again with its 64th paint"
+    );
+}
+
+/// A list appended to another is recorded into again, buffer by buffer: a run like the last
+/// one asks for nothing, whichever of its buffers left the list's inline room.
+pub(crate) fn a_run_is_recorded_into_the_buffers_of_the_one_before() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the painting contracts count allocations"
+    );
+    let rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+    let fill = Paint::fill(Color::RED);
+    let mut triangle = Path::new();
+    triangle.move_to(Point::new(0.0, 0.0));
+    triangle.line_to(Point::new(10.0, 0.0));
+    triangle.line_to(Point::new(0.0, 10.0));
+    triangle.close();
+    let rows: [(&str, Drawing<'_>); 4] = [
+        ("one path", &|canvas| canvas.draw_path(&triangle, &fill)),
+        ("three boxes", &|canvas| {
+            for _ in 0..3 {
+                canvas.draw_rect(rect, &fill);
+            }
+        }),
+        ("a box in each of three places", &|canvas| {
+            for _ in 0..3 {
+                canvas.translate(5.0, 0.0);
+                canvas.draw_rect(rect, &fill);
+            }
+        }),
+        ("a path clipped", &|canvas| {
+            canvas.clip_rect(rect);
+            canvas.draw_path(&triangle, &fill);
+        }),
+    ];
+    for (name, draw) in rows {
+        let mut canvas = Canvas::new();
+        let mut chunk = DisplayList::new();
+        // The third run's own list is the first one's, which the second grew.
+        for _ in 0..3 {
+            draw(&mut canvas);
+            let mut run = canvas.take_recording();
+            chunk.append_isolated(&mut run);
+            assert!(run.is_empty() && run.bounds().is_none(), "{name}");
+            canvas.record_into(run);
+        }
+        let (spent, ()) = HeapCounts::during(|| draw(&mut canvas));
+        assert_eq!(spent.allocations, 0, "{name}");
+        assert!(!canvas.is_empty(), "{name}");
+    }
+}
+
+/// A run a scene keeps stands in buffers of exactly its length, and the list it was recorded in
+/// keeps its room for the next. A long run is handed over with its buffers.
+pub(crate) fn a_kept_run_fills_its_buffers() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let fill = Paint::fill(Color::RED);
+    // Each of its own: a list keeps a path drawn twice in a row once.
+    let triangles: Vec<Path> = (0..100)
+        .map(|side| {
+            let mut triangle = Path::new();
+            triangle.move_to(Point::new(0.0, 0.0));
+            triangle.line_to(Point::new(10.0 + f64::from(side), 0.0));
+            triangle.line_to(Point::new(0.0, 10.0));
+            triangle.close();
+            triangle
+        })
+        .collect();
+    let mut canvas = Canvas::new();
+    let mut recorded = |paths: usize, into: DisplayList| {
+        canvas.record_into(into);
+        let (spent, ()) = HeapCounts::during(|| {
+            for triangle in &triangles[..paths] {
+                canvas.draw_path(triangle, &fill);
+            }
+        });
+        (canvas.take_recording(), spent.allocations)
+    };
+
+    let mut bytes_a_path = Vec::new();
+    let (mut run, _) = recorded(6, DisplayList::new());
+    for paths in [2, 3, 5, 6] {
+        let mut kept = DisplayList::new();
+        run.clear();
+        let grown;
+        (run, grown) = recorded(paths, run);
+        assert_eq!(grown, 0, "{paths} paths go where the run before stood");
+        let bounds = run.bounds();
+        let (spent, ()) = HeapCounts::during(|| kept.refill(&mut run));
+        assert_eq!(
+            spent.allocations, 2,
+            "the commands of {paths} paths, and the paths"
+        );
+        assert_eq!((kept.len(), run.len()), (paths, 0));
+        assert_eq!((kept.bounds(), run.bounds()), (bounds, None));
+        bytes_a_path.push(spent.allocated_bytes / paths as u64);
+
+        (run, _) = recorded(paths, run);
+        let (spent, ()) = HeapCounts::during(|| kept.refill(&mut run));
+        assert_eq!(
+            spent.allocations, 0,
+            "a run of {paths} is written over the one before"
+        );
+        assert_eq!(kept.len(), paths);
+    }
+    assert!(
+        bytes_a_path.iter().all(|&bytes| bytes == bytes_a_path[0]),
+        "no path has more room than it takes: {bytes_a_path:?}"
+    );
+
+    let (mut long, _) = recorded(100, run);
+    let mut kept = DisplayList::new();
+    let (spent, ()) = HeapCounts::during(|| kept.refill(&mut long));
+    assert_eq!((spent.allocations, kept.len(), long.len()), (0, 100, 0));
+}
+
 /// A finished `DisplayList` moves to another thread (the GPU hand-off) intact.
 pub(crate) fn a_finished_display_list_is_sendable_to_another_thread() {
     let mut canvas = Canvas::new();
@@ -922,7 +1076,7 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     // Under a non-finite transform: the draw, the clip and the save-layer are
     // refused for the transform, and the markers stay, under the identity.
     let bounded = Rect::from_xywh(0.0, 0.0, 10.0, 10.0);
-    let list = flui_painting::testing::record(|canvas| {
+    let mut list = flui_painting::testing::record(|canvas| {
         canvas.save();
         canvas.translate(f64::NAN, 0.0);
         canvas.draw_rect(bounded, &Paint::fill(Color::RED));
@@ -959,20 +1113,20 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
 
     // `append` sums the counts.
     let mut combined = DisplayList::new();
-    combined.append_isolated(list.clone());
-    combined.append(list);
+    combined.append_isolated(&mut list.clone());
+    combined.append(&mut list);
     assert_eq!(combined.refused().transform, 6);
 
     // A run whose every op was refused is empty, and an isolated append
     // still counts it.
-    let refused = flui_painting::testing::record(|canvas| {
+    let mut refused = flui_painting::testing::record(|canvas| {
         canvas.draw_rect(
             Rect::from_ltrb(0.0, 0.0, f64::NAN, 10.0),
             &Paint::fill(Color::RED),
         );
     });
     assert!(refused.is_empty());
-    combined.append_isolated(refused);
+    combined.append_isolated(&mut refused);
     assert_eq!(combined.refused().geometry, 1);
     assert_eq!(combined.refused().transform, 6);
 }
@@ -1051,7 +1205,7 @@ pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
         let rect = Rect::from_xywh(1.0, 2.0, 3.0, 4.0);
         let mut next = Canvas::new();
         next.draw_rect(rect, &Paint::fill(Color::RED));
-        list.append(next.finish());
+        list.append(&mut next.finish());
         assert_eq!(list.bounds(), Some(rect), "{name}: the list records again");
     }
 }
@@ -1420,7 +1574,7 @@ pub(crate) fn appended_commands_keep_their_transforms() {
     let at = |dx: f64, dy: f64| Matrix4::translation(dx, dy, 0.0);
 
     let mut appended = run(1.0, false);
-    appended.append(run(20.0, false));
+    appended.append(&mut run(20.0, false));
     assert_eq!(
         transforms(&appended),
         vec![
@@ -1432,7 +1586,7 @@ pub(crate) fn appended_commands_keep_their_transforms() {
     );
 
     let mut isolated = run(1.0, false);
-    isolated.append_isolated(run(30.0, true));
+    isolated.append_isolated(&mut run(30.0, true));
     assert_eq!(
         transforms(&isolated),
         vec![
@@ -1450,15 +1604,15 @@ pub(crate) fn appended_commands_keep_their_transforms() {
 
     // An empty list takes the appended run's storage, its transforms with it.
     let mut empty = DisplayList::new();
-    empty.append(run(60.0, false));
+    empty.append(&mut run(60.0, false));
     assert_eq!(
         transforms(&empty),
         vec![(at(60.0, 0.0), "rect"), (at(60.0, 1.0), "rect")],
     );
 
     let mut first = DisplayList::new();
-    first.append_isolated(run(40.0, true));
-    first.append(run(50.0, false));
+    first.append_isolated(&mut run(40.0, true));
+    first.append(&mut run(50.0, false));
     assert_eq!(
         transforms(&first),
         vec![
@@ -1571,7 +1725,7 @@ pub(crate) fn appended_payloads_follow_their_commands() {
     let square_again = || Path::rectangle(Rect::from_ltrb(0.0, 0.0, 5.0, 5.0));
     let square = square_again();
     let mut joined = record(&card);
-    joined.append(record(&square));
+    joined.append(&mut record(&square));
     assert_eq!(
         paths(&joined),
         [
@@ -1585,7 +1739,7 @@ pub(crate) fn appended_payloads_follow_their_commands() {
     );
 
     let mut empty = DisplayList::new();
-    empty.append(record(&card));
+    empty.append(&mut record(&card));
 
     // An id names nothing outside the command whose op holds it.
     let clip = joined.get(2).expect("the first run's clip");
@@ -1648,8 +1802,8 @@ pub(crate) fn appended_payloads_follow_their_commands() {
             .collect()
     };
     let mut plain = moved();
-    plain.append(record(&card));
-    plain.append(lifted());
+    plain.append(&mut record(&card));
+    plain.append(&mut lifted());
     assert_eq!(
         placed(&plain),
         [
@@ -1660,8 +1814,8 @@ pub(crate) fn appended_payloads_follow_their_commands() {
         ]
     );
     let mut isolated = DisplayList::new();
-    isolated.append_isolated(record(&card));
-    isolated.append_isolated(record(&square_again()));
+    isolated.append_isolated(&mut record(&card));
+    isolated.append_isolated(&mut record(&square_again()));
     assert_eq!(
         paths(&isolated),
         [
@@ -1674,10 +1828,10 @@ pub(crate) fn appended_payloads_follow_their_commands() {
         ]
     );
     let mut after_moved = moved();
-    after_moved.append_isolated(lifted());
+    after_moved.append_isolated(&mut lifted());
     assert_eq!(placed(&after_moved), [lifted_square(), lifted_square()]);
     let mut after_moved_plainly = moved();
-    after_moved_plainly.append(lifted());
+    after_moved_plainly.append(&mut lifted());
     assert_eq!(
         placed(&after_moved_plainly),
         [lifted_square(), lifted_square()]
@@ -1722,7 +1876,7 @@ pub(crate) fn a_command_describes_itself_wherever_its_payload_sits() {
     let mut after = flui_painting::testing::record(|canvas| {
         canvas.draw_path(&curve, &Paint::fill(Color::RED));
     });
-    after.append(run());
+    after.append(&mut run());
     assert_eq!(
         texts(&alone),
         texts(&after)[1..],
@@ -1815,7 +1969,7 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
     let mut split = flui_painting::testing::record(|canvas| {
         canvas.draw_shadow(&card, Color::BLACK, 4.0);
     });
-    split.append(flui_painting::testing::record(|canvas| {
+    split.append(&mut flui_painting::testing::record(|canvas| {
         canvas.draw_path(&card, &Paint::fill(Color::BLUE));
         canvas.translate(5.0, 0.0);
         canvas.draw_image(pixel(10), Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), None);
@@ -1981,7 +2135,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
     let mut split = flui_painting::testing::record(|canvas| {
         canvas.draw_shadow(&card, Color::BLACK, 4.0);
     });
-    split.append(flui_painting::testing::record(|canvas| {
+    split.append(&mut flui_painting::testing::record(|canvas| {
         canvas.draw_path(&card, &Paint::fill(Color::BLUE));
         canvas.translate(5.0, 0.0);
         canvas.draw_image(pixel.clone(), Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), None);
@@ -2140,7 +2294,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
     };
     let pair = |first, second| {
         let mut list = fill(first);
-        list.append(fill(second));
+        list.append(&mut fill(second));
         list
     };
     let red_blue = pair(Color::RED, Color::BLUE);
@@ -2853,7 +3007,7 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
         canvas.translate(f64::NAN, 0.0);
         draw(&mut canvas, &blurred);
         canvas.restore();
-        let list = canvas.finish();
+        let mut list = canvas.finish();
 
         let refused = list.refused();
         assert_eq!(
@@ -2876,8 +3030,8 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
         );
 
         let mut combined = DisplayList::new();
-        combined.append_isolated(list.clone());
-        combined.append(list);
+        combined.append_isolated(&mut list.clone());
+        combined.append(&mut list);
         assert_eq!(
             combined.refused().dropped_mask_filters,
             2 * dropped,

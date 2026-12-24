@@ -15,19 +15,13 @@
 //! - `measuring`: [`MeasuringCanvas`], which lends one and keeps only how far the drawing reaches.
 
 use std::cell::Cell;
-use std::hash::{BuildHasher, Hash, Hasher};
-use std::mem;
 use std::sync::Arc;
-
-use smallvec::SmallVec;
 
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 
 use crate::display_list::{
-    ClipBox, DisplayList, DrawOp, Paint, Payload, PayloadId, TransformRefusal, paint_finite,
+    ClipBox, DisplayList, DrawOp, Paint, Payload, PayloadId, TransformRefusal,
 };
-use crate::paint::Shader;
-use crate::styling::ColorRamp;
 
 #[cfg(debug_assertions)]
 mod bound_check;
@@ -35,6 +29,7 @@ mod bounded;
 mod clipping;
 mod drawing;
 mod measuring;
+mod paint_pool;
 mod recording;
 mod scoped;
 mod state;
@@ -43,6 +38,7 @@ mod transform;
 use measuring::Mode;
 pub(crate) use measuring::Outline;
 pub use measuring::{Measured, MeasuringCanvas};
+use paint_pool::PaintPool;
 pub use recording::{Recorded, RecordingCanvas};
 pub(crate) use state::CanvasState;
 
@@ -88,25 +84,9 @@ pub struct Canvas {
     /// saves were open when it began: a `restore` in it reaches none of them.
     bounded_from: Option<usize>,
 
-    /// Per-recording paint interning pool, each paint with whether its values
-    /// are finite, checked once when it was interned.
-    ///
-    /// Equal paints share an allocation. Recordings up to
-    /// [`PAINT_INDEX_THRESHOLD`] distinct paints scan this pool directly;
-    /// recordings that intern more than [`PAINT_INDEX_THRESHOLD`] distinct
-    /// paints populate `paint_index` for `O(1)` bucketed lookups. `reset()`
-    /// clears both; [`Canvas::take_recording`] drops `paint_index` and keeps up
-    /// to [`KEPT_PAINTS`] shader-free paints for the next recording.
-    pub(crate) paint_pool: SmallVec<[InternedPaint; KEPT_PAINTS]>,
-
-    /// Index into `paint_pool` of the paint returned by the last
-    /// `intern_paint` call, giving `O(1)` hits on repeated draws and on the
-    /// finiteness check recorded right after interning.
-    pub(crate) last_paint_index: usize,
-
-    /// SipHash-seeded hash buckets into `paint_pool`, populated only once a
-    /// recording interns more than [`PAINT_INDEX_THRESHOLD`] distinct paints.
-    pub(crate) paint_index: Option<PaintIndex>,
+    /// The paints drawn with, equal ones in one allocation, each with whether its values are
+    /// finite, checked once when it was interned.
+    paints: PaintPool,
 
     /// Whether a draw is recorded or only measured. A [`MeasuringCanvas`] sets it as it lends
     /// the canvas, and every start of a recording of the painter's own
@@ -129,69 +109,9 @@ pub struct Canvas {
     count_in_doubt: bool,
 }
 
-/// Maximum distinct paint count scanned directly in `paint_pool` before
-/// [`Canvas::intern_paint`] allocates `paint_index` on the next cache miss.
-const PAINT_INDEX_THRESHOLD: usize = 8;
-
-/// How many interned paints [`Canvas::take_recording`] keeps for the next
-/// recording: the ones interned last, so a canvas that records many runs in
-/// turn (one per render object of a pass) allocates each paint it repeats
-/// once, and the scan an intern costs stays short.
-const KEPT_PAINTS: usize = 4;
-
 /// The most saved states whose room [`Canvas::take_recording`] keeps for the
 /// next recording.
 const KEPT_SAVES: usize = 32;
-
-/// SipHash-seeded bucket index into [`Canvas::paint_pool`] for paint-heavy
-/// recordings (`> PAINT_INDEX_THRESHOLD` distinct paints).
-#[derive(Debug)]
-#[expect(
-    clippy::disallowed_types,
-    reason = "interns Paint values an application or its content supplies, so the bucket table keeps SipHash's random seed against chosen collisions"
-)]
-pub(crate) struct PaintIndex {
-    buckets: std::collections::HashMap<u64, SmallVec<[u32; 2]>>,
-}
-
-impl PaintIndex {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "constructs the SipHash-seeded bucket table documented on PaintIndex"
-    )]
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            buckets: std::collections::HashMap::with_capacity(capacity),
-        }
-    }
-
-    fn key_for(&self, paint: &Paint) -> u64 {
-        let mut hasher = self.buckets.hasher().build_hasher();
-        hash_paint(paint, &mut hasher);
-        hasher.finish()
-    }
-
-    fn find(&self, key: u64, pool: &[InternedPaint], paint: &Paint) -> Option<usize> {
-        let bucket = self.buckets.get(&key)?;
-        for &slot in bucket {
-            let index = slot as usize;
-            if *pool[index].paint == *paint {
-                return Some(index);
-            }
-        }
-        None
-    }
-
-    fn insert(&mut self, key: u64, slot: u32) {
-        self.buckets.entry(key).or_default().push(slot);
-    }
-}
-/// A paint of the canvas's pool and whether every value of it is finite.
-#[derive(Debug)]
-pub(crate) struct InternedPaint {
-    paint: Arc<Paint>,
-    finite: bool,
-}
 
 impl Canvas {
     /// Creates a new empty canvas.
@@ -204,9 +124,7 @@ impl Canvas {
             clip: ClipBox::default(),
             save_stack: Vec::new(),
             bounded_from: None,
-            paint_pool: SmallVec::new(),
-            last_paint_index: 0,
-            paint_index: None,
+            paints: PaintPool::default(),
             mode: Mode::Draws,
             moves_with_start: Cell::new(false),
             drawn_blind: Cell::new(false),
@@ -219,14 +137,13 @@ impl Canvas {
     /// the list (ADR-0306 §4, ADR-0465 §2).
     #[inline]
     pub(crate) fn record(&mut self, op: DrawOp) {
-        let pool = &self.paint_pool;
-        let last_index = self.last_paint_index;
+        let paints = &self.paints;
         self.display_list.record(
             &self.transform,
             self.transform_refusal,
             &mut self.clip,
             op,
-            |paint| pooled_paint_finite(pool, last_index, paint),
+            |paint| paints.finite(paint),
         );
     }
 
@@ -237,15 +154,14 @@ impl Canvas {
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
     ) {
-        let pool = &self.paint_pool;
-        let last_index = self.last_paint_index;
+        let paints = &self.paints;
         self.display_list.record_with(
             &self.transform,
             self.transform_refusal,
             &mut self.clip,
             payload,
             op,
-            |paint| pooled_paint_finite(pool, last_index, paint),
+            |paint| paints.finite(paint),
         );
     }
 
@@ -257,59 +173,10 @@ impl Canvas {
             .refuse_non_finite_draw(self.transform_refusal);
     }
 
-    /// Returns an `Arc<Paint>` from the per-canvas interning pool,
-    /// inserting a fresh allocation only on a cache miss.
+    /// The allocation that holds `paint`, shared by every draw with an equal one, or a new
+    /// one where this canvas has not met it.
     pub(crate) fn intern_paint(&mut self, paint: &Paint) -> Arc<Paint> {
-        if let Some(last) = self.paint_pool.get(self.last_paint_index)
-            && *last.paint == *paint
-        {
-            return Arc::clone(&last.paint);
-        }
-
-        if let Some(ref mut index_table) = self.paint_index {
-            let key = index_table.key_for(paint);
-            if let Some(found) = index_table.find(key, &self.paint_pool, paint) {
-                self.last_paint_index = found;
-                return Arc::clone(&self.paint_pool[found].paint);
-            }
-            let index = self.paint_pool.len();
-            let arc = Arc::new(paint.clone());
-            self.paint_pool.push(InternedPaint {
-                paint: Arc::clone(&arc),
-                finite: paint_finite(paint),
-            });
-            if let Ok(slot) = u32::try_from(index) {
-                index_table.insert(key, slot);
-            }
-            self.last_paint_index = index;
-            return arc;
-        }
-
-        for (index, existing) in self.paint_pool.iter().enumerate() {
-            if index != self.last_paint_index && *existing.paint == *paint {
-                self.last_paint_index = index;
-                return Arc::clone(&existing.paint);
-            }
-        }
-
-        let index = self.paint_pool.len();
-        let arc = Arc::new(paint.clone());
-        self.paint_pool.push(InternedPaint {
-            paint: Arc::clone(&arc),
-            finite: paint_finite(paint),
-        });
-        if index >= PAINT_INDEX_THRESHOLD {
-            let mut index_table = PaintIndex::with_capacity(PAINT_INDEX_THRESHOLD * 2);
-            for (existing_idx, existing) in self.paint_pool.iter().enumerate() {
-                if let Ok(slot) = u32::try_from(existing_idx) {
-                    let key = index_table.key_for(&existing.paint);
-                    index_table.insert(key, slot);
-                }
-            }
-            self.paint_index = Some(index_table);
-        }
-        self.last_paint_index = index;
-        arc
+        self.paints.intern(paint)
     }
 
     /// Returns an `Option<Arc<Paint>>` interned through the canvas
@@ -336,7 +203,7 @@ impl Canvas {
     /// leaves the canvas empty at the identity transform to record the next
     /// one.
     ///
-    /// The last few paints it interned that hold no shader stay interned: a
+    /// The paints it interned that hold no shader stay interned, while they are few: a
     /// next recording drawing with an equal paint shares its allocation. A
     /// paint with a shader is let go, since a shader can hold a caller's
     /// image whose last drop must not wait for a later recording.
@@ -360,17 +227,9 @@ impl Canvas {
         self.count_in_doubt = false;
         self.bounded_from = None;
         self.save_stack.clear();
-        self.paint_pool
-            .retain(|interned| interned.paint.shader.is_none());
-        let surplus = self.paint_pool.len().saturating_sub(KEPT_PAINTS);
-        self.paint_pool.drain(..surplus);
-        self.last_paint_index = 0;
-        self.paint_index = None;
-        // The canvas lives on between recordings: one that interned or saved
-        // far more than the next needs keeps none of that room.
-        if self.paint_pool.spilled() {
-            self.paint_pool.shrink_to_fit();
-        }
+        self.paints.end_recording();
+        // The canvas lives on between recordings: one that saved far more than the next
+        // needs keeps none of that room.
         if self.save_stack.capacity() > KEPT_SAVES {
             self.save_stack = Vec::new();
         }
@@ -408,17 +267,17 @@ impl Canvas {
     }
 
     /// Gives the canvas `buffer`'s room for its next recording: a list a
-    /// scene let go of is recorded into again instead of a new one growing
-    /// from nothing. It takes the buffer only while it has recorded nothing
-    /// (no command, no refused op, no measured extent) and holds less room;
+    /// scene let go of, or one appended to another, is recorded into again instead of a new
+    /// one growing from nothing. The canvas takes what has more room than its own, and only
+    /// while it has recorded nothing (no command, no refused op, no measured extent);
     /// otherwise `buffer` drops.
     pub fn record_into(&mut self, mut buffer: DisplayList) {
         let untouched = self.display_list.is_empty()
             && self.display_list.refused().is_empty()
             && self.display_list.damage_extent().is_none();
-        if untouched && self.display_list.room() < buffer.room() {
+        if untouched {
             buffer.clear();
-            self.display_list = buffer;
+            self.display_list.take_room(&mut buffer);
         }
     }
 
@@ -475,9 +334,7 @@ impl Canvas {
     /// with no cached extent (ADR-0306 §7).
     pub fn reset(&mut self) {
         let commands = std::mem::take(&mut self.display_list);
-        let paints = std::mem::take(&mut self.paint_pool);
-        let paint_index = self.paint_index.take();
-        self.last_paint_index = 0;
+        let paints = std::mem::take(&mut self.paints);
         self.transform = Matrix4::identity();
         self.transform_refusal = None;
         self.mode = Mode::Draws;
@@ -487,7 +344,6 @@ impl Canvas {
         self.count_in_doubt = false;
         self.bounded_from = None;
         self.save_stack.clear();
-        drop(paint_index);
         drop(paints);
         drop(commands);
     }
@@ -500,7 +356,7 @@ impl Canvas {
     #[must_use]
     #[doc(hidden)]
     pub fn kept_room(&self) -> (usize, usize) {
-        (self.paint_pool.capacity(), self.save_stack.capacity())
+        (self.paints.room(), self.save_stack.capacity())
     }
 
     /// Whether nothing was drawn or clipped so far.
@@ -544,310 +400,5 @@ impl Default for Canvas {
 impl AsRef<DisplayList> for Canvas {
     fn as_ref(&self) -> &DisplayList {
         self.read_back()
-    }
-}
-
-/// Whether every value of `paint` is finite: every paint an op holds came from `pool`,
-/// so what was answered when it was interned answers in `O(1)` at
-/// `last_index` (or by reverse pointer scan if another entry was reused); a
-/// miss is checked as it stands.
-#[inline]
-fn pooled_paint_finite(pool: &[InternedPaint], last_index: usize, paint: &Arc<Paint>) -> bool {
-    if let Some(last) = pool.get(last_index)
-        && Arc::ptr_eq(&last.paint, paint)
-    {
-        return last.finite;
-    }
-    pool.iter()
-        .rev()
-        .find(|interned| Arc::ptr_eq(&interned.paint, paint))
-        .map_or_else(|| paint_finite(paint), |interned| interned.finite)
-}
-
-#[inline]
-fn canonical_f64_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0.0_f64.to_bits()
-    } else {
-        value.to_bits()
-    }
-}
-
-#[inline]
-fn hash_canonical_offset<H: Hasher>(hasher: &mut H, offset: Offset<f64>) {
-    hasher.write_u64(canonical_f64_bits(offset.dx));
-    hasher.write_u64(canonical_f64_bits(offset.dy));
-}
-
-#[inline]
-fn hash_canonical_slice<H: Hasher>(hasher: &mut H, values: &[f64]) {
-    hasher.write_usize(values.len());
-    for &value in values {
-        hasher.write_u64(canonical_f64_bits(value));
-    }
-}
-
-fn hash_ramp<H: Hasher>(hasher: &mut H, ramp: &ColorRamp) {
-    hasher.write_usize(ramp.stops().len());
-    for stop in ramp.stops() {
-        hasher.write_u64(canonical_f64_bits(stop.at));
-        stop.color.hash(hasher);
-    }
-    ramp.color_space().hash(hasher);
-    ramp.alpha().hash(hasher);
-}
-
-fn hash_shader_bucket<H: Hasher>(hasher: &mut H, shader: &Shader) {
-    mem::discriminant(shader).hash(hasher);
-    match shader {
-        Shader::LinearGradient {
-            from,
-            to,
-            ramp,
-            tile_mode,
-        } => {
-            hash_canonical_offset(hasher, *from);
-            hash_canonical_offset(hasher, *to);
-            hash_ramp(hasher, ramp);
-            mem::discriminant(tile_mode).hash(hasher);
-        }
-        Shader::RadialGradient {
-            center,
-            radius,
-            ramp,
-            tile_mode,
-            focal,
-            focal_radius,
-        } => {
-            hash_canonical_offset(hasher, *center);
-            hasher.write_u64(canonical_f64_bits(*radius));
-            hash_ramp(hasher, ramp);
-            mem::discriminant(tile_mode).hash(hasher);
-            if let Some(focal) = focal {
-                hasher.write_u8(1);
-                hash_canonical_offset(hasher, *focal);
-            } else {
-                hasher.write_u8(0);
-            }
-            if let Some(focal_radius) = focal_radius {
-                hasher.write_u8(1);
-                hasher.write_u64(canonical_f64_bits(*focal_radius));
-            } else {
-                hasher.write_u8(0);
-            }
-        }
-        Shader::SweepGradient {
-            center,
-            ramp,
-            tile_mode,
-            start_angle,
-            end_angle,
-        } => {
-            hash_canonical_offset(hasher, *center);
-            hash_ramp(hasher, ramp);
-            mem::discriminant(tile_mode).hash(hasher);
-            hasher.write_u64(canonical_f64_bits(*start_angle));
-            hasher.write_u64(canonical_f64_bits(*end_angle));
-        }
-        Shader::Solid { color } => color.hash(hasher),
-        Shader::Image(img) => hash_image_shader_bucket(hasher, img),
-        Shader::Fragment(fragment) => {
-            hasher.write_usize(fragment.program().uniform_bytes());
-            fragment.program().wgsl_source().hash(hasher);
-            fragment.uniform_bytes().hash(hasher);
-            for slot in fragment.images() {
-                if let Some(img) = slot {
-                    hasher.write_u8(1);
-                    hash_image_shader_bucket(hasher, img);
-                } else {
-                    hasher.write_u8(0);
-                }
-            }
-        }
-    }
-}
-
-fn hash_image_shader_bucket<H: Hasher>(hasher: &mut H, img: &crate::paint::ImageShader) {
-    if let Some(ref image) = img.image {
-        hasher.write_u8(1);
-        hasher.write_u32(image.width());
-        hasher.write_u32(image.height());
-        hasher.write_usize(image.data_ptr());
-    } else {
-        hasher.write_u8(0);
-    }
-    mem::discriminant(&img.tile_mode_x).hash(hasher);
-    mem::discriminant(&img.tile_mode_y).hash(hasher);
-    if let Some(ref rows) = img.transform {
-        hasher.write_u8(1);
-        for row in rows {
-            for &cell in row {
-                hasher.write_u64(canonical_f64_bits(cell));
-            }
-        }
-    } else {
-        hasher.write_u8(0);
-    }
-    mem::discriminant(&img.filter_quality).hash(hasher);
-}
-
-/// Feeds an equality-compatible hash of `paint` into `hasher`
-/// (`*a == *b` implies identical hash output, canonicalizing `-0.0` to `+0.0`).
-fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
-    let Paint {
-        style,
-        color,
-        stroke_width,
-        stroke_cap,
-        stroke_join,
-        stroke_miter_limit,
-        blend_mode,
-        anti_alias,
-        shares_edges,
-        filter_quality,
-        shader,
-        mask_filter,
-        dash_pattern,
-    } = paint;
-    mem::discriminant(style).hash(hasher);
-    color.hash(hasher);
-    hasher.write_u64(canonical_f64_bits(*stroke_width));
-    mem::discriminant(stroke_cap).hash(hasher);
-    mem::discriminant(stroke_join).hash(hasher);
-    hasher.write_u64(canonical_f64_bits(*stroke_miter_limit));
-    mem::discriminant(blend_mode).hash(hasher);
-    hasher.write_u8(u8::from(*anti_alias));
-    hasher.write_u8(u8::from(*shares_edges));
-    mem::discriminant(filter_quality).hash(hasher);
-    if let Some(shader) = shader {
-        hasher.write_u8(1);
-        hash_shader_bucket(hasher, shader);
-    } else {
-        hasher.write_u8(0);
-    }
-    if let Some(mask_filter) = mask_filter {
-        hasher.write_u8(1);
-        mem::discriminant(&mask_filter.style()).hash(hasher);
-        hasher.write_u64(canonical_f64_bits(mask_filter.sigma()));
-    } else {
-        hasher.write_u8(0);
-    }
-    if let Some(dash) = dash_pattern {
-        hasher.write_u8(1);
-        hash_canonical_slice(hasher, &dash.intervals);
-        hasher.write_u64(canonical_f64_bits(dash.phase));
-    } else {
-        hasher.write_u8(0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::{Canvas, InternedPaint, PAINT_INDEX_THRESHOLD, PaintIndex};
-    use crate::{DrawOp, paint::Paint, styling::Color};
-    use flui_foundation::geometry::Rect;
-
-    #[test]
-    fn paint_index_activates_past_threshold_and_releases_on_take_and_reset() {
-        let rect = Rect::from_xywh(0.0, 0.0, 4.0, 4.0);
-        let mut canvas = Canvas::new();
-
-        // Insert exactly PAINT_INDEX_THRESHOLD (8) distinct paints and cycle through all 8 again:
-        // must NOT allocate `paint_index`.
-        for pass in 0..2 {
-            for shade in 0..(PAINT_INDEX_THRESHOLD as u8) {
-                canvas.draw_rect(rect, &Paint::fill(Color::rgb(shade, 0, 0)));
-            }
-            assert!(
-                canvas.paint_index.is_none(),
-                "pass {pass}: recordings with at most {PAINT_INDEX_THRESHOLD} distinct paints allocate no hash index"
-            );
-        }
-
-        // The 9th distinct paint (`shade == 8`) triggers `paint_index` creation on miss.
-        canvas.draw_rect(
-            rect,
-            &Paint::fill(Color::rgb(PAINT_INDEX_THRESHOLD as u8, 0, 0)),
-        );
-        assert!(canvas.paint_index.is_some());
-        assert_eq!(canvas.last_paint_index, PAINT_INDEX_THRESHOLD);
-
-        for shade in (PAINT_INDEX_THRESHOLD as u8 + 1)..16 {
-            canvas.draw_rect(rect, &Paint::fill(Color::rgb(shade, 0, 0)));
-        }
-        assert_eq!(canvas.last_paint_index, 15);
-
-        // Reusing an early paint updates `last_paint_index` in O(1) via `paint_index`.
-        canvas.draw_rect(rect, &Paint::fill(Color::rgb(2, 0, 0)));
-        assert_eq!(canvas.last_paint_index, 2);
-
-        // Remember the last plain paint (`shade == 15`, kept among the trailing KEPT_PAINTS = 4).
-        let first_list = canvas.take_recording();
-        let kept_arc = first_list
-            .iter()
-            .find_map(|cmd| match cmd.op {
-                DrawOp::Rect { paint, .. } if paint.color == Color::rgb(15, 0, 0) => {
-                    Some(Arc::clone(paint))
-                }
-                _ => None,
-            })
-            .expect("shade 15 was recorded");
-        assert!(canvas.paint_index.is_none());
-        assert_eq!(canvas.last_paint_index, 0);
-
-        // Next recording starts with 4 kept paints; adding 5 new paints crosses 8 -> 9 and re-indexes the kept slots.
-        for shade in 0..5_u8 {
-            canvas.draw_rect(rect, &Paint::fill(Color::rgb(0, shade + 1, 0)));
-        }
-        assert!(canvas.paint_index.is_some());
-        canvas.draw_rect(rect, &Paint::fill(Color::rgb(15, 0, 0)));
-        let second_list = canvas.take_recording();
-        let reused_arc = second_list
-            .iter()
-            .next_back()
-            .and_then(|cmd| match cmd.op {
-                DrawOp::Rect { paint, .. } => Some(Arc::clone(paint)),
-                _ => None,
-            })
-            .expect("reused shade 15 recorded");
-        assert!(
-            Arc::ptr_eq(&kept_arc, &reused_arc),
-            "kept paint from previous recording must be re-indexed when crossing PAINT_INDEX_THRESHOLD again"
-        );
-
-        for shade in 0..16_u8 {
-            canvas.draw_rect(rect, &Paint::fill(Color::rgb(0, 0, shade)));
-        }
-        assert!(canvas.paint_index.is_some());
-        canvas.reset();
-        assert!(canvas.paint_index.is_none());
-        assert_eq!(canvas.last_paint_index, 0);
-    }
-
-    #[test]
-    fn paint_index_resolves_hash_bucket_collisions_by_value_equality() {
-        let p0 = Paint::fill(Color::RED);
-        let p1 = Paint::fill(Color::BLUE);
-        let p2 = Paint::fill(Color::GREEN);
-        let pool = [
-            InternedPaint {
-                finite: true,
-                paint: Arc::new(p0.clone()),
-            },
-            InternedPaint {
-                finite: true,
-                paint: Arc::new(p1.clone()),
-            },
-        ];
-        let mut index = PaintIndex::with_capacity(2);
-        let colliding_key = 0xDEAD_BEEF_u64;
-        index.insert(colliding_key, 0);
-        index.insert(colliding_key, 1);
-
-        assert_eq!(index.find(colliding_key, &pool, &p0), Some(0));
-        assert_eq!(index.find(colliding_key, &pool, &p1), Some(1));
-        assert_eq!(index.find(colliding_key, &pool, &p2), None);
     }
 }

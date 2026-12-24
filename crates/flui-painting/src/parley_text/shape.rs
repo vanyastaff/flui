@@ -644,13 +644,12 @@ impl ParagraphLayout {
         }
     }
 
-    /// A copy of this paragraph that shares its shaping, which is shared from
-    /// now on (the context's shape cache keeps one):
-    /// the caret and line queries are built again on the copy's first use.
-    pub(super) fn share(&mut self) -> Self {
+    /// A copy to measure in other boxes, which shares the shaping: its lines are counted where
+    /// this paragraph's are, and it was painted as nothing.
+    pub(crate) fn to_measure(&self) -> Self {
         Self {
             shaping: Arc::clone(&self.shaping),
-            painting: Some(Arc::clone(self.painting.get_or_insert_default())),
+            painting: None,
             lines: self.lines,
             alignment_width: self.alignment_width,
             alignment: self.alignment,
@@ -662,8 +661,22 @@ impl ParagraphLayout {
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),
             stable_widths: self.stable_widths,
-            counted: None,
+            counted: self
+                .counted
+                .as_deref()
+                .map(|counted| Box::new(counted.to_measure())),
             read: OnceLock::new(),
+        }
+    }
+
+    /// A copy of this paragraph that shares its shaping, which is shared from
+    /// now on (the context's shape cache keeps one), and what it is painted as. Its lines
+    /// [`stand`](Self::stand): the caret and line queries are built again on the copy's
+    /// first use.
+    pub(super) fn share(&mut self) -> Self {
+        Self {
+            painting: Some(Arc::clone(self.painting.get_or_insert_default())),
+            ..self.to_measure()
         }
     }
 }

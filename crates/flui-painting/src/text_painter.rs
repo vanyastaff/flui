@@ -28,6 +28,7 @@ mod long_text;
 mod measure;
 mod measurement;
 mod paint;
+mod probe;
 mod sizing;
 
 pub use constraints::TextConstraints;
@@ -109,6 +110,9 @@ pub struct TextPainter {
 
     /// Cached layout result, or the buffers of the one an invalidation dropped.
     pub(super) layout_cache: LayoutSlot,
+
+    /// What a measurement shaped of the text before any layout of it.
+    probe: probe::ProbeSlot,
 }
 
 /// A painter's one layout slot: the cached layout, or the buffers of the one
@@ -294,6 +298,7 @@ impl TextPainter {
             wrap: true,
             overflow: TextOverflow::Visible,
             layout_cache: LayoutSlot::Empty,
+            probe: probe::ProbeSlot::default(),
         }
     }
 
@@ -583,6 +588,7 @@ impl TextPainter {
     /// into, so a painter whose text changes reshapes without reallocating
     /// them.
     pub fn mark_needs_layout(&mut self) {
+        self.probe.clear();
         self.layout_cache.invalidate();
     }
 }

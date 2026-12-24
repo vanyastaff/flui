@@ -51,6 +51,7 @@ impl BoundaryBuild {
     fn new(
         boundary: Option<RenderId>,
         serial: u64,
+        open: DisplayList,
         previous: Option<PreviousChunks>,
         builder: ContentBuilder,
         mut effect_slots: Vec<(RenderId, EffectSlots)>,
@@ -61,7 +62,7 @@ impl BoundaryBuild {
             boundary,
             serial,
             builder,
-            open: DisplayList::new(),
+            open,
             open_run: None,
             effect_slots,
             followers: SmallVec::new(),
@@ -317,9 +318,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             .filter(|_| self.keep_chunks)
             .map(|content| PreviousChunks::new(serial, content));
         let effect_slots = self.work.effect_slot_vecs.take();
+        let open = std::mem::take(&mut self.work.open);
         self.work.builds.push(BoundaryBuild::new(
             boundary,
             serial,
+            open,
             previous,
             self.writer.content_builder(),
             effect_slots,
@@ -334,12 +337,14 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// Ends the innermost content, its open run sealed.
     pub(super) fn end_boundary(&mut self) -> BoundaryBuild {
         self.seal_picture();
-        let build = self
+        let mut build = self
             .work
             .builds
             .pop()
             .expect("BUG: a boundary's content ends after it began");
         self.work.regrown.truncate(build.regrown);
+        // Its last run was sealed, which emptied it.
+        self.work.open.take_room(&mut build.open);
         build
     }
 
@@ -582,15 +587,17 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     /// Merges a sealed run of `visit`'s paint while keeping its canvas clips
     /// local to that run; a run of another paint seals the open chunk first,
-    /// so a chunk's ordinal names its place in one paint of its owner.
-    pub(super) fn append_run(&mut self, visit: &PaintVisit, run: DisplayList) {
+    /// so a chunk's ordinal names its place in one paint of its owner. The
+    /// recorder records the next run into the emptied buffer.
+    pub(super) fn append_run(&mut self, visit: &PaintVisit, mut run: DisplayList) {
         // An empty run draws nothing, so it seals nothing; it is still
         // appended for the refusal counts it carries.
         if !run.is_empty() && self.build().open_run.is_none_or(|open| open.id != visit.id) {
             self.seal_picture();
             self.build().open_run = Some(*visit);
         }
-        self.build().open.append_isolated(run);
+        self.build().open.append_isolated(&mut run);
+        self.work.recorder.0.record_into(run);
     }
 
     /// Seals the open run into a chunk: the one the boundary published
@@ -633,8 +640,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             None => None,
         };
         let chunk = if let Some(chunk) = kept {
-            // The run just recorded is the kept chunk's commands again: its
-            // buffer goes back to the canvas. A paragraph shaped anew for it
+            // The run just recorded is the kept chunk's commands again. A paragraph shaped anew for it
             // is one the chunk does not hold.
             if list.shares_callers_values(chunk.commands()) {
                 list.clear();
@@ -651,13 +657,12 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 return;
             };
             self.counts.layers_produced += 1;
-            // Written into a chunk the scene owner reclaimed when it holds
-            // one, whose emptied buffer the canvas records the next run into.
+            // Written into a chunk the scene owner reclaimed when it holds one.
             self.writer.chunk(open.owner, *ordinal, version, &mut list)
         };
         *ordinal += 1;
         build.builder.chunk(chunk);
-        self.work.recorder.0.record_into(list);
+        build.open = list;
     }
 
     /// Pushes `layer`, an effect `owner` painted, and opens it.

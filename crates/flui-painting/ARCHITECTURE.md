@@ -130,11 +130,14 @@ panics leaves an empty canvas (ADR-0306 §7).
 
 The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md)).
 
-`Paint` is interned per canvas (`Canvas::intern_paint`, `src/canvas.rs`):
-repeated draws check the last interned slot first, recordings up to eight
-distinct paints scan `paint_pool` directly without allocating an index, and
-recordings that intern more than eight distinct paints populate a
-SipHash-seeded `HashMap` bucket index that `take_recording` and `reset` drop. `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+A canvas holds each paint it draws with once (`PaintPool`, `src/canvas/paint_pool.rs`):
+draws with equal paints share an allocation, within a recording and from one recording to
+the next. The four paints met last are compared first, the others are told apart by a hash
+kept beside each, and those of a recording that draws with more than 64 are looked up in a
+SipHash-seeded `HashMap`. The recordings after `take_recording` share its paints until the
+canvas has met 64 and begins again; a paint with a shader, which may hold a caller's
+image, always goes with its recording. `Path` is
+copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
@@ -171,6 +174,13 @@ without building it, is stored once (ADR-0333). `const` assertions in
 `src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
+A run is recorded into the buffers of the runs before it and kept in a list of its own.
+`DisplayList::refill` moves up to 64 commands out of a recording: where the kept list has no room
+for them it takes a buffer of exactly their number, so a scene grows by what its runs draw and the
+recording keeps the buffers it grew. A longer run changes places with the list, buffers and all,
+since a copy of it would cost more than the room it saves. `take_room` gives an empty list each
+buffer of another empty one that has more room than its own.
+
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
 and a `tracing::warn!`, then the list ships as recorded, which is what
 `PictureRecorder.endRecording()` does in release. `restore()` on an empty
@@ -197,6 +207,11 @@ The `ShapedParagraph` it paints is collected from the same layout by the first
 painting (`ParagraphLayout::painted`), so a paragraph that is measured and never
 drawn collects no glyph. Intrinsic widths come from the same shaping
 (`content_widths`, decision 9).
+What a query shapes of a text that is not laid out yet stays with the painter as its probe
+(`src/text_painter/probe.rs`): the next query and the layout move its lines (ADR-0491) or
+break them again, so a text asked for its widths, its height and its baseline and then laid
+out is shaped once. A text that is laid out answers a query for another box from a copy of
+its layout that shares the shaping. A changed text or setting drops the probe with the layout.
 Merged/scaled span styles and the root default are prepared once per uncached
 measurement. A committed layout reuses that owned typography for its intrinsic
 widths; height and dry probes use the same preparation path.
@@ -525,9 +540,11 @@ stores, answer leases and cohorts share owner-local `Rc` ownership; short
 Neither sizing authority nor its preparation debt crosses to the raster thread.
 `captured_attempts_retain_nested_sources_across_frontiers` and
 `fixed_and_linear_attempts_retain_multiple_nested_sources` exercise actual dry
-measurement across nested sources with zero warm retention. Their copied
-geometry retains no answer leases, and retirement checks distinguish attempt
-retention from an unbounded cache. ADR-0183 specifies the cross-crate contract.
+measurement across nested sources with zero warm retention. A measured painter
+holds the answers it was measured at, for its layout, until it is laid out, changed
+or dropped; the geometry a measurement copied out holds none, and retirement checks
+distinguish attempt retention from an unbounded cache. ADR-0183 specifies the
+cross-crate contract.
 
 ### Text measurements reject invalid requests without geometry
 

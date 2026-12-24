@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_layer::{BoundaryContent, Effect, EntryIndex, SceneNodeId};
-use flui_painting::CommandValues;
+use flui_painting::{CommandValues, DisplayList};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -232,6 +232,8 @@ fn recycle_vec<T>(vec: &mut Vec<T>) {
 #[derive(Debug, Default)]
 pub(super) struct ComposerScratch {
     pub(super) builds: Vec<BoundaryBuild>,
+    /// The room of the open runs of the contents that ended, for the next one's. Always empty.
+    pub(super) open: DisplayList,
     pub(super) publishes: Vec<(SceneNodeId, Arc<BoundaryContent>)>,
     pub(super) places: Vec<(SceneNodeId, Offset)>,
     pub(super) served: FxHashSet<RenderId>,
