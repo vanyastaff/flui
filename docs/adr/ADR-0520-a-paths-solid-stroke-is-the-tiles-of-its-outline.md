@@ -187,6 +187,6 @@ tiles whatever its pieces cost (`PathCache::cut_tile_mesh`).
 
 ## More information
 
-Making an outline takes 1 to 20 microseconds on the CPU for a path of an icon's size, once for an
-entry. The GPU time of strokes as tiles is still owed, with the runs on other backends
+Making an outline takes the CPU of a development machine 1 microsecond for a line, 15 to 40 for a
+circle 24 to 200 units across and 110 for a wave of twelve curves, once for an entry. The GPU time of strokes as tiles is still owed, with the runs on other backends
 ([gaps](../gaps.md#a-path-as-tiles-what-is-left)).

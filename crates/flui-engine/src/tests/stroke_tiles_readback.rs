@@ -6,7 +6,7 @@
 
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{
-    paint::{BlendMode, Paint, Path, PathFillType, StrokeCap, StrokeJoin},
+    paint::{BlendMode, DashPattern, Paint, Path, PathFillType, StrokeCap, StrokeJoin},
     styling::Color,
 };
 
@@ -428,4 +428,29 @@ fn the_triangles_of_a_stroke_are_those_of_its_outline() {
         error.edge_pixels > 100 && error.past <= 4 && error.mean <= 0.125,
         "{error:?}"
     );
+}
+
+/// A stroke whose dash pattern draws nothing is a solid one and is reported
+/// once, whether tiles draw it, their triangles, or `lyon` for a line longer
+/// than a grid of tiles.
+#[test]
+fn a_stroke_that_loses_its_dashes_is_reported_once() {
+    let Some(mut bench) = Bench::new("lost dashes") else {
+        return;
+    };
+    let paint = Paint {
+        dash_pattern: Some(DashPattern::new(vec![0.0, 0.0], 0.0)),
+        ..round(3.0)
+    };
+    for (end, route) in [
+        (100.0, FillRoute::Tiles),
+        (99.0, FillRoute::Triangles),
+        (20_000.0, FillRoute::Tiles),
+    ] {
+        let path = open(&[(10.0, 10.0), (end, end)]);
+        bench.painter.follow_fills(Some(route));
+        bench.frame(|painter| painter.draw_path(&path, &paint));
+        let reported = bench.painter.take_dashed_strokes_drawn_solid();
+        assert_eq!(reported, 1, "to {end} by {route:?}");
+    }
 }
