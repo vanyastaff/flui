@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ClipSlot>(), 96);
         assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 15_360);
         let entries = format!("const CLIP_ENTRIES: u32 = {MAX_SEGMENT_CLIPS}u;");
-        assert!(include_str!("../shaders/include/clip_table.wgsl").contains(&entries));
+        assert!(crate::shaders::RECT_INSTANCED.wgsl().contains(&entries));
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::RectInstance>(),
             84
