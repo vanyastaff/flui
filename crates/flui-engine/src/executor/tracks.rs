@@ -161,6 +161,8 @@ fn track_now(clock: &dyn MonotonicClock, first: &mut FirstPanic) -> Option<Track
 pub(super) struct Ticked {
     /// Whether the slot drew its scene at a new tick.
     pub(super) drawn: bool,
+    /// Whether the window presented that tick: one that moves nothing the window shows is not.
+    pub(super) presented: bool,
     /// Whether the tick's draw reached the painter ([`Drawn::painted`]).
     pub(super) rendered: bool,
     /// Whether the slot's record holds something new for the owner: the settle report, or a
@@ -174,9 +176,9 @@ impl ExecutorSlot {
         self.tracked.take().map(|tracked| tracked.frame)
     }
 
-    /// The window shows a draw, at `at`, of a scene that is drawn on `cadence` and rests from
-    /// `settles` on. Answers the ticks nobody saw since the draw of a moving scene it showed
-    /// before. Where the rate changed between the two the slower one counts: the first draw at
+    /// The window's picture stands for a draw, at `at`, of a scene that is drawn on `cadence` and
+    /// rests from `settles` on. Answers the ticks nobody saw since the draw of a moving scene it
+    /// showed before. Where the rate changed between the two the slower one counts: the first draw at
     /// the new rate comes as late as the old one or the new one has it.
     pub(super) fn shows_tracks(
         &mut self,
@@ -234,8 +236,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
     }
 
     /// Draw slot `index`'s tracked scene at the tick `ticks` asks for, when the slot has not
-    /// shown that tick yet. The draw repaints the whole target: what a track moved since the
-    /// last tick is not in any damage the owner sent.
+    /// shown that tick yet. The scene is the one the slot shows, so the draw owes nothing of
+    /// the owner's: what the tracks moved is the backend's to know, which holds the image they
+    /// moved on (ADR-0530 §3).
     pub(super) fn tick(&mut self, index: usize, ticks: Ticks, first: &mut FirstPanic) -> Ticked {
         let Self {
             backend,
@@ -291,7 +294,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 return Ticked::default();
             }
         }
-        let damage = DamageRegion::Full(slot.full_redraw.unwrap_or(FullReason::TrackSampled));
+        let damage = match (slot.full_redraw, tracked.frame.damage) {
+            (Some(reason), _) => DamageRegion::Full(reason),
+            // The host draws every frame in full, and its tracks' ticks with them.
+            (None, off @ DamageRegion::Full(FullReason::DamageOff)) => off,
+            (None, _) => DamageRegion::Unchanged,
+        };
         let state = DrawState {
             shared,
             rebuilds: fault_rebuilds,
@@ -335,9 +343,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
     ) -> Ticked {
         let ended = match drawn {
             Drawn::Shown { outcome, .. } => {
-                if outcome == PresentOutcome::Presented {
+                let presented = outcome == PresentOutcome::Presented;
+                let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
+                // A tick that changed nothing on the screen hides no late one before it.
+                if presented {
                     slot.full_redraw = None;
-                    let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
                     slot.inbox.lock().count_ticks(1, passed_over);
                 }
                 let rests = at >= tracked.settles;
@@ -354,6 +364,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
                 Ticked {
                     drawn: true,
+                    presented,
                     told: rests,
                     ..Ticked::default()
                 }

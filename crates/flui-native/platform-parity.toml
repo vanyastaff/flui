@@ -1360,8 +1360,8 @@ note = 'The widget `KeepScreenOn` and `WindowHandle::keep_screen_on` keep the di
 [[group.section.row]]
 id = "secure-storage"
 feature = 'Secure storage'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "na", headless = "missing" }
-note = 'Credential Manager or DPAPI, Keychain, Secret Service, Keystore'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "na", headless = "yes" }
+note = "`flui-system`'s `Secrets`: a value of at most 64 KiB read, written and removed by name, in the order asked on every host. Windows: a file under the user's `LocalAppData`, sealed by `CryptProtectData` for the application and the name; not the Credential Manager, whose values end at 2560 bytes. macOS: the data protection keychain, or the login keychain for an application whose signature carries no application identifier. iOS: the Keychain, `AfterFirstUnlockThisDeviceOnly`. Linux: the Secret Service, unlocking and asking through its prompts; its `plain` session, no window named to a prompt, no Flatpak `Secret` portal. Android: a file no backup takes, sealed with AES-GCM by a key of the Android Keystore. Run against a GNOME Keyring 46 without a desktop. Owed: a run on Windows, on a Mac with the entitlement and without it, on an iPhone and on an Android device, a GNOME Keyring that asks its user, KDE Wallet and KeePassXC"
 
 [[group.section.row]]
 id = "sandbox-aware-file-and-resource-access-the-layer-never-hands-an-app-a-path-it-cannot-use"

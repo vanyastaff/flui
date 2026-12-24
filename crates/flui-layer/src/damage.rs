@@ -18,6 +18,7 @@ pub(crate) mod closure;
 #[cfg(any(test, feature = "testing"))]
 mod differ;
 mod region;
+pub(crate) mod sweep;
 #[cfg(test)]
 mod tests;
 
@@ -53,5 +54,34 @@ impl Default for DamageMode {
     /// (ADR-0087 §4), not a tuned value.
     fn default() -> Self {
         Self::On { full_above: 0.5 }
+    }
+}
+
+impl DamageMode {
+    /// `damage` as a raster side of this mode draws it on a surface of
+    /// `surface` pixels: `Full(AboveThreshold)` when a region covers more than
+    /// the mode's fraction of the surface, `Full(DamageOff)` with damage off,
+    /// and as it is otherwise.
+    #[must_use]
+    pub fn thresholded(self, damage: DamageRegion, surface: (u32, u32)) -> DamageRegion {
+        let Self::On { full_above } = self else {
+            return DamageRegion::Full(FullReason::DamageOff);
+        };
+        match damage {
+            DamageRegion::Region(region) => {
+                let surface_area = f64::from(surface.0) * f64::from(surface.1);
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "an area compared against a fraction of the surface"
+                )]
+                let area = region.area() as f64;
+                if area <= full_above * surface_area {
+                    DamageRegion::Region(region)
+                } else {
+                    DamageRegion::Full(FullReason::AboveThreshold)
+                }
+            }
+            other => other,
+        }
     }
 }

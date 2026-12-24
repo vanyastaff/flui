@@ -10,7 +10,7 @@ use flui_foundation::panic::FirstPanic;
 
 use super::content::{BoundaryContent, EntryIndex, LinkRole};
 use super::cull::{SubtreeCull, SubtreeCullScratch};
-use super::footprint::TextureDamageScratch;
+use super::footprint::RedrawScratch;
 use super::geometry::{Geometry, Scope};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
@@ -605,20 +605,18 @@ impl SceneVersion {
 
     /// `region`, on a surface of `surface` pixels, closed over what this
     /// version's filters and destination-reading chunks read where it
-    /// redraws (ADR-0304 §6): what the raster side redraws when the damage it
-    /// owes joins more than one publication, each closed under its own
-    /// version.
+    /// redraws them with its tracks at `at` (ADR-0304 §6): what the raster
+    /// side redraws when the damage it owes joins more than one publication,
+    /// each closed under its own version.
     #[must_use]
-    pub fn close_damage(&self, region: DamageRegion, surface: (u32, u32)) -> DamageRegion {
-        let mut cost = super::footprint::FootprintCost::default();
-        let mut closures = crate::damage::closure::Closures::new();
-        super::footprint::close_filtered(
-            region,
-            &[(Geometry::shown(&self.0), &self.0)],
-            surface,
-            &mut cost,
-            &mut closures,
-        )
+    pub fn close_damage(
+        &self,
+        region: DamageRegion,
+        surface: (u32, u32),
+        at: TrackTime,
+        scratch: &mut RedrawScratch,
+    ) -> DamageRegion {
+        super::footprint::close_damage(&self.0, region, surface, at, scratch)
     }
 
     /// What new images of `textures` damage on a surface of `surface`
@@ -634,9 +632,27 @@ impl SceneVersion {
         &self,
         textures: impl IntoIterator<Item = TextureId>,
         surface: (u32, u32),
-        scratch: &mut TextureDamageScratch,
+        scratch: &mut RedrawScratch,
     ) -> DamageRegion {
         super::footprint::texture_damage(&self.0, textures, surface, scratch)
+    }
+
+    /// What this version's tracks change on a surface of `surface` pixels
+    /// between its picture at `from` and its picture at `to` (ADR-0530 §1):
+    /// where each layer a track moved or faded in between was and is, closed
+    /// over what its filters and destination-reading chunks read.
+    /// `Unchanged` for a version with no track, or none that shows the two
+    /// times apart. A layer that differs from another version's is that
+    /// version's patch's to damage, at whatever time either was drawn.
+    #[must_use]
+    pub fn track_damage(
+        &self,
+        from: TrackTime,
+        to: TrackTime,
+        surface: (u32, u32),
+        scratch: &mut RedrawScratch,
+    ) -> DamageRegion {
+        super::footprint::track_damage(&self.0, (from, to), surface, scratch)
     }
 }
 

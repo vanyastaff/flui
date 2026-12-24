@@ -8,10 +8,9 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
     BoundaryContent, Bounds, Chunk, ClipRectLayer, ContentVersion, DamageRect, DamageRegion,
-    Effect, Entry, FollowerLayer, FullReason, ImageFilterLayer, Layer, LayerLink, LeaderLayer,
-    OffsetLayer, OpacityLayer, Placement, SceneError, SceneNodeId, SceneOp, SceneOwner,
-    SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample, TrackTime, TransformLayer,
-    TransformTrack,
+    Effect, Entry, FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
+    OpacityLayer, Placement, SceneError, SceneNodeId, SceneOp, SceneOwner, SceneVersion, Spring,
+    SpringTrack, SubtreeBounds, TrackSample, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{
@@ -42,7 +41,7 @@ fn quarter_turn() -> Matrix4 {
 
 /// The effects a bound crosses in every way a chain has: those the full diff
 /// bounds, two turns, an exact quarter turn, a mirror, a blur, whose kernel a
-/// clip spends, and a motion track, under which nothing has a bound.
+/// clip spends, and a motion track, whose bound holds its whole way.
 fn any_effect(rng: &mut Rng) -> Effect {
     let turned = |turn: Matrix4| {
         Effect::from(TransformLayer::at_rest(
@@ -74,7 +73,7 @@ fn turning_filter() -> ImageFilter {
     }
 }
 
-/// A slide on a spring, whose place no bound knows while it runs.
+/// A slide on a spring from 200 pixels right and down to its rest, with no overshoot.
 fn sliding() -> Effect {
     let spring = Spring::try_with_damping_ratio(1.0, 400.0, 1.0).expect("a spring");
     let start = TrackTime::from_nanos(5_000_000);
@@ -833,15 +832,19 @@ fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
         .expect("on the surface")
 }
 
-/// Once a badge that slid on a motion track has settled, moving the page two
-/// boundaries above it repaints the badge's old and new place, not the
-/// window; while it slides the page has no bound.
-pub(crate) fn a_settled_track_leaves_its_ancestors_bounded() {
+/// A badge that slides on a motion track draws along its track and nowhere
+/// else: moving the page two boundaries above it repaints that, not the
+/// window, at whatever tick the badge is shown, and only the badge once the
+/// track is gone.
+///
+/// Red-check: follow the track with `Link::Everywhere` in `layer_links`.
+pub(crate) fn a_track_leaves_its_ancestors_bounded() {
     let mut scene = Scene::new(Some(sliding()));
     assert_eq!(
-        scene.move_page(),
-        DamageRegion::Full(FullReason::Unbounded),
-        "a tracked badge can land anywhere"
+        rects(scene.move_page()),
+        // The pixel a moving translation carries is on each side.
+        [covering(59.0, 59.0, 281.0, 271.0)],
+        "the badge's way at the page's old and its new place"
     );
 
     let mut scene = Scene::new(Some(sliding()));
@@ -849,7 +852,7 @@ pub(crate) fn a_settled_track_leaves_its_ancestors_bounded() {
     assert_eq!(
         rects(scene.move_page()),
         [covering(60.0, 60.0, 80.0, 70.0)],
-        "the settled badge at its old and its new place"
+        "the badge at rest at its old and its new place"
     );
 }
 

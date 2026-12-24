@@ -9,6 +9,7 @@ use super::links::{Link, Links, Map};
 use super::reach::{Reach, blurred, clipped, filtered, mapped, meet, pixels_of};
 use super::scope::Scope;
 use super::to_surface::ToSurface;
+use crate::damage::sweep::Sweep;
 use crate::layer::Layer;
 use crate::scene::content::{Entry, EntryIndex};
 use crate::scene::id::NodeKey;
@@ -43,7 +44,9 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     let mut carried = 0.0;
     for link in links.steps() {
         match link {
-            Link::Clip(_) | Link::Filter(..) | Link::Extent(_) => ctms.push((ctm, carried)),
+            Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
+                ctms.push((ctm, carried));
+            }
             Link::Hidden | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                 if let Some(map) = links.map(link) {
@@ -59,12 +62,13 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => out,
             Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
-            Link::Clip(_) | Link::Filter(..) | Link::Extent(_) => {
+            Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 let (ctm, carried) = ctms
                     .pop()
-                    .expect("BUG: every clip, filter and extent of the chain has its map");
+                    .expect("BUG: every step of the chain that reads its space has its map");
                 match *link {
                     Link::Clip(clip) => clipped(out, pixels_of(mapped(&ctm, clip)).spread(carried)),
+                    Link::Swept(sweep) => swept(out, sweep.under(&ctm)),
                     Link::Filter(filter, _) => filtered(filter, out, &ctm),
                     Link::Extent(rect) => out.union(mapped(&ctm, rect).spread(carried)),
                     _ => out,
@@ -75,6 +79,16 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     out
 }
 
+/// Everywhere `out` lands during the motion `sweep`, both on the surface; `None` is a motion
+/// with no bound.
+fn swept(out: Reach, sweep: Option<Sweep>) -> Reach {
+    match (out, sweep) {
+        (out, Some(sweep)) => out.swept(sweep),
+        (Reach::Rect(_), None) => Reach::Unbounded,
+        (out, None) => out,
+    }
+}
+
 /// A step of a chain that reads a space other than the innermost, already
 /// mapped to the surface: what [`map_out_spread`] applies on its way out.
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +96,8 @@ enum Outer {
     /// Cut by this rect; consecutive clips are held as their intersection,
     /// which cuts as they do one after another.
     Clip(Reach),
+    /// Moved by any offset of this motion; `None` where a perspective leaves it no bound.
+    Swept(Option<Sweep>),
     /// Spread or moved by the image filter at this entry, under the map of its
     /// space. Naming the entry rather than borrowing the filter lets
     /// [`Steps`] outlive a single version borrow in a reusable scratch buffer.
@@ -168,6 +184,7 @@ impl Chain {
                     }
                     Outer::Clip(clip)
                 }
+                Link::Swept(sweep) => Outer::Swept(sweep.under(&self.ctm)),
                 Link::Filter(_, at) => Outer::Filter(
                     at.expect("BUG: the links of a version name each filter's entry"),
                     self.ctm,
@@ -204,6 +221,7 @@ impl Chain {
             let (step, outward) = steps.get(at);
             out = match *step {
                 Outer::Clip(clip) => clipped(out, clip),
+                Outer::Swept(sweep) => swept(out, sweep),
                 Outer::Filter(at, ctm) => {
                     match geometry.record(at.node).content().effect_layer(at.entry) {
                         Some(Layer::ImageFilter(layer)) => filtered(layer.filter(), out, &ctm),

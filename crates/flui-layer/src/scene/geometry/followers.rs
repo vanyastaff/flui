@@ -14,6 +14,7 @@ use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::scene::content::{BoundaryContent, EntryIndex};
 use crate::scene::id::NodeKey;
 use crate::scene::version::{Address, LeaderPlacement};
+use crate::track::TrackTime;
 use crate::{LayerLink, LeaderClip};
 
 /// Why a follower draws nothing.
@@ -77,7 +78,16 @@ impl<'v> Geometry<'v> {
     /// footprint that shows a hidden follower over-reports, and a watching
     /// reader reports each one under `LeaderClip::Hide` whose leader's branch
     /// the patch changed, this one or one on either chain.
+    ///
+    /// Tracks are read at rest whenever the scene is drawn, as the renderer reads them: a
+    /// follower inside a tracked transform moves with it, and one whose leader is stands where
+    /// the leader stops.
     pub(crate) fn resolve(self, at: Address, nesting: usize) -> Result<Matrix4, Unresolved> {
+        self.at(TrackTime::REST).resolve_at_rest(at, nesting)
+    }
+
+    /// [`Self::resolve`], by a reader at rest.
+    fn resolve_at_rest(self, at: Address, nesting: usize) -> Result<Matrix4, Unresolved> {
         if let Some(watch) = self.watch {
             watch
                 .resolutions
@@ -250,7 +260,7 @@ impl<'v> Geometry<'v> {
                     }));
                 }
                 Link::Hidden => return None,
-                Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
+                Link::Swept(_) | Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
                 Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                     if let Some(map) = links.map(link) {
                         map.after(&mut ctm);
@@ -377,7 +387,11 @@ pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
     for link in links.steps() {
         match link {
             Link::Hidden => return Err(Unresolved::Hidden),
-            Link::Clip(_) | Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
+            Link::Clip(_)
+            | Link::Swept(_)
+            | Link::Filter(..)
+            | Link::Extent(_)
+            | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);

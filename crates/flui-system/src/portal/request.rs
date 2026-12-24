@@ -125,7 +125,7 @@ where
         ..
     } = desktop;
     let expected = object_path(connection, "request", token)?;
-    let mut departures = subscribe_departures(connection).await?;
+    let mut departures = subscribe_departures(connection, DESTINATION).await?;
     let mut responses = subscribe(connection, owner.as_str(), &expected).await?;
     desktop.require(method.interface).await?;
 
@@ -150,7 +150,7 @@ where
 
     // The portal left the bus, or is there and does not answer.
     let unavailable = std::pin::pin!(async {
-        let departed = std::pin::pin!(departure(&mut departures, owner.as_str()));
+        let departed = std::pin::pin!(departure(&mut departures, DESTINATION, owner.as_str()));
         let overdue = std::pin::pin!(async {
             match method.asks {
                 Asks::User => std::future::pending::<()>().await,
@@ -212,15 +212,16 @@ pub(super) async fn close(desktop: &Desktop, interface: &str, path: &str) {
     }
 }
 
-/// The portal's unique owner, starting an installed portal that is not
+/// The unique owner of `service`, starting an installed service that is not
 /// running: asking for an owner does not start one.
 pub(super) async fn owner(
     bus: &zbus::fdo::DBusProxy<'_>,
+    service: &'static str,
 ) -> Result<zbus::names::OwnedUniqueName, PortalError> {
-    let name = zbus::names::BusName::try_from(DESTINATION)?;
+    let name = zbus::names::BusName::try_from(service)?;
     match bus.get_name_owner(name.clone()).await {
         Err(zbus::fdo::Error::NameHasNoOwner(_)) => {
-            bus.start_service_by_name(zbus::names::WellKnownName::try_from(DESTINATION)?, 0)
+            bus.start_service_by_name(zbus::names::WellKnownName::try_from(service)?, 0)
                 .await
                 .map_err(zbus::Error::from)?;
             Ok(bus.get_name_owner(name).await.map_err(zbus::Error::from)?)
@@ -245,47 +246,48 @@ pub(super) async fn subscribe(
     Ok(MessageStream::for_match_rule(rule, connection, None).await?)
 }
 
-/// The bus's notices that the portal's name changed owner: any change
+/// The bus's notices that the name `service` changed owner: any change
 /// means the owner a request was sent to is gone.
 pub(super) async fn subscribe_departures(
     connection: &zbus::Connection,
+    service: &'static str,
 ) -> Result<MessageStream, PortalError> {
     let rule = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(BUS)
         .interface("org.freedesktop.DBus")
         .member("NameOwnerChanged")
-        .arg(0, DESTINATION)
+        .arg(0, service)
         .build()?;
     Ok(MessageStream::for_match_rule(rule, connection, None).await?)
 }
 
-/// Wait until the bus says `owner` no longer owns the portal's name, or the
-/// connection ends.
-pub(super) async fn departure(departures: &mut MessageStream, owner: &str) {
+/// Wait until the bus says `owner` no longer owns the name of its `service`,
+/// or the connection ends.
+pub(super) async fn departure(departures: &mut MessageStream, service: &str, owner: &str) {
     while let Some(message) = departures.next().await {
-        if message.is_ok_and(|message| owner_left(&message, owner)) {
+        if message.is_ok_and(|message| owner_left(&message, service, owner)) {
             return;
         }
     }
 }
 
-/// Whether `message` is the bus's notice that `owner` gave up the portal's
-/// name.
+/// Whether `message` is the bus's notice that `owner` gave up the
+/// name `service`.
 ///
 /// Checked here rather than left to the bus's match rule: a client can send
 /// a signal to this connection directly, and whether a broker holds such a
 /// signal to the rule is the broker's choice. The bus's own sender is one no
 /// client can claim, and a notice about an earlier owner says nothing about
 /// the one asked.
-fn owner_left(message: &zbus::Message, owner: &str) -> bool {
+fn owner_left(message: &zbus::Message, service: &str, owner: &str) -> bool {
     let header = message.header();
     if header.sender().map(zbus::names::UniqueName::as_str) != Some(BUS) {
         return false;
     }
     let body = message.body();
     body.deserialize::<(&str, &str, &str)>()
-        .is_ok_and(|(name, old, _new)| name == DESTINATION && old == owner)
+        .is_ok_and(|(name, old, _new)| name == service && old == owner)
 }
 
 /// The local path a `file://` URI names, or `None` for any other URI: one
@@ -372,7 +374,7 @@ mod tests {
         ];
         for (sender, name, old, left) in cases {
             assert_eq!(
-                super::owner_left(&notice(sender, name, old), ":1.7"),
+                super::owner_left(&notice(sender, name, old), super::DESTINATION, ":1.7"),
                 left,
                 "{sender} says {old} left {name}"
             );

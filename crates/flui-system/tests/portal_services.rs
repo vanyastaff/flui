@@ -19,6 +19,7 @@ use flui_system::autostart::{
 };
 use flui_system::dialog::{DialogError, FileDialogCapability, OpenRequest, OpenResult};
 use flui_system::grant::{Grant, GrantCapability, GrantError, GrantKind};
+use flui_system::secrets::SecretCapability;
 use flui_system::shortcuts::{
     BoundShortcut, GlobalShortcutCapability, Shortcut, ShortcutError, ShortcutEvent, ShortcutId,
     Trigger,
@@ -88,6 +89,7 @@ fn the_portal_on_a_bus_answers_every_service_as_the_linux_plugin_does() {
         same::<flui_system::jump_list::JumpListCapability>(&on_bus),
         same::<flui_system::os::OsCapability>(&on_bus),
         same::<GrantCapability>(&on_bus),
+        same::<SecretCapability>(&on_bus),
     ];
     for (service, on_bus, platform) in answers {
         assert_eq!(on_bus, platform, "{service}");

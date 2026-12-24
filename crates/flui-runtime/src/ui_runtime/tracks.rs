@@ -7,7 +7,7 @@ use flui_layer::{SceneVersion, TrackCadence, TrackTime};
 
 use super::{UiRuntime, display::track_interval_of};
 use crate::presentation::PresentationState;
-use crate::sink::{FrameSink, Settled, TracksDrawn};
+use crate::sink::{FrameSink, Settled, TracksDrawn, TracksRedraw};
 
 impl UiRuntime {
     /// State the cadence of the tracks of `scene`, `presentation`'s frame at `frame_time`
@@ -34,7 +34,7 @@ impl UiRuntime {
     /// Have `sink` move the tracks of the scene `presentation`'s window shows to the frame at
     /// `frame_time`, whose own scene was submitted before (ADR-0439 §3). Where the window's
     /// frames move them, hit tests read them where this one left them until the next (§4).
-    /// Answers whether the sink drew the scene again, and whether a track is on its way there.
+    /// Answers whether the sink presented the scene again, and whether a track is on its way there.
     pub(super) fn draw_tracks<S: FrameSink + ?Sized>(
         &self,
         presentation: &PresentationState,
@@ -44,9 +44,9 @@ impl UiRuntime {
         let at = self.track_time(frame_time);
         match sink.draw_tracks(at) {
             TracksDrawn::OnCadence => (false, false),
-            TracksDrawn::InFrame { redrawn, moving } => {
-                presentation.tracks_stand_at(at, redrawn);
-                (redrawn, moving)
+            TracksDrawn::InFrame { redraw, moving } => {
+                presentation.tracks_stand_at(at, redraw != TracksRedraw::NotDrawn);
+                (redraw == TracksRedraw::Presented, moving)
             }
         }
     }

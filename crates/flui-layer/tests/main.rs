@@ -49,6 +49,8 @@ mod scene_reclaim;
 mod texture_registry;
 #[path = "track.rs"]
 mod track;
+#[path = "track_damage.rs"]
+mod track_damage;
 #[path = "watched_leaders.rs"]
 mod watched_leaders;
 
@@ -685,8 +687,8 @@ fn scene_bounds_follow_the_scene() {
         "scene_bounds_follow_the_scene",
         &[
             (
-                "a_settled_track_leaves_its_ancestors_bounded",
-                b::a_settled_track_leaves_its_ancestors_bounded,
+                "a_track_leaves_its_ancestors_bounded",
+                b::a_track_leaves_its_ancestors_bounded,
             ),
             (
                 "a_child_that_drew_back_shrinks_its_ancestors",
@@ -933,6 +935,52 @@ fn motion_tracks() {
 #[test]
 fn sampling_a_track_allocates_nothing() {
     track::sampling_a_track_allocates_nothing();
+}
+
+/// A tick damages where its tracks had each layer and where they have it, and the bounds a
+/// version stores hold at every tick (ADR-0530).
+#[test]
+fn track_damage() {
+    use track_damage as d;
+    run_rows(
+        "track_damage",
+        &[
+            (
+                "a_tick_damages_what_its_tracks_changed",
+                d::a_tick_damages_what_its_tracks_changed,
+            ),
+            (
+                "a_tick_leaves_out_the_way_between",
+                d::a_tick_leaves_out_the_way_between,
+            ),
+            (
+                "a_fade_and_a_clipped_slide_damage_what_they_show",
+                d::a_fade_and_a_clipped_slide_damage_what_they_show,
+            ),
+            (
+                "a_tick_closes_over_the_backdrops_it_meets",
+                d::a_tick_closes_over_the_backdrops_it_meets,
+            ),
+            (
+                "a_follower_stands_where_its_leader_stops",
+                d::a_follower_stands_where_its_leader_stops,
+            ),
+            (
+                "a_slide_under_a_perspective_damages_the_window",
+                d::a_slide_under_a_perspective_damages_the_window,
+            ),
+            (
+                "a_tracks_extent_holds_its_motion",
+                d::a_tracks_extent_holds_its_motion,
+            ),
+        ],
+    );
+}
+
+/// A tick's damage allocates nothing in a scratch that has the room.
+#[test]
+fn a_warm_ticks_damage_allocates_nothing() {
+    track_damage::a_warm_ticks_damage_allocates_nothing();
 }
 
 /// Warm `LayerDiffer::diff` over 200 boundaries allocates zero heap blocks.
