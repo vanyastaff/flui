@@ -29,7 +29,7 @@ impl PipelineKey {
     const ALPHA_BLEND: u32 = 1 << 0;
 
     /// Create opaque pipeline key (no blending, fastest).
-    pub(crate) fn opaque() -> Self {
+    pub(crate) const fn opaque() -> Self {
         Self {
             bits: 0,
             blend_mode: BlendMode::SrcOver,
@@ -37,7 +37,7 @@ impl PipelineKey {
     }
 
     /// Create an alpha-blending pipeline key for the default `SrcOver` mode.
-    pub(crate) fn alpha_blend() -> Self {
+    pub(crate) const fn alpha_blend() -> Self {
         Self {
             bits: Self::ALPHA_BLEND,
             blend_mode: BlendMode::SrcOver,

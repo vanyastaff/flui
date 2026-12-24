@@ -7,6 +7,7 @@
 //! The shader computes the full composite before applying geometric clip coverage.
 
 use super::generated::advanced_blend;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
 // ── Byte-identity gate (generated `BlendUniforms` vs the WGSL block) ──────────
 
@@ -82,7 +83,7 @@ pub(crate) struct AdvancedBlendPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached group-0 bind-group layout reused across blend passes.
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     /// Shared nearest `ClampToEdge` sampler for pixel-aligned foregrounds.
     pub(crate) nearest_sampler: wgpu::Sampler,
     /// Shared linear `ClampToEdge` sampler for filtered foregrounds.
@@ -92,12 +93,15 @@ pub(crate) struct AdvancedBlendPipeline {
 impl AdvancedBlendPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
-        mask_layout: &wgpu::BindGroupLayout,
+        mask_layout: &GroupLayout,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout = advanced_blend::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let bind_group_layout = gpu.bind_group_layout(
+            "advanced_blend layout",
+            advanced_blend::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
         let clamp_plus = crate::shaders::clamp_plus_constant(surface_format);
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,

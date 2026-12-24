@@ -37,7 +37,7 @@ pub(super) enum Path {
 
 /// A no-op context with a window slot and an offscreen slot of 32 by 32,
 /// each of which drew one frame of one external texture: the painter is
-/// back and the presentation blitter holds its pipelines.
+/// back and the presentation blitter is in place.
 pub(super) struct Rig {
     pub(super) context: GpuContext,
     pub(super) window: SlotId,
@@ -82,10 +82,7 @@ impl Rig {
             rig.context.kept_recordings().is_some(),
             "the painter is back"
         );
-        assert!(
-            rig.blit_holds_pipelines(),
-            "the window drew through the blit"
-        );
+        assert!(rig.context.blit.is_some(), "the window drew through it");
         assert_eq!(rig.device_refusals(), 0, "the clean frames refuse nothing");
         rig
     }
@@ -158,10 +155,6 @@ impl Rig {
             .and_then(|record| record.textures.as_ref())
             .expect("the slot keeps its textures");
         !kept.has_pending_writes(&self.context.domain)
-    }
-
-    fn blit_holds_pipelines(&self) -> bool {
-        self.context.blit_holds_pipelines()
     }
 
     /// The refusals wgpu logged that were not the no-op surface's
@@ -327,37 +320,62 @@ fn a_decoded_ktx2_upload_the_device_refuses_fails_its_frame_on_each_path() {
     }
 }
 
-/// A frame out of GPU memory gives back what `Critical` pressure does once
-/// its painter is let go, the presentation blitter's pipelines included,
-/// whether it returned the fault or unwound after it; a frame with another
-/// fault keeps them.
+/// A presentation pipeline the device refused is drawn with by no later frame: the frame that
+/// built it fails with the fault, whether it returns it or unwinds after it, the blitter that
+/// holds the pipeline goes with the frame, and the device's table keeps no such pipeline. The
+/// next frame builds it again.
 ///
-/// Red-check: drop the `reclaim` call from `GpuContext::after_fault` and the
-/// blitter keeps its pipelines after each out-of-memory frame.
+/// Red-check: leave the blitter in place in `GpuContext::after_fault` and the next frame builds
+/// nothing; keep a build that raised an error in `BuiltOnce::get_or_build` and it does the same.
 #[test]
-fn an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit() {
+fn a_presentation_pipeline_the_device_refused_does_not_outlive_its_frame() {
+    const BLIT: &str = "Intermediate Blit Pipeline";
     let mut rig = Rig::new();
+    // No worker builds the pipeline before the frame does.
+    rig.context.refuse_warmup_threads();
+    rig.context.warmup = None;
+    rig.context.blit = None;
+    let table = rig.context.domain.pipeline_table().clone();
+    table.forget();
+    table.watch.refuse(BLIT);
+    let answered = rig.frame(Path::Window);
+    assert_eq!(fault_of(&answered), Some(GpuFault::Validation));
+    assert!(rig.context.blit.is_none());
+
+    let built = || {
+        let begun = table.watch.begun();
+        begun.iter().filter(|label| *label == BLIT).count()
+    };
+    let before = built();
+    rig.frame(Path::Window).expect("the window draws again");
+    assert_eq!(built(), before + 1);
 
     rig.context.fault_next_frame(GpuFault::Validation);
-    let answered = rig.frame(Path::Offscreen);
-    assert_eq!(fault_of(&answered), Some(GpuFault::Validation));
-    assert!(rig.blit_holds_pipelines(), "only out of memory reclaims");
-
-    rig.context.fault_next_frame(GpuFault::OutOfMemory);
-    let answered = rig.frame(Path::Offscreen);
-    assert_eq!(fault_of(&answered), Some(GpuFault::OutOfMemory));
-    assert!(!rig.blit_holds_pipelines(), "the returned fault reclaims");
-
-    rig.frame(Path::Window).expect("the window draws again");
-    assert!(rig.blit_holds_pipelines(), "built again");
-    rig.context.fault_next_frame(GpuFault::OutOfMemory);
     rig.context.panic_in_next_frame();
-    let _text = rig.unwound_frame(Path::Offscreen);
-    assert!(!rig.blit_holds_pipelines(), "the unwound fault reclaims");
-    assert_eq!(
-        rig.context.take_unwound_fault(),
-        Some(GpuFault::OutOfMemory)
-    );
+    let _text = rig.unwound_frame(Path::Window);
+    assert_eq!(rig.context.take_unwound_fault(), Some(GpuFault::Validation));
+    assert!(rig.context.blit.is_none(), "nor one that unwound");
+}
+
+/// A frame another fault failed takes no pipeline from the device's table: what was built stays,
+/// out of memory or not, and the next frame waits for none.
+///
+/// Red-check: forget the table in `GpuContext::after_fault` for every device and the frame
+/// builds its pipelines again.
+#[test]
+fn a_fault_of_a_native_frame_leaves_the_built_pipelines() {
+    let mut rig = Rig::new();
+    rig.context.finish_warmup();
+    for fault in [GpuFault::Validation, GpuFault::OutOfMemory] {
+        let built = rig.context.builds().pipelines;
+        rig.context.fault_next_frame(fault);
+        let answered = rig.frame(Path::Offscreen);
+        assert_eq!(fault_of(&answered), Some(fault));
+        for path in [Path::Window, Path::Offscreen] {
+            rig.frame(path).expect("the next frame draws");
+        }
+        assert_eq!(rig.context.builds().pipelines, built, "{fault:?}");
+    }
 }
 
 /// A frame the device refused keeps its fault when its cleanup panics: the
@@ -496,7 +514,7 @@ fn refused_calls_read_the_window_log_and_keep_the_frame_errors_writer() {
     let _ = refused.take();
     let errors = context.domain.frame_errors();
     let window = errors.open();
-    super::faults::refused_allocation(context.domain.device());
+    crate::tests::support::refused_allocation(context.domain.device());
     let kept = window.close();
     assert_eq!(
         kept.map(|captured| captured.fault),
@@ -587,35 +605,28 @@ fn deferred_error_scopes_deliver_late_fault_and_reset_retained_damage() {
     assert_eq!(rig.context.poll_scope_event(slot), None);
 }
 
-/// A frame out of GPU memory lets the compiled shaders go: one of them may be
-/// the module the device had no memory for, which would fail every later
-/// pipeline of its source. The pipelines stay, so the next frame draws and
-/// compiles only the blitter's; a frame with another fault keeps them all.
+/// A browser says after the frame that it refused something, and not what: any object of the
+/// device may be it. So nothing built stays, and the window is ordered its pipelines anew.
 ///
-/// Red-check: drop the `forget` call from `GpuContext::after_fault` and the
-/// modules survive the out-of-memory frame.
+/// Red-check: leave out the `forget` call or `order_again` in `GpuContext::after_fault` and
+/// no pipeline is built after the fault; keep the old warm-up, whose orders were given, and the
+/// same.
 #[test]
-fn an_out_of_memory_frame_lets_the_compiled_shaders_go() {
+fn a_fault_a_browser_reports_late_has_every_pipeline_built_anew() {
     let mut rig = Rig::new();
-    // The worker compiles in the same store, so what it still owes would count here.
     rig.context.finish_warmup();
-    let compiled = rig.context.domain.shader_modules().sources();
-    assert!(compiled > 0, "the context compiled its first set");
+    rig.context.force_error_scopes(true);
+    let table = rig.context.domain.pipeline_table().clone();
+    let (built, kept) = (table.watch.begun().len(), table.pipelines());
+    assert!(kept > 100, "the window was ordered its key space: {kept}");
 
-    rig.context.fault_next_frame(GpuFault::Validation);
-    let answered = rig.frame(Path::Offscreen);
-    assert_eq!(fault_of(&answered), Some(GpuFault::Validation));
-    assert!(rig.context.domain.shader_modules().sources() >= compiled);
-
-    rig.context.fault_next_frame(GpuFault::OutOfMemory);
-    let answered = rig.frame(Path::Offscreen);
-    assert_eq!(fault_of(&answered), Some(GpuFault::OutOfMemory));
-    assert_eq!(rig.context.domain.shader_modules().sources(), 0);
-
-    rig.frame(Path::Window).expect("the window draws again");
-    assert_eq!(
-        rig.context.domain.shader_modules().sources(),
-        1,
-        "the presentation blit's, whose pipeline went with the memory given back"
-    );
+    rig.context
+        .apply_late_fault(rig.window, GpuFault::Validation);
+    rig.context.finish_warmup();
+    let begun = table.watch.begun().len() - built;
+    assert_eq!(begun, table.pipelines(), "nothing built before is left");
+    assert!(begun > 100, "the window was ordered its key space: {begun}");
+    let (answered, counters) = rig.reported_frame(Path::Window);
+    answered.expect("the window draws");
+    assert_eq!(counters.map(|counters| counters.pipeline_builds), Some(0));
 }

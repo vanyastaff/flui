@@ -8,6 +8,7 @@
 use bytemuck::{Pod, Zeroable, bytes_of};
 
 use crate::{
+    device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
     filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
     graph::PassTarget,
     record::command_ir::{GammaDirection, LayerFilter},
@@ -96,54 +97,51 @@ fn encode_stage(filter: LayerFilter) -> ColorChainStage {
 #[derive(Clone)]
 pub(crate) struct ColorChainPipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     pub(crate) sampler: wgpu::Sampler,
 }
 
 impl ColorChainPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout =
-            gpu.device()
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("Color Chain Bind Group Layout"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
-                                    ColorChainUniforms,
-                                >(
-                                )
-                                    as u64),
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                multisampled: false,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 2,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                            count: None,
-                        },
-                    ],
-                });
+        let bind_group_layout = gpu.bind_group_layout(
+            "Color Chain Bind Group Layout",
+            &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            ColorChainUniforms,
+                        >()
+                            as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+            ],
+        );
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {

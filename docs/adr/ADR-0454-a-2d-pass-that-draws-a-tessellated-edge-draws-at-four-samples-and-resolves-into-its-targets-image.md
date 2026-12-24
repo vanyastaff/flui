@@ -9,6 +9,8 @@
   memory ledger bounds.
 - **Revised:** 2026-12-24: `ResidentMesh` and the `GradientGlyph` of ADR-0509 are named among the kinds §1 builds at
   both counts.
+- **Revised:** 2026-12-24: the `Four` pipelines are placed in the warm-up's lists (ADR-0513 §4), where a first
+  set and a deferred list held them.
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
     for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
@@ -195,11 +197,10 @@ The families split into two closed sets:
   path shadow's composite, a `ShaderFill`), the filter passes, the clip mask, the mipmap
   and blit pipelines, and the path shadow's silhouette and blur.
 
-The first set holds no `Four` pipeline, so the first frame waits for none of them (ADR-0456 §3
-states its contents and its count). The `Four` pipelines of the first set's families head the
-deferred list, after the registered programs, and the other `Four` pipelines follow their `One`
-twins in the list (ADR-0456 §6). A window's first frame that draws a four-sample pass before the
-worker reaches its pipelines builds them, and `RasterCounters::pipeline_builds` counts them, as
+The likely list of the warm-up holds no `Four` pipeline (ADR-0513 §4). The `Four` twins of what it holds
+head the rest of the key space, and the other `Four` pipelines follow their `One` twins there (ADR-0456
+§6). A window's first frame that draws a four-sample pass before the warm-up reaches its pipelines builds
+them, and `RasterCounters::pipeline_builds` counts them, as
 for every deferred pipeline. The multisample variants of the shape pipeline are the families
 above at a second count and no other variant.
 
@@ -474,8 +475,8 @@ it stays as it is.
   modes without dual-source blending, under an antialiased clip) keeps a one-sample edge.
 - Bad, because a segment that gains a path takes the ordered route instead of early-Z, so its
   opaque rectangles lose Hi-Z rejection; the perf scenario counts its draws.
-- Bad, because the worker builds the segment families at two counts, and a window's first frame
-  that draws a path before the worker reaches the `Four` pipelines builds them on the frame,
+- Bad, because the warm-up builds the segment families at two counts, and a window's first frame
+  that draws a path before the warm-up reaches the `Four` pipelines builds them on the frame,
   until task T2 lands.
 - Bad, because a geometric edge has five levels of coverage, as the 2x tile had; near-horizontal
   edges step where the analytic shapes do not. Graphite falls back to a CPU atlas where it

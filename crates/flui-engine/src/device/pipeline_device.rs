@@ -1,63 +1,47 @@
-//! The one seam through which render pipelines are created (ADR-0456 §5,
-//! ADR-0458 §3 M7).
+//! The one seam through which layouts, shader modules and render pipelines are created
+//! (ADR-0513 §1, ADR-0456 §5, ADR-0458 §3 M7).
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::Cell;
 
-use crate::{device::shader_modules::ShaderModules, shaders::ShaderText};
+use crate::{
+    device::{
+        built_once::Found,
+        pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
+    },
+    shaders::ShaderText,
+};
 
 /// What the pipelines of one device are created from: the driver's pipeline cache, where the
-/// device has one, and the shader modules compiled so far.
+/// device has one, and the table of what the device has already.
 ///
-/// A clone names the same cache and the same modules, so a structure that creates pipelines
-/// on first use keeps one until then. The default has no cache and no module yet.
+/// A clone names the same cache and the same table, so a structure that creates pipelines
+/// on first use keeps one until then. The default has no cache and an empty table.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PipelineSource {
     cache: Option<wgpu::PipelineCache>,
-    modules: ShaderModules,
+    table: PipelineTable,
 }
 
-/// How many pipelines a frame under way asked for (ADR-0456 §5).
-///
-/// A frame counts on its own thread. The count is atomic because the pipelines of a set are
-/// built side by side (`crate::pipelines::build_pool`), whoever asked for the set.
-#[derive(Debug, Default)]
-pub(crate) struct BuildCount(AtomicU32);
+/// How many pipelines were not ready when a frame under way asked for them (ADR-0513 §3).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BuildCount(Cell<u32>);
 
 impl BuildCount {
-    pub(crate) const fn new(count: u32) -> Self {
-        Self(AtomicU32::new(count))
-    }
-
-    pub(crate) fn get(&self) -> u32 {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn set(&self, count: u32) {
-        self.0.store(count, Ordering::Relaxed);
-    }
-
     /// The count, which starts again from zero.
     pub(crate) fn take(&self) -> u32 {
-        self.0.swap(0, Ordering::Relaxed)
+        self.0.take()
     }
 
     fn add_one(&self) {
-        self.0.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// A copy counts on from the same number, apart from the original.
-impl Clone for BuildCount {
-    fn clone(&self) -> Self {
-        Self::new(self.get())
+        self.0.set(self.0.get().saturating_add(1));
     }
 }
 
 impl PipelineSource {
-    pub(crate) fn new(cache: Option<&wgpu::PipelineCache>, modules: &ShaderModules) -> Self {
+    pub(crate) fn new(cache: Option<&wgpu::PipelineCache>, table: &PipelineTable) -> Self {
         Self {
             cache: cache.cloned(),
-            modules: modules.clone(),
+            table: table.clone(),
         }
     }
 
@@ -72,10 +56,10 @@ impl PipelineSource {
         }
     }
 
-    /// `device`, building because a frame under way needs the pipeline now:
-    /// each build adds one to `demanded`, which the frame's report reads as
-    /// `RasterCounters::pipeline_builds`. It must be the device this source
-    /// was filled on.
+    /// `device`, asked because a frame under way needs the pipeline now:
+    /// each one that is not ready adds one to `demanded`, which the frame's
+    /// report reads as `RasterCounters::pipeline_builds`. It must be the
+    /// device this source was filled on.
     pub(crate) fn on_frame<'a>(
         &'a self,
         device: &'a wgpu::Device,
@@ -88,27 +72,33 @@ impl PipelineSource {
         }
     }
 
+    /// What the device has of layouts, modules and pipelines.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn table(&self) -> &PipelineTable {
+        &self.table
+    }
+
     /// The shader modules compiled so far.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn modules(&self) -> &ShaderModules {
-        &self.modules
+    pub(crate) fn modules(&self) -> &crate::device::shader_modules::ShaderModules {
+        self.table.modules()
     }
 }
 
-/// A device, what its pipelines are created from, and where a build a frame
-/// asked for is counted (ADR-0456 §5): [`PipelineSource::ahead`] and
+/// A device, what its pipelines are created from, and where a pipeline a frame
+/// had to wait for is counted: [`PipelineSource::ahead`] and
 /// [`PipelineSource::on_frame`].
 ///
-/// The only caller of `wgpu::Device::create_render_pipeline` is
-/// [`Self::create_render_pipeline`], so no site creates a pipeline outside
-/// the driver's cache or the frame's count, and [`Self::shader_module`]
-/// compiles each of the engine's shaders once a device; clippy refuses the
-/// direct calls (`clippy.toml`, `disallowed-methods`).
+/// Every layout, module and pipeline of the engine is asked for here, so none
+/// is created twice on a device, and none outside the driver's cache or the
+/// frame's count; clippy refuses the direct calls (`clippy.toml`,
+/// `disallowed-methods`).
 #[derive(Clone, Copy)]
 pub(crate) struct PipelineDevice<'a> {
     device: &'a wgpu::Device,
     source: &'a PipelineSource,
-    /// The count of builds a frame asked for; `None` ahead of any frame.
+    /// Where a pipeline that was not ready for a frame is counted; `None`
+    /// ahead of any frame.
     demanded: Option<&'a BuildCount>,
 }
 
@@ -127,20 +117,70 @@ impl<'a> PipelineDevice<'a> {
     /// The module of `shader`, one of the engine's own: compiled under
     /// `label` the first time any pipeline of the device asks for it.
     pub(crate) fn shader_module(self, label: &str, shader: ShaderText) -> wgpu::ShaderModule {
-        self.source.modules.module(self.device, label, shader)
+        self.source
+            .table
+            .modules()
+            .module(self.device, label, shader)
     }
 
-    /// Creates the pipeline `descriptor` describes through this device's
-    /// pipeline cache, and counts it when a frame asked for it.
+    /// The layout of a bind group of `entries`: created under `label` the
+    /// first time any pipeline of the device asks for one with these entries.
+    pub(crate) fn bind_group_layout(
+        self,
+        label: &str,
+        entries: &[wgpu::BindGroupLayoutEntry],
+    ) -> GroupLayout {
+        self.source.table.group_layout(self.device, label, entries)
+    }
+
+    /// The layout of a pipeline that binds `groups`: created under `label`
+    /// the first time any pipeline of the device asks for one of these groups.
+    pub(crate) fn pipeline_layout(
+        self,
+        label: &str,
+        groups: &[Option<&GroupLayout>],
+    ) -> PipelineLayout {
+        self.source
+            .table
+            .pipeline_layout(self.device, label, groups)
+    }
+
+    /// The pipeline `descriptor` describes over `layout`: the one the device
+    /// has, or a new one created through its pipeline cache. Where another
+    /// thread is creating it, this one waits for that.
     ///
-    /// The cache is this seam's to name: a descriptor leaves its `cache`
-    /// field `None`, and what it holds there is replaced. Its targets blend
-    /// alike and write the same channels, on every backend: GLES 3.0 and
-    /// WebGL2 have one blend state for all of a pass's targets
+    /// The layout and the cache are this seam's to name: a descriptor leaves
+    /// both fields `None`, and what it holds there is replaced.
+    pub(crate) fn render_pipeline(
+        self,
+        layout: &PipelineLayout,
+        descriptor: &wgpu::RenderPipelineDescriptor<'_>,
+    ) -> wgpu::RenderPipeline {
+        let started = web_time::Instant::now();
+        let (pipeline, found) = self.source.table.render_pipeline(layout, descriptor, || {
+            #[cfg(all(test, feature = "testing"))]
+            self.source
+                .table
+                .watch
+                .begins(self.device, descriptor.label);
+            self.create(layout, descriptor)
+        });
+        self.report(descriptor.label, found, started);
+        pipeline
+    }
+
+    /// Creates the pipeline `descriptor` describes over `layout` for a table of its own
+    /// (`ProgramTable`) or for a cache that lets it go again: an
+    /// application's program. Whoever asks reports how the pipeline was
+    /// found ([`Self::report`]).
+    ///
+    /// Its targets blend alike and write the same channels, on every backend:
+    /// GLES 3.0 and WebGL2 have one blend state for all of a pass's targets
     /// (`DownlevelFlags::INDEPENDENT_BLEND`), and a device that has more would
     /// hide the pipeline they refuse. A debug build holds it.
-    pub(crate) fn create_render_pipeline(
+    pub(crate) fn create(
         self,
+        layout: &PipelineLayout,
         descriptor: &wgpu::RenderPipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         debug_assert!(
@@ -149,30 +189,37 @@ impl<'a> PipelineDevice<'a> {
             descriptor.label,
         );
         let descriptor = wgpu::RenderPipelineDescriptor {
+            layout: Some(&layout.0),
             cache: self.source.cache.as_ref(),
             ..descriptor.clone()
         };
-        let started = web_time::Instant::now();
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0456 §5: the one site that creates a render pipeline"
         )]
-        let pipeline = self.device.create_render_pipeline(&descriptor);
-        // Counted once the pipeline exists: a create that unwinds (wgpu's
-        // error handler) built none, and the frame that asks again counts
-        // its own.
+        self.device.create_render_pipeline(&descriptor)
+    }
+
+    /// Counts a pipeline that was not ready for a frame, and says how long the
+    /// frame, or the warm-up, took to have it. It runs once the pipeline is
+    /// there and its place is let go: a subscriber is an application's code.
+    /// A create that unwinds (wgpu's error handler) is not counted.
+    pub(crate) fn report(self, label: Option<&str>, found: Found, started: web_time::Instant) {
+        if found == Found::Ready {
+            return;
+        }
         if let Some(demanded) = self.demanded {
             demanded.add_one();
         }
-        tracing::debug!(
-            label = descriptor.label,
-            on_frame = self.demanded.is_some(),
-            took = ?started.elapsed(),
-            "created a render pipeline"
-        );
         // A frame may build dozens, each in a moment, and take seconds.
         crate::pulse::beat();
-        pipeline
+        tracing::debug!(
+            label,
+            counted = self.demanded.is_some(),
+            awaited = found == Found::Awaited,
+            took = ?started.elapsed(),
+            "a render pipeline was not ready"
+        );
     }
 }
 
@@ -212,27 +259,30 @@ mod tests {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         });
-        let _pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("two targets"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+        let _pipeline = gpu.render_pipeline(
+            &gpu.pipeline_layout("two targets", &[]),
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("two targets"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    targets: &targets,
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                targets: &targets,
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
     }
 
     #[test]
@@ -243,7 +293,7 @@ mod tests {
     /// Each pipeline a raster thread builds shows its owner that it gets on: a
     /// first frame on Direct3D 12 builds them for seconds.
     ///
-    /// Red-check: leave the beat out of `create_render_pipeline`, and the wait
+    /// Red-check: leave the beat out of `PipelineDevice::report`, and the wait
     /// goes on from its start.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

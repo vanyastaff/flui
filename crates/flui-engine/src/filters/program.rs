@@ -283,7 +283,7 @@ pub(crate) fn apply_program_filter(
         &slots,
         Some(source),
     );
-    let render_pipe = match frag_pipes.ensure_fragment_program(
+    let render_pipe = match frag_pipes.fragment_program(
         gpu_dev,
         pass.shader.program(),
         BlendMode::Src,

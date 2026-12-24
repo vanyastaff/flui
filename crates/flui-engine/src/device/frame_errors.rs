@@ -20,12 +20,28 @@
 //! frame there pushes the three WebGPU error scopes (`error_scopes`) and
 //! corrects the settled frame when a scope answers with a fault (ADR-0460 §1).
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::thread::ThreadId;
 
 use flui_foundation::{GpuFault, panic::contain_os_entry, sync::CrossThreadMutex};
 
 use crate::error::Error;
+
+thread_local! {
+    /// How many GPU errors the calls of this thread raised, whichever device's record took them.
+    static RAISED_HERE: Cell<u32> = const { Cell::new(0) };
+}
+
+/// How many GPU errors this thread's calls have raised so far: a create between two equal
+/// answers was not refused.
+///
+/// It counts what a device's handler hears, in the call that raised it. An error an open
+/// [`ErrorScopes`](crate::device::error_scopes::ErrorScopes) takes, as a browser's WebGPU
+/// frames do, is not among them.
+pub(crate) fn raised_on_this_thread() -> u32 {
+    RAISED_HERE.get()
+}
 
 /// The first GPU error a frame's thread raised while its window was open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +241,7 @@ impl FrameErrors {
     /// on the thread that raised `error`. Answers whether a window open on
     /// that thread took it.
     fn record(&self, error: &wgpu::Error) -> bool {
+        RAISED_HERE.set(RAISED_HERE.get().wrapping_add(1));
         #[cfg(all(test, feature = "testing"))]
         self.state.lock().log.push(error.to_string());
         self.keep(error)

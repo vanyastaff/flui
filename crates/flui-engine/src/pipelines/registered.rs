@@ -1,17 +1,28 @@
 //! The fragment programs an application registers with a context, whose
-//! pipelines the context builds ahead of the frames and keeps through a
-//! memory trim and a device rebuild (ADR-0456 §1).
+//! pipelines its warm-up builds ahead of the frames and the device keeps
+//! through a memory trim (ADR-0456 §1, ADR-0513 §5).
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{
+    num::NonZeroU64,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{BlendMode, FragmentProgram};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::{
+    device::{
+        built_once::BuiltOnce, pipeline_device::PipelineDevice, pipeline_table::PipelineLayout,
+    },
     error::{Error, Result},
     pipelines::fragment_program::{
-        ProgramGeometry, ProgramPipelineKey, ProgramUse, shader_fill_draw_mode,
+        ProgramGeometry, ProgramPipelineKey, ProgramUse, create_program_pipeline, program_module,
+        shader_fill_draw_mode,
     },
 };
 
@@ -180,14 +191,200 @@ impl ProgramDraws {
 /// ADR-0467 §3, ADR-0481 §4).
 pub const MAX_REGISTERED_PROGRAMS: usize = 32;
 
+/// The programs a context registered, and what one device has built of them (ADR-0513 §5).
+///
+/// The context, the sets of its painter and the threads of its warm-up hold one table, so a
+/// registration reaches all of them at once. A pipeline is found by the format of its target and
+/// its [`ProgramPipelineKey`], and is there only while the list asks for it: it outlives a memory
+/// trim and the painter, and goes with the registration or the device.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProgramTable(Arc<SharedPrograms>);
+
+#[derive(Debug, Default)]
+struct SharedPrograms {
+    /// Moves with each change of the list. A set reads it before it uses a pipeline it took
+    /// from here, so a warm frame takes no lock.
+    version: AtomicU64,
+    /// ADR-0323 §2's `handle`: the raster thread and the threads of the warm-up meet here. Held
+    /// for a lookup and never while a pipeline is built.
+    state: CrossThreadMutex<RegisteredPrograms>,
+}
+
+#[derive(Debug, Default)]
+struct RegisteredPrograms {
+    list: Programs,
+    /// Every pipeline `list` asks for.
+    wanted: Arc<FxHashSet<ProgramPipelineKey>>,
+    pipelines: FxHashMap<(wgpu::TextureFormat, ProgramPipelineKey), PipelinePlace>,
+    /// By the program's id: one module serves every pipeline of its program.
+    modules: FxHashMap<u64, ModulePlace>,
+}
+
+type PipelinePlace = Arc<BuiltOnce<wgpu::RenderPipeline>>;
+type ModulePlace = Arc<BuiltOnce<wgpu::ShaderModule>>;
+
+impl ProgramTable {
+    /// Lists `draws` in place of earlier draws of the same program, whose pipelines `draws`
+    /// does not ask for go. It builds nothing.
+    ///
+    /// # Errors
+    /// [`Error::RegisteredProgramLimit`] when the list holds
+    /// [`MAX_REGISTERED_PROGRAMS`] other programs.
+    pub(crate) fn register(&self, draws: ProgramDraws) -> Result<()> {
+        let list = self.0.state.lock().list.with(draws)?;
+        self.replace(list);
+        Ok(())
+    }
+
+    /// Takes the program `id` names off the list; its pipelines go.
+    pub(crate) fn unregister(&self, id: NonZeroU64) {
+        let list = self.0.state.lock().list.without(id);
+        self.replace(list);
+    }
+
+    fn replace(&self, list: Programs) {
+        let wanted = Arc::new(list.pipeline_keys());
+        let mut state = self.0.state.lock();
+        let of_registered = |id: &u64| list.0.iter().any(|draws| draws.program.id().get() == *id);
+        // A place a thread is building for goes too: what it builds has no owner then, and is
+        // dropped by that thread.
+        let gone = (
+            state
+                .pipelines
+                .extract_if(|(_, key), _| !wanted.contains(key))
+                .collect::<Vec<_>>(),
+            state
+                .modules
+                .extract_if(|id, _| !of_registered(id))
+                .collect::<Vec<_>>(),
+        );
+        state.list = list;
+        state.wanted = wanted;
+        self.0.version.fetch_add(1, Ordering::Release);
+        drop(state);
+        drop(gone);
+    }
+
+    /// The same list for another device, with nothing built.
+    pub(crate) fn on_a_new_device(&self) -> Self {
+        let state = self.0.state.lock();
+        Self(Arc::new(SharedPrograms {
+            version: AtomicU64::new(0),
+            state: CrossThreadMutex::new(RegisteredPrograms {
+                list: state.list.clone(),
+                wanted: Arc::clone(&state.wanted),
+                ..RegisteredPrograms::default()
+            }),
+        }))
+    }
+
+    /// Forgets what is built, for a device that may have refused some of it
+    /// without saying which.
+    pub(crate) fn forget_built(&self) {
+        let mut state = self.0.state.lock();
+        let gone = (
+            std::mem::take(&mut state.pipelines),
+            std::mem::take(&mut state.modules),
+        );
+        self.0.version.fetch_add(1, Ordering::Release);
+        drop(state);
+        drop(gone);
+    }
+
+    /// Every pipeline the listed programs ask for, in the order of their registration.
+    pub(crate) fn pipeline_keys(&self) -> Vec<ProgramPipelineKey> {
+        let list = self.0.state.lock().list.clone();
+        list.keys().collect()
+    }
+
+    /// Which list this is: another answer means that the list has changed.
+    pub(crate) fn version(&self) -> u64 {
+        self.0.version.load(Ordering::Acquire)
+    }
+
+    /// The version of the list and the pipelines it asks for.
+    pub(super) fn wanted(&self) -> (u64, Arc<FxHashSet<ProgramPipelineKey>>) {
+        let state = self.0.state.lock();
+        (self.version(), Arc::clone(&state.wanted))
+    }
+
+    /// Takes `pipeline`, built for `key` before its program was registered, unless the table
+    /// has one or a thread is building it.
+    pub(super) fn offer(
+        &self,
+        format: wgpu::TextureFormat,
+        key: ProgramPipelineKey,
+        pipeline: wgpu::RenderPipeline,
+    ) {
+        if let Some((_, place)) = self.places(format, key) {
+            place.offer(pipeline);
+        }
+    }
+
+    /// The pipeline of `key` over an attachment of `format`, built on `gpu` with `layout` the
+    /// first time any thread asks for it; `None` where the list does not ask for it.
+    pub(super) fn find(
+        &self,
+        gpu: PipelineDevice<'_>,
+        format: wgpu::TextureFormat,
+        layout: &PipelineLayout,
+        key: ProgramPipelineKey,
+    ) -> Option<wgpu::RenderPipeline> {
+        let started = web_time::Instant::now();
+        let ((program, module), place) = self.places(format, key)?;
+        let (pipeline, found) = place.get_or_build(|| {
+            let (module, _) = module.get_or_build(|| program_module(gpu, &program));
+            create_program_pipeline(gpu, &program, &module, layout, format, key)
+        });
+        gpu.report(Some(program.label()), found, started);
+        Some(pipeline)
+    }
+
+    /// The program of `key`, the place of its module and the place of its pipeline over
+    /// `format`; `None` where the list does not ask for it.
+    fn places(
+        &self,
+        format: wgpu::TextureFormat,
+        key: ProgramPipelineKey,
+    ) -> Option<((FragmentProgram, ModulePlace), PipelinePlace)> {
+        let mut state = self.0.state.lock();
+        if !state.wanted.contains(&key) {
+            return None;
+        }
+        let program = state
+            .list
+            .0
+            .iter()
+            .map(ProgramDraws::program)
+            .find(|program| program.id().get() == key.0)?
+            .clone();
+        let module = Arc::clone(state.modules.entry(key.0).or_default());
+        let pipeline = Arc::clone(state.pipelines.entry((format, key)).or_default());
+        drop(state);
+        Some(((program, module), pipeline))
+    }
+
+    /// The registered pipelines built over `format`, by key.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn built(
+        &self,
+        format: wgpu::TextureFormat,
+    ) -> FxHashMap<ProgramPipelineKey, wgpu::RenderPipeline> {
+        self.0
+            .state
+            .lock()
+            .pipelines
+            .iter()
+            .filter(|((of, _), _)| *of == format)
+            .filter_map(|((_, key), place)| Some((*key, place.get()?)))
+            .collect()
+    }
+}
+
 /// The programs a context registered, each once and at most
 /// [`MAX_REGISTERED_PROGRAMS`] of them.
-///
-/// Shared with every set the context builds and with the warm-up's copies
-/// of them, it outlives a memory trim and a device rebuild: the context
-/// keeps the list, and a set built after either takes it again.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Programs(Arc<[ProgramDraws]>);
+struct Programs(Arc<[ProgramDraws]>);
 
 impl Programs {
     /// The list with `draws` in it, in place of earlier draws of the same
@@ -196,7 +393,7 @@ impl Programs {
     /// # Errors
     /// [`Error::RegisteredProgramLimit`] when the list holds
     /// [`MAX_REGISTERED_PROGRAMS`] other programs.
-    pub(crate) fn with(&self, draws: ProgramDraws) -> Result<Self> {
+    fn with(&self, draws: ProgramDraws) -> Result<Self> {
         let id = draws.program.id();
         let others = self.0.iter().filter(|held| held.program.id() != id);
         if others.clone().count() >= MAX_REGISTERED_PROGRAMS {
@@ -209,7 +406,7 @@ impl Programs {
     }
 
     /// The list without the program `id` names.
-    pub(crate) fn without(&self, id: NonZeroU64) -> Self {
+    fn without(&self, id: NonZeroU64) -> Self {
         let list: Arc<[ProgramDraws]> = self
             .0
             .iter()
@@ -219,37 +416,19 @@ impl Programs {
         Self(list)
     }
 
-    /// Whether `other` is this list, not a copy of an earlier one.
-    pub(crate) fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+    /// Every pipeline the listed draws ask for.
+    fn keys(&self) -> impl Iterator<Item = ProgramPipelineKey> {
+        self.0.iter().flat_map(|draws| {
+            let id = draws.program.id().get();
+            draws
+                .pipelines()
+                .into_iter()
+                .map(move |(mode, geometry, program_use)| (id, mode, geometry, program_use))
+        })
     }
 
-    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
-    pub(crate) fn strong_count(&self) -> usize {
-        Arc::strong_count(&self.0)
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &ProgramDraws> {
-        self.0.iter()
-    }
-
-    /// Every pipeline the listed draws ask for, by the key a set keeps it
-    /// under.
-    pub(crate) fn pipeline_keys(&self) -> FxHashSet<ProgramPipelineKey> {
-        self.0
-            .iter()
-            .flat_map(|draws| {
-                let id = draws.program.id().get();
-                draws
-                    .pipelines()
-                    .into_iter()
-                    .map(move |(mode, geometry, program_use)| (id, mode, geometry, program_use))
-            })
-            .collect::<FxHashSet<ProgramPipelineKey>>()
+    fn pipeline_keys(&self) -> FxHashSet<ProgramPipelineKey> {
+        self.keys().collect()
     }
 }
 
@@ -335,7 +514,7 @@ mod tests {
                 ProgramUse::Paint
             )],
         );
-        assert!(narrow.without(wide.id()).is_empty());
+        assert!(narrow.without(wide.id()).0.is_empty());
 
         let mut full = Programs::default();
         for index in 0..MAX_REGISTERED_PROGRAMS {
@@ -348,7 +527,7 @@ mod tests {
             matches!(past, Err(Error::RegisteredProgramLimit { limit }) if limit == MAX_REGISTERED_PROGRAMS),
             "{past:?}"
         );
-        let held = full.iter().next().expect("the list is full").clone();
+        let held = full.0.iter().next().expect("the list is full").clone();
         assert!(
             full.with(held).is_ok(),
             "a program already listed is replaced at the bound"

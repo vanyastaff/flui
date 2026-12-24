@@ -14,7 +14,7 @@ use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
 use crate::replay::scene3d::SceneImageCache;
 use crate::resources::external_textures::KeptTextures;
-use crate::surface::slot::WindowSlot;
+use crate::surface::slot::{SlotFormats, WindowSlot};
 
 /// What one slot renders into.
 pub(crate) enum ContextSlot {
@@ -89,6 +89,9 @@ pub(crate) struct SlotRecord {
     /// Bounded pending browser WebGPU error-scope answers for the current
     /// device generation (ADR-0460 §1).
     pub(crate) scope_answers: Arc<ScopeAnswers>,
+    /// The formats the warm-up was last asked for on behalf of the slot;
+    /// `None` until its surface names them.
+    pub(crate) formats: Option<SlotFormats>,
 }
 
 impl SlotRecord {
@@ -100,6 +103,7 @@ impl SlotRecord {
             unread_counters: None,
             scene_images: SceneImageCache::default(),
             scope_answers: ScopeAnswers::new(),
+            formats: None,
         }
     }
 

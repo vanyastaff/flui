@@ -31,6 +31,7 @@
 //! Total = 48 bytes (multiple of 16 ✓).
 
 use super::generated::morphology;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
 // ── Byte-identity gate ────────────────────────────────────────────────────────
 //
@@ -82,7 +83,7 @@ pub(crate) struct MorphologyPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached group-0 bind-group layout reused across morphology passes.
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     /// Shared nearest `ClampToEdge` sampler reused across morphology passes.
     pub(crate) sampler: wgpu::Sampler,
 }
@@ -90,11 +91,14 @@ pub(crate) struct MorphologyPipeline {
 impl MorphologyPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout = morphology::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let bind_group_layout = gpu.bind_group_layout(
+            "morphology layout",
+            morphology::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {

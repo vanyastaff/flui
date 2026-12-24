@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4).
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §4 only, and only for the fills §4 below draws as tiles: that such a fill is tessellated and
   draws in a four-sample pass, and that two of them drawn in one pass leave no seam. Every other
@@ -167,8 +168,9 @@ worst found); farther from the contour it is whole or empty.
 Batches of one entry that follow each other in a run under one scissor and one clip are one draw of
 their instances (`ResidentMeshBatch::runs_on_into`). The pipelines are those of
 `ShapeGeometry::Tiles`, built from the folded, dual-source and isolation assemblies every coverage
-shader has, with the sheet at group 3. `SrcOver`'s are built with the four-sample set, the other
-modes' are entries of the deferred list (`DeferredPipeline::PathTiles`).
+shader has, with the sheet at group 3. The one-sample `SrcOver` pipeline is among the likely ones a
+window's first frame draws with, the others are in the rest of the warm-up's list
+(`DeferredPipeline::Shape(ShapeGeometry::Tiles, …)`, ADR-0513 §4).
 
 ### §5 A fill that shares an edge says so
 
@@ -242,7 +244,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   `a_tile_adds_up_to_what_every_edge_of_the_path_does` and
   `the_area_of_a_pixel_is_the_mean_winding_of_its_points` (`record/path_tiles.rs`) hold §2 on the
   CPU, the last two against the shader's arithmetic written in Rust.
-- `a_fills_tiles_are_deferred_under_each_mode_its_coverage_folds_into`
+- `a_fills_tiles_are_listed_under_each_mode_their_coverage_folds_into`
   (`replay/pipeline_deferred.rs`) counts the pipelines, and the warm-up tests build no pipeline in a
   warmed frame.
 

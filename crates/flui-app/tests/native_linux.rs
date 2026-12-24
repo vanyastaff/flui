@@ -76,8 +76,8 @@ const REPORT_WARMUP: &str = "FLUI_NATIVE_LINUX_REPORT_WARMUP";
 const WARMED_LINE: &str = "native-linux pipeline warm-up idle";
 
 /// The target of the engine's report that its pipeline warm-up has built every
-/// order and waits for the next, which the worker thread sends.
-const WARMUP_TARGET: &str = "flui_engine::replay::pipeline_warmup";
+/// order, which the last of its threads sends as it ends.
+const WARMUP_TARGET: &str = "flui_engine::gpu_context::pipeline_warmup";
 
 /// Every display server variable a session can name; the child's session
 /// names only the server its case started.
@@ -179,10 +179,10 @@ const WARMUP_BUDGET: Duration = Duration::from_secs(90);
 /// when the idle loop wakes on a timer.
 ///
 /// The window's slot orders the engine's warm-up of every pipeline its format
-/// may draw with (ADR-0456 §6), the warm-up's one order in this application:
+/// may draw with (ADR-0513 §4), the one it orders in this application:
 /// seconds of compiling on lavapipe that end on their own. The quiet span
-/// starts once the warm-up reports it has built that order and waits for the
-/// next, so it measures the application with nothing left to do; a warm-up
+/// starts once the warm-up reports it has built that order and its threads
+/// end, so it measures the application with nothing left to do; a warm-up
 /// that never reports fails the case.
 pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     use flui_native::testing::wayland_compositor::{

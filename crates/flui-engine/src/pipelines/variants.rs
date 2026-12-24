@@ -19,6 +19,7 @@ use flui_painting::paint::{BlendMode, CoverageClass};
 use wgpu::RenderPipeline;
 
 use crate::device::pipeline_device::PipelineDevice;
+use crate::device::pipeline_table::GroupLayout;
 use crate::device::samples::{PassDepth, Samples, StrokeDepth};
 use crate::shaders::{
     ShaderText,
@@ -418,40 +419,47 @@ impl BlendAssembly {
     }
 }
 
-/// What a [`PipelineVariants`] cache draws: CPU-baked `Vertex` buffers
-/// (slot 0), GPU-resident path meshes with per-instance transforms and
-/// colours (slot 0 positions, slot 1 `ResidentMeshDraw`, ADR-0466 §2), or the
-/// tiles of path fills (slot 0 `TileVertex`, slot 1 `ResidentMeshDraw`,
-/// ADR-0512).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ShapeGeometry {
+/// What a path is drawn from, each with vertices and a shader of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ShapeGeometry {
+    /// Triangles placed on the CPU, uploaded with the frame.
     Baked,
-    Instanced,
-    Tiles {
-        /// The layout of group 3, which binds the sheet of a page's pieces.
-        sheet: wgpu::BindGroupLayout,
-    },
+    /// A mesh that stays on the GPU, an instance a draw (ADR-0466 §2).
+    Resident,
+    /// The tiles of a fill, an instance a draw (ADR-0512). Its coverage is in its colour, so it
+    /// is drawn under the modes that fold and is never isolated.
+    Tiles,
 }
 
 impl ShapeGeometry {
-    const fn shader_label(&self) -> &'static str {
+    pub(crate) const ALL: [Self; 3] = [Self::Baked, Self::Resident, Self::Tiles];
+
+    const fn sources(self) -> CoverageShaderSources {
         match self {
-            Self::Baked => "Shape Shader",
-            Self::Instanced => "Instanced Shape Shader",
-            Self::Tiles { .. } => "Path Tile Shader",
+            Self::Baked => crate::shaders::SHAPE,
+            Self::Resident => crate::shaders::SHAPE_INSTANCED,
+            Self::Tiles => crate::shaders::PATH_TILES,
         }
     }
 
-    const fn pipeline_label(&self) -> &'static str {
+    const fn shader_label(self) -> &'static str {
+        match self {
+            Self::Baked => "Shape Shader",
+            Self::Resident => "Instanced Shape Shader",
+            Self::Tiles => "Path Tile Shader",
+        }
+    }
+
+    const fn pipeline_label(self) -> &'static str {
         match self {
             Self::Baked => "Specialized Shape Pipeline",
-            Self::Instanced => "Instanced Resident Shape Pipeline",
-            Self::Tiles { .. } => "Path Tile Pipeline",
+            Self::Resident => "Instanced Resident Shape Pipeline",
+            Self::Tiles => "Path Tile Pipeline",
         }
     }
 }
 
-/// The shape pipeline's variants, one per [`PipelineKey`], each created by
+/// The pipelines that draw the shapes of one geometry, one per [`PipelineKey`], each created by
 /// the warm-up or by the frame that first draws with it.
 ///
 /// A key maps to one pipeline for the life of the device; a key whose blend
@@ -463,8 +471,6 @@ pub(crate) struct PipelineVariants {
     /// Pipelines created so far, by the blend, sample count, and depth mode
     /// they were built for.
     cache: FxHashMap<(BlendKey, Samples, PassDepth), RenderPipeline>,
-    /// The assemblies of the shape shader, compiled as pipelines ask for them.
-    shader_sources: CoverageShaderSources,
     /// Whether the device has a second blend source ([`folds_porter_duff`]):
     /// [`FOLDED_MODES`] then share one pipeline, and a mode that cannot
     /// absorb `1 - coverage` takes the second-source assembly. Without it,
@@ -475,152 +481,67 @@ pub(crate) struct PipelineVariants {
     // indexed by `StrokeDepth::index()` (`Absent` depth-free, `Present`
     // single-coverage `Depth16Unorm`).
     isolation: [Option<RenderPipeline>; 2],
-    isolation_bind_group_layout: wgpu::BindGroupLayout,
+    isolation_bind_group_layout: GroupLayout,
 
     /// Surface format
     format: wgpu::TextureFormat,
 
     /// Viewport bind group layout (for coordinate transformation)
-    viewport_bind_group_layout: wgpu::BindGroupLayout,
+    viewport_bind_group_layout: GroupLayout,
 
     /// Per-batch SDF clip bind group layout (group 1).
-    ///
-    /// Owned here rather than passed in, because every pipeline this cache
-    /// builds uses it and there is exactly one shader module behind them all.
-    clip_bind_group_layout: wgpu::BindGroupLayout,
+    clip_bind_group_layout: GroupLayout,
+
+    /// The layout of the sheet a fill's tiles read their pieces from (group 3).
+    sheet_bind_group_layout: GroupLayout,
 }
 
 impl PipelineVariants {
-    /// The cache of the baked shape, holding no pipeline yet: the set builds the first two
-    /// ([`Self::build_first`]).
+    /// The cache of `geometry`, holding no pipeline yet.
     ///
-    /// The second-source assembly of `shader_sources` requires `DUAL_SOURCE_BLENDING`. Portable
-    /// replay instead isolates source and coverage and composites against a destination
-    /// snapshot, so a device without that feature retains coverage fidelity.
+    /// A mode that needs the second-source assembly takes a device with
+    /// `DUAL_SOURCE_BLENDING`. Portable replay instead isolates source and coverage and composites
+    /// against a destination snapshot, so a device without that feature retains coverage fidelity.
     pub(crate) fn new(
-        device: &wgpu::Device,
-        shader_sources: CoverageShaderSources,
-        format: wgpu::TextureFormat,
-        viewport_bind_group_layout: wgpu::BindGroupLayout,
-    ) -> Self {
-        let clip_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Tessellated Clip Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
-                            crate::record::clip_slot::ClipSlot,
-                        >()
-                            as u64),
-                    },
-                    count: None,
-                }],
-            });
-        Self::without_pipelines(
-            device,
-            ShapeGeometry::Baked,
-            shader_sources,
-            format,
-            viewport_bind_group_layout,
-            clip_bind_group_layout,
-        )
-    }
-
-    /// The one-sample opaque and `SrcOver` pipelines, which the set a first frame draws with
-    /// holds ([`Self::hold_first`]). The context's worker builds the other Porter-Duff modes
-    /// and the four-sample twins (ADR-0456 §6, ADR-0454 §1); a painter that no worker served
-    /// builds one on the frame that first draws with it.
-    pub(crate) fn build_first(&self, gpu: PipelineDevice<'_>) -> [RenderPipeline; 2] {
-        self.first_keys()
-            .map(|key| self.create_pipeline_inner(gpu, key, Samples::One, PassDepth::None, false))
-    }
-
-    /// Holds what [`Self::build_first`] built.
-    pub(crate) fn hold_first(&mut self, pipelines: [RenderPipeline; 2]) {
-        for (key, pipeline) in self.first_keys().into_iter().zip(pipelines) {
-            self.cache
-                .insert((key, Samples::One, PassDepth::None), pipeline);
-        }
-    }
-
-    fn first_keys(&self) -> [BlendKey; 2] {
-        [
-            PipelineKey::opaque(),
-            PipelineKey::with_blend(BlendMode::SrcOver),
-        ]
-        .map(|key| BlendKey::of_key(key, self.folds))
-    }
-
-    /// Create the instanced variant cache for GPU-resident cached path meshes
-    /// (ADR-0466 §2), sharing the baked cache's viewport and clip layouts.
-    ///
-    /// It holds no pipeline, and the set a first frame waits for has none of it (ADR-0456 §3):
-    /// the deferred warm-up builds the four-sample opaque and `SrcOver` twins at its head
-    /// (`DeferredPipeline::FourSample`) and the remaining modes alongside
-    /// `DeferredPipeline::Shape`.
-    pub(crate) fn new_instanced(
-        device: &wgpu::Device,
-        shader_sources: CoverageShaderSources,
-        format: wgpu::TextureFormat,
-        viewport_bind_group_layout: wgpu::BindGroupLayout,
-        clip_bind_group_layout: wgpu::BindGroupLayout,
-    ) -> Self {
-        Self::without_pipelines(
-            device,
-            ShapeGeometry::Instanced,
-            shader_sources,
-            format,
-            viewport_bind_group_layout,
-            clip_bind_group_layout,
-        )
-    }
-
-    /// The cache of the pipelines that draw path fills as tiles (ADR-0512),
-    /// sharing the baked cache's viewport and clip layouts. It holds no
-    /// pipeline: the deferred warm-up builds `SrcOver`, and a frame that
-    /// first draws tiles under another mode builds that one.
-    pub(crate) fn new_tiles(
-        device: &wgpu::Device,
-        shader_sources: CoverageShaderSources,
-        format: wgpu::TextureFormat,
-        viewport_bind_group_layout: wgpu::BindGroupLayout,
-        clip_bind_group_layout: wgpu::BindGroupLayout,
-    ) -> Self {
-        Self::without_pipelines(
-            device,
-            ShapeGeometry::Tiles {
-                sheet: crate::record::path_tiles::pages::TilePages::sheet_layout(device),
-            },
-            shader_sources,
-            format,
-            viewport_bind_group_layout,
-            clip_bind_group_layout,
-        )
-    }
-
-    fn without_pipelines(
-        device: &wgpu::Device,
+        gpu: PipelineDevice<'_>,
         geometry: ShapeGeometry,
-        shader_sources: CoverageShaderSources,
         format: wgpu::TextureFormat,
-        viewport_bind_group_layout: wgpu::BindGroupLayout,
-        clip_bind_group_layout: wgpu::BindGroupLayout,
+        viewport_bind_group_layout: GroupLayout,
     ) -> Self {
+        let clip_bind_group_layout = gpu.bind_group_layout(
+            "Tessellated Clip Bind Group Layout",
+            &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                        crate::record::clip_slot::ClipSlot,
+                    >() as u64),
+                },
+                count: None,
+            }],
+        );
         Self {
             geometry,
-            cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
-            shader_sources,
-            folds: folds_porter_duff(device),
+            cache: FxHashMap::default(),
+            folds: folds_porter_duff(gpu.device()),
             isolation: [None, None],
-            isolation_bind_group_layout: create_isolation_bind_group_layout(device),
+            isolation_bind_group_layout: isolation_bind_group_layout(gpu),
             format,
             viewport_bind_group_layout,
             clip_bind_group_layout,
+            sheet_bind_group_layout: gpu.bind_group_layout(
+                "Path Tile Sheet Layout",
+                &[crate::record::path_tiles::pages::SHEET_ENTRY],
+            ),
         }
+    }
+
+    /// The layout of the group that binds a sheet of tile pieces.
+    pub(crate) fn sheet_bind_group_layout(&self) -> &GroupLayout {
+        &self.sheet_bind_group_layout
     }
 
     /// How many pipelines this cache holds, the isolation pipeline apart.
@@ -661,52 +582,24 @@ impl PipelineVariants {
         &self.isolation_bind_group_layout
     }
 
-    /// Builds the pipeline that draws a tessellated shape into the
-    /// single-sample isolation pair, with or without single-coverage
-    /// `Depth16Unorm` (ADR-0481 §3 & §4).
-    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>, stroke_depth: StrokeDepth) {
+    /// The pipeline that draws a tessellated shape into the single-sample
+    /// isolation pair, with or without single-coverage `Depth16Unorm`
+    /// (ADR-0481 §3 & §4).
+    pub(crate) fn isolation(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        stroke_depth: StrokeDepth,
+    ) -> &RenderPipeline {
         let slot = stroke_depth.index();
         if self.isolation[slot].is_none() {
-            self.isolation[slot] = Some(self.create_pipeline_inner(
-                gpu,
-                BlendKey::Opaque,
-                Samples::One,
-                PassDepth::single_coverage(stroke_depth),
-                true,
-            ));
+            let depth = PassDepth::single_coverage(stroke_depth);
+            let built =
+                self.create_pipeline_inner(gpu, BlendKey::Opaque, Samples::One, depth, true);
+            self.isolation[slot] = Some(built);
         }
-    }
-
-    pub(crate) fn isolation(&self, stroke_depth: StrokeDepth) -> &RenderPipeline {
-        self.isolation[stroke_depth.index()]
+        self.isolation[slot]
             .as_ref()
-            .expect("BUG: isolation pipeline ensured before replay")
-    }
-
-    /// Takes the pipelines `other` built that this cache has not, `other`
-    /// being a clone of this cache a warm-up built further (ADR-0456 §6).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn absorb(&mut self, other: Self) {
-        let Self {
-            geometry: _,
-            cache,
-            isolation,
-            // What `new` built, the same objects in both.
-            shader_sources: _,
-            folds: _,
-            isolation_bind_group_layout: _,
-            format: _,
-            viewport_bind_group_layout: _,
-            clip_bind_group_layout: _,
-        } = other;
-        for (key, pipeline) in cache {
-            self.cache.entry(key).or_insert(pipeline);
-        }
-        for (mine, theirs) in self.isolation.iter_mut().zip(isolation) {
-            if mine.is_none() {
-                *mine = theirs;
-            }
-        }
+            .expect("BUG: the isolation pipeline was put in place above")
     }
 
     fn create_pipeline_inner(
@@ -719,40 +612,31 @@ impl PipelineVariants {
     ) -> RenderPipeline {
         #[cfg(debug_assertions)]
         tracing::trace!("PipelineVariants::create_pipeline: blend={:?}", blend);
-        let mut bind_group_layouts = vec![
-            Some(&self.viewport_bind_group_layout),
-            Some(&self.clip_bind_group_layout),
-        ];
-        if isolation {
-            bind_group_layouts.push(Some(&self.isolation_bind_group_layout));
-        }
         // The isolation mapping is group 2 whatever the geometry; a sheet of
         // tile pieces is group 3, after a hole where nothing is isolated.
-        if let ShapeGeometry::Tiles { sheet } = &self.geometry {
-            if !isolation {
-                bind_group_layouts.push(None);
-            }
-            bind_group_layouts.push(Some(sheet));
-        }
-        // Create layout with viewport bind group
-        let layout = gpu
-            .device()
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Shape Pipeline Layout"),
-                bind_group_layouts: &bind_group_layouts,
-                immediate_size: 0,
-            });
+        let has_sheet = self.geometry == ShapeGeometry::Tiles;
+        let groups = [
+            Some(&self.viewport_bind_group_layout),
+            Some(&self.clip_bind_group_layout),
+            isolation.then_some(&self.isolation_bind_group_layout),
+            has_sheet.then_some(&self.sheet_bind_group_layout),
+        ];
+        let bound = groups
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |last| last + 1);
+        let layout = gpu.pipeline_layout("Shape Pipeline Layout", &groups[..bound]);
 
         // The isolation pass writes source and coverage to attachments of
         // their own, unblended; every other draw takes its key's assembly.
         let (shader, targets, constants) = if isolation {
             (
-                self.shader_sources.isolation,
+                self.geometry.sources().isolation,
                 isolation_targets(self.format).to_vec(),
                 [].as_slice(),
             )
         } else {
-            let assembly = BlendAssembly::of(blend, &self.shader_sources, self.folds);
+            let assembly = BlendAssembly::of(blend, &self.geometry.sources(), self.folds);
             let target = wgpu::ColorTargetState {
                 format: self.format,
                 blend: assembly.blend_state,
@@ -762,59 +646,59 @@ impl PipelineVariants {
         };
         let shader = gpu.shader_module(self.geometry.shader_label(), shader);
 
-        let instances = crate::record::command_ir::ResidentMeshDraw::instance_layout();
-        let baked_buffers = [Some(crate::record::vertex::Vertex::layout())];
-        let instanced_buffers = [
-            Some(crate::record::command_ir::ResidentMeshDraw::position_layout()),
-            Some(instances.clone()),
-        ];
-        let tile_buffers = [
-            Some(crate::record::path_tiles::TileVertex::layout()),
-            Some(instances),
-        ];
-        let vertex_buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = match self.geometry {
-            ShapeGeometry::Baked => &baked_buffers,
-            ShapeGeometry::Instanced => &instanced_buffers,
-            ShapeGeometry::Tiles { .. } => &tile_buffers,
+        let instances = || Some(crate::record::command_ir::ResidentMeshDraw::instance_layout());
+        let buffers = match self.geometry {
+            ShapeGeometry::Baked => vec![Some(crate::record::vertex::Vertex::layout())],
+            ShapeGeometry::Resident => vec![
+                Some(crate::record::command_ir::ResidentMeshDraw::position_layout()),
+                instances(),
+            ],
+            ShapeGeometry::Tiles => vec![
+                Some(crate::record::path_tiles::TileVertex::layout()),
+                instances(),
+            ],
         };
 
         // Create specialized pipeline
-        gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(self.geometry.pipeline_label()),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some(if isolation { "vs_isolation" } else { "vs_main" }),
-                buffers: vertex_buffers,
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &targets,
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
+        gpu.render_pipeline(
+            &layout,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(self.geometry.pipeline_label()),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(if isolation { "vs_isolation" } else { "vs_main" }),
+                    buffers: &buffers,
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &targets,
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: depth.state(),
+                multisample: wgpu::MultisampleState {
+                    count: samples.count(),
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache: None,
             },
-            depth_stencil: depth.state(),
-            multisample: wgpu::MultisampleState {
-                count: samples.count(),
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        })
+        )
     }
 
     /// Get a reference to the viewport bind group layout
@@ -822,13 +706,13 @@ impl PipelineVariants {
     /// This is needed to create bind groups that are compatible with pipelines
     /// created by this cache: a bind group binds under a pipeline whose layout
     /// at that index has the same entries (WebGPU group equivalence).
-    pub(crate) fn viewport_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+    pub(crate) fn viewport_bind_group_layout(&self) -> &GroupLayout {
         &self.viewport_bind_group_layout
     }
 
     /// The per-batch SDF clip bind-group layout (group 1) every tessellated
     /// draw binds against.
-    pub(crate) fn clip_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+    pub(crate) fn clip_bind_group_layout(&self) -> &GroupLayout {
         &self.clip_bind_group_layout
     }
 }
@@ -869,10 +753,10 @@ pub(crate) fn isolation_targets(
 }
 
 /// Shared structural layout for cropped source/coverage isolation.
-pub(crate) fn create_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Isolation mapping layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
+pub(crate) fn isolation_bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
+    gpu.bind_group_layout(
+        "Isolation mapping layout",
+        &[wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
@@ -882,7 +766,7 @@ pub(crate) fn create_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu:
             },
             count: None,
         }],
-    })
+    )
 }
 
 /// Pure-logic tests for the blend-mode routing and Porter-Duff factor table.
