@@ -24,6 +24,7 @@ pub(crate) mod ink;
 pub(crate) mod instancing;
 pub(crate) mod path_cache;
 pub(crate) mod path_shape;
+pub(crate) mod path_tiles;
 pub(crate) mod pixel_shift;
 pub(crate) mod plane_map;
 pub(crate) mod resample;
