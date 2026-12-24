@@ -36,7 +36,7 @@ vocabulary! {
         /// A window closed.
         #[cfg_attr(feature = "serde", serde(rename = "window.closed"))]
         WindowClosed => "window.closed",
-        /// The tree `window.snapshot` reads was published at a new revision.
+        /// The tree `window.snapshot` reads has a new revision.
         #[cfg_attr(feature = "serde", serde(rename = "window.snapshot_changed"))]
         WindowSnapshotChanged => "window.snapshot_changed",
         /// An announcement joined the journal `window.announcements` reads.
@@ -279,7 +279,7 @@ impl InputEvent {
     }
 }
 
-/// `window.snapshot_changed`: the tree was published at a new revision.
+/// `window.snapshot_changed`: the tree has a new revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

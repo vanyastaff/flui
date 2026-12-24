@@ -72,6 +72,7 @@ pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
 pub use expect::{Expect, SoftExpect, expect, expect_soft};
 pub use explore::Explore;
+pub use flui_protocol::arguments::CommandCall;
 pub use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
 pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 pub use flui_protocol::session::Isolation;

@@ -653,7 +653,8 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     f.owner
         .resolve_action(wire)
         .expect("the owner routes the wire request")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 
     let platform = |action| accesskit::ActionRequest {
         action,
@@ -666,7 +667,8 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     f.owner
         .resolve_action(translated)
         .expect("the owner routes the platform request")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [reaches, reaches]);
 
     let reverse = crate::semantics_action_request_for(&platform(ak_refused))
@@ -740,7 +742,8 @@ fn set_value_reaches_the_handler_with_its_payload() {
     f.owner
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [ActionCall::SetValue("hello".into())]);
 
     let without_value = f
@@ -838,7 +841,8 @@ fn a_command_is_read_and_done_by_its_label() {
         f.owner
             .resolve_action(resolved)
             .expect("the owner routes what the wire resolved")
-            .invoke();
+            .invoke()
+            .expect("the call gives no arguments");
         Ok(())
     };
     asked(e(2), "Pin \"Alice\"").expect("it is offered");
@@ -991,7 +995,8 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
     f.owner
         .resolve_action(request)
         .expect("the owner resolves an advertised set_value to a handler")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     let call = match expected {
         SemanticsAction::SetNumericValue => ActionCall::SetNumericValue(7.0),
         _ => ActionCall::SetValue("7".into()),
@@ -1303,7 +1308,8 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
     f.owner
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [ActionCall::ShowContextMenu]);
     assert_eq!(
         f.owner

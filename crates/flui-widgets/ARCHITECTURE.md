@@ -1152,7 +1152,10 @@ resolved through the `Actions` chain where the alternatives are mounted: the
 gesture through `CommandHandle::perform` (from `handle(ctx)` in the widget's
 `build`), the row's custom action, the command's keys through a `Shortcuts`
 around the row's `Focus`, the control's press and the menu item's
-`MenuItem::perform`. A command's key that the platform reserves (traversal,
+`MenuItem::perform`. A command whose intent opens fields (`#[derive(Intent)]`, ADR-0526)
+offers them with its custom action; it reads what a call gives into a copy of the
+intent and performs that, and one filled with a value out of its own bounds is
+offered to nobody and does nothing on any path. A command's key that the platform reserves (traversal,
 Escape, Back, closing a window or tab, typing and text editing, including the
 Cocoa Control-letter bindings) is dropped with a `flui.a11y` warning;
 `ShowContextMenuIntent`'s keys are root bindings of `DefaultFocusTraversal`

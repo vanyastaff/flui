@@ -1,6 +1,7 @@
 //! What an agent asks an element to do and what it answers: the semantics action, the
 //! [`Effect`] an action had, and the [`Actionability`] facts checked before pointer input.
 
+use crate::arguments::{ArgumentValues, CommandCall};
 use crate::geometry::{LogicalPoint, LogicalRect};
 use crate::input::InputPath;
 use crate::locator::Target;
@@ -33,6 +34,12 @@ pub struct ActionRequest {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub command: Option<String>,
+    /// The arguments, for an operation the element lists among its `forms`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "ArgumentValues::is_empty")
+    )]
+    pub arguments: ArgumentValues,
 }
 
 impl ActionRequest {
@@ -44,14 +51,17 @@ impl ActionRequest {
             action,
             value: None,
             command: None,
+            arguments: ArgumentValues::new(),
         }
     }
 
     /// The command of `element` labelled `command`.
     #[must_use]
-    pub fn command(element: ElementId, command: impl Into<String>) -> Self {
+    pub fn command(element: ElementId, command: impl Into<CommandCall>) -> Self {
+        let CommandCall { label, arguments } = command.into();
         Self {
-            command: Some(command.into()),
+            command: Some(label),
+            arguments,
             ..Self::new(element, ActionName::Command)
         }
     }
@@ -60,11 +70,16 @@ impl ActionRequest {
     #[must_use]
     pub fn set_value(element: ElementId, value: impl Into<String>) -> Self {
         Self {
-            element,
-            action: ActionName::SetValue,
             value: Some(value.into()),
-            command: None,
+            ..Self::new(element, ActionName::SetValue)
         }
+    }
+
+    /// The action, with `arguments` for the fields it lets be set.
+    #[must_use]
+    pub fn arguments(mut self, arguments: ArgumentValues) -> Self {
+        self.arguments = arguments;
+        self
     }
 }
 
@@ -205,6 +220,12 @@ pub struct ActParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub command: Option<String>,
+    /// The arguments, for an operation the element lists among its `forms`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "ArgumentValues::is_empty")
+    )]
+    pub arguments: ArgumentValues,
     /// What to read back once the action settled.
     #[cfg_attr(
         feature = "serde",
@@ -222,6 +243,7 @@ impl ActParams {
             action,
             value: None,
             command: None,
+            arguments: ArgumentValues::new(),
             snapshot: Snapshot::None,
         }
     }
@@ -237,11 +259,20 @@ impl ActParams {
 
     /// Do the command of `target` labelled `command`, one of those it lists as its [`commands`](crate::tree::Node::commands).
     #[must_use]
-    pub fn command(target: impl Into<Target>, command: impl Into<String>) -> Self {
+    pub fn command(target: impl Into<Target>, command: impl Into<CommandCall>) -> Self {
+        let CommandCall { label, arguments } = command.into();
         Self {
-            command: Some(command.into()),
+            command: Some(label),
+            arguments,
             ..Self::new(target, ActionName::Command)
         }
+    }
+
+    /// The action, with `arguments` for the fields it lets be set.
+    #[must_use]
+    pub fn arguments(mut self, arguments: ArgumentValues) -> Self {
+        self.arguments = arguments;
+        self
     }
 
     /// Read `snapshot` back.
@@ -249,6 +280,27 @@ impl ActParams {
     pub fn snapshot(mut self, snapshot: Snapshot) -> Self {
         self.snapshot = snapshot;
         self
+    }
+
+    /// What is asked of `element`, which the target turned out to be.
+    #[must_use]
+    pub fn request(self, element: ElementId) -> ActionRequest {
+        // Every field is named, so that a new one is not left behind here.
+        let Self {
+            target: _,
+            action,
+            value,
+            command,
+            arguments,
+            snapshot: _,
+        } = self;
+        ActionRequest {
+            element,
+            action,
+            value,
+            command,
+            arguments,
+        }
     }
 }
 

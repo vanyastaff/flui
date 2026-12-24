@@ -10,7 +10,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
 
-mod element_line;
+pub(crate) mod element_line;
 mod handle;
 mod outline;
 mod preorder;
@@ -19,6 +19,7 @@ pub use element_line::{TextLimit, element_line, line_of_run};
 pub use outline::{Outline, outline, outline_within};
 pub use preorder::{Place, Places, Preorder, PreorderWriter, Siblings};
 
+use crate::arguments::ActionForm;
 use crate::version::{PROTOCOL_VERSION, ProtocolVersion};
 use crate::wire::{ActionName, Checked, Role};
 
@@ -258,8 +259,8 @@ impl schemars::JsonSchema for ElementRef {
     }
 }
 
-/// A published revision of a window's semantics tree: it grows by one at every publish that
-/// changed the tree, so two readings compare by revision. Only the tree's owner advances it,
+/// A revision of a window's semantics tree: it grows by one at every publish after which an agent may
+/// read another tree, so two readings compare by revision. Only the tree's owner advances it,
 /// with [`next`](Self::next); a reader compares what it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(
@@ -451,6 +452,16 @@ pub struct Node {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub commands: Vec<String>,
+    /// The actions and commands of these that take arguments, each with what it takes.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "forms_of_known_actions"
+        )
+    )]
+    pub forms: Vec<ActionForm>,
     /// The window this element is the root of; on roots only.
     #[cfg_attr(
         feature = "serde",
@@ -505,6 +516,7 @@ impl Node {
             level: None,
             actions: Vec::new(),
             commands: Vec::new(),
+            forms: Vec::new(),
             window: None,
             omitted_children: None,
             children_unread: false,
@@ -598,6 +610,35 @@ fn known_actions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ActionNam
         .iter()
         .filter_map(|name| ActionName::ALL.iter().copied().find(|a| a.name() == name))
         .collect())
+}
+
+/// The forms of a node, less those of an action this build does not know, which it cannot call.
+#[cfg(feature = "serde")]
+fn forms_of_known_actions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<ActionForm>, D::Error> {
+    use serde::Deserialize as _;
+
+    #[derive(serde::Deserialize)]
+    struct Form<'a> {
+        #[serde(borrow)]
+        action: std::borrow::Cow<'a, str>,
+        #[serde(default)]
+        command: Option<String>,
+        #[serde(default)]
+        arguments: Vec<crate::arguments::ArgumentForm>,
+    }
+
+    let forms = <Vec<Form<'de>>>::deserialize(d)?;
+    let known = forms.into_iter().filter_map(|form| {
+        let action = ActionName::ALL
+            .iter()
+            .find(|known| known.name() == form.action)?;
+        let mut known = ActionForm::new(*action, form.arguments);
+        known.command = form.command;
+        Some(known)
+    });
+    Ok(known.collect())
 }
 
 impl Tree {

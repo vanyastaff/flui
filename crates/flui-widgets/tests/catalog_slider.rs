@@ -415,7 +415,7 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
         })
         .expect("cache admitted setter");
     laid.pump_widget(slider(range(25.0, 0.0, 50.0, 5.0), &replacement));
-    laid.enter_owner_scope(|| invocation.invoke());
+    let _ = laid.enter_owner_scope(|| invocation.invoke());
     assert!(
         replacement.borrow().is_empty(),
         "cached setter rechecks current narrowed range"
@@ -452,7 +452,7 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
     laid.dispatch_pointer_up(71.0, 16.0);
     tap(&laid, 50.0, 16.0);
     assert!(!key(&laid, NamedKey::ArrowRight));
-    laid.enter_owner_scope(|| old.invoke());
+    let _ = laid.enter_owner_scope(|| old.invoke());
     assert_eq!(
         replacement.borrow().len(),
         1,
@@ -496,7 +496,7 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
         })
         .expect("cache live action");
     laid.pump_widget(SizedBox::new(100.0, 32.0));
-    laid.enter_owner_scope(|| stale.invoke());
+    let _ = laid.enter_owner_scope(|| stale.invoke());
     assert_eq!(replacement.borrow().len(), 2);
     laid.pump_widget(standard(&replacement));
     let node = semantic_node(&laid);
