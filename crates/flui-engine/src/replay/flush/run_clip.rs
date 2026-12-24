@@ -13,8 +13,7 @@ use crate::{
 /// The form of `run`'s clip chain where the run's own pass can read it, and
 /// [`ClipForm::Mask`] where only a coverage mask can.
 ///
-/// Every family sets its draws' scissor. A slot is read by every family but
-/// the shadows, whose instances have none; a run that isolates its coverage
+/// Every family sets its draws' scissor and reads their slots; a run that isolates its coverage
 /// ([`run_needs_portable`]) mixes by the mask, but for the fills of shaders,
 /// whose own coverage the slot is folded into. Scissors and slots are in root
 /// pixels, so an attachment mapped to the root takes masks.
@@ -25,7 +24,6 @@ pub(super) fn run_clip(
 ) -> ClipForm {
     let form = run.clip.form_through(segment.attachment_to_root);
     let reads_slot = match run.kind {
-        DrawRun::Shadow(_) => false,
         DrawRun::ShaderFill(_) => true,
         _ => !run_needs_portable(device, segment, run),
     };

@@ -93,6 +93,7 @@ pub(crate) enum RunPipeline {
     CircleUnclipped,
     Arc,
     Shadow,
+    ShadowUnclipped,
     Glyph,
     GlyphUnclipped,
     /// Glyphs some of which are drawn in a gradient (ADR-0509 §5): a run in colours alone
@@ -102,7 +103,7 @@ pub(crate) enum RunPipeline {
 
 impl RunPipeline {
     /// How many there are.
-    pub(crate) const COUNT: usize = 10;
+    pub(crate) const COUNT: usize = 11;
 
     /// Every one of them, at its own index.
     pub(crate) const ALL: [Self; Self::COUNT] = [
@@ -113,6 +114,7 @@ impl RunPipeline {
         Self::CircleUnclipped,
         Self::Arc,
         Self::Shadow,
+        Self::ShadowUnclipped,
         Self::Glyph,
         Self::GlyphUnclipped,
         Self::GlyphGradient,
@@ -166,9 +168,15 @@ impl RunPipeline {
                 instance::ArcInstance::layout(),
             ),
             Self::Shadow => (
-                &layouts.shape,
+                &layouts.shape_clipped,
                 "Shadow Pipeline",
                 crate::shaders::SHADOW,
+                instance::ShadowInstance::layout(),
+            ),
+            Self::ShadowUnclipped => (
+                &layouts.shape,
+                "Shadow Unclipped Pipeline",
+                crate::shaders::SHADOW_UNCLIPPED,
                 instance::ShadowInstance::layout(),
             ),
             Self::Glyph => (
@@ -288,7 +296,7 @@ impl EarlyZPipeline {
             Self::Shadow => (
                 &layouts.shape,
                 "Shadow Early-Z Pipeline",
-                crate::shaders::SHADOW,
+                crate::shaders::SHADOW_UNCLIPPED,
                 instance::ShadowInstance::layout(),
                 BlendState::ALPHA_BLENDING,
             ),

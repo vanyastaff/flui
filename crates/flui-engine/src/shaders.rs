@@ -410,9 +410,15 @@ shader_texts! {
         CLIP_TABLE,
         wgsl_source!("arc_instanced.wgsl")
     ];
-    /// Analytical shadow shader with shared final clip coverage.
+    /// The shadow of a box, a circle or a superellipse in one instance (ADR-0479).
     SHADOW = assembly![
-        CLIP_MASKED,
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        wgsl_source!("effects/shadow.wgsl")
+    ];
+    /// [`SHADOW`] under no clip but a scissor.
+    SHADOW_UNCLIPPED = assembly![
+        CLIP_NONE,
         wgsl_source!("effects/shadow.wgsl")
     ];
     /// Images, layers and external textures whose texels the sampler interpolates.

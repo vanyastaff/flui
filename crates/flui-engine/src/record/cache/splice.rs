@@ -219,6 +219,7 @@ impl DrawSegment {
             && elliptical_rects.is_empty()
             && circles.is_empty()
             && arcs.is_empty()
+            && shadows.is_empty()
             && linear_gradients.is_empty()
             && radial_gradients.is_empty()
             && sweep_gradients.is_empty()
@@ -278,11 +279,11 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        extend_moved(
+        self.shadow_batch.instances.extend(
             &mut self.budget,
-            &mut self.shadow_batch.instances,
-            shadows,
-            shift,
+            shadows
+                .iter()
+                .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
         );
         self.linear_gradient_batch.instances.extend(
             &mut self.budget,

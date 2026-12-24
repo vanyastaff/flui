@@ -14,6 +14,8 @@ const SHADOW_FLAG_MASK_SOLID: u32 = 4u;
 const SHADOW_FLAG_MASK_OUTER: u32 = 8u;
 const SHADOW_FLAG_MASK_INNER: u32 = 12u;
 const SHADOW_FLAG_MASK_STYLE: u32 = 12u;
+// The bits from here up are the index into @group(2) clip_table (0 = unclipped).
+const SHADOW_CLIP_SHIFT: u32 = 8u;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -27,7 +29,7 @@ struct InstanceInput {
     @location(6) outer_radii_y: vec4<f32>,         // Local Y corner radii [tl, tr, br, bl]
     @location(7) inner_and_offset: vec4<f32>,      // [inner_local_w, inner_local_h, dev_offset_x, dev_offset_y]
     @location(8) blur_and_spread: vec2<f32>,       // [device_blur_sigma, local_spread]
-    @location(9) flags_and_depth: vec2<u32>,       // [SHADOW_FLAG_*, early-Z depth bits]
+    @location(9) flags_and_depth: vec2<u32>,       // [SHADOW_FLAG_* and the clip entry, early-Z depth bits]
     @location(10) shadow_color: vec4<f32>,         // Linear RGBA
 }
 
@@ -42,6 +44,7 @@ struct VertexOutput {
     @location(6) @interpolate(flat) blur_and_spread: vec2<f32>,
     @location(7) @interpolate(flat) flags: u32,
     @location(8) @interpolate(flat) shadow_color: vec4<f32>,
+    @location(9) world_pos: vec2<f32>,
 }
 
 struct Viewport {
@@ -316,12 +319,19 @@ fn vs_main(
     out.blur_and_spread = instance.blur_and_spread;
     out.flags = instance.flags_and_depth.x;
     out.shadow_color = instance.shadow_color;
+    out.world_pos = world_pos;
 
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // The clip takes derivatives, so it is resolved before the first branch.
+    let clip_alpha = clipAlphaFromTable(
+        in.clip_position.xy,
+        in.world_pos,
+        in.flags >> SHADOW_CLIP_SHIFT,
+    );
     let inv_m = mat2x2<f32>(in.inv_linear.xy, in.inv_linear.zw);
     let is_inset = (in.flags & SHADOW_FLAG_INSET) != 0u;
     let is_superellipse = (in.flags & SHADOW_FLAG_SUPERELLIPSE) != 0u;
@@ -444,6 +454,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     return vec4<f32>(
         in.shadow_color.rgb,
-        in.shadow_color.a * shadow_alpha * finalClipCoverage(in.clip_position.xy),
+        in.shadow_color.a * shadow_alpha * clip_alpha,
     );
 }

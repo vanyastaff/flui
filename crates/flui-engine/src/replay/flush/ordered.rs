@@ -1771,7 +1771,10 @@ impl GpuReplay {
                 r,
             ),
             (DrawRun::Arc(r), _) => (RunPipeline::Arc, &segment.arc_scissors, r),
-            (DrawRun::Shadow(r), _) => (RunPipeline::Shadow, &segment.shadow_scissors, r),
+            (DrawRun::Shadow(r), true) => {
+                (RunPipeline::ShadowUnclipped, &segment.shadow_scissors, r)
+            }
+            (DrawRun::Shadow(r), false) => (RunPipeline::Shadow, &segment.shadow_scissors, r),
             (DrawRun::Glyph(r), true) => (RunPipeline::GlyphUnclipped, &segment.glyph_scissors, r),
             (DrawRun::Glyph(r), false) => (RunPipeline::Glyph, &segment.glyph_scissors, r),
             (DrawRun::GradientGlyph(r), _) => {
@@ -1786,7 +1789,7 @@ impl GpuReplay {
             state.gradient_pipeline = None;
         }
         let target_family = match (run, unclipped) {
-            (DrawRun::Rect(_) | DrawRun::Circle(_), false)
+            (DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Shadow(_), false)
             | (DrawRun::Arc(_) | DrawRun::EllipticalRect(_), _) => Some(1),
             (DrawRun::Glyph(_), false) => Some(2),
             (DrawRun::GradientGlyph(_), _) => Some(5),

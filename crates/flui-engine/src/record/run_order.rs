@@ -141,7 +141,6 @@ impl RunOrder {
                 .runs
                 .iter()
                 .all(|run| run.clip.form() != ClipForm::Slot
-                    || matches!(run.kind, DrawRun::Shadow(_))
                     || segment.draws_carry_a_slot(&run.kind)),
             "BUG: a draw recorded under a chain of the form Slot carries it"
         );
@@ -325,12 +324,8 @@ fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
 /// The run then holds the chain of a draw with a slot, if it has one, which
 /// says that its draws are asked for theirs.
 fn cut_alike(segment: &DrawSegment, last: &RecordedRun, next: &RecordedRun) -> bool {
-    let in_its_draws = |run: &RecordedRun| match run.clip.form_through(segment.attachment_to_root) {
-        ClipForm::Unclipped | ClipForm::Scissor => true,
-        // A shadow has no slot.
-        ClipForm::Slot => !matches!(run.kind, DrawRun::Shadow(_)),
-        ClipForm::Mask => false,
-    };
+    let in_its_draws =
+        |run: &RecordedRun| run.clip.form_through(segment.attachment_to_root) != ClipForm::Mask;
     last.clip == next.clip || (in_its_draws(last) && in_its_draws(next))
 }
 

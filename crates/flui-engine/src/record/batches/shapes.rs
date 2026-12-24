@@ -209,7 +209,7 @@ impl DrawBatcher {
                 }
                 if paint.blend_mode == BlendMode::SrcOver
                     && Self::try_draw_analytic_mask_blur(
-                        target.segment,
+                        target,
                         state,
                         &RRect::from_rect_circular(rect, 0.0),
                         0,
@@ -403,7 +403,7 @@ impl DrawBatcher {
                 }
                 if paint.blend_mode == BlendMode::SrcOver
                     && Self::try_draw_analytic_mask_blur(
-                        target.segment,
+                        target,
                         state,
                         &rrect,
                         0,
@@ -603,7 +603,7 @@ impl DrawBatcher {
                 );
                 if paint.blend_mode == BlendMode::SrcOver
                     && Self::try_draw_analytic_mask_blur(
-                        target.segment,
+                        target,
                         state,
                         &rrect,
                         crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
@@ -708,7 +708,7 @@ impl DrawBatcher {
             if paint.style == PaintStyle::Fill
                 && paint.blend_mode == BlendMode::SrcOver
                 && Self::try_draw_analytic_mask_blur(
-                    target.segment,
+                    target,
                     state,
                     &RRect::from_rect_circular(bounds, r),
                     0,
@@ -918,7 +918,7 @@ impl DrawBatcher {
             if paint.style == PaintStyle::Fill
                 && paint.blend_mode == BlendMode::SrcOver
                 && Self::try_draw_analytic_mask_blur(
-                    target.segment,
+                    target,
                     state,
                     &RRect::from_rect_elliptical(rect, rx, ry),
                     0,

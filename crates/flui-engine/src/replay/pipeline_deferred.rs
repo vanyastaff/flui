@@ -90,7 +90,7 @@ impl DeferredPipeline {
     /// What a plain first frame draws with, the cheapest to compile first: rectangles, rounded
     /// boxes, text and circles without a clip, the same under one, an icon, then what takes a
     /// driver a quarter of a second.
-    pub(crate) const LIKELY: [Self; 22] = {
+    pub(crate) const LIKELY: [Self; 23] = {
         use EarlyZPipeline as Z;
         use RunPipeline as R;
 
@@ -120,7 +120,7 @@ impl DeferredPipeline {
                 PassDepth::None,
             ),
             Self::composite(BlendMode::SrcOver, TexelRoute::Sampled, PASSES[0]),
-            run(R::Shadow),
+            run(R::ShadowUnclipped),
             Self::EarlyZ(Z::Shadow),
             Self::EarlyZ(Z::LinearGradient),
             gradient(GradientKind::Linear),
@@ -128,6 +128,7 @@ impl DeferredPipeline {
             run(R::Arc),
             gradient(GradientKind::Radial),
             gradient(GradientKind::Sweep),
+            run(R::Shadow),
         ]
     };
 
@@ -148,9 +149,11 @@ impl DeferredPipeline {
     /// the same answer differ in the state of their pipelines alone.
     pub(crate) fn shaders(self) -> Self {
         match self {
-            Self::EarlyZ(EarlyZPipeline::Shadow) => {
-                Self::Run(RunPipeline::Shadow, Samples::One, StrokeDepth::Absent)
-            }
+            Self::EarlyZ(EarlyZPipeline::Shadow) => Self::Run(
+                RunPipeline::ShadowUnclipped,
+                Samples::One,
+                StrokeDepth::Absent,
+            ),
             Self::Run(kind, ..) => Self::Run(kind, Samples::One, StrokeDepth::Absent),
             Self::SampleSeed(_) => Self::SampleSeed(StrokeDepth::Absent),
             Self::Shape(geometry, ..) => Self::Shape(
@@ -588,8 +591,8 @@ mod tests {
     /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, its folded modes
     /// sharing one: its only ones more are the shape's four-sample `SingleCoverage` pipelines of
     /// `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 391;
-    const UNLIKELY_PIPELINES: u32 = 409;
+    const UNLIKELY_ENTRIES: usize = 405;
+    const UNLIKELY_PIPELINES: u32 = 423;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
@@ -699,12 +702,12 @@ mod tests {
     }
 
     /// The shaders [`DeferredPipeline::LIKELY`] draws with.
-    const LIKELY_SHADERS: usize = 21;
+    const LIKELY_SHADERS: usize = 22;
 
-    /// The likely pipelines are drawn with a shader each but for the shadow's, which serves its
-    /// early-Z twin, and the shape's, which serves both of its blends, as its instanced twin's
-    /// does; a frame of plain content may wait for any of them, so those only another pipeline
-    /// uses are left to the rest.
+    /// The likely pipelines are drawn with a shader each but for the unclipped shadow's, which
+    /// serves its early-Z twin, and the shape's, which serves both of its blends, as its
+    /// instanced twin's does; a frame of plain content may wait for any of them, so those only
+    /// another pipeline uses are left to the rest.
     ///
     /// Red-check: ask for a gradient's isolation shader in `GradientPipelines::get` and the
     /// gradients bring it.

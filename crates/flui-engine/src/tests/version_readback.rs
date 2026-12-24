@@ -2346,6 +2346,19 @@ fn paint_image(canvas: &mut Canvas, rect: Rect<f64>) {
     );
 }
 
+fn paint_shadow(canvas: &mut Canvas, card: Rect<f64>) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::{BlurSigma, BoxShadowSide};
+
+    canvas.draw_box_shadow(
+        RRect::from_rect_circular(card, 4.0),
+        BoxShadowSide::Outer,
+        Offset::new(1.0, 2.0),
+        BlurSigma::try_new(3.0).expect("a finite sigma"),
+        Color::BLACK,
+    );
+}
+
 /// What a shader fills in each way it can: a box, a path and a textured mesh by an image, and a
 /// stroke by a program.
 fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
@@ -3057,7 +3070,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     // (row, first chunk in frame one, in frame two, the kept chunk, its
     // rounded clip's radius in each frame)
     type Radii = Option<(f64, f64)>;
-    let rows: [(&str, Painting, Painting, Painting, Radii); 14] = [
+    let rows: [(&str, Painting, Painting, Painting, Radii); 15] = [
         (
             "a rect after a path, then after a rect",
             path,
@@ -3196,6 +3209,16 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             rect,
             |canvas| paint_gradient_triangle(canvas, Offset::new(10.0, 60.0)),
             |canvas| paint_shader_fills(canvas, Offset::new(1.0, 1.0)),
+            Some((4.0, 12.0)),
+        ),
+        (
+            "shadows after a rect, then after a shadow, under a rounded clip whose radius changes",
+            rect,
+            |canvas| paint_shadow(canvas, Rect::from_xywh(80.0, 80.0, 20.0, 20.0)),
+            |canvas| {
+                paint_shadow(canvas, Rect::from_xywh(2.0, 2.0, 30.0, 20.0));
+                paint_shadow(canvas, Rect::from_xywh(40.0, 2.0, 30.0, 20.0));
+            },
             Some((4.0, 12.0)),
         ),
         (

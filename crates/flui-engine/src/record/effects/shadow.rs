@@ -16,6 +16,10 @@ pub(crate) const SHADOW_FLAG_MASK_SOLID: u32 = 4;
 pub(crate) const SHADOW_FLAG_MASK_OUTER: u32 = 8;
 pub(crate) const SHADOW_FLAG_MASK_INNER: u32 = 12;
 
+/// From this bit of `ShadowInstance::flags_and_depth[0]` up lies the entry of the segment's
+/// `ClipTable` that cuts the shadow, 0 for none.
+const SHADOW_CLIP_SHIFT: u32 = 8;
+
 /// A shadow's displacement, device-space Gaussian blur sigma, and colour.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ShadowParams {
@@ -81,8 +85,9 @@ pub(crate) struct ShadowInstance {
     pub shadow_offset: [f32; 2],
     /// `[device_blur_sigma, local_spread]`.
     pub blur_and_spread: [f32; 2],
-    /// `[flags, depth]`: `SHADOW_FLAG_INSET | SHADOW_FLAG_SUPERELLIPSE`, then the
-    /// early-Z depth as `f32` bits, zero outside an early-Z pass (ADR-0427 §3).
+    /// `[flags, depth]`: the `SHADOW_FLAG_*` bits and the shadow's entry of the clip table
+    /// ([`Self::clip_id`]), then the early-Z depth as `f32` bits, zero outside an early-Z pass
+    /// (ADR-0427 §3).
     pub flags_and_depth: [u32; 2],
     /// Shadow color in linear RGBA `[0, 1]`.
     pub shadow_color: [f32; 4],
@@ -122,5 +127,19 @@ impl ShadowInstance {
             flags_and_depth: [flags, 0],
             shadow_color: params.color().to_rgba_f32_array(),
         }
+    }
+
+    /// Attaches a segment `ClipTable` slot index (`0` = unclipped).
+    #[must_use]
+    pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
+        let flags = self.flags_and_depth[0] & ((1 << SHADOW_CLIP_SHIFT) - 1);
+        self.flags_and_depth[0] = flags | (clip_id << SHADOW_CLIP_SHIFT);
+        self
+    }
+
+    /// The segment `ClipTable` slot index (`0` = unclipped).
+    #[must_use]
+    pub(crate) const fn clip_id(&self) -> u32 {
+        self.flags_and_depth[0] >> SHADOW_CLIP_SHIFT
     }
 }
