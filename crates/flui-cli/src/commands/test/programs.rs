@@ -16,20 +16,22 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cargo_metadata::camino::Utf8PathBuf;
 use cargo_metadata::{Message, Metadata, PackageId, TargetKind};
 use serde::{Deserialize, Serialize};
 
+use super::built_of::Artifacts;
 use super::harness_args::HarnessArgs;
 use super::harness_report::Target;
 use super::host_runner;
 use crate::build::util::cargo::metadata_failed;
 use crate::build::util::environment::rust_host_triple;
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::interrupt::Stop;
 use crate::process_tree::{End, follow};
-use crate::runner::CargoCommand;
+use crate::runner::{CargoCommand, CommandFailure};
 
 /// The variable that makes this program stand in for a test program cargo starts. Its value is the
 /// directory the start is written down in.
@@ -55,6 +57,11 @@ pub(super) struct Program {
     pub(super) name: String,
     /// It is built on the standard harness, which lists its tests and runs one by name.
     pub(super) has_harness: bool,
+    /// Its tests are those inside a library.
+    pub(super) is_of_library: bool,
+    /// When cargo wrote it, or a program of its package that it may start if that was later; none
+    /// where the file system does not say.
+    pub(super) written: Option<SystemTime>,
     start: Start,
     /// What the project's configuration starts it through, with its arguments.
     runner: Vec<OsString>,
@@ -91,11 +98,26 @@ pub(super) struct Listing {
 pub(super) enum Unlisted {
     /// The program did not list them: what it said.
     Failed(String),
-    /// The user stopped the run.
+    /// The run was stopped.
     Interrupted,
 }
 
+/// A library whose documentation examples `cargo test` runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Documented {
+    pub(super) package: String,
+    /// What names the package to cargo, and no other.
+    pub(super) spec: String,
+    /// How a run names the examples.
+    pub(super) label: String,
+}
+
 impl Program {
+    /// Its file.
+    pub(super) fn executable(&self) -> &Path {
+        &self.start.executable
+    }
+
     /// The value cargo starts it with of the variable `name`.
     pub(super) fn variable(&self, name: &str) -> Option<&str> {
         self.start.variables.get(name).map(String::as_str)
@@ -123,18 +145,18 @@ impl Program {
     }
 
     /// The tests `args` choose, which the program has `limit` to say.
-    fn list(&self, args: &HarnessArgs, limit: Duration) -> Result<Listing, Unlisted> {
+    fn list(&self, args: &HarnessArgs, limit: Duration, stop: &Stop) -> Result<Listing, Unlisted> {
         let choosing = || args.choosing.iter().map(String::as_str);
-        let chosen = self.names(choosing(), limit)?;
+        let chosen = self.names(choosing(), limit, stop)?;
         let ignored = if args.takes_ignored {
             Vec::new()
         } else {
-            self.names(choosing().chain(["--ignored"]), limit)?
+            self.names(choosing().chain(["--ignored"]), limit, stop)?
         };
         let all = if args.choosing.is_empty() {
             chosen.len()
         } else {
-            self.names(std::iter::empty::<&str>(), limit)?.len()
+            self.names(std::iter::empty::<&str>(), limit, stop)?.len()
         };
         let left_out = u64::try_from(all.saturating_sub(chosen.len())).unwrap_or(u64::MAX);
         Ok(Listing {
@@ -153,10 +175,11 @@ impl Program {
         &self,
         arguments: impl Iterator<Item = &'a str>,
         limit: Duration,
+        stop: &Stop,
     ) -> Result<Vec<String>, Unlisted> {
         let command = self.command(arguments.chain(["--list", "--format", "terse"]));
         let mut printed = Vec::new();
-        let end = follow(command, Some(limit), |chunk| {
+        let end = follow(command, Some(limit), stop, |chunk| {
             printed.extend_from_slice(chunk);
         });
         let printed = String::from_utf8_lossy(&printed);
@@ -191,6 +214,7 @@ pub(super) fn listings(
     args: &HarnessArgs,
     at_once: NonZeroUsize,
     limit: Duration,
+    stop: &Stop,
 ) -> Vec<Option<Result<Listing, Unlisted>>> {
     let next = AtomicUsize::new(0);
     let mut listings: Vec<_> = programs.iter().map(|_| None).collect();
@@ -202,7 +226,7 @@ pub(super) fn listings(
                 programs.get(at).map(|program| (at, program))
             } {
                 if program.has_harness {
-                    asked.push((at, program.list(args, limit)));
+                    asked.push((at, program.list(args, limit, stop)));
                 }
             }
             asked
@@ -222,6 +246,30 @@ pub(super) fn listings(
         }
     });
     listings
+}
+
+/// What a `cargo test` built.
+#[derive(Debug, Default)]
+pub(super) struct Build {
+    pub(super) programs: Vec<Built>,
+    /// The programs of the project's packages, which their tests may start.
+    binaries: Vec<(PackageId, Utf8PathBuf)>,
+    /// All of it, which tells what it was built of.
+    pub(super) artifacts: Artifacts,
+}
+
+impl Build {
+    /// When cargo wrote `built`, or a program that it starts, whichever is later. Cargo builds a
+    /// package's own programs for its tests in `tests/`, and writes no test anew when one changes.
+    fn written(&self, built: &Built) -> Option<SystemTime> {
+        let at = |file: &Utf8PathBuf| std::fs::metadata(file).ok()?.modified().ok();
+        let starts = self
+            .binaries
+            .iter()
+            .filter(|(package, _)| built.target.is_test() && *package == built.package)
+            .map(|(_, binary)| at(binary));
+        starts.fold(at(&built.executable), Option::max)
+    }
 }
 
 /// A test program cargo built.
@@ -321,6 +369,11 @@ impl Project {
         })
     }
 
+    /// The root of the workspace, from which cargo has its sources named.
+    pub(super) fn root(&self) -> &Path {
+        self.metadata.workspace_root.as_std_path()
+    }
+
     /// The directory cargo builds into.
     pub(super) fn target_directory(&self) -> &Path {
         self.metadata.target_directory.as_std_path()
@@ -335,9 +388,18 @@ impl Project {
             .map(|target| target.doctest)
     }
 
-    /// Whether a library of the project may hold documentation examples.
-    pub(super) fn has_examples(&self) -> bool {
-        self.targets().any(|target| target.doctest)
+    /// The libraries of the project that may hold documentation examples.
+    pub(super) fn documented(&self) -> Vec<Documented> {
+        let mut documented = Vec::new();
+        for package in self.packages.iter().map(|id| &self.metadata[id]) {
+            let libraries = package.targets.iter().filter(|target| target.doctest);
+            documented.extend(libraries.map(|library| Documented {
+                package: package.name.to_string(),
+                spec: package.id.repr.clone(),
+                label: format!("doc-tests {}", library.name.replace('-', "_")),
+            }));
+        }
+        documented
     }
 
     /// Whether the test program a run names `label` in `package` is still one of the project's;
@@ -404,20 +466,27 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// [`CliError::TestsFailed`] when a program does not build.
-    pub(super) fn build(&self, cargo: CargoCommand) -> CliResult<Vec<Built>> {
+    /// [`CliError::TestsNotBuilt`] when a program does not build, and what cannot be read of cargo's answer.
+    pub(super) fn build(&self, cargo: CargoCommand) -> CliResult<Build> {
         let printed = cargo
+            .on_failure(CommandFailure::TestBuild)
             .arg("--no-run")
             .arg("--message-format=json-render-diagnostics")
             .run_for_stdout()?;
-        let mut built = Vec::new();
+        let mut build = Build::default();
         for message in Message::parse_stream(printed.as_slice()) {
-            if let Message::CompilerArtifact(artifact) =
-                message.context("failed to read cargo's messages")?
-                && artifact.profile.test
-                && let Some(executable) = artifact.executable
-            {
-                built.push(Built {
+            let message = message.context("failed to read cargo's messages")?;
+            let Message::CompilerArtifact(artifact) = message else {
+                continue;
+            };
+            build.artifacts.add(&artifact);
+            let Some(executable) = artifact.executable else {
+                continue;
+            };
+            if artifact.target.is_bin() && !artifact.profile.test {
+                build.binaries.push((artifact.package_id, executable));
+            } else if artifact.profile.test {
+                build.programs.push(Built {
                     is_native: self.is_native(executable.as_std_path()),
                     executable,
                     package: artifact.package_id,
@@ -425,7 +494,7 @@ impl Project {
                 });
             }
         }
-        Ok(built)
+        Ok(build)
     }
 
     /// Whether `executable` is built for this machine.
@@ -475,23 +544,22 @@ impl Project {
         ))
     }
 
-    /// The native programs among `built`, each with the start cargo gave it, in cargo's order.
+    /// The native programs of `build`, each with the start cargo gave it, in cargo's order.
     ///
     /// # Errors
     ///
     /// When cargo started one of them without this program.
-    pub(super) fn programs(&self, built: &[Built], starts: &Starts) -> CliResult<Vec<Program>> {
+    pub(super) fn programs(&self, build: &Build, starts: &Starts) -> CliResult<Vec<Program>> {
         let runner = host_runner::configured(&self.directory, &self.host)?;
-        let mut programs = Vec::with_capacity(built.len());
+        let mut programs = Vec::with_capacity(build.programs.len());
         for start in starts.read().context("failed to read what cargo started")? {
-            let Some(Built {
-                package, target, ..
-            }) = built
-                .iter()
-                .find(|built| built.executable.as_std_path() == start.executable)
-            else {
+            let is_started = |built: &&Built| built.executable.as_std_path() == start.executable;
+            let Some(built) = build.programs.iter().find(is_started) else {
                 continue;
             };
+            let Built {
+                package, target, ..
+            } = built;
             let package = &self.metadata[package];
             programs.push(Program {
                 target: Target {
@@ -502,6 +570,8 @@ impl Project {
                 name: target.name.clone(),
                 has_harness: has_harness(package.manifest_path.as_std_path(), target)
                     .context("failed to read a manifest")?,
+                is_of_library: is_library(target),
+                written: build.written(built),
                 start: start.without_the_stand_in(&self.host, starts.found_in.as_deref()),
                 runner: runner.clone(),
             });
@@ -511,7 +581,8 @@ impl Project {
                 .iter()
                 .any(|program| built.executable.as_std_path() == program.start.executable)
         };
-        match built
+        match build
+            .programs
             .iter()
             .find(|built| built.is_native && !is_started(built))
         {

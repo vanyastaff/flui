@@ -168,7 +168,7 @@ aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sy
 data-encoding = "2.11"
 
 
-# Terminal mode for `flui run`'s hot-keys (see commands/run.rs `raw_mode`):
+# The terminal mode of the hot-keys (see keys.rs `terminal`):
 # canonical mode and echo off for the session, restored on every exit path.
 # `rustix` gives safe termios wrappers, so the CLI stays free of `unsafe` on
 # Unix, the effective user, as root runs Chromium only without its sandbox,

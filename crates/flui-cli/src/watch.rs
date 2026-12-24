@@ -6,12 +6,14 @@
 //! half is what the app links).
 
 use std::{
+    cell::RefCell,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 /// How long the sources must be quiet after a change before it is reported.
@@ -70,6 +72,8 @@ pub(crate) struct SourceWatcher {
     /// the directory canonical. The other entries of that directory are not
     /// changes.
     files: Vec<(PathBuf, OsString)>,
+    /// Those of `watched` that were deleted or moved away.
+    lost: RefCell<Vec<PathBuf>>,
 }
 
 impl SourceWatcher {
@@ -87,6 +91,7 @@ impl SourceWatcher {
             watcher,
             watched: Vec::new(),
             files: Vec::new(),
+            lost: RefCell::new(Vec::new()),
         })
     }
 
@@ -178,9 +183,34 @@ impl SourceWatcher {
         if matches!(event.kind, EventKind::Access(_)) {
             return false;
         }
+        let is_gone = matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        );
+        if is_gone {
+            let lost = event
+                .paths
+                .iter()
+                .filter(|path| self.watched.contains(path));
+            self.lost.borrow_mut().extend(lost.cloned());
+        }
         let before = paths.len();
         paths.extend(event.paths.into_iter().filter(|path| self.is_watched(path)));
         paths.len() > before
+    }
+
+    /// The paths that were deleted or moved away since they were watched, which are watched no more: a
+    /// directory made there again is another one.
+    pub(crate) fn take_lost(&mut self) -> Vec<PathBuf> {
+        let mut lost = self.lost.take();
+        lost.sort_unstable();
+        lost.dedup();
+        for path in &lost {
+            // The system may have let go of it by itself.
+            let _ = self.watcher.unwatch(path);
+        }
+        self.watched.retain(|path| !lost.contains(path));
+        lost
     }
 
     /// Whether `path` is a change to what was watched: not a sibling of a
@@ -199,6 +229,20 @@ impl SourceWatcher {
                 .chain(siblings)
                 .any(|(_, file)| file == name),
         }
+    }
+}
+
+/// `path` canonical, or, for a file that is gone, its directory canonical with its name. The system
+/// tells of a change by that name, so what is compared with one is named so too.
+pub(crate) fn canonical_or_given(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => parent
+            .canonicalize()
+            .map_or_else(|_| path.to_path_buf(), |parent| parent.join(name)),
+        _ => path.to_path_buf(),
     }
 }
 

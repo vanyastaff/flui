@@ -34,6 +34,16 @@ impl TestName {
     }
 }
 
+impl std::fmt::Display for TestName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}  ", self.name)?;
+        if let Some(package) = &self.package {
+            write!(f, "{package} ")?;
+        }
+        f.write_str(&self.target)
+    }
+}
+
 /// The tests that failed when they last ran.
 #[derive(Debug, Default)]
 pub(super) struct LastFailed {

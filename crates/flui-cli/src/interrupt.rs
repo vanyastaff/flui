@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{LazyLock, Once};
+use std::sync::{Arc, LazyLock, Once};
 use std::time::Duration;
 
 use flui_driver::Interrupt;
@@ -26,6 +26,39 @@ pub(crate) fn is_set() -> bool {
 pub(crate) fn for_calls() -> &'static Interrupt {
     listen();
     &CALLS
+}
+
+/// The word that ends work under way: the user's to this process, always, and of work that newer work
+/// takes the place of, [`Stop::raise`] too.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Stop {
+    is_superseded: Option<Arc<AtomicBool>>,
+}
+
+impl Stop {
+    /// The word of work something newer may take the place of.
+    pub(crate) fn supersedable() -> Self {
+        Self {
+            is_superseded: Some(Arc::default()),
+        }
+    }
+
+    /// Something else than the user may say it.
+    pub(crate) fn is_supersedable(&self) -> bool {
+        self.is_superseded.is_some()
+    }
+
+    /// Ends the work, where it is [`Self::supersedable`].
+    pub(crate) fn raise(&self) {
+        if let Some(is_superseded) = &self.is_superseded {
+            is_superseded.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        let is_superseded = self.is_superseded.as_deref();
+        is_set() || is_superseded.is_some_and(|of| of.load(Ordering::SeqCst))
+    }
 }
 
 /// How long a process that is told to stop goes on writing what it has.
