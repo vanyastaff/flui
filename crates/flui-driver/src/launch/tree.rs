@@ -13,8 +13,8 @@
 //! a signal to the group reaches nothing but the group, whether or not the child still runs. The
 //! keeper is started first, so no moment is left at which a child runs with nobody to end it. A
 //! process that leaves the group (a daemon in a session of its own, as `adb`'s server) is let go.
-//! A keeper that something else killed no longer ends the group with this process, and
-//! [`Tree::end`] still does while the child runs.
+//! A keeper that something else killed no longer ends the group with this process; it holds the
+//! group's id until it is reaped, so the [`Tree`] still does.
 
 use std::io;
 use std::process::{Child, Command};
@@ -82,17 +82,16 @@ pub fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> {
 
         let keeper = start_keeper().map_err(NotStarted::Kept)?;
         let group = rustix::process::Pid::from_child(&keeper);
-        let mut tree = Tree {
+        let tree = Tree {
             keeper: Some(keeper),
         };
         let mut child = command
             .process_group(group.as_raw_nonzero().get())
             .spawn()
             .map_err(NotStarted::Program)?;
-        if !tree.is_kept() {
+        if tree.keeper.as_ref().map(state_of) != Some(Keeper::Runs) {
             // A group whose leader ended can still be joined.
-            let _ = child.kill();
-            let _ = child.wait();
+            tree.end(&mut child);
             return Err(NotStarted::Kept(io::Error::other(
                 "/bin/sh ended as it started, and it ends a command with this process",
             )));
@@ -109,8 +108,6 @@ pub fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> {
 impl Tree {
     /// End the tree and `child`, the one it was started with, and reap `child`.
     pub fn end(self, child: &mut Child) {
-        #[cfg(unix)]
-        self.end_group_of(child);
         drop(self);
         // Itself too: it may have left its group. One the process reaped by itself, as it does with
         // `SIGCHLD` ignored, left its id for others to take, and is not killed.
@@ -138,41 +135,36 @@ impl Tree {
     }
 }
 
+/// How the process that ends the group is, looked at without reaping it.
 #[cfg(unix)]
-impl Tree {
-    /// End the group while `child` is in it, whether or not the keeper runs: a child that is not
-    /// reaped holds the group's id.
-    fn end_group_of(&self, child: &mut Child) {
-        use rustix::process::{Pid, Signal, getpgid, kill_process_group};
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keeper {
+    Runs,
+    /// Something else ended it, and it still holds the group's id.
+    Ended,
+    /// The process reaped it by itself, as it does with `SIGCHLD` ignored: the id is for others to take.
+    Reaped,
+}
 
-        let Some(keeper) = &self.keeper else {
-            return;
-        };
-        let group = Pid::from_child(keeper);
-        if matches!(child.try_wait(), Ok(None))
-            && getpgid(Some(Pid::from_child(child))) == Ok(group)
-        {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-    }
+#[cfg(unix)]
+fn state_of(keeper: &Child) -> Keeper {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 
-    /// Whether the keeper runs. One that something else ended, or reaped, left the group's id for
-    /// others to take.
-    fn is_kept(&mut self) -> bool {
-        self.keeper
-            .as_mut()
-            .is_some_and(|keeper| matches!(keeper.try_wait(), Ok(None)))
+    let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    match waitid(WaitId::Pid(Pid::from_child(keeper)), look) {
+        Ok(None) => Keeper::Runs,
+        Ok(Some(_)) => Keeper::Ended,
+        Err(_) => Keeper::Reaped,
     }
 }
 
 #[cfg(unix)]
 impl Drop for Tree {
     fn drop(&mut self) {
-        let is_kept = self.is_kept();
         let Some(mut keeper) = self.keeper.take() else {
             return;
         };
-        if is_kept {
+        if state_of(&keeper) != Keeper::Reaped {
             let group = rustix::process::Pid::from_child(&keeper);
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
