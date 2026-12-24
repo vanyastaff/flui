@@ -383,7 +383,7 @@ impl Trace {
     ///
     /// # Errors
     ///
-    /// As [`Self::evidence`] and [`codec::read`](crate::pixels::codec::read).
+    /// As [`Self::evidence`] and [`codec::read`].
     pub fn picture(&self, shown: &Shown) -> Result<Option<Image>> {
         let Some(name) = &shown.picture else {
             return Ok(None);
