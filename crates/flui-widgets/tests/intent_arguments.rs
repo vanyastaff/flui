@@ -456,7 +456,7 @@ fn a_command_that_cannot_be_done_as_filled_is_not_offered() {
     t.pump();
     let row = t.read(&find::text("Apples"));
     assert!(row.commands.is_empty() && row.forms.is_empty(), "{row:?}");
-    t.tap(&find::text("-"));
+    t.tap(&find::text("Take Apples"));
     t.pump();
     assert_eq!(shelf.peek(|shelf| shelf.taken.clone()), [1]);
     t.finish();

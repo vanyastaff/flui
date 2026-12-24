@@ -197,7 +197,7 @@ mod schema {
 
         fn json_schema(_: &mut SchemaGenerator) -> Schema {
             json_schema!({
-                "description": "A value of an argument: a flag, a number, a text, the name of a variant, or null.",
+                "description": "A flag, a number, a text, the name of a choice, or null.",
                 "type": ["boolean", "number", "string", "null"]
             })
         }
@@ -210,7 +210,7 @@ mod schema {
 
         fn json_schema(generator: &mut SchemaGenerator) -> Schema {
             json_schema!({
-                "description": "The values a call gives, by the names of the arguments. A name left out keeps the value the application filled in.",
+                "description": "A value for each argument to set, by its name. One left out keeps what the application filled in.",
                 "type": "object",
                 "additionalProperties": generator.subschema_for::<ArgumentValue>()
             })

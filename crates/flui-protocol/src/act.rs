@@ -34,7 +34,7 @@ pub struct ActionRequest {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub command: Option<String>,
-    /// The values of its arguments, for an operation the element lists among its `forms`.
+    /// The arguments, for an operation the element lists among its `forms`.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "ArgumentValues::is_empty")
@@ -220,7 +220,7 @@ pub struct ActParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub command: Option<String>,
-    /// The values of its arguments, for an operation the element lists among its `forms`.
+    /// The arguments, for an operation the element lists among its `forms`.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "ArgumentValues::is_empty")
