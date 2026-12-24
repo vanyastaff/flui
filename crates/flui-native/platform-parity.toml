@@ -357,6 +357,7 @@ evidence = 'Windows creates the window hidden, puts it in its opening mode and s
 
 [[group.section.row]]
 id = "launch-screen-handoff-the-first-frame-matches-the-os-splash"
+unheld = { ios = "nothing on the runner reads the screen between the launch and the first frame" }
 feature = 'Launch-screen handoff: the first frame matches the OS splash'
 status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "partial", android = "missing", web = "missing", headless = "na" }
 note = "iOS holds the colour of the generated empty launch screen, `systemBackgroundColor` in light and dark, until the first frame; an app whose first frame has another colour, or a theme of its own, still changes at that frame. Nothing aligns the first frame with Android's `SplashScreen` or with the Web page before the wasm loads. Desktop is the row above."
