@@ -270,7 +270,7 @@ pub(crate) struct ErasedChildState {
     /// Whether the parent laid this child out during this pass.
     ///
     /// Set by `layout_child` and `position_child`, and committed after the
-    /// parent's geometry validates as the child's placed generation — which
+    /// parent's geometry validates as the child's placed generation, which
     /// paint, hit-test and semantics each compare against the parent's own
     /// (see `RenderState::placed_generation`).
     ///

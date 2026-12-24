@@ -436,7 +436,7 @@ impl<P: Protocol> RenderEntry<P> {
     ///
     /// An object that takes children sees none (`ctx.child_count() == 0`) and sizes itself as it
     /// does when empty, which is the wrong size for one that has them: such a node is laid out by
-    /// [`PipelineOwner::layout_dirty_root`](crate::pipeline::PipelineOwner::layout_dirty_root).
+    /// `PipelineOwner::layout_dirty_root`.
     ///
     /// A panic of the object comes back as [`crate::error::RenderError::Poisoned`], and an error
     /// it returns comes back as it is. In both cases the geometry of the last layout stays and
