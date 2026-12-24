@@ -109,7 +109,7 @@ impl RoomWait {
 
     /// What holds back a frame asked for at `now`, over a `chain` in that state;
     /// `ticked` is what the renderer drew on its own since the last one. A chain that
-    /// has what the frame [awaits](Self::awaits) ends a wait and its backoff; without
+    /// has what the frame [awaits](FrameLead::awaits) ends a wait and its backoff; without
     /// it the first call starts the grace, which the later ones keep. The frame may
     /// have to be asked for again before its grace is over
     /// ([`FrameLead::asks_again`]).
