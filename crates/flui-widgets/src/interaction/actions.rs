@@ -39,12 +39,14 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{EventContext, EventOutcome, Provided, ProvidedValue};
 
+/// `#[derive(Intent)]`: `impl Intent`, with the fields marked `#[argument]` open to a caller (ADR-0523 §1).
+pub use flui_macros::Intent;
 pub use flui_semantics::ActionOutcome;
+use flui_semantics::arguments::{ArgumentForm, ArgumentValues, WrongArguments};
 use flui_view::handler::Handler;
 
-/// A marker for "something the user wants to happen".
-/// Carries the operation's parameters; an [`Action`] bound to its type
-/// performs it.
+/// Something the user wants to happen, with the operation's parameters as its fields; an [`Action`] bound
+/// to its type performs it.
 ///
 /// ```rust
 /// # use flui_widgets::Intent;
@@ -57,12 +59,56 @@ use flui_view::handler::Handler;
 /// can perform the same one ([`GestureCommand`](crate::GestureCommand),
 /// ADR-0216): passing a closure where an intent is expected is a compile
 /// error that says so.
+///
+/// An agent performs it too, and may give some of its fields other values: those its author opens with
+/// `#[argument]` in `#[derive(Intent)]`, within the bounds written there (ADR-0523).
+///
+/// ```rust
+/// # use flui_widgets::Intent;
+/// # #[derive(Clone)] struct Product;
+/// #[derive(Clone, Intent)]
+/// struct AddToBasket {
+///     product: Product,
+///     in_stock: u32,
+///     /// How many of them.
+///     #[argument(least = 1, most = self.in_stock)]
+///     count: u32,
+/// }
+/// # let apples = AddToBasket { product: Product, in_stock: 12, count: 1 };
+/// let arguments = apples.arguments().expect("one of twelve");
+/// assert_eq!(arguments[0].name, "count");
+/// assert_eq!(arguments[0].kind.to_string(), "1..=12");
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an `Intent`",
     label = "a gesture performs an `Intent`, not a callback",
     note = "declare the operation as a type (`struct Archive; impl Intent for Archive {{}}`) and bind what it does with `Actions`, so its key, assistive-technology and pointer paths perform the same intent"
 )]
-pub trait Intent: Any {}
+pub trait Intent: Any {
+    /// The fields a call may set, each with what it takes and the value it holds. An intent opens none
+    /// unless its `#[derive(Intent)]` marks some `#[argument]`.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where a field holds a value that is out of its own bounds: the operation is then
+    /// offered to nobody, as one whose action is disabled is not.
+    fn arguments(&self) -> Result<Vec<ArgumentForm>, WrongArguments> {
+        Ok(Vec::new())
+    }
+
+    /// The intent with the fields of `given` set to its values, or `None` where it gives none and the
+    /// caller performs this one.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] naming every value the intent does not take.
+    fn with_arguments(
+        &self,
+        given: &ArgumentValues,
+    ) -> Result<Option<Rc<dyn Intent>>, WrongArguments> {
+        given.none_is_known()
+    }
+}
 
 /// Performs the operation an intent of type `T` describes.
 pub trait Action<T: Intent> {

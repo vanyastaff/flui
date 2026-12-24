@@ -62,7 +62,7 @@
     reason = "a one-type family module named after its type (`flex/flex.rs`, `text/text.rs`) is the catalog's house style"
 )]
 
-// `#[derive(Routable)]` names this crate by its absolute path, which also
+// `#[derive(Routable)]` and `#[derive(Intent)]` name this crate by its absolute path, which also
 // resolves inside the crate and its doctests through this alias.
 #[allow(
     unused_extern_crates,
@@ -280,6 +280,14 @@ pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterStat
 // `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
 pub use router::__derive;
+/// The arguments of an operation (ADR-0523): what an open field of an [`Intent`] takes, the
+/// [`ArgumentValues`](arguments::ArgumentValues) a call gives and the types `#[derive(Intent)]` writes its
+/// methods with. A namespace of its own, for whoever writes an intent or an argument by hand.
+pub mod arguments {
+    /// `#[derive(Argument)]`: an enum of variants without fields, of which a call names one.
+    pub use flui_macros::Argument;
+    pub use flui_semantics::arguments::*;
+}
 pub use scroll::ScrollPositionScope;
 pub use scroll::{AnchorIntent, PageIntent};
 pub use scroll::{

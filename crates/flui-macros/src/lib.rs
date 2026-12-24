@@ -11,6 +11,8 @@
 //! | [`macro@Inspect`] | `impl Inspect` for a struct or an enum | `flui_foundation::inspect::Inspect` |
 //! | [`macro@MotionValue`] | `impl MotionValue` from each field's vector | `flui_animation::MotionValue` |
 //! | [`macro@Lerp`] | a fieldwise `impl Lerp` | `flui_foundation::geometry::Lerp` |
+//! | [`macro@Intent`] | `impl Intent`, with the fields marked `#[argument]` open to a caller | `flui_widgets::Intent` |
+//! | [`macro@Argument`] | `impl Argument` for an enum of variants without fields | `flui_widgets::arguments::Argument` |
 //! | [`macro@Routable`] | `impl Routable` from `#[route("…")]` patterns and `#[nest("…")]` prefixes | `flui_widgets::Routable` |
 //! | [`macro@main`] | the entry every platform starts an application from | `flui::main` |
 //!
@@ -342,6 +344,69 @@ pub fn derive_view_value(input: TokenStream) -> TokenStream {
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
+/// Emit `impl Intent`, with the fields marked `#[argument]` open to a caller that gives them other values
+/// (ADR-0523 §1).
+///
+/// ```rust,ignore
+/// use flui_widgets::Intent;
+///
+/// #[derive(Clone, Intent)]
+/// struct AddToBasket {
+///     product: ProductId,
+///     in_stock: u32,
+///     /// How many of them.
+///     #[argument(least = 1, most = self.in_stock)]
+///     count: u32,
+///     /// The day it is wanted.
+///     #[argument(parse, like = "2027-01-31", least = self.today())]
+///     day: Option<Date>,
+/// }
+/// ```
+///
+/// A field without the mark is the application's: the button of the apples adds apples, whoever asks. The
+/// name, the doc comment and the present value of an open field are what an agent reads of it.
+///
+/// - `least` and `most` bound a number by its own type and a text (`String`) by its characters, both ends
+///   included.
+/// - `one_of` lists the values there are: an array, a slice or a `Vec`.
+/// - `parse` opens a field of a type that is no `Argument`, or `Option<T>` of one, through its `Display` and
+///   `FromStr`; `like` is one text it reads, which the caller is shown. Its bounds are compared by its
+///   `PartialOrd` and may be borrowed.
+///
+/// The bounds are expressions over `self`, computed when the operation is offered and again on the copy a
+/// call has made, so `least = self.from` holds for a `from` of the same call. The type must be `Clone`
+/// where a field is open.
+///
+/// Rejected at compile time: a mark on anything but a named field of a struct, an unknown, doubled or empty
+/// entry, `parse` with neither `like` nor `one_of`, `like` without `parse`, `one_of` beside a bound, an
+/// open field whose type is no `Argument`, and a bound of a type whose values have no order.
+#[proc_macro_derive(Intent, attributes(argument))]
+pub fn derive_intent(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::intent::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Emit `impl Argument` for an enum of variants without fields: a call names one of them (ADR-0523 §1).
+///
+/// The names are those `#[derive(Inspect)]` shows, which the type derives beside it.
+///
+/// ```rust,ignore
+/// #[derive(Clone, Copy, Inspect, Argument)]
+/// enum Size {
+///     Small,
+///     Large,
+/// }
+/// ```
+#[proc_macro_derive(Argument)]
+pub fn derive_argument(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::argument::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 /// Emit `impl Routable` for a route enum: `to_path` and `from_path` from one
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
 /// (ADR-0330 §1, ADR-0443 §1).
