@@ -6,12 +6,13 @@
 //! refresh before it is seen. So a desktop host holds the frame back instead,
 //! until the system says it takes another (ADR-0495):
 //!
-//! - Wayland: the frame callback the last present carried is answered;
+//! - Wayland: the frame before it is committed, and the frame callback its present
+//!   carried is answered;
 //! - X11: the server completed enough of the window's presents;
 //! - Win32: the swap chain's own signal gives room for one.
 //!
-//! On the last two a frame with room starts as late as the frames before it say it
-//! may, so that it shows the newest input ([`FrameLead`], ADR-0514).
+//! A frame with room starts as late as the frames before it say it may, so that it
+//! shows the newest input ([`super::frame_lead`], ADR-0514).
 //!
 //! A system that stops answering does not hold a frame for ever: the frame goes
 //! ahead once its [`grace`] is over, and each one that did so without an answer
@@ -273,6 +274,7 @@ mod tests {
             },
             refreshed: None,
             left: None,
+            taken_before: Duration::ZERO,
             wanted: None,
             drawn_between: false,
         }
@@ -338,6 +340,7 @@ mod tests {
             },
             refreshed: Some(refreshed),
             left: None,
+            taken_before: Duration::ZERO,
             wanted: Some(refreshed),
             drawn_between: false,
         };

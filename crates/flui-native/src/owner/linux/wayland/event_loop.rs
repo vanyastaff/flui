@@ -643,7 +643,6 @@ impl WaylandLoop {
         }
         let now = Instant::now();
         let due = self.deadline.borrow_mut().take_due(now, self.frames.get());
-        let mut frame_due = false;
         let mut frame_wait: Option<Instant> = None;
         let mut mode_due: Option<Instant> = None;
         // The wake deadline is served by the windows' frames: the loop
@@ -653,10 +652,9 @@ impl WaylandLoop {
             if due {
                 window.request_frame();
             }
-            frame_due |= window.frame_due();
-            frame_wait = earlier(frame_wait, window.frame_wait());
+            frame_wait = earlier(frame_wait, window.frame_wait(now));
             mode_due = earlier(mode_due, window.mode_due());
-            first_release = earlier(first_release, Some(window.frame_hold()));
+            first_release = earlier(first_release, Some(window.frame_hold(now)));
         }
         // A loop that stopped accepting work asks for no deadline, as the
         // X11 and Win32 loops do.
@@ -677,7 +675,6 @@ impl WaylandLoop {
         let turn_deadline = self.turn_deadline.borrow_mut().arm(turn_answer);
         let timeout = poll_timeout(
             LoopTurn {
-                frame_due,
                 frame_wait,
                 input_due: self.input.next_due(),
                 mode_due,
@@ -1049,13 +1046,10 @@ mod tests {
 
     impl LoopWindow for Idle {
         fn settle(&self) {}
-        fn frame_due(&self) -> bool {
-            false
-        }
-        fn frame_wait(&self) -> Option<Instant> {
+        fn frame_wait(&self, _now: Instant) -> Option<Instant> {
             None
         }
-        fn frame_hold(&self) -> FrameHold {
+        fn frame_hold(&self, _now: Instant) -> FrameHold {
             FrameHold::Free
         }
         fn mode_due(&self) -> Option<Instant> {

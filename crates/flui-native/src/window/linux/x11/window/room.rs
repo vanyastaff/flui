@@ -6,7 +6,7 @@
 //! behind it (ADR-0495); one started sooner than its work needs shows older input
 //! than it could (ADR-0514).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::present_events::PresentEvents;
 use super::{X11Window, X11Windows};
@@ -36,6 +36,7 @@ impl X11Window {
             chain: self.chain_state(),
             refreshed,
             left: refreshed,
+            taken_before: Duration::ZERO,
             wanted,
             drawn_between: false,
         };
