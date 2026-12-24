@@ -4,11 +4,12 @@ use super::{clip_frames::Stage, *};
 use crate::{
     record::command_ir::DrawItem,
     resources::external_textures::{ExternalAlpha, ExternalSampling},
-    tests::support::{Numbers, shaped_paragraph},
+    tests::support::{Numbers, renderer_or_skip, shaped_paragraph},
 };
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
+use flui_layer::{DamageRegion, FullReason, SceneBuilder};
 use flui_painting::{
-    BlurSigma, BoxShadowSide, FontCollection, ShapedParagraph,
+    BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
     paint::{
         BlendMode, Clip, FilterQuality, FragmentProgram, Image, ImageShader, Paint, Path, Shader,
         TextureId, TileMode,
@@ -292,4 +293,40 @@ fn a_draw_held_beside_one_its_clip_cuts_names_no_slot() {
     let draws = &segment.rect_batch.instances;
     let names: Vec<bool> = draws.iter().map(|draw| draw.clip_id != 0).collect();
     assert_eq!(names, [true, false, false]);
+}
+
+/// On a device without a second blend source a gradient under `Src` keeps its coverage apart in
+/// passes of its own, which read a clip through a mask: none where the clip holds the gradient.
+///
+/// Red-check: have `run_clip` answer for the chain of a run its clip holds, and a mask is cut.
+#[test]
+fn a_gradient_its_clip_holds_keeps_its_coverage_apart_without_a_mask() {
+    let Some(native) = renderer_or_skip() else {
+        return;
+    };
+    let device = pollster::block_on(native.without_dual_source_blending());
+    let device = device.expect("a device with one blend source");
+    let area = Rect::from_xywh(40.25, 30.5, 60.0, 40.0);
+    let across = Shader::linear_gradient(
+        Offset::new(40.0, 0.0),
+        Offset::new(100.0, 0.0),
+        [Color::RED, Color::rgba(0, 0, 255, 120)],
+        TileMode::Clamp,
+    );
+    let paint = Paint::fill(Color::BLACK).with_shader(across);
+    let masks = |left: f64, top: f64| {
+        let mut canvas = Canvas::new();
+        let card = Rect::from_ltrb(left, top, 156.0, 116.0);
+        canvas.clip_rrect(RRect::from_rect_circular(card, 20.0));
+        canvas.draw_rect(area, &paint.clone().with_blend_mode(BlendMode::Src));
+        let mut scene = SceneBuilder::new();
+        scene.add_picture(canvas.finish());
+        let mut capture = device.retained_capture(SIZE).expect("a capture");
+        capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
+        let rendered = capture.render_scene(&scene.build());
+        rendered.expect("the gradient renders");
+        capture.counters().gpu.clip_masks
+    };
+    assert_eq!(masks(4.0, 4.0), 0, "the clip holds the gradient");
+    assert_eq!(masks(60.0, 25.0), 1, "a corner cuts the gradient");
 }

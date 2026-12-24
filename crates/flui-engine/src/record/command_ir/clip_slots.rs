@@ -4,7 +4,7 @@ use super::{DrawRun, DrawSegment};
 use crate::record::{
     clip_chain::ClipForm,
     clip_slot::ClipSlot,
-    ink::{PixelBox, Reach},
+    ink::PixelBox,
 };
 
 impl DrawSegment {
@@ -81,7 +81,13 @@ impl DrawSegment {
             let Some(slot) = self.slot_of_first(&kind) else {
                 continue;
             };
-            let ink = run.ink.unwrap_or_else(|| self.ink_of(&kind));
+            let is_told_by_draw = kind.range().len() > 1 && has_a_box_a_draw(&kind);
+            drawn.clear();
+            let ink = match run.ink {
+                Some(ink) => ink,
+                None if is_told_by_draw => self.ink_of_each(&kind, drawn),
+                None => self.ink_of(&kind),
+            };
             self.runs[at].ink = Some(ink);
             if slot.holds(ink) {
                 self.name_no_slot(&kind, |_| true);
@@ -89,14 +95,13 @@ impl DrawSegment {
                 self.runs[at].uncut = true;
                 continue;
             }
-            if kind.range().len() < 2 || !has_a_box_a_draw(&kind) {
+            if !is_told_by_draw {
                 continue;
             }
-            drawn.clear();
-            let known = self.visit_boxes(&kind, Reach::Ink, &mut |reached, scissor| {
-                drawn.push(PixelBox::from(reached).within(scissor).rounded_out());
-            });
-            if known.is_some() {
+            if drawn.is_empty() {
+                self.ink_of_each(&kind, drawn);
+            }
+            if drawn.len() == kind.range().len() {
                 self.name_no_slot(&kind, |at| slot.holds(drawn[at]));
             }
         }

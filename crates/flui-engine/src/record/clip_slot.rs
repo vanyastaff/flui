@@ -314,9 +314,33 @@ impl ClipSlot {
             right,
             bottom,
         } = drawn;
-        [[left, top], [right, top], [right, bottom], [left, bottom]]
-            .into_iter()
-            .all(|corner| self.holds_point(corner))
+        self.has_in_its_middle(drawn)
+            || [[left, top], [right, top], [right, bottom], [left, bottom]]
+                .into_iter()
+                .all(|corner| self.holds_point(corner))
+    }
+
+    /// Whether the whole of `drawn` lies in [`Self::middle`], as most draws under a clip do: asked
+    /// first, since it takes a sixth of what the four corners do.
+    fn has_in_its_middle(&self, drawn: PixelBox) -> bool {
+        let centre = [
+            (drawn.left + drawn.right) * 0.5,
+            (drawn.top + drawn.bottom) * 0.5,
+        ];
+        let half = [
+            (drawn.right - drawn.left) * 0.5,
+            (drawn.bottom - drawn.top) * 0.5,
+        ];
+        let [across_x, down_x, across_y, down_y] = self.axes;
+        let [scale_x, scale_y, offset_x, offset_y] = self.middle;
+        let is_within = |by_x: f32, by_y: f32, scale: f32, offset: f32| {
+            let at = (by_x * centre[0] + by_y * centre[1]) * scale + offset;
+            let reach = ((by_x * half[0]).abs() + (by_y * half[1]).abs()) * scale;
+            // A NaN is not within.
+            at.abs() + reach < 1.0
+        };
+        is_within(across_x, across_y, scale_x, offset_x)
+            && is_within(down_x, down_y, scale_y, offset_y)
     }
 
     /// Whether `point` of the root lies in the shape, told as
