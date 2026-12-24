@@ -131,7 +131,7 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         answer::print(row, answer, run, output.as_deref())?;
         unmet.map_or(Ok(()), |why| Err(CliError::Refused(why)))
     });
-    if !interrupt::is_set() {
+    if !interrupt::is_ending() {
         return told;
     }
     if let Err(why) = told {
@@ -212,7 +212,7 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
 fn connect_to_drive(app: &Credentials) -> CliResult<Driver> {
     app.connect_until(ClientRole::Driver, CONNECT_WAIT, interrupt::for_calls())
         .map_err(|error| {
-            if interrupt::is_set() {
+            if interrupt::is_ending() {
                 return CliError::Interrupted;
             }
             unreachable_app(&error).unwrap_or_else(|| CliError::Refused(error.to_string()))

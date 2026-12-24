@@ -56,14 +56,14 @@ pub use step::{Act, Gesture, Step};
 pub use violation::Violation;
 
 use crate::driver::Driver;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::trace::{CodegenOptions, TestLine};
 use crate::window::Window;
 use map::{Map, Next, Outcome};
 use run::{Came, Opened, Place, Run};
 use screen::{Attempt, Move, Offer, Offered};
-use shrink::{Allowed, Failing};
+use shrink::{Allowed, Failing, Stop};
 
 /// One step in this many is taken while what the one before it began still runs.
 const HURRY: u32 = 10;
@@ -164,7 +164,7 @@ impl<'a> Explore<'a> {
 
     /// Shorten a failure for `shortening` of the wall clock at most, and answer the fewest steps found by
     /// then: for a caller that waits no longer. The last third of it is for seeing how often what is left of the
-    /// steps fails. A run of the app that is under way at the end is cut off after its step and says nothing.
+    /// steps fails. A run of the app that has steps left at the end is cut off before the next and says nothing.
     pub const fn shortening_for(mut self, shortening: Duration) -> Self {
         self.shortening = Some(shortening);
         self
@@ -548,19 +548,21 @@ impl<'a> Explore<'a> {
         progress.shortening = Some(found.steps.len());
         // What the list held came to when it last failed: another is only tried while it is no longer than that.
         let mut latest = None;
-        let mut fails = |steps: &[Step]| -> Result<Option<Failing>> {
-            let came = self.run_again(&found.violation, steps, until, &mut others)?;
+        let mut fails = |steps: &[Step]| -> std::result::Result<Option<Failing>, Stop<Error>> {
+            let came = self.run_again(&found.violation, steps, until, &mut others);
+            let came = came.map_err(Stop::Broke)?;
             if let Rerun::Failed(failing, _) = &came {
                 progress.shortening = progress.shortening.min(Some(failing.length));
             }
             tell(&mut self.watched, progress);
-            Ok(match came {
+            match came {
                 Rerun::Failed(failing, met) => {
                     latest = Some((failing.idle.clone(), met));
-                    Some(failing)
+                    Ok(Some(failing))
                 }
-                Rerun::Otherwise | Rerun::CutOff => None,
-            })
+                Rerun::Otherwise => Ok(None),
+                Rerun::CutOff => Err(Stop::Spent),
+            }
         };
         let shrunk = shrink::shrink(found.steps.clone(), failed.guess, allowed, &mut fails);
         let mut broke = shrunk.broke;

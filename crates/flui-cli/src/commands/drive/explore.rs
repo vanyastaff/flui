@@ -145,7 +145,7 @@ pub(super) fn execute(asked: Exploring, session: Option<&Path>) -> CliResult<()>
         tests.write(&explored.found, &launch)?;
     }
     printed?;
-    if interrupt::is_set() {
+    if interrupt::is_ending() {
         return Err(CliError::Interrupted);
     }
     match explored.found.len() {
