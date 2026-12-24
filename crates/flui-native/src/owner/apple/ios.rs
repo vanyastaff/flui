@@ -1037,6 +1037,9 @@ impl host::Loop for IOSLoop {
         // runtime name — so without this the delegate would not be found and
         // the app would launch with no delegate at all.
         let delegate_class = FluiAppDelegate::class();
+        // The scene delegate too: UIKit looks the name of the bundle's scene manifest up before the app
+        // delegate is asked for a configuration, and logs an error for a class it does not find.
+        let _ = FluiSceneDelegate::class();
         let delegate_name = NSString::from_class(delegate_class);
 
         // `UIApplicationMain` never returns: it runs the run loop until the

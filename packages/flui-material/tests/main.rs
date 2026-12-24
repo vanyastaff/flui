@@ -208,6 +208,10 @@ fn action_component_contracts() {
             elevated_button::a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults,
         ),
         (
+            "elevated_button::a label sits at the centre of a larger button or where the style says",
+            elevated_button::a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says,
+        ),
+        (
             "elevated_button::elevated button with text child announces one labelled button node",
             elevated_button::elevated_button_with_text_child_announces_one_labelled_button_node,
         ),

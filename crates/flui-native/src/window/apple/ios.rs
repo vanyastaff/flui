@@ -42,14 +42,15 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::CADisplayLink;
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIEvent, UIGestureRecognizer, UIGestureRecognizerDelegate,
-    UIGestureRecognizerState, UIHoverGestureRecognizer, UIKeyboardAnimationCurveUserInfoKey,
-    UIKeyboardAnimationDurationUserInfoKey, UIKeyboardDidChangeFrameNotification,
-    UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
-    UIKeyboardWillHideNotification, UIKeyboardWillShowNotification, UIPanGestureRecognizer,
-    UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer,
-    UIScreen, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
-    UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
+    NSValueUIGeometryExtensions, UIColor, UIEvent, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer,
+    UIKeyboardAnimationCurveUserInfoKey, UIKeyboardAnimationDurationUserInfoKey,
+    UIKeyboardDidChangeFrameNotification, UIKeyboardFrameEndUserInfoKey,
+    UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
+    UIKeyboardWillShowNotification, UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress,
+    UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask, UITouch,
+    UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView, UIWindow,
+    UIWindowScene,
 };
 
 use crate::host;
@@ -455,6 +456,9 @@ define_class!(
             });
         }
 
+        /// UIKit lays the view out: the metrics are sampled, and the frame a new size asks for runs here,
+        /// not at the next tick. In the first rotation after a launch the system sends no tick for half a
+        /// second, and the old frame would be shown stretched meanwhile.
         #[unsafe(method(layoutSubviews))]
         fn layout_subviews(&self) {
             os_entry("layoutSubviews", (), AfterPanic::Answer(|()| ()), || {
@@ -464,7 +468,13 @@ define_class!(
                 // The annotation pins the return type, which `msg_send!` cannot
                 // infer for a `void` super call.
                 let _: () = unsafe { msg_send![super(self), layoutSubviews] };
-                crate::owner::panic_boundary::contain_owner_callback(|| self.sample_metrics());
+                crate::owner::panic_boundary::contain_owner_callback(|| {
+                    let size = self.ivars().metrics.borrow().size;
+                    self.sample_metrics();
+                    if self.ivars().metrics.borrow().size != size {
+                        self.run_asked_frame();
+                    }
+                });
             });
         }
 
@@ -733,6 +743,9 @@ impl FluiView {
                 );
             }
         }
+        // Until the first frame the window shows this colour, which is that of the empty launch
+        // screen the bundle declares, light or dark: the launch screen seems to stay.
+        this.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         // A GPU-rendered surface is opaque, so tell UIKit not to composite
         // anything behind it.
         this.setOpaque(true);
@@ -1065,18 +1078,28 @@ impl FluiView {
             let _outer = outer.then(|| std::mem::DropGuard::new(flag, |flag| flag.set(false)));
             dispatch()
         };
-        if idle
-            && !self.ivars().tick_held.get()
-            && self.window().is_some()
-            && self.ivars().frame_demand.take()
-        {
-            let link = self.ivars().display_link.borrow().clone();
-            if let Some(link) = link {
-                link.setPaused(false);
-            }
-            self.delivery().dispatch_frame(crate::frame_request_now());
+        if idle {
+            self.run_asked_frame();
         }
         dispatched
+    }
+
+    /// Runs the frame the window was asked for now, if one is wanted and the lifecycle lets the window
+    /// draw, instead of at the link's next tick. The request carries the reading, since the link reported
+    /// no vsync for it, and the link runs on, so its next tick serves a frame this one asked for or
+    /// pauses it again.
+    fn run_asked_frame(&self) {
+        if self.ivars().tick_held.get()
+            || self.window().is_none()
+            || !self.ivars().frame_demand.take()
+        {
+            return;
+        }
+        let link = self.ivars().display_link.borrow().clone();
+        if let Some(link) = link {
+            link.setPaused(false);
+        }
+        self.delivery().dispatch_frame(crate::frame_request_now());
     }
 
     /// The window's input asks for a frame (a handler took the input): the same demand a redraw
@@ -1711,6 +1734,8 @@ impl SceneWindow for IOSWindow {
         let controller = self.status_bar.attach_controller(marker, rect_edge(edges));
         controller.setView(Some(&native.view));
         let window = UIWindow::initWithWindowScene(marker.alloc(), scene);
+        // Behind the view, as in its turns: the colour the view shows before its first frame.
+        window.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         window.setRootViewController(Some(&controller));
         *native.attachment.borrow_mut() = Some(NativeAttachment {
             window: window.clone(),

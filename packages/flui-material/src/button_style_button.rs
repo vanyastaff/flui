@@ -38,7 +38,7 @@
 //! The widget tree is trimmed to the properties [`crate::ButtonStyle`]
 //! actually carries (see that module's docs for the omitted slots this
 //! composition therefore also skips — `visual_density`/`tap_target_size` drop
-//! the tap-target padding wrapper, `alignment` drops the `Align` wrapper, and
+//! the tap-target padding wrapper, and
 //! there is no tooltip layer). What ships, outermost to innermost:
 //!
 //! ```text
@@ -47,8 +47,9 @@
 //!     InkWell(overlay_color, shared states controller, enabled = on_pressed.is_some(),
 //!             description: button, identifier, toggled: selected when a toggle)
 //!       Padding(padding)
-//!         DefaultTextStyle(text_style with foreground_color folded into its `color`)
-//!           child
+//!         Align(alignment, as large as the label)
+//!           DefaultTextStyle(text_style with foreground_color folded into its `color`)
+//!             child
 //! ```
 //!
 //! Flutter wraps all of this in `Semantics(container: true, button: true,
@@ -123,14 +124,14 @@ use flui_sdk::foundation::{Listenable, ListenerCallback, Subscription};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
-use flui_sdk::painting::{PaintRecord, PaintSource, PaintValue, RecordField};
+use flui_sdk::painting::{Alignment, PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::RenderPhysicalShape;
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    ConstrainedBox, DefaultTextStyle, Padding, WidgetState, WidgetStateProperty, WidgetStates,
-    WidgetStatesController,
+    Align, ConstrainedBox, DefaultTextStyle, Padding, WidgetState, WidgetStateProperty,
+    WidgetStates, WidgetStatesController,
 };
 
 use crate::button_style::ButtonStyle;
@@ -891,13 +892,22 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             disabled: _,
         } = self.source.compose(&self.states);
 
-        let overlay_color = {
+        let (overlay_color, alignment) = {
             let tiers = self.source.tiers.borrow();
-            overlay_color_property(
+            let overlay_color = overlay_color_property(
                 tiers.widget.as_deref(),
                 tiers.theme.as_deref(),
                 &tiers.default,
-            )
+            );
+            // The first tier that sets one, as for a state property.
+            let alignment = tiers
+                .widget
+                .as_deref()
+                .and_then(|style| style.alignment)
+                .or_else(|| tiers.theme.as_deref().and_then(|style| style.alignment))
+                .or(tiers.default.alignment)
+                .unwrap_or_else(|| Alignment::CENTER.into());
+            (overlay_color, alignment)
         };
 
         // Flutter's `Semantics(container: true, button: true, enabled: …)`
@@ -912,7 +922,14 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         }
         let mut ink_well = InkWell::new()
             .child(
-                Padding::new(padding).child(DefaultTextStyle::new(text_style, view.child.clone())),
+                Padding::new(padding).child(
+                    // A button larger than its label is not stretched by the `Align`: its factors keep
+                    // it at the label's size wherever the constraints leave a choice.
+                    Align::new(alignment)
+                        .width_factor(1.0)
+                        .height_factor(1.0)
+                        .child(DefaultTextStyle::new(text_style, view.child.clone())),
+                ),
             )
             .shape(shape)
             .overlay_color(overlay_color)

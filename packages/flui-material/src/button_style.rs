@@ -5,6 +5,7 @@
 //! `crate::button_style_button`'s widget → theme → default cascade — see
 //! that module's docs for how the cascade consumes this shape.
 
+use flui_sdk::painting::AlignmentGeometry;
 use flui_sdk::painting::styling::BorderSide;
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::widgets::WidgetStateProperty;
@@ -65,7 +66,7 @@ use crate::shape::MaterialShape;
 ///
 /// `text_style`, `background_color`, `foreground_color`,
 /// `overlay_color`, `elevation`, `padding`, `minimum_size`, `fixed_size`,
-/// `maximum_size`, `side`, `shape` — the eleven slots every M3 default table
+/// `maximum_size`, `side`, `shape`, `alignment` — the twelve slots every M3 default table
 /// in the button family populates.
 ///
 /// Named omissions, not silently dropped:
@@ -81,9 +82,6 @@ use crate::shape::MaterialShape;
 /// - **`visual_density` / `tap_target_size`** — FLUI has no `VisualDensity`
 ///   type; every button below skips the tap-target padding and
 ///   density-adjustment step.
-/// - **`alignment`** — an `Align`-wrapped child slot; the
-///   composition in `crate::button_style_button` omits the `Align` layer
-///   entirely (see that module's docs).
 /// - **`shadow_color` / `surface_tint_color`** — `Material`'s own
 ///   `surfaceTintColor` is itself a named deferral (`material.rs`), and
 ///   `Material` has no `shadow_color` field yet for a resolved
@@ -144,4 +142,8 @@ pub struct ButtonStyle {
     /// [`MaterialShape`]; an open border hierarchy is `Material`'s own named
     /// deferral).
     pub shape: Option<WidgetStateProperty<Option<MaterialShape>>>,
+
+    /// Where the label sits in a button larger than it, as one held to [`minimum_size`](Self::minimum_size)
+    /// or stretched by its parent is; every button's default is the centre. One value for every state.
+    pub alignment: Option<AlignmentGeometry>,
 }

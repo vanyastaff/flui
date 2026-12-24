@@ -10,12 +10,15 @@
 use std::rc::Rc;
 
 use flui_material::{
-    ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, Theme, ThemeData,
+    ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, OutlinedButton, TextButton,
+    Theme, ThemeData,
 };
 use flui_objects::RenderPhysicalShape;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::{Alignment, DrawOp};
+use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Text, WidgetStateProperty};
 use flui_testing::scenario::tree::{children_of, nodes_below_window};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -347,4 +350,61 @@ pub fn material_controls_publish_their_identifier() {
         t.finish();
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A button wider and taller than its label holds it at its centre, whichever kind of button it is, and
+/// where the style says otherwise there: the button's own style first, then the theme's.
+pub fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
+    /// Where the painted label's centre is from the centre of the window, which the button fills.
+    fn offset(button: impl IntoView, theme: ThemeData) -> (f64, f64) {
+        let mut t = Tester::mount_in(Theme::new(theme, button), button_window());
+        let commands = t.frame().draw_commands(&find::root()).expect("painted");
+        let drawn = commands.iter().find_map(|command| match &command.op {
+            DrawOp::Paragraph {
+                paragraph, offset, ..
+            } if paragraph.text() == "Save" => {
+                let (x, y) = command.transform.transform_point(offset.dx, offset.dy);
+                let size = paragraph.size();
+                Some((x + size.width / 2.0 - 60.0, y + size.height / 2.0 - 24.0))
+            }
+            _ => None,
+        });
+        t.finish();
+        drawn.expect("the label is painted")
+    }
+    let label = || Text::new("Save");
+    let style = |alignment: Alignment| ButtonStyle {
+        alignment: Some(alignment.into()),
+        ..Default::default()
+    };
+    let light = ThemeData::light;
+    for (kind, (x, y)) in [
+        (
+            "elevated",
+            offset(ElevatedButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+        (
+            "filled",
+            offset(FilledButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+        (
+            "outlined",
+            offset(OutlinedButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+        (
+            "text",
+            offset(TextButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
+    ] {
+        assert!(x.abs() < 0.5 && y.abs() < 0.5, "{kind}: {x}, {y}");
+    }
+    let mut themed = light();
+    themed.elevated_button_theme = Some(ElevatedButtonThemeData {
+        style: Some(style(Alignment::CENTER_RIGHT)),
+    });
+    let button = || ElevatedButton::new(label()).on_pressed(|_ctx| {});
+    let (x, y) = offset(button(), themed.clone());
+    assert!(x > 1.0 && y.abs() < 0.5, "the theme's right: {x}, {y}");
+    let (x, y) = offset(button().style(style(Alignment::TOP_LEFT)), themed);
+    assert!(x < -1.0 && y < -1.0, "the button's own corner: {x}, {y}");
 }

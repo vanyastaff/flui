@@ -552,8 +552,8 @@ pub fn ios_input(driver: &mut Driver, report: &mut Report) -> Result<()> {
     )
 }
 
-/// `safe_area`: the window reports a safe area (a top inset in portrait, where a phone's status
-/// bar or notch takes the top, and some inset in landscape), and the child of a `SafeArea` sits
+/// `safe_area`: the window reports a safe area on some side (the top of an upright phone, the right
+/// of a folded iPhone Duo, whose camera is there), and the child of a `SafeArea` sits
 /// inset from the window's top left by exactly that padding, where the marker outside it does not
 /// move. On iOS that is UIKit's `safeAreaInsets` reaching the window's `MediaQuery` and
 /// `SafeArea` (the iOS safe-area device check): a window that reports no inset fails, since a
@@ -567,7 +567,6 @@ pub fn safe_area(driver: &mut Driver, report: &mut Report) -> Result<()> {
     let _ = report.check(
         "a SafeArea insets its child by the padding the window reports",
         || {
-            let size = driver.main_window()?.placement()?.size;
             let tree = driver.main_window()?.read()?;
             let label = find(&tree, "insets")
                 .and_then(|node| node.name.clone())
@@ -576,25 +575,15 @@ pub fn safe_area(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 .split(' ')
                 .filter_map(|side| side.parse::<f64>().ok())
                 .collect();
-            let &[top, right, bottom, left] = padding.as_slice() else {
+            let &[top, _, _, left] = padding.as_slice() else {
                 return Err(Error::Expectation {
                     expected: "the padding as four numbers".to_owned(),
                     actual: format!("{label:?}"),
                 });
             };
-            let portrait = size.height > size.width;
-            let reported = if portrait {
-                top > 0.0
-            } else {
-                [top, right, bottom, left].iter().any(|side| *side > 0.0)
-            };
-            if !reported {
+            if !padding.iter().any(|side| *side > 0.0) {
                 return Err(Error::Expectation {
-                    expected: if portrait {
-                        "a top inset in a portrait window".to_owned()
-                    } else {
-                        "an inset on some side".to_owned()
-                    },
+                    expected: "an inset on some side".to_owned(),
                     actual: format!("the padding {label:?}"),
                 });
             }
