@@ -248,10 +248,11 @@ fn area_means(texel: impl Fn(u32, u32) -> [u8; 4], of: u32, side: u32) -> Vec<f6
 
 /// An image of an odd side shown smaller is near the mean of the texels under each pixel, from a
 /// page and from a texture of its own, which half floats take: the levels of either lie on whole
-/// texels of level zero, and two of them are interpolated.
+/// texels of level zero, and two of them are interpolated. What each level holds is pinned by
+/// `a_generated_level_is_the_area_mean_of_the_one_before`.
 ///
-/// Red-check: answer `false` in `TextureKey::is_padded` and average two texels along an odd side
-/// in `mipmap_downsample.wgsl`, and an image comes out 40 codes off.
+/// Red-check: leave the last texel of an odd side out of `shares` in `mipmap_downsample.wgsl` and
+/// answer `false` in `TextureKey::is_padded`, and an image comes out 30 codes off.
 #[test]
 fn an_odd_image_shows_the_mean_of_its_texels() {
     let opaque = |x: u32, y: u32| {
@@ -394,16 +395,16 @@ fn a_kind_of_page_stays_full_while_the_other_is_repacked() {
     assert!(!cache.textures_contains_test(&TextureKey::drawn(&icon, false)));
 }
 
-/// A sprite of a sheet with an odd side shows its last column and its last row at a half and at a
-/// quarter of its size, and nothing of the sprites beside it: the sheet lies in whole cells, so
-/// each level of the sprite is whole texels.
+/// A sprite of a sheet shows its last column and its last row at a half, a quarter and an eighth of
+/// its size, and nothing of the sprites beside it, whatever the sheet's sides: the sheet lies in
+/// whole cells, so each level of the sprite is whole texels.
 ///
 /// Red-check: answer `false` in `TextureKey::is_padded`, and the last column is gone.
 #[test]
-fn a_sprite_of_an_odd_sheet_keeps_its_borders_at_every_level() {
+fn a_sprite_of_a_sheet_of_any_side_keeps_its_borders() {
     const SPRITE: std::ops::Range<u32> = 32..48;
     let mut stage = Stage::new(SIZE);
-    for side in [255, 511] {
+    for side in [257, 511, 1000] {
         let texel = |x: u32, y: u32| {
             if !SPRITE.contains(&x) || !SPRITE.contains(&y) {
                 [255, 0, 0, 255]
@@ -420,7 +421,7 @@ fn a_sprite_of_an_odd_sheet_keeps_its_borders_at_every_level() {
             image(side, texel),
             crate::tests::support::half_float_image(side, side, &bytes),
         ] {
-            for shown in [8_u32, 4] {
+            for shown in [8_u32, 4, 2] {
                 let pixels = stage
                     .frame(|painter| {
                         let src = Rect::from_xywh(32.0, 32.0, 16.0, 16.0);
@@ -446,6 +447,39 @@ fn a_sprite_of_an_odd_sheet_keeps_its_borders_at_every_level() {
                     assert_eq!(at(along, 0), [0, 0], "{side} at {shown}, inside");
                 }
             }
+        }
+    }
+}
+
+/// A white line along the last column and the last row of a large image keeps its light however
+/// small the image is shown: the columns past it, which fill its cells, repeat it and add none.
+///
+/// Red-check: give `PendingMipmaps` the texture's sides for the image's in `upload_standalone`,
+/// and the line is two to eight times as bright.
+#[test]
+fn a_line_along_the_edge_of_a_large_image_keeps_its_light() {
+    let mut stage = Stage::new(SIZE);
+    for (side, shown) in [(1080, 48), (1025, 32), (1033, 64), (1030, 100)] {
+        let lined = image(side, |x, y| {
+            let grey = if x.max(y) + 1 == side { 255 } else { 0 };
+            [grey, grey, grey, 255]
+        });
+        let pixels = stage
+            .frame(|painter| {
+                let dst = Rect::from_xywh(0.0, 0.0, f64::from(shown), f64::from(shown));
+                draw(painter, &lined, whole(&lined), dst, FilterQuality::Medium);
+            })
+            .expect("the frame renders")
+            .pixels;
+        let texels = f64::from(side) / f64::from(shown);
+        let middle = shown / 2;
+        for (x, y) in [(shown - 1, middle), (middle, shown - 1)] {
+            let light = f64::from(pixels[((y * SIZE.0 + x) * 4) as usize]);
+            let line = 255.0 / texels;
+            assert!(
+                light >= line * 0.5 && light <= line * 1.5,
+                "{side} at {shown}, pixel {x}, {y}: {light}, a line of one texel is {line:.1}"
+            );
         }
     }
 }

@@ -9,4 +9,4 @@
   with no copy of it in memory but the one the queue takes; 24 such images of a megapixel take 70 ms of processor time,
   not 91.
 - **`flui-engine`**: an image drawn at `Medium` or `High` from a texture of its own takes whole cells of 16 texels, so
-  its texture grows by up to 15 columns and rows.
+  its texture grows by up to 15 columns and rows. An opaque one whose sides are no such cells is uploaded in bands too.

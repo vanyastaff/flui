@@ -121,6 +121,11 @@ pixel and every picture is still the one the walk draws.
   would leave the sprite's last column out. An image with a range (its gain map is mapped over the whole
   texture), an image shader (a sampler that wraps would read the repeats) and a 3D material keep the
   image's own sides, and with them the levels above. So does a side whose cells pass the device's limit.
+- The repeats weigh nothing in a level: a texel that lies partly under them is the mean of the image's
+  part of it, and one wholly under them repeats the last of the image's. Averaged in, they would widen a
+  line along the edge with every level, and an image of 1080 texels shown at 48 pixels would have it five
+  times as bright (`a_line_along_the_edge_of_a_large_image_keeps_its_light`). The vertex index of the
+  downsampler's draw carries how many there are, so it needs no uniform buffer.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
   least three quarters of the source's span there and a whole texel, or two texels, or all of the source,
@@ -202,6 +207,7 @@ pixel and every picture is still the one the walk draws.
   them with the page's other uploads. A chain on the GPU is a pass a level of each image.
 - A level is the mean of two by two of the one before, and an odd last texel is its own mean, so the
   levels of a page lie on whole texels of level zero, as those of a texture in whole cells do (§2).
+- The first page of levels is 1024 texels a side, 5.6 MB, and each one after it 2048. Four pages of each
   kind are kept; an image past them has a texture and a chain of its own.
 - An image shown at under a thirty-second of its size is read from the last level and aliases: it is then
   at most eight pixels.

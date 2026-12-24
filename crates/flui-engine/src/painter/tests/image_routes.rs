@@ -53,7 +53,7 @@ fn glass(side: u32) -> impl Fn(u32, u32) -> [u8; 4] {
 
 /// The sampler over premultiplied bytes and the walk over straight half floats read the same
 /// picture at every quality: magnified and minified, turned and stretched so that a footprint
-/// takes several points, whole, cropped off the chain's grid, of a side a chain of its own halves
+/// takes several points, whole, cropped off the grid of the chain, of a side the chain halves
 /// unevenly, and from an atlas page of either kind, up to the edge of the crop.
 ///
 /// Red-check: leave `read_at` out of `texture_image.wgsl`, clamp no read of a level in
@@ -84,8 +84,8 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
         ]
     };
     // One side above the atlas's and two below it. The odd ones have no pixel of a quad on whole
-    // pixels whose centre is between two texels, where the nearest is either. A page of levels
-    // halves an odd side otherwise than a chain of its own does (`packed_levels`), so there the
+    // pixels whose centre is between two texels, where the nearest is either. A page repeats an
+    // odd edge with a whole weight and a chain by the part it covers, so on a page of levels the
     // side is a number of whole cells.
     for (side, qualities) in [
         (509, &[FilterQuality::None, Low, Medium, High][..]),
@@ -170,14 +170,6 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
     use TexelAlpha::{Opaque, Premultiplied, Straight};
     use wgpu::Features;
 
-    let cache_with = |features| {
-        let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
-        let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
-            &device,
-            crate::device::pipeline_device::PipelineSource::default(),
-        );
-        TextureCache::new(device, queue, mipmaps)
-    };
     let bytes = |side: u32, last: u8| {
         Texels::new(side, side, |x, y| {
             let alpha = if x + 1 == side && y + 1 == side {
@@ -298,23 +290,22 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
                 alpha
             };
             assert_eq!(given, as_given, "{case} as given, chain {mip_chain}");
-            let shares = cache
+            let drawn = cache
                 .get(&TextureKey::drawn(&image, mip_chain))
-                .expect("still cached")
-                .uv_rect
-                .is_some();
-            let entries = cache.entries();
+                .expect("still cached");
+            // In the atlas or in whole cells, with texels past the image's.
+            let (is_apart, generation) = (drawn.uv_rect.is_some(), drawn.generation);
             let own = cache
                 .load_admitted(TextureKey::standalone(&image, mip_chain), &mut ledger)
                 .expect("the image uploads into a texture of its own");
             assert_eq!(
-                (own.alpha, own.is_atlas_entry()),
-                (alpha, false),
+                (own.alpha, own.uv_rect),
+                (alpha, None),
                 "{case} to be tiled, chain {mip_chain}"
             );
             assert_eq!(
-                cache.entries() - entries,
-                usize::from(shares),
+                own.generation == generation,
+                !is_apart,
                 "{case}: a texture of the image's texels alone serves both draws, chain {mip_chain}"
             );
         }
@@ -327,6 +318,39 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
             .expect("the tiles upload");
         assert_eq!(cached.alpha, alpha, "tiles, last alpha {last}");
         assert_eq!(cached.route(), TexelRoute::Sampled);
+    }
+}
+
+/// A cache of a no-op device with `features`.
+fn cache_with(features: wgpu::Features) -> TextureCache {
+    let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
+    let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
+        &device,
+        crate::device::pipeline_device::PipelineSource::default(),
+    );
+    TextureCache::new(device, queue, mipmaps)
+}
+
+/// A chained image takes whole cells of 16 texels along each side the device has room for them,
+/// and is charged for them.
+///
+/// Red-check: leave the device's side or the added texels out of `upload_standalone`.
+#[test]
+fn a_chained_image_takes_whole_cells_within_the_devices_side() {
+    let mut cache = cache_with(wgpu::Features::empty());
+    cache.set_max_side(300);
+    for ([width, height], held) in [([270, 40], [272, 48]), ([299, 40], [299, 48])] {
+        let bytes = vec![255; width as usize * height as usize * 4];
+        let image = Image::from_rgba8(width, height, bytes);
+        let cached = cache
+            .load_admitted(
+                TextureKey::drawn(&image, true),
+                &mut MemoryLedger::default(),
+            )
+            .expect("the image uploads");
+        assert_eq!(cached.texels_held([width, height]), held);
+        let level_zero = u64::from(held[0] * held[1] * 4);
+        assert_eq!(cached.size_bytes, level_zero + level_zero / 3);
     }
 }
 

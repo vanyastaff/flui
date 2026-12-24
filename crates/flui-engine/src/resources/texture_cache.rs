@@ -79,7 +79,7 @@ pub(crate) const WIDE_IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba1
 const MAX_ATLAS_PAGES: usize = 4;
 
 /// The texture of an image a draw reads: the image's identity, whether its mip chain
-/// is read, whether its texels are premultiplied, whether it is kept out of the atlas,
+/// is read, whether its texels are premultiplied, whether it holds no texel past the image's,
 /// and which tile of a tiled image ([`TileGrid`]); `0` for an image of one texture. The
 /// cache keeps one entry per image, chain, alpha and place, under tile `0`, so the tiles
 /// of an image are charged and evicted together; a draw's key names its tile, so each
@@ -187,6 +187,7 @@ impl TextureKey {
             ..drawn
         }
     }
+
     /// The key of `image`'s texture with the texels as the image gives them, for a shader
     /// that weighs their alpha itself or reads other data than a colour from them: a
     /// fragment program and a 3D material.
@@ -1241,6 +1242,7 @@ impl TextureCache {
         if mip_count > 1 {
             self.pending_mipmaps.push(PendingMipmaps {
                 texture: texture.clone(),
+                image: [width, height],
                 levels: mip_count,
                 straight: alpha == TexelAlpha::Straight,
             });

@@ -31,10 +31,27 @@ pub(crate) fn can_mipmap_wide_images(adapter: &wgpu::Adapter) -> bool {
 /// A texture whose level zero is uploaded and whose other levels are not generated yet.
 pub(crate) struct PendingMipmaps {
     pub(crate) texture: wgpu::Texture,
+    /// The image's sides in level zero. Texels past them repeat its edge and are averaged into
+    /// no level: fewer than sixteen a side.
+    pub(crate) image: [u32; 2],
     /// The levels the texture has, level zero included.
     pub(crate) levels: u32,
     /// Whether a translucent texel's colour is not multiplied by its alpha.
     pub(crate) straight: bool,
+}
+
+/// How many texels of level `mip` the repeats past `image` take along each side of a texture of
+/// `size`, as `vs_main` reads them above the two low bits of a vertex index: in 256ths of a texel,
+/// twelve bits an axis.
+fn packed_repeats(size: [u32; 2], image: [u32; 2], mip: u32) -> u32 {
+    let [across, down] = [0, 1].map(|axis| {
+        let repeats = u64::from(size[axis].saturating_sub(image[axis]));
+        debug_assert!(repeats < 16, "BUG: repeats fill the rest of a cell");
+        let level = u64::from((size[axis] >> mip).max(1));
+        // Below 16 * 256, so it fits its bits.
+        ((repeats * level * 256) / u64::from(size[axis])).min(0xfff) as u32
+    });
+    (across | (down << 12)) << 2
 }
 
 /// A downsample pipeline, by the format it draws into and how it averages.
@@ -164,6 +181,7 @@ impl GpuMipmapGenerator {
     ) {
         let PendingMipmaps {
             texture,
+            image,
             levels,
             straight,
         } = pending;
@@ -219,7 +237,12 @@ impl GpuMipmapGenerator {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bg, &[]);
-            pass.draw(0..3, 0..1);
+            let first = packed_repeats(
+                [texture.width(), texture.height()],
+                *image,
+                dst_mip as u32 - 1,
+            );
+            pass.draw(first..first + 3, 0..1);
         }
     }
 }
@@ -252,6 +275,7 @@ mod tests {
         });
         PendingMipmaps {
             texture,
+            image: [4, 4],
             levels: 2,
             straight,
         }

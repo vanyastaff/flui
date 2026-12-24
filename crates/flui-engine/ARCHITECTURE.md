@@ -1174,7 +1174,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   of the page, and the texels past its edge repeat it. A page past the fourth of its kind is not made:
   the image has a texture of its own. A larger image drawn at `Medium` or `High` lies in whole cells of
   its own texture for the same reason (`TextureKey::drawn`, ADR-0501 §2,
-  `a_sprite_of_an_odd_sheet_keeps_its_borders_at_every_level`).
+  `a_sprite_of_a_sheet_of_any_side_keeps_its_borders`).
 - **Colour encoding.** The contract is extended-range sRGB encoding blended in encoded space: an
   image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8 atlas
   (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a downsample

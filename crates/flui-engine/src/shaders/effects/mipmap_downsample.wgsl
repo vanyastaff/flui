@@ -12,29 +12,60 @@
 // A texel of the next level is the mean of the texels it covers, each weighed by the part of it
 // that it covers: two along an even side, and along a side of `2m + 1`, whose next level has `m`,
 // the whole of one and parts of its two neighbours. `TexelWindow::halved` follows the same reach.
+//
+// A texture in whole cells repeats the image's last column and row past its end (ADR-0501 §2).
+// The repeats weigh nothing here, or a line along the edge would grow with each level. A texel
+// that covers repeats alone is again a repeat of the last one that covers a part of the image.
 
 @group(0) @binding(0)
 var source_texture: texture_2d<f32>;
 
-// Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
-@vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> @builtin(position) vec4<f32> {
-    let x = f32(vertex_index & 2u);
-    let y = f32((vertex_index << 1u) & 2u);
-    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+struct Level {
+    @builtin(position) position: vec4<f32>,
+    // How many texels of the source level the repeats take at the end of each side.
+    @location(0) @interpolate(flat) repeats: vec2<f32>,
 }
 
-// The shares of the texels `2 * at`, `2 * at + 1` and `2 * at + 2` of a side of `size` in texel
-// `at` of the next level.
-fn shares(at: i32, size: i32) -> vec3<f32> {
+// Fullscreen oversized CCW triangle synthesized from the low two bits of `vertex_index`. The bits
+// above are `repeats` in 256ths of a texel, twelve for each axis (`packed_repeats` in mipmap.rs).
+@vertex
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> Level {
+    let x = f32(vertex_index & 2u);
+    let y = f32((vertex_index << 1u) & 2u);
+    let repeats = vec2<u32>(vertex_index >> 2u, vertex_index >> 14u) & vec2<u32>(0xfffu);
+    return Level(
+        vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0),
+        vec2<f32>(repeats) / 256.0,
+    );
+}
+
+// What texel `at` of the next level takes along one axis: the texels `first`, `first + 1` and
+// `first + 2` of the source by `shares`, whose sum is one.
+struct Reach {
+    first: i32,
+    shares: vec3<f32>,
+}
+
+fn reach(at: i32, size: i32, repeats: f32) -> Reach {
     if (size == 1) {
-        return vec3<f32>(1.0, 0.0, 0.0);
-    }
-    if ((size & 1) == 0) {
-        return vec3<f32>(0.5, 0.5, 0.0);
+        return Reach(0, vec3<f32>(1.0, 0.0, 0.0));
     }
     let next = size / 2;
-    return vec3<f32>(f32(next - at), f32(next), f32(at + 1)) / f32(size);
+    let is_even = (size & 1) == 0;
+    // Where the image ends, in texels of the source and of the next level.
+    let end = f32(size) - repeats;
+    let next_end = select(end * f32(next) / f32(size), end * 0.5, is_even);
+    let held = min(at, i32(ceil(next_end)) - 1);
+    var shares = vec3<f32>(0.5, 0.5, 0.0);
+    if (!is_even) {
+        shares = vec3<f32>(f32(next - held), f32(next), f32(held + 1)) / f32(size);
+    }
+    if (repeats > 0.0) {
+        let places = vec3<f32>(vec3<i32>(0, 1, 2) + 2 * held);
+        shares = shares * clamp(vec3<f32>(end) - places, vec3<f32>(0.0), vec3<f32>(1.0));
+        shares = shares / (shares.x + shares.y + shares.z);
+    }
+    return Reach(2 * held, shares);
 }
 
 fn texel(at: vec2<i32>, straight: bool) -> vec4<f32> {
@@ -56,29 +87,30 @@ fn row_mean(at: vec2<i32>, across: vec3<f32>, straight: bool) -> vec4<f32> {
     return sum;
 }
 
-fn mean(position: vec4<f32>, straight: bool) -> vec4<f32> {
+fn mean(level: Level, straight: bool) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(source_texture, 0));
-    let at = vec2<i32>(position.xy);
-    let across = shares(at.x, size.x);
-    let down = shares(at.y, size.y);
-    var sum = row_mean(2 * at, across, straight) * down.x;
-    if (down.y > 0.0) {
-        sum = sum + row_mean(2 * at + vec2<i32>(0, 1), across, straight) * down.y;
+    let at = vec2<i32>(level.position.xy);
+    let across = reach(at.x, size.x, level.repeats.x);
+    let down = reach(at.y, size.y, level.repeats.y);
+    let first = vec2<i32>(across.first, down.first);
+    var sum = row_mean(first, across.shares, straight) * down.shares.x;
+    if (down.shares.y > 0.0) {
+        sum = sum + row_mean(first + vec2<i32>(0, 1), across.shares, straight) * down.shares.y;
     }
-    if (down.z > 0.0) {
-        sum = sum + row_mean(2 * at + vec2<i32>(0, 2), across, straight) * down.z;
+    if (down.shares.z > 0.0) {
+        sum = sum + row_mean(first + vec2<i32>(0, 2), across.shares, straight) * down.shares.z;
     }
     return sum;
 }
 
 @fragment
-fn fs_plain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    return mean(position, false);
+fn fs_plain(level: Level) -> @location(0) vec4<f32> {
+    return mean(level, false);
 }
 
 @fragment
-fn fs_straight(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let sum = mean(position, true);
+fn fs_straight(level: Level) -> @location(0) vec4<f32> {
+    let sum = mean(level, true);
     let rgb = select(vec3<f32>(0.0), sum.rgb / sum.a, sum.a > 0.0);
     return vec4<f32>(rgb, sum.a);
 }
