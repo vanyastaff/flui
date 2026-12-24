@@ -3,7 +3,9 @@
 // Stops live in one `rgba32float` texture, `gradient_stops`, which `gradient_lookup!`
 // (`shaders.rs`) binds where the including shader has room, two texels per stop: the
 // stop colour as its ramp encodes it (`ColorRamp::encoded`), followed by the normalized stop
-// position in `.x` and the stop colour in straight sRGB in `.yzw`.
+// position in `.x` and the stop colour in straight sRGB in `.yzw`; or a texel per point, under
+// `EVEN_POINTS`. A gradient's first stop is counted in stops either way, and its count is that of
+// what it has.
 const GRADIENT_STOP_ROW_TEXELS: u32 = 1024u;
 
 struct GradientStop {

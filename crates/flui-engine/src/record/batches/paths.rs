@@ -91,7 +91,8 @@ fn place_in_gradient(
     let packed = packed_geometry(shader, bounds).ok()??;
     let [m00, m01, m10, m11] = linear.map(f64::from);
     let pixels = bounds.width() * bounds.height() * (m00 * m11 - m01 * m10).abs();
-    let ramp = target.ramps.pack(shader, opacity, pixels)?;
+    let budget = &target.segment.budget;
+    let ramp = target.ramps.pack(shader, opacity, pixels, budget)?;
     let box_size = [bounds.width() as f32, bounds.height() as f32];
     let to_box = scale.units().recip() as f32;
     let place = |target: &mut RecordTarget<'_>| {

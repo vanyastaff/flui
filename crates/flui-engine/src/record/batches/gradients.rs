@@ -1078,9 +1078,11 @@ impl DrawBatcher {
         // The paint's alpha scales the shader as it scales an image shader
         // or a fragment program (`ShaderFillOp::opacity`); scaling each
         // stop's alpha is exact in every interpolation space.
-        let pixels = transformed.width() * transformed.height();
+        let (across, down) = (matrix.x_axis.truncate(), matrix.y_axis.truncate());
+        let pixels = bounds.width() * bounds.height() * across.cross(down).z.abs();
         let opacity = paint.color.alpha_f32();
-        let Some(ramp) = target.ramps.pack(shader, opacity, pixels) else {
+        let budget = &target.segment.budget;
+        let Some(ramp) = target.ramps.pack(shader, opacity, pixels, budget) else {
             return false;
         };
 

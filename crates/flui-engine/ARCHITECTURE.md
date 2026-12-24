@@ -916,11 +916,13 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **A pixel mixes two points of a gradient**
   ([ADR-0525](../../docs/adr/ADR-0525-a-gradients-colours-are-even-points-a-pixel-mixes-two-of.md)).
   `Ramps::pack` (`record/ramps.rs`) lays a ramp out as straight sRGB at even steps in the table of stops, a
-  texel each: the fewest that stay within a quarter of an 8-bit step of the ramp, 257 at most
-  (`points_follow_their_ramp`). The encoding in the gradient's flags, 3 for points, tells the
-  fragment to mix two of them (`mixGradientPoints`). A hard edge, a stop off every even step and a draw of
-  fewer than 32 pixels a step keep their stops, which the fragment searches and decodes. Points of
-  the ramps drawn lately are kept by their content, 256 KiB at most.
+  texel each: the fewest whose mixes are within a quarter of an 8-bit step of the ramp at the middle
+  and the quarters between them, 257 at most (`points_follow_their_ramp`). The encoding in the gradient's flags, 3 for points, tells the
+  fragment to mix two of them (`mixGradientPoints`). A hard edge, a stop off every even step, a draw of
+  fewer than 32 pixels a step (`a_gradient_takes_points_for_the_pixels_it_covers`) and one past half of
+  the recording's budget (`a_frame_is_not_refused_for_its_points`) keep their stops, which the fragment
+  searches and decodes. Points of the ramps drawn lately are kept by their content: 256 KiB and the
+  ramp that filled each of two generations.
 - **A gradient blends as its ramp says.** Where it keeps its stops, a stop is stored in two texels: as `ColorRamp::encoded`
   gives it, its components in the ramp's colour space, multiplied by the alpha where the ramp is
   premultiplied, and then its place with its colour in straight sRGB. The fragment mixes two stops

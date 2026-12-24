@@ -11,6 +11,10 @@ use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui_painting::{Canvas, FontCollection, TextContext, TextPainter};
 
 use crate::headless::HeadlessRenderer;
+use crate::record::{
+    budget::RecordingBudget,
+    ramps::{Ramps, StopEncoding},
+};
 
 const SIDE: u32 = 128;
 /// The gradient runs across this much of the surface, from its left edge.
@@ -20,9 +24,10 @@ const ROW: u32 = 64;
 /// How far a channel may be off: the dither moves it by up to one step, and it is rounded twice.
 const DITHER: u8 = 3;
 
-/// A solid red to a blue that barely shows: the two weigh apart in every way there is to blend.
+/// A solid red to a green that barely shows: the two weigh apart in every way there is to blend, and
+/// a ramp between them has points in each of those (ADR-0525).
 fn ramp(space: GradientColorSpace, alpha: GradientAlpha) -> ColorRamp {
-    ColorRamp::from([Color::rgba(255, 32, 0, 255), Color::rgba(0, 96, 255, 48)])
+    ColorRamp::from([Color::rgba(224, 32, 0, 255), Color::rgba(128, 255, 192, 48)])
         .in_color_space(space)
         .in_alpha(alpha)
 }
@@ -177,6 +182,14 @@ fn a_gradient_blends_as_its_ramp_says() {
     }
 
     let by_stops: Vec<ColorRamp> = ramps.iter().map(by_its_stops).collect();
+    // The smallest of the fills below, the box, covers so many pixels.
+    let pixels = ACROSS * 64.0;
+    let has_points = |ramp: &ColorRamp| {
+        let budget = RecordingBudget::default_frame();
+        let packed = Ramps::default().pack(&across(ramp), 1.0, pixels, &budget);
+        packed.is_some_and(|packed| packed.encoding() == StopEncoding::EVEN)
+    };
+    assert!(ramps.iter().all(has_points) && !by_stops.iter().any(has_points));
     for ramp in ramps.iter().chain(&by_stops) {
         let text =
             letters(TextStyle::new().with_gradient(LinearGradient::horizontal(ramp.clone())));

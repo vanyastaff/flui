@@ -56,22 +56,30 @@ fades to, so a fade keeps its hue to the end.
 
 ### §2 How many
 
-`n` is the fewest steps that put a point on every stop, doubled until the middle of each step is
-within `1/1024` of the ramp, weighed by alpha: a quarter of a step of eight bits. Two near greys take
-one step, an indigo to a pink 16, black to white 64 and red to blue 256, the most there may be. The
-count follows the ramp alone: it is the same in every frame.
+`n` is the fewest steps that put a point on every stop, doubled until the middle and the quarters of
+each step are within `1/1024` of the ramp, weighed by alpha: a quarter of a step of eight bits. The
+middle alone is not enough, since a ramp may cross its chord there. Between the places asked for a
+corner of the ramp, where it meets the edge of sRGB, may stand off a little more: over 60 000 random
+ramps in each space and alpha the furthest was 1.15 times that. Two near greys take one step, an indigo
+to a pink 16, black to white 64 and red to blue 256, the most there may be. The count follows the ramp
+alone: it is the same in every frame.
 
 A ramp keeps its stops where even points do not follow it: at a hard edge, with a stop no step
 of 256 or fewer meets, and between saturated colours that leave sRGB on the way (blue to green).
 
 ### §3 What pays
 
-A draw takes points only while it covers 32 pixels or more for each step. A point costs its copy
-into the recording, the frame's table and the texture, and saves a pixel about a quarter of a
-nanosecond on the slowest GPU measured. A list of two thousand chips keeps two stops a chip.
+A draw takes points only while it covers 32 pixels or more for each step: the area of its box, or of
+the text's, under the transform it is drawn with. A point costs its copy into the recording, the
+frame's table and the texture, and saves a pixel about a quarter of a nanosecond on the slowest GPU
+measured.
 
-The points of the ramps drawn lately are kept, 256 KiB of them in two generations, found by the
-ramp's content, so an animation of the opacity or the geometry lays out none. The critical memory
+Points take up to 129 of the elements a recording is allowed where two stops take two. They fill no
+more than half of that allowance: a gradient recorded past it keeps its stops, so no frame is refused
+for its points (`RecordingBudget::has_half_left_after`).
+
+The points of the ramps drawn lately are kept, 256 KiB of them in two generations and the ramp that
+filled each, found by the ramp's content, so an animation of the opacity or the geometry lays out none. The critical memory
 pressure lets them go with the engine's other scratch.
 
 ### §4 The dither
@@ -82,23 +90,26 @@ its rounding error averages to at most 1/16 of a step.
 
 ### Consequences
 
-- Good, because a gradient costs a pixel a third of what it did, and a gradient's kind and
-  space cost nothing more.
+- Good, because a page in a gradient costs the GPU half to two thirds of what it did (the second
+  table below), and a gradient's space and alpha cost a pixel nothing more.
 - Good, because no resource, binding or pipeline is added, and a wide colour keeps its range.
 - Neutral, because the pixels of every gradient move by up to a step: the noise has another pattern.
 - Bad, because there are two ways to read a gradient, and a pixel that searches its stops costs what it
   did but for the dither.
-- Bad, because a gradient whose colours change each frame is laid out in each: 1 to 10 µs for most,
-  60 µs for red to blue.
+- Bad, because a gradient whose colours change each frame is laid out in each, by the processor.
+  @@@
 
 ### Confirmation
 
 - `record::ramps::tests`: `points_follow_their_ramp` compares the mixes with `ColorRamp::color_at` at
-  4001 places of ten ramps and holds the counts of §2;
+  4001 places of thirteen ramps and holds the counts of §2;
   `a_ramp_no_even_steps_follow_keeps_its_stops`, `a_draw_takes_the_points_its_pixels_pay_for` (§3),
+  `a_known_ramp_is_drawn_as_a_new_one`, `a_frame_is_not_refused_for_its_points` and
   `the_ramps_drawn_lately_are_known` (the bound of what is kept).
+- `a_gradient_takes_points_for_the_pixels_it_covers` (`src/painter/tests/gradient_points.rs`): a box, a
+  path and a text, upright and turned.
 - `a_gradient_blends_as_its_ramp_says` (`src/tests/gradient_ramp_readback.rs`) reads seven kinds of fill
-  back in every space and alpha, by points and by stops, and `a_dithered_ramp_tracks_the_exact_ramp`
+  back in every space and alpha, by points and by stops, asserting which, and `a_dithered_ramp_tracks_the_exact_ramp`
   (`hdr_readback.rs`) holds the mean of each 8 by 8 pixels to a tenth of a step.
 - The runs of the bench on the two adapters below.
 
@@ -114,6 +125,18 @@ GPU µs of a 1920 by 1080 layer, UHD 770 with DX12 and Vulkan, then RTX 3070 Ti 
 | 1: points alone, noise | 382 | 289 | 17 | 16 |
 | 2: a sampled ramp, Bayer | 402 | 306 | 21 | 16 |
 | 3: two stops carried, Bayer | 915 | 704 | 45 | 39 |
+
+The shader as built has the stops' code beside the points and the noise, which no row of the stand has;
+whole frames of 1920 by 1080 show what it costs. GPU µs before and after, from the engine's own passes:
+
+| Frame | UHD DX12 | UHD Vulkan | 3070 DX12 | 3070 Vulkan |
+|---|---|---|---|---|
+| a page in a linear gradient | 2127, 1276 | 1777, 1113 | 132, 71 | 113, 68 |
+| a page in a radial gradient | 2444, 1605 | 2008, 1308 | 156, 94 | 127, 81 |
+| a page with a hard edge, by its stops | 2361, 2171 | 1990, 1868 | 146, 142 | 124, 121 |
+| 200 cards | 3012, 2234 | 2801, 2115 | 168, 119 | 158, 128 |
+| 2000 chips | 4156, 3443 | 3995, 3295 | 236, 197 | 228, 194 |
+| 60 blobs of curves | 2175, 1299 | 2014, 1130 | 116, 84 | 107, 82 |
 
 ### 1. Even points in the table of stops
 

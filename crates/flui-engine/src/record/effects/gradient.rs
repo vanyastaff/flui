@@ -90,7 +90,7 @@ pub(crate) struct LinearGradientInstance {
     pub linear_parameter: [f32; 4],
     /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub corner_radii: [f32; 4],
-    /// Number of validated gradient stops.
+    /// How many stops it has, or points where its flags say so.
     pub stop_count: u32,
     /// Offset into the shared gradient stops buffer.
     pub stop_offset: u32,
@@ -201,7 +201,7 @@ pub(crate) struct RadialGradientInstance {
     pub(crate) padding: f32,
     /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub corner_radii: [f32; 4],
-    /// Number of validated gradient stops.
+    /// How many stops it has, or points where its flags say so.
     pub stop_count: u32,
     /// Offset into the shared gradient stops buffer.
     pub stop_offset: u32,
@@ -323,7 +323,7 @@ pub(crate) struct SweepGradientInstance {
     pub angles: [f32; 2],
     /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub corner_radii: [f32; 4],
-    /// Number of validated gradient stops.
+    /// How many stops it has, or points where its flags say so.
     pub stop_count: u32,
     /// Offset into the shared gradient stops buffer.
     pub stop_offset: u32,
