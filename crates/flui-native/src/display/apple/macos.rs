@@ -281,6 +281,9 @@ impl MacosDisplays {
                 screen.canRepresentDisplayGamut(NSDisplayGamut::P3),
                 potential,
             )));
+            // macOS smooths text without stripes since 10.14, and names none.
+            display =
+                display.with_subpixels(Err(flui_platform::CapabilityAbsence::NOT_ON_THIS_PLATFORM));
             displays.push(display);
         }
         // A screen this sample did not read takes its streak with it.

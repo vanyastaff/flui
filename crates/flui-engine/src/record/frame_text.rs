@@ -340,3 +340,106 @@ impl DrawSegment {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bytemuck::Zeroable as _;
+
+    use super::*;
+
+    /// A rounded box of 40 by 20 at (10, 30), scaled by 2 and 3 and moved by (5, 7): from
+    /// (25, 97) to (105, 157), its corners' curves 20 pixels by 30.
+    fn card() -> RectInstance {
+        RectInstance {
+            bounds: [10.0, 30.0, 40.0, 20.0],
+            color: [0.5, 0.5, 0.5, 1.0],
+            corner_radii: [2.0, 10.0, 0.0, 4.0],
+            transform: [2.0, 0.0, 0.0, 3.0],
+            transform_translate: [5.0, 7.0],
+            ..RectInstance::zeroed()
+        }
+    }
+
+    #[test]
+    fn a_box_is_opaque_between_the_middles_of_its_corners() {
+        // The largest radius leaves 2.93 of its 10 units outside the box at a corner's middle.
+        let held = PixelBox::from([31.0, 106.0, 99.0, 148.0]);
+        assert_eq!(painted_opaque(&card()), Some(held));
+        let sharp = RectInstance {
+            corner_radii: [0.0; 4],
+            ..card()
+        };
+        let whole = PixelBox::from([25.0, 97.0, 105.0, 157.0]);
+        assert_eq!(painted_opaque(&sharp), Some(whole));
+        for (what, other) in [
+            (
+                "a translucent box",
+                RectInstance {
+                    color: [0.5, 0.5, 0.5, 0.99],
+                    ..card()
+                },
+            ),
+            ("a ring", card().band(1.0)),
+            (
+                "a leaning box",
+                RectInstance {
+                    transform: [2.0, 0.1, 0.0, 3.0],
+                    ..card()
+                },
+            ),
+            (
+                "a slanted box",
+                RectInstance {
+                    transform: [2.0, 0.0, 0.1, 3.0],
+                    ..card()
+                },
+            ),
+            (
+                "a box of no pixel",
+                RectInstance {
+                    bounds: [10.0, 30.0, 0.2, 20.0],
+                    ..card()
+                },
+            ),
+        ] {
+            assert_eq!(painted_opaque(&other), None, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_glyph_is_on_the_grid_by_all_of_its_place() {
+        let glyph = GlyphInstance {
+            dst_rect: [3.0, 4.5, 8.0, 9.0],
+            transform: [1.0, 0.0, 0.0, 1.0],
+            origin: [20.0, 30.5, 0.0],
+            ..GlyphInstance::zeroed()
+        };
+        let drawn = PixelBox::from([23.0, 35.0, 31.0, 44.0]);
+        assert_eq!(on_the_grid(&glyph), Some(drawn));
+        for (what, other) in [
+            (
+                "between columns",
+                GlyphInstance {
+                    origin: [20.25, 30.5, 0.0],
+                    ..glyph
+                },
+            ),
+            (
+                "between rows",
+                GlyphInstance {
+                    origin: [20.0, 30.0, 0.0],
+                    ..glyph
+                },
+            ),
+            (
+                "scaled",
+                GlyphInstance {
+                    transform: [2.0, 0.0, 0.0, 2.0],
+                    ..glyph
+                },
+            ),
+        ] {
+            assert_eq!(on_the_grid(&other), None, "{what}");
+        }
+    }
+}

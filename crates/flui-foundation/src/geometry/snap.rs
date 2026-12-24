@@ -34,6 +34,9 @@ use crate::geometry::{DeviceCoord, DevicePoint, DeviceRect, DeviceSize, Point, R
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct DevicePixelRatio(f64);
 
+/// A ratio is never NaN, so it equals itself.
+impl Eq for DevicePixelRatio {}
+
 impl DevicePixelRatio {
     /// One device pixel per logical pixel.
     pub const ONE: Self = Self(1.0);

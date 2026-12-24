@@ -52,8 +52,8 @@ use flui_platform::{
     InsetMotion, KeyboardPlacement, Locale, MeasurementSystem, MotionPreference,
     NativeMouseGeometry, NativeTouchGeometry, NumberingSystem, PlatformInput, PreferenceParts,
     RefreshPeriod, RegionOverride, RegionalParts, ScrollBarParts, ScrollBarVisibility,
-    ScrollTrackClick, SoftKeyboard, SrgbColor, SystemPreferences, TextWeightPreference, Weekday,
-    WheelParts, WheelStep, WindowExecutionState, WindowInsets,
+    ScrollTrackClick, SoftKeyboard, SrgbColor, SubpixelOrder, SystemPreferences, TextSmoothing,
+    TextWeightPreference, Weekday, WheelParts, WheelStep, WindowExecutionState, WindowInsets,
 };
 use flui_protocol::input_recording as rec;
 use flui_protocol::native_recording as wire;
@@ -1738,6 +1738,21 @@ fn cadence(nanos: u64) -> Option<RefreshPeriod> {
     RefreshPeriod::try_from(std::time::Duration::from_nanos(nanos)).ok()
 }
 
+const fn stripes_wire(order: SubpixelOrder) -> wire::StripeOrder {
+    match order {
+        SubpixelOrder::Rgb => wire::StripeOrder::Rgb,
+        SubpixelOrder::Bgr => wire::StripeOrder::Bgr,
+    }
+}
+
+fn stripes_from_wire(order: wire::StripeOrder) -> Result<SubpixelOrder> {
+    match order {
+        wire::StripeOrder::Rgb => Ok(SubpixelOrder::Rgb),
+        wire::StripeOrder::Bgr => Ok(SubpixelOrder::Bgr),
+        _ => Err(unmirrored("native_recording::StripeOrder")),
+    }
+}
+
 /// `values` in the shared schema, through [`PreferenceParts`]: a field added
 /// there fails to compile here until it is mirrored.
 pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Preferences> {
@@ -1748,6 +1763,7 @@ pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Prefer
         haptics,
         energy_saver,
         text_weight,
+        text_smoothing,
         locales,
         regional,
         gestures:
@@ -1811,6 +1827,17 @@ pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Prefer
                         wire::TextWeight::Adjustment(value.get())
                     }
                     _ => return Err(unmirrored("TextWeightPreference")),
+                })
+            })
+            .transpose()?,
+        text_smoothing: text_smoothing
+            .map(|smoothing| {
+                Ok(match smoothing {
+                    TextSmoothing::Grayscale => wire::TextSmoothing::Grayscale,
+                    TextSmoothing::Subpixel { order } => wire::TextSmoothing::Subpixel {
+                        order: order.map(stripes_wire),
+                    },
+                    _ => return Err(unmirrored("TextSmoothing")),
                 })
             })
             .transpose()?,
@@ -1927,6 +1954,7 @@ fn preferences_from_wire(wire: wire::Preferences) -> Result<SystemPreferences> {
         haptics,
         energy_saver,
         text_weight,
+        text_smoothing,
         locales,
         regional,
         gestures,
@@ -1996,6 +2024,17 @@ fn preferences_from_wire(wire: wire::Preferences) -> Result<SystemPreferences> {
                         TextWeightPreference::from_adjustment(value)
                     }
                     _ => return Err(unmirrored("native_recording::TextWeight")),
+                })
+            })
+            .transpose()?,
+        text_smoothing: text_smoothing
+            .map(|smoothing| {
+                Ok(match smoothing {
+                    wire::TextSmoothing::Grayscale => TextSmoothing::Grayscale,
+                    wire::TextSmoothing::Subpixel { order } => TextSmoothing::Subpixel {
+                        order: order.map(stripes_from_wire).transpose()?,
+                    },
+                    _ => return Err(unmirrored("native_recording::TextSmoothing")),
                 })
             })
             .transpose()?,

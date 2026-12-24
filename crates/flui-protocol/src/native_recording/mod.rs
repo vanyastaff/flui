@@ -33,7 +33,8 @@ mod window;
 pub use bounds::{Budget, MAX_LINE_BYTES, MAX_RECORDING_BYTES, MAX_ROWS, Overrun};
 pub use delivery::{Ime, ImeEvent, MemoryPressureLevel, Notice, SessionEndPhase};
 pub use display::{
-    Absence, Color, Display, DisplayColor, DisplayRead, DynamicRange, Gamut, Headroom,
+    Absence, Color, Display, DisplayColor, DisplayRead, DisplayStripes, DynamicRange, Gamut,
+    Headroom, StripeOrder,
 };
 pub use pointer::{
     Action, Angles, CancelReason, Frame, Gesture, GestureComponent, GestureDelta, GesturePhase,
@@ -42,7 +43,7 @@ pub use pointer::{
 };
 pub use preferences::{
     Failure, FailureKind, Gestures, Motion, MouseGeometry, PreferenceRead, Preferences, Regional,
-    ScrollBarVisibility, ScrollTrackClick, TextWeight, TouchGeometry, WheelStep,
+    ScrollBarVisibility, ScrollTrackClick, TextSmoothing, TextWeight, TouchGeometry, WheelStep,
 };
 pub use text_store::{
     Autofill, Capitalization, Correction, EnterAction, InputPurpose, MAX_STORE_STEPS,

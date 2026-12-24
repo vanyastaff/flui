@@ -139,7 +139,9 @@ pub(crate) mod sample {
             let mut info = DisplayDescription::from_device(id, &self.name, bounds, bounds, scale)
                 .ok()?
                 .with_primary(self.display_id == Self::DEFAULT_DISPLAY_ID)
-                .with_color(display_color(self.color));
+                .with_color(display_color(self.color))
+                // Android draws text for no panel's stripes, and names none.
+                .with_subpixels(Err(CapabilityAbsence::NOT_ON_THIS_PLATFORM));
             info.refresh_period = RefreshPeriod::from_hz(f64::from(self.refresh_hz)).ok();
             Some(info)
         }

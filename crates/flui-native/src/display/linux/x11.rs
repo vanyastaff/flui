@@ -31,8 +31,8 @@ use x11rb::rust_connection::RustConnection;
 use super::session::{DisplayError, Session, Step, wait_readable};
 use super::view::OutputView;
 use super::x11_model::{
-    RandrCrtc, RandrMode, RandrMonitor, RandrOutput, RandrState, bounded_monitors,
-    current_work_area, modes_run, outputs_to_read, xft_scale_factor,
+    RandrCrtc, RandrMode, RandrMonitor, RandrOutput, RandrState, XftStripes, bounded_monitors,
+    current_work_area, modes_run, outputs_to_read, xft_scale_factor, xft_stripes,
 };
 use crate::display::scale::ScaleStreak;
 
@@ -185,7 +185,8 @@ impl X11Session {
         }
         let mut state = self.state.clone();
         if stale.scale {
-            state.scale_factor = resource_scale(&self.connection, self.root, &self.xft_streak);
+            (state.scale_factor, state.stripes) =
+                xft_resources(&self.connection, self.root, &self.xft_streak);
         }
         if stale.work_area {
             state.work_area = work_area(&self.connection, self.root, &self.atoms);
@@ -199,7 +200,7 @@ impl X11Session {
 struct Stale {
     /// The monitors, outputs, CRTCs or modes: the whole state is read.
     outputs: bool,
-    /// The `Xft.dpi` resource.
+    /// The `Xft` resources: the scale and the stripes.
     scale: bool,
     /// The work area, or the desktop whose work area it is.
     work_area: bool,
@@ -361,7 +362,11 @@ fn read_state(
             } else {
                 0
             };
-            crtcs.push(RandrCrtc { id: crtc, mode });
+            crtcs.push(RandrCrtc {
+                id: crtc,
+                mode,
+                rotation: info.rotation.into(),
+            });
         }
     }
 
@@ -380,12 +385,14 @@ fn read_state(
         &crtcs,
     );
 
+    let (scale_factor, stripes) = xft_resources(connection, root, xft_streak);
     Ok(Some(RandrState {
         monitors,
         outputs,
         crtcs,
         modes,
-        scale_factor: resource_scale(connection, root, xft_streak),
+        scale_factor,
+        stripes,
         work_area: work_area(connection, root, atoms),
     }))
 }
@@ -445,13 +452,13 @@ fn atom_name(connection: &RustConnection, atom: xproto::Atom) -> String {
 
 /// `Xft.dpi / 96` from the root window's `RESOURCE_MANAGER`, if it sets one,
 /// read by the hosts' one rule against `streak`, the server's one source of
-/// it.
-fn resource_scale(
+/// it, and what the resources say of a pixel's stripes.
+fn xft_resources(
     connection: &RustConnection,
     root: xproto::Window,
     streak: &Cell<ScaleStreak>,
-) -> Option<DevicePixelRatio> {
-    let reply = xproto::get_property(
+) -> (Option<DevicePixelRatio>, Option<XftStripes>) {
+    let property = xproto::get_property(
         connection,
         false,
         root,
@@ -459,11 +466,15 @@ fn resource_scale(
         AtomEnum::STRING,
         0,
         RESOURCES_LENGTH,
-    )
-    .ok()?
-    .reply()
-    .ok()?;
-    let reported = xft_scale_factor(&String::from_utf8_lossy(&reply.value))?;
+    );
+    let Some(reply) = property.ok().and_then(|cookie| cookie.reply().ok()) else {
+        return (None, None);
+    };
+    let resources = String::from_utf8_lossy(&reply.value);
+    let stripes = xft_stripes(&resources);
+    let Some(reported) = xft_scale_factor(&resources) else {
+        return (None, stripes);
+    };
     // The number set, by the hosts' one rule; nothing is borrowed here.
     let mut read = streak.get();
     let (ratio, refused) = read.read(reported, "Xft.dpi");
@@ -471,7 +482,7 @@ fn resource_scale(
     if let Some(refused) = refused {
         refused.report();
     }
-    Some(ratio)
+    (Some(ratio), stripes)
 }
 
 /// The work area of the current desktop, if the window manager sets one.

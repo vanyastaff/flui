@@ -338,6 +338,11 @@ fn card() -> Rect<f64> {
     Rect::from_ltrb(16.0, 20.0, 80.0, 72.0)
 }
 
+/// A place beside the text.
+fn chip() -> Rect<f64> {
+    Rect::from_ltrb(0.0, 0.0, 8.0, 8.0)
+}
+
 fn paper() -> Paint {
     Paint::fill(PAPER)
 }
@@ -570,6 +575,46 @@ fn opaque_places() -> Vec<Case> {
                 });
             },
         ),
+        case("text over a backdrop in Hue", opaque(), Stripes, |page| {
+            page.picture(|_, _| {});
+            frost(page, shifted_hues(), BlendMode::Hue, card());
+            page.picture(|canvas, text| text(canvas));
+        }),
+        case(
+            "text on glass a matrix reads beside it",
+            opaque(),
+            Stripes,
+            |page| {
+                let glass = Rect::from_ltrb(24.0, 0.0, 96.0, 96.0);
+                frost(page, blurred(TileMode::Clamp), BlendMode::SrcOver, glass);
+                page.picture(|canvas, text| text(canvas));
+                let beside = Rect::from_ltrb(70.0, 0.0, 96.0, 96.0);
+                frost(page, shifted_hues(), BlendMode::SrcOver, beside);
+            },
+        ),
+        case("text over a shape in Hue", opaque(), Stripes, |page| {
+            page.picture(|canvas, text| {
+                canvas.draw_rect(card(), &in_mode(BlendMode::Hue));
+                text(canvas);
+            });
+        }),
+        case("text over a blurred path", opaque(), Stripes, |page| {
+            page.picture(|canvas, text| {
+                let soft = MaskFilter::blur(BlurStyle::Normal, 2.0).expect("a finite sigma");
+                let path = triangle(16.0, 20.0, 96.0, 96.0);
+                canvas.draw_path(&path, &paper().with_mask_filter(soft));
+                text(canvas);
+            });
+        }),
+        case("text over a group", opaque(), Stripes, |page| {
+            page.picture(|canvas, text| {
+                canvas.save_layer_opacity(Some(card()), 0.5);
+                canvas.draw_rect(card(), &paper());
+                canvas.draw_rect(card(), &paper());
+                canvas.restore();
+                text(canvas);
+            });
+        }),
         case("a wash that keeps the alpha", opaque(), Stripes, |page| {
             page.picture(|canvas, text| {
                 canvas.draw_rect(card(), &paper().with_shader(across_the_card([PAPER, INK])));
@@ -677,18 +722,21 @@ fn other_places() -> Vec<Case> {
         case("a hole cut by a gradient", opaque(), Grays, |page| {
             punched(page, |canvas| {
                 let fading = across_the_card([PAPER, PAPER.with_alpha(128)]);
+                canvas.draw_rect(chip(), &paper().with_shader(fading.clone()));
                 canvas.draw_rect(card(), &in_mode(BlendMode::DstOut).with_shader(fading));
             });
         }),
         case("a hole cut by an image", opaque(), Grays, |page| {
             punched(page, |canvas| {
                 let image = Image::from_rgba8(1, 1, vec![90, 120, 60, 128]);
+                canvas.draw_image(image.clone(), chip(), None);
                 canvas.draw_image(image, card(), Some(&in_mode(BlendMode::DstIn)));
             });
         }),
         case("a hole cut by a path", opaque(), Grays, |page| {
             punched(page, |canvas| {
                 let path = triangle(16.0, 20.0, 96.0, 96.0);
+                canvas.draw_path(&triangle(0.0, 0.0, 8.0, 8.0), &paper());
                 canvas.draw_path(&path, &in_mode(BlendMode::DstOut));
             });
         }),
@@ -696,6 +744,8 @@ fn other_places() -> Vec<Case> {
             punched(page, |canvas| {
                 let path = triangle(16.0, 20.0, 96.0, 96.0);
                 let paint = in_mode(BlendMode::DstOut).with_shared_edges(true);
+                let shared = paper().with_shared_edges(true);
+                canvas.draw_path(&triangle(0.0, 0.0, 8.0, 8.0), &shared);
                 canvas.draw_path(&path, &paint);
             });
         }),

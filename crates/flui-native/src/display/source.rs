@@ -361,7 +361,9 @@ mod mapping {
     use crate::display::android::sample::RawDisplay;
     use crate::display::apple::link_rate::LinkPeriod;
     use crate::display::apple::screen_cadence::{self, Panel, PowerMode};
-    use crate::display::linux::wayland_model::{OutputEvent, WaylandOutputs};
+    use crate::display::linux::wayland_model::{
+        OutputEvent, PanelStance, PanelStripes, WaylandOutputs,
+    };
     use crate::display::linux::x11_model::{
         RandrCrtc, RandrMode, RandrMonitor, RandrOutput, RandrState,
     };
@@ -505,7 +507,8 @@ mod mapping {
             OutputEvent::Geometry {
                 x: 0,
                 y: 0,
-                swaps_axes: false,
+                stance: PanelStance::default(),
+                stripes: PanelStripes::Untold,
                 make: "Acme".into(),
                 model: "Panel".into(),
             },
@@ -543,7 +546,11 @@ mod mapping {
                 name: "DP-1".into(),
                 edid: None,
             }],
-            crtcs: vec![RandrCrtc { id: 101, mode: 10 }],
+            crtcs: vec![RandrCrtc {
+                id: 101,
+                mode: 10,
+                rotation: 1,
+            }],
             modes: vec![RandrMode {
                 id: 10,
                 dot_clock,
@@ -553,6 +560,7 @@ mod mapping {
                 double_scan: false,
             }],
             scale_factor: None,
+            stripes: None,
             work_area: None,
         };
         let views = state.views();

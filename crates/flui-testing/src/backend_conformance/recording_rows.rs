@@ -13,8 +13,9 @@
 use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, Size, WindowMetrics};
 use flui_platform::{
     ColorGamut, DesktopOrigin, DisplayBounds, DisplayColor, DisplayParts, ImeEvent,
-    MemoryPressureLevel, RefreshPeriod, SessionEndPhase, SrgbColor, SystemNotice,
-    SystemPreferences, WindowExtent, WindowFocus, WindowGeometry, WindowMode, WindowState,
+    MemoryPressureLevel, RefreshPeriod, SessionEndPhase, SrgbColor, SubpixelOrder, SystemNotice,
+    SystemPreferences, TextSmoothing, WindowExtent, WindowFocus, WindowGeometry, WindowMode,
+    WindowState,
 };
 
 use super::rows::Outcome;
@@ -82,7 +83,10 @@ fn preference_reads() -> Vec<Recorded> {
         .with_text_scale(1.5)
         .expect("BUG: one and a half is a text scale");
     let accent = SystemPreferences::default()
-        .with_accent_color(Some(SrgbColor::from_rgba8(0, 120, 215, 255)));
+        .with_accent_color(Some(SrgbColor::from_rgba8(0, 120, 215, 255)))
+        .with_text_smoothing(TextSmoothing::Subpixel {
+            order: Some(SubpixelOrder::Bgr),
+        });
     vec![
         Recorded::Preferences(Box::new(contrast)),
         Recorded::Preferences(Box::new(accent)),
@@ -113,6 +117,7 @@ fn display(
         is_primary: primary,
         persistent_key: Some(key.to_owned()),
         color: Ok(DisplayColor::Standard(ColorGamut::Srgb)),
+        subpixels: Ok((!primary).then_some(SubpixelOrder::Rgb)),
     }
 }
 

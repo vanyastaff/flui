@@ -40,6 +40,10 @@ this one path (ADR-0151 §9).
   GPU's texture limit with it and the native hosts read it (what each does with it is in
   `docs/gaps.md`, "A window larger than a renderer draws"), since `flui-native` and
   `flui-engine` both read this crate and neither the other.
+- **The stripes of text are the display's, wanted by the user.** `DisplayDescription::subpixels` is
+  what a host reads of the panel and `SystemPreferences::text_smoothing` what it reads of the user's
+  setting; `WindowDisplay::text_stripes` alone puts them together with the scale of the window
+  (ADR-0528 §4).
 - **A headroom is finite and at least white; an absent colour says why.** A display's
   colour profile is `DisplayDescription::color`: a `DisplayColor` or the `CapabilityAbsence` the
   platform gives, which `color_space()` and `headroom()` answer as `Unsupported`.

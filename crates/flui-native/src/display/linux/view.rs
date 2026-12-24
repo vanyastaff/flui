@@ -9,13 +9,44 @@
 
 use rustc_hash::FxHashMap;
 
-use flui_foundation::geometry::DevicePixelRatio;
 #[cfg(any(feature = "x11", test))]
 use flui_foundation::geometry::{Bounds, Point, Size};
+use flui_foundation::geometry::{DevicePixelRatio, QuarterTurns};
 use flui_platform::{
     CapabilityAbsence, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
-    DisplayKey, RefreshPeriod,
+    DisplayKey, RefreshPeriod, SubpixelOrder,
 };
+
+/// Which way the stripes of a panel's pixels run: the clockwise turn that brings a panel with red
+/// on the left, then green, then blue, to them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StripeDirection(QuarterTurns);
+
+impl StripeDirection {
+    /// Red on the left.
+    pub(crate) const RGB: Self = Self(QuarterTurns::Zero);
+    /// Red at the top.
+    pub(crate) const VERTICAL_RGB: Self = Self(QuarterTurns::One);
+    /// Blue on the left.
+    pub(crate) const BGR: Self = Self(QuarterTurns::Two);
+    /// Blue at the top.
+    pub(crate) const VERTICAL_BGR: Self = Self(QuarterTurns::Three);
+
+    /// The order the user sees on such a panel stood `turned` clockwise, with its picture
+    /// `mirrored` from left to right: `None` where the stripes lie one above another.
+    pub(crate) fn seen(self, turned: QuarterTurns, mirrored: bool) -> Option<SubpixelOrder> {
+        let red_on_the_left = match QuarterTurns::from_int(self.0.as_int() + turned.as_int()) {
+            QuarterTurns::Zero => true,
+            QuarterTurns::Two => false,
+            QuarterTurns::One | QuarterTurns::Three => return None,
+        };
+        Some(if red_on_the_left == mirrored {
+            SubpixelOrder::Bgr
+        } else {
+            SubpixelOrder::Rgb
+        })
+    }
+}
 
 /// How an output is told apart from the others.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +83,9 @@ pub(crate) struct OutputView {
     /// The output's colour, or why the protocol gives none; see
     /// [`DisplayDescription::color`].
     pub color: Result<DisplayColor, CapabilityAbsence>,
+    /// The stripes of its pixels as the user sees them; see
+    /// [`DisplayDescription::subpixels`].
+    pub subpixels: Result<Option<SubpixelOrder>, CapabilityAbsence>,
 }
 
 /// The numbers one display answers to, with its id.
@@ -113,7 +147,8 @@ impl FreshIds {
                 view.scale_factor,
             )
             .with_primary(view.is_primary)
-            .with_color(view.color);
+            .with_color(view.color)
+            .with_subpixels(view.subpixels);
             info.refresh_period = view.refresh_period;
             info.persistent_key.clone_from(&view.persistent_key);
             displays.push(info);
@@ -177,11 +212,39 @@ mod tests {
             is_primary: false,
             persistent_key: None,
             color: Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+            subpixels: Err(CapabilityAbsence::NOT_ON_THIS_DEVICE),
         }
     }
 
     fn mint_with(registry: &DisplayRegistry) -> impl FnMut(&DisplayKey) -> Option<DisplayId> + '_ {
         move |key| registry.mint(key).ok()
+    }
+
+    #[test]
+    fn stripes_turn_with_the_panel_they_are_on() {
+        use QuarterTurns::{One, Three, Two, Zero};
+        use SubpixelOrder::{Bgr, Rgb};
+        for (panel, turned, mirrored, seen) in [
+            (StripeDirection::RGB, Zero, false, Some(Rgb)),
+            (StripeDirection::RGB, Zero, true, Some(Bgr)),
+            (StripeDirection::RGB, One, false, None),
+            (StripeDirection::RGB, Two, false, Some(Bgr)),
+            (StripeDirection::RGB, Two, true, Some(Rgb)),
+            (StripeDirection::BGR, Zero, false, Some(Bgr)),
+            (StripeDirection::BGR, Two, false, Some(Rgb)),
+            (StripeDirection::BGR, Three, true, None),
+            // Red at the top, and the top is on the right after a clockwise quarter.
+            (StripeDirection::VERTICAL_RGB, One, false, Some(Bgr)),
+            (StripeDirection::VERTICAL_RGB, Three, false, Some(Rgb)),
+            (StripeDirection::VERTICAL_BGR, One, false, Some(Rgb)),
+            (StripeDirection::VERTICAL_BGR, Zero, true, None),
+        ] {
+            assert_eq!(
+                panel.seen(turned, mirrored),
+                seen,
+                "{panel:?} turned {turned:?}, mirrored: {mirrored}"
+            );
+        }
     }
 
     #[test]
