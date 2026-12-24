@@ -27,6 +27,7 @@
 //! crossing down to the bottom, for the change below it.
 
 pub(crate) mod contours;
+pub(crate) mod pages;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, dvec2};
@@ -199,7 +200,19 @@ pub(crate) enum TileRefusal {
     /// A tile would list more pieces, or a corner wind more often, than a
     /// vertex can say.
     TooDense,
+    /// The fill lists more than [`CROWDED`] pieces for each tile of its box:
+    /// a small shape of many curves, whose every pixel would add up a long
+    /// list.
+    Crowded,
+    /// The fill covers nothing.
+    Empty,
 }
+
+/// The most pieces a fill may list for each tile of area its box has. Past
+/// it a pixel adds up more pieces than four samples of a triangle cost: at
+/// 20 (a 14-pixel letter) tiles took 2.5 to 4.4 times the GPU time of the
+/// four-sample mesh, at 7 (a 24-pixel icon) as much or less.
+const CROWDED: f64 = 8.0;
 
 /// The tiles of one path at one scale octave.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -207,6 +220,10 @@ pub(crate) struct PathTiles {
     pub(crate) vertices: Vec<TileVertex>,
     pub(crate) indices: Vec<u32>,
     pub(crate) segments: Vec<TileSegment>,
+    /// The box the fill colours a pixel in, `[left, top, right, bottom]` in
+    /// tile space: the box of its contours, grown by half the widest pixel
+    /// box.
+    pub(crate) bounds: [f32; 4],
 }
 
 impl PathTiles {
@@ -214,11 +231,49 @@ impl PathTiles {
         self.vertices.clear();
         self.indices.clear();
         self.segments.clear();
+        self.bounds = [0.0; 4];
     }
 
     /// Whether the fill covers nothing.
     pub(crate) fn is_empty(&self) -> bool {
         self.indices.is_empty()
+    }
+
+    /// Whether the fill lists more pieces than its area is worth
+    /// ([`CROWDED`]).
+    fn is_crowded(&self) -> bool {
+        let [left, top, right, bottom] = self.bounds.map(f64::from);
+        let tiles = (right - left) * (bottom - top) / (TILE * TILE);
+        self.segments.len() as f64 > CROWDED * tiles
+    }
+}
+
+/// Makes the tiles of fills, in room it keeps from one fill to the next.
+#[derive(Debug, Default)]
+pub(crate) struct FillTiler {
+    binner: TileBinner,
+    edges: Vec<TileEdge>,
+    tiles: PathTiles,
+}
+
+impl FillTiler {
+    /// The tiles of `path`'s fill in the tile space of `scale`, good until
+    /// the next call.
+    pub(crate) fn tiles(
+        &mut self,
+        path: &flui_painting::paint::Path,
+        scale: TileScale,
+    ) -> Result<&mut PathTiles, TileRefusal> {
+        contours::lay_out(path, scale, &mut self.edges)?;
+        let even_odd = path.fill_type() == flui_painting::paint::PathFillType::EvenOdd;
+        self.binner.bin(&self.edges, even_odd, &mut self.tiles)?;
+        if self.tiles.is_empty() {
+            return Err(TileRefusal::Empty);
+        }
+        if self.tiles.is_crowded() {
+            return Err(TileRefusal::Crowded);
+        }
+        Ok(&mut self.tiles)
     }
 }
 
@@ -298,6 +353,9 @@ impl TileBinner {
         if !(low.x < high.x && low.y < high.y) {
             return Ok(());
         }
+        let grown = f64::from(MAX_HALF_BOX);
+        tiles.bounds =
+            [low.x - grown, low.y - grown, high.x + grown, high.y + grown].map(|side| side as f32);
         self.origin = ((low - REACH) / TILE).floor() * TILE;
         let extent = ((high + REACH - self.origin) / TILE).ceil().max(DVec2::ONE);
         // At most 2^17 each, by `FARTHEST`.

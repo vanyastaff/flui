@@ -210,7 +210,7 @@ impl ArenaBases {
             DrawRun::RadialGradient(_) => self.radial_gradients,
             DrawRun::SweepGradient(_) => self.sweep_gradients,
             DrawRun::Tess(_) => self.tess_batches,
-            DrawRun::ResidentMesh(_) => self.resident_mesh_batches,
+            DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => self.resident_mesh_batches,
             DrawRun::CachedImage(_) => self.cached_images,
             DrawRun::ExternalImage(_) => self.external_images,
             DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => self.glyphs,

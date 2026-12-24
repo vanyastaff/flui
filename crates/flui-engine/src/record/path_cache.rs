@@ -39,6 +39,10 @@ use flui_painting::paint::{
 };
 use hashbrown::HashTable;
 
+use crate::record::path_tiles::{
+    FillTiler, TileScale,
+    pages::{PlacedTiles, TilePages, TilePlacement},
+};
 use crate::resources::generation::{Generation, GenerationMint};
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
@@ -96,6 +100,39 @@ pub(crate) enum SolidPathHit<'a> {
         /// The mesh's local box, `[left, top, right, bottom]`.
         bounds: [f32; 4],
     },
+}
+
+/// A fill the cache keeps as tiles ([`PathCache::tiles`]): the entry a
+/// recorded batch names, as [`SolidPathHit::Resident`] names a mesh's.
+pub(crate) struct TileHit {
+    pub(crate) slot: EntryId,
+    pub(crate) generation: Generation,
+    /// The box the fill colours a pixel in, `[left, top, right, bottom]` in
+    /// tile space.
+    pub(crate) bounds: [f32; 4],
+}
+
+/// What the entry of a tile key holds in place of triangles.
+#[derive(Clone, Copy)]
+enum TileFill {
+    /// The fill's tiles, in the cache's pages.
+    Placed {
+        placement: TilePlacement,
+        bounds: [f32; 4],
+    },
+    /// The fill is not drawn as tiles: the triangles of its mesh key draw
+    /// it, and no draw cuts it into tiles again to learn so.
+    Refused,
+}
+
+/// What an entry's geometry was cut for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CutFor {
+    /// Triangles, flattened for this bucket of the world scale
+    /// ([`quantize_scale`]).
+    Mesh(i32),
+    /// Tiles, in the tile space of this scale.
+    Tiles(TileScale),
 }
 
 /// The box of `positions`, `[left, top, right, bottom]`.
@@ -164,6 +201,10 @@ pub struct PathCache<S = RandomState> {
     /// GPU bytes of resident meshes dropped since the last ledger report,
     /// retired until in-flight submissions complete (ADR-0461 §1).
     dropped: DroppedBytes,
+    /// Cuts a fill into tiles on a miss of [`Self::tiles`].
+    tiler: FillTiler,
+    /// Where the tiles of the entries of tile keys live (ADR-0511).
+    tile_pages: TilePages,
 }
 
 impl<S> std::fmt::Debug for PathCache<S> {
@@ -222,7 +263,7 @@ struct GeometryParams {
     /// A stroke's dash pattern hashed by the cache's hasher: it picks the
     /// bucket, and the pattern itself is compared on a hit.
     dash: Option<u64>,
-    scale_bucket: i32,
+    cut_for: CutFor,
 }
 
 /// The geometry buffers an entry keeps: positions and indices.
@@ -256,9 +297,18 @@ struct CachedPath {
     wanted: Option<[f32; 4]>,
     /// GPU-resident position and index buffers once prepared (ADR-0466 §1).
     gpu: Option<ResidentMesh>,
+    /// `Some` for the entry of a tile key ([`CutFor::Tiles`]), which holds no
+    /// triangles.
+    tiles: Option<TileFill>,
 }
 
 impl CachedPath {
+    /// Whether a recorded batch may name the entry by its place: its mesh
+    /// is wanted on the GPU, or its tiles are placed.
+    fn draws_by_place(&self) -> bool {
+        self.wanted.is_some() || matches!(self.tiles, Some(TileFill::Placed { .. }))
+    }
+
     #[inline]
     fn gpu_bytes(&self) -> usize {
         self.gpu.as_ref().map_or(0, ResidentMesh::bytes)
@@ -329,7 +379,15 @@ impl<S: BuildHasher> PathCache<S> {
             generations: GenerationMint::default(),
             pending_resident: Vec::new(),
             dropped: DroppedBytes::default(),
+            tiler: FillTiler::default(),
+            tile_pages: TilePages::default(),
         }
+    }
+
+    /// The bytes the ledger is told: the entries' own and the tile pages on
+    /// the GPU.
+    fn held(&self) -> u64 {
+        (self.bytes as u64).saturating_add(self.tile_pages.bytes())
     }
 
     /// Total geometry bytes currently cached.
@@ -387,8 +445,33 @@ impl<S: BuildHasher> PathCache<S> {
                 hash_dash(pattern, &mut hasher);
                 hasher.finish()
             }),
-            scale_bucket: quantize_scale(scale),
+            cut_for: CutFor::Mesh(quantize_scale(scale)),
         };
+        self.hashed(path, params, dash)
+    }
+
+    /// The key of the tiles of `path`'s fill in the tile space of `scale`.
+    fn tile_key<'a>(&self, path: &'a Path, scale: TileScale) -> TessellationKey<'a> {
+        let params = GeometryParams {
+            style: PaintStyle::Fill,
+            stroke_width_bits: 0,
+            stroke_cap: StrokeCap::default(),
+            stroke_join: StrokeJoin::default(),
+            stroke_miter_limit_bits: 0,
+            dash: None,
+            cut_for: CutFor::Tiles(scale),
+        };
+        self.hashed(path, params, None)
+    }
+
+    /// The key of `path` cut by `params` and `dash`, hashed: at once for a
+    /// path an entry already holds at that address.
+    fn hashed<'a>(
+        &self,
+        path: &'a Path,
+        params: GeometryParams,
+        dash: Option<&'a DashPattern>,
+    ) -> TessellationKey<'a> {
         if let Some(ptr) = path.commands_ptr()
             && let Some(&hash) = self.ptr_index.get(&(ptr, path.fill_type() as u8, params))
         {
@@ -486,6 +569,72 @@ impl<S: BuildHasher> PathCache<S> {
             });
         }
         Some(SolidPathHit::Baked(&entry.vertices, &entry.indices))
+    }
+
+    /// The tiles of `path`'s fill in the tile space of `scale`, cut and
+    /// placed on a miss (ADR-0511). `None` where the fill is not drawn as
+    /// tiles, which the entry remembers, or the cache has no room for one
+    /// more entry: the triangles of [`Self::key`] draw the path then.
+    pub(crate) fn tiles(&mut self, path: &Path, scale: TileScale) -> Option<TileHit> {
+        let key = self.tile_key(path, scale);
+        let place = match self.find(&key) {
+            Some(place) => place,
+            None => {
+                self.room_for(&key)?;
+                let fill = match self.tiler.tiles(path, scale) {
+                    Ok(tiles) => {
+                        let bounds = tiles.bounds;
+                        self.tile_pages.place(tiles, &mut self.dropped).map_or(
+                            TileFill::Refused,
+                            |placement| TileFill::Placed { placement, bounds },
+                        )
+                    }
+                    Err(_) => TileFill::Refused,
+                };
+                self.keep(&key, GeometryBuffers::default(), Some(fill))
+            }
+        };
+        let entry = self.touch(place);
+        match (entry.tiles, entry.generation) {
+            (Some(TileFill::Placed { bounds, .. }), Some(generation)) => Some(TileHit {
+                slot: place,
+                generation,
+                bounds,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Makes the tile pages placed in since the last call and uploads what
+    /// was placed, returning the bytes written.
+    ///
+    /// # Errors
+    ///
+    /// The ledger refuses the frame when a new page would pass its hard
+    /// limit; what was placed is uploaded by the next call that is admitted.
+    pub(crate) fn prepare_tiles(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ledger: &mut MemoryLedger,
+    ) -> crate::error::Result<u64> {
+        self.tile_pages.prepare(device, queue, ledger)
+    }
+
+    /// What a draw of the tiles at `(slot, generation)` binds, if the slot
+    /// still holds that generation and its pages are on the GPU.
+    pub(crate) fn placed_tiles(
+        &self,
+        slot: EntryId,
+        generation: Generation,
+    ) -> Option<PlacedTiles<'_>> {
+        let entry = self.recency.peek(slot)?;
+        let Some(TileFill::Placed { placement, .. }) = &entry.tiles else {
+            return None;
+        };
+        (entry.generation == Some(generation))
+            .then(|| self.tile_pages.placed(placement))
+            .flatten()
     }
 
     /// Creates and uploads GPU position and index buffers for every entry
@@ -593,7 +742,7 @@ impl<S: BuildHasher> PathCache<S> {
         let all_live = refs.clone().all(|(slot, generation)| {
             self.recency
                 .peek(slot)
-                .is_some_and(|entry| entry.wanted.is_some() && entry.generation == Some(generation))
+                .is_some_and(|entry| entry.draws_by_place() && entry.generation == Some(generation))
         });
         if !all_live {
             return false;
@@ -643,6 +792,9 @@ impl<S: BuildHasher> PathCache<S> {
         if let Some(mesh) = removed.gpu.take() {
             self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
         }
+        if let Some(TileFill::Placed { placement, .. }) = removed.tiles.take() {
+            self.tile_pages.release(placement, &mut self.dropped);
+        }
         if let Some(ptr) = removed.path.commands_ptr() {
             self.ptr_index
                 .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
@@ -662,20 +814,39 @@ impl<S: BuildHasher> PathCache<S> {
         )
     )]
     pub fn insert(&mut self, key: &TessellationKey<'_>, vertices: &[[f32; 2]], indices: &[u32]) {
-        if self.max_entries == 0 {
-            return;
-        }
-        let (mut kept_vertices, mut kept_indices) = if let Some(replaced) = self.find(key) {
-            self.remove(replaced).into_buffers()
-        } else if self.recency.len() < self.max_entries {
-            GeometryBuffers::default()
-        } else if let Some(buffers) = self.make_room() {
-            buffers
-        } else {
+        let Some((mut kept_vertices, mut kept_indices)) = self.room_for(key) else {
             return;
         };
         kept_vertices.extend_from_slice(vertices);
         kept_indices.extend_from_slice(indices);
+        self.keep(key, (kept_vertices, kept_indices), None);
+    }
+
+    /// Room for an entry that answers `key`: the emptied buffers of the
+    /// entry it replaces or evicts, or new ones while the cache has entries
+    /// to spare. `None` when the cache keeps nothing, or is full of entries
+    /// this draw or the one before used.
+    fn room_for(&mut self, key: &TessellationKey<'_>) -> Option<GeometryBuffers> {
+        if self.max_entries == 0 {
+            return None;
+        }
+        if let Some(replaced) = self.find(key) {
+            Some(self.remove(replaced).into_buffers())
+        } else if self.recency.len() < self.max_entries {
+            Some(GeometryBuffers::default())
+        } else {
+            self.make_room()
+        }
+    }
+
+    /// Keeps an entry that answers `key`, in the room [`Self::room_for`]
+    /// made, and answers its place.
+    fn keep(
+        &mut self,
+        key: &TessellationKey<'_>,
+        (vertices, indices): GeometryBuffers,
+        tiles: Option<TileFill>,
+    ) -> EntryId {
         let path = key.path.clone();
         if let Some(ptr) = path.commands_ptr() {
             self.ptr_index
@@ -686,14 +857,15 @@ impl<S: BuildHasher> PathCache<S> {
             params: key.params,
             dash: key.dash.cloned(),
             hash: key.hash,
-            vertices: kept_vertices,
-            indices: kept_indices,
+            vertices,
+            indices,
             last_used: self.current_frame,
             generation: self.generations.next().ok(),
             last_hit_tick: Some(self.current_frame),
             consecutive_hits: 1,
             wanted: None,
             gpu: None,
+            tiles,
         };
         self.bytes = self.bytes.saturating_add(entry.bytes());
         let place = self.recency.push_newest(entry);
@@ -701,6 +873,7 @@ impl<S: BuildHasher> PathCache<S> {
         self.entries.insert_unique(key.hash, place, |&held| {
             recency.peek(held).map_or(0, |entry| entry.hash)
         });
+        place
     }
 
     /// Evicts the least recently used entry and answers its buffers; `None`
@@ -721,9 +894,9 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// Evicts entries last used before `before`, the oldest first, until
     /// `need` bytes are gone, at the cost of what it evicts.
-    fn evict_before(&mut self, before: u64, need: usize) -> usize {
-        let held = self.bytes;
-        while held - self.bytes < need
+    fn evict_before(&mut self, before: u64, need: u64) -> u64 {
+        let held = self.held();
+        while held.saturating_sub(self.held()) < need
             && self.oldest_used().is_some_and(|used| used < before)
             && let Some(oldest) = self.recency.oldest()
         {
@@ -732,7 +905,7 @@ impl<S: BuildHasher> PathCache<S> {
         if self.entries.is_empty() {
             self.release();
         }
-        held - self.bytes
+        held.saturating_sub(self.held())
     }
 
     /// Lets the room of an empty cache go.
@@ -741,12 +914,13 @@ impl<S: BuildHasher> PathCache<S> {
         self.recency.release();
         self.pending_resident = Vec::new();
         self.ptr_index = rustc_hash::FxHashMap::default();
+        self.tiler = FillTiler::default();
     }
 }
 
 impl<S: BuildHasher> MemoryHolder for PathCache<S> {
     fn report(&mut self, report: &mut HolderReport<'_>) {
-        let bytes = self.bytes as u64;
+        let bytes = self.held();
         report.held(MemoryHolderKind::Paths, MemoryClass::Cache, bytes);
         report.dropped(MemoryHolderKind::Paths, &mut self.dropped);
     }
@@ -767,10 +941,8 @@ impl<S: BuildHasher> MemoryHolder for PathCache<S> {
         if class != MemoryClass::Cache {
             return Evicted::default();
         }
-        let need = usize::try_from(need).unwrap_or(usize::MAX);
-        let freed = self.evict_before(before.count(), need);
         Evicted {
-            bytes: freed as u64,
+            bytes: self.evict_before(before.count(), need),
         }
     }
 

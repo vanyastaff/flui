@@ -1,5 +1,6 @@
 //! The tessellated paths of a segment: the geometry baked into its arenas and
-//! the meshes resident on the GPU (ADR-0466), uploaded once a flush and drawn
+//! the meshes resident on the GPU (ADR-0466) and the tiles of fills
+//! (ADR-0511), uploaded once a flush and drawn
 //! batch by batch in whichever pass replays their runs.
 
 use std::ops::Range;
@@ -9,8 +10,9 @@ use crate::{
     device::samples::PassDepth,
     error::Result,
     record::{
-        command_ir::{DrawSegment, ResidentMeshBatch, TessellatedBatch},
+        command_ir::{DrawSegment, PathGeometry, ResidentMeshBatch, TessellatedBatch},
         path_cache::{PathCache, ResidentMesh},
+        path_tiles::pages::PlacedTiles,
         vertex::Vertex,
     },
     replay::{GpuReplay, ReplayContext},
@@ -24,10 +26,12 @@ pub(super) struct PreparedTess {
     pub(super) clips: BatchClips,
 }
 
-/// The resident path batches of a segment, their instances uploaded.
+/// The path batches of a segment that draw by instance, meshes and tiles,
+/// their instances uploaded.
 pub(super) struct PreparedResidentMeshes<'a> {
     cache: &'a PathCache,
-    /// `segment.resident_mesh_instances`; `None` when every batch is baked.
+    /// `segment.resident_mesh_instances`; `None` when no batch draws from a
+    /// mesh or from tiles on the GPU.
     instances: Option<wgpu::Buffer>,
     baked: Option<BakedBatches>,
     pub(super) clips: BatchClips,
@@ -58,7 +62,8 @@ pub(super) enum ResidentGeometry<'a> {
 }
 
 impl PreparedResidentMeshes<'_> {
-    /// The geometry of `batch`, the segment's batch at `index`; `None` when it
+    /// The geometry of `batch`, the segment's batch at `index` and one that
+    /// draws a mesh; `None` when it
     /// draws nothing.
     pub(super) fn geometry(
         &self,
@@ -78,6 +83,17 @@ impl PreparedResidentMeshes<'_> {
         })
     }
 
+    /// What `batch`, one that draws tiles, binds and draws, with the
+    /// segment's instances; `None` when its entry is gone or its pages are
+    /// not on the GPU.
+    pub(super) fn tiles(
+        &self,
+        batch: &ResidentMeshBatch,
+    ) -> Option<(PlacedTiles<'_>, &wgpu::Buffer)> {
+        let tiles = self.cache.placed_tiles(batch.slot, batch.generation)?;
+        Some((tiles, self.instances.as_ref()?))
+    }
+
     /// The local positions of `batch`'s mesh, which the cache keeps whether or
     /// not the mesh is resident.
     pub(super) fn positions(&self, batch: &ResidentMeshBatch) -> Option<&[[f32; 2]]> {
@@ -93,11 +109,12 @@ struct BoundPath {
     clip: Option<u32>,
 }
 
-/// The two vertex layouts a path batch draws with.
+/// The vertex layouts a path batch draws with.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PathPipeline {
     Baked,
     Resident,
+    Tiles,
 }
 
 impl BoundPath {
@@ -124,6 +141,7 @@ impl BoundPath {
             PathPipeline::Resident => {
                 pipelines.resident_shape_pipeline(device, key, samples, depth)
             }
+            PathPipeline::Tiles => pipelines.path_tile_pipeline(device, key, samples, depth),
         });
     }
 }
@@ -191,24 +209,29 @@ impl GpuReplay {
             ctx.resources,
             ctx.encoder,
         )?;
-        let is_resident =
-            |batch: &ResidentMeshBatch| cache.resident_mesh(batch.slot, batch.generation).is_some();
-        let instances = segment
+        // Whether a batch draws its entry's geometry from the GPU, by the
+        // segment's instances.
+        let on_gpu = |batch: &ResidentMeshBatch| match batch.geometry {
+            PathGeometry::Mesh => cache.resident_mesh(batch.slot, batch.generation).is_some(),
+            PathGeometry::Tiles => cache.placed_tiles(batch.slot, batch.generation).is_some(),
+        };
+        let instances = segment.resident_mesh_batches.iter().any(on_gpu).then(|| {
+            ctx.resources
+                .buffer_pool_mut()
+                .acquire_vertex_buffer_with_belt(
+                    ctx.device,
+                    ctx.encoder.untallied(),
+                    "Resident Mesh Instance Buffer",
+                    bytemuck::cast_slice(&segment.resident_mesh_instances),
+                )
+                .clone()
+        });
+        // Tiles have no baked form: a batch whose entry is gone draws nothing.
+        let baked = if segment
             .resident_mesh_batches
             .iter()
-            .any(is_resident)
-            .then(|| {
-                ctx.resources
-                    .buffer_pool_mut()
-                    .acquire_vertex_buffer_with_belt(
-                        ctx.device,
-                        ctx.encoder.untallied(),
-                        "Resident Mesh Instance Buffer",
-                        bytemuck::cast_slice(&segment.resident_mesh_instances),
-                    )
-                    .clone()
-            });
-        let baked = if segment.resident_mesh_batches.iter().all(is_resident) {
+            .all(|batch| batch.geometry == PathGeometry::Tiles || on_gpu(batch))
+        {
             None
         } else {
             bake_batches(segment, cache, ctx)
@@ -261,7 +284,8 @@ impl GpuReplay {
         }
     }
 
-    /// Draws the resident batches of `range` in `open`.
+    /// Draws the path batches of `range` in `open`, each from its mesh or its
+    /// tiles.
     pub(super) fn replay_resident_meshes(
         &self,
         segment: &DrawSegment,
@@ -272,9 +296,17 @@ impl GpuReplay {
         let mut bound = BoundPath::default();
         let mut instances_bound = false;
         let mut baked_bound = false;
+        // The pages of pieces, vertices and indices the last tiles drew from.
+        let mut tile_pages_bound = None;
         for index in range {
             let batch = &segment.resident_mesh_batches[index];
-            let Some(geometry) = prepared.geometry(index, batch) else {
+            let geometry = match batch.geometry {
+                PathGeometry::Mesh => prepared.geometry(index, batch).map(DrawnPath::Mesh),
+                PathGeometry::Tiles => prepared
+                    .tiles(batch)
+                    .map(|(tiles, instances)| DrawnPath::Tiles { tiles, instances }),
+            };
+            let Some(geometry) = geometry else {
                 continue;
             };
             if !set_clamped_scissor(
@@ -287,8 +319,9 @@ impl GpuReplay {
             }
             let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
             let pipeline = match geometry {
-                ResidentGeometry::Mesh { .. } => PathPipeline::Resident,
-                ResidentGeometry::Baked { .. } => PathPipeline::Baked,
+                DrawnPath::Mesh(ResidentGeometry::Mesh { .. }) => PathPipeline::Resident,
+                DrawnPath::Mesh(ResidentGeometry::Baked { .. }) => PathPipeline::Baked,
+                DrawnPath::Tiles { .. } => PathPipeline::Tiles,
             };
             bound.pipeline(pipeline, batch.pipeline_key, depth, open);
             prepared
@@ -296,7 +329,7 @@ impl GpuReplay {
                 .bind_after(&mut bound.clip, index, &mut open.pass);
             open.pass.step_single_coverage(depth, open.size);
             match geometry {
-                ResidentGeometry::Mesh { mesh, instances } => {
+                DrawnPath::Mesh(ResidentGeometry::Mesh { mesh, instances }) => {
                     open.pass.set_vertex_buffer(0, mesh.positions.slice(..));
                     if !std::mem::replace(&mut instances_bound, true) {
                         open.pass.set_vertex_buffer(1, instances.slice(..));
@@ -304,24 +337,52 @@ impl GpuReplay {
                     open.pass
                         .set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     baked_bound = false;
+                    tile_pages_bound = None;
                     open.pass
                         .draw_indexed(0..mesh.index_count, 0, batch.instances());
                 }
-                ResidentGeometry::Baked {
+                DrawnPath::Mesh(ResidentGeometry::Baked {
                     vertex_buffer,
                     index_buffer,
                     indices,
-                } => {
+                }) => {
                     if !std::mem::replace(&mut baked_bound, true) {
                         open.pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                         open.pass
                             .set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     }
+                    tile_pages_bound = None;
                     open.pass.draw_indexed(indices, 0, 0..1);
+                }
+                DrawnPath::Tiles { tiles, instances } => {
+                    if tile_pages_bound.replace(tiles.pages) != Some(tiles.pages) {
+                        open.pass.set_vertex_buffer(0, tiles.vertices.slice(..));
+                        open.pass
+                            .set_index_buffer(tiles.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        open.pass.set_bind_group(SHEET_GROUP, tiles.sheet, &[]);
+                    }
+                    if !std::mem::replace(&mut instances_bound, true) {
+                        open.pass.set_vertex_buffer(1, instances.slice(..));
+                    }
+                    baked_bound = false;
+                    open.pass
+                        .draw_indexed(tiles.drawn, tiles.base_vertex, batch.instances());
                 }
             }
         }
     }
+}
+
+/// The group of `path_tiles.wgsl` that binds the sheet of a page's pieces.
+const SHEET_GROUP: u32 = 3;
+
+/// What one batch draws from.
+enum DrawnPath<'a> {
+    Mesh(ResidentGeometry<'a>),
+    Tiles {
+        tiles: PlacedTiles<'a>,
+        instances: &'a wgpu::Buffer,
+    },
 }
 
 /// Uploads the triangles of every batch of `segment` whose mesh is not on the
@@ -337,7 +398,9 @@ fn bake_batches(
         .resident_mesh_batches
         .iter()
         .map(|batch| {
-            if cache.resident_mesh(batch.slot, batch.generation).is_some() {
+            if batch.geometry == PathGeometry::Tiles
+                || cache.resident_mesh(batch.slot, batch.generation).is_some()
+            {
                 return None;
             }
             let (positions, mesh_indices) = cache.cpu_mesh(batch.slot, batch.generation)?;

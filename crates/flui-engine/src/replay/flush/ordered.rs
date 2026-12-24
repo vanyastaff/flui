@@ -117,7 +117,7 @@ impl PreparedSegment<'_> {
     fn draws_in_a_shared_pass(&self, run: &RecordedRun) -> bool {
         match &run.kind {
             DrawRun::Tess(_) => self.tess.is_some(),
-            DrawRun::ResidentMesh(_) => self.resident_meshes.is_some(),
+            DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => self.resident_meshes.is_some(),
             DrawRun::CachedImage(range) => {
                 self.cached_images.is_some()
                     && self.segment.cached_images[range.clone()]
@@ -133,7 +133,7 @@ impl PreparedSegment<'_> {
     fn draws_tessellated_edges(&self, run: &DrawRun) -> bool {
         let uploaded = match run {
             DrawRun::Tess(_) => self.tess.is_some(),
-            DrawRun::ResidentMesh(_) => self.resident_meshes.is_some(),
+            DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => self.resident_meshes.is_some(),
             _ => self.gradient_mesh.is_some(),
         };
         uploaded && self.segment.run_draws_tessellated_edges(run)
@@ -860,6 +860,7 @@ fn ensure_pass_runs(
             | DrawRun::Shadow(_)
             | DrawRun::Tess(_)
             | DrawRun::ResidentMesh(_)
+            | DrawRun::PathTiles(_)
             | DrawRun::Glyph(_) => {}
             DrawRun::GradientGlyph(_) => {
                 let _ = pipelines.glyph_gradient(device, samples, stroke_depth);
@@ -904,6 +905,9 @@ fn check_coverage_blends(
                     check(mode, needs_portable(device, mode))?;
                 }
             }
+            // A fill is recorded as tiles only under a mode its coverage
+            // folds into (`DrawBatcher::draw_path`).
+            DrawRun::PathTiles(_) => {}
             gradient => {
                 for (_, span) in segment.gradient_spans(gradient) {
                     check(span.blend, needs_portable(device, span.blend))?;
@@ -1665,7 +1669,7 @@ impl GpuReplay {
                         state = QuadReplayState::default();
                     }
                 }
-                DrawRun::ResidentMesh(range) => {
+                DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
                     if let Some(resident) = resident_meshes {
                         self.replay_resident_meshes(segment, range.clone(), resident, &mut open);
                         state = QuadReplayState::default();

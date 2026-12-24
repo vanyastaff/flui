@@ -1131,6 +1131,18 @@ impl DrawBatcher {
             return;
         }
 
+        // A solid anti-aliased fill is drawn as tiles at one sample, under a
+        // blend mode its coverage folds into (ADR-0511). What the tiles
+        // refuse is drawn from triangles below.
+        if paint.style == PaintStyle::Fill
+            && paint.anti_alias
+            && !paint.blend_mode.is_advanced()
+            && !crate::pipelines::variants::coverage_must_not_fold(paint.blend_mode)
+            && self.draw_fill_as_tiles(target, state, path, paint)
+        {
+            return;
+        }
+
         // Key from path geometry, the paint's tessellation parameters and dash
         // pattern, and the bucketed world scale (so a scale-1 entry is not
         // reused at a larger scale with scale-1 chord density).
@@ -1187,6 +1199,7 @@ impl DrawBatcher {
                             crate::record::command_ir::ResidentMeshBatch {
                                 slot,
                                 generation,
+                                geometry: crate::record::command_ir::PathGeometry::Mesh,
                                 mesh_bounds,
                                 pipeline_key,
                                 scissor: state.current_scissor(),
@@ -1246,6 +1259,72 @@ impl DrawBatcher {
             pipeline_key,
             Self::classify_tessellated_coverage(paint, state),
         );
+    }
+
+    /// Records `path`'s fill as tiles (ADR-0511): one instance of the tiles
+    /// the path cache keeps for the scale of the current transform. `false`
+    /// where the fill is not drawn as tiles, and nothing was recorded.
+    fn draw_fill_as_tiles(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+    ) -> bool {
+        use crate::record::command_ir::{PathGeometry, ResidentMeshBatch, ResidentMeshDraw};
+        let transform = state.current_transform();
+        let linear = [
+            transform.x_axis.x,
+            transform.x_axis.y,
+            transform.y_axis.x,
+            transform.y_axis.y,
+        ];
+        let Some(scale) = crate::record::path_tiles::TileScale::of(linear.map(f64::from)) else {
+            return false;
+        };
+        let Some(tiles) = self.path_cache.tiles(path, scale) else {
+            return false;
+        };
+        // The instance takes tile space to device pixels: the path's
+        // transform over the tile units to a unit of the path.
+        let [m00, m01, m10, m11] = linear.map(|m| (f64::from(m) / scale.units()) as f32);
+        let affine = [m00, m01, m10, m11, transform.w_axis.x, transform.w_axis.y];
+        let Ok(instance_start) = u32::try_from(target.segment.resident_mesh_instances.len()) else {
+            return true;
+        };
+        if !affine.iter().all(|v| v.is_finite()) {
+            return true;
+        }
+        // The coverage is in the colour, so the draw blends whatever the
+        // paint's alpha.
+        let pipeline_key = PipelineKey::with_blend(paint.blend_mode);
+        target.segment.resident_mesh_instances.push(
+            &mut target.segment.budget,
+            ResidentMeshDraw {
+                affine,
+                color: paint.color.to_rgba_f32_array(),
+            },
+        );
+        target.segment.push_resident_mesh_batch(
+            ResidentMeshBatch {
+                slot: tiles.slot,
+                generation: tiles.generation,
+                geometry: PathGeometry::Tiles,
+                mesh_bounds: tiles.bounds,
+                pipeline_key,
+                scissor: state.current_scissor(),
+                clip: state.active_clip(),
+                instance_start,
+                instance_count: 1,
+                single_coverage: crate::device::samples::SingleCoverage::NotNeeded,
+            },
+            state.clip_chain_ref(),
+            None,
+        );
+        if pipeline_key.blend_mode() != BlendMode::SrcOver {
+            target.seal();
+        }
+        true
     }
 
     /// Record a path whose paint carries a gradient shader.

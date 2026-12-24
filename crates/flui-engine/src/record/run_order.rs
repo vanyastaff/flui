@@ -38,7 +38,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 13;
+const KINDS: usize = 14;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -243,6 +243,7 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::CachedImage(_) => 10,
         DrawRun::ExternalImage(_) => 11,
         DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 12,
+        DrawRun::PathTiles(_) => 13,
     }
 }
 
@@ -259,9 +260,10 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         DrawRun::Tess(range) => segment.tess_batches[range.clone()]
             .iter()
             .all(|batch| batch.pipeline_key.blend_mode() == BlendMode::SrcOver),
-        DrawRun::ResidentMesh(range) => segment.resident_mesh_batches[range.clone()]
-            .iter()
-            .all(|batch| batch.pipeline_key.blend_mode() == BlendMode::SrcOver),
+        DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => segment.resident_mesh_batches
+            [range.clone()]
+        .iter()
+        .all(|batch| batch.pipeline_key.blend_mode() == BlendMode::SrcOver),
         DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
             .iter()
             .all(|draw| draw.mode == BlendMode::SrcOver && draw.filter.is_none()),
@@ -618,6 +620,7 @@ mod tests {
             ResidentMeshBatch {
                 slot: RecencyList::new().push_newest(()),
                 generation: GenerationMint::default().next().expect("a fresh mint"),
+                geometry: crate::record::command_ir::PathGeometry::Mesh,
                 mesh_bounds: [0.0, 0.0, 1.0, 1.0],
                 pipeline_key: PipelineKey::with_blend(BlendMode::SrcOver),
                 scissor,

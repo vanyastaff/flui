@@ -445,6 +445,12 @@ impl PipelineSet {
                     let _ =
                         self.resident_shape_pipeline(device, key, Samples::One, PassDepth::None);
                 }
+                // A fill drawn as tiles carries its coverage in its colour,
+                // so it blends whatever its paint (ADR-0511).
+                let tiles = PipelineKey::with_blend(BlendMode::SrcOver);
+                for samples in [Samples::One, Samples::Four] {
+                    let _ = self.path_tile_pipeline(device, tiles, samples, PassDepth::None);
+                }
                 for kind in GradientKind::ALL {
                     self.ensure_gradient(
                         device,
@@ -526,6 +532,7 @@ impl PipelineSet {
         let Self {
             shape_cache,
             resident_shape_cache,
+            path_tile_cache,
             gradients,
             textures,
             fragment_programs,
@@ -566,6 +573,7 @@ impl PipelineSet {
         } = other;
         self.shape_cache.absorb(shape_cache);
         self.resident_shape_cache.absorb(resident_shape_cache);
+        self.path_tile_cache.absorb(path_tile_cache);
         self.gradients.absorb(gradients);
         self.textures.absorb(textures);
         match (self.fragment_programs.as_mut(), fragment_programs) {

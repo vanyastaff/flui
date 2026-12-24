@@ -417,13 +417,37 @@ impl BlendAssembly {
     }
 }
 
-/// Whether a [`PipelineVariants`] cache draws CPU-baked `Vertex` buffers
-/// (slot 0) or GPU-resident path meshes with per-instance transforms and
-/// colours (slot 0 positions, slot 1 `ResidentMeshDraw`, ADR-0466 §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a [`PipelineVariants`] cache draws: CPU-baked `Vertex` buffers
+/// (slot 0), GPU-resident path meshes with per-instance transforms and
+/// colours (slot 0 positions, slot 1 `ResidentMeshDraw`, ADR-0466 §2), or the
+/// tiles of path fills (slot 0 `TileVertex`, slot 1 `ResidentMeshDraw`,
+/// ADR-0511).
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ShapeGeometry {
     Baked,
     Instanced,
+    Tiles {
+        /// The layout of group 3, which binds the sheet of a page's pieces.
+        sheet: wgpu::BindGroupLayout,
+    },
+}
+
+impl ShapeGeometry {
+    const fn shader_label(&self) -> &'static str {
+        match self {
+            Self::Baked => "Shape Shader",
+            Self::Instanced => "Instanced Shape Shader",
+            Self::Tiles { .. } => "Path Tile Shader",
+        }
+    }
+
+    const fn pipeline_label(&self) -> &'static str {
+        match self {
+            Self::Baked => "Specialized Shape Pipeline",
+            Self::Instanced => "Instanced Resident Shape Pipeline",
+            Self::Tiles { .. } => "Path Tile Pipeline",
+        }
+    }
 }
 
 /// The shape pipeline's variants, one per [`PipelineKey`], each created by
@@ -547,6 +571,29 @@ impl PipelineVariants {
         Self::without_pipelines(
             device,
             ShapeGeometry::Instanced,
+            shader_sources,
+            format,
+            viewport_bind_group_layout,
+            clip_bind_group_layout,
+        )
+    }
+
+    /// The cache of the pipelines that draw path fills as tiles (ADR-0511),
+    /// sharing the baked cache's viewport and clip layouts. It holds no
+    /// pipeline: the deferred warm-up builds `SrcOver`, and a frame that
+    /// first draws tiles under another mode builds that one.
+    pub(crate) fn new_tiles(
+        device: &wgpu::Device,
+        shader_sources: CoverageShaderSources,
+        format: wgpu::TextureFormat,
+        viewport_bind_group_layout: wgpu::BindGroupLayout,
+        clip_bind_group_layout: wgpu::BindGroupLayout,
+    ) -> Self {
+        Self::without_pipelines(
+            device,
+            ShapeGeometry::Tiles {
+                sheet: crate::record::path_tiles::pages::TilePages::sheet_layout(device),
+            },
             shader_sources,
             format,
             viewport_bind_group_layout,
@@ -678,6 +725,14 @@ impl PipelineVariants {
         if isolation {
             bind_group_layouts.push(Some(&self.isolation_bind_group_layout));
         }
+        // The isolation mapping is group 2 whatever the geometry; a sheet of
+        // tile pieces is group 3, after a hole where nothing is isolated.
+        if let ShapeGeometry::Tiles { sheet } = &self.geometry {
+            if !isolation {
+                bind_group_layouts.push(None);
+            }
+            bind_group_layouts.push(Some(sheet));
+        }
         // Create layout with viewport bind group
         let layout = gpu
             .device()
@@ -704,30 +759,27 @@ impl PipelineVariants {
             };
             (assembly.wgsl, vec![Some(target)], assembly.constants)
         };
-        let shader = gpu.shader_module(
-            match self.geometry {
-                ShapeGeometry::Baked => "Shape Shader",
-                ShapeGeometry::Instanced => "Instanced Shape Shader",
-            },
-            wgsl,
-        );
+        let shader = gpu.shader_module(self.geometry.shader_label(), wgsl);
 
+        let instances = crate::record::command_ir::ResidentMeshDraw::instance_layout();
         let baked_buffers = [Some(crate::record::vertex::Vertex::layout())];
         let instanced_buffers = [
             Some(crate::record::command_ir::ResidentMeshDraw::position_layout()),
-            Some(crate::record::command_ir::ResidentMeshDraw::instance_layout()),
+            Some(instances.clone()),
+        ];
+        let tile_buffers = [
+            Some(crate::record::path_tiles::TileVertex::layout()),
+            Some(instances),
         ];
         let vertex_buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = match self.geometry {
             ShapeGeometry::Baked => &baked_buffers,
             ShapeGeometry::Instanced => &instanced_buffers,
+            ShapeGeometry::Tiles { .. } => &tile_buffers,
         };
 
         // Create specialized pipeline
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(match self.geometry {
-                ShapeGeometry::Baked => "Specialized Shape Pipeline",
-                ShapeGeometry::Instanced => "Instanced Resident Shape Pipeline",
-            }),
+            label: Some(self.geometry.pipeline_label()),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,

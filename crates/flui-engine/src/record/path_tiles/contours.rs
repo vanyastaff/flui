@@ -5,7 +5,7 @@ use flui_foundation::geometry::Point;
 use flui_painting::paint::{Path, PathCommand};
 use glam::{DVec2, dvec2};
 
-use super::{MAX_HALF_BOX, TileEdge, TileRefusal};
+use super::{TileEdge, TileRefusal};
 
 /// How far an edge may lie from the curve it stands for, in tile units,
 /// before a path is stretched: a tile unit is at most two device pixels there,
@@ -24,7 +24,7 @@ const MAX_EDGES: usize = 1 << 18;
 ///
 /// Tile space is the path's space times a power of two, the largest at which
 /// a device pixel is no wider than a tile unit along either axis of the path:
-/// a pixel's box then stays within [`MAX_HALF_BOX`] of its centre and so
+/// a pixel's box then stays within [`MAX_HALF_BOX`](super::MAX_HALF_BOX) of its centre and so
 /// inside the reach of the tile that holds the centre. A path drawn at any
 /// transform of one scale has one set of tiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,7 +89,8 @@ impl TileScale {
         let [a, b, c, d] = m;
         let det = (a * d - c * b).abs();
         let units = self.units();
-        [d.hypot(c), b.hypot(a)].map(|reach| ((0.5 * units * reach / det) as f32).min(MAX_HALF_BOX))
+        [d.hypot(c), b.hypot(a)]
+            .map(|reach| ((0.5 * units * reach / det) as f32).min(super::MAX_HALF_BOX))
     }
 }
 

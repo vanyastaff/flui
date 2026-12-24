@@ -929,24 +929,34 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&self.device, &mut self.resources.memory);
         encoder.count_uploaded_bytes(resident_uploaded);
-        let result = encoder.with_debug_group("FLUI Frame", |encoder| {
-            self.replay.submit(
-                &mut items,
-                &partial_rects,
-                &mut self.segment_pool,
-                self.size,
-                self.surface_format,
-                &self.device,
-                &self.queue,
-                self.pipelines.current_mut(),
-                &mut self.resources,
-                &mut self.replay_resources,
-                &self.glyph_atlas,
-                &self.batcher.path_cache,
-                encoder,
-                target,
-                initial_load,
-            )
+        // The pages of the fills recorded as tiles (ADR-0511). The ledger
+        // may refuse a new page, and with it the frame.
+        let tiles_uploaded = self.batcher.path_cache.prepare_tiles(
+            &self.device,
+            &self.queue,
+            &mut self.resources.memory,
+        );
+        let result = tiles_uploaded.and_then(|uploaded| {
+            encoder.count_uploaded_bytes(uploaded);
+            encoder.with_debug_group("FLUI Frame", |encoder| {
+                self.replay.submit(
+                    &mut items,
+                    &partial_rects,
+                    &mut self.segment_pool,
+                    self.size,
+                    self.surface_format,
+                    &self.device,
+                    &self.queue,
+                    self.pipelines.current_mut(),
+                    &mut self.resources,
+                    &mut self.replay_resources,
+                    &self.glyph_atlas,
+                    &self.batcher.path_cache,
+                    encoder,
+                    target,
+                    initial_load,
+                )
+            })
         });
         // Flush staged uniform writes and unmap active StagingBelt chunks
         // before returning control to the submitter.

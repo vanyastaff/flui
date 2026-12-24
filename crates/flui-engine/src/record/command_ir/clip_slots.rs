@@ -42,9 +42,10 @@ impl DrawSegment {
             DrawRun::Tess(range) => self.tess_batches[range.clone()]
                 .iter()
                 .all(|batch| holds(&batch.clip)),
-            DrawRun::ResidentMesh(range) => self.resident_mesh_batches[range.clone()]
-                .iter()
-                .all(|batch| holds(&batch.clip)),
+            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => self.resident_mesh_batches
+                [range.clone()]
+            .iter()
+            .all(|batch| holds(&batch.clip)),
             DrawRun::CachedImage(range) => self.cached_images[range.clone()]
                 .iter()
                 .all(|draw| draw.instance.clip_and_read[0] != 0),
