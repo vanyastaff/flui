@@ -861,6 +861,73 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
     }
 }
 
+/// A rounded clip cuts a draw of each kind the pass that tests depth has a
+/// pipeline for, over the opaque page that lets the segment take that pass: the
+/// page shows in the corner of the card, and the card beside it. A gradient, a
+/// circle and a shadow have no pipeline there that reads a slot, so they keep the
+/// segment out of it.
+///
+/// Red-check: with a gradient admitted under a slot (`is_compact_run`) or a
+/// circle that names one (`is_compact_circle`), its card keeps its corners.
+#[test]
+fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{
+        BlurSigma, BoxShadowSide,
+        paint::{Shader, TileMode},
+    };
+
+    const SIZE: u32 = 64;
+    let mut stage = Stage::new((SIZE, SIZE));
+    let card = Rect::from_ltrb(8.0, 8.0, 56.0, 56.0);
+    let red = Paint::fill(Color::RED);
+    let kinds: [(&str, &dyn Fn(&mut FramePainter)); 5] = [
+        ("a rectangle", &|painter| painter.draw_rect(card, &red)),
+        ("a rounded box", &|painter| {
+            painter.draw_rrect(RRect::from_rect_circular(card, 1.0), &red);
+        }),
+        ("a circle", &|painter| {
+            painter.draw_circle(Point::new(32.0, 32.0), 40.0, &red);
+        }),
+        ("a gradient", &|painter| {
+            let across = Shader::linear_gradient(
+                Offset::new(8.0, 0.0),
+                Offset::new(56.0, 0.0),
+                vec![Color::RED, Color::RED],
+                None,
+                TileMode::Clamp,
+            );
+            painter.draw_rect(card, &red.clone().with_shader(across));
+        }),
+        ("a shadow", &|painter| {
+            painter.draw_box_shadow(
+                RRect::from_rect_circular(card.inflate(8.0, 8.0), 0.0),
+                BoxShadowSide::Outer,
+                Offset::ZERO,
+                BlurSigma::try_new(0.5).expect("half a pixel"),
+                Color::RED,
+            );
+        }),
+    ];
+    for (kind, draw) in kinds {
+        let rendered = stage
+            .frame(|painter| {
+                painter.draw_rect(
+                    Rect::from_ltrb(0.0, 0.0, 64.0, 64.0),
+                    &Paint::fill(Color::WHITE),
+                );
+                painter.save();
+                painter.clip_rrect(RRect::from_rect_circular(card, 24.0), Clip::AntiAlias);
+                draw(painter);
+                painter.restore();
+            })
+            .expect("a card fits a frame");
+        let at = |x: usize, y: usize| rendered.pixels.as_chunks::<4>().0[y * SIZE as usize + x];
+        assert_eq!(at(10, 10), [255; 4], "{kind} is cut at its corner");
+        assert_eq!(at(32, 32), [255, 0, 0, 255], "{kind} is drawn");
+    }
+}
+
 /// A large fill without a rounded clip takes the pipeline whose shader holds
 /// none, beside a clipped card of its segment, in the ordered pass and in the
 /// one that tests depth: the code of a clip slows a fill down even where it cuts

@@ -488,6 +488,27 @@ mod tests {
         assert!(saved > 5_000, "only {saved} runs of 10 240 were joined");
     }
 
+    /// A kind that is painted over another draws once, after it: the last run of
+    /// the kind goes on to the later one, and no empty run is left where it was.
+    /// It stays where it is when a draw between them covers it.
+    ///
+    /// Red-check: with the last run kept in place, the circles are two runs; with
+    /// the run it leaves behind kept, there are three.
+    #[test]
+    fn a_run_goes_on_to_the_next_of_its_kind() {
+        let over = Draw::Circle([48, 0, 8, 8]);
+        for (glyph, order) in [
+            (Draw::Glyph([40, 0, 32, 32]), vec![1, 0, 2]),
+            (Draw::Glyph([0, 0, 64, 32]), vec![0, 1, 2]),
+        ] {
+            let draws = [Draw::Circle([0, 0, 8, 8]), glyph, over];
+            let segment = joined(&draws, |_| None);
+            assert_eq!(drawn(&segment, &draws), order, "{glyph:?}");
+            let moves = order[0] == 1;
+            assert_eq!(segment.runs.len(), if moves { 2 } else { 3 }, "{glyph:?}");
+        }
+    }
+
     /// The part of a draw its scissor cuts away meets nothing.
     #[test]
     fn a_scissor_bounds_what_a_draw_meets() {

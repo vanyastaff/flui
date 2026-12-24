@@ -356,7 +356,6 @@ fn is_compact_run(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bool 
     if clip == ClipForm::Mask {
         return false;
     }
-    let slots = clip == ClipForm::Slot;
     match run {
         DrawRun::Rect(range) => segment.rect_batch.instances[range.clone()]
             .iter()
@@ -364,13 +363,11 @@ fn is_compact_run(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bool 
         DrawRun::Glyph(range) => segment.glyph_batch.instances[range.clone()]
             .iter()
             .all(is_compact_glyph),
-        DrawRun::Circle(range) => {
-            !slots
-                && segment.circle_batch.instances[range.clone()]
-                    .iter()
-                    .all(is_compact_circle)
-        }
-        DrawRun::Shadow(_) | DrawRun::LinearGradient(_) => !slots,
+        // One that names a slot is not compact.
+        DrawRun::Circle(range) => segment.circle_batch.instances[range.clone()]
+            .iter()
+            .all(is_compact_circle),
+        DrawRun::Shadow(_) | DrawRun::LinearGradient(_) => clip != ClipForm::Slot,
         _ => false,
     }
 }

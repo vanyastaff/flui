@@ -24,7 +24,7 @@ pass worked out an order of its own: one batch a family, in a topological order 
 of runs, or when a circle, a gradient or a shadow had a scissor, since their compact instances hold
 none. A refused segment drew run by run, for nobody had joined it.
 
-A viewport clips every row of a list, so the everyday case was the refused one. Draws of a warm
+A viewport clips every row of a list, so the everyday case was a refused one. Draws of a warm
 frame of 1280x720:
 
 | Page | No clip | In a viewport |
@@ -32,7 +32,10 @@ frame of 1280x720:
 | 24 cards: shadow, box, title | 4 | 73 |
 | 24 cards: box, circle, title | 4 | 73 |
 | 24 cards: box, gradient, title | 4 | 73 |
-| 40 rows: box, circle, title | 4 | 121 |
+| 40 rows a pixel apart: box, circle, title | 120 | 121 |
+
+The rows a pixel apart were refused without a clip too: each box was compared with a fringe of a
+pixel around it, which met the title of the row above.
 
 How does a segment come to few draws in whichever pass draws it?
 
@@ -96,7 +99,7 @@ more than their pixels then. The opaque rectangles of the early-Z pass are in ne
 
 ### Consequences
 
-- Good, because each page of the table takes 4 draws in a viewport too.
+- Good, because each page of the table takes 4 draws, in a viewport and out of it.
 - Good, because the topological order, its bound of runs and its scan are gone, and with them the
   segments early-Z refused for their overlaps: they draw in as many calls as their overlaps ask for.
 - Good, because the CPU work of a frame falls with the draws it no longer encodes: by 14 to 19% of
