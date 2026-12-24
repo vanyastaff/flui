@@ -2271,6 +2271,16 @@ fn the_apps_trail_is_read_without_a_turn_of_the_owner() {
     let last = &last.expect("entries")["id"];
     let after = trail(&mut session, 4, json!({ "since": last }));
     assert_eq!(after["entries"], json!([]), "{after}");
+    let of_it = trail(&mut session, 6, json!({ "window": window }));
+    assert_eq!(of_it["entries"], read["entries"], "{of_it}");
+    // What ran in no window may have led to a frame of any.
+    let other = window.replacen('w', "w1", 1);
+    let of_another = trail(&mut session, 7, json!({ "window": other }));
+    let entries = of_another["entries"].as_array().expect("entries");
+    assert!(
+        entries.iter().all(|entry| entry["window"].is_null()),
+        "{of_another}"
+    );
     let one = trail(&mut session, 5, json!({ "max_entries": 0 }));
     assert_eq!(one["entries"], json!([]), "{one}");
     assert!(one["omitted"].as_u64() > Some(0), "{one}");

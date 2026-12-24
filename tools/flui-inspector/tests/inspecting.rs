@@ -633,7 +633,9 @@ fn a_frame_of_one_window_is_none_of_another() {
     let_come(&mut t);
     t.expect(&frames(), gone());
 
-    // The rows of its gestures name it by a number that is not the first window's.
+    // The rows of its gestures name it by a number that is not the first window's, which goes on
+    // beside it.
+    app.click_caption();
     app.click(aside);
     eventually(&mut t, &row("Text  \"Clicked\""), exists);
     let_come(&mut t);
@@ -644,6 +646,7 @@ fn a_frame_of_one_window_is_none_of_another() {
     }
     t.expect(&line("handler: AsideState::build"), exists());
     t.expect(&line("handler: Caption"), gone());
+    t.expect(&line("Drag"), gone());
     t.finish();
 }
 
