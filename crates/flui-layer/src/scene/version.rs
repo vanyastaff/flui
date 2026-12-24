@@ -196,7 +196,8 @@ pub struct SubtreeBounds {
     /// How far a blur in it reaches, in units of the space: past `bounds` where a
     /// map above scales its axes apart.
     pub spread: f64,
-    /// How far the filters in it spread it on the surface, in device pixels.
+    /// The device pixels its filters and moving translations add to it on the surface, past what
+    /// `bounds` holds of a filter's lengths.
     pub kernel: f64,
 }
 

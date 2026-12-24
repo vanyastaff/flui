@@ -64,17 +64,15 @@ function lowers a filter to device passes for both paths, `record::filter_chain:
 ```rust
 pub(crate) fn lower<A: smallvec::Array<Item = ImageFilterPass>>(
     filter: &ImageFilter,
-    lengths: glam::DMat2, // the map of the filter's lengths to device pixels
-    matrix: &[f64; 16],   // the filter's space to device pixels
+    matrix: &[f64; 16], // the filter's space to device pixels
     out: &mut SmallVec<A>,
-) -> Result<(), filter_chain::Refusal>;
+) -> Result<DrawnKernels, filter_chain::Refusal>;
 ```
 
-- **The lengths map.** A backdrop's lengths are its layer's, so its base map is its transform's
-  linear part. A layer filter's lengths are device pixels until ADR-0447 §5 is built, so its
-  base is the identity. Each `Transform` leaf composes its content map onto the lengths of the
-  leaves after it, in the order the leaves run, on both paths: a blur of 4 after a 2x magnifier
-  is 8 device pixels, and so is a dilation of 4.
+- **The lengths map.** A filter's lengths are its layer's on both paths (ADR-0447 §5), so the map of
+  its lengths starts as the linear part of `matrix`. Each `Transform` leaf composes its content map
+  onto the lengths of the leaves after it, in the order the leaves run, on both paths: a blur of 4
+  after a 2x magnifier is 8 device pixels, and so is a dilation of 4.
 - **A stated length** is a `FilterLength`, finite and not negative by construction (ADR-0447 §8). No
   length is refused: a device length past the greatest a pass draws is that greatest
   (`BlurAxis::MAX_SIGMA`, `MAX_MORPHOLOGY_RADIUS`), and one too small for an `f32` is zero.
@@ -154,7 +152,7 @@ same composition gives it.
 - `a_blur_after_a_rotating_transform_step_is_drawn_by_the_kernel_that_bounds_it`,
   `a_morphology_under_a_turn_draws_the_box_around_it`,
   `a_kernel_under_a_shear_is_drawn_by_the_kernel_that_bounds_it`,
-  `a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it` and
+  `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it` and
   `quarter_turn_backdrops_match_baked_axes` hold §1's kernel rule;
   `a_backdrop_compose_past_the_step_limit_is_refused_before_planning` and
   `a_chain_past_its_bounds_is_refused` its limits;

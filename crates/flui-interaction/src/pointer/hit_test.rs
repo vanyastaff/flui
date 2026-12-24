@@ -4,10 +4,6 @@
 //!
 //! - **`HitTestResult`** - Base result with transform stack
 //! - **`HitTestEntry`** - Single hit entry with transform
-//!
-//! Protocol-specific types (`BoxHitTestResult`, `SliverHitTestResult`) are
-//! defined in the `flui_rendering` crate, next to the render protocols they
-//! serve.
 
 use smallvec::SmallVec;
 

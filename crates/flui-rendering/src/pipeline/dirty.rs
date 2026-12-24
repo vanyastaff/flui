@@ -104,13 +104,6 @@ impl DirtySet {
         self.vec.is_empty()
     }
 
-    /// Sorts the vector by depth (shallow-first).
-    #[inline]
-    pub fn sort_shallow_first(&mut self) {
-        self.vec.sort_unstable_by_key(|n| n.depth);
-        self.index.reindex(self.vec.iter().map(|n| n.id));
-    }
-
     /// Sorts the vector by depth (deep-first).
     #[inline]
     pub fn sort_deep_first(&mut self) {

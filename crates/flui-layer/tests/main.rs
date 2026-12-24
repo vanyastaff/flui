@@ -19,6 +19,8 @@ mod clipped_ink;
 mod external_surface;
 #[path = "filter_closure.rs"]
 mod filter_closure;
+#[path = "filter_damage.rs"]
+mod filter_damage;
 #[path = "follower.rs"]
 mod follower;
 #[path = "inspect.rs"]
@@ -492,12 +494,12 @@ fn scene_patch_damage() {
                 d::a_deep_effect_chain_applies_without_recursion,
             ),
             (
-                "a_clip_over_a_shrunk_filter_keeps_its_device_kernel",
-                d::a_clip_over_a_shrunk_filter_keeps_its_device_kernel,
+                "a_clip_over_a_shrunk_filter_keeps_its_kernel",
+                d::a_clip_over_a_shrunk_filter_keeps_its_kernel,
             ),
             (
-                "a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel",
-                d::a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel,
+                "a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel",
+                d::a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel,
             ),
             (
                 "filter_inputs_are_read_once_the_damage_reaches_them",
@@ -572,8 +574,8 @@ fn scene_patch_damage() {
                 d::a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both,
             ),
             (
-                "a_filter_under_a_shrinking_ancestor_damages_its_device_kernel",
-                d::a_filter_under_a_shrinking_ancestor_damages_its_device_kernel,
+                "a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel",
+                d::a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel,
             ),
         ],
     );
@@ -619,6 +621,42 @@ fn pending_log_contract() {
             (
                 "a_recreated_surface_of_the_same_size_draws_in_full",
                 p::a_recreated_surface_of_the_same_size_draws_in_full,
+            ),
+        ],
+    );
+}
+
+/// A foreground filter is damaged by the kernel its lengths draw under the maps above it, and by
+/// its clips alone where nothing else bounds what it draws.
+#[test]
+fn filter_damage_contract() {
+    use filter_damage as f;
+    run_rows(
+        "filter_damage",
+        &[
+            (
+                "a_stored_bound_covers_a_blur_under_any_map_above_it",
+                f::a_stored_bound_covers_a_blur_under_any_map_above_it,
+            ),
+            (
+                "a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_turn",
+                f::a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_turn,
+            ),
+            (
+                "a_tiled_blurs_footprint_is_what_its_clips_allow",
+                f::a_tiled_blurs_footprint_is_what_its_clips_allow,
+            ),
+            (
+                "damage_beside_a_clipped_tint_stays_partial",
+                f::damage_beside_a_clipped_tint_stays_partial,
+            ),
+            (
+                "damage_beside_a_clipped_tiled_blur_stays_partial",
+                f::damage_beside_a_clipped_tiled_blur_stays_partial,
+            ),
+            (
+                "damage_that_meets_a_tiled_blur_takes_its_clips",
+                f::damage_that_meets_a_tiled_blur_takes_its_clips,
             ),
         ],
     );

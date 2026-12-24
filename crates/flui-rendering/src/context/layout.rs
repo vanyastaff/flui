@@ -1,15 +1,4 @@
-//! Rich LayoutContext with ergonomic API for layout operations.
-//!
-//! This module provides `LayoutContext`, a high-level wrapper around a protocol's
-//! typed layout context that offers ergonomic APIs for common layout patterns.
-//!
-//! # Features
-//!
-//! - **Constraint Helpers**: Easy access to min/max sizes, tight/loose
-//!   constraints
-//! - **Child Layout**: Simplified child layout and positioning
-//! - **Intrinsic Sizing**: Helper methods for intrinsic dimension queries
-//! - **Debugging**: Layout debugging and visualization helpers
+//! [`LayoutContext`]: what a render object lays out through.
 //!
 //! # Example
 //!
@@ -50,13 +39,17 @@
 //! # }
 //! ```
 
+use std::marker::PhantomData;
+
 use flui_foundation::Arity;
 use flui_foundation::geometry::{Offset, Size};
 
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
     parent_data::ParentData,
-    protocol::{ChildLayout, LayoutContextApi, Protocol},
+    protocol::{
+        BoxChildSize, BoxProtocol, ChildLayout, ErasedLayoutContext, Protocol, SliverProtocol,
+    },
     storage::IntrinsicDimension,
 };
 
@@ -64,30 +57,44 @@ use crate::{
 // LAYOUT CONTEXT
 // ============================================================================
 
-/// Rich layout context with ergonomic API for common layout patterns.
+/// What a render object lays out through: the constraints it was given, its children, and the
+/// questions its protocol lets it ask of them.
 ///
-/// This context wraps the protocol's typed layout context ([`Protocol::LayoutContext`]) and provides:
-/// - Constraint manipulation helpers
-/// - Child layout and positioning utilities
-/// - Debugging aids
+/// It is one borrow of the layout walk's own answers ([`Protocol::ErasedLayoutContext`]) with the
+/// arity and the parent data type of the node, which the walk cannot name.
 pub struct LayoutContext<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> {
-    /// The protocol's typed layout context.
-    inner: P::LayoutContext<'ctx, A, PD>,
+    /// Kept beside the walk so that [`Self::constraints`] lends them.
+    constraints: P::Constraints,
+    // Protocol-layout-erasure: sanctioned erased layout-context boundary
+    walk: &'ctx mut P::ErasedLayoutContext<'ctx>,
+    _node: PhantomData<(A, PD)>,
 }
 
 impl<P: Protocol, A: Arity, PD: ParentData + Default> std::fmt::Debug
     for LayoutContext<'_, P, A, PD>
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `inner` is the protocol's typed context (may hold live driver callbacks).
-        f.debug_struct("LayoutContext").finish_non_exhaustive()
+        // The walk holds live callbacks; report the constraints alone.
+        f.debug_struct("LayoutContext")
+            .field("constraints", &self.constraints)
+            .finish_non_exhaustive()
     }
 }
 
 impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, P, A, PD> {
-    /// Creates a new layout context wrapping the protocol's typed context.
-    pub fn new(inner: P::LayoutContext<'ctx, A, PD>) -> Self {
-        Self { inner }
+    /// The typed view of `walk` for a node of arity `A` whose children carry `PD`.
+    pub(crate) fn from_erased(walk: &'ctx mut P::ErasedLayoutContext<'ctx>) -> Self {
+        debug_assert!(
+            walk.parent_data_type_id()
+                .is_none_or(|held| held == std::any::TypeId::of::<PD>()),
+            "LayoutContext::from_erased: the children hold parent data of another type than {}",
+            std::any::type_name::<PD>(),
+        );
+        Self {
+            constraints: walk.constraints(),
+            walk,
+            _node: PhantomData,
+        }
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -96,7 +103,7 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
 
     /// Gets the layout constraints from parent.
     pub fn constraints(&self) -> &P::Constraints {
-        self.inner.constraints()
+        &self.constraints
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -105,12 +112,17 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
 
     /// Gets the number of children.
     pub fn child_count(&self) -> usize {
-        self.inner.child_count()
+        self.walk.child_count()
     }
 
     /// Checks if there are any children.
     pub fn has_children(&self) -> bool {
-        self.inner.child_count() > 0
+        self.child_count() > 0
+    }
+
+    /// Iterates over all children indices.
+    pub fn children(&self) -> impl Iterator<Item = usize> {
+        0..self.child_count()
     }
 
     /// Layouts a child with given constraints.
@@ -119,76 +131,48 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
         index: usize,
         constraints: P::Constraints,
     ) -> crate::error::RenderResult<P::Geometry> {
-        self.inner.layout_child(index, constraints)
+        self.walk.layout_child(index, constraints)
     }
 
     /// Positions a child at the given offset.
     pub fn position_child(&mut self, index: usize, offset: Offset) {
-        self.inner.position_child(index, offset);
+        self.walk.position_child(index, offset);
     }
 
-    /// Gets a child's current geometry (after layout).
+    /// The geometry this pass laid child `index` out at: `None` for an index out of range and for
+    /// a child the pass has not laid out yet.
     pub fn child_geometry(&self, index: usize) -> Option<&P::Geometry> {
-        self.inner.child_geometry(index)
+        self.walk.child_geometry(index)
     }
 
     /// Gets a child's parent data.
     pub fn child_parent_data(&self, index: usize) -> Option<&PD> {
-        self.inner.child_parent_data(index)
+        self.walk
+            .child_parent_data_dyn(index)
+            .and_then(|data| data.downcast_ref::<PD>())
     }
 
     /// Gets mutable reference to child's parent data.
     pub fn child_parent_data_mut(&mut self, index: usize) -> Option<&mut PD> {
-        self.inner.child_parent_data_mut(index)
+        self.walk
+            .child_parent_data_dyn_or_insert(index, &|| Box::new(PD::default()))
+            .and_then(|data| data.downcast_mut::<PD>())
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // ITERATION HELPERS
+    // WHAT A PASS LEAVES FOR ITS ANCESTORS
     // ════════════════════════════════════════════════════════════════════════
 
-    /// Iterates over all children indices.
-    pub fn children(&self) -> impl Iterator<Item = usize> {
-        0..self.child_count()
-    }
-
-    // ════════════════════════════════════════════════════════════════════════
-    // INNER ACCESS
-    // ════════════════════════════════════════════════════════════════════════
-
-    /// Gets the underlying context for advanced operations.
-    pub fn inner(&self) -> &P::LayoutContext<'ctx, A, PD> {
-        &self.inner
-    }
-
-    /// Gets mutable access to the underlying context.
-    pub fn inner_mut(&mut self) -> &mut P::LayoutContext<'ctx, A, PD> {
-        &mut self.inner
-    }
-}
-
-// ============================================================================
-// BOX-SPECIFIC EXTENSIONS
-// ============================================================================
-
-use crate::protocol::{BoxProtocol, SliverProtocol};
-
-impl<'ctx, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, BoxProtocol, A, PD>
-where
-    <BoxProtocol as Protocol>::LayoutContext<'ctx, A, PD>:
-        LayoutContextApi<'ctx, BoxProtocol, A, PD>,
-{
-    /// Whether a descendant's layout was degraded during this node's pass —
+    /// Whether a descendant's layout was degraded during this node's pass:
     /// a layout that failed and handed its caller a stand-in, or a poisoned
-    /// node that served one — at any depth.
+    /// node that served one, at any depth.
     ///
     /// A parent that must not act on a stand-in asks before it commits: the
     /// viewports publish no scroll dimensions from a degraded pass, so a
-    /// broken child cannot move the user's scroll offset. Contexts the
-    /// production walk did not build (direct and test contexts) answer
-    /// `false`.
+    /// broken child cannot move the user's scroll offset.
     #[must_use]
     pub fn descendant_layout_degraded(&self) -> bool {
-        crate::protocol::ErasedBoxLayoutContext::descendant_layout_degraded(&self.inner)
+        self.walk.descendant_layout_degraded()
     }
 
     /// Marks this node's layout pass as provisional (for example, a layout
@@ -197,27 +181,30 @@ where
     /// the real child is laid out.
     #[inline]
     pub fn note_provisional_layout(&mut self) {
-        crate::protocol::ErasedBoxLayoutContext::note_provisional_layout(&mut self.inner);
+        self.walk.note_provisional_layout();
     }
 
     /// Whether a descendant (or this node) marked its layout provisional during
     /// this node's pass.
     #[must_use]
     pub fn descendant_layout_provisional(&self) -> bool {
-        crate::protocol::ErasedBoxLayoutContext::descendant_layout_provisional(&self.inner)
+        self.walk.descendant_layout_provisional()
     }
+}
 
+// ============================================================================
+// BOX-SPECIFIC EXTENSIONS
+// ============================================================================
+
+impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, BoxProtocol, A, PD> {
     /// The presentation's device pixel ratio, for a border or stroke width
     /// this node resolves in layout (ADR-0425 §5), so the inset it lays a
     /// child out at and the band it paints are one number. Reading it records
     /// the node: a change of ratio lays the node out again and drops the dry
-    /// layouts and intrinsics cached from the read. A context the production
-    /// walk did not build answers [`DevicePixelRatio::ONE`].
-    ///
-    /// [`DevicePixelRatio::ONE`]: flui_foundation::geometry::DevicePixelRatio::ONE
+    /// layouts and intrinsics cached from the read.
     #[must_use]
     pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
-        crate::protocol::ErasedBoxLayoutContext::device_pixel_ratio(&self.inner)
+        self.walk.device_pixel_ratio()
     }
 
     /// Drops cached dry-layout and dry-baseline answers on this node and its
@@ -228,7 +215,7 @@ where
     /// layout is not served with the replaced state.
     #[inline]
     pub fn invalidate_dry_cache(&mut self) {
-        crate::protocol::ErasedBoxLayoutContext::invalidate_dry_cache(&mut self.inner);
+        self.walk.invalidate_dry_cache();
     }
 
     /// The text context to measure with: the UI runtime's, lent through the
@@ -243,7 +230,7 @@ where
     /// Returns [`crate::error::RenderError::TextContextBusy`] when an
     /// independently held loan already uses the runtime's shared resource.
     pub fn text(&mut self) -> crate::error::RenderResult<crate::TextContextMut<'_>> {
-        self.inner.text()
+        self.walk.text()
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -253,74 +240,74 @@ where
     /// Gets the minimum width constraint.
     #[must_use]
     pub fn min_width(&self) -> f64 {
-        self.inner.constraints().min_width
+        self.constraints.min_width
     }
 
     /// Gets the maximum width constraint.
     #[must_use]
     pub fn max_width(&self) -> f64 {
-        self.inner.constraints().max_width
+        self.constraints.max_width
     }
 
     /// Gets the minimum height constraint.
     #[must_use]
     pub fn min_height(&self) -> f64 {
-        self.inner.constraints().min_height
+        self.constraints.min_height
     }
 
     /// Gets the maximum height constraint.
     #[must_use]
     pub fn max_height(&self) -> f64 {
-        self.inner.constraints().max_height
+        self.constraints.max_height
     }
 
     /// Returns loosened constraints (min set to 0).
     #[must_use]
     pub fn loosen(&self) -> BoxConstraints {
-        self.inner.constraints().loosen()
+        self.constraints.loosen()
     }
 
     /// Returns tightened constraints (min set to max for both dimensions).
     #[must_use]
     pub fn tighten(&self) -> BoxConstraints {
-        let c = self.inner.constraints();
+        let c = self.constraints;
         c.tighten(Some(c.max_width), Some(c.max_height))
     }
 
     /// Returns the smallest valid size.
     #[must_use]
     pub fn smallest(&self) -> Size {
-        self.inner.constraints().smallest()
+        self.constraints.smallest()
     }
 
     /// Returns the largest valid size.
     #[must_use]
     pub fn biggest(&self) -> Size {
-        self.inner.constraints().biggest()
+        self.constraints.biggest()
     }
 
     /// Checks if constraints are tight (exact size required).
     #[must_use]
     pub fn is_tight(&self) -> bool {
-        self.inner.constraints().is_tight()
+        self.constraints.is_tight()
     }
 
     /// Constrains a size to these constraints.
     #[must_use]
     pub fn constrain(&self, size: Size) -> Size {
-        self.inner.constraints().constrain(size)
+        self.constraints.constrain(size)
     }
 
     /// Constrains only width.
     #[must_use]
     pub fn constrain_width(&self, width: f64) -> f64 {
-        self.inner.constraints().constrain_width(width)
+        self.constraints.constrain_width(width)
     }
 
     /// Constrains only height.
     #[must_use]
     pub fn constrain_height(&self, height: f64) -> f64 {
-        self.inner.constraints().constrain_height(height)
+        self.constraints.constrain_height(height)
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -330,8 +317,8 @@ where
     /// Layouts a single child with parent's constraints and returns size.
     pub fn layout_single_child(&mut self) -> crate::error::RenderResult<Size> {
         if self.child_count() > 0 {
-            let constraints = *self.inner.constraints();
-            self.inner.layout_child(0, constraints)
+            let constraints = self.constraints;
+            self.walk.layout_child(0, constraints)
         } else {
             Ok(Size::ZERO)
         }
@@ -341,7 +328,7 @@ where
     pub fn layout_single_child_loose(&mut self) -> crate::error::RenderResult<Size> {
         if self.child_count() > 0 {
             let constraints = self.loosen();
-            self.inner.layout_child(0, constraints)
+            self.walk.layout_child(0, constraints)
         } else {
             Ok(Size::ZERO)
         }
@@ -350,46 +337,18 @@ where
     /// Positions the single child at origin.
     pub fn position_single_child_at_origin(&mut self) {
         if self.child_count() > 0 {
-            self.inner.position_child(0, Offset::ZERO);
+            self.walk.position_child(0, Offset::ZERO);
         }
     }
-}
 
-// ============================================================================
-// BOX CROSS-PROTOCOL EXTENSIONS
-// ============================================================================
-//
-// Separate impl block so the `ErasedBoxLayoutContext` bound does not pollute
-// the shared-method-name impl above (which would cause E0034 ambiguity
-// between `ErasedBoxLayoutContext::constraints` and
-// `LayoutContextApi::constraints`).
-
-impl<'ctx, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, BoxProtocol, A, PD>
-where
-    <BoxProtocol as Protocol>::LayoutContext<'ctx, A, PD>: crate::protocol::ErasedBoxLayoutContext,
-{
     /// Lays out a **sliver** child at `index` with the given
     /// [`SliverConstraints`] and returns its [`SliverGeometry`].
-    ///
-    /// Delegates to
-    /// [`crate::protocol::ErasedBoxLayoutContext::layout_sliver_child`]
-    /// on the underlying context. In Direct-storage contexts (leaf-only
-    /// layout, unit tests without a pipeline-wired sliver callback) the
-    /// underlying impl returns [`SliverGeometry::ZERO`]. In the production
-    /// pipeline-driven Proxy context the call drives
-    /// `layout_sliver_subtree_borrowed` on the pre-acquired sliver-child slot.
-    ///
-    /// `RenderViewport::perform_layout` is the primary consumer.
     pub fn layout_sliver_child(
         &mut self,
         index: usize,
         constraints: SliverConstraints,
     ) -> crate::error::RenderResult<SliverGeometry> {
-        crate::protocol::ErasedBoxLayoutContext::layout_sliver_child(
-            &mut self.inner,
-            index,
-            constraints,
-        )
+        self.walk.layout_sliver_child(index, constraints)
     }
 
     /// The constraints and geometry of sliver child `index`'s last layout,
@@ -401,7 +360,7 @@ where
         &self,
         index: usize,
     ) -> Option<(SliverConstraints, SliverGeometry)> {
-        crate::protocol::ErasedBoxLayoutContext::settled_sliver_child(&self.inner, index)
+        self.walk.settled_sliver_child(index)
     }
 
     /// Distance from the top of child `index` to its first baseline of
@@ -411,20 +370,12 @@ where
         index: usize,
         baseline: crate::traits::TextBaseline,
     ) -> crate::error::RenderResult<Option<f64>> {
-        crate::protocol::ErasedBoxLayoutContext::child_distance_to_actual_baseline(
-            &self.inner,
-            index,
-            baseline,
-        )
+        self.walk.child_distance_to_actual_baseline(index, baseline)
     }
 
     /// Queries a child's intrinsic dimension from within `perform_layout`.
     ///
-    /// On the production pipeline path the call is routed through
-    /// `box_intrinsic_query_borrowed` (the same pre-acquired subtree pool used
-    /// by the Sliver→Box intrinsic path).  On Direct-storage / test contexts
-    /// where no callback is wired, returns `0.0` — the same conservative
-    /// fallback as `layout_child` returning `Size::ZERO`.
+    /// The child answers from its own cache where it has the answer.
     ///
     /// Used by `RenderIntrinsicWidth` / `RenderIntrinsicHeight` to measure the
     /// child's preferred extent before committing to a layout size.
@@ -434,16 +385,11 @@ where
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64> {
-        crate::protocol::ErasedBoxLayoutContext::child_intrinsic(
-            &mut self.inner,
-            index,
-            dimension,
-            extent,
-        )
+        self.walk.child_intrinsic(index, dimension, extent)
     }
 
     /// Convenience: maximum intrinsic width of child `index` for the given
-    /// `height` extent.  Returns `0.0` when the intrinsics callback is not wired.
+    /// `height` extent.  Returns `0.0` where there is no such child.
     pub fn child_max_intrinsic_width(
         &mut self,
         index: usize,
@@ -453,7 +399,7 @@ where
     }
 
     /// Convenience: minimum intrinsic width of child `index` for the given
-    /// `height` extent.  Returns `0.0` when the intrinsics callback is not wired.
+    /// `height` extent.  Returns `0.0` where there is no such child.
     pub fn child_min_intrinsic_width(
         &mut self,
         index: usize,
@@ -463,7 +409,7 @@ where
     }
 
     /// Convenience: maximum intrinsic height of child `index` for the given
-    /// `width` extent.  Returns `0.0` when the intrinsics callback is not wired.
+    /// `width` extent.  Returns `0.0` where there is no such child.
     pub fn child_max_intrinsic_height(
         &mut self,
         index: usize,
@@ -473,7 +419,7 @@ where
     }
 
     /// Convenience: minimum intrinsic height of child `index` for the given
-    /// `width` extent.  Returns `0.0` when the intrinsics callback is not wired.
+    /// `width` extent.  Returns `0.0` where there is no such child.
     pub fn child_min_intrinsic_height(
         &mut self,
         index: usize,
@@ -487,11 +433,7 @@ where
 // SLIVER CROSS-PROTOCOL EXTENSIONS
 // ============================================================================
 
-impl<'ctx, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, SliverProtocol, A, PD>
-where
-    <SliverProtocol as Protocol>::LayoutContext<'ctx, A, PD>:
-        crate::protocol::ErasedSliverLayoutContext,
-{
+impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD> {
     /// Lays out a **Box** child at `index` with the given
     /// [`BoxConstraints`] and returns its [`Size`].
     ///
@@ -508,11 +450,8 @@ where
         index: usize,
         constraints: BoxConstraints,
     ) -> crate::error::RenderResult<Size> {
-        crate::protocol::ErasedSliverLayoutContext::layout_box_child(
-            &mut self.inner,
-            index,
-            constraints,
-        )
+        self.measure_box_child(index, constraints)
+            .map(BoxChildSize::size)
     }
 
     /// Lays out a **Box** child at `index` and says whether the child
@@ -529,12 +468,8 @@ where
         &mut self,
         index: usize,
         constraints: BoxConstraints,
-    ) -> crate::error::RenderResult<crate::protocol::BoxChildSize> {
-        crate::protocol::ErasedSliverLayoutContext::measure_box_child(
-            &mut self.inner,
-            index,
-            constraints,
-        )
+    ) -> crate::error::RenderResult<BoxChildSize> {
+        self.walk.measure_box_child(index, constraints)
     }
 
     /// Queries a **Box** child intrinsic dimension from a Sliver parent.
@@ -544,12 +479,7 @@ where
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64> {
-        crate::protocol::ErasedSliverLayoutContext::box_child_intrinsic(
-            &mut self.inner,
-            index,
-            dimension,
-            extent,
-        )
+        self.walk.box_child_intrinsic(index, dimension, extent)
     }
 
     /// Convenience wrapper for the child's maximum intrinsic height.
@@ -584,32 +514,7 @@ where
     /// Returns [`ChildLayout::Scheduled`] once the request is recorded, or
     /// [`ChildLayout::Unwired`] when this context carries no request sink.
     pub fn request_child_build(&mut self, logical_index: usize) -> ChildLayout {
-        crate::protocol::ErasedSliverLayoutContext::request_child_build(
-            &mut self.inner,
-            logical_index,
-        )
-    }
-
-    /// Whether a descendant's layout was degraded during this node's pass
-    /// (a failure turned into a stand-in, or a poisoned node served its
-    /// stand-in), at any depth. See `DegradationProbe`.
-    #[must_use]
-    pub fn descendant_layout_degraded(&self) -> bool {
-        crate::protocol::ErasedSliverLayoutContext::descendant_layout_degraded(&self.inner)
-    }
-
-    /// Marks this sliver's layout pass as provisional (for example, a layout
-    /// builder whose child build is still pending in this frame's fixpoint).
-    #[inline]
-    pub fn note_provisional_layout(&mut self) {
-        crate::protocol::ErasedSliverLayoutContext::note_provisional_layout(&mut self.inner);
-    }
-
-    /// Whether a descendant (or this node) marked its layout provisional during
-    /// this node's pass.
-    #[must_use]
-    pub fn descendant_layout_provisional(&self) -> bool {
-        crate::protocol::ErasedSliverLayoutContext::descendant_layout_provisional(&self.inner)
+        self.walk.request_child_build(logical_index)
     }
 
     /// When the walk served sliver child `index`'s last committed geometry
@@ -619,7 +524,7 @@ where
     /// committed a layout.
     #[must_use]
     pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
-        crate::protocol::ErasedSliverLayoutContext::served_child_constraints(&self.inner, index)
+        self.walk.served_child_constraints(index)
     }
 
     /// Emits the retained logical-index band `[first, last)` for this
@@ -632,6 +537,6 @@ where
     /// children on the element side. The render side never disposes a child
     /// itself, which is what avoids an ABA double-remove between the two.
     pub fn emit_retain_band(&mut self, first: usize, last: usize) {
-        crate::protocol::ErasedSliverLayoutContext::emit_retain_band(&mut self.inner, first, last);
+        self.walk.emit_retain_band(first, last);
     }
 }

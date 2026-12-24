@@ -1,7 +1,5 @@
-//! Rich context implementations for layout and hit testing.
-//!
-//! This module provides high-level context types that wrap the capability
-//! traits and provide ergonomic APIs for common operations.
+//! The contexts a render object's methods are given: what it may ask of the walk that drives
+//! it, typed by its arity and the parent data of its children.
 //!
 //! # Context Types
 //!

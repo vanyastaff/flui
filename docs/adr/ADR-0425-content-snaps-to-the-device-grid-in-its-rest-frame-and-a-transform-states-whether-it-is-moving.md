@@ -290,7 +290,7 @@ included, fails to compile until it states the motion; none can reach the engine
 wrapper that fills one in. `identity`, `translation`, `rotation` and `scale` stay and are at
 rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer` and a node's
 `Placement` have no motion: they are at rest. The hit-test path
-(`crates/flui-rendering/src/protocol/context_api.rs:72`) keeps its matrix: it draws nothing.
+(`crates/flui-rendering/src/context/hit_test.rs`) keeps its matrix: it draws nothing.
 
 **Every driver of a transform, and what it states:**
 

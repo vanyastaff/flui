@@ -177,6 +177,8 @@ mod fragment_program;
 mod glyph_key;
 #[path = "glyph_mask.rs"]
 mod glyph_mask;
+#[path = "local_reach.rs"]
+mod local_reach;
 
 /// Every non-colour glyph mask the rasterizer draws has one channel
 /// (`GlyphContent::Mask`, `data.len() == width * height`) without stripes, and is
@@ -1510,6 +1512,29 @@ fn device_kernel_contract() {
             (
                 "the_drawn_kernel_bounds_the_stated_one",
                 device_kernel::the_drawn_kernel_bounds_the_stated_one,
+            ),
+        ],
+    );
+}
+
+/// How far a filter draws past its input holds under any map above it, so a scene stores it once
+/// (ADR-0447 §6).
+#[test]
+fn local_reach_contract() {
+    run_cases(
+        "local_reach",
+        &[
+            (
+                "the_linear_bound_covers_the_renderer_reach_at_every_sigma",
+                local_reach::the_linear_bound_covers_the_renderer_reach_at_every_sigma,
+            ),
+            (
+                "a_composition_folds_the_reach_of_its_stages",
+                local_reach::a_composition_folds_the_reach_of_its_stages,
+            ),
+            (
+                "a_filter_no_length_bounds_has_no_reach",
+                local_reach::a_filter_no_length_bounds_has_no_reach,
             ),
         ],
     );

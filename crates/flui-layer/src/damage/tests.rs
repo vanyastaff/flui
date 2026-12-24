@@ -2,7 +2,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_painting::Canvas;
 use flui_painting::paint::{
-    BlendMode, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform, Paint,
+    BlendMode, BlurAxis, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform, Paint,
 };
 use flui_painting::styling::Color;
 
@@ -496,8 +496,8 @@ fn a_shader_mask_under_a_clip_damages_its_unclipped_bounds() {
 }
 
 /// Damage that meets an unchanged foreground blur's footprint takes all of
-/// it: the blur is re-rendered from children recorded under the damage
-/// scissor and composited unscissored.
+/// it: a pixel of the blur is made from others, and a partial frame draws of
+/// its input what the damage meets.
 #[test]
 fn damage_meeting_a_foreground_blur_takes_its_footprint() {
     let (root, blurred) = (ContentToken::mint(), ContentToken::mint());
@@ -571,9 +571,9 @@ fn a_foreground_transforms_footprint_follows_its_moved_content() {
     );
 }
 
-/// Under a shrinking transform a foreground blur's footprint still reaches
-/// the renderer's kernel in physical pixels, `BlurAxis::reach`, which there
-/// exceeds three sigma scaled down.
+/// Under a shrinking transform a foreground blur narrows with what it blurs
+/// (ADR-0447 §5): its footprint reaches the renderer's kernel of the shrunk
+/// sigma, which is past three of those, and not that of the stated one.
 #[test]
 fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
     let (root, blurred) = (ContentToken::mint(), ContentToken::mint());
@@ -587,21 +587,28 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
         let boundary = frame.tree.push_child(parent, node);
         let filter = frame.push(
             boundary,
-            crate::ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(8.0))),
+            crate::ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(32.0))),
         );
         // Device rect (100, 100)-(150, 150).
         frame.push(filter, picture(Rect::from_xywh(400.0, 400.0, 200.0, 200.0)));
         frame.boundary(parent, 2, moving, at, Size::new(4.0, 4.0));
         frame.scene()
     };
+    // A sigma of 8 on the surface: two halvings and 6 of their texels.
+    let reach = BlurAxis::of(8.0).reach();
+    assert_eq!(reach, 33.0);
     let moving = ContentToken::mint();
     let mut differ = LayerDiffer::default();
-    differ.diff(&build(&moving, Offset::new(158.0, 120.0)), SURFACE);
-    // The reach of sigma 8 past the device rect, two halvings and 6 of their
-    // texels, 4 x 6 + 9 = 33, not 3 x 8 x 0.25 = 6.
+    differ.diff(&build(&moving, Offset::new(178.0, 120.0)), SURFACE);
     assert_eq!(
-        partial(differ.diff(&build(&moving, Offset::new(158.0, 124.0)), SURFACE)),
-        covering(67.0, 67.0, 183.0, 183.0)
+        partial(differ.diff(&build(&moving, Offset::new(178.0, 124.0)), SURFACE)),
+        covering(100.0 - reach, 100.0 - reach, 150.0 + reach, 150.0 + reach)
+    );
+    differ.diff(&build(&moving, Offset::new(190.0, 120.0)), SURFACE);
+    assert_eq!(
+        partial(differ.diff(&build(&moving, Offset::new(190.0, 124.0)), SURFACE)),
+        covering(190.0, 120.0, 194.0, 128.0),
+        "damage past the shrunk kernel leaves the blur alone"
     );
 }
 
@@ -631,19 +638,13 @@ fn layers_that_paint_transparent_pixels_damage_everything() {
             frame.push(layer, picture(Rect::from_xywh(100.0, 100.0, 10.0, 10.0)));
             frame.scene()
         };
-        // A colour filter has no bound on what it writes, so damage under it
-        // is the whole surface by its read closure (ADR-0304 §6); the opacity
-        // layer's own extent is the whole surface.
-        let expected = if matches!(effect, Layer::ColorFilter(_)) {
-            FullReason::Unbounded
-        } else {
-            FullReason::AboveThreshold
-        };
+        // Each colours every pixel of the surface, since no clip holds it: its
+        // own extent is the whole surface.
         let mut differ = LayerDiffer::default();
         differ.diff(&build(&ContentToken::mint()), SURFACE);
         assert_eq!(
             differ.diff(&build(&ContentToken::mint()), SURFACE),
-            DamageRegion::Full(expected),
+            DamageRegion::Full(FullReason::AboveThreshold),
             "{effect:?}"
         );
     }

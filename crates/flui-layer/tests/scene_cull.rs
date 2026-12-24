@@ -5,13 +5,17 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_layer::{
-    BackdropFilterLayer, BoundaryContent, ClipRectLayer, ContentVersion, DamageRect, DamageRegion,
-    Effect, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer, LayerLink, Region,
-    SceneNodeId, SceneOp, SceneOwner, SceneVersion, SubtreeCull, TransformLayer,
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect,
+    DamageRegion, Effect, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer,
+    LayerLink, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SubtreeCull, TransformLayer,
 };
-use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
+use flui_painting::Canvas;
+use flui_painting::paint::{
+    BlendMode, BlurStyle, Clip, FilterLength, ImageFilter, MaskFilter, Paint, TileMode,
+};
+use flui_painting::styling::Color;
 
 use crate::scene_damage::{Model, Rng, SURFACE, chunk, effect, initial, mutate, place, publish};
 
@@ -442,6 +446,22 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
             4.0,
         ))))
     };
+    let smear = || {
+        Effect::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
+            FilterLength::new(4.0),
+            FilterLength::new(4.0),
+            TileMode::Clamp,
+        )))
+    };
+    let magnify = |by: f64| {
+        let magnifier = ImageFilter::try_magnify(Point::ZERO, by).expect("a finite magnifier");
+        Effect::from(ImageFilterLayer::new(magnifier))
+    };
+    let dilate = |radius: f64| {
+        let radius = FilterLength::try_new(radius).expect("a finite radius");
+        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(radius)))
+    };
+    let scale = |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
     let backdrop = || {
         Effect::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(4.0)),
@@ -456,6 +476,8 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     enum Held {
         /// One square, [0, 0, 10, 10].
         Square,
+        /// The shadow of the square, of sigma 3.
+        Shadow,
         /// A child boundary that draws the square, placed at the origin.
         Child,
         Nothing,
@@ -464,7 +486,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     // the rect asked about, one pixel wide, the entries stepped over from the
     // outermost effect, of the effects, the square or slot, and a square after
     // them far off to the right)
-    let rows: [(&str, Vec<Effect>, Held, f64, usize); 15] = [
+    let rows: [(&str, Vec<Effect>, Held, f64, usize); 20] = [
         (
             "moved onto the rect",
             vec![translate(100.0)],
@@ -504,6 +526,44 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
         ),
         ("blurred onto it", vec![blur()], Held::Square, 16.0, 0),
         ("blurred short of it", vec![blur()], Held::Square, 60.0, 3),
+        (
+            "a blur that smears its input, far from it",
+            vec![smear()],
+            Held::Square,
+            60.0,
+            0,
+        ),
+        // The dilation draws one whole pixel past the square, off the grid by a tenth of one, and
+        // the magnifier reads the pixels that covers whole.
+        (
+            "a dilation's whole pixel magnified onto it",
+            vec![translate(0.1), magnify(8.0), dilate(0.1)],
+            Held::Square,
+            101.0,
+            0,
+        ),
+        // The shadow's sigma of 3 is 9 pixels on both axes of the surface, 36 magnified by 4.
+        (
+            "a shadow magnified onto it under a scale of the axes apart",
+            vec![scale(0.5, 3.0), magnify(4.0)],
+            Held::Shadow,
+            90.0,
+            0,
+        ),
+        (
+            "a blur that smears its input, which is nothing",
+            vec![smear()],
+            Held::Nothing,
+            60.0,
+            2,
+        ),
+        (
+            "a blur that smears its input, clipped off it",
+            vec![clip(20.0), smear()],
+            Held::Square,
+            60.0,
+            4,
+        ),
         (
             "a backdrop over it, nothing under",
             vec![backdrop()],
@@ -563,6 +623,16 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
         match held {
             Held::Square => {
                 content.chunk(square());
+            }
+            Held::Shadow => {
+                let blur = MaskFilter::blur(BlurStyle::Normal, 3.0).expect("a sigma above zero");
+                let mut canvas = Canvas::new();
+                canvas.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+                    &Paint::fill(Color::RED).with_mask_filter(blur),
+                );
+                let picture = canvas.finish();
+                content.chunk(Arc::new(Chunk::new(RenderId::new(2), 0, version, picture)));
             }
             Held::Child => {
                 let node = writer.mint_node();

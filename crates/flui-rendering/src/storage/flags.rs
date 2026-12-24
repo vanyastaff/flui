@@ -216,12 +216,6 @@ impl RenderFlags {
         Self::NEEDS_LAYOUT.union(Self::NEEDS_PAINT)
     }
 
-    /// Returns all boundary flags (optimization flags).
-    #[must_use]
-    pub const fn boundary_flags() -> Self {
-        Self::IS_RELAYOUT_BOUNDARY.union(Self::IS_REPAINT_BOUNDARY)
-    }
-
     /// Returns whether any dirty flags are set.
     ///
     /// # Examples

@@ -5,7 +5,7 @@ use flui_painting::DamageExtent;
 use flui_painting::paint::ImageFilter;
 
 use super::to_surface::scales_alike;
-use crate::damage::closure::{footprint, moved};
+use crate::damage::closure::footprint;
 use crate::scene::content::Bounds;
 
 /// Where something lands, in one space.
@@ -217,24 +217,10 @@ pub(super) fn meet(outer: Reach, inner: Reach) -> Reach {
     }
 }
 
-/// How a filter on a chain grows what it takes.
-#[derive(Clone, Copy)]
-pub(super) enum Spread {
-    /// By its reach under the chain's map: the chain ends on the surface.
-    Reach,
-    /// Not at all: a kernel carries it.
-    Kernel,
-}
-
-/// What `filter`, under `ctm`, makes of `out`: moved, and spread by its
-/// reach when `spread` says so.
-pub(super) fn filtered(filter: &ImageFilter, out: Reach, ctm: &Matrix4, spread: Spread) -> Reach {
+/// What `filter`, under `ctm`, makes of a change of `out` on the surface.
+pub(super) fn filtered(filter: &ImageFilter, out: Reach, ctm: &Matrix4) -> Reach {
     match out {
-        Reach::Rect(input) => match spread {
-            Spread::Reach => footprint(filter, input, ctm),
-            Spread::Kernel => moved(filter, input, ctm),
-        }
-        .map_or(Reach::Unbounded, Reach::rect),
+        Reach::Rect(input) => footprint(filter, input, ctm).map_or(Reach::Unbounded, Reach::rect),
         other => other,
     }
 }

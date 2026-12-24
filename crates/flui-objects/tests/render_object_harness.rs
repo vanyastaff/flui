@@ -15237,7 +15237,7 @@ fn harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_
     assert_eq!(
         run.offset(run.id("child")).dy,
         0.0,
-        "the defining pinned behavior: child_main_axis_position stays 0.0",
+        "the defining pinned behavior: the child stays at 0.0",
     );
 
     // Trap #5 regression: the pinned header's `max_scroll_obstruction_extent`
@@ -15590,8 +15590,8 @@ fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_c
     // Same re-reveal state machine as plain Floating (shared, not
     // duplicated — see the module docs) — reusing steps 1+2 of the Floating
     // reveal test, but asserting FloatingPinned's DISTINCT contract: paint
-    // extent never drops below min_extent, and child_main_axis_position is
-    // always 0.0 (unlike plain Floating, which can be negative).
+    // extent never drops below min_extent, and the child is
+    // always at 0.0 (unlike plain Floating, which can be negative).
     let header: RenderSliverFloatingPinnedPersistentHeader =
         RenderSliverFloatingPinnedPersistentHeader::new(40.0, 120.0, None);
     let mut run = RenderTester::mount(viewport_multi_with_scroll(
@@ -15622,7 +15622,7 @@ fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_c
     assert_eq!(
         run.offset(run.id("child")).dy,
         0.0,
-        "child_main_axis_position is always 0.0, even fully shrunk past max_extent",
+        "the child is always at 0.0, even fully shrunk past max_extent",
     );
 
     run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
@@ -15638,7 +15638,7 @@ fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_c
     assert_eq!(
         run.offset(run.id("child")).dy,
         0.0,
-        "child_main_axis_position stays 0.0 mid-reveal too, unlike plain Floating",
+        "the child stays at 0.0 mid-reveal too, unlike plain Floating",
     );
 }
 

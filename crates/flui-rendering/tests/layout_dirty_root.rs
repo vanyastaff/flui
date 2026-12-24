@@ -2,8 +2,8 @@
 //!
 //! These exercise the **production layout path**:
 //! [`PipelineOwner::layout_dirty_root`] drives `perform_layout_raw`
-//! against a Direct-storage [`RawBoxLayoutContext`] populated with the
-//! parent's child IDs + a recursive [`layout_subtree_raw`] callback. The
+//! against a context over the
+//! parent's child ids and a recursive layout callback. The
 //! tests cover the 2-level happy path (parent + leaf child), the
 //! 3-level grandchild path (Padding → Center → ColoredBox), and the
 //! failure path (NodeNotFound on a stale root id).

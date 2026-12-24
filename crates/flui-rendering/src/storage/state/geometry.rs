@@ -6,16 +6,12 @@
 //! - Box protocol convenience methods (`compute_relayout_boundary`, `size`,
 //!   `set_size`, `has_size`) on `RenderState<BoxProtocol>`
 //! - Sliver protocol convenience methods (`scroll_extent`, `paint_extent`,
-//!   `layout_extent`, `max_paint_extent`, `set_sliver_geometry`) on
+//!   `layout_extent`, `max_paint_extent`) on
 //!   `RenderState<SliverProtocol>`
 //!
-//! Each layout pass overwrites the geometry. `set_geometry`, `set_size` and
-//! `set_sliver_geometry` take `&mut self`; production callers
-//! (`RenderEntry::layout`, RenderBox/RenderSliver impls) already hold a mut
-//! state borrow.
+//! Each layout pass overwrites the geometry; the setters take `&mut self`.
 
 use super::{LayoutRecord as _, RenderState};
-use crate::constraints::SliverGeometry;
 use crate::protocol::{BoxProtocol, Protocol, SliverProtocol};
 
 // ============================================================================
@@ -100,67 +96,14 @@ impl<P: Protocol> RenderState<P> {
 // ============================================================================
 
 impl RenderState<BoxProtocol> {
-    /// Computes and updates the relayout boundary status based on layout
-    /// parameters.
-    ///
-    /// Relayout boundary detection for the Box protocol:
-    ///
-    /// ```text
-    /// is_boundary = !parent_uses_size || sized_by_parent || constraints.is_tight() || has_no_parent
-    /// ```
-    ///
-    /// # Parameters
-    ///
-    /// - `parent_uses_size`: Whether parent's layout depends on this element's
-    ///   size
-    /// - `sized_by_parent`: Whether size is determined purely by constraints
-    /// - `has_parent`: Whether this element has a parent (root is always a
-    ///   boundary)
-    ///
-    /// # When Each Condition Triggers
-    ///
-    /// 1. **`!parent_uses_size`** - Parent doesn't care about size changes
-    ///    - Example: Fixed-size container ignoring child size
-    ///    - Most powerful optimization case
-    ///
-    /// 2. **`sized_by_parent`** - Size determined by constraints alone
-    ///    - Example: Container that always fills available space
-    ///    - Size won't change even if children change
-    ///
-    /// 3. **`constraints.is_tight()`** - Only one valid size
-    ///    - Example: `BoxConstraints.tight(Size(100, 50))`
-    ///    - Size mathematically cannot change
-    ///
-    /// 4. **`!has_parent`** - Root of tree
-    ///    - No parent to propagate to
-    ///    - Always a boundary by definition
-    ///
-    /// # Performance Impact
-    ///
-    /// When this element becomes a relayout boundary:
-    /// - ✅ Layout changes stop here (don't propagate to parent)
-    /// - ✅ O(1) relayout instead of O(tree height)
-    /// - ✅ Massive performance win for deep trees
-    /// - ✅ Enables incremental layout updates
-    pub fn compute_relayout_boundary(
-        &self,
-        parent_uses_size: bool,
-        sized_by_parent: bool,
-        has_parent: bool,
-    ) {
-        // is_boundary = !parent_uses_size || sized_by_parent || constraints.is_tight()
-        // || !has_parent
-
+    /// Records whether this node is a relayout boundary: its constraints are tight, so its size
+    /// follows from them whatever its content does, or it is the root. A layout mark below a
+    /// boundary stops there.
+    pub fn compute_relayout_boundary(&self, has_parent: bool) {
         let constraints_are_tight = self
             .constraints()
             .is_some_and(crate::constraints::Constraints::is_tight);
-
-        let is_boundary = !parent_uses_size  // Parent doesn't use size
-            || sized_by_parent                // Size determined by constraints
-            || constraints_are_tight          // Only one valid size
-            || !has_parent; // Root of tree
-
-        self.set_relayout_boundary(is_boundary);
+        self.set_relayout_boundary(constraints_are_tight || !has_parent);
     }
 
     /// Returns `Size::ZERO` if geometry is not set.
@@ -266,25 +209,6 @@ impl RenderState<SliverProtocol> {
     #[inline]
     pub fn max_paint_extent(&self) -> f64 {
         self.geometry().map_or(0.0, |g| g.max_paint_extent)
-    }
-
-    /// Sets sliver geometry (convenience wrapper for `set_geometry()`).
-    ///
-    /// Takes `&mut self`, like `set_geometry`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use flui_rendering::constraints::SliverGeometry;
-    /// use flui_rendering::storage::SliverRenderState;
-    ///
-    /// let mut state = SliverRenderState::new();
-    /// state.set_sliver_geometry(SliverGeometry::new(1000.0, 500.0, 0.0));
-    /// assert_eq!(state.scroll_extent(), 1000.0);
-    /// ```
-    #[inline]
-    pub fn set_sliver_geometry(&mut self, geometry: SliverGeometry) {
-        self.set_geometry(geometry);
     }
 
     /// The sliver's absolute paint size in box pixels.

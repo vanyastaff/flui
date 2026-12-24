@@ -5,8 +5,7 @@
 //!
 //! # Content-dimension feedback
 //!
-//! [`RenderViewport::perform_layout`](super::RenderAbstractViewport)-style
-//! callers report committed extents through [`ViewportOffset::apply_viewport_dimension`]
+//! A viewport reports its committed extents through [`ViewportOffset::apply_viewport_dimension`]
 //! and [`ViewportOffset::apply_content_dimensions`]. Those two methods write
 //! straight into the shared state and schedule (at most) one coalesced
 //! post-frame flush — they never notify synchronously, because firing

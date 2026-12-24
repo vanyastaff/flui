@@ -293,7 +293,7 @@ Until then R1 and R2 are candidates only.
 
 ## Consequences
 
-- Flutter-observable semantics with no `flui-rendering` change: no new `LayoutContextApi`
+- Flutter-observable semantics with no `flui-rendering` change: no new layout-context
   capability, no arena surgery, layout hot path untouched. The unsafe mid-pass mutation is never
   introduced.
 - Up to a bounded number of layout passes per frame when constraints change; steady state is one.

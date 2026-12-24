@@ -702,7 +702,7 @@ impl ElementTree {
     /// A mismatch panics with a composition diagnostic (offending
     /// `ParentDataView`, typical ancestor family, actual render parent, element
     /// ancestry) — the same failure in debug and release — rather than reaching
-    /// layout's `RawBoxLayoutContext::from_erased` TypeId assert.
+    /// layout's `LayoutContext::from_erased` type assert.
     ///
     /// The element tree and render tree are disjoint stores. The typed element
     /// hook reads widget configuration while the pipeline checkout mutates only

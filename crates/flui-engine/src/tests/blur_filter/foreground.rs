@@ -35,28 +35,33 @@ enum Filter {
 }
 
 impl Filter {
-    fn public(self) -> ImageFilter {
+    /// The filter a scene states to draw [`Self::direct`]'s kernels, which are
+    /// device pixels, under a scale of `(x, y)`: its lengths are the layer's.
+    fn stated(self, (x, y): (f32, f32)) -> ImageFilter {
+        let along = |scale: f32, device: f64| FilterLength::new(device / f64::from(scale));
+        let blur = |sigma_x: f64, sigma_y: f64| {
+            ImageFilter::blur_directional(along(x, sigma_x), along(y, sigma_y))
+        };
+        let radius = |device: f64| {
+            assert!(x == y, "one radius draws no two device radii");
+            along(x, device)
+        };
         match self {
-            Self::Blur(x, y) => ImageFilter::blur_directional(
-                FilterLength::new(f64::from(x)),
-                FilterLength::new(f64::from(y)),
-            ),
-            Self::DoubleBlur => {
-                ImageFilter::Compose(vec![ImageFilter::blur(FilterLength::new(4.0)); 2])
-            }
-            Self::Dilate => ImageFilter::dilate(FilterLength::new(4.0)),
-            Self::Erode => ImageFilter::erode(FilterLength::new(2.0)),
-            Self::MorphRadius(radius) => ImageFilter::dilate(FilterLength::new(f64::from(radius))),
-            Self::PublicSigma(sigma) => ImageFilter::blur(FilterLength::new(sigma)),
+            Self::Blur(x, y) => blur(f64::from(x), f64::from(y)),
+            Self::DoubleBlur => ImageFilter::Compose(vec![blur(4.0, 4.0); 2]),
+            Self::Dilate => ImageFilter::dilate(radius(4.0)),
+            Self::Erode => ImageFilter::erode(radius(2.0)),
+            Self::MorphRadius(device) => ImageFilter::dilate(radius(f64::from(device))),
+            Self::PublicSigma(sigma) => blur(sigma, sigma),
             Self::ChainSigma(sigma) => ImageFilter::Compose(vec![
-                ImageFilter::blur(FilterLength::new(1.0)),
-                ImageFilter::blur(FilterLength::new(f64::from(sigma))),
+                blur(1.0, 1.0),
+                blur(f64::from(sigma), f64::from(sigma)),
             ]),
             Self::Mixed => ImageFilter::Compose(vec![
-                ImageFilter::blur_directional(FilterLength::new(3.0), FilterLength::new(2.0)),
-                ImageFilter::dilate(FilterLength::new(2.0)),
-                ImageFilter::erode(FilterLength::new(1.0)),
-                ImageFilter::blur_directional(FilterLength::new(2.0), FilterLength::new(3.0)),
+                blur(3.0, 2.0),
+                ImageFilter::dilate(radius(2.0)),
+                ImageFilter::erode(radius(1.0)),
+                blur(2.0, 3.0),
             ]),
         }
     }
@@ -593,7 +598,7 @@ fn scene(c: Case, pad: f64, filtered: bool) -> Scene {
         builder.push_clip_rect(Rect::from_xywh(-8.0, 0.0, 48.0, 32.0), Clip::HardEdge);
     }
     if filtered {
-        builder.push_image_filter(c.filter.public());
+        builder.push_image_filter(c.filter.stated(c.scale));
     }
     if matches!(c.scope, Scope::RoundedClip) {
         builder.push_clip_rrect(
@@ -1052,8 +1057,8 @@ fn a_blur_too_small_to_show_leaves_its_content_as_it_is() {
         );
     }
     // Content that ends at the frame's middle, ten thousand pixels away on
-    // its other side: spread over thousands it covers half of every pixel
-    // near its end, where a frame without it is the white ground.
+    // its other side: spread over hundreds it covers half of every pixel near
+    // its end, where a frame without it is the white ground.
     let long = Rect::from_xywh(16.0 - 10_000.0, 0.0, 10_000.0, 32.0);
     let within = draw(long, Filter::Blur(0.0, 0.0), false);
     let spread = draw(long, Filter::Blur(f32::MAX, 0.0), true);

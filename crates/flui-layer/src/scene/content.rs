@@ -13,6 +13,7 @@ use super::geometry::{Reach, Scope};
 use super::id::{ContentVersion, NodeKey, SceneNodeId};
 use super::marks::Marks;
 use super::siblings::{BLOCK, Blocks, Families, Siblings};
+use crate::damage::closure::FilterReads;
 use crate::layer::{Effect, Layer};
 use crate::link::LayerLink;
 use crate::track::{MotionTrack, TrackTime, TransformTrack};
@@ -969,8 +970,8 @@ impl BoundaryContent {
     }
 
     /// Each entry that reads pixels other than those it draws, in paint
-    /// order: a backdrop or image filter, a colour filter painting
-    /// transparent pixels, a chunk that reads the destination. A node with
+    /// order: a backdrop filter, an image filter with a stage that reads
+    /// around a pixel, a chunk that reads the destination. A node with
     /// one is filtered, and closing damage visits only these entries.
     pub(crate) fn closure_entries(&self) -> impl Iterator<Item = EntryIndex> + '_ {
         merged(
@@ -1424,11 +1425,12 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
 }
 
 /// Whether an effect of `layer` reads pixels other than those it draws, so
-/// damage that meets it takes its read closure (ADR-0304 §6).
+/// damage that meets it takes its read closure (ADR-0304 §6). A colour filter
+/// and an image filter of colour stages make each pixel from the one under it.
 fn layer_has_closure(layer: &Layer) -> bool {
     match layer {
-        Layer::BackdropFilter(_) | Layer::ImageFilter(_) => true,
-        Layer::ColorFilter(filter) => filter.color_filter().modifies_transparent_black(),
+        Layer::BackdropFilter(_) => true,
+        Layer::ImageFilter(filter) => FilterReads::of(filter.filter()) != FilterReads::ItsOwn,
         _ => false,
     }
 }

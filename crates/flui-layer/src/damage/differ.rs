@@ -12,7 +12,7 @@ use flui_painting::DamageExtent;
 use flui_painting::paint::ImageFilter;
 
 use super::DamageMode;
-use super::closure::{Closure, Closures, close_over, filter_closure, is_projective};
+use super::closure::{Closure, Closures, FilterReads, close_over, filter_closure, is_projective};
 use crate::scene::ToSurface;
 use crate::{
     ContentToken, DamageRect, DamageRegion, FullReason, Layer, Region, ResyncReason, StampedTree,
@@ -126,6 +126,13 @@ impl LayerDiffer {
         }
     }
 
+    /// What the effects of the frames read and wrote as the last [`Self::diff`] that found damage
+    /// closed it over them.
+    #[must_use]
+    pub fn closures(&self) -> &Closures {
+        &self.scratch.closures
+    }
+
     /// The damage of `tree` against the stamped tree this differ saw last, on
     /// a surface of `surface` physical pixels `(width, height)`.
     pub fn diff(&mut self, tree: &StampedTree, surface: (u32, u32)) -> DamageRegion {
@@ -197,6 +204,30 @@ struct ForegroundFilter {
     filter: ImageFilter,
     /// Surface transform of the filter layer.
     transform: Matrix4,
+    /// What the clips above it allow, on the surface: where a filter draws that paints transparent
+    /// pixels, or that smears or tiles an input across them.
+    allowed: Rect<f64>,
+}
+
+impl ForegroundFilter {
+    /// What it reads and writes, and where it draws.
+    fn closure(&self, full: Rect<f64>) -> (Closure, Option<Rect<f64>>) {
+        let closure = match self.input {
+            Some(_) if FilterReads::of(&self.filter) == FilterReads::Any => Closure::Bounded {
+                reads: self.allowed,
+                writes: self.allowed,
+            },
+            Some(input) => filter_closure(&self.filter, &self.transform, input),
+            None => Closure::None,
+        };
+        let draws = match closure {
+            _ if self.filter.modifies_transparent_black() => Some(self.allowed),
+            Closure::Bounded { writes, .. } => Some(writes),
+            Closure::None => self.input,
+            Closure::Unbounded => Some(full),
+        };
+        (closure, draws)
+    }
 }
 
 /// One stamped layer.
@@ -340,6 +371,7 @@ impl Frame {
                     input: None,
                     filter: filter.filter().clone(),
                     transform: ctx.transform,
+                    allowed: allowed(ctx.clip, full),
                 });
                 ctx.filter = Some(filters.len() - 1);
             }
@@ -396,8 +428,7 @@ impl Frame {
             // composites an offscreen effect's result (a shader mask, a
             // backdrop filter) and a save layer whose blend changes pixels a
             // transparent source covers inside the ancestor clips, but the
-            // unclipped answer is kept for them, and for a colour filter that
-            // paints transparent pixels: it is a superset of what the
+            // unclipped answer is kept for them: it is a superset of what the
             // composite writes, and can only repaint more.
             let mut clipped = true;
             let extent = match layer {
@@ -430,23 +461,14 @@ impl Frame {
                     clipped = false;
                     Some(DamageExtent::Unbounded)
                 }
-                // The renderer records its child under the damage scissor
-                // but composites the filtered result without one, so outside
-                // the damage it filters a truncated input over pixels that
-                // already hold the filter's output. It is a viewport-wide
-                // footprint: damage anywhere takes all of it, even while the
-                // layer itself is unchanged. A colour filter and an image
-                // filter answer the same question through the same predicate.
+                // It changes every pixel its clips allow, those its children
+                // never inked among them: it paints transparent pixels.
                 Layer::ColorFilter(filter)
                     if filter.color_filter().modifies_transparent_black() =>
                 {
-                    clipped = false;
-                    self.closures.push(Closure::Unbounded);
                     Some(DamageExtent::Unbounded)
                 }
                 Layer::ImageFilter(filter) if filter.filter().modifies_transparent_black() => {
-                    clipped = false;
-                    self.closures.push(Closure::Unbounded);
                     Some(DamageExtent::Unbounded)
                 }
                 Layer::BackdropFilter(backdrop) => {
@@ -456,10 +478,17 @@ impl Frame {
                 }
                 _ => None,
             };
-            if let (Some(extent), Some(filter)) = (extent, ctx.filter) {
-                let input = landed(extent, &ctx.transform)
-                    .filter(Rect::is_finite)
-                    .unwrap_or(full);
+            // A foreground filter draws from its own input: where that lands
+            // joins the input of the one above it once both are whole.
+            if let (Some(extent), Some(filter)) = (extent, ctx.filter)
+                && !matches!(layer, Layer::ImageFilter(_))
+            {
+                let input = match extent {
+                    DamageExtent::Unbounded => allowed(ctx.clip, full),
+                    DamageExtent::Bounded { .. } => landed(extent, &ctx.transform)
+                        .filter(Rect::is_finite)
+                        .unwrap_or(full),
+                };
                 filters[filter].input = Some(join(filters[filter].input, input));
             }
             if let Some(rect) = extent.and_then(|extent| place(extent, &ctx, full, clipped)) {
@@ -478,17 +507,10 @@ impl Frame {
         // A nested filter comes after its parent in the list, so walking it
         // backwards folds each footprint into its parent's input first.
         for index in (0..filters.len()).rev() {
-            let Some(input) = filters[index].input else {
-                continue;
-            };
-            let closure = filter_closure(&filters[index].filter, &filters[index].transform, input);
+            let (closure, draws) = filters[index].closure(full);
             self.closures.push(closure);
-            let footprint = match closure {
-                Closure::Bounded { writes, .. } => writes,
-                Closure::None | Closure::Unbounded => full,
-            };
-            if let Some(parent) = filters[index].parent {
-                filters[parent].input = Some(join(filters[parent].input, footprint));
+            if let (Some(parent), Some(draws)) = (filters[index].parent, draws) {
+                filters[parent].input = Some(join(filters[parent].input, draws));
             }
         }
         true
@@ -671,6 +693,11 @@ fn materialize_into(
     }
     out[start..].reverse();
     start..out.len()
+}
+
+/// What the clips above a layer, met as `clip`, leave of the surface.
+fn allowed(clip: Option<Rect<f64>>, full: Rect<f64>) -> Rect<f64> {
+    clip.map_or(full, |clip| clip.intersect(&full).unwrap_or(Rect::ZERO))
 }
 
 /// The rect of the surface `extent` reaches under `transform`, the pixels that show the cut it may
