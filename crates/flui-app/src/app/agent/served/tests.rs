@@ -1873,6 +1873,39 @@ fn the_launch_is_read_through_its_keys() {
     );
 }
 
+/// A process is its driver's own where it has an endpoint to serve and ends when the driver goes: not one a person
+/// starts with an agent beside it, and not one that only carries the exit.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn a_process_is_its_drivers_own_when_it_ends_with_it() {
+    let agent = Some("/run/user/agent.sock");
+    let token = Some("0123456789abcdef0123456789abcdef");
+    let rows = [
+        (agent, token, Some("1"), true),
+        (agent, token, Some("0"), false),
+        (agent, token, None, false),
+        (None, token, Some("1"), false),
+        (None, None, None, false),
+        // No agent is served without a token it takes, so the driver has nothing to end.
+        (agent, None, Some("1"), false),
+        (agent, Some("short"), Some("1"), false),
+    ];
+    for (endpoint, token, exit, expected) in rows {
+        let read = |key| {
+            let value = if key == super::launch::ENDPOINT {
+                endpoint
+            } else if key == super::launch::TOKEN {
+                token
+            } else {
+                exit
+            };
+            value.map(str::to_owned)
+        };
+        let is_own = Launch::ends_with_its_driver(read);
+        assert_eq!(is_own, expected, "{endpoint:?}, {token:?}, {exit:?}");
+    }
+}
+
 #[test]
 fn an_abstract_socket_admits_its_user_root_and_on_android_the_shell() {
     use super::launch::peer_admitted;

@@ -417,6 +417,14 @@ app's trees, frames and input, and this crate composes that with what only the O
   Shift taps, and a release that would still complete StickyKeys is not sent. A wheel click is a
   press and a release held as a button's are, so a click left down is released with the rest, and
   a scroll of more than `held::MAX_WHEEL_CLICKS` clicks is refused before any event.
+- **A second press of a held key is a repeat, or refused.** An X server drops a press of a key that is
+  down and repeats the key pressed last on a clock of its own, a modifier never. The lane reads that
+  clock in XKB's controls and waits an interval and a half, past the delay, which holds a repeat (`Keystroke::Repeat`,
+  `HeldInput::repeats_by`); it cannot watch for it, since XInput 2's raw events, which the guard reads,
+  show none. Where no repeat comes, on Wayland, whose
+  compositor may drop the press, and on Android, whose `input` sends a press with its release, the
+  sequence is refused before its first event. Typed text with the character of a held key goes
+  through a spare key, for the release of its own would let the held one go.
 - **The X11 guard tells the lane's XTEST input from anyone else's by counting.** It reads XInput
   2's raw events on its own connection; an event from a device other than the XTEST devices is the
   person's, and one from them past the count of events the lane faked is another program's, which

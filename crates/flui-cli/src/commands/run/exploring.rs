@@ -64,13 +64,7 @@ fn not_built(why: &CliError) -> ErrorObject {
 /// Why the application could not be explored. It is of a process the exploration started: told with a
 /// code and a handle of its own, the client would take it for one of the app it is connected to.
 fn not_explored(why: &Error) -> ErrorObject {
-    let mut told = format!("the app cannot be explored: {why}");
-    if matches!(why, Error::Gone { exit: Some(0), .. }) {
-        told.push_str(
-            ". One that keeps a single instance hands its start on to the one that runs already: explore \
-             it with `flui drive explore` while no other runs",
-        );
-    }
+    let told = format!("the app cannot be explored: {why}");
     ErrorObject::new(ErrorCode::Platform, told).retry(Retry::Never)
 }
 

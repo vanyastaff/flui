@@ -114,7 +114,7 @@ libc = { workspace = true }
 # `futures-lite`'s `block_on` on the lane's thread; the Wayland lane's portal goes over the same
 # connection type.
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { workspace = true, features = ["xtest", "xinput", "res"] }
+x11rb = { workspace = true, features = ["xtest", "xinput", "xkb", "res"] }
 atspi = { version = "0.30", default-features = false, features = ["proxies", "zbus"] }
 async-io = "2.6"
 futures-lite = "2.6"

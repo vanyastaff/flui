@@ -108,6 +108,7 @@
   (`libsdl-org/SDL@d0183f0ee3`), Flutter 3.50.0's embedder (`flutter/flutter@ab2912035e`),
   raw-window-handle 0.6.2 (`rust-windowing/raw-window-handle@1b859486d7`) and wgpu
   (`gfx-rs/wgpu@3050396df2`). Counts and lines of FLUI's own tree are at `main` `083b0f75d`.
+- **Revised:** 2026-12-24 (§4: a process a driver started runs beside the instance that holds the name)
 
 Crate names (ADR-0151). The contract crate is `flui-platform` and the host crate is
 `flui-native`. This record says
@@ -401,7 +402,7 @@ dropped with a warning. What launched the application is the handler's to take i
 one's target, joined in order, so the first window can be built on the link, as Flutter's initial
 route is; what `ready` leaves is reported first after it, on every exit.
 
-**One instance.** A desktop host started with `CurrentHost::start_single(executor, app_id)` keeps
+**One instance.** A desktop host started with `CurrentHost::start_single(executor, app_id, when_running)` keeps
 one instance of the application per user session, named by its reverse-DNS app id. The first
 process owns the name; a later one hands it what its own launch opens, with the activation token
 its launcher gave it (Linux) or its right to the foreground (Windows), and ends once the first has
@@ -431,7 +432,14 @@ at its own integrity level or above. An app id outside reverse DNS, or a session
 keep one instance (no bus, a mutex or pipe it cannot open), is warned about and the process
 runs as an instance of its own. macOS, iOS and Android keep one instance themselves and
 each Web page is an application of its own: `start_single` starts their host as `start_with`
-does. `flui-app` asks for one instance when the application declares a URL scheme or a file type
+does. `when_running` says what a launch does that finds the name held: `HandOn` as above, or
+`RunBeside`, which tells the running instance nothing and runs without the name; where the name is free
+both take it. `flui-app` says `RunBeside` for a process a driver started for itself (it is launched with an
+endpoint and ends when the driver goes, ADR-0239 §5): the driver needs that very process, and a
+test may still open links into one that is alone. The mark is the launch environment, so a process that
+the driven one starts with its own environment runs beside it too: a test of handing a launch on starts
+it without the driver's variables.
+`flui-app` asks for one instance when the application declares a URL scheme or a file type
 or calls `Application::single_instance(true)`, and `single_instance(false)` turns it off. All of it is
 `flui`'s `single-instance` feature, off by default: without it the session-bus and pipe code is
 not linked and `Application::single_instance` is absent, so each launch is a process of its own,

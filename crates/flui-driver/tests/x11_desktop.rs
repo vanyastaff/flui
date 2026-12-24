@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::x11::held::WHEEL_STEP;
 use flui_driver::lane::x11::{STOPPED_WATCHING, X11Guard};
-use flui_driver::lane::{ActivityGuard, Lane};
+use flui_driver::lane::{ActivityGuard, Delivered, Lane};
 use flui_driver::os_input::OsDevice;
 use flui_driver::protocol::input::{
-    ActionSequence, DeviceClass, InputKind, InputSource, PointerAction, PointerButton,
+    ActionSequence, DeviceClass, InputKind, InputSource, KeyAction, PointerAction, PointerButton,
     PointerDevice,
 };
 use flui_driver::protocol::report::Report;
@@ -577,7 +577,16 @@ impl OnThePad {
             .and_then(|mut window| window.placement())
             .expect("a placement");
         let mut lane = desktop.lane(driver.app_pid().expect("a launched app has a process"));
-        let geometry = lane.locate_window(&placement).expect("the window is found");
+        // The app answers before the server shows its window, which the lane alone does not wait for.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let geometry = loop {
+            match lane.locate_window(&placement) {
+                Err(Error::NotFound { .. }) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                located => break located.expect("the window is found"),
+            }
+        };
         let at = flui_driver::coordinates::to_device(&geometry, pad).expect("the pad is inside");
         lane.guard()
             .expect("the lane has a guard")
@@ -887,4 +896,77 @@ fn a_window_that_moved_since_it_was_located_is_not_pressed() {
     let refused = pad.press();
     assert!(matches!(refused, Err(Error::Busy { .. })), "{refused:?}");
     pad.pad_shows("Pad: 0");
+}
+
+/// A second press of a key that is down reaches the app as the repeat of the key held: the server drops such a
+/// press, so the lane waits for the repeat of its own.
+#[test]
+fn a_second_press_of_a_held_key_reaches_the_app_as_a_repeat() {
+    let Some(desktop) = Desktop::start() else {
+        return;
+    };
+    let mut driver = desktop
+        .session("controls")
+        .with_input_policy(InputPolicy::require(InputPath::Os));
+    shown(&mut driver);
+    let journal = |driver: &mut Driver| {
+        let mut window = driver.main_window().expect("a window");
+        window.journal().expect("the journal").entries
+    };
+    let since = journal(&mut driver).last().map_or(0, |entry| entry.seq);
+    let key = || "j".to_owned();
+    driver
+        .main_window()
+        .expect("a window")
+        .perform(ActionSequence::new(vec![InputSource::Keys {
+            id: "test.held".to_owned(),
+            actions: vec![
+                KeyAction::Down { key: key() },
+                KeyAction::Down { key: key() },
+                KeyAction::Down { key: key() },
+                KeyAction::Up { key: key() },
+            ],
+        }]))
+        .expect("the keys are sent");
+    let count = |kind| {
+        let entries = journal(&mut driver);
+        let mut told = entries.iter().filter(|entry| entry.seq > since);
+        told.by_ref().filter(|entry| entry.kind == kind).count()
+    };
+    let [downs, ups] = [InputKind::KeyDown, InputKind::KeyUp].map(count);
+    assert!(downs >= 3, "a press and its two repeats, not {downs}");
+    assert_eq!(ups, 1);
+}
+
+/// A repeat goes to the window that has the keyboard when it comes, so one that another window took meanwhile is
+/// refused and not said to have reached the app.
+#[test]
+fn a_repeat_awaited_while_another_window_takes_the_keyboard_is_refused() {
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    let down = OsEvent::KeyDown("j".to_owned());
+    pad.lane.send(&down).expect("the key goes down");
+    // The server's first repeat comes 660 ms after the press.
+    let taker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        cover.show();
+        cover
+            .server
+            .set_input_focus(InputFocus::POINTER_ROOT, cover.window, x11rb::CURRENT_TIME)
+            .expect("request");
+        cover.answered();
+        cover
+    });
+    let mut delivered = Delivered::default();
+    let refused = pad.lane.send_counted(&down, &mut delivered);
+    let _cover = taker.join().expect("the other window took the keyboard");
+    assert!(
+        matches!(refused, Err(Error::NotForeground { .. })),
+        "{refused:?}"
+    );
+    assert!(delivered.effect(1).is_none(), "nothing reached the app");
+    pad.lane.release_all().expect("the key is released");
 }

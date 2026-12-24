@@ -3,8 +3,11 @@
 //! Every request whose failure matters is followed by a round trip, so an error the server sends
 //! back is the request's own and is answered before the next event.
 
+use std::time::Duration;
+
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
+use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, ImageFormat, ImageOrder, InputFocus,
     MapState, StackMode, Window,
@@ -12,7 +15,7 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use super::held::Keymap;
+use super::held::{KeyRepeat, Keymap};
 use super::image::{self, PixmapFormat};
 use super::keys::{Keysym, NO_SYMBOL};
 use super::safety::{Keycode, LANE};
@@ -66,6 +69,8 @@ pub(super) struct Server {
     net_wm_pid: xproto::Atom,
     net_wm_name: xproto::Atom,
     utf8_string: xproto::Atom,
+    /// Whether the server has XKB, whose controls say how a key held repeats.
+    keyboard_controls: bool,
     /// Whether the server answers X-Resource's client ids (1.2 and later).
     resource_ids: bool,
 }
@@ -128,19 +133,30 @@ impl Server {
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
                 .is_some_and(|version| (version.server_major, version.server_minor) >= (1, 2));
+        let keyboard_controls = connection
+            .extension_information(xkb::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
+            .is_some()
+            && connection
+                .xkb_use_extension(1, 0)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|answer| answer.supported);
         Ok(Self {
             connection,
             root,
             net_wm_pid,
             net_wm_name,
             utf8_string,
+            keyboard_controls,
             resource_ids,
         })
     }
 
     /// A round trip: every request before it has been carried out, and an error it caused has
     /// come back.
-    fn sync(&self, what: &str) -> Result<()> {
+    pub(super) fn sync(&self, what: &str) -> Result<()> {
         self.connection
             .get_input_focus()
             .map_err(|error| request_failed(what, error))?
@@ -434,7 +450,28 @@ impl Server {
         keys
     }
 
-    /// The server's core keymap.
+    /// How the server repeats a key held; none without XKB, which says it, or with the repeat off.
+    fn key_repeat(&self) -> Result<Option<KeyRepeat>> {
+        if !self.keyboard_controls {
+            return Ok(None);
+        }
+        let controls = self
+            .connection
+            .xkb_get_controls(xkb::ID::USE_CORE_KBD.into())
+            .map_err(|error| request_failed("the keyboard's controls", error))?
+            .reply()
+            .map_err(|error| request_failed("the keyboard's controls", error))?;
+        let is_on = controls
+            .enabled_controls
+            .contains(xkb::BoolCtrl::REPEAT_KEYS);
+        Ok(is_on.then(|| KeyRepeat {
+            delay: Duration::from_millis(controls.repeat_delay.into()),
+            interval: Duration::from_millis(controls.repeat_interval.into()),
+            keys: controls.per_key_repeat,
+        }))
+    }
+
+    /// The server's core keymap, and how it repeats a key held.
     pub(super) fn keymap(&self) -> Result<Keymap> {
         let setup = self.connection.setup();
         let (min, max) = (setup.min_keycode, setup.max_keycode);
@@ -453,7 +490,8 @@ impl Server {
                 .into_iter()
                 .map(Keysym)
                 .collect::<Vec<Keysym>>(),
-        ))
+        )
+        .repeating(self.key_repeat()?))
     }
 
     /// Map `key` to `keysym` on each of its `per_keycode` levels; `NoSymbol` empties it.

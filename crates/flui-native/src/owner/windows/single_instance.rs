@@ -79,6 +79,8 @@ pub(crate) enum Claim {
     First(FirstInstance),
     /// Another process is, and took this launch.
     Forwarded,
+    /// Another process is, and was told nothing.
+    Held,
 }
 
 /// The first instance: it holds the mutex and serves the pipe while it
@@ -298,8 +300,9 @@ fn pipe_instance(name: &str, sddl: &str, first: bool) -> std::io::Result<NamedPi
     unsafe { options.create_with_security_attributes_raw(name, (&raw mut attributes).cast()) }
 }
 
-/// Claim the instance `name` for this process, or hand the instance that
-/// holds it `launch`.
+/// Claim the instance `name` for this process. The instance that holds it
+/// already is handed `launch`, and is left alone ([`Claim::Held`]) where
+/// there is none.
 ///
 /// # Errors
 ///
@@ -310,7 +313,7 @@ fn pipe_instance(name: &str, sddl: &str, first: bool) -> std::io::Result<NamedPi
 pub(crate) fn claim(
     executor: &NativeExecutor,
     name: &str,
-    launch: &Forwarded,
+    launch: Option<&Forwarded>,
 ) -> std::io::Result<Claim> {
     let session = session_id()?;
     let me = TokenIdentity::current()?;
@@ -350,6 +353,9 @@ pub(crate) fn claim(
         }));
     }
     drop(mutex);
+    let Some(launch) = launch else {
+        return Ok(Claim::Held);
+    };
     let frame = launch.encode().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -624,8 +630,8 @@ mod tests {
                     .map(OsString::from)
                     .collect::<Vec<OsString>>(),
             ));
-            let claimed =
-                claim(&NativeExecutor::own(), &name, &launch).expect("the first instance answers");
+            let claimed = claim(&NativeExecutor::own(), &name, Some(&launch))
+                .expect("the first instance answers");
             assert!(
                 matches!(claimed, Claim::Forwarded),
                 "the first holds the mutex"
@@ -635,10 +641,14 @@ mod tests {
         let name = format!("dev.flui.SingleInstanceTest.{}", std::process::id());
         let bare = || Forwarded::of_launch(launched_by(Vec::new()));
         let executor = NativeExecutor::own();
-        let Claim::First(first) = claim(&executor, &name, &bare()).expect("the mutex is made")
+        let Claim::First(first) =
+            claim(&executor, &name, Some(&bare())).expect("the mutex is made")
         else {
             panic!("the first launch holds the mutex");
         };
+        // One that hands nothing on is told that the name is held, and the first hears nothing of it.
+        assert!(matches!(claim(&executor, &name, None), Ok(Claim::Held)));
+        assert!(!first.inbox.has_waiting());
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(dir.path().join("a b.note"), b"note").expect("the note is written");
 
@@ -689,7 +699,7 @@ mod tests {
 
         drop(first);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(claim(&executor, &name, &bare()), Ok(Claim::First(_))) {
+        while !matches!(claim(&executor, &name, Some(&bare())), Ok(Claim::First(_))) {
             assert!(Instant::now() < deadline, "the name stays held");
             std::thread::sleep(Duration::from_millis(10));
         }
