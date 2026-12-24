@@ -1,6 +1,7 @@
 //! [`DecoratedBoxTransition`] — paints a [`BoxDecoration`] read off an
 //! [`Animation`] around its child.
 
+use flui_foundation::CreationSite;
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 
@@ -41,16 +42,20 @@ pub struct DecoratedBoxTransition {
     decoration: Rc<dyn Animation<BoxDecoration>>,
     position: DecorationPosition,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl DecoratedBoxTransition {
     /// A decoration transition driven by `decoration`, painted behind
     /// `child`.
+    #[track_caller]
     pub fn new(decoration: Rc<dyn Animation<BoxDecoration>>, child: impl IntoView) -> Self {
         Self {
             decoration,
             position: DecorationPosition::Background,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

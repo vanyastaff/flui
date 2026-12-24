@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderSliverMainAxisGroup;
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::BoxedView;
@@ -19,16 +20,28 @@ use crate::__private::generic_render_view_element;
 ///
 /// Generic over `C: ViewSeq` of sliver child views, so both the static tuple
 /// path and the dynamic `Vec<BoxedView>` path work.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SliverMainAxisGroup<C = Vec<BoxedView>> {
     slivers: C,
+    site: CreationSite,
+}
+
+impl<C: Default> Default for SliverMainAxisGroup<C> {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new(C::default())
+    }
 }
 
 impl<C> SliverMainAxisGroup<C> {
     /// A group of the given sliver children, in main-axis order.
     #[must_use]
+    #[track_caller]
     pub fn new(slivers: C) -> Self {
-        Self { slivers }
+        Self {
+            slivers,
+            site: CreationSite::here(),
+        }
     }
 }
 
@@ -36,7 +49,7 @@ impl<C: ViewSeq> fmt::Debug for SliverMainAxisGroup<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SliverMainAxisGroup")
             .field("slivers", &self.slivers.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -73,4 +86,4 @@ where
     }
 }
 
-generic_render_view_element!(SliverMainAxisGroup);
+generic_render_view_element!(SliverMainAxisGroup, site = site);

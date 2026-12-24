@@ -125,9 +125,8 @@ mod table_test;
 // Runtime seam for flui-runtime, flui-testing and flui-app (ADR-0081 §4)
 #[doc(hidden)]
 pub mod __runtime;
-/// The paths this crate's exported macros expand to. No semver promise: only
-/// the expansions of `impl_render_view!` and `impl_stateful_render_view!`
-/// name it.
+/// The paths this crate's exported macros and the view derives expand to. No semver promise:
+/// only their expansions name it.
 #[doc(hidden)]
 pub mod __private {
     pub use flui_foundation::CreationSite;

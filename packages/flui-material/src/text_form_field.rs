@@ -13,6 +13,7 @@
 
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::element::ElementKind;
@@ -35,6 +36,7 @@ use flui_sdk::view::handler::{event_callback, ref_callback};
 pub struct TextFormField {
     config: TextFormFieldConfig,
     decoration: InputDecoration,
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for TextFormField {
@@ -42,7 +44,7 @@ impl std::fmt::Debug for TextFormField {
         f.debug_struct("TextFormField")
             .field("config", &self.config)
             .field("decoration", &self.decoration)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -50,19 +52,23 @@ impl TextFormField {
     /// A field editing `controller`; its initial value is the controller's
     /// text when the field mounts.
     #[must_use]
+    #[track_caller]
     pub fn new(controller: TextEditingController) -> Self {
         Self {
             config: TextFormFieldConfig::with_controller(controller),
             decoration: InputDecoration::default(),
+            site: CreationSite::here(),
         }
     }
 
     /// A field that owns its controller, starting at `value`.
     #[must_use]
+    #[track_caller]
     pub fn with_initial_value(value: impl Into<String>) -> Self {
         Self {
             config: TextFormFieldConfig::with_initial_value(value.into()),
             decoration: InputDecoration::default(),
+            site: CreationSite::here(),
         }
     }
 
@@ -192,6 +198,10 @@ impl TextFormField {
 impl View for TextFormField {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

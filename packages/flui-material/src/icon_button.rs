@@ -5,6 +5,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -161,6 +162,8 @@ pub struct IconButton {
     selected: Option<bool>,
     icon: BoxedView,
     selected_icon: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for IconButton {
@@ -177,6 +180,7 @@ impl IconButton {
     /// An `IconButton` around `icon` with no press handler (disabled) and no
     /// style override.
     #[must_use]
+    #[track_caller]
     pub fn new(icon: impl IntoView) -> Self {
         Self {
             on_pressed: None,
@@ -185,6 +189,7 @@ impl IconButton {
             selected: None,
             icon: BoxedView::new(icon.into_view()),
             selected_icon: None,
+            site: CreationSite::here(),
         }
     }
 

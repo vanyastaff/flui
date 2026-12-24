@@ -206,11 +206,13 @@ jobs:
           -E 'test(=an_activation_from_behind_follows_the_systems_answer)'
 
       # The same scenarios with Quartz events, read through the accessibility API. The image grants
-      # what a step starts Accessibility and Screen Recording
-      # (actions/runner-images, `configure-tccdb-macos.sh`); a run without the permission it needs
-      # says CANNOT_VERIFY and names it. One at a time: a Mac has one application in front.
+      # what a step starts Accessibility, Input Monitoring and Screen Recording
+      # (actions/runner-images, `configure-tccdb-macos.sh`); a run without the permission it needs fails and
+      # names it. One at a time: a Mac has one application in front.
       - name: The driver's macOS lane
         if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        env:
+          FLUI_REQUIRE_MACOS_PERMISSIONS: "1"
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
           -E 'test(/^macos_desktop::/)'

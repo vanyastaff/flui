@@ -23,8 +23,8 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use flui_foundation::ChangeNotifier;
 use flui_foundation::geometry::Offset;
+use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_interaction::gesture::SequencedBranch;
 use flui_interaction::{
     events::{PointerEvent, PointerEventExt},
@@ -670,6 +670,7 @@ impl fmt::Debug for AlternativeKind {
 impl GestureAlternatives {
     /// The alternatives of `commands`, the first the gesture's, reached the
     /// way `kind` says.
+    #[track_caller]
     pub(crate) fn of_kind(
         kind: AlternativeKind,
         first: (GestureCommand, BoxedView),
@@ -905,6 +906,8 @@ pub struct GestureAlternatives {
     /// The hold a menu's long press joins instead of composing its own: the
     /// widget's own long-press drag succeeds it.
     hold: Option<Rc<SequencedBranch>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl GestureAlternatives {
@@ -917,12 +920,14 @@ impl GestureAlternatives {
     /// with one, [`GestureAlternativesError::DuplicateKey`] for two commands
     /// with one key, [`GestureAlternativesError::ForeignIntent`] for a
     /// companion command whose intent its link does not carry.
+    #[track_caller]
     pub fn try_new(alternative: Alternative) -> Result<Self, GestureAlternativesError> {
         let alternatives = Self {
             alternative,
             target: None,
             child: None,
             hold: None,
+            site: CreationSite::here(),
         };
         let mut seen: Vec<&str> = Vec::new();
         let mut keys: [Vec<SingleActivator>; 2] = [Vec::new(), Vec::new()];

@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use flui_animation::{AnimatedValueView, Animation, MotionSpec};
+use flui_foundation::CreationSite;
 use flui_painting::Alignment;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
@@ -56,10 +57,13 @@ pub struct AnimatedCrossFade {
     shown: CrossFadeState,
     alignment: Alignment,
     motion: MotionSpec,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedCrossFade {
     /// Show `shown` of `first` and `second`, with the default motion.
+    #[track_caller]
     pub fn new(first: impl IntoView, second: impl IntoView, shown: CrossFadeState) -> Self {
         Self {
             first: first.into_view().boxed(),
@@ -67,6 +71,7 @@ impl AnimatedCrossFade {
             shown,
             alignment: Alignment::TOP_CENTER,
             motion: MotionSpec::default(),
+            site: CreationSite::here(),
         }
     }
 

@@ -14,25 +14,21 @@ pub struct ExcludeSemantics {
 }
 
 impl Default for ExcludeSemantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ExcludeSemantics {
-    fn at(site: CreationSite) -> Self {
-        Self {
-            excluding: true,
-            child: Child::empty(),
-            site,
-        }
-    }
-
     /// Creates an exclude-semantics widget.
     #[track_caller]
     pub fn new() -> Self {
-        Self::at(CreationSite::here())
+        Self {
+            excluding: true,
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set whether descendants are excluded from semantics.

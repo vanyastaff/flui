@@ -3,6 +3,7 @@
 
 use std::any::Any;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::view::environment::MediaQuery;
@@ -116,18 +117,22 @@ pub struct CupertinoPageScaffold {
     background_color: Option<CupertinoColor>,
     resize_to_avoid_bottom_inset: bool,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl CupertinoPageScaffold {
     /// A scaffold showing `child`, with no navigation bar, the theme's
     /// `scaffold_background_color`, and `resize_to_avoid_bottom_inset: true`.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             navigation_bar: None,
             background_color: None,
             resize_to_avoid_bottom_inset: true,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

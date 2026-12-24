@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [hover_3000_rows]
-allocated_bytes = 110688
+allocated_bytes = 110816
 allocations = 416
 builds_run = 64
 damage_full = 0

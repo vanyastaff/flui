@@ -4,7 +4,8 @@
   tracks are sampled on, from the frame's time and the window's refresh interval
   (`ScenePublication::cadence`), and the raster host builds its `SceneSnapshot` with it, so the
   raster side draws a tracked layer at each tick with no frame from the tree. An inline executor
-  (the Web, macOS) is turned again at its `next_tick`.
+  (the Web, macOS, X11, phones) draws it in the window's own frames, which the window asks for while
+  a track moves.
 - **`AnimatedSlide`** with a `spring` motion, in a tree bound to a UI runtime, states the move as
   one motion track instead of animating frame by frame: the raster side draws it, a pointer event
   hits the child where the track places it at the event's time, and a new offset given mid-flight
@@ -24,6 +25,6 @@
 
 ### Changed
 
-- **Pointer hit tests** read a scene's tracks at the event's time, mapped onto the tick of the
-  cadence the frame on screen stated; an OS drag event, which carries no time, reads them at the
-  tick of now.
+- **Pointer hit tests** read a scene's tracks where they are drawn at the event's time: at the tick of
+  the cadence the frame on screen stated, or, where the window's frames draw them, as the last frame
+  did. An OS drag event, which carries no time, reads them as they are drawn now.

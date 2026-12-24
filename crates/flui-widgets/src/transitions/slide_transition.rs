@@ -5,7 +5,7 @@ use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::{Animation, ProxyAnimation};
-use flui_foundation::TextDirection;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_layer::TransformTrack;
 use flui_objects::{TransformMotion, TranslationFraction};
 use flui_view::prelude::{BuildContext, StatefulView};
@@ -52,10 +52,13 @@ pub struct SlideTransition {
     /// side draws (ADR-0439 §2); set by a widget that lowers its run to a track.
     track: Option<TransformTrack>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SlideTransition {
     /// A slide driven by `position`, with no child yet.
+    #[track_caller]
     pub fn new(position: std::rc::Rc<dyn Animation<TranslationFraction>>) -> Self {
         Self {
             position,
@@ -63,6 +66,7 @@ impl SlideTransition {
             text_direction: None,
             track: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

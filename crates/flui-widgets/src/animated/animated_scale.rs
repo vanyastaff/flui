@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_foundation::CreationSite;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
@@ -31,15 +32,19 @@ pub struct AnimatedScale {
     scale: f64,
     motion: MotionSpec,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedScale {
     /// Scale toward `scale` with the default motion, with no child yet.
+    #[track_caller]
     pub fn new(scale: f64) -> Self {
         Self {
             scale,
             motion: MotionSpec::default(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

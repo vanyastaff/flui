@@ -27,25 +27,21 @@ pub struct MergeSemantics {
 }
 
 impl Default for MergeSemantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl MergeSemantics {
-    fn at(site: CreationSite) -> Self {
-        Self {
-            identifier: None,
-            child: Child::empty(),
-            site,
-        }
-    }
-
     /// Creates a merge-semantics widget.
     #[track_caller]
     pub fn new() -> Self {
-        Self::at(CreationSite::here())
+        Self {
+            identifier: None,
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the merged node's stable identifier for tests and automation

@@ -23,14 +23,18 @@ pub struct ClipRRect {
 }
 
 impl Default for ClipRRect {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipRRect {
-    fn at(site: CreationSite) -> Self {
+    /// A rounded-rect clip with zero radius (a sharp rect) and the default
+    /// `AntiAlias` behavior: chain [`border_radius`](Self::border_radius) to
+    /// round the corners.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             border_radius: BorderRadius {
                 top_left: Radius::ZERO,
@@ -40,16 +44,8 @@ impl ClipRRect {
             },
             clip_behavior: Clip::AntiAlias,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// A rounded-rect clip with zero radius (a sharp rect) and the default
-    /// `AntiAlias` behavior — chain [`border_radius`](Self::border_radius) to
-    /// round the corners.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// A rounded-rect clip with the same circular `radius` on all four corners.

@@ -45,6 +45,8 @@
 
 use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc};
 
+use flui_foundation::CreationSite;
+
 use super::{AsyncSnapshot, ConnectionState};
 use flui_scheduler::{AsyncDriver, TaskToken};
 
@@ -96,6 +98,7 @@ pub struct FutureBuilder<K, T, E> {
     initial_data: Option<InitialDataFactory<T>>,
     /// Builds the child from the snapshot.
     builder: SnapshotBuilder<T, E>,
+    site: CreationSite,
 }
 
 impl<K: Clone, T, E> Clone for FutureBuilder<K, T, E> {
@@ -105,6 +108,7 @@ impl<K: Clone, T, E> Clone for FutureBuilder<K, T, E> {
             make: Rc::clone(&self.make),
             initial_data: self.initial_data.clone(),
             builder: Rc::clone(&self.builder),
+            site: self.site,
         }
     }
 }
@@ -129,6 +133,7 @@ where
     E: 'static,
 {
     /// Subscribe to the future identified by `key`; `None` means no future.
+    #[track_caller]
     pub fn keyed(
         key: Option<K>,
         make: FutureFactory<T, E>,
@@ -139,6 +144,7 @@ where
             make,
             initial_data: None,
             builder,
+            site: CreationSite::here(),
         }
     }
 
@@ -188,6 +194,10 @@ where
 
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
         crate::element::ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

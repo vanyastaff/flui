@@ -1,5 +1,6 @@
 //! [`SliverOpacity`] — fades a sliver child within a scroll viewport.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderSliverOpacity;
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
@@ -15,15 +16,18 @@ pub struct SliverOpacity {
     opacity: f64,
     always_include_semantics: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl SliverOpacity {
     /// Create a `SliverOpacity` with the given opacity (clamped to `0.0..=1.0`).
+    #[track_caller]
     pub fn new(opacity: f64) -> Self {
         Self {
             opacity,
             always_include_semantics: false,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -69,4 +73,4 @@ impl RenderView for SliverOpacity {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverOpacity);
+impl_render_view!(SliverOpacity, site = site);

@@ -17,25 +17,21 @@ pub struct IgnorePointer {
 }
 
 impl Default for IgnorePointer {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl IgnorePointer {
-    fn at(site: CreationSite) -> Self {
-        Self {
-            ignoring: true,
-            child: Child::empty(),
-            site,
-        }
-    }
-
     /// Create an `IgnorePointer` that ignores pointer events (`ignoring = true`).
     #[track_caller]
     pub fn new() -> Self {
-        Self::at(CreationSite::here())
+        Self {
+            ignoring: true,
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set whether pointer events are ignored.

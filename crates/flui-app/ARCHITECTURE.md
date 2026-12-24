@@ -272,16 +272,19 @@ the dispatch layer moves there too.
   (`runner::run_clock`). A bound on a wait for another thread or the OS reads the wall clock,
   marked `// wall clock:`, and `the_runner_reads_the_run_clock` refuses any other system clock
   read under `src/app/runner/`.
-- **A slot's snapshot carries the frame's cadence, and its ticks wake the owner.** The raster
+- **A slot's snapshot carries the frame's cadence, and a window's frames draw its tracks.** The raster
   host copies the `ScenePublication::cadence` the UI runtime stated onto the `SceneSnapshot` it
-  sends (ADR-0439 §3), so the executor draws a tracked layer at each tick of it. Inline, a turn's
-  `StepOutcome::next_tick` is kept on the slot (`Placed::turn_executor`, cleared before each
-  turn, so a turn that panics leaves no tick in the past), and `RasterHost::track_tick_at` maps
-  the earliest onto the run's clock: the desktop loop's `window_deadline` and the
-  web runner's dirty gate both read it, so the owner turns again at the next tick with no frame
-  from the tree. Each window's settle and pump take `RasterSender::take_track_settled` for its
+  sends (ADR-0439 §3), and a raster thread draws a tracked layer at each tick of it. Inline, the
+  window's own frame draws them (`FrameSink::draw_tracks`): the executor draws the scene again at
+  that frame's time (`Ticks::InFrame`) unless the frame's own scene shows it already, and the
+  runtime asks for the window's next frame while a track moves, as for an animation of the tree.
+  No other turn of the executor draws a tick, so a frame with a
+  scene of its own draws once, and the host paces the tracks at the display's rate.
+  Each window's settle and pump take `RasterSender::take_track_settled` for its
   slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_tracks`), with no borrow
-  of the host held; the hooks' first panic is resumed with the wake's or the frame's own.
+  of the host held; the hooks' first panic is resumed with the wake's or the frame's own. They take
+  `RasterSender::take_tracks_cut` there too, and where a slot is hidden, and repaint a window whose
+  tracks were cut on their way: a hidden one once it is seen.
 - **The platform owns a window's surface.** Android and iOS take a window's
   native surface away (`TerminateWindow`, a backgrounded scene) and give it
   back; desktop platforms never do. The runner reports both to

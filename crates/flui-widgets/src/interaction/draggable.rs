@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::drag::{
     AllowedActions, DragAndDrop, DragItem, DragObserver, DragOutcome, DragPoint, DragReach,
@@ -161,6 +162,8 @@ pub struct Draggable {
     axis: MultiDragAxis,
     reach: Option<DragReach>,
     frame: Option<FeedbackFrame>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Draggable {
@@ -185,6 +188,7 @@ impl Draggable {
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
     /// label, [`GestureAlternativesError::DuplicateLabel`] for a cut and a
     /// copy with one.
+    #[track_caller]
     pub fn try_new(
         commands: DragCommands,
         items: impl Fn() -> Vec<DragItem> + 'static,
@@ -205,11 +209,13 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
+            site: CreationSite::here(),
         })
     }
 
     /// A drag handle without commands of its own: the widget around it mounts
     /// the alternatives its drag needs (a reorderable row's moves).
+    #[track_caller]
     pub(crate) fn bare(items: impl Fn() -> Vec<DragItem> + 'static, child: impl IntoView) -> Self {
         Self {
             alternatives: None,
@@ -226,6 +232,7 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
+            site: CreationSite::here(),
         }
     }
 

@@ -32,7 +32,7 @@ use flui_engine::{
     Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
     executor::{
         FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
-        SlotVisibility,
+        SlotVisibility, Ticks,
     },
     surface::SurfaceState,
 };
@@ -40,8 +40,9 @@ use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::{DamageMode, RasterBase, SurfaceKey};
+use flui_layer::{DamageMode, RasterBase, SurfaceKey, TrackTime};
 use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SurfaceTarget};
+use flui_runtime::sink::TracksDrawn;
 
 /// Which backend the loop's executor is placed on.
 #[derive(Clone, Default)]
@@ -161,10 +162,6 @@ struct Placed {
     /// The working vectors of a texture frame's damage, kept between
     /// frames.
     texture_damage: flui_layer::TextureDamageScratch,
-    /// The next tick an inline executor draws a moving scene at, as its last turn answered:
-    /// the owner turns it again by then (ADR-0439 §3). `None` while no track moves, after a
-    /// turn that panicked, and for a raster thread.
-    next_tick: Option<flui_layer::TrackTime>,
     /// Whether an inline executor owed its idle release after the last turn.
     idle_owed: bool,
     /// When a full threaded lifecycle queue should next retry syncing desired
@@ -194,16 +191,14 @@ enum Executor {
 }
 
 impl Executor {
-    /// Turn an inline executor; a raster thread turns on its own, rung by
-    /// every send.
-    ///
-    /// Answers the next tick an inline executor draws a moving scene at, `None` while no track
-    /// moves and for a raster thread, which waits for its ticks itself (ADR-0439 §3).
-    fn turn(&mut self) -> Option<flui_layer::TrackTime> {
+    /// Turn an inline executor, which draws the `ticks` of moving scenes asked for, and answer
+    /// how many it drew; a raster thread turns on its own, rung by every send, and draws its
+    /// ticks itself (ADR-0439 §3).
+    fn turn(&mut self, ticks: Ticks) -> usize {
         match self {
-            Self::Inline(executor) => executor.step().next_tick,
+            Self::Inline(executor) => executor.step_with(ticks).ticks,
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Threaded(_) => None,
+            Self::Threaded(_) => 0,
         }
     }
 
@@ -504,7 +499,6 @@ impl Placed {
             retries_sent: 0,
             retries_unadopted: 0,
             texture_damage: flui_layer::TextureDamageScratch::default(),
-            next_tick: None,
             idle_owed: false,
             program_retry_at: None,
             programs_attempted_in_turn: false,
@@ -513,33 +507,57 @@ impl Placed {
         }
     }
 
-    /// Turn the executor and keep the next tick it answers. The tick is cleared first, so a
-    /// turn that panics leaves no past tick to wake the loop for again and again. A turn that
-    /// leaves an idle release owed where none was owes the loop an owner turn, after which the
-    /// loop reads its turn deadline.
+    /// Turn the executor for anything but the tracks of a window's scene.
     fn turn_executor(&mut self) {
-        self.next_tick = None;
-        self.next_tick = self.executor.turn();
+        let _none = self.turn_with(Ticks::None);
+    }
+
+    /// Turn the executor, which draws the `ticks` asked for, and answer how many it drew. A
+    /// turn that leaves an idle release owed where none was owes the loop an owner turn, after
+    /// which the loop reads its turn deadline.
+    fn turn_with(&mut self, ticks: Ticks) -> usize {
+        let drawn = self.executor.turn(ticks);
         let owed = self
             .executor
             .inline()
             .is_some_and(|executor| executor.idle_release_at().is_some());
         self.owner_turn_owed |= owed && !self.idle_owed;
         self.idle_owed = owed;
+        drawn
     }
 }
 
 impl RasterHost {
-    /// When the owner turns an inline executor again to draw a moving scene's next tick
-    /// (ADR-0439 §3): the tick on the executor's clock, the run's clock its placement gives
-    /// it. `None` while no track moves, and for a raster thread, which draws its ticks
-    /// itself. The loop wakes for it and the wake's dirty gate counts it, so the frame's turn
-    /// draws the tick ([`Self::before_frame`]).
-    pub(crate) fn track_tick_at(&self) -> Option<Instant> {
-        let tick = self.placed.as_ref()?.next_tick?;
-        let epoch = flui_foundation::MonotonicClock::epoch(&super::run_clock());
-        // A tick past what an instant holds is never due.
-        epoch.checked_add(std::time::Duration::from_nanos(tick.as_nanos()))
+    /// Whether `address`'s window shows a scene whose tracks an inline executor moves in the
+    /// window's frames ([`draw_tracks`](Self::draw_tracks)). Never for a raster thread, which
+    /// draws its ticks itself.
+    pub(super) fn tracks_move(&self, address: PresentationAddress) -> bool {
+        let moves = |placed: &Placed| {
+            let slot = placed.slots.get(&address)?.slot;
+            Some(placed.executor.inline()?.tracks_move(slot))
+        };
+        self.placed.as_ref().and_then(moves).unwrap_or(false)
+    }
+
+    /// Draw the scene `address`'s window shows again as of `at`, the time of the window's frame
+    /// that is running, unless it shows that time already or stands at rest (ADR-0439 §3).
+    pub(super) fn draw_tracks(
+        &mut self,
+        address: PresentationAddress,
+        at: TrackTime,
+    ) -> TracksDrawn {
+        let mut redrawn = false;
+        if self.tracks_move(address)
+            && let Some(placed) = self.placed.as_mut()
+            && let Some(slot) = placed.slots.get(&address).map(|slot| slot.slot)
+        {
+            let (_turned, drawn) = Self::turn_ticks(placed, address, Ticks::InFrame { slot, at });
+            redrawn = drawn > 0;
+        }
+        TracksDrawn::InFrame {
+            redrawn,
+            moving: self.tracks_move(address),
+        }
     }
 
     /// When an inline executor gives its transient pools back unless a slot
@@ -716,3 +734,5 @@ mod gpu_fault_tests;
 mod snapshot_tests;
 #[cfg(all(test, feature = "testing"))]
 pub(super) mod tests;
+#[cfg(all(test, feature = "testing"))]
+mod track_tests;

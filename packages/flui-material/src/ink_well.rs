@@ -9,7 +9,7 @@ use std::time::Duration;
 use flui_sdk::animation::{
     Animation, AnimationController, AnimationStatus, DrivenController, MotionPolicy,
 };
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::geometry::Point;
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::interaction::{ButtonChange, PointerDispatch, PointerEvent};
@@ -212,9 +212,12 @@ pub struct InkWell {
     /// is enabled or not whatever its handler. `None` takes the switch from
     /// the handler, as Flutter's `isWidgetEnabled` does.
     enabled: Option<bool>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for InkWell {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -225,6 +228,7 @@ impl InkWell {
     /// color configured (paints nothing extra), and the plain rectangle
     /// shape. Flutter's `InkWell.child` is nullable: a well without one
     /// sizes to its constraints' smallest box and still takes hits.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             child: None,
@@ -236,6 +240,7 @@ impl InkWell {
             focus_indicator: FocusIndicator::Ring,
             seldom: None,
             enabled: None,
+            site: CreationSite::here(),
         }
     }
 

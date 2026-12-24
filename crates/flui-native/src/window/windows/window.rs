@@ -44,12 +44,13 @@ use flui_platform::{
 
 use flui_platform::window::os_options::WindowsCornerPreference;
 
+use super::fullscreen::FullscreenExit;
 use super::layers::WindowLayers;
 use super::material::SystemBackdrop;
 use super::mode::NativeMode;
 use super::proc::{
-    FirstShow, FullscreenExit, OwnerTracking, first_show_command, frame_style, restyled,
-    sample_state, to_screen, to_workspace,
+    FirstShow, OwnerTracking, first_show_command, frame_style, restyled, sample_state, to_screen,
+    to_workspace,
 };
 use super::record::WindowRecord;
 use super::set::{
@@ -641,7 +642,7 @@ impl WindowsWindow {
                 kept_logical: std::cell::Cell::default(),
                 app_bars: std::cell::Cell::new(None),
                 show_requests: super::show_requests::ShowRequests::default(),
-                visibility: super::proc::Visibility::new(),
+                visibility: super::visibility::Visibility::new(),
                 in_size_move: std::cell::Cell::new(false),
                 in_system_command: std::cell::Cell::new(false),
                 in_app_command: std::cell::Cell::new(false),

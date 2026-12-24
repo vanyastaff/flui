@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderSingleChildViewport;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::protocol::BoxProtocol;
@@ -42,16 +43,30 @@ use crate::scroll::{ScrollView, ScrollViewConfig, Scrollable};
 ///     .controller(controller)
 ///     .child(SizedBox::new(300.0, 1400.0));
 /// ```
-#[derive(Clone, Debug, Default, StatelessView)]
+#[derive(Clone, Debug, StatelessView)]
 pub struct SingleChildScrollView {
     config: ScrollViewConfig,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
+}
+
+impl Default for SingleChildScrollView {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SingleChildScrollView {
     /// A vertical scroll view with no child yet.
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            config: ScrollViewConfig::default(),
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the scrollable child.

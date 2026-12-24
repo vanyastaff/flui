@@ -246,6 +246,17 @@ pub trait View: Any + 'static {
         flui_foundation::CreationSite::unknown()
     }
 
+    /// Where the type of this view is written: the line of its derive or of its
+    /// `impl_…_view!`, which implement this method. It leads to the code of a view that has no
+    /// [`creation_site`](Self::creation_site), such as an application's own view built by struct
+    /// literal; the inspector shows it as `file:line:col`.
+    ///
+    /// Unknown by default, and in a build that keeps no sites
+    /// ([`CreationSite::KEPT`](flui_foundation::CreationSite::KEPT)).
+    fn declared_at(&self) -> flui_foundation::CreationSite {
+        flui_foundation::CreationSite::unknown()
+    }
+
     /// Writes this view's configuration for inspection (ADR-0242): what the element tree's
     /// snapshot keeps as the node's fields, apart from the element's own facts. Writes nothing by
     /// default.
@@ -400,6 +411,11 @@ pub trait ElementBase: Any + 'static {
     /// Where the view this element was mounted for was created, copied at mount. Unknown for an
     /// element that was never mounted, or whose view records no site.
     fn creation_site(&self) -> flui_foundation::CreationSite {
+        flui_foundation::CreationSite::unknown()
+    }
+
+    /// Where the held view's type is written ([`View::declared_at`]).
+    fn declared_at(&self) -> flui_foundation::CreationSite {
         flui_foundation::CreationSite::unknown()
     }
 

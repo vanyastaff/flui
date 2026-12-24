@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::widget_state::WidgetStatesController;
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Offset;
 use flui_interaction::{
     events::Cursor,
@@ -65,9 +66,11 @@ pub struct MouseRegion {
     opaque: bool,
     behavior: HitTestBehavior,
     child: Child,
+    site: CreationSite,
 }
 
 impl Default for MouseRegion {
+    #[track_caller]
     fn default() -> Self {
         Self {
             on_enter: None,
@@ -77,6 +80,7 @@ impl Default for MouseRegion {
             opaque: true,
             behavior: HitTestBehavior::Opaque,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -96,6 +100,7 @@ impl std::fmt::Debug for MouseRegion {
 
 impl MouseRegion {
     /// Creates an opaque mouse region with no callbacks and a deferring cursor.
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -182,6 +187,7 @@ impl MouseRegion {
     /// pointers inside and holds [`Hovered`](crate::WidgetState::Hovered) from the first in
     /// to the last out (a mouse and a hovering pen are two). It asks for no
     /// cursor.
+    #[track_caller]
     pub(crate) fn hovering(states: &WidgetStatesController) -> Self {
         let (entered, left) = (states.clone(), states.clone());
         Self::new()
@@ -360,4 +366,4 @@ impl RenderView for MouseRegion {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(MouseRegion);
+impl_render_view!(MouseRegion, site = site);

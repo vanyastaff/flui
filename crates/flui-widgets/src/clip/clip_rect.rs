@@ -20,26 +20,22 @@ pub struct ClipRect {
 }
 
 impl Default for ClipRect {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipRect {
-    fn at(site: CreationSite) -> Self {
+    /// Create a rectangular clip with the default `HardEdge` behavior.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             clip_behavior: Clip::HardEdge,
             clip_shape: None,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Create a rectangular clip with the default `HardEdge` behavior.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// Set the clip behavior (anti-aliasing / save-layer policy).

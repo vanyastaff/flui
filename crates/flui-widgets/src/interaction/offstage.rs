@@ -1,5 +1,6 @@
 //! [`Offstage`] — lays out its child but gives it zero size and no paint.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderOffstage;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{BoxedView, Child, IntoView, RenderView, ViewExt, impl_render_view};
@@ -19,20 +20,24 @@ pub struct Offstage {
     content: Option<BoxedView>,
     /// `content` under a hidden scope that follows `offstage`.
     child: Child,
+    site: CreationSite,
 }
 
 impl Default for Offstage {
+    #[track_caller]
     fn default() -> Self {
         Self {
             hides: true,
             content: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
 
 impl Offstage {
     /// Create an `Offstage` that hides its child (`offstage = true`).
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -86,4 +91,4 @@ impl RenderView for Offstage {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(Offstage);
+impl_render_view!(Offstage, site = site);

@@ -185,14 +185,14 @@ where
     }
 
     /// The time the raster side samples the scene presented last at the clock's reading now: the
-    /// tick of the cadence the window stated with that scene at or before it (ADR-0439 §4), the
+    /// tick of the cadence the window stated with that scene that is drawn then (ADR-0439 §4), the
     /// time a pointer event dispatched now hits the scene's tracks at. `None` before a scene
     /// stated a cadence, when every track is drawn at rest.
     #[must_use]
     pub fn shown_at(&self) -> Option<TrackTime> {
         let host = self.tester.connection().host()?;
         let now = TrackTime::from_nanos(host.event_now().as_nanos());
-        Some(host.sink().cadence()?.tick_at_or_before(now))
+        Some(host.sink().cadence()?.tick_drawn_at(now))
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in

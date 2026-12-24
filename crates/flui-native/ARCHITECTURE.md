@@ -3582,8 +3582,8 @@ borrowed (`try_borrow_mut`), so a regression fails the assertion instead of
 panicking inside the handler.
 
 The headless loop is owner-local: its state, its windows and each window's
-model are `Rc`/`RefCell`, and a `HeadlessHostWindow` is not `Send`
-(`window_is_not_send`). What the simulated operating system changes from any
+model are `Rc`/`RefCell`, and an assertion beside `HeadlessHostWindow` keeps
+it off other threads. What the simulated operating system changes from any
 thread, as a native source does (Linux's display thread, its portal
 preferences), keeps its own shared lock outside that state:
 `HeadlessDisplayControls` and `HeadlessPreferences` are `Send + Sync`, commit

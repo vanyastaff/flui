@@ -1000,10 +1000,9 @@ impl UiRuntime {
             });
             // A delivered frame's vsync, when the host reported one, anchors
             // motion sampling on the event timeline (ADR-0207 §2).
-            let vsync = presentation
-                .frame_request
-                .take()
-                .map(|request| request.vsync);
+            let request = presentation.frame_request.take();
+            let vsync = request.map(|request| request.vsync);
+            (presentation.frame_seen_at).set(request.and_then(|request| request.target_present));
             // Gesture motion runs contained so the frame's obligations run.
             input_panic.contain(|| {
                 let gestures = presentation.gestures();
@@ -1129,16 +1128,9 @@ impl UiRuntime {
                 producer.carry_lost_content(&mut publication, epoch);
                 producer.carry_debug_overlays(epoch);
                 sink.set_debug_overlays(producer.debug_overlays());
-                // The raster side samples the frame's tracks from the frame's time at the
-                // display's refresh interval, and the events that follow are hit-tested at
-                // the same ticks (ADR-0439 §3).
-                producer.state_track_cadence(
-                    &mut publication,
-                    flui_layer::TrackTime::since_epoch(frame_time.saturating_duration_since(
-                        flui_foundation::MonotonicClock::epoch(&self.clock),
-                    )),
-                    self.refresh_interval(producer.id()),
-                );
+                // The raster side samples the frame's tracks from the frame's time on, and
+                // the events that follow are hit-tested at the same ticks (ADR-0439 §3).
+                publication.cadence = self.state_track_cadence(producer, frame_time);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
@@ -1240,6 +1232,14 @@ impl UiRuntime {
             // submit: each lands on its own frame's snapshot (ADR-0388).
             hover_panic.absorb(self.record_gpu_times(producer, sink));
         }
+        // The tracks of the scene the window shows move with its frame, before the hover below
+        // reads where they stand (ADR-0439 §3, §4).
+        let mut tracks_move = false;
+        hover_panic.contain(|| {
+            let redrawn;
+            (redrawn, tracks_move) = self.draw_tracks(producer, frame_time, sink);
+            presented |= redrawn;
+        });
 
         // Each window refreshes from its own acknowledged tree. A sibling's
         // failed segment cannot substitute its tree or suppress this work.
@@ -1366,11 +1366,13 @@ impl UiRuntime {
         // under backpressure into one wake, same as before this move) —
         // only the ordering relative to `mark_rendered()` changed.
         for presentation in self.presentations.iter() {
-            if self.scheduler.frames_enabled()
+            let ticks = presentation.vsync().has_running() && !presentation.motion_is_paused();
+            // A motion track the window's frames move wants the next one as a ticker does.
+            let tracks = tracks_move && presentation.id() == producer.id();
+            if (ticks || tracks)
+                && self.scheduler.frames_enabled()
                 && presentation.text_preparation.borrow().segment.is_none()
                 && !presentation.clock().is_hidden()
-                && presentation.vsync().has_running()
-                && !presentation.motion_is_paused()
             {
                 presentation.clock().mark_demand(DemandKind::Animation);
                 if presentation.clock().try_arm_redraw_request() {
@@ -1421,8 +1423,8 @@ impl UiRuntime {
                 // A committed frame has published its layout, so the
                 // tree answers; a render object's panic is a miss and
                 // reported after the refresh. Each device is probed in
-                // the tree of the surface it hovers, its tracks read at the tick of now:
-                // the frame just committed shows them there.
+                // the tree of the surface it hovers, its tracks read where the window shows
+                // them now.
                 let query = presentation.pointer_hit_query(kind, None);
                 match presentation.hit_test_surface(surface, &mut result, position, query) {
                     ViewHitTest::Answered { panic: None } => {}

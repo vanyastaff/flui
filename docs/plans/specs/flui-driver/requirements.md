@@ -562,10 +562,10 @@ and each idea was accepted or rejected there with a reason.
   becomes a view over the capture, not a second recorder. Tree mutation stays on the ADR-0040
   observer and time stays on spans; the driver joins them by element id.
 - **R54.** **Creation sites.** A debug-only `CreationSite` moves from `flui-animation` to
-  `flui-foundation`. It is zero-sized in release and filled by `#[track_caller]` constructors and
-  builders, which the widget derive generates. Elements copy it at mount, and the inspector,
-  findings (SARIF locations), errors and traces show `file:line:col`. Struct-literal construction
-  gets no site; constructors are the documented entry point.
+  `flui-foundation`. It is zero-sized in release and filled by `#[track_caller]` constructors.
+  Elements copy it at mount, and the inspector, findings (SARIF locations), errors and traces show
+  `file:line:col`. Struct-literal construction gets no site; the inspector then shows the line the
+  view's type is written on, which the derive records.
 - **R55.** **Errors with tree context.** A `TreeError<E>` wrapper carries an ancestor path (kind
   and id, capped) and the creation site. It is attached by the boundary that owns the tree, the
   pipeline owner or the build owner, so hot-path error values stay id-only. Frame containment adds

@@ -1,7 +1,7 @@
 //! [`Directionality`] — the ambient text/layout direction for a subtree.
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_rendering::constraints::AxisDirection;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
@@ -19,16 +19,19 @@ pub struct Directionality {
     direction: TextDirection,
     /// The single child subtree this node wraps.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl Directionality {
     /// Wrap `child` in a `Directionality` that provides `direction` to all
     /// descendants.
     #[must_use]
+    #[track_caller]
     pub fn new(direction: TextDirection, child: impl IntoView) -> Self {
         Self {
             direction,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -111,7 +114,7 @@ impl InheritedView for Directionality {
     }
 }
 
-impl_inherited_view!(Directionality);
+impl_inherited_view!(Directionality, site = site);
 
 /// Resolves an [`AxisDirection`] from a layout/scroll `axis`, its `reverse`
 /// flag, and the ambient [`Directionality`].

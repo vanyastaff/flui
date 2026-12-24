@@ -455,6 +455,10 @@ impl ElementBase for ElementKind {
         self.element().creation_site()
     }
 
+    fn declared_at(&self) -> flui_foundation::CreationSite {
+        self.element().declared_at()
+    }
+
     fn uncompared(&self) -> Option<&'static str> {
         self.element().uncompared()
     }

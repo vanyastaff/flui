@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
 use flui_sdk::rendering::HitTestBehavior;
@@ -162,6 +163,8 @@ pub struct CupertinoTabBar {
     icon_size: f64,
     height: f64,
     border: BarBorder,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl CupertinoTabBar {
@@ -172,6 +175,7 @@ impl CupertinoTabBar {
     /// Guidelines require it, and the constructor asserts the
     /// same (debug builds only).
     #[must_use]
+    #[track_caller]
     pub fn new(items: Vec<CupertinoTabBarItem>) -> Self {
         debug_assert!(
             items.len() >= 2,
@@ -187,6 +191,7 @@ impl CupertinoTabBar {
             icon_size: 30.0,
             height: TAB_BAR_HEIGHT,
             border: BarBorder::Hairline,
+            site: CreationSite::here(),
         }
     }
 

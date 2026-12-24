@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use flui_animation::{MotionSpec, ProxyAnimation, SpringDescription};
+use flui_foundation::CreationSite;
 use flui_layer::{Spring, SpringTrack, TrackSample, TrackTime, TransformTrack};
 use flui_scheduler::ClockSource;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
@@ -44,15 +45,19 @@ pub struct AnimatedSlide {
     offset: TranslationFraction,
     motion: MotionSpec,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedSlide {
     /// Translate by `offset` with the default motion, with no child yet.
+    #[track_caller]
     pub fn new(offset: TranslationFraction) -> Self {
         Self {
             offset,
             motion: MotionSpec::default(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{CreationSite, Subscription};
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::WeakPipelineCell;
 use flui_view::prelude::StatefulView;
@@ -107,6 +107,8 @@ pub struct ScrollListener {
     child: BoxedView,
     on_scroll: Option<ValueCallback<ScrollNotification>>,
     absorb: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for ScrollListener {
@@ -121,11 +123,13 @@ impl fmt::Debug for ScrollListener {
 impl ScrollListener {
     /// A listener over the scroll views in `child`.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: BoxedView::new(child.into_view()),
             on_scroll: None,
             absorb: false,
+            site: CreationSite::here(),
         }
     }
 

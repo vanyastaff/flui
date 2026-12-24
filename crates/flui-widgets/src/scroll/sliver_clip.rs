@@ -1,6 +1,7 @@
 //! [`SliverClipRect`] and [`SliverClipRRect`]: clip a sliver to a rectangle or a rounded
 //! rectangle over the extent it can paint in, kept clear of a pinned sliver's overlap.
 
+use flui_foundation::CreationSite;
 use flui_objects::{
     ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
     SliverClipGeometry,
@@ -22,15 +23,18 @@ pub struct SliverClipRect {
     clip_behavior: Clip,
     overlap_behavior: ClipOverlapBehavior,
     sliver: BoxedView,
+    site: CreationSite,
 }
 
 impl SliverClipRect {
     /// Clips `sliver` to a rectangle, hard-edged, following a pinned sliver's edge.
+    #[track_caller]
     pub fn new(sliver: impl IntoView) -> Self {
         Self {
             clip_behavior: Clip::HardEdge,
             overlap_behavior: ClipOverlapBehavior::FollowEdge,
             sliver: sliver.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -63,17 +67,20 @@ pub struct SliverClipRRect {
     clip_behavior: Clip,
     overlap_behavior: ClipOverlapBehavior,
     sliver: BoxedView,
+    site: CreationSite,
 }
 
 impl SliverClipRRect {
     /// Clips `sliver` to a rectangle rounded by `border_radius`, anti-aliased, following a
     /// pinned sliver's edge.
+    #[track_caller]
     pub fn new(border_radius: BorderRadius, sliver: impl IntoView) -> Self {
         Self {
             border_radius,
             clip_behavior: Clip::AntiAlias,
             overlap_behavior: ClipOverlapBehavior::FollowEdge,
             sliver: sliver.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -163,5 +170,5 @@ impl RenderView for SliverClipRRect {
     }
 }
 
-flui_view::impl_render_view!(SliverClipRect);
-flui_view::impl_render_view!(SliverClipRRect);
+flui_view::impl_render_view!(SliverClipRect, site = site);
+flui_view::impl_render_view!(SliverClipRRect, site = site);

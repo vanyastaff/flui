@@ -86,14 +86,22 @@ impl std::fmt::Debug for Semantics {
 }
 
 impl Default for Semantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(SemanticsConfiguration::new(), CreationSite::here())
+        Self::from_configuration(SemanticsConfiguration::new())
     }
 }
 
 impl Semantics {
-    fn at(configuration: SemanticsConfiguration, site: CreationSite) -> Self {
+    /// Creates an empty semantics annotation.
+    #[track_caller]
+    pub fn new() -> Self {
+        Self::from_configuration(SemanticsConfiguration::new())
+    }
+
+    /// Creates a semantics annotation from a ready configuration.
+    #[track_caller]
+    pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
         Self {
             configuration,
             event_actions: EventActions::default(),
@@ -101,20 +109,8 @@ impl Semantics {
             options: SemanticsOptions::default(),
             scroll: None,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Creates an empty semantics annotation.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(SemanticsConfiguration::new(), CreationSite::here())
-    }
-
-    /// Creates a semantics annotation from a ready configuration.
-    #[track_caller]
-    pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
-        Self::at(configuration, CreationSite::here())
     }
     pub(crate) fn scroll_source(
         mut self,
