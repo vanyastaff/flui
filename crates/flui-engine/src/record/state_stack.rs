@@ -153,7 +153,7 @@ impl GpuStateStack {
     }
 
     /// Whether a draw was recorded by [`Self::is_cut`] since the last call, which clears it.
-    pub(crate) fn take_cut_asked(&mut self) -> bool {
+    pub(crate) fn take_cut_asked(&self) -> bool {
         self.cut_asked.take()
     }
 

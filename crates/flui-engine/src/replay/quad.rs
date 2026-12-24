@@ -80,6 +80,13 @@ impl QuadMeshes {
     }
 
     /// The indices a shader with `include/box_parts.wgsl` draws a box by.
+    #[cfg_attr(
+        not(all(test, feature = "testing")),
+        expect(
+            clippy::unused_self,
+            reason = "a test asks its meshes for the box drawn whole"
+        )
+    )]
     pub(super) const fn of_box(&self) -> Range<u32> {
         #[cfg(all(test, feature = "testing"))]
         if self.draws_boxes_whole {
@@ -276,17 +283,35 @@ mod tests {
                 "{turn}: {edge} of {whole} pay for a frame"
             );
         }
-        // One of 40 by 24 is drawn whole.
-        let chip = RectInstance {
-            bounds: [10.0, 10.0, 40.0, 24.0],
-            transform: [1.0, 0.0, 0.0, 1.0],
-            ..RectInstance::zeroed()
-        };
-        let pixels = shaded(chip);
-        assert!(pixels.iter().all(|[_, middle]| *middle == 0));
-        assert_eq!(
-            pixels.iter().filter(|[ring, _]| *ring == 1).count(),
-            43 * 27
-        );
+    }
+
+    /// Which boxes are divided: a filled one whose middle is 1024 pixels
+    /// or more, a frame from 512, and none whose middle is less than 8 pixels across.
+    ///
+    /// Red-check: change `BOX_MIDDLE_AREA` or `BAND_MIDDLE_AREA` twofold, or `BOX_MIDDLE_SIDE` to 6.
+    #[test]
+    fn a_small_or_narrow_box_is_drawn_whole() {
+        for (width, height, stroke_width, is_divided) in [
+            (40.0, 24.0, 0.0, false),
+            (36.0, 36.0, 0.0, true),
+            (40.0, 24.0, 1.0, true),
+            (28.0, 24.0, 1.0, false),
+            (300.0, 10.0, 0.0, false),
+            (300.0, 12.0, 0.0, true),
+        ] {
+            let pixels = shaded(RectInstance {
+                bounds: [10.0, 10.0, width, height],
+                transform: [1.0, 0.0, 0.0, 1.0],
+                stroke_width,
+                ..RectInstance::zeroed()
+            });
+            let ring = pixels.iter().filter(|[ring, _]| *ring == 1).count();
+            let whole = (width + 3.0) as usize * (height + 3.0) as usize;
+            assert_eq!(
+                ring < whole,
+                is_divided,
+                "{width} by {height}, {stroke_width} wide: {ring} of {whole}"
+            );
+        }
     }
 }

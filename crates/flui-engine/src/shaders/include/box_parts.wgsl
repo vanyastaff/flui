@@ -25,9 +25,11 @@ const BOX_FRINGE: f32 = 1.5;
 const CORNER_DEPTH: f32 = 0.29289322;
 
 /// A middle narrower than this or smaller than `BOX_MIDDLE_AREA`, in device pixels, is not worth
-/// the pixels along its sides, which the card shades once for each part.
+/// the pixels along its sides, which the card shades once for each part. The middle of a band,
+/// which is not drawn, is worth it from `BAND_MIDDLE_AREA`.
 const BOX_MIDDLE_SIDE: f32 = 8.0;
 const BOX_MIDDLE_AREA: f32 = 1024.0;
+const BAND_MIDDLE_AREA: f32 = 512.0;
 
 /// The middle of a box: how far its sides lie in from the left, top, right and bottom of the box,
 /// and how much of each side a corner (`[tl, tr, br, bl]`) cuts off.
@@ -109,8 +111,9 @@ fn boxCorner(
 
     let room = max(size - middle.insets.xy - middle.insets.zw, vec2<f32>(0.0));
     let extent = room * scale;
+    let least_area = select(BOX_MIDDLE_AREA, BAND_MIDDLE_AREA, is_band);
     let is_divided =
-        min(extent.x, extent.y) >= BOX_MIDDLE_SIDE && extent.x * extent.y >= BOX_MIDDLE_AREA;
+        min(extent.x, extent.y) >= BOX_MIDDLE_SIDE && extent.x * extent.y >= least_area;
 
     var out: BoxCorner;
     out.uv = corner * (1.0 + 2.0 * expand) - expand;
