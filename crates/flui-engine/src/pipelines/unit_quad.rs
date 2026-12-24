@@ -71,10 +71,11 @@ fn unit_quad_vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 pub(crate) struct QuadPipelineSpec<'a> {
     pub(crate) shader_label: &'a str,
     pub(crate) pipeline_label: &'a str,
-    /// WGSL source with `vertex_entry` and `fs_main` over the shared
+    /// WGSL source with `vertex_entry` and `fragment_entry` over the shared
     /// unit-quad vertex layout (slot 0) and one instance buffer (slot 1).
     pub(crate) shader_source: ShaderText,
     pub(crate) vertex_entry: &'static str,
+    pub(crate) fragment_entry: &'static str,
     pub(crate) instance_layout: wgpu::VertexBufferLayout<'static>,
     /// Pipeline-override constants read by the fragment stage.
     pub(crate) constants: &'a [(&'static str, f64)],
@@ -115,7 +116,7 @@ pub(crate) fn create_unit_quad_pipeline(
                 Some(spec.instance_layout),
             ],
             fragment: Some((
-                Stage::new(&shader, "fs_main").with_constants(spec.constants),
+                Stage::new(&shader, spec.fragment_entry).with_constants(spec.constants),
                 targets,
             )),
             primitive: instanced_quad_primitive_state(),

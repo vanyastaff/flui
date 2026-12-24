@@ -473,3 +473,155 @@ fn wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces() {
         "the P3 quad shows its own background: {left:?} against {right:?}"
     );
 }
+
+/// `Screen` clamps nothing on a float target: over a highlight, a source up to 1.0 leaves what is
+/// above 1.0, and a transparent one leaves the highlight as it was.
+#[test]
+fn screen_over_a_highlight_keeps_what_is_above_one() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let half = Color::rgba(192, 192, 192, 255);
+    let over = Color::rgba(51, 102, 153, 255);
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    let whole = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+    canvas.draw_rect(whole, &Paint::fill(half));
+    canvas.draw_rect(whole, &Paint::fill(half).with_blend_mode(BlendMode::Plus));
+    for (left, color) in [(0.0, over), (8.0, Color::TRANSPARENT)] {
+        canvas.draw_rect(
+            Rect::from_xywh(left, 0.0, 8.0, 16.0),
+            &Paint::fill(color).with_blend_mode(BlendMode::Screen),
+        );
+    }
+    builder.add_picture(canvas.finish());
+    let pixels = renderer
+        .render_scene_rgba16f(&builder.build(), (16, 16))
+        .expect("the scene renders");
+    let highlight = 384.0_f32 / 255.0;
+    for (channel, source) in [51.0_f32, 102.0, 153.0].into_iter().enumerate() {
+        let source = source / 255.0;
+        let expected = source + highlight - source * highlight;
+        assert!(
+            (pixels[8 * 16 + 4][channel] - expected).abs() < 2e-3,
+            "channel {channel}: {:?} where {expected}",
+            pixels[8 * 16 + 4]
+        );
+        assert!(
+            (pixels[8 * 16 + 12][channel] - highlight).abs() < 2e-3,
+            "a transparent source: {:?}",
+            pixels[8 * 16 + 12]
+        );
+    }
+}
+
+/// A source above 1.0 under `Screen` is taken as 1.0: over a highlight it leaves white, where its
+/// weight below nothing would leave a dark spot. Every route that can bring one is held to 1.0
+/// before the clip's coverage scales it, so a pixel the clip covers by `c` is
+/// `1.0 * c + 1.5 * (1 - c)`. An image with a colour filter brings none, as each filter answers
+/// at most 1.0.
+///
+/// Red-check: draw `Screen` by `fs_main` over a float target, or hold the source to 1.0 after its
+/// coverage has scaled it.
+#[test]
+fn screen_of_two_highlights_is_white() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{Image, ImagePixels, ImageShader, Path, TileMode};
+
+    const COLUMNS: [&str; 6] = ["image", "image shader", "layer", "box", "path", "gradient"];
+    const SIDE: u32 = 16;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // 1.5, 1.5, 1.5, 1.0 as little-endian half floats.
+    let data: Vec<u8> = std::iter::repeat_n([0x3E00_u16, 0x3E00, 0x3E00, 0x3C00], 64)
+        .flatten()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let bright =
+        Image::try_from_pixels(8, 8, data, ImagePixels::Rgba16Float).expect("finite half floats");
+    let size = (SIDE * COLUMNS.len() as u32, SIDE);
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+    // Its red is 1.09.
+    let wide = |blue| Color::display_p3(1.0, 0.0, blue, 1.0);
+    // Two sums to 1.5.
+    let highlight = |canvas: &mut Canvas, area| {
+        for level in [255, 128] {
+            let paint = Paint::fill(Color::rgba(level, level, level, 255));
+            canvas.draw_rect(area, &paint.with_blend_mode(BlendMode::Plus));
+        }
+    };
+    // Each column's content under a rounded clip, or a white rectangle that shows what the clip
+    // covers.
+    let drawn = |screens: bool| {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            whole,
+            &Paint::fill(Color::TRANSPARENT).with_blend_mode(BlendMode::Clear),
+        );
+        if screens {
+            highlight(&mut canvas, whole);
+        }
+        for (column, name) in COLUMNS.into_iter().enumerate() {
+            let left = f64::from(SIDE) * column as f64;
+            let area = Rect::from_xywh(left, 0.0, f64::from(SIDE), f64::from(SIDE));
+            let paint = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Screen);
+            canvas.save();
+            canvas.clip_rrect_with(
+                RRect::from_rect_circular(area, 7.0),
+                ClipOp::Intersect,
+                Clip::AntiAlias,
+            );
+            match name {
+                _ if !screens => canvas.draw_rect(area, &Paint::fill(Color::WHITE)),
+                "image" => canvas.draw_image(bright.clone(), area, Some(&paint)),
+                "image shader" => {
+                    let shader =
+                        ImageShader::from_image(bright.clone(), TileMode::Repeat, TileMode::Repeat);
+                    canvas.draw_rect(area, &paint.with_shader(Shader::image(shader)));
+                }
+                "box" => canvas.draw_rect(area, &paint.with_color(wide(0.0))),
+                "path" => {
+                    let mut roof = Path::new();
+                    roof.move_to(Point::new(left - 40.0, -8.0));
+                    roof.line_to(Point::new(left + 56.0, -8.0));
+                    roof.line_to(Point::new(left + 8.0, 100.0));
+                    roof.close();
+                    canvas.draw_path(&roof, &paint.with_color(wide(0.0)));
+                }
+                "gradient" => {
+                    let ramp = Shader::linear_gradient(
+                        Offset::new(left, 0.0),
+                        Offset::new(left + f64::from(SIDE), 0.0),
+                        ColorRamp::from([wide(0.0), wide(0.2)]),
+                        TileMode::Clamp,
+                    );
+                    canvas.draw_rect(area.inflate(8.0, 8.0), &paint.with_shader(ramp));
+                }
+                _ => {
+                    canvas.save_layer(Some(area), &paint);
+                    highlight(&mut canvas, area);
+                    canvas.restore();
+                }
+            }
+            canvas.restore();
+        }
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        renderer
+            .render_scene_rgba16f(&builder.build(), size)
+            .expect("the scene renders")
+    };
+    let (covered, screened) = (drawn(false), drawn(true));
+    let highlight = 383.0_f32 / 255.0;
+    for (at, (screened, covered)) in screened.iter().zip(&covered).enumerate() {
+        let (x, y) = (at as u32 % size.0, at as u32 / size.0);
+        let coverage = covered[3];
+        let expected = coverage + highlight * (1.0 - coverage);
+        assert!(
+            (screened[0] - expected).abs() < 4e-3,
+            "{}, ({x}, {y}): {screened:?} where {expected} at coverage {coverage}",
+            COLUMNS[(x / SIDE) as usize]
+        );
+    }
+}

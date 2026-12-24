@@ -26,8 +26,8 @@
 //!
 //! - Every seal of the open segment is [`RecordTarget::seal`], and its
 //!   successor comes from the pool: a warm frame seals without allocating.
-//! - A non-`SrcOver` segment is sealed in `add_tessellated_with_key`, right
-//!   after its batch entry is appended.
+//! - A draw under a mode the device mixes with a copy of what is under it is a
+//!   segment of its own, and seals the open one before it.
 //! - Scissor coalescing reads `state.current_scissor()` as a `Copy` value at
 //!   the moment of the draw.
 //! - Opacity is baked at record time: the `FramePainter` shim reads it before
@@ -40,7 +40,7 @@ use flui_painting::paint::BlendMode;
 use crate::{
     record::budget::RecordingBudget,
     record::command_ir::{
-        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SealedSegment, TessellatedBatch,
+        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SealedSegment, TessEdges, TessellatedBatch,
     },
     record::path_cache::PathCache,
     record::ramps::Ramps,
@@ -48,7 +48,7 @@ use crate::{
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
     record::vertex::Vertex,
-    shaders::keys::PipelineKey,
+    shaders::keys::{BlendSources, PipelineKey},
 };
 
 mod bands;
@@ -239,6 +239,8 @@ pub(crate) struct RecordTarget<'a> {
     pub(crate) order: &'a mut Vec<DrawItem>,
     pub(crate) pool: &'a mut SegmentPool,
     pub(crate) ramps: &'a mut Ramps,
+    /// What modes the device draws in the pass of their neighbours.
+    pub(crate) blends: BlendSources,
 }
 
 impl RecordTarget<'_> {
@@ -380,43 +382,13 @@ impl DrawBatcher {
             .expect("BUG: fresh segment clip table always admits one entry")
     }
 
-    /// Append tessellated vertices/indices to the open segment under the given pipeline
-    /// key, starting a new `TessellatedBatch` on a key or scissor change.
-    ///
-    /// # Draw-order contract for non-`SrcOver` blend modes
-    ///
-    /// After appending a non-`SrcOver` entry the segment is immediately sealed.
-    /// This guarantees the blend-mode shape flushes **after** any instanced draws
-    /// recorded into the same segment, which is required for destructive modes
-    /// (Clear, DstOut, Src, SrcIn, DstIn, SrcOut, SrcAtop, DstAtop, Xor).
-    /// `SrcOver` shapes do not trigger a split; the common path has zero overhead.
-    ///
-    /// # Advanced (dst-read) blend diversion
-    ///
-    /// Advanced blend modes (W3C compositing modes: Multiply, Screen, Overlay, …)
-    /// cannot be expressed as fixed-function blends and require a backdrop copy at
-    /// replay time.  When `key.blend_mode().is_advanced()` is true:
-    ///
-    /// 1. The open segment (prior content) is sealed first so that earlier
-    ///    draws flush to the surface before the backdrop is sampled — preserving
-    ///    Z-order correctness.
-    /// 2. The new shape's geometry is isolated into a fresh `DrawSegment` inside
-    ///    an `AdvancedShapeOp` and pushed as `DrawItem::AdvancedShape`.
-    /// 3. `PipelineKey::from_paint` returns a `with_blend(mode)` key for
-    ///    advanced modes (carrying the original mode), so `key.blend_mode().is_advanced()`
-    ///    fires here and the key never reaches `PipelineVariants::get_or_create`.
-    ///
-    /// Plus and Modulate are Porter-Duff (`is_advanced()` = false) and take the
-    /// existing fixed-function path unchanged.
-    ///
-    /// A mesh with a vertex that is not finite, as a transform past the `f32` range leaves
-    /// it, draws nothing: the check reads the device-space positions the GPU would.
     /// Classify whether a tessellated stroke with `effective_paint` (after
     /// `effective_stroke_paint`) under `state` requires single-coverage depth
     /// testing (ADR-0481 §1).
     pub(crate) fn classify_stroke_coverage(
         effective_paint: &flui_painting::paint::Paint,
         state: &GpuStateStack,
+        blends: BlendSources,
     ) -> crate::device::samples::SingleCoverage {
         use crate::device::samples::SingleCoverage;
         use flui_painting::paint::Shader;
@@ -432,7 +404,8 @@ impl DrawBatcher {
         }
         match effective_paint.blend_mode {
             BlendMode::Dst | BlendMode::Clear | BlendMode::Src => SingleCoverage::NotNeeded,
-            mode if mode == BlendMode::SrcOver || mode.is_advanced() => {
+            // A mode drawn apart is drawn `SrcOver` there.
+            mode if mode == BlendMode::SrcOver || !blends.draws_in_place(mode) => {
                 if stroke_source_is_opaque(effective_paint) {
                     SingleCoverage::NotNeeded
                 } else {
@@ -448,11 +421,12 @@ impl DrawBatcher {
     pub(crate) fn classify_tessellated_coverage(
         effective_paint: &flui_painting::paint::Paint,
         state: &GpuStateStack,
+        blends: BlendSources,
     ) -> crate::device::samples::SingleCoverage {
         if effective_paint.style != flui_painting::paint::PaintStyle::Stroke {
             return crate::device::samples::SingleCoverage::NotNeeded;
         }
-        Self::classify_stroke_coverage(effective_paint, state)
+        Self::classify_stroke_coverage(effective_paint, state, blends)
     }
 
     /// Whether a stroked draw under `paint` (after applying
@@ -461,6 +435,7 @@ impl DrawBatcher {
     pub(crate) fn stroke_requires_single_coverage(
         paint: &flui_painting::paint::Paint,
         state: &GpuStateStack,
+        blends: BlendSources,
     ) -> bool {
         let stroke_cow: std::borrow::Cow<'_, flui_painting::paint::Paint> =
             if paint.style == flui_painting::paint::PaintStyle::Stroke {
@@ -471,10 +446,20 @@ impl DrawBatcher {
                 std::borrow::Cow::Owned(p)
             };
         let effective = paths::effective_stroke_paint(stroke_cow.as_ref(), state);
-        Self::classify_stroke_coverage(effective.as_ref(), state)
+        Self::classify_stroke_coverage(effective.as_ref(), state, blends)
             == crate::device::samples::SingleCoverage::Required
     }
 
+    /// Appends triangles in device space to the open segment under `key`.
+    ///
+    /// A shape under a mode the device draws in place ([`BlendSources::draws_in_place`]) is a
+    /// draw of the segment's pass in the order it was recorded in, whatever the mode: no run
+    /// joins an earlier one past it (`RunOrder::join`). One under another mode is recorded
+    /// `SrcOver` in a segment of its own, which replay draws apart and mixes with a copy of what
+    /// is under it (`DrawItem::AdvancedShape`); its segment is sealed before.
+    ///
+    /// A mesh with a vertex that is not finite, as a transform past the `f32` range leaves
+    /// it, draws nothing: the check reads the device-space positions the GPU would.
     pub(crate) fn add_tessellated_with_key(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -482,6 +467,7 @@ impl DrawBatcher {
         indices: &[u32],
         key: PipelineKey,
         single_coverage: crate::device::samples::SingleCoverage,
+        edges: TessEdges,
     ) {
         if target.segment.recording_result().is_err() {
             return;
@@ -491,18 +477,9 @@ impl DrawBatcher {
             return;
         }
 
-        // ── Advanced (dst-read) diversion — ABOVE the Porter-Duff seal ───────
-        //
-        // Check before appending to the open segment so we can (a) seal prior content
-        // cleanly and (b) build an isolated one-shape DrawSegment without having
-        // to undo an append.
-        if key.blend_mode().is_advanced() {
-            // Step 1: seal whatever content preceded this shape so it lands on
-            // the surface before the backdrop is copied.  Z-order guarantee:
-            // flush_advanced_layer is called AFTER all prior draw_order items
-            // are flushed in the submit loop.
+        if !target.blends.draws_in_place(key.blend_mode()) {
+            // What precedes the shape is drawn before the pixels under it are copied.
             target.seal();
-
             let clip_for_isolated = state.active_clip();
             let Some((shape_segment, device_bounds)) =
                 target.segment.try_record_sibling(|shape_segment| {
@@ -530,6 +507,7 @@ impl DrawBatcher {
                             index_count: indices.len() as u32,
                             clip: clip_for_isolated,
                             single_coverage,
+                            edges,
                         },
                     );
                     shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
@@ -582,15 +560,11 @@ impl DrawBatcher {
                 index_count,
                 clip: state.active_clip(),
                 single_coverage,
+                edges,
             },
             state.clip_chain_ref(),
             None,
         );
-
-        // Draw-order contract: close the segment after any non-SrcOver blend.
-        if key.blend_mode() != BlendMode::SrcOver {
-            target.seal();
-        }
     }
 
     /// Apply the current world transform to every vertex position in `vertices`
@@ -623,7 +597,15 @@ impl DrawBatcher {
             v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
             v
         });
-        Self::add_tessellated_with_key(target, state, vertices, indices, key, single_coverage);
+        Self::add_tessellated_with_key(
+            target,
+            state,
+            vertices,
+            indices,
+            key,
+            single_coverage,
+            TessEdges::Free,
+        );
     }
 
     /// Prime the tessellator's flatten tolerance from the current CTM max-basis
@@ -728,6 +710,7 @@ mod tests {
             order: &mut order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let mut x = 0.0_f32;
         while target.segment.clip_table.can_intern(clip(x)) {

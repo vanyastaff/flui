@@ -121,3 +121,8 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
 fn folded_image(in: VertexOutput) -> vec4<f32> {
     return fold_clip(sampledImage(in), in);
 }
+
+// As `folded_image`, of an image held to 1.0 (`folded_entry_point`, `pipelines/variants.rs`).
+fn folded_image_within_one(in: VertexOutput) -> vec4<f32> {
+    return fold_clip(min(sampledImage(in), vec4<f32>(1.0)), in);
+}

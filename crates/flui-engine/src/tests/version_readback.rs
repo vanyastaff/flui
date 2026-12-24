@@ -315,14 +315,14 @@ fn a_boundary_in_the_last_partly_damaged_pixel_draws_its_share() {
     );
 }
 
-/// The root's content: a hard clip of `clip` over one chunk that multiplies
+/// The root's content: a hard clip of `clip` over one chunk that darkens by
 /// `color` over a square larger than the clip.
-fn clipped_multiply(writer: &mut SceneWriter<'_>, clip: Rect<f64>, color: Color) {
+fn clipped_darken(writer: &mut SceneWriter<'_>, clip: Rect<f64>, color: Color) {
     let version = writer.next_content_version().expect("a content version");
     let mut canvas = Canvas::new();
     canvas.draw_rect(
         clip.expand(10.0),
-        &Paint::fill(color).with_blend_mode(flui_painting::paint::BlendMode::Multiply),
+        &Paint::fill(color).with_blend_mode(flui_painting::paint::BlendMode::Darken),
     );
     let mut content = BoundaryContent::builder();
     content.push_effect(
@@ -357,7 +357,7 @@ fn a_clipped_destination_reading_chunk_redraws_inside_its_clip() {
     let mut flattened = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     let clip = Rect::from_xywh(40.0, 40.0, 24.0, 24.0);
     let mut owner = SceneOwner::new();
-    clipped_multiply(&mut owner.writer(), clip, Color::rgba(0, 128, 255, 255));
+    clipped_darken(&mut owner.writer(), clip, Color::rgba(0, 128, 255, 255));
     owner.apply(SURFACE).expect("the scene applies");
     let version = owner.current().clone();
     both(
@@ -374,7 +374,7 @@ fn a_clipped_destination_reading_chunk_redraws_inside_its_clip() {
             .expect("the warm-up renders");
     }
 
-    clipped_multiply(&mut owner.writer(), clip, Color::rgba(255, 0, 128, 255));
+    clipped_darken(&mut owner.writer(), clip, Color::rgba(255, 0, 128, 255));
     owner.apply(SURFACE).expect("a recolour applies");
     let damage = owner.patch_damage();
     let DamageRegion::Region(region) = damage else {
@@ -2435,6 +2435,28 @@ fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     );
 }
 
+/// Pairs of rectangles that lie over each other, which a rounded clip at the corner cuts, each
+/// pair in a mode whose coverage no pipeline folds, or none of a device with one blend source.
+fn paint_overlapping_modes(canvas: &mut Canvas) {
+    use flui_painting::paint::BlendMode;
+
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 60.0, 60.0),
+        &Paint::fill(Color::rgba(0, 128, 0, 200)),
+    );
+    let translucent = Color::rgba(90, 60, 200, 100);
+    for (row, mode) in [BlendMode::Plus, BlendMode::DstIn, BlendMode::Modulate]
+        .into_iter()
+        .enumerate()
+    {
+        let paint = Paint::fill(translucent).with_blend_mode(mode);
+        for left in [0.0, 8.0] {
+            let top = 12.0 * row as f64;
+            canvas.draw_rect(Rect::from_xywh(left, top, 24.0, 10.0), &paint);
+        }
+    }
+}
+
 /// Fills by images and programs over a green box, in modes that write where a draw covers nothing:
 /// boxes that stand on whole pixels, which a rounded clip at the corner cuts, and a rounded one, with
 /// a fill in the plain mode after the first two.
@@ -3136,7 +3158,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     // (row, first chunk in frame one, in frame two, the kept chunk, its
     // rounded clip's radius in each frame, where there is one)
     type Radii = [Option<f64>; 2];
-    let rows: [(&str, Painting, Painting, Painting, Radii); 18] = [
+    let rows: [(&str, Painting, Painting, Painting, Radii); 20] = [
         (
             "a rect after a path, then after a rect",
             path,
@@ -3309,6 +3331,21 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             [Some(4.0), Some(12.0)],
         ),
         (
+            "shapes that lie over each other, mixed apart where a clip leaves parts of pixels, \
+             entered under a rounded clip",
+            rect,
+            other_rect,
+            paint_overlapping_modes,
+            [None, Some(12.0)],
+        ),
+        (
+            "shapes that lie over each other, entered from under a rounded clip",
+            rect,
+            other_rect,
+            paint_overlapping_modes,
+            [Some(12.0), None],
+        ),
+        (
             "a path, text the clip's scissor hides whole and a path",
             rect,
             other_rect,
@@ -3320,7 +3357,12 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             [Some(4.0), Some(4.0)],
         ),
     ];
-    for (row, before, after, kept, [radius_one, radius_two]) in rows {
+    let one_source = pollster::block_on(renderer.without_dual_source_blending())
+        .expect("a device with one blend source");
+    let cases = [&renderer, &one_source]
+        .into_iter()
+        .flat_map(|renderer| rows.map(|row| (renderer, row)));
+    for (renderer, (row, before, after, kept, [radius_one, radius_two])) in cases {
         let mut owner = SceneOwner::new();
         let (first, shared) = {
             let mut writer = owner.writer();

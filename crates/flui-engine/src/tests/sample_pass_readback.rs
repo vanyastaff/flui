@@ -1026,12 +1026,12 @@ fn wedge_at(painter: &mut FramePainter, x: f64, color: Color) {
     );
 }
 
-/// A `Multiply` rect: an advanced blend, which ends the segment, so the
+/// A `Darken` rect: an advanced blend, which ends the segment, so the
 /// path after it draws in a later pass that loads.
 fn break_at(painter: &mut FramePainter, x: f64) {
     painter.draw_rect(
         Rect::from_ltrb(x, 40.0, x + 8.0, 48.0),
-        &Paint::fill(Color::rgb(200, 120, 40)).with_blend_mode(BlendMode::Multiply),
+        &Paint::fill(Color::rgb(200, 120, 40)).with_blend_mode(BlendMode::Darken),
     );
 }
 

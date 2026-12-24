@@ -1236,7 +1236,7 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
     let valid = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN));
     let mut failed = Vec::new();
     for (name, shader) in invalid {
-        for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for mode in [BlendMode::SrcOver, BlendMode::Darken] {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut canvas = Canvas::new();
                 let mut paint = Paint::fill(Color::WHITE)
@@ -1283,7 +1283,7 @@ fn large_sweep_phase_preserves_pixels(renderer: &HeadlessRenderer) {
     // A one-radian span can collapse; a 64-radian span can survive but
     // lose its wrapped phase during f32 subtraction in the fragment shader.
     for span in [64.0, 1.0] {
-        for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for mode in [BlendMode::SrcOver, BlendMode::Darken] {
             for masked in [false, true] {
                 let build = |phase| {
                     let shader = sweep(phase, phase + span);
@@ -1326,7 +1326,7 @@ fn large_sweep_phase_preserves_pixels(renderer: &HeadlessRenderer) {
 fn distant_linear_projection_preserves_pixels(renderer: &HeadlessRenderer) {
     let ramp = ColorRamp::from([Color::RED, Color::BLUE]);
     for delta in [32.0, 64.0] {
-        for mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+        for mode in [BlendMode::SrcOver, BlendMode::Darken] {
             for masked in [false, true] {
                 let build = |distant: bool| {
                     let (from, to) = if distant {
