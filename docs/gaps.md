@@ -691,6 +691,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The input recording is of the UI runtime that hosts the first window the app has as the trace starts, and ends when that window closes. An app with no window then is traced without one.
 - `flui_driver::trace::codegen` writes against `flui-driver`, which starts the application as a process or headless. It writes no `flui_testing` `Tester`, the form a widget's own test has.
 - An app that does not answer the start of a trace's input recording in time may have begun it. The driver has no number to stop it by, so it records until the connection ends.
+- A trace reads the elements of the window around each act, and a connection ends at a line of more than 16 MiB. In an application whose window holds that much text, such as an editor with a whole book in one field, a session with a trace ends at its first act, as any session does at `flui drive window snapshot`. The protocol has no way to ask for texts cut to a length.
 - The entry closes when a click made by hand is a statement of the generated test.
 
 ### A covered window that kept no picture gives none

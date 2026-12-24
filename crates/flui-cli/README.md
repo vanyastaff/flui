@@ -460,9 +460,24 @@ flui drive window snapshot                                  # - button "Sign in"
 flui drive element tap e12@7f2m
 flui drive wait until --appears "role=label,name^=Welcome"
 flui drive session stop                                     # ends the trace
+flui drive trace show login.flui-trace                      # what each step did, and which failed
 flui drive trace codegen login.flui-trace -o tests/login.rs # the same, as a Rust test
 flui drive trace replay login.flui-trace                    # the same, in the app that runs now
 ```
+
+`trace show` reads a trace without the app. Each act, wait and failure is a line:
+
+```text
+ step        at      took
+    4    2.066s    0.071s  element.tap button "Sign in" (e12)
+    6    2.306s    5.001s  wait.until label [name starting with "Welcome"] appears
+                           ! the wait ended unsatisfied after 9 frames
+```
+
+`--step 6` shows one of them: its answer, the elements the window held before it, and
+the lines of those it changed, with a `-` before what was and a `+` before what came. A trace
+that keeps captures has a picture of the window for each, and `--step` says in which file. `--json`
+gives both as one event.
 
 The test is written against `flui-driver` (a dev-dependency) and starts the
 package's own binary, unless `--launch` gives another expression. An element that
@@ -479,7 +494,8 @@ trace did.
 Without `--keep-text` a trace holds none of the text the app shows and none that was
 typed, but it keeps the names a command itself gives, as in
 `--appears name=Saved`. An element named by its handle is then found only by its
-identifier or its role. `--keep-captures` keeps the screenshots alone.
+identifier or its role. `--keep-captures` keeps the pictures alone: the screenshots that were
+taken, and the window around each act, wait and failure.
 
 #### Finding what nobody tried
 
