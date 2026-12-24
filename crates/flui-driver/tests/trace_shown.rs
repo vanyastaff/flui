@@ -2,7 +2,7 @@
 //! is sent and after it.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_driver::pixels::CaptureSource;
@@ -14,6 +14,7 @@ use flui_driver::protocol::window::{Pixels, Screenshot};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::{GapReason, Row, Shown, Step, Trace, TraceOptions};
 use flui_driver::{Driver, Error, Locator};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -118,7 +119,9 @@ fn a_tree_is_named_after_its_text_is_redacted() {
         let text = std::fs::read_to_string(&file).expect("a tree");
         assert!(!text.contains(secret), "{text}");
         let hash = Sha256::digest(&text);
-        let name: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let name = hash
+            .iter()
+            .fold(String::new(), |name, byte| format!("{name}{byte:02x}"));
         assert_eq!(
             file.file_stem().and_then(|stem| stem.to_str()),
             Some(&*name)
@@ -147,14 +150,14 @@ struct Screen {
 
 /// An app whose screen a test changes, which acts by setting its clock.
 struct App {
-    screen: Arc<Mutex<Screen>>,
+    screen: Arc<CrossThreadMutex<Screen>>,
     _agent: ScriptedAgent,
     driver: Driver,
 }
 
 impl App {
     fn new() -> Self {
-        let screen = Arc::new(Mutex::new(Screen {
+        let screen = Arc::new(CrossThreadMutex::new(Screen {
             windows: vec!["w1"],
             revision: 1,
             color: Some(10),
@@ -175,7 +178,7 @@ impl App {
                 method::ElementPerformAction::NAME,
             ],
             Box::new(move |name, params| {
-                let mut screen = shown.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut screen = shown.lock();
                 let hangs = screen.hangs && name == method::ClockSet::NAME;
                 let reply = screen.answer(name, params);
                 drop(screen);
@@ -200,15 +203,15 @@ impl App {
         let screen = Arc::clone(&self.screen);
         record(&mut self.driver, dir, options, |driver| {
             for change in acts {
-                change(&mut screen.lock().unwrap_or_else(PoisonError::into_inner));
+                change(&mut screen.lock());
                 driver.call_value("clock.set", json!({ "window": "w1" }))?;
             }
             Ok(())
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Screen> {
-        self.screen.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> CrossThreadMutexGuard<'_, Screen> {
+        self.screen.lock()
     }
 }
 

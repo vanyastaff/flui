@@ -68,7 +68,7 @@ fn write_trace(dir: &Path, rows: &[Value]) {
         "fidelity": { "positions": "exact" },
     });
     let rows = std::iter::once(&header).chain(rows);
-    let text: String = rows.map(|row| format!("{row}\n")).collect();
+    let text = rows.fold(String::new(), |text, row| format!("{text}{row}\n"));
     std::fs::write(trace.join("trace.jsonl"), text).expect("the rows");
 }
 

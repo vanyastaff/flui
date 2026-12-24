@@ -32,7 +32,7 @@ fn written(dir: &Path, commands: &[(&str, Value, Value)]) -> Trace {
         let row = json!({ "command": {
             "seq": seq, "t_ms": 0, "method": method, "params": params, "locators": locators,
         } });
-        text.push_str(&format!("{row}\n"));
+        text = format!("{text}{row}\n");
     }
     std::fs::write(dir.join("trace.jsonl"), text).expect("the rows");
     Trace::open(dir).expect("it reads")
