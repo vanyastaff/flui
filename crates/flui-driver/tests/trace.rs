@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use flui_driver::pixels::{CaptureSource, Image};
 use flui_driver::protocol::input_recording::REDACTED;
+use flui_driver::protocol::inspect::InspectParams;
 use flui_driver::protocol::method::{self, Method as _};
 use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
@@ -878,6 +879,55 @@ fn a_replay_leaves_out_frames_and_compares_positions_only_at_exact_fidelity() {
         order.divergence, None,
         "frames never compare, and positions not at order fidelity"
     );
+}
+
+/// An inspected render object's visible part is a position, as its box is: a lane that keeps only
+/// the order of events does not compare it, whole or absent.
+#[test]
+fn a_replay_compares_the_visible_part_of_a_render_object_only_at_exact_fidelity() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "visible");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        let window = driver.main_window()?.id();
+        driver
+            .call::<method::InspectRenderTree>(InspectParams::new(window))
+            .map(drop)
+    });
+    // The recorded window was smaller: it cut the first box and hid the second.
+    let mut cut = 0;
+    rewrite(&dir, |row| {
+        let Some(nodes) = row.pointer_mut("/result/ok/nodes") else {
+            return;
+        };
+        for node in nodes.as_array_mut().expect("a list of nodes") {
+            let Some(shown) = node.get_mut("shown").and_then(|it| it.as_object_mut()) else {
+                continue;
+            };
+            match cut {
+                0 => shown["visible"]["width"] = 1.into(),
+                1 => drop(shown.remove("visible")),
+                _ => continue,
+            }
+            cut += 1;
+        }
+    });
+    assert_eq!(cut, 2, "the window shows two render objects at least");
+    let exact = trace::replay(&Trace::open(&dir).expect("it reads"), &mut stepper(1))
+        .expect("the replay runs");
+    let divergence = exact.divergence.expect("an exact lane compares positions");
+    assert!(
+        divergence.at.ends_with("/shown/visible/width"),
+        "{divergence:?}"
+    );
+
+    rewrite(&dir, |row| {
+        if row.get("flui_trace").is_some() {
+            row["fidelity"]["positions"] = "order".into();
+        }
+    });
+    let order = trace::replay(&Trace::open(&dir).expect("it reads"), &mut stepper(1))
+        .expect("the replay runs");
+    assert_eq!(order.divergence, None);
 }
 
 #[test]

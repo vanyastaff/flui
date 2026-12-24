@@ -1,20 +1,22 @@
-//! The element tree as an [`InspectTree`] (ADR-0242).
+//! The element tree as an [`InspectTree`] (ADR-0242), each element with the children it owns: the
+//! ones it built, then the rows a lazy host such as a list keeps in its child manager.
 //!
 //! A node is an element, named by its generational [`ElementId`] (`v3`, `v3.2` after the slot
 //! is reused), so an id from before a removal answers
 //! [`SnapshotError::Gone`](flui_foundation::inspect::SnapshotError::Gone) rather than another
 //! element. Its kind is the view that created it (`Padding`, with any type arguments); the tree
-//! adds the element's own facts (its element kind, key, lifecycle, dirtiness), and the view adds
-//! its configuration through [`View::inspect`](crate::View::inspect). An element that owns a
-//! render object links to it.
+//! adds the element's own facts (its element kind, the module of its view, key, lifecycle,
+//! dirtiness), and the view adds its configuration through
+//! [`View::inspect`](crate::View::inspect). An element that owns a render object links to it.
 
 use flui_foundation::ElementId;
 use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, ToValue, Untyped, Value,
-    kind_args_of, kind_of,
+    kind_args_of, kind_of, module_of,
 };
 
 use crate::element::Lifecycle;
+use crate::element::child_manager::ChildManagerRegistry;
 use crate::tree::ElementTree;
 use crate::view::ElementBase;
 
@@ -53,17 +55,24 @@ fn element_id(id: InspectId) -> Option<ElementId> {
     }
 }
 
-impl InspectTree for ElementTree {
+/// An element tree with the managers of its lazy hosts, which hold the rows the tree does not
+/// list among a host's children.
+pub(crate) struct ElementInspect<'a> {
+    pub(crate) tree: &'a ElementTree,
+    pub(crate) managers: &'a ChildManagerRegistry,
+}
+
+impl InspectTree for ElementInspect<'_> {
     type Node = dyn ElementBase;
 
     fn root(&self) -> Option<InspectId> {
-        ElementTree::root(self).map(InspectId::from)
+        self.tree.root().map(InspectId::from)
     }
 
     /// `None` for an element that is building, which the tree holds out of its slot.
     fn node(&self, id: InspectId) -> Option<NodeView<'_, dyn ElementBase>> {
         let id = element_id(id)?;
-        let element = self.get(id)?.element_opt()?;
+        let element = self.tree.get(id)?.element_opt()?;
         Some(NodeView {
             object: element,
             rect: None,
@@ -76,21 +85,24 @@ impl InspectTree for ElementTree {
     }
 
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
-        element_id(id)
-            .and_then(|id| self.get(id))
-            .map_or_default(crate::tree::ElementNode::child_ids)
-            .iter()
-            .map(|&child| child.into())
+        let mut children = Vec::new();
+        if let Some(id) = element_id(id) {
+            self.tree
+                .extend_owned_children(id, self.managers, &mut children);
+        }
+        children.into_iter().map(InspectId::from)
     }
 
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
-        let Some(node) = element_id(id).and_then(|id| self.get(id)) else {
+        let Some(node) = element_id(id).and_then(|id| self.tree.get(id)) else {
             return;
         };
         let Some(element) = node.element_opt() else {
             return;
         };
         out.field("element", element.debug_kind());
+        out.field("module", module_of(element.view_type_name()))
+            .level(Level::Detail);
         if let Some(key) = node.key() {
             #[expect(
                 deprecated,

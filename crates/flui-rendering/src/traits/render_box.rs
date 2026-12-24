@@ -500,15 +500,14 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
 
     /// The transform this box's own drawing is placed under, in its local space.
     ///
-    /// Default: [`Self::paint_effects`]'s transform. See [`RenderObject::drawn_transform`]:
-    /// override when `paint` moves the box's own drawing as a plain offset instead of a layer.
+    /// Default: [`Self::paint_effects`]'s transform, with its track at rest. See
+    /// [`RenderObject::drawn_transform`]: override when `paint` moves the box's own drawing as a
+    /// plain offset instead of a layer.
     fn drawn_transform(
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <Self as RenderBox>::paint_effects(self, size)
-            .transform
-            .map(|transform| *transform.matrix())
+        <Self as RenderBox>::paint_effects(self, size).matrix_at_rest()
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local space
@@ -526,14 +525,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        let effects = <Self as RenderBox>::paint_effects(self, size);
-        // A track is read at rest: a coordinate query names no time (ADR-0439 §4).
-        if let Some(track) = &effects.track {
-            let rest = track.rest();
-            *transform *= flui_foundation::geometry::Matrix4::translation(rest.dx, rest.dy, 0.0);
-        }
-        if let Some(effect) = effects.transform {
-            *transform *= *effect.matrix();
+        if let Some(matrix) = <Self as RenderBox>::paint_effects(self, size).matrix_at_rest() {
+            *transform *= matrix;
         }
         *transform *=
             flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);

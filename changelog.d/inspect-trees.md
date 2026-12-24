@@ -1,8 +1,8 @@
 ### Added
 
 - **Typed inspection of the element, render and layer trees** (`flui-view`, `flui-rendering`,
-  `flui-layer`): each tree implements `flui_foundation::inspect::InspectTree`, so `snapshot`
-  reads it as typed fields. An element node is named by its view and links its render object. A
+  `flui-layer`): each tree is read through `flui_foundation::inspect::InspectTree`, so `snapshot`
+  gives it as typed fields. An element node is named by its view and links its render object. A
   render node carries its protocol, constraints, size or sliver geometry, offset and dirty flags,
   and links the semantics node it contributes. A layer node carries its own fields and links the
   boundary's render object. `PipelineOwner::inspect` gives the render tree's view;

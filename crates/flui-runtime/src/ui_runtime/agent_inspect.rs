@@ -18,14 +18,17 @@ use flui_foundation::inspect::{
     Unit, snapshot,
 };
 
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_protocol::{
     geometry::LogicalRect, inspect::InspectField, inspect::InspectHandle, inspect::InspectLevel,
-    inspect::InspectNode, inspect::InspectParams, inspect::InspectReading, inspect::InspectUnit,
-    inspect::InspectValue, inspect::NonFinite, tree::PreorderWriter,
+    inspect::InspectNode, inspect::InspectParams, inspect::InspectReading, inspect::InspectShown,
+    inspect::InspectUnit, inspect::InspectValue, inspect::NonFinite, tree::PreorderWriter,
 };
 
+use flui_foundation::RenderId;
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_view::__runtime::LeaseId;
+use rustc_hash::FxHashMap;
 
 use super::UiRuntime;
 use super::agent::{AgentError, ReplySender, send_reply};
@@ -76,16 +79,56 @@ pub(super) fn inspect(
     params: &InspectParams,
 ) -> Result<InspectReading, AgentError> {
     let query = query_of(params, target)?;
-    let taken = match target {
-        InspectTarget::Widgets => state.widgets().inspect_elements(query),
-        InspectTarget::Render => state.pipeline().inspect_render(query),
-        InspectTarget::Layers => {
-            return Err(AgentError::InvalidArgument {
-                reason: "this tree is not read at the owner's turn",
-            });
+    match target {
+        InspectTarget::Widgets => {
+            reading_from(state.widgets().inspect_elements(query), &Places::default())
         }
-    };
-    reading_from(taken)
+        InspectTarget::Render => {
+            let taken = state.pipeline().inspect_render(query);
+            let places = match taken {
+                Ok(_) => places_in(state.pipeline()),
+                Err(_) => Places::default(),
+            };
+            reading_from(taken, &places)
+        }
+        InspectTarget::Layers => Err(AgentError::InvalidArgument {
+            reason: "this tree is not read at the owner's turn",
+        }),
+    }
+}
+
+/// Where the window shows each render object its last frame drew.
+type Places = FxHashMap<RenderId, InspectShown>;
+
+/// The places in the window `pipeline` draws. None while its layout is withdrawn, since a frame
+/// that stopped part-way leaves places no window showed, and none when a paint hook of a render
+/// object panics: the tree is still answered, as it is when a description panics.
+fn places_in(pipeline: &PipelineCell) -> Places {
+    match catch(|| pipeline.try_with_layout(places_of)) {
+        Ok(places) => places.unwrap_or_default(),
+        Err(panic) => {
+            tracing::warn!(
+                panic = panic.text().unwrap_or("not a text"),
+                "a render object panicked when asked where it is drawn; the inspected tree has \
+                 no places"
+            );
+            Places::default()
+        }
+    }
+}
+
+/// One walk over what the last paint drew, whatever part of the tree is asked for: a node's place
+/// in the paint order is known only from the whole.
+fn places_of(pipeline: &PipelineOwner) -> Places {
+    (0..)
+        .zip(pipeline.presented_nodes())
+        .map(|(order, node)| {
+            let mut shown = InspectShown::new(rect_to_wire(node.rect), order);
+            shown.visible = node.visible.map(rect_to_wire);
+            shown.opacity = node.opacity;
+            (node.id, shown)
+        })
+        .collect::<Places>()
 }
 
 impl UiRuntime {
@@ -173,7 +216,7 @@ impl PresentationState {
         parked
             .into_iter()
             .map(|read| {
-                let reading = reading_from(snapshot(scene, read.query));
+                let reading = reading_from(snapshot(scene, read.query), &Places::default());
                 StagedLayerRead { read, reading }
             })
             .collect()
@@ -288,9 +331,12 @@ fn query_of(params: &InspectParams, target: InspectTarget) -> Result<SnapshotQue
     })
 }
 
-fn reading_from(taken: Result<SnapshotNode, SnapshotError>) -> Result<InspectReading, AgentError> {
+fn reading_from(
+    taken: Result<SnapshotNode, SnapshotError>,
+    places: &Places,
+) -> Result<InspectReading, AgentError> {
     match taken {
-        Ok(node) => Ok(reading_of(node)),
+        Ok(node) => Ok(reading_of(node, places)),
         Err(SnapshotError::Empty) => Ok(InspectReading::default()),
         Err(SnapshotError::Gone(node)) => Err(AgentError::NodeGone {
             node: handle_of(node),
@@ -448,7 +494,8 @@ fn handle_of(node: impl std::fmt::Display) -> InspectHandle {
 }
 
 /// The node itself, without what is below it.
-fn node_to_wire(node: &SnapshotNode) -> InspectNode {
+fn node_to_wire(node: &SnapshotNode, places: &Places) -> InspectNode {
+    let own = node.id.link();
     let mut wire = InspectNode::new(handle_of(node.id), node.kind);
     wire.kind_args = node
         .kind_args
@@ -462,7 +509,16 @@ fn node_to_wire(node: &SnapshotNode) -> InspectNode {
         .map(field_to_wire)
         .collect::<Vec<_>>();
     wire.rect = node.rect.map(rect_to_wire);
-    wire.links = node.links.iter().map(handle_of).collect::<Vec<_>>();
+    wire.shown = match own {
+        Link::Render(id) => places.get(&id).copied(),
+        _ => None,
+    };
+    wire.links = node
+        .links
+        .iter()
+        .filter(|&link| link != own)
+        .map(handle_of)
+        .collect::<Vec<_>>();
     wire.omitted_children = node.omitted_children;
     wire.debug_fields = node.debug_fields;
     wire
@@ -470,7 +526,7 @@ fn node_to_wire(node: &SnapshotNode) -> InspectNode {
 
 /// The snapshot as the protocol's list. The walk keeps its own stack, as the snapshot's does, so
 /// a deep chain costs no Rust stack.
-fn reading_of(root: SnapshotNode) -> InspectReading {
+fn reading_of(root: SnapshotNode, places: &Places) -> InspectReading {
     let mut reading = InspectReading::default();
     let mut nodes = PreorderWriter::new();
     // What is left to write below each open node, after what is left of the root.
@@ -482,7 +538,7 @@ fn reading_of(root: SnapshotNode) -> InspectReading {
             continue;
         };
         reading.truncated |= node.omitted_children > 0;
-        nodes.open(node_to_wire(&node));
+        nodes.open(node_to_wire(&node, places));
         // A snapshot node frees its own children, so they are taken out rather than moved out.
         path.push(std::mem::take(&mut node.children).into_iter());
     }

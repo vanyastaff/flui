@@ -69,7 +69,8 @@ versioned header (ADR-0215 §3).
    - The numbers in an inspected node's fields (`inspect.render_tree`, `inspect.widget_tree`,
      `inspect.layer_tree`) are replaced, whatever they measure: the offset of a password field's
      caret says how long the password is, and a view's number, colour or duration is what the app
-     shows. Where and how large a node is (its `rect`) stays.
+     shows. Where and how large a node is stays (its `rect`, and of a render object where the window
+     shows it, how opaque and in which place of the paint order).
    - A key is named by the character it types, so a key or a chord that may have typed one is
      replaced; a key that types nothing (`Enter`) and a shortcut (`Control+a`) are kept. The caret
      of a composition counts its characters, so it goes with the text. What stays is that a key was
@@ -92,10 +93,11 @@ versioned header (ADR-0215 §3).
      trace changes nothing in the app and is not compared; a key, a button or a clock's rate held
      since then does, and shows as a divergence, as does a `perf.start` the app refused because a
      span from before the trace was running.
-   - It compares input positions only when the header's `fidelity.positions` is `exact`, and
-     otherwise only order and kinds. A failure is compared by its code or its name, never by its
-     message. Events, captures, the environment a recording starts in, and what a recording or a
-     perf span measured are not compared.
+   - It compares where things were (an input's position, an element's or a render object's
+     rectangle) only when the header's `fidelity.positions` is `exact`, and otherwise only order and
+     kinds. A failure is compared by its code or its name, never by its message. Events, captures,
+     the environment a recording starts in, and what a recording or a perf span measured are not
+     compared.
    - It refuses a target whose window size differs from the header's, and it never sends redacted
      text: a redacted row ends the replay, refused at that row. A command the trace holds no answer
      to is sent and ends it too, since the app may be anywhere after it.

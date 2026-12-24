@@ -238,10 +238,20 @@ fn a_window_that_closed_answers_gone() {
     assert_window_gone(&error, second_window);
 }
 
-/// A runtime woken through `wake`, whose window shows a render object that panics when named
-/// while the returned flag is set, and the agent's window onto it.
-fn runtime_with_an_unnameable_render_object(
+/// The question a render object panics at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// What it is.
+    Kind,
+    /// Where its own drawing is placed.
+    DrawnTransform,
+}
+
+/// A runtime woken through `wake`, whose window shows a render object that panics when asked
+/// `question` while the returned flag is set, and the agent's window onto it.
+fn runtime_with_a_panicking_render_object(
     wake: Arc<dyn Fn() + Send + Sync>,
+    question: Asked,
 ) -> (UiRuntime, LeasedWindow, Arc<AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -255,19 +265,24 @@ fn runtime_with_an_unnameable_render_object(
     use flui_widgets::{Stack, Text};
 
     #[derive(Debug)]
-    struct PanicsWhenNamedBox(Arc<AtomicBool>);
-    impl flui_foundation::inspect::Inspect for PanicsWhenNamedBox {
-        fn kind(&self) -> &'static str {
+    struct PanicsWhenAskedBox(Arc<AtomicBool>, Asked);
+    impl PanicsWhenAskedBox {
+        fn asked(&self, question: Asked) {
             assert!(
-                !self.0.load(Ordering::SeqCst),
-                "a render object that cannot be named"
+                self.1 != question || !self.0.load(Ordering::SeqCst),
+                "a render object that cannot answer {question:?}"
             );
-            "PanicsWhenNamedBox"
+        }
+    }
+    impl flui_foundation::inspect::Inspect for PanicsWhenAskedBox {
+        fn kind(&self) -> &'static str {
+            self.asked(Asked::Kind);
+            "PanicsWhenAskedBox"
         }
 
         fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
     }
-    impl RenderBox for PanicsWhenNamedBox {
+    impl RenderBox for PanicsWhenAskedBox {
         type Arity = Leaf;
         type ParentData = BoxParentData;
         fn perform_layout(
@@ -277,28 +292,32 @@ fn runtime_with_an_unnameable_render_object(
             Ok(Size::new(10.0, 10.0))
         }
         fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
+        fn drawn_transform(&self, _size: Size) -> Option<flui_foundation::geometry::Matrix4> {
+            self.asked(Asked::DrawnTransform);
+            None
+        }
     }
 
     #[derive(Clone)]
-    struct PanicsWhenNamed(Arc<AtomicBool>);
-    impl RenderView for PanicsWhenNamed {
+    struct PanicsWhenAsked(Arc<AtomicBool>, Asked);
+    impl RenderView for PanicsWhenAsked {
         type Protocol = flui_rendering::protocol::BoxProtocol;
-        type RenderObject = PanicsWhenNamedBox;
+        type RenderObject = PanicsWhenAskedBox;
         fn create_render_object(
             &self,
             _ctx: &flui_view::RenderObjectContext<'_>,
-        ) -> PanicsWhenNamedBox {
-            PanicsWhenNamedBox(Arc::clone(&self.0))
+        ) -> PanicsWhenAskedBox {
+            PanicsWhenAskedBox(Arc::clone(&self.0), self.1)
         }
         fn update_render_object(
             &self,
             _ctx: &flui_view::RenderObjectContext<'_>,
-            _render_object: &mut PanicsWhenNamedBox,
+            _render_object: &mut PanicsWhenAskedBox,
         ) -> flui_rendering::RenderUpdateImpact {
             flui_rendering::RenderUpdateImpact::NONE
         }
     }
-    impl View for PanicsWhenNamed {
+    impl View for PanicsWhenAsked {
         fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
             flui_view::element::ElementKind::render_variable(self)
         }
@@ -312,7 +331,9 @@ fn runtime_with_an_unnameable_render_object(
                 ui_runtime.presentation_id(),
                 &Stack::new(vec![
                     Text::new("Press").into_view().boxed(),
-                    PanicsWhenNamed(Arc::clone(&panics)).into_view().boxed(),
+                    PanicsWhenAsked(Arc::clone(&panics), question)
+                        .into_view()
+                        .boxed(),
                 ]),
             )
         })
@@ -332,7 +353,8 @@ fn runtime_with_an_unnameable_render_object(
 fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let (ui_runtime, window, panics) = runtime_with_an_unnameable_render_object(Arc::new(|| {}));
+    let (ui_runtime, window, panics) =
+        runtime_with_a_panicking_render_object(Arc::new(|| {}), Asked::Kind);
 
     panics.store(true, Ordering::SeqCst);
     let mut reply = ask(
@@ -357,6 +379,61 @@ fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resu
     assert_eq!(failed.effect, None, "a read changes nothing");
 }
 
+/// The render objects of the window that say where it shows them, by kind.
+fn placed(ui_runtime: &UiRuntime, window: &LeasedWindow) -> Vec<String> {
+    let reading = whole(ui_runtime, window, InspectTarget::Render).expect("the render tree");
+    assert!(
+        reading.nodes.len() > 1,
+        "the tree is answered whole: {reading:?}"
+    );
+    reading
+        .nodes
+        .iter()
+        .filter(|node| node.shown.is_some())
+        .map(|node| node.kind.clone())
+        .collect::<Vec<_>>()
+}
+
+/// A render object that panics when asked where it is drawn, a question only this read asks of
+/// it, costs the tree its places and not the answer, and the owner goes on.
+///
+/// Fails when the panic leaves the read: the agent is answered `platform`, and the owner unwinds.
+#[test]
+fn a_render_object_that_panics_when_placed_leaves_the_tree_without_places() {
+    let (ui_runtime, window, panics) =
+        runtime_with_a_panicking_render_object(Arc::new(|| {}), Asked::DrawnTransform);
+    let healthy = placed(&ui_runtime, &window);
+    assert!(
+        healthy.iter().any(|kind| kind == "PanicsWhenAskedBox"),
+        "{healthy:?}"
+    );
+
+    panics.store(true, Ordering::SeqCst);
+    assert_eq!(placed(&ui_runtime, &window), Vec::<String>::new());
+
+    panics.store(false, Ordering::SeqCst);
+    assert_eq!(placed(&ui_runtime, &window), healthy);
+}
+
+/// While a frame that stopped part-way has withdrawn the window's layout, a render object says no
+/// place: what the abandoned pass laid out was never shown.
+#[test]
+fn a_withdrawn_layout_has_no_places() {
+    let (ui_runtime, window) = shown();
+    let whole = placed(&ui_runtime, &window);
+    assert_ne!(whole, Vec::<String>::new());
+
+    let pipeline = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is hosted")
+        .pipeline();
+    pipeline.withdraw_layout();
+    assert_eq!(placed(&ui_runtime, &window), Vec::<String>::new());
+    pipeline.publish_layout();
+    assert_eq!(placed(&ui_runtime, &window), whole);
+}
+
 /// A job's panic resumes after the owner is woken for the commands queued behind it, and a wake
 /// that fails does not replace it. With nothing queued the owner is not woken.
 #[test]
@@ -371,7 +448,8 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
             counted.fetch_add(1, Ordering::SeqCst);
             assert!(!failing.load(Ordering::SeqCst), "wake probe");
         });
-        let (ui_runtime, window, panics) = runtime_with_an_unnameable_render_object(wake);
+        let (ui_runtime, window, panics) =
+            runtime_with_a_panicking_render_object(wake, Asked::Kind);
         panics.store(true, Ordering::SeqCst);
         let mut reply = ask(
             &window,
@@ -394,7 +472,7 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
         let payload = unwound.expect_err("the job's panic continues on the owner");
         assert_eq!(
             flui_foundation::panic::payload_text(&*payload),
-            Some("a render object that cannot be named"),
+            Some("a render object that cannot answer Kind"),
             "the job's panic, not the wake's (queued behind: {queued_behind})"
         );
         assert_eq!(
