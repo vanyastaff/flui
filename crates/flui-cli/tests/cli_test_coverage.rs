@@ -105,7 +105,16 @@ fn a_cargo_a_test_starts_is_as_the_users() {
 
 const SHAPES: &str = r#"#[proc_macro]
 pub fn ten(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    "10".parse().unwrap()
+    text().parse().unwrap()
+}
+
+fn text() -> &'static str {
+    "10"
+}
+
+#[test]
+fn it_is_ten() {
+    assert_eq!(text(), "10");
 }
 "#;
 
@@ -124,7 +133,7 @@ fn app(more: &[(&str, &str)]) -> (TempDir, TempDir) {
     ]);
     let manifest = format!(
         "{}\n[dependencies]\ndep = {{ path = {} }}\nshapes = {{ path = \"shapes\" }}\n\
-         stock = {{ path = \"stock\" }}\n\n[workspace]\n",
+         stock = {{ path = \"stock\" }}\n\n[workspace]\ndefault-members = [\".\", \"shapes\"]\n",
         package_of("app"),
         json!(dep.path())
     );
@@ -186,8 +195,8 @@ fn at_zero(report: &Path) -> BTreeMap<String, Vec<u32>> {
 
 /// Whose lines are told: every file of the app's own, one no test comes near among them, and
 /// neither what it depends on nor what is built for tests. What the app depends on is not built
-/// again for it. What an example in the documentation runs is not counted, nor is a procedural
-/// macro, which runs in the compiler.
+/// again for it. What an example in the documentation runs is not counted, nor what a procedural
+/// macro does in the compiler: its own tests alone count for it.
 #[test]
 fn counted_are_the_lines_of_the_app_alone() {
     let (app, _dep) = app(&[]);
@@ -199,6 +208,7 @@ fn counted_are_the_lines_of_the_app_alone() {
     let expected = [
         ("src/main.rs", vec![], json!([])),
         ("src/never.rs", vec![1, 2, 3], json!([[1, 3]])),
+        ("shapes/src/lib.rs", vec![2, 3, 4], json!([[2, 4]])),
         ("src/price.rs", vec![13, 14, 15], json!([[13, 15]])),
         ("stock/src/lib.rs", vec![1, 2, 3], json!([[1, 3]])),
     ];
@@ -206,7 +216,7 @@ fn counted_are_the_lines_of_the_app_alone() {
         .clone()
         .map(|(file, _, missed)| (file.to_owned(), missed));
     let zero = expected.map(|(file, lines, _)| (file.to_owned(), lines));
-    let (missing, zero) = (BTreeMap::from(missing), BTreeMap::from(zero));
+    let (mut missing, zero) = (BTreeMap::from(missing), BTreeMap::from(zero));
 
     let counted = run(app.path(), &["--coverage"]);
     assert_eq!(counted.code, Some(0), "{counted:#?}");
@@ -220,6 +230,7 @@ fn counted_are_the_lines_of_the_app_alone() {
 
     // The tests in `tests/` run the same lines, and a linker takes no module they do not refer to.
     let integration = run(app.path(), &["--coverage", "--integration"]);
+    missing.remove("shapes/src/lib.rs");
     assert_eq!(missed(&integration), missing);
 
     // The counts themselves are gone, wherever they were written.

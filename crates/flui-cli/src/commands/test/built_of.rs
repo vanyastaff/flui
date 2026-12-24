@@ -32,8 +32,7 @@ impl Artifacts {
         };
         let files = artifact.filenames.iter().chain(&artifact.executable);
         let target = &artifact.target;
-        // A procedural macro runs in the compiler: what the tests expand is not known.
-        let is_the_apps = target.is_bin() || (is_library(target) && !target.is_proc_macro());
+        let is_the_apps = target.is_bin() || is_library(target);
         self.artifacts.push(Written {
             package: package.as_std_path().to_owned(),
             app: is_the_apps.then(|| target.src_path.as_std_path().to_owned()),
