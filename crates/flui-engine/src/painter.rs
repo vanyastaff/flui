@@ -901,7 +901,20 @@ impl FramePainter {
         encoder.count_work(self.send_glyphs()?);
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
         let follow = self.fills_to_follow.take();
-        self.fills_drawn = self.batcher.settle_fills(&mut items, self.size, follow);
+        // Triangles have no smooth edge where a pass has no four samples.
+        let four_samples = crate::replay::sample_pass::serves_four_samples(
+            self.surface_format,
+            self.device.features(),
+        );
+        let fills = match follow {
+            _ if !four_samples => FillRoute::Tiles,
+            Some(FillRoute::Tiles) => FillRoute::Tiles,
+            Some(FillRoute::Triangles) => self.batcher.draw_fills_from_triangles(&mut items),
+            None => self
+                .batcher
+                .settle_fills(&mut items, self.size, self.replay.edge_policy()),
+        };
+        self.fills_drawn = follow.unwrap_or(fills);
         self.segment_pool.join_runs(&mut items);
 
         self.resources.uniform_pool_mut().begin_batch();
@@ -911,13 +924,17 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&self.device, &mut self.resources.memory);
         encoder.count_uploaded_bytes(resident_uploaded);
-        // The pages of the fills recorded as tiles (ADR-0512). The ledger
-        // may refuse a new page, and with it the frame.
-        let tiles_uploaded = self.batcher.path_cache.prepare_tiles(
-            &self.device,
-            &self.queue,
-            &mut self.resources.memory,
-        );
+        // The pages of the fills drawn as tiles (ADR-0512). The ledger may
+        // refuse a new page, and with it the frame; a frame that draws no tiles
+        // asks for none.
+        let tiles_uploaded = match fills {
+            FillRoute::Tiles => self.batcher.path_cache.prepare_tiles(
+                &self.device,
+                &self.queue,
+                &mut self.resources.memory,
+            ),
+            FillRoute::Triangles => Ok(0),
+        };
         let result = tiles_uploaded.and_then(|uploaded| {
             encoder.count_uploaded_bytes(uploaded);
             encoder.with_debug_group("FLUI Frame", |encoder| {

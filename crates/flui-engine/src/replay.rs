@@ -261,6 +261,11 @@ pub(super) struct GpuReplay {
 // between numeric types (pixel coords, buffer indices, instance counts)
 // intentionally.
 impl GpuReplay {
+    /// How a pass chooses where it draws at four samples.
+    pub(crate) fn edge_policy(&self) -> edge_rects::EdgePolicy {
+        self.edges
+    }
+
     /// Construct a new [`GpuReplay`] with all five GPU plumbing fields initialised.
     ///
     /// `pipelines` must already be constructed (it owns the

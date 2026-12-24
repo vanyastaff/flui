@@ -33,7 +33,7 @@
 
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
-use flui_foundation::MemoryHolderKind;
+use flui_foundation::{MemoryHolderKind, geometry::Matrix4};
 use flui_painting::paint::{
     DashPattern, Paint, PaintStyle, Path, PathCommand, StrokeCap, StrokeJoin,
 };
@@ -116,34 +116,16 @@ pub(crate) struct TileHit {
     pub(crate) anchor: [f64; 2],
 }
 
-/// The mesh of a fill recorded as tiles ([`PathCache::mesh_of_tiles`]).
-pub(crate) struct TileMesh {
-    pub(crate) slot: EntryId,
-    pub(crate) generation: Generation,
-    /// The mesh's local box, `[left, top, right, bottom]`.
-    pub(crate) bounds: [f32; 4],
-    /// Tile units to a unit of the mesh's path.
-    units: f64,
-    /// Where tile space starts, in the space of the mesh's path.
-    anchor: [f64; 2],
-}
-
-impl TileMesh {
-    /// The transform that draws the mesh where `affine` draws the tiles.
-    pub(crate) fn placed(&self, affine: [f32; 6]) -> [f32; 6] {
-        let [m00, m01, m10, m11, tx, ty] = affine.map(f64::from);
-        let [m00, m01, m10, m11] = [m00, m01, m10, m11].map(|m| m * self.units);
-        let [across, down] = self.anchor;
-        [
-            m00,
-            m01,
-            m10,
-            m11,
-            tx - (m00 * across + m10 * down),
-            ty - (m01 * across + m11 * down),
-        ]
-        .map(|m| m as f32)
-    }
+/// The triangles of a fill that is placed as tiles, in the tile space of its
+/// tiles: the instance that places one places the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileMesh {
+    /// No frame has asked for them.
+    NotCut,
+    /// In the entry's vertices and indices.
+    Cut,
+    /// The path cannot be tessellated.
+    Failed,
 }
 
 /// What the entry of a tile key holds in place of triangles.
@@ -153,6 +135,9 @@ enum TileFill {
     Placed {
         placement: TilePlacement,
         bounds: [f32; 4],
+        /// The entry's own triangles, for a frame that draws its fills from
+        /// them (ADR-0515).
+        mesh: TileMesh,
     },
     /// The fill is not drawn as tiles: the triangles of its mesh key draw
     /// it, and no draw cuts it into tiles again to learn so.
@@ -634,7 +619,11 @@ impl<S: BuildHasher> PathCache<S> {
                     let bounds = tiles.bounds;
                     self.tile_pages.place(tiles, &mut self.dropped).map_or(
                         TileFill::Refused,
-                        |placement| TileFill::Placed { placement, bounds },
+                        |placement| TileFill::Placed {
+                            placement,
+                            bounds,
+                            mesh: TileMesh::NotCut,
+                        },
                     )
                 }
                 Err(_) => TileFill::Refused,
@@ -653,76 +642,85 @@ impl<S: BuildHasher> PathCache<S> {
         }
     }
 
-    /// The pieces the tiles at `(slot, generation)` list, if the slot still
-    /// holds that generation.
-    pub(crate) fn tile_pieces(&self, slot: EntryId, generation: Generation) -> Option<u32> {
-        let entry = self.recency.peek(slot)?;
-        match &entry.tiles {
-            Some(TileFill::Placed { placement, .. }) if entry.generation == Some(generation) => {
-                Some(placement.pieces())
-            }
-            _ => None,
-        }
+    /// The pieces the tiles at `(slot, generation)` list; none when the entry
+    /// is gone.
+    pub(crate) fn tile_pieces(&self, slot: EntryId, generation: Generation) -> u32 {
+        self.recency
+            .peek(slot)
+            .filter(|entry| entry.generation == Some(generation))
+            .map_or(0, |entry| match &entry.tiles {
+                Some(TileFill::Placed { placement, .. }) => placement.pieces(),
+                _ => 0,
+            })
     }
 
-    /// The mesh that draws the fill whose tiles are at `(slot, generation)`,
-    /// where a tile unit is at most `unit_pixels` device pixels long: cut with
-    /// `tessellator` on a miss, and kept as the mesh of any other path is.
-    /// `None` when the entry is gone, the path cannot be tessellated, or the
-    /// cache has no room for one more entry.
-    pub(crate) fn mesh_of_tiles(
+    /// Cuts the fill whose tiles are at `(slot, generation)` into triangles in
+    /// the space of its tiles, once, and answers how many vertices they have:
+    /// none for an entry that is gone, which draws nothing either way. `None`
+    /// when the path cannot be tessellated.
+    ///
+    /// The curves are flattened for the largest transform the tiles serve, so
+    /// one mesh serves them all too.
+    pub(crate) fn cut_tile_mesh(
         &mut self,
         slot: EntryId,
         generation: Generation,
-        unit_pixels: f32,
         tessellator: &mut Tessellator,
-    ) -> Option<TileMesh> {
-        let entry = self.recency.peek(slot)?;
-        let CutFor::Tiles(scale) = entry.params.cut_for else {
-            return None;
+    ) -> Option<usize> {
+        let Some(entry) = self.recency.peek_mut(slot) else {
+            return Some(0);
         };
         if entry.generation != Some(generation) {
-            return None;
+            return Some(0);
         }
-        // The entry's own path: a drawn one differs from it by its place, which
-        // is in the instance.
-        let path = entry.path.clone();
-        let units = scale.units();
-        let max_scale = (f64::from(unit_pixels) * units) as f32;
-        let paint = Paint::default();
-        let key = self.key(&path, &paint, max_scale);
-        let (slot, generation, bounds) = match self.get_for_solid(&key) {
-            Some(SolidPathHit::Resident {
-                slot,
-                generation,
-                bounds,
-            }) => (slot, generation, bounds),
-            Some(SolidPathHit::Baked(positions, _)) => {
-                let bounds = position_bounds(positions);
-                let slot = self.find(&key)?;
-                (slot, self.recency.peek(slot)?.generation?, bounds)
-            }
-            None => {
-                tessellator.set_max_scale(max_scale);
-                let (vertices, indices) = tessellator
-                    .tessellate_flui_path_fill(&path, &paint)
-                    .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
-                    .ok()?;
-                let (mut kept_vertices, mut kept_indices) = self.room_for(&key)?;
-                kept_vertices.extend(vertices.iter().map(|vertex| vertex.position));
-                kept_indices.extend_from_slice(indices);
-                let bounds = position_bounds(&kept_vertices);
-                let slot = self.keep(&key, (kept_vertices, kept_indices), None);
-                (slot, self.recency.peek(slot)?.generation?, bounds)
-            }
+        let (Some(TileFill::Placed { mesh, .. }), CutFor::Tiles(scale)) =
+            (&mut entry.tiles, entry.params.cut_for)
+        else {
+            return Some(0);
         };
-        Some(TileMesh {
-            slot,
-            generation,
-            bounds,
-            units,
-            anchor: contours::anchor(&path).to_array(),
-        })
+        match mesh {
+            TileMesh::Cut => return Some(entry.vertices.len()),
+            TileMesh::Failed => return None,
+            TileMesh::NotCut => {}
+        }
+        let units = scale.units();
+        let anchor = contours::anchor(&entry.path) * units;
+        let to_tiles =
+            Matrix4::translation(-anchor.x, -anchor.y, 0.0) * Matrix4::scaling(units, units, 1.0);
+        tessellator.set_max_scale((2.0 * scale.stretched()) as f32);
+        let cut = entry.path.transform(&to_tiles).and_then(|path| {
+            tessellator
+                .tessellate_flui_path_fill(&path, &Paint::default())
+                .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
+                .ok()
+        });
+        let Some((vertices, indices)) = cut else {
+            *mesh = TileMesh::Failed;
+            return None;
+        };
+        *mesh = TileMesh::Cut;
+        let held = entry.bytes();
+        entry
+            .vertices
+            .extend(vertices.iter().map(|vertex| vertex.position));
+        entry.indices.extend_from_slice(indices);
+        self.bytes = self
+            .bytes
+            .saturating_sub(held)
+            .saturating_add(entry.bytes());
+        Some(entry.vertices.len())
+    }
+
+    /// Has the triangles of [`Self::cut_tile_mesh`] at `slot` live on the GPU
+    /// from this frame on, where each copy is an instance.
+    pub(crate) fn keep_tile_mesh_on_gpu(&mut self, slot: EntryId) {
+        if let Some(entry) = self.recency.peek_mut(slot)
+            && entry.wanted.is_none()
+            && !entry.indices.is_empty()
+        {
+            entry.wanted = Some(position_bounds(&entry.vertices));
+            self.pending_resident.push(slot);
+        }
     }
 
     /// Makes the tile pages placed in since the last call and uploads what

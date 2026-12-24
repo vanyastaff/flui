@@ -15,7 +15,7 @@ use super::path_tiles_readback::{Bench, polygon};
 use crate::painter::FramePainter;
 
 /// Copies whose tiles list more than any frame of this size may.
-const MANY: u32 = 100;
+const MANY: u32 = 200;
 /// Copies whose tiles list less.
 const FEW: u32 = 6;
 
@@ -66,14 +66,19 @@ fn draw(painter: &mut FramePainter, copies: u32, shares_edges: bool) {
     }
 }
 
-/// The largest difference of a channel, and how many pixels differ.
-fn difference(one: &[[u8; 4]], other: &[[u8; 4]]) -> (u8, usize) {
-    let most = |a: &[u8; 4], b: &[u8; 4]| (0..4).map(|at| a[at].abs_diff(b[at])).max();
-    let worst = one.iter().zip(other).map(|(a, b)| most(a, b).unwrap_or(0));
-    (
-        worst.clone().max().unwrap_or(0),
-        worst.filter(|&by| by > 0).count(),
-    )
+/// Asserts that two images of the same triangles, placed by transforms that
+/// round apart, are the same but for a sample here and there.
+fn assert_same_triangles(one: &[[u8; 4]], other: &[[u8; 4]], what: &str) {
+    let differ: Vec<u8> = one
+        .iter()
+        .zip(other)
+        .map(|(a, b)| (0..4).map(|at| a[at].abs_diff(b[at])).max().unwrap_or(0))
+        .filter(|&by| by > 1)
+        .collect();
+    assert!(
+        differ.len() <= 4 && differ.iter().all(|&by| by <= 64),
+        "{what}: pixels differ by {differ:?}"
+    );
 }
 
 /// A few fills are tiles in one sample. Past the bound every fill of the
@@ -91,17 +96,87 @@ fn a_frame_draws_its_fills_one_way() {
     assert_eq!(work.multisample_passes, 1, "{work:?}");
     let (meshes, expected) = bench.frame(|painter| draw(painter, MANY, true));
     assert_eq!(meshes.multisample_passes, 1);
-    let (by, pixels) = difference(&many, &expected);
-    assert!(by <= 1, "{pixels} pixels differ, by up to {by}");
+    assert_same_triangles(&many, &expected, "past the bound");
 
     let (work, again) = bench.frame(|painter| draw(painter, FEW, false));
     assert_eq!(work.multisample_passes, 0, "{work:?}");
     assert!(again == few, "the frame after draws its tiles as before");
 }
 
-/// A copy the scissor cuts away costs nothing, and does not count.
+/// Past the bound the copies of a shape are instances of one mesh on the GPU,
+/// and small shapes drawn once are one draw together: a warm frame of 256 stars
+/// and 40 wedges, no two alike, is two draws, and uploads no star again.
 #[test]
-fn a_fill_the_scissor_hides_does_not_count() {
+fn fills_from_triangles_are_few_draws() {
+    let Some(mut bench) = Bench::new("draws of fills from triangles") else {
+        return;
+    };
+    let star = star(40, 4.0, 4.0, 3.4);
+    let frame = |painter: &mut FramePainter| {
+        let paint = Paint::fill(Color::WHITE);
+        for at in 0..256 {
+            painter.save();
+            painter.translate(Offset::new(
+                f64::from(at % 16) * 8.0,
+                f64::from(at / 16) * 7.0,
+            ));
+            painter.draw_path(&star, &paint);
+            painter.restore();
+        }
+        for at in 0..40 {
+            let x = f64::from(at) * 3.0;
+            painter.draw_path(
+                &polygon(
+                    &[
+                        (x, 114.0),
+                        (x + 2.5, 116.0),
+                        (x, 118.0 + f64::from(at) * 0.2),
+                    ],
+                    PathFillType::NonZero,
+                ),
+                &paint,
+            );
+        }
+    };
+    let _ = bench.frame(frame);
+    let (work, _) = bench.frame(frame);
+    assert_eq!((work.multisample_passes, work.draws), (1, 2), "{work:?}");
+    assert_eq!(bench.painter.batcher.path_cache.resident_count(), 1);
+    // 296 instances of 40 bytes, 120 vertices of 32 and 120 indices.
+    assert_eq!(work.uploaded_bytes, 296 * 40 + 120 * 32 + 120 * 4);
+}
+
+/// The triangles of a shape are cut from where its contour starts, as its tiles
+/// are: a copy near the origin keeps its shape though the first copy drawn, the
+/// one the cache holds, lies where `f32` steps by eight.
+#[test]
+fn a_copy_near_the_origin_is_not_drawn_from_a_far_ones_rounding() {
+    let Some(mut bench) = Bench::new("fills of far and near copies") else {
+        return;
+    };
+    let far = 100_000_000.0;
+    let draw = |painter: &mut FramePainter, shares_edges: bool| {
+        let paint = Paint::fill(Color::WHITE).with_shared_edges(shares_edges);
+        if !shares_edges {
+            painter.draw_path(&star(40, far, far, 6.0), &paint);
+        }
+        for copy in 0..MANY {
+            painter.save();
+            painter.translate(place(copy));
+            painter.draw_path(&star(40, 8.0, 8.0, 6.0), &paint);
+            painter.restore();
+        }
+    };
+    let (work, near) = bench.frame(|painter| draw(painter, false));
+    assert_eq!(work.multisample_passes, 1, "{work:?}");
+    let (_, expected) = bench.frame(|painter| draw(painter, true));
+    assert_same_triangles(&near, &expected, "the near copies");
+}
+
+/// A copy the scissor or the side of the target cuts away costs nothing, and
+/// does not count.
+#[test]
+fn a_fill_out_of_sight_does_not_count() {
     let Some(mut bench) = Bench::new("hidden fills of a frame") else {
         return;
     };
@@ -112,12 +187,18 @@ fn a_fill_the_scissor_hides_does_not_count() {
         painter.restore();
     });
     assert_eq!(work.multisample_passes, 0, "{work:?}");
+    let (work, _) = bench.frame(|painter| {
+        painter.save();
+        painter.translate(Offset::new(-96.0, 0.0));
+        draw(painter, MANY, false);
+        painter.restore();
+    });
+    assert_eq!(work.multisample_passes, 0, "{work:?}");
 }
 
 /// The fills of a layer count and are settled with the rest, and a recording
 /// kept between frames, which holds tiles, is drawn from triangles in every
-/// frame past the bound: with the mesh on the GPU, as a star of 300 corners
-/// has it from its second frame on, and without.
+/// frame past the bound.
 #[test]
 fn a_kept_recording_in_a_layer_is_settled_in_every_frame() {
     let Some(mut bench) = Bench::new("kept fills of a layer") else {
@@ -167,13 +248,10 @@ fn a_kept_recording_in_a_layer_is_settled_in_every_frame() {
             let (work, pixels, hits) = frame(&mut bench, &kept);
             hit |= hits > 0;
             assert!(work.multisample_passes > 0, "{points} points, frame {at}");
-            let (by, count) = difference(&pixels, &expected);
-            assert!(
-                by <= 1,
-                "{points} points, frame {at}: {count} pixels differ, by up to {by}"
-            );
+            assert_same_triangles(&pixels, &expected, &format!("{points} points, frame {at}"));
         }
         assert!(hit, "{points} points: the recording is kept");
+        assert!(bench.painter.batcher.path_cache.resident_count() > 0);
     }
 }
 

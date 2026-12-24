@@ -83,6 +83,15 @@ impl PreparedResidentMeshes<'_> {
         })
     }
 
+    /// Where the triangles of `batch`, the segment's batch at `index`, end in
+    /// the baked buffer, if it draws them from there and they start at `end`.
+    fn baked_after(&self, index: usize, batch: &ResidentMeshBatch, end: u32) -> Option<u32> {
+        match self.geometry(index, batch)? {
+            ResidentGeometry::Baked { indices, .. } if indices.start == end => Some(indices.end),
+            _ => None,
+        }
+    }
+
     /// What `batch`, one that draws tiles, binds and draws, with the
     /// segment's instances; `None` when its entry is gone or its pages are
     /// not on the GPU.
@@ -310,14 +319,23 @@ impl GpuReplay {
                     .tiles(batch)
                     .map(|(tiles, instances)| DrawnPath::Tiles { tiles, instances }),
             };
-            let Some(geometry) = geometry else {
+            let Some(mut geometry) = geometry else {
                 continue;
             };
             // One draw covers the batches that go on from this one: the rows
             // of a list each draw the same icon, and a run that was joined
-            // holds a batch for each. A baked batch has indices of its own.
+            // holds a batch for each. Baked batches have their triangles in one
+            // buffer, whatever their shapes.
             let mut covered = batch.instances();
-            if !matches!(geometry, DrawnPath::Mesh(ResidentGeometry::Baked { .. })) {
+            if let DrawnPath::Mesh(ResidentGeometry::Baked { indices, .. }) = &mut geometry {
+                while next < range.end
+                    && batches[next - 1].draws_in_state_of(&batches[next])
+                    && let Some(more) = prepared.baked_after(next, &batches[next], indices.end)
+                {
+                    indices.end = more;
+                    next += 1;
+                }
+            } else {
                 while next < range.end && batches[next - 1].runs_on_into(&batches[next]) {
                     covered.end = batches[next].instances().end;
                     next += 1;
