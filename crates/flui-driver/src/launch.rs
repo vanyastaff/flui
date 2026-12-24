@@ -8,7 +8,7 @@
 //! driver's business, except [`Launch::cargo_example`], which builds one example of this workspace
 //! for host-desktop tests.
 
-pub(crate) mod tree;
+pub mod tree;
 
 use std::ffi::OsString;
 use std::fmt;

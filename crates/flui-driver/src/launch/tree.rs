@@ -1,5 +1,5 @@
-//! A process the driver started with everything it starts in its turn, which end together: when the
-//! [`Tree`] drops, and when the driver's process goes without dropping it, killed included.
+//! A command started with everything it starts in its turn, which end together: when the
+//! [`Tree`] drops, and when the process goes without dropping it, killed included.
 //!
 //! - **Windows** puts them in a kill-on-close job, whose handle the system closes with the
 //!   driver's process.
@@ -19,7 +19,7 @@ use std::process::{Child, Command};
 
 /// What a started process and its descendants are held by: see the [module docs](self).
 #[derive(Debug)]
-pub(crate) struct Tree {
+pub struct Tree {
     #[cfg(windows)]
     job: crate::lane::windows::job::KillOnCloseJob,
     /// `None` once the tree was ended or let go.
@@ -29,7 +29,8 @@ pub(crate) struct Tree {
 
 /// Why [`spawn`] left nothing running.
 #[derive(Debug)]
-pub(crate) enum NotStarted {
+#[non_exhaustive]
+pub enum NotStarted {
     /// The program cannot be started: it is not installed, or not on the `PATH`.
     Program(io::Error),
     /// Nothing would have ended it with the driver, so it was not left to run. It may have begun.
@@ -49,7 +50,7 @@ impl From<NotStarted> for io::Error {
 /// # Errors
 ///
 /// When it cannot be started, or nothing would end it with the driver.
-pub(crate) fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> {
+pub fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> {
     #[cfg(windows)]
     {
         use crate::error::Error;
@@ -85,7 +86,7 @@ pub(crate) fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> 
             let _ = child.kill();
             let _ = child.wait();
             return Err(NotStarted::Kept(io::Error::other(
-                "/bin/sh ended as it started, and it ends an app with its driver",
+                "/bin/sh ended as it started, and it ends a command with this process",
             )));
         }
         Ok((child, tree))
@@ -100,7 +101,7 @@ pub(crate) fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> 
 impl Tree {
     /// Let what is left of the tree go on without the driver: a tool that finished its work leaves
     /// what it started for the next call.
-    pub(crate) fn release(self) {
+    pub fn release(self) {
         #[cfg(windows)]
         // Refused, the tree ends as its handle closes, which is all a caller could do.
         let _ = self.job.release();
@@ -164,7 +165,7 @@ fn start_keeper() -> io::Result<Child> {
         .spawn()
         .map_err(|error| {
             io::Error::other(
-                format!("could not start /bin/sh, which ends an app with its driver: {error}"),
+                format!("could not start /bin/sh, which ends a command with this process: {error}"),
             )
         })
 }

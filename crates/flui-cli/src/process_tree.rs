@@ -1,25 +1,23 @@
 //! Runs a command together with what it starts: a run that is stopped, past its limit or by the
 //! user, ends the command and every process the command started.
 //!
-//! On Windows the command joins a kill-on-close job before its first instruction. On Unix it leads
-//! a process group of its own, out of the terminal's foreground group: Ctrl-C reaches it through
+//! What a command starts is held by [`flui_driver::process_tree`]: a kill-on-close job on Windows, and on
+//! Unix a process group that a small shell process ends once `flui` is gone, killed included. The group
+//! is out of the terminal's foreground group: Ctrl-C reaches it through
 //! this process, which listens for one ([`interrupt::listen`]). A command that may ask the user
 //! something ([`follow_stdout`]) stays in the foreground group there, where the terminal sends
 //! Ctrl-C to all it started; stopped by `SIGTERM`, it alone ends. One that something else than the
-//! user may stop ([`Stop::supersedable`]) leads a group of its own even so, or what it started would
+//! user may stop ([`Stop::supersedable`]) is in a group of its own even so, or what it started would
 //! outlive it.
 //!
-//! A command that ends by itself leaves what it started running, as it would in a shell. Killed
-//! itself, or by a closed terminal where [`interrupt`] does not hear of it, `flui` leaves the
-//! command running on Unix, and on Windows the job ends it.
+//! A command that ends by itself leaves what it started running, as it would in a shell.
 
 use std::io::{self, ErrorKind, PipeReader, Read as _};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-use flui_driver::lane::windows::job::KillOnCloseJob;
+use flui_driver::process_tree::{self, Tree};
 
 use crate::interrupt::{self, Stop};
 use crate::output_lines::READ_CHUNK;
@@ -68,13 +66,12 @@ enum Group {
 pub(crate) struct ProcessTree {
     child: Child,
     is_running: bool,
-    #[cfg(unix)]
-    group: Group,
+    /// What ends all of it, also with a `flui` that is killed. `None` in [`Group::Foreground`] on Unix,
+    /// and once the command ended.
+    tree: Option<Tree>,
     /// When it is stopped; never for one without a limit, or with one past what the clock holds.
     deadline: Option<Instant>,
     stop: Stop,
-    #[cfg(windows)]
-    job: Option<KillOnCloseJob>,
 }
 
 impl ProcessTree {
@@ -87,13 +84,6 @@ impl ProcessTree {
         Self::spawn_in(Group::Own, command, limit, stop)
     }
 
-    #[cfg_attr(
-        windows,
-        expect(
-            unused_variables,
-            reason = "a Windows job holds what either group would"
-        )
-    )]
     fn spawn_in(
         group: Group,
         mut command: Command,
@@ -102,34 +92,18 @@ impl ProcessTree {
     ) -> io::Result<Self> {
         interrupt::listen();
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
-        #[cfg(windows)]
-        let (child, job) = {
-            use flui_driver::lane::windows::job::SuspendedChild;
-
-            let started = KillOnCloseJob::try_new().and_then(|job| {
-                let child = job
-                    .spawn_suspended(&mut command)
-                    .and_then(SuspendedChild::resume)?;
-                Ok((child, job))
-            });
-            started.map_err(io::Error::other)?
-        };
-        #[cfg(unix)]
-        let child = {
-            if group == Group::Own {
-                std::os::unix::process::CommandExt::process_group(&mut command, 0);
-            }
-            command.spawn()?
+        let (child, tree) = if cfg!(unix) && group == Group::Foreground {
+            (command.spawn()?, None)
+        } else {
+            let (child, tree) = process_tree::spawn(&mut command)?;
+            (child, Some(tree))
         };
         Ok(Self {
             child,
             is_running: true,
-            #[cfg(unix)]
-            group,
+            tree,
             deadline,
             stop: stop.clone(),
-            #[cfg(windows)]
-            job: Some(job),
         })
     }
 
@@ -137,9 +111,8 @@ impl ProcessTree {
     pub(crate) fn end(&mut self) -> io::Result<Option<End>> {
         if let Some(status) = self.child.try_wait()? {
             self.is_running = false;
-            #[cfg(windows)]
-            if let Some(Err(error)) = self.job.take().map(KillOnCloseJob::release) {
-                crate::ui::debug(format!("what a command left running ended: {error}"));
+            if let Some(tree) = self.tree.take() {
+                tree.release();
             }
             if is_of_ctrl_c(status) {
                 return Ok(Some(End::Interrupted));
@@ -147,7 +120,7 @@ impl ProcessTree {
             return Ok(Some(End::Ended(status)));
         }
         #[cfg(unix)]
-        if self.group == Group::Own && self.wants_terminal() {
+        if self.tree.is_some() && self.wants_terminal() {
             self.stop();
             return Err(io::Error::other(
                 "it asked for the terminal, which is not its own, and was stopped",
@@ -210,14 +183,7 @@ impl ProcessTree {
 
     /// Ends the command and what it started.
     fn stop(&mut self) {
-        // While the command is not reaped, its id names its group and nothing else.
-        #[cfg(unix)]
-        if self.group == Group::Own {
-            use rustix::process::{Pid, Signal, kill_process_group};
-            let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
-        }
-        #[cfg(windows)]
-        drop(self.job.take());
+        drop(self.tree.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.is_running = false;
