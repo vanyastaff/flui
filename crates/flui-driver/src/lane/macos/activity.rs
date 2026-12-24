@@ -5,15 +5,15 @@
 //! program that posts events, before an app does. An event is the lane's own only when it carries
 //! all three marks of the lane's event source:
 //!
-//! - the source's state is private (`kCGEventSourceStatePrivate`), which no device's event has: a
+//! - the source's state is one of its own ([`SHARED_STATES`]), which no device's event has: a
 //!   keyboard's or a mouse's comes from the HID system's state;
 //! - its user data is [`LANE_TAG`], which the lane writes into every source it posts from, so a
 //!   second program posting from a private source of its own is the person's too, as far as the
 //!   run is concerned;
 //! - the process that posted it is the driver's.
 //!
-//! The lane posts to the app's process, which may route its events past the session's taps; the
-//! guard does not need to see them, only what is not the lane's. A tap the system turned off
+//! The tap sees the mouse events the lane posts into the session, and not the keys it posts to the
+//! app's process. A tap the system turned off
 //! (one that answered too slowly, or that the person's input disabled) sees nothing more, and the
 //! guard reports that as foreign input.
 
@@ -21,8 +21,10 @@
 /// in ASCII.
 pub const LANE_TAG: i64 = 0x464C_5549;
 
-/// `kCGEventSourceStatePrivate`, the state of an event source no device shares.
-pub const PRIVATE_STATE: i64 = -1;
+/// `kCGEventSourceStateCombinedSessionState` and `kCGEventSourceStateHIDSystemState`, the states that
+/// every source of the session and every device share. A private source is made with
+/// `kCGEventSourceStatePrivate`, -1, and its events carry the number the system gave its state.
+pub const SHARED_STATES: [i64; 2] = [0, 1];
 
 /// What an event did, for people.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -126,7 +128,7 @@ pub fn guard_report(watcher: Watcher) -> Option<&'static str> {
 /// `own_pid`; `None` for the lane's own.
 #[must_use]
 pub fn foreign(observed: Observed, own_pid: u32) -> Option<&'static str> {
-    let ours = observed.source_state == PRIVATE_STATE
+    let ours = !SHARED_STATES.contains(&observed.source_state)
         && observed.user_data == LANE_TAG
         && observed.source_pid == i64::from(own_pid);
     (!ours).then_some(match observed.motion {
