@@ -36,6 +36,11 @@ impl<H> ScreenOn<H> {
         drop(self.0.replace(hold));
         Ok(())
     }
+
+    /// Let the screen go, as the window closes while something still names it.
+    pub(crate) fn let_go(&self) {
+        drop(self.0.take());
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -51,14 +56,6 @@ impl<H> ScreenOn<H> {
             drop(self.0.replace(Some(hold)));
         }
         Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-impl<H> ScreenOn<H> {
-    /// Let the screen go, as the window closes while something still names it.
-    pub(crate) fn let_go(&self) {
-        drop(self.0.take());
     }
 }
 
@@ -94,6 +91,9 @@ mod tests {
         assert_eq!(held(), 0);
         assert_eq!(keep(true, true), Ok(()));
         assert_eq!(held(), 1);
+        screen.let_go();
+        assert_eq!(held(), 0, "the window closed");
+        assert_eq!(keep(true, true), Ok(()));
         drop(screen);
         assert_eq!(held(), 0, "the window took its hold along");
     }

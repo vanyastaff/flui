@@ -21,7 +21,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -1734,6 +1734,11 @@ fn a_window_keeps_the_display_lit() {
     };
     // Another program may need them too.
     let before = needed();
+    let at_close = Arc::new(AtomicU32::new(u32::MAX));
+    let heard = Arc::clone(&at_close);
+    window
+        .handler
+        .react_to_close(move || heard.store(needed().0, Ordering::SeqCst));
     // The user is back after a sleep.
     let back = || {
         send(&window, WM_POWERBROADCAST, PBT_APMRESUMESUSPEND as usize, 0);
@@ -1755,6 +1760,11 @@ fn a_window_keeps_the_display_lit() {
         );
         assert_eq!(needed(), before);
     }
+    assert_eq!(
+        at_close.load(Ordering::SeqCst),
+        before.0,
+        "let go before the application hears of the close"
+    );
 }
 
 fn a_fullscreen_window_covers_its_monitor_through_a_dpi_change() {
