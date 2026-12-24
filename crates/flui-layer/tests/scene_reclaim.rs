@@ -547,15 +547,14 @@ fn show(owner: &mut SceneOwner) {
 }
 
 /// Once a completion hands back the content a repaint replaced, the next
-/// repaint's run is written into its chunk, commands and all, and hands back
-/// that chunk's emptied buffer for the canvas to record into; a chunk someone
-/// still holds is never taken.
+/// repaint's run is written into its chunk, into the buffer its commands stood in, and the canvas
+/// keeps its own; a chunk someone still holds is never taken.
 #[test]
 fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
     for held in [false, true] {
         let mut owner = SceneOwner::new();
-        // Two commands: one would sit in the list's inline room and leave no
-        // buffer to hand back.
+        // Two commands: one would sit in the list's inline room, with no buffer to write
+        // into.
         let (first, _, _) = repaint_root_with(&mut owner, 0, &[10.0, 10.0]);
         let first_at = Arc::as_ptr(&first);
         let kept = held.then(|| Arc::clone(&first));
@@ -582,8 +581,8 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
                 "the run is written into the reclaimed chunk"
             );
             assert!(
-                left.is_empty() && left.room() > DisplayList::new().room(),
-                "the reclaimed chunk's emptied buffer comes back for the canvas"
+                left.is_empty() && third.commands().room() > DisplayList::new().room(),
+                "the run stands in the reclaimed chunk's buffer"
             );
         }
     }
@@ -603,8 +602,8 @@ fn rects(widths: &[f64]) -> DisplayList {
 
 /// A run truncated out of the content a patch is building (the paint of a
 /// subtree a clip hides all of) goes back to the owner at once: the next run
-/// of the same patch is written into its chunk and hands its emptied buffer
-/// back, emptied. A chunk someone else holds, or one whose buffer holds room
+/// of the same patch is written into its chunk, and the list it was recorded in comes
+/// back emptied. A chunk someone else holds, or one whose buffer holds room
 /// for more than 256 commands, is not taken.
 #[test]
 fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
@@ -644,19 +643,16 @@ fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
                 hidden_at,
                 "{case}: the left-out chunk is taken"
             );
-            assert!(
-                left.is_empty(),
-                "{case}: the buffer handed back holds no left-out command"
-            );
+            assert!(left.is_empty(), "{case}: the list handed back is empty");
         }
         assert_eq!(
-            left.room(),
+            next.commands().room(),
             if taken {
                 room
             } else {
                 DisplayList::new().room()
             },
-            "{case}: the canvas gets the left-out chunk's emptied buffer only when it was taken"
+            "{case}: the run stands in the left-out chunk's buffer only when it was taken"
         );
         if let Some(kept) = kept {
             assert_eq!(
@@ -705,7 +701,7 @@ fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
         drop(first);
         drop(repaint_root(&mut owner, 20.0));
         show(&mut owner);
-        let (third, left, _) = repaint_root_with(&mut owner, 7, &[30.0]);
+        let (third, _, _) = repaint_root_with(&mut owner, 7, &[30.0]);
         assert_eq!(
             (third.owner(), third.ordinal()),
             (RenderId::new(1), 7),
@@ -717,13 +713,13 @@ fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
             "{rects} rects: the chunk holds the new run"
         );
         assert_eq!(
-            left.room(),
+            third.commands().room(),
             if kept {
                 room
             } else {
                 DisplayList::new().room()
             },
-            "{rects} rects: the canvas gets the reclaimed chunk's emptied buffer only when it was kept"
+            "{rects} rects: the run stands in the reclaimed chunk's buffer only when it was kept"
         );
     }
 }

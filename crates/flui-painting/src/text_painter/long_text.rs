@@ -21,7 +21,7 @@ use blocks::{Block, Blocks};
 
 use super::constraints::shaping_widths;
 use super::measurement::prepare;
-use super::sizing::leased;
+use super::sizing::{Policy, leased};
 use super::{
     Invalidation, TextBaseline, TextMeasurement, TextMeasurementError, TextPainter,
     TextResolvedSize, TextSizing,
@@ -83,7 +83,7 @@ enum Laid {
 struct LaidAs {
     /// The collection the layouts were shaped on and its generation.
     fonts: FontsKey,
-    sizing: TextSizing,
+    sizing: Policy,
     resolved: Resolved,
     /// The width their lines are broken at.
     max_width: Option<f32>,
@@ -293,7 +293,7 @@ impl LongTextPainter {
             let resolved = self.resolve(measurement.context, &sizing)?;
             LaidAs {
                 fonts,
-                sizing,
+                sizing: sizing.0,
                 resolved,
                 max_width: most,
             }
@@ -556,9 +556,10 @@ impl Shaper<'_> {
                 overflow: TextOverflow::Visible,
                 max_height: None,
             },
-            before
-                .map(Dropped::Shaping)
-                .or_else(|| self.room.take().map(Dropped::Buffers)),
+            before.map(Dropped::Shaping).or_else(|| {
+                let room = self.room.take()?;
+                Some(Dropped::Buffers(room.into_buffers()))
+            }),
         )
     }
 }

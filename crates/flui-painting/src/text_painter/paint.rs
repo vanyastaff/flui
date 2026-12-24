@@ -24,7 +24,7 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been called.
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
     fn laid_out(&self, query: &str) -> &TextLayoutCache {
-        self.layout_cache.current().unwrap_or_else(|| {
+        self.layout_cache.as_ref().unwrap_or_else(|| {
             panic!(
                 "BUG: TextPainter::layout() must be called before {query}() — it reads the cached \
                  layout that layout() populates"
@@ -184,7 +184,7 @@ impl TextPainter {
     /// a face gives no bounds.
     #[must_use]
     pub fn ink_bounds(&self) -> Option<Rect<f64>> {
-        let cache = self.layout_cache.current()?;
+        let cache = self.layout_cache.as_ref()?;
         if cache.decor.is_some() || !cache.layout.knows_ink() {
             return None;
         }
@@ -239,7 +239,7 @@ impl TextPainter {
 
         let cache = self
             .layout_cache
-            .current()
+            .as_ref()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
         let fill = drawn_fill(text.style(), || cache.layout.box_of_text());

@@ -258,6 +258,41 @@ impl DisplayList {
         })
     }
 
+    /// Takes the buffers of `emptied` that have more room than this list's: a list whose one
+    /// command stood inline may hold room for payloads, and the reverse. Does nothing where
+    /// either of them holds a command.
+    pub fn take_room(&mut self, emptied: &mut Self) {
+        if !self.is_empty() || !emptied.is_empty() {
+            return;
+        }
+        if self.transforms.capacity() < emptied.transforms.capacity() {
+            std::mem::swap(&mut self.transforms, &mut emptied.transforms);
+        }
+        if self.commands.capacity() < emptied.commands.capacity() {
+            std::mem::swap(&mut self.commands, &mut emptied.commands);
+        }
+        if self.payloads.capacity() < emptied.payloads.capacity() {
+            std::mem::swap(&mut self.payloads, &mut emptied.payloads);
+        }
+    }
+
+    /// Gives back what room past `room` commands an empty list holds, as [`Vec::shrink_to`]
+    /// does: a painter passes its buffers on from run to run, so the room of the
+    /// longest one would go round with them for good. Does nothing where the list holds a
+    /// command.
+    pub fn shrink_to(&mut self, room: usize) {
+        if !self.is_empty() {
+            return;
+        }
+        if self.transforms.capacity() > room {
+            self.transforms = SmallVec::with_capacity(room);
+        }
+        if self.commands.capacity() > room {
+            self.commands = SmallVec::with_capacity(room);
+        }
+        self.payloads.shrink_to(room);
+    }
+
     /// The commands the list holds room for without allocating.
     #[must_use]
     pub fn room(&self) -> usize {
@@ -575,22 +610,54 @@ impl DisplayList {
         }
     }
 
+    /// Holds what `recording` does in place of its own commands, and leaves `recording` empty with
+    /// room for the next run, which the canvas records into
+    /// ([`Canvas::record_into`](crate::Canvas::record_into)): how a scene keeps a run.
+    ///
+    /// The commands are moved, whatever their number: each buffer of this list is written again where
+    /// it has the room, and is otherwise made for exactly what it holds. `recording` keeps its own, so a
+    /// recording grows no buffer for a run no longer than the last ones.
+    pub fn refill(&mut self, recording: &mut Self) {
+        self.clear();
+        self.refused = std::mem::take(&mut recording.refused);
+        self.bounds = recording.bounds.take();
+        self.damage = recording.damage.take();
+        self.volatile = recording.volatile.take();
+        if self.transforms.capacity() < recording.transforms.len() {
+            self.transforms = SmallVec::with_capacity(recording.transforms.len());
+        }
+        self.transforms.append(&mut recording.transforms);
+        if self.commands.capacity() < recording.commands.len() {
+            self.commands = SmallVec::with_capacity(recording.commands.len());
+        }
+        self.commands.append(&mut recording.commands);
+        if self.payloads.capacity() < recording.payloads.len() {
+            self.payloads = Vec::with_capacity(recording.payloads.len());
+        }
+        self.payloads.append(&mut recording.payloads);
+    }
+
     /// Moves every command of `other` onto the end of this list, unioning
-    /// the cached bounds and summing the [`refused`](Self::refused) counts.
+    /// the cached bounds and summing the [`refused`](Self::refused) counts, and leaves
+    /// `other` empty with the room of its buffers, or of this list's where this one was empty.
     ///
     /// Concatenates replay state too: a root clip in this list affects `other`,
     /// even when both lists have balanced save/restore pairs. Use
     /// [`Self::append_isolated`] for each independently recorded paint run
     /// when building an accumulator.
-    pub fn append(&mut self, mut other: DisplayList) {
-        self.refused = self.refused.saturating_add(other.refused);
+    pub fn append(&mut self, other: &mut Self) {
+        let refused = std::mem::take(&mut other.refused);
+        self.refused = self.refused.saturating_add(refused);
+        let (bounds, damage, volatile) = (
+            other.bounds.take(),
+            other.damage.take(),
+            other.volatile.take(),
+        );
         if self.commands.is_empty() {
             std::mem::swap(&mut self.transforms, &mut other.transforms);
             std::mem::swap(&mut self.commands, &mut other.commands);
             std::mem::swap(&mut self.payloads, &mut other.payloads);
-            self.bounds = other.bounds;
-            self.damage = other.damage;
-            self.volatile = other.volatile;
+            (self.bounds, self.damage, self.volatile) = (bounds, damage, volatile);
         } else if !other.commands.is_empty() {
             let offset = self.transforms.len();
             let payload_offset = self.payloads.len();
@@ -609,19 +676,21 @@ impl DisplayList {
                         }
                     }));
             }
-            if let Some(other_bounds) = other.bounds {
-                accumulate_bounds(&mut self.bounds, other_bounds);
+            if let Some(bounds) = bounds {
+                accumulate_bounds(&mut self.bounds, bounds);
             }
-            if let Some(other_damage) = other.damage {
-                accumulate_damage(&mut self.damage, other_damage);
+            if let Some(damage) = damage {
+                accumulate_damage(&mut self.damage, damage);
             }
-            if let Some(other_volatile) = other.volatile {
-                accumulate_damage(&mut self.volatile, other_volatile);
+            if let Some(volatile) = volatile {
+                accumulate_damage(&mut self.volatile, volatile);
             }
         }
     }
 
-    /// Appends a balanced paint run inside its own save/restore scope.
+    /// Appends `run`, a balanced paint run, inside its own save/restore scope, and leaves it
+    /// empty as [`Self::append`] does, for the next one to be recorded into
+    /// ([`Canvas::record_into`](crate::Canvas::record_into)).
     ///
     /// The run inherits the caller's clip state, but its clips do not affect
     /// subsequent commands. A run that changes no replay state (no clip, save,
@@ -630,32 +699,22 @@ impl DisplayList {
     /// its [`refused`](Self::refused) counts: a run whose every op was
     /// refused is empty. The caller must provide balanced save/restore
     /// commands within the run.
-    pub fn append_isolated(&mut self, mut other: DisplayList) {
-        if other.is_empty() {
-            self.refused = self.refused.saturating_add(other.refused);
-            return;
-        }
-        if !other
-            .commands
-            .iter()
-            .any(|recorded| recorded.op.scopes_replay())
-        {
-            self.append(other);
-            return;
-        }
-        if self.commands.is_empty() {
+    pub fn append_isolated(&mut self, run: &mut Self) {
+        let scoped = (run.commands.iter()).any(|recorded| recorded.op.scopes_replay());
+        if !scoped {
+            self.append(run);
+        } else if self.commands.is_empty() {
             // The first run is wrapped in its own buffer, which becomes this
             // list's: splicing it allocates nothing while the run has room
             // for the two scope commands. The markers hold no geometry, so
             // they move no cached extent.
-            other.isolate_from(0);
-            other.refused = other.refused.saturating_add(self.refused);
-            *self = other;
-            return;
+            run.isolate_from(0);
+            self.append(run);
+        } else {
+            self.push(IDENTITY, DrawOp::Save);
+            self.append(run);
+            self.push(IDENTITY, DrawOp::Restore);
         }
-        self.push(IDENTITY, DrawOp::Save);
-        self.append(other);
-        self.push(IDENTITY, DrawOp::Restore);
     }
 }
 
@@ -783,7 +842,7 @@ mod tests {
         };
         for (held, appended, room) in [(1, 1, 4), (1, 3, 4), (1, 5, 6), (2, 2, 4)] {
             let mut list = filled(held);
-            list.append(filled(appended));
+            list.append(&mut filled(appended));
             assert_eq!(
                 (list.len(), list.room()),
                 (held + appended, room),

@@ -64,7 +64,8 @@ logical length and line height remains a multiplier.
 
 Cache authority includes font collection/generation and the effective sizing
 capture. Appending answers reaches retained policy clones without invalidating
-already successful paragraphs. Cached paragraphs and committed icon allocations
+already successful paragraphs. Cached paragraphs, the shaping a measurement leaves for the layout
+it comes before, and committed icon allocations
 retain their resolved answers. An explicit finite attempt view retains its own
 observed requests across all selected numeric sources, including cache hits and
 missing requests subsequently answered; unrelated attempts do not extend that

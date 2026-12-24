@@ -76,24 +76,77 @@ pub(crate) fn a_new_text_asks_for_what_it_keeps() {
     }
 }
 
-/// A painter whose text changes keeps its buffers for the next one: that asks the heap for
-/// less than half of what a new painter does.
+/// A painter whose text changes keeps its buffers for the next one, whether that is asked how wide
+/// it is first or laid out at once: it asks the heap for less than half of what a new painter does.
 pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
     let mut context = warm();
     let new = laid_out(&mut context, "Total: 9").allocations;
     let mut painter = painter("Total: 10");
-    let mut lay_out = |painter: &mut TextPainter| {
+    let mut lay_out = |painter: &mut TextPainter, is_asked: bool| {
+        if is_asked {
+            TextMeasurement::new(&mut context, &TextSizing::fixed())
+                .max_intrinsic_width(painter)
+                .expect("the fixture measures");
+        }
         painter
             .layout(&mut context, 0.0, 2000.0)
             .expect("the fixture lays out");
     };
-    lay_out(&mut painter);
-    for total in (11..20).chain(98..105) {
+    lay_out(&mut painter, false);
+    let rows = (11..20).zip([false, true].into_iter().cycle());
+    for (total, is_asked) in rows.chain((98..105).map(|total| (total, false))) {
         painter.set_text(Some(TextSpan::new(format!("Total: {total}")).into()));
-        let (heap, ()) = HeapCounts::during(|| lay_out(&mut painter));
+        let (heap, ()) = HeapCounts::during(|| lay_out(&mut painter, is_asked));
         assert!(
             2 * heap.allocations < new,
-            "{total}: {heap:?}, a new one {new}"
+            "{total}, asked first: {is_asked}: {heap:?}, a new one {new}"
+        );
+    }
+}
+
+/// The buffers stay with the painter whatever it is asked between a change and the layout: of a text
+/// that changes once more, asked under the sizing it is laid out in or another, or under a sizing
+/// without its answers yet.
+pub(crate) fn a_question_before_the_layout_keeps_the_buffers() {
+    type Question = fn(&mut TextPainter, &mut TextContext);
+    fn ask(painter: &TextPainter, context: &mut TextContext, sizing: &TextSizing) -> bool {
+        let width = TextMeasurement::new(context, sizing).max_intrinsic_width(painter);
+        width.is_ok()
+    }
+    let questions: [(&str, Question); 3] = [
+        ("of a text that changes again", |painter, context| {
+            assert!(ask(painter, context, &TextSizing::fixed()));
+            painter.set_text(Some(TextSpan::new("Total: 12").into()));
+        }),
+        (
+            "of a text that changes again, under another sizing",
+            |painter, context| {
+                let larger = TextSizing::linear(1.5).expect("a factor");
+                assert!(ask(painter, context, &larger));
+                painter.set_text(Some(TextSpan::new("Total: 12").into()));
+            },
+        ),
+        ("without an answer yet", |painter, context| {
+            let (unanswered, _admission) = TextSizing::captured();
+            assert!(!ask(painter, context, &unanswered));
+        }),
+    ];
+    let mut context = warm();
+    let new = laid_out(&mut context, "Total: 10").allocations;
+    for (name, question) in questions {
+        let mut painter = painter("Total: 10");
+        let lay_out = |painter: &mut TextPainter, context: &mut TextContext| {
+            painter
+                .layout(context, 0.0, 2000.0)
+                .expect("the fixture lays out");
+        };
+        lay_out(&mut painter, &mut context);
+        painter.set_text(Some(TextSpan::new("Total: 11").into()));
+        question(&mut painter, &mut context);
+        let (heap, ()) = HeapCounts::during(|| lay_out(&mut painter, &mut context));
+        assert!(
+            2 * heap.allocations < new,
+            "{name}: {heap:?}, a new one {new}"
         );
     }
 }
@@ -104,6 +157,11 @@ fn freed<T>(held: T) -> u64 {
     heap.live_bytes.wrapping_neg()
 }
 
+/// `text` laid out in a box of 400.
+fn wide(text: &TextSpan) -> (&TextSpan, f64) {
+    (text, 400.0)
+}
+
 /// A painter keeps what one new to its text does, whatever far shorter or longer text, text of
 /// more spans or text on more lines it showed before, and however it came to be shorter.
 pub(crate) fn a_text_does_not_keep_the_room_of_one_unlike_it() {
@@ -111,12 +169,12 @@ pub(crate) fn a_text_does_not_keep_the_room_of_one_unlike_it() {
     let page = "a page pasted into a field ".repeat(400);
     let (paragraph, line) = (&page[..3_900], &page[..60]);
     let whole = |text: &str| TextSpan::new(text);
-    let mut held_after = |texts: &[&TextSpan]| {
+    let mut held_after = |texts: &[(&TextSpan, f64)]| {
         let mut painter = painter("");
-        for &text in texts {
+        for &(text, width) in texts {
             painter.set_text(Some(text.clone().into()));
             painter
-                .layout(&mut context, 0.0, 400.0)
+                .layout(&mut context, 0.0, width)
                 .expect("the fixture lays out");
         }
         freed(painter)
@@ -140,15 +198,28 @@ pub(crate) fn a_text_does_not_keep_the_room_of_one_unlike_it() {
         ),
     ] {
         assert_eq!(
-            held_after(&[&before, &text]),
-            held_after(&[&text]),
+            held_after(&[wide(&before), wide(&text)]),
+            held_after(&[wide(&text)]),
             "{name}"
         );
     }
     // Each is near the one before it and not the first.
     let steps = [60, 40, 24, 16, 10].map(|length| whole(&page[..length]));
-    let steps: Vec<&TextSpan> = steps.iter().collect();
+    let steps: Vec<_> = steps.iter().map(wide).collect();
     assert_eq!(held_after(&steps), held_after(&steps[4..]), "in steps");
+    // The second is shaped where the first was, and its lines are of a word each for a while.
+    let [first, second, third] = ["a ", "b ", "c "].map(|word| whole(&word.repeat(60)));
+    assert_eq!(
+        held_after(&[
+            wide(&first),
+            wide(&second),
+            (&second, 1.0),
+            wide(&second),
+            wide(&third)
+        ]),
+        held_after(&[wide(&third)]),
+        "a text whose lines were many"
+    );
 }
 
 /// `text` with each word in one of five sizes, the next in the next.
@@ -246,25 +317,28 @@ pub(crate) fn a_further_layout_is_counted_with_the_room_of_its_lines() {
         "\u{0633}".repeat(80),
         TextStyle::new().with_font_family("FLUI Probe Arabic"),
     );
-    for (text, narrow, width) in [
+    for (text, first, width) in [
+        (&sentence, 4_000.0, 300.0),
         (&sentence, 120.0, 300.0),
+        (&word, 4_000.0, 300.0),
         (&word, 60.0, 300.0),
+        (&word, 4_000.0, 34.0),
         (&word, 36.0, 34.0),
+        (&word, 4_000.0, 84.0),
         (&word, 90.0, 84.0),
+        (&word, 24.0, 4_000.0),
     ] {
-        for first in [4_000.0, narrow] {
-            let ((counted_first, held_first), (counted, held)) =
-                (kept(text, &[first]), kept(text, &[first, width]));
-            let (counted, held) = (counted - counted_first, held - held_first);
-            assert!(
-                held_first > 0 && held > 0,
-                "both layouts are kept: from {first} to {width}"
-            );
-            assert!(
-                counted >= held && counted_first >= held_first,
-                "from {first} to {width}: {counted} bytes counted, {held} held"
-            );
-        }
+        let ((counted_first, held_first), (counted, held)) =
+            (kept(text, &[first]), kept(text, &[first, width]));
+        let (counted, held) = (counted - counted_first, held - held_first);
+        assert!(
+            held_first > 0 && held > 0,
+            "both layouts are kept: from {first} to {width}"
+        );
+        assert!(
+            counted >= held && counted_first >= held_first,
+            "from {first} to {width}: {counted} bytes counted, {held} held"
+        );
     }
 }
 
