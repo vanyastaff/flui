@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24 (§2: triangles cut in an earlier frame stay on the GPU from 16 vertices on, where
+  only those of 256 did)
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only (that a fill of more than eight pieces to a tile of its box is refused, and that a fill
   the tiles take is drawn as tiles whatever else its frame draws)
@@ -100,8 +102,10 @@ fill's anchor in tile units. A draw therefore changes its route and nothing else
 order and the generation stay, copies of one shape stay one draw, and a copy near the origin does not
 take the rounding of a far one that was drawn first. They are flattened for the largest scale of the
 entry's octave, so each scale of it has a finer curve than its own mesh would have. A fill whose copies
-come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance from the GPU at once, without the wait of ADR-0466; what is
-left is placed on the CPU, less than 256 vertices for each entry, and neighbours of it are one draw. The
+come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance from the GPU at once, without the wait of ADR-0466.
+One an earlier frame cut is kept there from 16 vertices on, copies included (`REUSED_MESH_VERTICES`), and stays while its entry does: a
+scene of hundreds of shapes, no two alike, uploads its triangles in the second frame and 40 bytes a copy after it. What is
+left, small or drawn for the first time, is placed on the CPU, and neighbours of it are one draw. The
 sheets of the tiles are not asked for in such a frame: what waits for them is counted as memory the
 cache holds, and goes with its entry.
 
@@ -157,6 +161,8 @@ capacity of the largest sheet, and cutting stops there.
 - `fills_from_triangles_are_few_draws` holds the draws and the uploaded bytes of a warm frame past the
   bound, 256 copies of one shape and 40 shapes drawn once in two draws, and
   `a_copy_near_the_origin_is_not_drawn_from_a_far_ones_rounding` the space of §2.
+- `shapes_drawn_again_come_from_the_gpu` holds that 200 shapes drawn once each upload their instances
+  and nothing else from the third frame on, and that the image does not change as they move to the GPU.
 - `a_fill_out_of_sight_does_not_count` holds the count of §1, and
   `a_pass_costs_the_rect_around_its_edges_or_its_target` (`src/replay/edge_rects.rs`) its price, and
   `the_fills_of_each_layer_are_priced_by_a_pass_of_its_own` the sum over targets.

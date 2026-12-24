@@ -995,7 +995,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   first contour (`ShapeFrom`, `record/path_cache.rs`): a tile of four units lists the pieces of
   the contour within its reach and the winding of the reach's corner, and the fragment stage of
   `shaders/path_tiles.wgsl` adds up the area of the pixel's box. The tiles lie in pages the memory
-  ledger admits (`record/path_tiles/pages.rs`), a draw is a 40-byte `ResidentMeshDraw`, the run
+  ledger admits (`record/path_tiles/pages.rs`, `record/gpu_pages.rs`), a draw is a 40-byte `ResidentMeshDraw`, the run
   is a `DrawRun::PathTiles` that opens no four-sample pass, and batches of one entry that follow
   each other under one scissor and one clip are one draw. A fill with no area, past a grid's
   bounds or a sheet's, or under a transform that leans its axes past 30 degrees is drawn from
@@ -1016,7 +1016,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `DrawBatcher::settle_fills` (`record/batches/frame_fills.rs`) adds up the pieces of the recorded
   frame's tiles before its runs are joined, and past a piece for each twenty pixels of the
   passes the fills would open (`EdgePolicy::price`) makes each run of tiles a run of the triangles their
-  cache entries hold beside them (`PathCache::cut_tile_mesh`). A recording kept between frames holds
+  cache entries hold beside them (`PathCache::cut_tile_mesh`). Triangles cut by an earlier frame lie on
+  the GPU in pages many shapes share (`record/path_cache/mesh_pages.rs`, ADR-0466), so such a frame
+  uploads 40 bytes a copy. A recording kept between frames holds
   the tiles, and each frame decides. One stroke that may be thinner than half a pixel keeps its frame
   tiles, since four samples would lose it (`frame_fills_readback.rs`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
