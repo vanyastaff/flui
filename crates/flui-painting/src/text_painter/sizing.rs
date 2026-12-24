@@ -84,6 +84,18 @@ pub(super) enum Policy {
     Exact(TextSizingSource),
 }
 
+impl Policy {
+    /// Whether `sizing` resolves every size as this does, whatever attempt it belongs to.
+    pub(super) fn matches(&self, sizing: &TextSizing) -> bool {
+        match (self, &sizing.0) {
+            (Self::Fixed, Self::Fixed) => true,
+            (Self::Linear(a), Self::Linear(b)) => a.to_bits() == b.to_bits(),
+            (Self::Exact(a), Self::Exact(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Answer {
     request: TextSizeRequest,
@@ -646,15 +658,6 @@ impl TextSizing {
         }
     }
 
-    pub(super) fn matches(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Policy::Fixed, Policy::Fixed) => true,
-            (Policy::Linear(a), Policy::Linear(b)) => a.to_bits() == b.to_bits(),
-            (Policy::Exact(a), Policy::Exact(b)) => a == b,
-            _ => false,
-        }
-    }
-
     pub(super) fn linear_factor(&self) -> Option<f64> {
         if let Policy::Linear(factor) = self.0 {
             Some(factor)
@@ -673,7 +676,7 @@ impl TextSizing {
 
 impl PartialEq for TextSizing {
     fn eq(&self, other: &Self) -> bool {
-        self.matches(other)
+        self.0.matches(other)
     }
 }
 

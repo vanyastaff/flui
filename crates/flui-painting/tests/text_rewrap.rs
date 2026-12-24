@@ -148,7 +148,7 @@ fn rich() -> TextSpan {
 }
 
 /// Each case: the painter's settings and the text it lays out.
-fn cases() -> Vec<(&'static str, TextPainter, usize)> {
+pub(crate) fn cases() -> Vec<(&'static str, TextPainter, usize)> {
     let plain = || TextSpan::new(PROSE);
     let len = PROSE.len();
     let rich_len = rich().to_plain_text().len();

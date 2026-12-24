@@ -902,11 +902,10 @@ impl SceneWriter<'_> {
     }
 
     /// The `ordinal`th run `owner` painted, recorded as `version`, holding
-    /// the commands taken out of `commands`: [`Chunk::new`] written into a
-    /// chunk the owner reclaimed when it holds one ([`SceneOwner::restock`]).
-    /// `commands` is left holding that chunk's emptied buffer, room for the
-    /// next recording ([`Canvas::record_into`](flui_painting::Canvas::record_into)),
-    /// or empty.
+    /// the commands taken out of `commands` ([`DisplayList::refill`]): [`Chunk::new`] written
+    /// into a chunk the owner reclaimed when it holds one ([`SceneOwner::restock`]).
+    /// `commands` is left empty with room for the next recording
+    /// ([`Canvas::record_into`](flui_painting::Canvas::record_into)).
     pub fn chunk(
         &mut self,
         owner: RenderId,
@@ -920,12 +919,9 @@ impl SceneWriter<'_> {
             held.refill(owner, ordinal, version, commands);
             return spare;
         }
-        Arc::new(Chunk::new(
-            owner,
-            ordinal,
-            version,
-            std::mem::take(commands),
-        ))
+        let mut held = DisplayList::new();
+        held.refill(commands);
+        Arc::new(Chunk::new(owner, ordinal, version, held))
     }
 
     /// Drops what `builder` took since `mark` ([`ContentBuilder::truncate`]):

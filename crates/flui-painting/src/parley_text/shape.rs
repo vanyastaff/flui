@@ -644,13 +644,12 @@ impl ParagraphLayout {
         }
     }
 
-    /// A copy of this paragraph that shares its shaping, which is shared from
-    /// now on (the context's shape cache keeps one):
-    /// the caret and line queries are built again on the copy's first use.
-    pub(super) fn share(&mut self) -> Self {
+    /// A copy to measure in other boxes, which shares the shaping: its lines are counted where
+    /// this paragraph's are, and it was painted as nothing.
+    pub(crate) fn to_measure(&self) -> Self {
         Self {
             shaping: Arc::clone(&self.shaping),
-            painting: Some(Arc::clone(self.painting.get_or_insert_default())),
+            painting: None,
             lines: self.lines,
             alignment_width: self.alignment_width,
             alignment: self.alignment,
@@ -662,8 +661,22 @@ impl ParagraphLayout {
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),
             stable_widths: self.stable_widths,
-            counted: None,
+            counted: self
+                .counted
+                .as_deref()
+                .map(|counted| Box::new(counted.to_measure())),
             read: OnceLock::new(),
+        }
+    }
+
+    /// A copy of this paragraph that shares its shaping, which is shared from
+    /// now on (the context's shape cache keeps one), and what it is painted as. Its lines
+    /// [`stand`](Self::stand): the caret and line queries are built again on the copy's
+    /// first use.
+    pub(super) fn share(&mut self) -> Self {
+        Self {
+            painting: Some(Arc::clone(self.painting.get_or_insert_default())),
+            ..self.to_measure()
         }
     }
 }
@@ -951,12 +964,22 @@ fn allocated(min_width: f32, box_width: f32, reach: f32, wraps: bool) -> f32 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unpainted;
 
-/// A layout nothing reads any more, given to the next one.
+/// The buffers of a layout nothing reads any more, to shape another text into.
+pub(crate) struct ShapingBuffers(Arc<Shaping>);
+
+impl ParagraphLayout {
+    /// What of the layout another text is shaped into.
+    pub(crate) fn into_buffers(self) -> ShapingBuffers {
+        ShapingBuffers(self.shaping)
+    }
+}
+
+/// What an earlier shaping leaves the next one.
 pub(crate) enum Dropped {
-    /// Its buffers, to shape into.
-    Buffers(ParagraphLayout),
-    /// Its shaping, of the text and settings the next one has but for its box and on the same
-    /// fonts, to break into lines there.
+    /// The buffers of a layout, to shape into.
+    Buffers(ShapingBuffers),
+    /// The shaping of a layout, of the text and settings the next one has but for its box and on the
+    /// same fonts, to break into lines there.
     Shaping(ParagraphLayout),
 }
 
@@ -976,9 +999,8 @@ impl Start {
     fn of(paragraph: &ParagraphSpec<'_>, before: Option<Dropped>) -> Self {
         match before {
             Some(Dropped::Shaping(layout)) if layout.holds_whole(paragraph) => Self::Lines(layout),
-            Some(Dropped::Shaping(layout) | Dropped::Buffers(layout)) => {
-                Self::Spans(Some(layout.shaping))
-            }
+            Some(Dropped::Shaping(layout)) => Self::Spans(Some(layout.shaping)),
+            Some(Dropped::Buffers(buffers)) => Self::Spans(Some(buffers.0)),
             None => Self::Spans(None),
         }
     }

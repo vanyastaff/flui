@@ -99,7 +99,7 @@ impl Chunk {
     }
 
     /// Becomes the `ordinal`th run `owner` painted, recorded as `version`,
-    /// holding `commands`, and leaves in `commands` the emptied list it held:
+    /// holding what `commands` did and leaving it empty ([`DisplayList::refill`]):
     /// how a chunk the owner reclaimed is written again
     /// ([`SceneWriter::chunk`](super::SceneWriter::chunk)).
     pub(crate) fn refill(
@@ -109,7 +109,7 @@ impl Chunk {
         version: ContentVersion,
         commands: &mut DisplayList,
     ) {
-        std::mem::swap(&mut self.commands, commands);
+        self.commands.refill(commands);
         self.owner = owner;
         self.ordinal = ordinal;
         self.version = version;
