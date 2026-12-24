@@ -13,8 +13,9 @@ use flui_painting::typography::FontWeight;
 pub(crate) fn color_matrix_checks_intermediate_overflow() {
     use flui_painting::paint::ColorMatrix;
     for offset in [0.0, 0.25, 1.0] {
-        let mut matrix = ColorMatrix::identity();
-        matrix.values[..5].copy_from_slice(&[f32::MAX, f32::MAX, -f32::MAX, -f32::MAX, offset]);
+        let mut values = *ColorMatrix::identity().values();
+        values[..5].copy_from_slice(&[f32::MAX, f32::MAX, -f32::MAX, -f32::MAX, offset]);
+        let matrix = ColorMatrix::new(values);
         assert_eq!(
             matrix.apply([1.0; 4]),
             [offset, 1.0, 1.0, 1.0],

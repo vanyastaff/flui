@@ -1025,7 +1025,9 @@ fn a_layer_is_sized_to_the_fills_drawn_into_it_as_tiles() {
         (
             "blur",
             Layer::from(flui_layer::ImageFilterLayer::new(
-                flui_painting::paint::ImageFilter::blur(1.0),
+                flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
+                    1.0,
+                )),
             )),
         ),
     ];

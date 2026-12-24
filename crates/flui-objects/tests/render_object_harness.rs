@@ -248,7 +248,7 @@ use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
 use flui_painting::{Canvas, DrawOp, PaintValue, paint::Paint};
 use flui_painting::{
-    paint::{Clip, ImageFilter, Path, Shader},
+    paint::{Clip, FilterLength, ImageFilter, Path, Shader},
     styling::{BorderSide, BorderStyle, BoxDecoration, Color, TableBorder},
     typography::{TextSpan, TextStyle},
 };
@@ -7123,7 +7123,8 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
             .unwrap()
             .resolve_action(SemanticsActionRequest::new(id, ActionCall::Click))
             .unwrap()
-            .invoke();
+            .invoke()
+            .expect("a click gives no arguments");
         assert_eq!(
             (
                 old_calls.load(Ordering::Relaxed),
@@ -7624,7 +7625,8 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
         .unwrap()
         .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
         .unwrap()
-        .invoke();
+        .invoke()
+        .expect("a click gives no arguments");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
     authored.borrow_mut().swap(0, 1);
@@ -8398,8 +8400,10 @@ fn harness_annotated_region_is_found_in_the_scene_over_its_box() {
 }
 fn harness_backdrop_filter_paints_with_backdrop_filter_layer() {
     let run = RenderTester::mount(
-        box_node(RenderBackdropFilter::new(ImageFilter::blur(5.0)))
-            .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
+        box_node(RenderBackdropFilter::new(ImageFilter::blur(
+            FilterLength::new(5.0),
+        )))
+        .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -8415,8 +8419,11 @@ fn harness_backdrop_filter_carries_its_group_to_the_layer() {
 
     let group = BackdropGroupKey::new();
     let run = RenderTester::mount(
-        box_node(RenderBackdropFilter::new(ImageFilter::blur(5.0)).with_group(group.clone()))
-            .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
+        box_node(
+            RenderBackdropFilter::new(ImageFilter::blur(FilterLength::new(5.0)))
+                .with_group(group.clone()),
+        )
+        .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -8431,7 +8438,8 @@ fn harness_backdrop_filter_carries_its_group_to_the_layer() {
         .collect();
     assert_eq!(groups, [Some(group.clone())]);
 
-    let mut filter = RenderBackdropFilter::new(ImageFilter::blur(5.0)).with_group(group.clone());
+    let mut filter = RenderBackdropFilter::new(ImageFilter::blur(FilterLength::new(5.0)))
+        .with_group(group.clone());
     assert_eq!(
         filter.set_group(Some(group)),
         flui_rendering::RenderUpdateImpact::NONE
@@ -8450,7 +8458,7 @@ fn harness_backdrop_filter_transform_follows_its_node() {
     let magnify = ImageFilter::try_magnify(focal, 2.0).expect("a valid scale");
     for filter in [
         magnify.clone(),
-        ImageFilter::Compose(vec![ImageFilter::blur(1.0), magnify]),
+        ImageFilter::Compose(vec![ImageFilter::blur(FilterLength::new(1.0)), magnify]),
     ] {
         let run = RenderTester::mount(
             box_node(RenderPadding::new(EdgeInsets::new(20.0, 0.0, 0.0, 10.0))).child(

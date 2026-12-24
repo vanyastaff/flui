@@ -102,47 +102,43 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
 
 pub(super) fn filtered_image_matrix_range() {
     use flui_painting::paint::{ColorFilter, ColorMatrix};
-    for coefficient in [f32::NAN, f32::INFINITY, f32::MAX] {
-        for offset in [0.0, 0.25, 1.0] {
-            let mut matrix = ColorMatrix::identity();
-            matrix.values[..5].copy_from_slice(&[
-                coefficient,
-                coefficient,
-                -coefficient,
-                -coefficient,
-                offset,
-            ]);
-            let pixels = draw_clear(32, wgpu::Color::BLUE, |p| {
-                p.draw_image_region(
-                    &image(),
-                    Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
-                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-                    None,
-                    ImageRepeat::NoRepeat,
-                    Some(ColorFilter::Matrix(matrix)),
-                    None,
-                );
-                p.draw_rect(
-                    Rect::from_xywh(16.0, 16.0, 8.0, 8.0),
-                    &Paint::fill(Color::RED),
-                );
-            });
-            let expected = if coefficient.is_finite() {
-                [(offset * 255.0).round() as u8, 255, 255, 255]
-            } else {
-                [0, 0, 255, 255]
-            };
-            assert_eq!(
-                pixel_at(&pixels, 32, 4, 4),
-                expected,
-                "matrix coefficient {coefficient}"
+    let coefficient = f32::MAX;
+    for offset in [0.0, 0.25, 1.0] {
+        let mut matrix = *ColorMatrix::identity().values();
+        matrix[..5].copy_from_slice(&[
+            coefficient,
+            coefficient,
+            -coefficient,
+            -coefficient,
+            offset,
+        ]);
+        let matrix = ColorMatrix::new(matrix);
+        let pixels = draw_clear(32, wgpu::Color::BLUE, |p| {
+            p.draw_image_region(
+                &image(),
+                Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+                Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                None,
+                ImageRepeat::NoRepeat,
+                Some(ColorFilter::Matrix(matrix)),
+                None,
             );
-            assert_eq!(
-                pixel_at(&pixels, 32, 20, 20),
-                [255, 0, 0, 255],
-                "a valid following draw remains deliverable"
+            p.draw_rect(
+                Rect::from_xywh(16.0, 16.0, 8.0, 8.0),
+                &Paint::fill(Color::RED),
             );
-        }
+        });
+        let expected = [(offset * 255.0).round() as u8, 255, 255, 255];
+        assert_eq!(
+            pixel_at(&pixels, 32, 4, 4),
+            expected,
+            "matrix coefficient {coefficient}"
+        );
+        assert_eq!(
+            pixel_at(&pixels, 32, 20, 20),
+            [255, 0, 0, 255],
+            "a valid following draw remains deliverable"
+        );
     }
 }
 

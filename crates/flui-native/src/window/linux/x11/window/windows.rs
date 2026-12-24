@@ -40,7 +40,7 @@ use crate::owner::window_delivery::WindowDelivery;
 use crate::owner::window_roster::WindowRoster;
 use crate::window::linux::class::AppClass;
 use crate::window::linux::x11::client_process::{ClientProcess, NameEncoding};
-use crate::window::linux::x11::hints::WM_HINTS;
+use crate::window::linux::x11::hints::wm_hints;
 use crate::window::linux::x11::placement::device_extent;
 use crate::window::linux::x11::support::{WindowManager, WindowManagerSupport, capabilities};
 use crate::window::plan::{FrameInset, OpenPlan};
@@ -508,6 +508,7 @@ impl X11Windows {
                 hints_rescaled: false,
                 resize_increments: None,
                 aspect_ratio: None,
+                asks_attention: false,
             }),
             unread: Cell::new(false),
             unannounced: Cell::new(false),
@@ -746,7 +747,7 @@ impl X11Window {
                 self.xid,
                 AtomEnum::WM_HINTS,
                 AtomEnum::WM_HINTS,
-                &WM_HINTS,
+                &wm_hints(false),
             ),
             xcb.change_property32(
                 PropMode::REPLACE,

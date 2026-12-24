@@ -1040,7 +1040,7 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
 
 fn partial_frame_keeps_the_pixels_outside_its_rects(shares_edges: bool) {
     use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, Scene};
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -1081,7 +1081,7 @@ fn partial_frame_keeps_the_pixels_outside_its_rects(shares_edges: bool) {
         tree.push_child(
             root,
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(2.0),
+                ImageFilter::blur(FilterLength::new(2.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(34.0, 34.0, 44.0, 44.0),
             )),

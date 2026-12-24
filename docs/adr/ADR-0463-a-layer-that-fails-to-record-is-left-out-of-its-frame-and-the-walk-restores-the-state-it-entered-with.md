@@ -14,6 +14,8 @@
   frame),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the memory budget: kept; a limit reached is the frame's).
+- **Revised:** 2026-12-24: §2's refused inputs name no filter parameter and no unknown `ColorFilter`, since a
+  filter's numbers are finite by their types and the enum is closed (ADR-0447 §8)
 - **Sources:** the audit of `layers/` and of the chunk capture at `5afaa8c472`, cited inline;
   Skia, Chromium cc and Flutter from knowledge, not read for this record
 
@@ -125,9 +127,9 @@ layer closes, and a panic stay the frame's errors: a limit is shared and the lis
 is not the one that filled it, a closing error belongs to a node whose children are already
 recorded, and after an unwind the painter's state is not known.
 
-An effect layer whose own input is refused (a non-finite transform or offset, a filter parameter
-out of range, a backdrop the adapter cannot draw, a `ColorFilter` variant the engine has no
-lowering for) is refused where the walk enters it: its entry scope takes back whatever the
+An effect layer whose own input is refused (a non-finite transform or offset, a filter whose transform
+steps take its lengths past the finite range, a filter chain past its bounds, a backdrop the adapter
+cannot draw) is refused where the walk enters it: its entry scope takes back whatever the
 entry began, `enter` answers `Step::SkipSubtree`, so no `exit` runs, and the layer counts as
 left out with its kind.
 
@@ -229,12 +231,9 @@ warm walk of any depth asks the heap for nothing.
   it stands in other pixels
   (`left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others`), and the frame
   content path warns once (`a_frame_that_left_a_list_out_warns_once`).
-- An effect whose input is refused, a non-finite transform, a negative blur sigma or a backdrop
-  the adapter cannot draw, is not entered and is counted with its kind
-  (`an_effect_whose_input_is_refused_is_not_entered`,
-  `quarter_turn_backdrops_match_baked_axes`); a `ColorFilter` variant without a lowering is an
-  `ImageFilter` fault of its entry
-  (`an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`).
+- An effect whose input is refused, a non-finite transform, filter lengths past the finite range or a
+  backdrop chain past its bounds, is not entered and is counted with its kind
+  (`an_effect_whose_input_is_refused_is_not_entered`).
 - `Limit` at 65 nested layers, a mask shader without a lowering and a closing error still fail
   the frame (`competing_effect_errors_and_limits_recover` in `layer_effects_capture_as_specified`).
 - A panic inside a list's scope or at the frame's warning fails that frame alone, two keep the

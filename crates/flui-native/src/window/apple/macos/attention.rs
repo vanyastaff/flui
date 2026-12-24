@@ -1,7 +1,8 @@
 //! The AppKit calls of `WindowCommand::Activate` while the application is not
 //! in front: the request to bring it forward, and the request for attention
 //! made once the system had time to answer (`window::apple::activation`
-//! decides which request and whether the attention is still owed).
+//! decides which request and whether the attention is still owed), and those
+//! of the attention a window asks for itself.
 //!
 //! The request for attention bounces the Dock icon once
 //! (`NSInformationalRequest`), and the application coming forward cancels
@@ -10,12 +11,14 @@
 //! maps it to the flash the Win32 host gives this command
 //! (`FLASHW_TRAY | FLASHW_TIMERNOFG`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_platform::{Attention, WindowId};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+use objc2_foundation::NSInteger;
 
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::{exec_after_on_owner, owner_queue};
@@ -80,9 +83,14 @@ pub(super) fn ask_when_due(
         }
         let app = NSApplication::sharedApplication(main);
         if app.isActive() {
+            attention.borrow_mut().settle();
             return;
         }
         let request = app.requestUserAttention(REQUEST);
+        let before = attention.borrow_mut().made(request);
+        if let Some(before) = before {
+            app.cancelUserAttentionRequest(before);
+        }
         tracing::debug!(
             target: LOG,
             kind = kind_name(REQUEST),
@@ -90,6 +98,44 @@ pub(super) fn ask_when_due(
             "the activation was refused: the Dock icon asks for the user's attention"
         );
     });
+}
+
+/// `window` asks no more by a refused `Activate`: the request it made is taken
+/// back once no other window made it too.
+pub(super) fn put_away(
+    attention: &RefCell<PendingAttention>,
+    main: MainThreadMarker,
+    window: WindowId,
+) {
+    let over = attention.borrow_mut().put_away(window);
+    if let Some(request) = over {
+        NSApplication::sharedApplication(main).cancelUserAttentionRequest(request);
+    }
+}
+
+/// The bounce of the Dock icon a window asked for itself
+/// (`WindowCommand::RequestAttention`), which it can take back. The icon is
+/// the application's, so it asks while no window of the application is in
+/// front, and AppKit ends it as the application comes there.
+#[derive(Debug, Default)]
+pub(super) struct DockRequest(Cell<Option<NSInteger>>);
+
+impl DockRequest {
+    /// Ask in the window's name, in place of what it asked before.
+    pub(super) fn ask(&self, main: MainThreadMarker, attention: Option<Attention>) {
+        let app = NSApplication::sharedApplication(main);
+        if let Some(asked) = self.0.take() {
+            app.cancelUserAttentionRequest(asked);
+        }
+        let kind = match attention {
+            Some(Attention::Once) => NSRequestUserAttentionType::InformationalRequest,
+            Some(Attention::UntilSeen) => NSRequestUserAttentionType::CriticalRequest,
+            None => return,
+        };
+        if !app.isActive() {
+            self.0.set(Some(app.requestUserAttention(kind)));
+        }
+    }
 }
 
 /// The name the log line gives a request of `kind`.

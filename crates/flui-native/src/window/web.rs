@@ -1607,8 +1607,11 @@ impl PlatformWindow for WebWindow {
                 return asked;
             }
             WindowCommand::SetCursorGrab(CursorGrab::None) => release_pointer_lock(&self.canvas),
-            // A page has one level.
-            WindowCommand::SetLevel(WindowLevel::Normal) => {}
+            // A page has one level, asks for its user through no API and is
+            // drawn by a browser that shares what it shows.
+            WindowCommand::SetLevel(WindowLevel::Normal)
+            | WindowCommand::RequestAttention(None)
+            | WindowCommand::ExcludeFromCapture(false) => {}
             // Every other command is refused by `admit` through a capability
             // this backend leaves `Unavailable`.
             other => return Err(crate::window::state::not_carried_out(&other)),

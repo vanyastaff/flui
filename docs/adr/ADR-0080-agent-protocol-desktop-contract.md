@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-09-24)
 - **Date:** 2026-09-24
-- **Revised:** 2026-12-24 (Vocabulary: what an app offers as custom actions is `commands`, done by `command`;
+- **Revised:** 2026-12-24 (Vocabulary: what an app offers as custom actions is `commands`, done by `command`, with `arguments` as its
+  `forms` say;
   Errors: an act the element was asked for and did not do is `declined`)
 - **Amended by:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3 (the in-process
   transport this ADR left open: a local endpoint `flui mcp` will proxy)
@@ -71,7 +72,8 @@ name in `native_role`. `actions` lists the tools the element supports (`invoke`,
 app's own agent alone, since UI Automation offers no pattern that says an element has one. What an
 app offers beside them, `commands` lists: the labels of the element's custom actions, as an assistive
 technology offers them. The action `command` does one, named by its label; an element does not list it
-among its `actions`, and only the app's own agent has it. State
+among its `actions`, and only the app's own agent has it. What a command takes beside its label, `forms` says, and
+`arguments` gives (ADR-0526). State
 is flat and left out at its default: `disabled`, `focused`, `focusable`, `checked` (`true` /
 `false` / `"mixed"`), `expanded`, `selected` (on any element with a selected state, where the
 backend's API reads one), and a heading's `level` (1 for the topmost).

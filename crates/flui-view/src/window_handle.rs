@@ -216,6 +216,36 @@ impl WindowHandle {
         self.submit(WindowCommand::SetIcon(icon))
     }
 
+    /// Point the user at the window without taking the focus, or take the
+    /// request back (`None`): the taskbar button flashes, the Dock icon
+    /// bounces. It ends as the user comes to the window or the window is
+    /// hidden, and a window the user is in asks for nothing
+    /// ([`WindowCommand::RequestAttention`]).
+    ///
+    /// # Errors
+    /// [`Unsupported`](flui_platform::AdmissionError::Unsupported) where the
+    /// window system has no such mark
+    /// ([`WindowCapabilities::requests_attention`](flui_platform::WindowCapabilities::requests_attention));
+    /// otherwise as [`Self::set_title`].
+    pub fn request_attention(
+        &self,
+        attention: Option<flui_platform::Attention>,
+    ) -> Result<(), SubmitError> {
+        self.submit(WindowCommand::RequestAttention(attention))
+    }
+
+    /// Keep the window out of screenshots, recordings and shared screens, or
+    /// let them have it again.
+    ///
+    /// # Errors
+    /// [`Unsupported`](flui_platform::AdmissionError::Unsupported) where the
+    /// window system does not keep it
+    /// ([`WindowCapabilities::excludes_from_capture`](flui_platform::WindowCapabilities::excludes_from_capture));
+    /// otherwise as [`Self::set_title`].
+    pub fn exclude_from_capture(&self, excluded: bool) -> Result<(), SubmitError> {
+        self.submit(WindowCommand::ExcludeFromCapture(excluded))
+    }
+
     /// Move the window's outer top-left corner to a point of a display, in
     /// that display's logical pixels from its top-left corner: a position the
     /// window's [`state`](Self::state) published, or one built on a display of

@@ -291,6 +291,11 @@ impl BoxConstraintsCacheKey {
     }
 }
 
+/// Walk-side callback for reading what a sliver child committed in its last
+/// layout; see [`ErasedBoxLayoutContext::settled_sliver_child`].
+pub(crate) type SettledSliverCallback<'a> =
+    &'a dyn Fn(flui_foundation::RenderId) -> Option<(SliverConstraints, SliverGeometry)>;
+
 /// Callback for reading a laid-out child's actual baseline distance.
 ///
 /// Called after `layout_child` when a parent needs the post-layout baseline
@@ -788,29 +793,16 @@ pub trait ErasedBoxLayoutContext {
         constraints: SliverConstraints,
     ) -> crate::error::RenderResult<SliverGeometry>;
 
-    /// Returns the last known sliver constraints and geometry for child
-    /// `index`, when this context is backed by pipeline storage.
-    fn cached_sliver_child_layout(
-        &self,
-        _index: usize,
-    ) -> Option<(SliverConstraints, SliverGeometry)> {
-        None
-    }
-
-    /// Returns whether sliver child `index` is currently marked dirty.
-    fn sliver_child_needs_layout(&self, _index: usize) -> bool {
-        true
-    }
-
-    /// Whether the sliver child at `index` committed its geometry in a
-    /// degraded pass. A parent that caches a child's geometry must not serve
-    /// that cache as if the pass were healthy — the broken descendant is
-    /// never walked on a cache hit, so nothing else would notice.
+    /// The constraints and geometry of sliver child `index`'s last layout,
+    /// when a parent may use them instead of laying the child out: the child
+    /// owes no layout, and neither it nor anything below it failed in the last
+    /// one. A child
+    /// served over a failed descendant would hide the failure, since a layout
+    /// that is not run reports nothing.
     ///
-    /// Conservative default `false`: contexts the production walk did not
-    /// build run no walk at all.
-    fn sliver_child_geometry_degraded(&self, _index: usize) -> bool {
-        false
+    /// `None` in a context the production walk did not build.
+    fn settled_sliver_child(&self, _index: usize) -> Option<(SliverConstraints, SliverGeometry)> {
+        None
     }
 
     /// Records the paint offset for child at `index`.
@@ -1063,35 +1055,10 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
     }
 
     #[inline]
-    fn cached_sliver_child_layout(
-        &self,
-        index: usize,
-    ) -> Option<(SliverConstraints, SliverGeometry)> {
+    fn settled_sliver_child(&self, index: usize) -> Option<(SliverConstraints, SliverGeometry)> {
         match &self.storage {
             BoxLayoutContextStorage::Direct { .. } => None,
-            BoxLayoutContextStorage::Proxy { erased, .. } => {
-                erased.cached_sliver_child_layout(index)
-            }
-        }
-    }
-
-    #[inline]
-    fn sliver_child_needs_layout(&self, index: usize) -> bool {
-        match &self.storage {
-            BoxLayoutContextStorage::Direct { .. } => true,
-            BoxLayoutContextStorage::Proxy { erased, .. } => {
-                erased.sliver_child_needs_layout(index)
-            }
-        }
-    }
-
-    #[inline]
-    fn sliver_child_geometry_degraded(&self, index: usize) -> bool {
-        match &self.storage {
-            BoxLayoutContextStorage::Direct { .. } => false,
-            BoxLayoutContextStorage::Proxy { erased, .. } => {
-                erased.sliver_child_geometry_degraded(index)
-            }
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.settled_sliver_child(index),
         }
     }
 
@@ -1196,22 +1163,12 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
 /// production layout.
 #[derive(Debug)]
 pub struct ErasedChildState {
-    /// Whether this child's committed geometry came from a degraded pass
-    /// (see `RenderFlags::GEOMETRY_DEGRADED`). A parent that would serve this
-    /// child's cached geometry must not treat the pass as healthy.
-    pub geometry_degraded: bool,
     /// Render ID of this child.
     pub id: flui_foundation::RenderId,
     /// The size this pass's `layout_child` gave the child; `None` until it lays the child out.
     pub size: Option<Size>,
     /// Position offset set by parent.
     pub offset: Offset,
-    /// Last constraints used to lay out this child when it is a sliver.
-    pub sliver_constraints: Option<SliverConstraints>,
-    /// Last geometry produced by this child when it is a sliver.
-    pub sliver_geometry: Option<SliverGeometry>,
-    /// Whether the child still needs layout in the backing render tree.
-    pub needs_layout: bool,
     /// Whether the parent laid this child out during this pass.
     ///
     /// Set by `layout_child` and `position_child`, and committed after the
@@ -1228,18 +1185,18 @@ pub struct ErasedChildState {
     pub parent_data: Option<Box<dyn ParentData>>,
 }
 
+// A parent of thousands of children writes one of these for each, every time it is laid out.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ErasedChildState>() <= 72);
+
 impl ErasedChildState {
     /// Creates an empty child slot.
     #[must_use]
     pub fn new(id: flui_foundation::RenderId) -> Self {
         Self {
-            geometry_degraded: false,
             id,
             size: None,
             offset: Offset::ZERO,
-            sliver_constraints: None,
-            sliver_geometry: None,
-            needs_layout: true,
             laid_out_this_pass: false,
             parent_data: None,
         }
@@ -1328,7 +1285,6 @@ pub struct DriverBoxLayoutContext<'ctx> {
     /// did not build.
     provisional: Option<ProvisionalProbe<'ctx>>,
     children: &'ctx mut Vec<ErasedChildState>,
-    child_ids: &'ctx [flui_foundation::RenderId],
     layout_child_callback: BoxChildLayoutCallback<'ctx>,
     actual_baseline_callback: ActualBaselineChildCallback<'ctx>,
     /// Optional callback for cross-protocol sliver child layout.
@@ -1337,6 +1293,9 @@ pub struct DriverBoxLayoutContext<'ctx> {
     /// `layout_sliver_child` returns [`SliverGeometry::ZERO`] in that
     /// case, matching the conservative fallback on the box path.
     sliver_layout_child_callback: Option<SliverChildLayoutCallback<'ctx>>,
+    /// How the context reads a sliver child's last layout from its node. `None`
+    /// in contexts the production walk did not build.
+    settled_sliver_callback: Option<SettledSliverCallback<'ctx>>,
     /// Optional callback for querying Box child intrinsic dimensions from
     /// within a Box parent's `perform_layout`.
     ///
@@ -1363,7 +1322,6 @@ impl std::fmt::Debug for DriverBoxLayoutContext<'_> {
         f.debug_struct("DriverBoxLayoutContext")
             .field("constraints", &self.constraints)
             .field("children", &self.children)
-            .field("child_ids", &self.child_ids)
             .finish_non_exhaustive()
     }
 }
@@ -1389,7 +1347,6 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
     pub fn new(
         constraints: BoxConstraints,
         children: &'ctx mut Vec<ErasedChildState>,
-        child_ids: &'ctx [flui_foundation::RenderId],
         layout_child_callback: BoxChildLayoutCallback<'ctx>,
         actual_baseline_callback: ActualBaselineChildCallback<'ctx>,
         sliver_layout_child_callback: Option<SliverChildLayoutCallback<'ctx>>,
@@ -1402,14 +1359,22 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
             degradation,
             provisional: None,
             children,
-            child_ids,
             layout_child_callback,
             actual_baseline_callback,
             sliver_layout_child_callback,
+            settled_sliver_callback: None,
             intrinsics_child_callback,
             text,
             dry_cache_invalidated: false,
         }
+    }
+
+    /// Attaches the walk's read of a sliver child's last layout, which
+    /// [`ErasedBoxLayoutContext::settled_sliver_child`] answers from.
+    #[must_use]
+    pub(crate) fn with_settled_slivers(mut self, read: SettledSliverCallback<'ctx>) -> Self {
+        self.settled_sliver_callback = Some(read);
+        self
     }
 
     /// Attaches the walk's provisional-layout probe.
@@ -1463,7 +1428,7 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
     }
 
     fn child_count(&self) -> usize {
-        self.child_ids.len()
+        self.children.len()
     }
 
     fn layout_child(
@@ -1471,7 +1436,7 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         index: usize,
         constraints: BoxConstraints,
     ) -> crate::error::RenderResult<Size> {
-        let Some(&child_id) = self.child_ids.get(index) else {
+        let Some(child_id) = self.children.get(index).map(|slot| slot.id) else {
             return Ok(Size::ZERO);
         };
         let size = (self.layout_child_callback)(child_id, constraints)?;
@@ -1491,7 +1456,7 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         index: usize,
         baseline: crate::traits::TextBaseline,
     ) -> crate::error::RenderResult<Option<f64>> {
-        let Some(&child_id) = self.child_ids.get(index) else {
+        let Some(child_id) = self.children.get(index).map(|slot| slot.id) else {
             return Ok(None);
         };
         (self.actual_baseline_callback)(child_id, baseline)
@@ -1502,7 +1467,7 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         index: usize,
         constraints: SliverConstraints,
     ) -> crate::error::RenderResult<SliverGeometry> {
-        let Some(&child_id) = self.child_ids.get(index) else {
+        let Some(child_id) = self.children.get(index).map(|slot| slot.id) else {
             return Ok(SliverGeometry::ZERO);
         };
         let geometry = match self.sliver_layout_child_callback {
@@ -1511,31 +1476,12 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         };
         if let Some(slot) = self.children.get_mut(index) {
             slot.laid_out_this_pass = true;
-            slot.sliver_constraints = Some(constraints);
-            slot.sliver_geometry = Some(geometry);
-            slot.needs_layout = false;
         }
         Ok(geometry)
     }
 
-    fn cached_sliver_child_layout(
-        &self,
-        index: usize,
-    ) -> Option<(SliverConstraints, SliverGeometry)> {
-        let slot = self.children.get(index)?;
-        Some((slot.sliver_constraints?, slot.sliver_geometry?))
-    }
-
-    fn sliver_child_needs_layout(&self, index: usize) -> bool {
-        self.children
-            .get(index)
-            .is_none_or(|slot| slot.needs_layout)
-    }
-
-    fn sliver_child_geometry_degraded(&self, index: usize) -> bool {
-        self.children
-            .get(index)
-            .is_some_and(|slot| slot.geometry_degraded)
+    fn settled_sliver_child(&self, index: usize) -> Option<(SliverConstraints, SliverGeometry)> {
+        (self.settled_sliver_callback?)(self.children.get(index)?.id)
     }
 
     fn position_child(&mut self, index: usize, offset: Offset) {
@@ -1584,7 +1530,7 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         let Some(callback) = self.intrinsics_child_callback else {
             return Ok(0.0);
         };
-        let Some(&child_id) = self.child_ids.get(index) else {
+        let Some(child_id) = self.children.get(index).map(|slot| slot.id) else {
             return Ok(0.0);
         };
         callback(child_id, dimension, extent)

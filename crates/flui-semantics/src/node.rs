@@ -55,9 +55,7 @@ struct PartlyReached {
 /// # Example
 ///
 /// ```rust
-/// use std::rc::Rc;
-///
-/// use flui_semantics::{SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsRole};
+/// use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsNode, SemanticsRole};
 ///
 /// let mut node = SemanticsNode::new();
 /// node.config_mut().set_label("Submit");

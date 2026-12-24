@@ -2,7 +2,7 @@
 
 use crate::pixel_space::AttachmentOrigin;
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::BlurAxis;
+use flui_painting::paint::{BlurAxis, ColorMatrix};
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment, StageId};
@@ -53,10 +53,7 @@ pub(crate) enum GammaDirection {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LayerFilter {
     /// A 5×4 row-major color matrix applied per-pixel on un-premultiplied color.
-    ///
-    /// Layout mirrors [`flui_painting::paint::ColorMatrix::values`]:
-    /// rows R/G/B/A × columns `[m0..m3, offset]`.
-    ColorMatrix([f32; 20]),
+    ColorMatrix(ColorMatrix),
 
     /// Porter-Duff / W3C blend of a solid filter color over each layer pixel,
     /// applied in straight sRGB space.
@@ -102,7 +99,7 @@ impl LayerFilter {
     #[must_use]
     pub(crate) fn modifies_transparent_black(&self) -> bool {
         match self {
-            Self::ColorMatrix(m) => !m.iter().all(|v| v.is_finite()) || m[19] > 0.0,
+            Self::ColorMatrix(matrix) => matrix.modifies_transparent_black(),
             Self::Mode { color, blend_mode } => {
                 color[3] > 0.0
                     && !matches!(
@@ -231,8 +228,8 @@ impl ImageFilterSpec {
 
 /// A lowered, flattened image-filter pass.
 ///
-/// Passes are bounds-growing (`Morph`, `Blur`), bounds-preserving (`ColorMatrix`,
-/// `Identity`) or bounds-moving (`Resample`): [`ImageFilterPass::output_support`]
+/// Passes are bounds-growing (`Morph`, `Blur`), bounds-preserving (`ColorMatrix`)
+/// or bounds-moving (`Resample`): [`ImageFilterPass::output_support`]
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
@@ -242,20 +239,6 @@ impl ImageFilterSpec {
 /// `_` arm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
-    /// Passthrough: render the input segment and copy it through unchanged.
-    ///
-    /// Exercises the `DrawItem::Filter` seam end-to-end with zero filter math
-    /// and grows `FilterOp::output_support` by 0 pixels.
-    // Its only producer is the debug-only overflow indicator inside a
-    // filter chain (`record::filter_chain::lower`).
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(
-            dead_code,
-            reason = "the overflow indicator exists only in debug builds"
-        )
-    )]
-    Identity,
     /// Morphological filter: separable H then V pass with the given radii and op.
     ///
     /// The H and V sub-passes are internal to `apply_morphology`; callers see a
@@ -302,9 +285,6 @@ pub(crate) enum ImageFilterPass {
     /// `LayerFilter::ColorMatrix` fold arm uses. The matrix is applied
     /// full-viewport (replace semantics, `LoadOp::Clear(TRANSPARENT)`).
     ///
-    /// Layout mirrors [`flui_painting::paint::ColorMatrix::values`]:
-    /// rows R/G/B/A × columns `[m0..m3, offset]`.
-    ///
     /// ## Two-route rule
     ///
     /// A standalone `ImageFilter::Matrix`/`ColorAdjust` on a layer (not inside
@@ -314,7 +294,7 @@ pub(crate) enum ImageFilterPass {
     /// promotes Matrix/ColorAdjust to `ImageFilterPass::ColorMatrix` so the
     /// ordered fold can interleave them with growing passes. Both routes call
     /// `apply_color_matrix` underneath, so the pixel output is identical.
-    ColorMatrix([f32; 20]),
+    ColorMatrix(ColorMatrix),
     /// The input seen through an affine map: the output pixel centred at `p`
     /// shows the input at `map · p`, both in root device pixels, read through
     /// `filter`. Moves its support to where the map's inverse sends it.
@@ -354,10 +334,9 @@ impl ImageFilterPass {
     #[must_use]
     pub(crate) fn modifies_transparent_black(&self) -> bool {
         match self {
-            Self::ColorMatrix(m) => !m.iter().all(|v| v.is_finite()) || m[19] > 0.0,
+            Self::ColorMatrix(matrix) => matrix.modifies_transparent_black(),
             Self::Lut(lut) => lut.modifies_transparent_black(),
-            Self::Identity
-            | Self::Morph { .. }
+            Self::Morph { .. }
             | Self::Blur { .. }
             | Self::Resample { .. }
             | Self::Projective(_)
@@ -384,7 +363,7 @@ pub(crate) struct ProjectivePass {
 /// Root-space integer origin and texel dimensions of one working framebuffer stage
 /// inside a [`FilterOp`] pass chain.
 ///
-/// Stationary passes (`Blur`, `Morph`, `ColorMatrix`, `Lut`, `Identity`) share one
+/// Stationary passes (`Blur`, `Morph`, `ColorMatrix`, `Lut`) share one
 /// frame; each `Resample` pass transitions from the preceding stage frame to the
 /// post-transform stage frame so distant translations never allocate a bounding union
 /// spanning the empty gap between input and output.
@@ -607,17 +586,9 @@ impl ImageFilterPass {
                     radius_of(radius[1])?.min(limit),
                 ))
             }
-            Self::ColorMatrix(matrix) => {
-                if matrix.iter().any(|v| !v.is_finite()) {
-                    return Err(GeometryError::NonFinite {
-                        context: "image filter color matrix",
-                    });
-                }
-                Ok((0, 0))
-            }
             Self::Program(pass) => Ok((radius_of(pass.reach[0])?, radius_of(pass.reach[1])?)),
-            // A resample or LUT has no spatial kernel.
-            Self::Identity | Self::Resample { .. } | Self::Projective(_) | Self::Lut(_) => {
+            // Each reads a pixel, or moves the content without a spatial kernel.
+            Self::ColorMatrix(_) | Self::Resample { .. } | Self::Projective(_) | Self::Lut(_) => {
                 Ok((0, 0))
             }
         }

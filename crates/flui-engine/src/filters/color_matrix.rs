@@ -20,6 +20,7 @@
 //! layer's filter chain (ADR-0429). The two are distinct textures.
 
 use bytemuck::cast_slice;
+use flui_painting::paint::ColorMatrix;
 
 pub(crate) use pipeline::ColorMatrixPipeline;
 use pipeline::color_matrix_uniform_from_values;
@@ -36,10 +37,10 @@ mod pipeline;
 /// Apply a 5×4 color matrix to `source`, writing filtered premultiplied RGBA
 /// into `target`.
 ///
-/// `matrix_values` is the flat row-major `[f32; 20]` color matrix:
+/// The matrix is row-major:
 /// `[r0..r3, off_r,  g0..g3, off_g,  b0..b3, off_b,  a0..a3, off_a]`.
 pub(crate) fn apply_color_matrix(
-    matrix_values: [f32; 20],
+    matrix: &ColorMatrix,
     source: &wgpu::TextureView,
     target: &PassTarget,
     pipeline: &ColorMatrixPipeline,
@@ -47,7 +48,7 @@ pub(crate) fn apply_color_matrix(
     device: &wgpu::Device,
     encoder: &mut crate::device::encoder::FrameEncoder,
 ) {
-    let uniform = color_matrix_uniform_from_values(matrix_values);
+    let uniform = color_matrix_uniform_from_values(*matrix.values());
     encode_single_source_filter(
         SingleSourceFilterPass {
             label: "Color Matrix Filter Pass",

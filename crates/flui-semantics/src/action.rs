@@ -13,6 +13,7 @@ use thiserror::Error;
 
 pub use flui_protocol::semantics::SemanticsAction;
 
+use crate::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use crate::identity::AccessibilityNodeId;
 
 /// The disclosure transition an expandable node offers through its click handler.
@@ -113,11 +114,26 @@ pub enum ActionCall {
     ShowTooltip,
     /// See [`SemanticsAction::HideTooltip`].
     HideTooltip,
-    /// Run the custom action with this id.
-    CustomAction(CustomActionId),
+    /// Run the custom action with this id, with these fields of its operation set otherwise.
+    CustomAction {
+        /// Which of the node's custom actions.
+        id: CustomActionId,
+        /// The values given, none where a platform asks.
+        arguments: ArgumentValues,
+    },
 }
 
 impl ActionCall {
+    /// The call that runs the custom action `id` as the application filled it in, which is what a platform
+    /// asks for.
+    #[must_use]
+    pub const fn custom_action(id: CustomActionId) -> Self {
+        Self::CustomAction {
+            id,
+            arguments: ArgumentValues::new(),
+        }
+    }
+
     /// The call for an action that takes no payload, or `None` for one that
     /// needs a payload to be meaningful.
     #[must_use]
@@ -168,7 +184,19 @@ impl ActionCall {
             Self::ShowContextMenu => SemanticsAction::ShowContextMenu,
             Self::ShowTooltip => SemanticsAction::ShowTooltip,
             Self::HideTooltip => SemanticsAction::HideTooltip,
-            Self::CustomAction(_) => SemanticsAction::CustomAction,
+            Self::CustomAction { .. } => SemanticsAction::CustomAction,
+        }
+    }
+
+    /// Whether the call gives no argument, as every call but a custom action's does.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] with each it gives: no operation that is offered none knows one.
+    pub(crate) fn gives_no_arguments(&self) -> Result<(), WrongArguments> {
+        match self {
+            Self::CustomAction { arguments, .. } => arguments.none_is_known::<()>().map(|_| ()),
+            _ => Ok(()),
         }
     }
 }
@@ -257,50 +285,94 @@ impl From<()> for ActionOutcome {
 ///
 /// Invoked on the UI owner by the semantics-action drain; an accessibility
 /// adapter sends a [`SemanticsActionRequest`], never the handler.
+///
+/// A custom action's handler may offer arguments beside it: the fields of its operation an agent may set,
+/// each with its bounds and the value the application filled in (ADR-0526).
 #[derive(Clone)]
-pub struct SemanticsActionHandler(Rc<dyn Fn(ActionCall) -> ActionOutcome>);
+pub struct SemanticsActionHandler {
+    run: Rc<RunAction>,
+    arguments: ArgumentForms,
+}
+
+type RunAction = dyn Fn(ActionCall) -> Result<ActionOutcome, WrongArguments>;
 
 impl SemanticsActionHandler {
     /// The handler that calls `run`, which answers nothing where it always does what it is asked for.
+    ///
+    /// A call that gives arguments is refused before `run` hears of it:
+    /// [`reading_arguments`](Self::reading_arguments) is the handler that takes them.
     pub fn new<F, R>(run: F) -> Self
     where
         F: Fn(ActionCall) -> R + 'static,
         R: Into<ActionOutcome>,
     {
-        Self(Rc::new(move |call| run(call).into()))
+        Self::reading_arguments(move |call| {
+            call.gives_no_arguments()?;
+            Ok(run(call).into())
+        })
+    }
+
+    /// The handler that calls `run`, which reads the arguments a call gives or refuses them, and then does
+    /// nothing.
+    pub fn reading_arguments<F>(run: F) -> Self
+    where
+        F: Fn(ActionCall) -> Result<ActionOutcome, WrongArguments> + 'static,
+    {
+        Self {
+            run: Rc::new(run),
+            arguments: ArgumentForms::default(),
+        }
+    }
+
+    /// This handler, offered with `arguments`: what an agent reads of the fields it may set.
+    #[must_use]
+    pub fn offering(mut self, arguments: ArgumentForms) -> Self {
+        self.arguments = arguments;
+        self
+    }
+
+    /// The arguments it is offered with.
+    #[must_use]
+    pub const fn arguments(&self) -> &ArgumentForms {
+        &self.arguments
     }
 
     /// Does what `call` asks for.
-    pub fn run(&self, call: ActionCall) -> ActionOutcome {
-        (self.0)(call)
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where the call gives values the operation does not take: nothing was done.
+    pub fn run(&self, call: ActionCall) -> Result<ActionOutcome, WrongArguments> {
+        (self.run)(call)
     }
 
-    /// Whether `self` and `other` are clones of one handler.
+    /// Whether `self` and `other` are clones of one handler, offered with equal arguments.
     #[must_use]
     pub fn is(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.run, &other.run) && self.arguments == other.arguments
     }
 }
 
 impl std::fmt::Debug for SemanticsActionHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SemanticsActionHandler")
+            .field("arguments", &self.arguments())
             .finish_non_exhaustive()
     }
 }
 
-/// Which handler it is, without keeping the handler's captures alive and without letting
-/// its address be reused.
-pub(crate) struct HandlerIdentity(Weak<dyn Fn(ActionCall) -> ActionOutcome>);
+/// Which handler it is, whatever it is offered with, without keeping the handler's captures alive and
+/// without letting its address be reused.
+pub(crate) struct HandlerIdentity(Weak<RunAction>);
 
 impl HandlerIdentity {
     pub(crate) fn of(handler: &SemanticsActionHandler) -> Self {
-        Self(Rc::downgrade(&handler.0))
+        Self(Rc::downgrade(&handler.run))
     }
 
     /// Whether `handler` is the one this was taken of.
     pub(crate) fn is(&self, handler: &SemanticsActionHandler) -> bool {
-        std::ptr::addr_eq(self.0.as_ptr(), Rc::as_ptr(&handler.0))
+        std::ptr::addr_eq(self.0.as_ptr(), Rc::as_ptr(&handler.run))
     }
 }
 

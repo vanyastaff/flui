@@ -44,8 +44,8 @@ mod cases {
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
-        Availability, FrameRequest, IconImage, PlatformInput, SwapChainStatistics, WindowCommand,
-        WindowIcon, WindowOptions,
+        Attention, Availability, FrameRequest, IconImage, PlatformInput, SwapChainStatistics,
+        WindowCommand, WindowIcon, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -188,6 +188,10 @@ mod cases {
             (
                 "a_compositor_without_icons_leaves_the_desktop_files_icon",
                 a_compositor_without_icons_leaves_the_desktop_files_icon,
+            ),
+            (
+                "a_window_asks_for_attention_with_a_token_that_names_no_input",
+                a_window_asks_for_attention_with_a_token_that_names_no_input,
             ),
         ]
         .into_iter()
@@ -598,6 +602,57 @@ mod cases {
             }
             assert_eq!(session.compositor.heard().errors, []);
         }
+    }
+
+    /// A window that asks for its user hands back a token that names no input,
+    /// which the compositor marks it by; the activation it asks for names the
+    /// last one, and before any input it is such a request itself. One whose
+    /// token the compositor has not answered yet is taken back, or serves the
+    /// request that follows. A window the user is in asks for nothing.
+    ///
+    /// Red-check: name the last input for both; hand back the token of a
+    /// request that was taken back; ask for a token of its own with an
+    /// activation that names no input.
+    fn a_window_asks_for_attention_with_a_token_that_names_no_input() {
+        let session = Session::open(
+            Offer::default()
+                .seat(7)
+                .activation()
+                .first_configure(Some(Configure::default())),
+            WindowOptions::default().title("behind"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let ask = |command| {
+            session
+                .window
+                .admit_and_apply(command)
+                .expect("the compositor takes activation requests");
+        };
+        let once = || WindowCommand::RequestAttention(Some(Attention::Once));
+        let hears = |what, activations: &[bool]| {
+            session.heard_until(what, |heard| heard.activations == activations);
+        };
+
+        ask(WindowCommand::Activate);
+        ask(WindowCommand::RequestAttention(None));
+        ask(once());
+        hears("an activation taken back, and a request", &[false]);
+
+        session.compositor.play(Step::KeyboardEnter);
+        session.configure(Configure::default().state(ToplevelState::Activated));
+        ask(once());
+        session.configure(Configure::default());
+        ask(WindowCommand::RequestAttention(Some(Attention::UntilSeen)));
+        hears("the request of a window behind", &[false, false]);
+
+        ask(once());
+        ask(WindowCommand::RequestAttention(None));
+        ask(WindowCommand::Activate);
+        hears("the activation alone", &[false, false, true]);
+        ask(WindowCommand::Activate);
+        hears("nothing between the two", &[false, false, true, true]);
     }
 
     /// A compositor that takes no icons (`xdg-toplevel-icon`) shows its desktop

@@ -4623,7 +4623,7 @@ pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers
         // pending request without making that request cross-thread ownership.
         let invocation = PENDING_REVEAL.with(|slot| slot.borrow_mut().take());
         if let Some(invocation) = invocation {
-            invocation.invoke();
+            let _ = invocation.invoke();
         }
     }));
     request_reveal_target(&laid);
@@ -4740,7 +4740,7 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
             seen.fetch_add(1, Ordering::SeqCst);
             let invocation = PENDING_SIBLING.with(|slot| slot.borrow_mut().take());
             if let Some(invocation) = invocation {
-                invocation.invoke();
+                let _ = invocation.invoke();
             }
         }));
         laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {

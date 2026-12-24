@@ -88,6 +88,9 @@ pub struct AppConfig {
     /// The picture of the window; see [`Self::icon`].
     pub(crate) icon: Option<flui_platform::WindowIcon>,
 
+    /// Whether every window is kept out of captures; see [`Self::excluded_from_capture`].
+    pub(crate) excluded_from_capture: bool,
+
     /// Initial content size, in logical pixels.
     pub(crate) size: flui_platform::WindowExtent,
 
@@ -244,6 +247,7 @@ impl Default for AppConfig {
             motion_override: MotionOverride::FollowSystem,
             title: "FLUI App".to_string(),
             icon: None,
+            excluded_from_capture: false,
             size: window_extent(800, 600),
             min_size: None,
             max_size: None,
@@ -400,6 +404,19 @@ impl AppConfig {
         self
     }
 
+    /// Keep every window of the application out of screenshots, recordings and shared screens from
+    /// before it is first seen, where the window system can
+    /// (`WindowCapabilities::excludes_from_capture`): a password manager, a bank. On Android the
+    /// first frame may be in a capture of that very moment
+    /// (`WindowCommand::ExcludeFromCapture`).
+    ///
+    /// One window is kept out through its `WindowHandle`.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub const fn excluded_from_capture(mut self, excluded: bool) -> Self {
+        self.excluded_from_capture = excluded;
+        self
+    }
+
     /// Set the process-level identity used by native diagnostics sinks and the
     /// storage host.
     ///
@@ -505,6 +522,7 @@ impl AppConfig {
         flui_platform::WindowOptions::default()
             .title(self.title.clone())
             .icon(self.icon.clone())
+            .excluded_from_capture(self.excluded_from_capture)
             .size(self.size)
             .position(position)
             .resizable(self.resizable)

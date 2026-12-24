@@ -185,6 +185,7 @@ mod image_display_size;
 )]
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
+mod intent_arguments;
 #[path = "layer_inspection.rs"]
 mod layer_inspection;
 #[path = "layout_builder.rs"]

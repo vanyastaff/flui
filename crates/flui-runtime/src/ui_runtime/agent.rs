@@ -28,14 +28,14 @@ use flui_protocol::input::STEP;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
-    act::Effect, act::EffectKind, act::EffectUnit, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, error::Retry, geometry::LogicalPoint, geometry::LogicalRect,
-    input::Direction, input::InputPath, inspect::InspectHandle, locator::Ambiguity,
-    locator::DerivedLocator, locator::LocateParams, locator::Locator, locator::Matches,
-    locator::Pick, locator::STRICT_CANDIDATES, locator::resolve_strict, session::ClientRole,
-    snapshot::DELTA_NODES, snapshot::SNAPSHOT_NODES, snapshot::Snapshot, snapshot::SnapshotReading,
-    snapshot::TreeSnapshot, tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree,
-    tree::WindowId, wait::WaitOutcome, wire::ActionName,
+    act::Effect, act::EffectKind, act::EffectUnit, arguments::WrongArguments, error::ErrorCode,
+    error::ErrorObject, error::HandleKind, error::Retry, geometry::LogicalPoint,
+    geometry::LogicalRect, input::Direction, input::InputPath, inspect::InspectHandle,
+    locator::Ambiguity, locator::DerivedLocator, locator::LocateParams, locator::Locator,
+    locator::Matches, locator::Pick, locator::STRICT_CANDIDATES, locator::resolve_strict,
+    session::ClientRole, snapshot::DELTA_NODES, snapshot::SNAPSHOT_NODES, snapshot::Snapshot,
+    snapshot::SnapshotReading, snapshot::TreeSnapshot, tree::ElementId, tree::ElementRef,
+    tree::ReadQuery, tree::Tree, tree::WindowId, wait::WaitOutcome, wire::ActionName,
 };
 use flui_rendering::constraints::GrowthDirection;
 use flui_rendering::pipeline::PipelineOwner;
@@ -115,6 +115,9 @@ pub(crate) enum AgentError {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// The operation does not take values the call gives it. No action ran.
+    #[error(transparent)]
+    WrongArguments(WrongArguments),
     /// The published semantics tree breaks AccessKit's contract.
     #[error("the published semantics tree is malformed")]
     Malformed,
@@ -350,7 +353,9 @@ impl AgentError {
                 ErrorCode::ActionUnsupported
             }
             Self::Disabled { .. } => ErrorCode::Disabled,
-            Self::InvalidArgument { .. } | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
+            Self::InvalidArgument { .. } | Self::WrongArguments(_) | Self::UnplayableInput(_) => {
+                ErrorCode::InvalidArgument
+            }
             Self::NoMatch | Self::ScrollEnded => ErrorCode::NotFound,
             Self::Ambiguous { .. } | Self::CommandAmbiguous { .. } => ErrorCode::Ambiguous,
             Self::NotSupported { .. } => ErrorCode::NotSupported,
@@ -416,7 +421,7 @@ impl AgentError {
 
     /// The protocol's error object for this failure in `window`: its code, retry advice and
     /// effect, the handle a `gone` or `unknown_handle` is about, and a message that names ids
-    /// only, never a label or a value.
+    /// only, never a label or a value, but for the arguments an operation refuses.
     pub(crate) fn into_error(self, window: WindowId) -> ErrorObject {
         let (code, retry, may_have_run) = (self.code(), self.retry(), self.may_have_run());
         let message = self.to_string();
@@ -443,6 +448,7 @@ impl AgentError {
                 ErrorObject::not_actionable(message, failed, covered_by)
             }
             Self::Ambiguous { candidates, .. } => ErrorObject::ambiguous(message, candidates),
+            Self::WrongArguments(arguments) => ErrorObject::wrong_arguments(arguments),
             Self::PresentationGone => {
                 ErrorObject::new(code, message).handle(HandleKind::Window, window.to_string())
             }
@@ -1560,6 +1566,9 @@ pub(super) fn act(
                 action: request.action,
             },
             SemanticsActionError::Disabled { .. } => AgentError::Disabled { element },
+            SemanticsActionError::WrongArguments(arguments) => {
+                AgentError::WrongArguments(arguments)
+            }
             _ => AgentError::NodeNotFound { element, issued },
         })?;
     let effect = match did {

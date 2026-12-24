@@ -31,6 +31,7 @@ pub(super) struct Entry<'s> {
 
 /// The filtered tree in document order, so a subtree is a range of indices.
 pub(super) struct Outline<'s> {
+    owner: &'s SemanticsOwner,
     entries: Vec<Entry<'s>>,
     root_claims_focus: bool,
     /// The ratio the owner scales its published root by.
@@ -41,7 +42,7 @@ pub(super) struct Outline<'s> {
 impl<'s> Outline<'s> {
     /// The tree of `owner`, published as `state`.
     pub(super) fn new(
-        owner: &SemanticsOwner,
+        owner: &'s SemanticsOwner,
         state: &'s TreeState,
         root_claims_focus: bool,
         placement: Placement,
@@ -87,6 +88,7 @@ impl<'s> Outline<'s> {
             }
         }
         Self {
+            owner,
             entries,
             root_claims_focus,
             published_ratio: owner.device_pixel_ratio(),
@@ -199,7 +201,9 @@ impl<'s> Outline<'s> {
     /// The entry at `index` as the wire writes it, with no children.
     pub(super) fn wire(&self, index: usize) -> Node {
         let entry = &self.entries[index];
-        let mut wire = wire_node(&entry.node, entry.id, self.root_claims_focus);
+        let mut wire =
+            self.owner
+                .with_forms(wire_node(&entry.node, entry.id, self.root_claims_focus));
         wire.surface_rect = logical_bounds(&entry.node, self.published_ratio)
             .map(|logical| surface_rect(logical, self.placement));
         if entry.node.is_root() {

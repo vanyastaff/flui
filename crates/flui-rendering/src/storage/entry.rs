@@ -648,7 +648,7 @@ impl<P: Protocol> RenderEntry<P> {
         <P as crate::protocol::Protocol>::debug_assert_layout_output(&constraints, &geometry);
         // A leaf reads no child, so its pass reads no stand-in: a node that
         // lost the children a degraded pass read is healthy again here.
-        self.state.set_geometry_degraded(false);
+        self.state.record_committed_layout(false);
         self.state.set_geometry(geometry.clone());
         self.state.set_constraints(constraints);
         // It has no child to stamp; the semantics pass reads from the generation that

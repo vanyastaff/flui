@@ -11,7 +11,10 @@ use flui_layer::{
 };
 use flui_painting::{
     Canvas, DisplayList,
-    paint::{BlendMode, FilterQuality, ImageFilter, Paint, Shader, TextureId, TileMode},
+    paint::{
+        BlendMode, FilterLength, FilterQuality, ImageFilter, ImageSampling, ImageTransform, Paint,
+        Shader, TextureId, TileMode,
+    },
     styling::Color,
 };
 
@@ -233,15 +236,24 @@ fn an_effect_whose_input_is_refused_is_not_entered() {
             LayerFault::Geometry,
         ),
         (
-            "negative blur sigma",
-            Layer::from(flui_layer::ImageFilterLayer::new(ImageFilter::blur(-1.0))),
+            "image filter lengths past the finite range",
+            Layer::from(flui_layer::ImageFilterLayer::new(ImageFilter::Compose(
+                vec![
+                    ImageFilter::Transform {
+                        transform: ImageTransform::try_new(1e150, 0.0, 0.0, 1e150, 0.0, 0.0)
+                            .expect("a finite transform"),
+                        sampling: ImageSampling::Linear,
+                    };
+                    3
+                ],
+            ))),
             LayerFault::Geometry,
         ),
         (
             "backdrop chain past its step bound",
             Layer::from(BackdropFilterLayer::new(
                 ImageFilter::Compose(vec![
-                    ImageFilter::blur(1.0);
+                    ImageFilter::blur(FilterLength::new(1.0));
                     crate::record::filter_chain::MAX_STEPS + 1
                 ]),
                 BlendMode::SrcOver,

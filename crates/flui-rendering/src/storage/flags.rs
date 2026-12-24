@@ -62,7 +62,8 @@ bitflags! {
     /// Bit 15: PAINT_CHANGED
     /// Bit 16: CHILDREN_STAY_IN_SIZE
     /// Bit 17: LAYOUT_UNSETTLED
-    /// Bits 18-31: Reserved for future use
+    /// Bit 18: LAYOUT_UNCOMMITTED
+    /// Bits 19-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -227,6 +228,18 @@ bitflags! {
         /// [`RenderFlagsCell::clear_needs_layout`] when a pass succeeds or
         /// every failing direct child poisons.
         const LAYOUT_UNSETTLED = 1 << 17;
+
+        /// A layout of this node started and has not committed: it is running,
+        /// or it failed.
+        ///
+        /// The constraints and geometry the node holds are then those of an
+        /// older layout and no longer describe what is below, where a
+        /// descendant may have committed under the constraints of the failed
+        /// one. So the walk does not serve them as a cached layout, even under
+        /// the same constraints and with [`Self::NEEDS_LAYOUT`] clear, which it
+        /// is when a clean node fails under changed constraints and when a
+        /// node poisons. Raised at the start, so no error or unwind can skip it.
+        const LAYOUT_UNCOMMITTED = 1 << 18;
     }
 }
 
@@ -808,15 +821,30 @@ impl RenderFlagsCell {
         self.contains(RenderFlags::GEOMETRY_DEGRADED)
     }
 
-    /// Records whether the pass that just committed this node's geometry read
-    /// a stand-in ([`RenderFlags::GEOMETRY_DEGRADED`]).
+    /// Records a committed layout, and whether its pass read a stand-in
+    /// ([`RenderFlags::GEOMETRY_DEGRADED`]).
     #[inline]
-    pub fn set_geometry_degraded(&self, degraded: bool) {
+    pub fn record_committed_layout(&self, degraded: bool) {
+        self.remove(RenderFlags::LAYOUT_UNCOMMITTED);
         if degraded {
             self.insert(RenderFlags::GEOMETRY_DEGRADED);
         } else {
             self.remove(RenderFlags::GEOMETRY_DEGRADED);
         }
+    }
+
+    /// Records that a layout of the node started
+    /// ([`RenderFlags::LAYOUT_UNCOMMITTED`]).
+    #[inline]
+    pub fn mark_layout_started(&self) {
+        self.insert(RenderFlags::LAYOUT_UNCOMMITTED);
+    }
+
+    /// Whether the last layout the node started did not commit
+    /// ([`RenderFlags::LAYOUT_UNCOMMITTED`]).
+    #[inline]
+    pub fn layout_uncommitted(&self) -> bool {
+        self.contains(RenderFlags::LAYOUT_UNCOMMITTED)
     }
 
     /// Checks if the render object is dirty (needs any processing).

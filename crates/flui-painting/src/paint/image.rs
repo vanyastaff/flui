@@ -829,8 +829,11 @@ pub enum ImageRepeat {
 /// let filter = ColorFilter::mode(Color::RED, BlendMode::Multiply);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every backend lowers each filter, and a `_` arm would draw a new one unfiltered"
+)]
 pub enum ColorFilter {
     /// Apply a Porter-Duff / W3C blend of a solid color over each pixel.
     Mode {
@@ -934,13 +937,11 @@ impl ColorFilter {
 
     /// Creates a color filter that applies a 5×4 matrix transformation.
     ///
-    /// The `matrix` argument is the row-major `[f32; 20]` array (rows R/G/B/A,
-    /// each row has 4 multipliers then an additive offset).  Internally the
-    /// array is wrapped in [`ColorMatrix`] to keep the IR uniform.
+    /// The rows are R, G, B and A, each four multipliers and an offset.
     #[inline]
     #[must_use]
-    pub const fn matrix(matrix: [f32; 20]) -> Self {
-        ColorFilter::Matrix(ColorMatrix::new(matrix))
+    pub const fn matrix(matrix: ColorMatrix) -> Self {
+        ColorFilter::Matrix(matrix)
     }
 
     /// Creates a color filter that converts from linear to sRGB gamma.

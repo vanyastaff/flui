@@ -144,7 +144,9 @@ fn changed_fields(before: &Node, after: &Node, bounds: bool) -> Vec<ChangedField
     ) {
         changed.push(ChangedField::State);
     }
-    if (&before.actions, &before.commands) != (&after.actions, &after.commands) {
+    if (&before.actions, &before.commands, &before.forms)
+        != (&after.actions, &after.commands, &after.forms)
+    {
         changed.push(ChangedField::Actions);
     }
     if bounds && (before.rect != after.rect || before.surface_rect != after.surface_rect) {

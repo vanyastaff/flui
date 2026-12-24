@@ -23,7 +23,10 @@ mod gpu_tests {
 
     use flui_foundation::geometry::Rect;
     use flui_painting::paint::Paint;
-    use flui_painting::{paint::ColorMatrix, styling::Color};
+    use flui_painting::{
+        paint::{ColorMatrix, FilterAmount},
+        styling::Color,
+    };
 
     use crate::{painter::FramePainter, record::command_ir::LayerFilter};
 
@@ -137,7 +140,7 @@ mod gpu_tests {
     /// 3. Re-premultiply: `(r*a, g*a, b*a, a)` in the `[0,1]` domain.
     /// 4. Quantise to u8 via `round(x * 255)`.
     fn color_matrix_oracle(matrix: &ColorMatrix, straight_rgba: [f32; 4]) -> [u8; 4] {
-        let v = &matrix.values;
+        let v = matrix.values();
         let [sr, sg, sb, sa] = straight_rgba;
         // The 5×4 matrix: row i = [v[5i], v[5i+1], v[5i+2], v[5i+3], v[5i+4]]
         // Output_i = row_i · [sr, sg, sb, sa, 1]
@@ -165,7 +168,7 @@ mod gpu_tests {
 
     // ── Non-identity matrix on translucent input ───────────────────────────────
 
-    /// `ColorMatrix::brightness(0.3)` applied to 50%-alpha green must produce
+    /// `ColorMatrix::brightness(FilterAmount::new(0.3))` applied to 50%-alpha green must produce
     /// the oracle value, not one that skipped the unpremultiply step.
     ///
     /// **Proves (combined):**
@@ -205,11 +208,11 @@ mod gpu_tests {
 
         // Source: 50% alpha green.  Premul = (0, 128, 0, 128) in u8.
         let source_color = Color::rgba(0, 255, 0, 128);
-        let brightness_matrix = ColorMatrix::brightness(0.3);
+        let brightness_matrix = ColorMatrix::brightness(FilterAmount::new(0.3));
 
         let bounds = full_surface_bounds();
         let mut painter = build_painter(Arc::clone(&device), Arc::clone(&queue));
-        painter.save_layer_with_filter(None, LayerFilter::ColorMatrix(brightness_matrix.values));
+        painter.save_layer_with_filter(None, LayerFilter::ColorMatrix(brightness_matrix));
         painter.draw_rect(bounds, &Paint::fill(source_color));
         painter.restore_layer();
 

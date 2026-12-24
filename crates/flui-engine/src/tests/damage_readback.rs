@@ -16,7 +16,7 @@ use flui_layer::{
     BackdropFilterLayer, ContentToken, DamageRegion, Layer, LayerDiffer, LayerNode, LayerTree,
     OffsetLayer, PictureLayer, Scene, StampedTree, TransformLayer,
 };
-use flui_painting::paint::{BlendMode, ImageFilter, Path};
+use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{Canvas, TextPainter, paint::Paint};
@@ -117,7 +117,7 @@ fn scene(
     scene_with_backdrop(
         root,
         boundaries,
-        backdrop.map(|bounds| (bounds, ImageFilter::blur(3.0))),
+        backdrop.map(|bounds| (bounds, ImageFilter::blur(FilterLength::new(3.0)))),
     )
 }
 
@@ -346,7 +346,11 @@ fn a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame() {
             ],
             Some((
                 glass,
-                ImageFilter::blur_with_tile_mode(3.0, 3.0, flui_painting::paint::TileMode::Clamp),
+                ImageFilter::blur_with_tile_mode(
+                    FilterLength::new(3.0),
+                    FilterLength::new(3.0),
+                    flui_painting::paint::TileMode::Clamp,
+                ),
             )),
         )
     };
@@ -440,7 +444,7 @@ fn many_backdrops_and_mask_render_with_default_profile(renderer: &crate::Headles
         tree.push_child(
             root,
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(1.0),
+                ImageFilter::blur(FilterLength::new(1.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
             )),
@@ -1693,8 +1697,12 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
                 )));
                 let root = tree.root();
                 if blur_prefix {
-                    let filter =
-                        tree.push_child(root, Layer::from(flui_layer::ImageFilterLayer::blur(1.0)));
+                    let filter = tree.push_child(
+                        root,
+                        Layer::from(flui_layer::ImageFilterLayer::new(ImageFilter::blur(
+                            FilterLength::new(1.0),
+                        ))),
+                    );
                     tree.push_child(
                         filter,
                         rect_picture(Rect::from_xywh(8.0, 8.0, 12.0, 12.0), Color::BLUE),
@@ -2080,7 +2088,7 @@ fn a_removed_offscreen_effect_under_a_clip_leaves_nothing_behind() {
                     tree.push_child(
                         clipped,
                         Layer::from(BackdropFilterLayer::new(
-                            ImageFilter::blur(4.0),
+                            ImageFilter::blur(FilterLength::new(4.0)),
                             BlendMode::SrcOver,
                             effect_bounds,
                         )),
@@ -2131,7 +2139,12 @@ fn a_change_beside_a_foreground_blur_matches_a_full_frame() {
                 LayerNode::new(Layer::from(OffsetLayer::new(Offset::ZERO)))
                     .with_boundary(id(4), blurred.clone()),
             );
-            let filter = tree.push_child(boundary, Layer::from(ImageFilterLayer::blur(4.0)));
+            let filter = tree.push_child(
+                boundary,
+                Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    4.0,
+                )))),
+            );
             tree.push_child(
                 filter,
                 rect_picture(Rect::from_xywh(40.0, 40.0, 30.0, 30.0), Color::RED),
@@ -2412,7 +2425,12 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
                 ))))
                 .with_boundary(id(4), blurred.clone()),
             );
-            let filter = tree.push_child(boundary, Layer::from(ImageFilterLayer::blur(8.0)));
+            let filter = tree.push_child(
+                boundary,
+                Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    8.0,
+                )))),
+            );
             // Device rect (54, 48)-(70, 64).
             tree.push_child(
                 filter,
@@ -2472,9 +2490,10 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
     };
     // Identity plus an offset that turns transparent black into half-opaque
     // red.
-    let mut offset = ColorMatrix::identity();
-    offset.values[4] = 1.0;
-    offset.values[19] = 0.5;
+    let mut offset = *ColorMatrix::identity().values();
+    offset[4] = 1.0;
+    offset[19] = 0.5;
+    let offset = ColorMatrix::new(offset);
     let (root, background, card, later, moving) = (
         ContentToken::mint(),
         ContentToken::mint(),
@@ -2515,7 +2534,9 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
         ),
         (
             "image filter matrix",
-            vec![Layer::from(ImageFilterLayer::matrix(offset))],
+            vec![Layer::from(ImageFilterLayer::new(ImageFilter::matrix(
+                offset,
+            )))],
         ),
         (
             "image filter colour adjustment",
@@ -2526,7 +2547,10 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
         (
             "image filter composing a matrix",
             vec![Layer::from(ImageFilterLayer::new(ImageFilter::Compose(
-                vec![ImageFilter::blur(1.0), ImageFilter::Matrix(offset)],
+                vec![
+                    ImageFilter::blur(FilterLength::new(1.0)),
+                    ImageFilter::Matrix(offset),
+                ],
             )))],
         ),
         (
@@ -2609,7 +2633,9 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
         ),
         (
             "partial standalone blur",
-            Layer::from(ImageFilterLayer::new(ImageFilter::blur(1.0))),
+            Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                1.0,
+            )))),
         ),
     ] {
         let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
@@ -3105,7 +3131,7 @@ fn a_backdrop_reader_in_the_gap_between_a_regions_rects_is_left_alone() {
             tree.push_child(
                 root_id,
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::blur(3.0),
+                    ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     Rect::from_ltrb(45.0, 60.0, 55.0, 120.0),
                 )),
@@ -3168,7 +3194,7 @@ fn a_backdrop_group_takes_one_rect_of_a_region_frame() {
                     root_id,
                     Layer::from(
                         BackdropFilterLayer::new(
-                            ImageFilter::blur(3.0),
+                            ImageFilter::blur(FilterLength::new(3.0)),
                             BlendMode::SrcOver,
                             bounds,
                         )
@@ -3236,8 +3262,12 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
         let group = BackdropGroupKey::new();
         let grouped = |bounds: Rect<f64>| {
             Layer::from(
-                BackdropFilterLayer::new(ImageFilter::blur(3.0), BlendMode::SrcOver, bounds)
-                    .with_group(Some(group.clone())),
+                BackdropFilterLayer::new(
+                    ImageFilter::blur(FilterLength::new(3.0)),
+                    BlendMode::SrcOver,
+                    bounds,
+                )
+                .with_group(Some(group.clone())),
             )
         };
         let build = |color: Color| {

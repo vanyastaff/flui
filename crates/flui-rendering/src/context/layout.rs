@@ -392,30 +392,16 @@ where
         )
     }
 
-    /// Returns the last known sliver constraints and geometry for a sliver
-    /// child, when the production pipeline has cached them.
+    /// The constraints and geometry of sliver child `index`'s last layout,
+    /// when this parent may use them instead of laying the child out: the
+    /// child owes no layout, and neither it nor anything below it failed in the
+    /// last one.
     #[must_use]
-    pub fn cached_sliver_child_layout(
+    pub fn settled_sliver_child(
         &self,
         index: usize,
     ) -> Option<(SliverConstraints, SliverGeometry)> {
-        crate::protocol::ErasedBoxLayoutContext::cached_sliver_child_layout(&self.inner, index)
-    }
-
-    /// Whether the sliver child at `index` committed its geometry in a
-    /// degraded pass — a descendant of it failed and its caller continued on
-    /// a stand-in. A parent that caches child geometry must re-layout such a
-    /// child rather than serve the cache, or the broken descendant is never
-    /// walked and the pass looks healthy.
-    #[must_use]
-    pub fn sliver_child_geometry_degraded(&self, index: usize) -> bool {
-        crate::protocol::ErasedBoxLayoutContext::sliver_child_geometry_degraded(&self.inner, index)
-    }
-
-    /// Returns whether a sliver child is still marked as needing layout.
-    #[must_use]
-    pub fn sliver_child_needs_layout(&self, index: usize) -> bool {
-        crate::protocol::ErasedBoxLayoutContext::sliver_child_needs_layout(&self.inner, index)
+        crate::protocol::ErasedBoxLayoutContext::settled_sliver_child(&self.inner, index)
     }
 
     /// Distance from the top of child `index` to its first baseline of

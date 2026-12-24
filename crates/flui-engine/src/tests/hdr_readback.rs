@@ -282,7 +282,7 @@ fn rgba16f_plus_blend_under_antialias_clip_preserves_hdr_sum_above_one() {
 
 #[test]
 fn rgba16f_erode_image_filter_preserves_hdr_channels_above_one_and_shrinks_at_decal_edge() {
-    use flui_painting::paint::ImageFilter;
+    use flui_painting::paint::{FilterLength, ImageFilter};
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -295,7 +295,7 @@ fn rgba16f_erode_image_filter_preserves_hdr_channels_above_one_and_shrinks_at_de
         &Paint::fill(Color::BLACK),
     );
     builder.add_picture(backdrop_cv.finish());
-    builder.push_image_filter(ImageFilter::erode(2.0));
+    builder.push_image_filter(ImageFilter::erode(FilterLength::new(2.0)));
     let mut canvas = Canvas::new();
     // Build a 12x12 HDR source patch at `(2..14, 2..14)` with RGB > 1.0 via `BlendMode::Plus`.
     canvas.draw_rect(

@@ -16,6 +16,7 @@ fn layout_failure_matrix() {
         ("layout_poison::a_recovery_below_a_relayout_boundary_lays_out_the_degraded_nodes_above_it", crate::layout_poison::a_recovery_below_a_relayout_boundary_lays_out_the_degraded_nodes_above_it),
         ("layout_poison::a_recovery_beside_a_child_that_still_fails_settles", crate::layout_poison::a_recovery_beside_a_child_that_still_fails_settles),
         ("layout_poison::a_walk_that_recovers_nothing_marks_nothing_above_its_root", crate::layout_poison::a_walk_that_recovers_nothing_marks_nothing_above_its_root),
+        ("layout_poison::a_failed_layout_is_not_served_from_the_one_before_it", crate::layout_poison::a_failed_layout_is_not_served_from_the_one_before_it),
         ("layout_poison::a_degraded_node_that_loses_its_children_is_healthy_again", crate::layout_poison::a_degraded_node_that_loses_its_children_is_healthy_again),
         ("layout_poison::an_unsettled_parent_is_neither_hit_nor_published_until_it_settles", crate::layout_poison::an_unsettled_parent_is_neither_hit_nor_published_until_it_settles),
         ("layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch", crate::layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch),

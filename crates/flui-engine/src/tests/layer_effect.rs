@@ -11,7 +11,7 @@ use flui_painting::{
     paint::BlendMode,
     paint::Paint,
     paint::Shader,
-    paint::{ImageFilter, TileMode},
+    paint::{FilterLength, ImageFilter, TileMode},
     styling::{Color, ColorRamp},
 };
 
@@ -244,7 +244,7 @@ fn nested_backdrop_reads_child_and_keeps_tail(renderer: &HeadlessRenderer) {
     tree.push_child(
         group,
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur(3.0),
+            ImageFilter::blur(FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
         )),
@@ -278,7 +278,10 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
         tree.push_child(
             tree.root(),
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur_directional(sigma_x, sigma_y),
+                ImageFilter::blur_directional(
+                    FilterLength::new(sigma_x),
+                    FilterLength::new(sigma_y),
+                ),
                 BlendMode::SrcOver,
                 Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
             )),
@@ -311,7 +314,7 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
     tree.push_child(
         child,
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur_directional(4.0, 0.0),
+            ImageFilter::blur_directional(FilterLength::new(4.0), FilterLength::new(0.0)),
             BlendMode::Src,
             Rect::from_xywh(0.0, 8.0, 48.0, 48.0),
         )),
@@ -508,7 +511,7 @@ fn backdrop_dpr_and_offset_preserve_pixels(renderer: &HeadlessRenderer) {
         tree.push_child(
             tree.root(),
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(if device_space { 4.0 } else { 2.0 }),
+                ImageFilter::blur(FilterLength::new(if device_space { 4.0 } else { 2.0 })),
                 BlendMode::SrcOver,
                 if device_space {
                     Rect::from_xywh(22.0, 26.0, 32.0, 32.0)
@@ -549,7 +552,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
         )
     };
     let cases = [
-        ("non-finite backdrop sigma", None),
+        ("backdrop chain past its steps", None),
         (
             "image mask",
             Some(Shader::Image(flui_painting::paint::ImageShader::new(
@@ -615,10 +618,15 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
             } else {
-                // Every image filter runs as a backdrop (ADR-0468); one whose
-                // length is not finite stays refused.
+                // Every image filter runs as a backdrop (ADR-0468); a chain of
+                // more than 16 steps is refused.
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::blur(f64::NAN),
+                    ImageFilter::Compose(vec![
+                        ImageFilter::Matrix(
+                            flui_painting::paint::ColorMatrix::identity()
+                        );
+                        17
+                    ]),
                     BlendMode::SrcOver,
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
@@ -791,7 +799,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
     huge.push_child(
         huge.root(),
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur(1_000_000.0),
+            ImageFilter::blur(FilterLength::new(1_000_000.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         )),
@@ -823,7 +831,11 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
     halves.push_child(
         halves.root(),
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur_with_tile_mode(80.0, 80.0, TileMode::Clamp),
+            ImageFilter::blur_with_tile_mode(
+                FilterLength::new(80.0),
+                FilterLength::new(80.0),
+                TileMode::Clamp,
+            ),
             BlendMode::SrcOver,
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         )),
@@ -914,7 +926,7 @@ fn partial_backdrop_reconstructs_halo_before_later_sibling(renderer: &HeadlessRe
             tree.push_child(
                 tree.root(),
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::blur(3.0),
+                    ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     Rect::from_xywh(x, 20.0, 12.0, 24.0),
                 )),
@@ -1388,10 +1400,10 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         0.0, 0.0, 0.0, 1.0, 0.0,
     ]);
     let chains = [
-        ImageFilter::blur_directional(2.0, 0.0),
+        ImageFilter::blur_directional(FilterLength::new(2.0), FilterLength::new(0.0)),
         ImageFilter::Compose(vec![
             ImageFilter::Matrix(swap_red_and_blue),
-            ImageFilter::blur_directional(2.0, 0.0),
+            ImageFilter::blur_directional(FilterLength::new(2.0), FilterLength::new(0.0)),
         ]),
     ];
     for (filter, (extent, mode)) in chains.iter().flat_map(|filter| {
@@ -1612,7 +1624,7 @@ fn grouped_backdrops_share_one_capture(renderer: &HeadlessRenderer) {
             parent,
             Layer::from(
                 BackdropFilterLayer::new(
-                    ImageFilter::blur(3.0),
+                    ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     Rect::from_xywh(8.0, 8.0, 24.0, 48.0),
                 )
@@ -1627,7 +1639,7 @@ fn grouped_backdrops_share_one_capture(renderer: &HeadlessRenderer) {
             tree.root(),
             Layer::from(
                 BackdropFilterLayer::new(
-                    ImageFilter::blur(3.0),
+                    ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     Rect::from_xywh(24.0, 8.0, 32.0, 48.0),
                 )
@@ -1718,12 +1730,16 @@ fn layer_effects_capture_as_specified() {
             backdrop_chain::a_blur_after_a_magnifier_blurs_by_the_magnified_sigma,
         ),
         (
-            "backdrop morphology under a turn",
-            backdrop_chain::a_backdrop_morphology_under_a_turn_is_refused_like_a_blur,
+            "backdrop kernels off the device axes",
+            backdrop_chain::a_backdrop_kernel_off_the_device_axes_is_drawn_by_the_one_that_bounds_it,
         ),
         (
             "backdrop chain past its limits",
             backdrop_chain::a_backdrop_compose_past_the_step_limit_is_refused_before_planning,
+        ),
+        (
+            "backdrop sigma past the greatest",
+            backdrop_chain::a_backdrop_blur_past_the_greatest_sigma_is_drawn_at_it,
         ),
         (
             "backdrop chain reads past the frame range",

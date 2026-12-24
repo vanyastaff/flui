@@ -93,7 +93,6 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
         glam::DVec2::new(output.origin.x as f64, output.origin.y as f64),
     );
     match filter {
-        ImageFilterPass::Identity => {}
         ImageFilterPass::Morph { radius, op } => {
             apply_morphology(
                 *radius,
@@ -150,7 +149,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
         }
         ImageFilterPass::ColorMatrix(matrix) => {
             apply_color_matrix(
-                *matrix,
+                matrix,
                 source,
                 &targets[0],
                 pipelines.filters(device).color_matrix(),

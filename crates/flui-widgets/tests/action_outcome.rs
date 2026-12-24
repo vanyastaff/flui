@@ -107,7 +107,7 @@ fn a_step_past_the_end_of_a_slider_is_not_performed() {
     let past = asked(&laid, Action::Decrement, ActionCall::Increment);
     assert_eq!(
         laid.enter_owner_scope(|| past.invoke()),
-        ActionOutcome::NotPerformed
+        Ok(ActionOutcome::NotPerformed)
     );
     assert!(heard.borrow().is_empty(), "it keeps the value it has");
     assert_eq!(
@@ -149,7 +149,11 @@ fn a_scroll_answers_whether_the_view_came_to_be_there() {
         );
     }
     let did = laid.enter_owner_scope(|| further.invoke());
-    assert_eq!(did, ActionOutcome::NotPerformed, "a page down at the end");
+    assert_eq!(
+        did,
+        Ok(ActionOutcome::NotPerformed),
+        "a page down at the end"
+    );
 }
 
 /// A write that finds the value it was given already there did what was asked, and is no act that did nothing.
@@ -242,7 +246,11 @@ fn a_view_of_pages_steps_by_a_page_and_does_not_rest_between_two() {
         assert_eq!((did, pages.page()), (expected, Some(page)), "{asked_for}");
     }
     let did = laid.enter_owner_scope(|| further.invoke());
-    assert_eq!(did, ActionOutcome::NotPerformed, "a step on from the last");
+    assert_eq!(
+        did,
+        Ok(ActionOutcome::NotPerformed),
+        "a step on from the last"
+    );
 }
 
 /// A step asked for while the pages still settle on one goes on to the page after it.
@@ -404,7 +412,7 @@ fn a_disclosure_asked_for_the_state_it_has_is_performed() {
     laid.pump_widget(section(ExpansionState::Expanded));
     assert_eq!(
         laid.enter_owner_scope(|| expand.invoke()),
-        ActionOutcome::Performed
+        Ok(ActionOutcome::Performed)
     );
     assert_eq!(told.get(), 0);
 }
@@ -482,7 +490,7 @@ fn an_action_of_a_widget_that_has_left_is_not_performed() {
         let late = asked(&laid, action, call);
         laid.pump_widget(SizedBox::new(10.0, 10.0));
         let did = laid.enter_owner_scope(|| late.invoke());
-        assert_eq!(did, ActionOutcome::NotPerformed, "{what}");
+        assert_eq!(did, Ok(ActionOutcome::NotPerformed), "{what}");
     }
 }
 
@@ -533,7 +541,7 @@ fn an_action_whose_callback_was_taken_away_is_not_performed() {
         let late = asked(&laid, action, call);
         laid.pump_widget(without);
         let did = laid.enter_owner_scope(|| late.invoke());
-        assert_eq!(did, ActionOutcome::NotPerformed, "{what}");
+        assert_eq!(did, Ok(ActionOutcome::NotPerformed), "{what}");
     }
     assert_eq!(calls.get(), 0);
 }

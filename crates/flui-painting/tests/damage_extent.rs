@@ -918,7 +918,11 @@ pub(crate) fn every_blend_mode_is_classified_by_its_cpu_blend() {
 /// `ColorFilter::Mode` per blend mode, is
 /// `every_blend_mode_is_classified_by_its_cpu_blend`.
 pub(crate) fn transparent_black_predicates() {
-    use flui_painting::paint::{BlendMode, ColorFilter};
+    use flui_painting::paint::{
+        BlendMode, ColorAdjustment, ColorFilter, ColorMatrix, FilterAmount, FilterLength,
+        ImageFilter,
+    };
+    let [one, two] = [1.0, 2.0].map(FilterLength::new);
 
     assert!(
         !ColorFilter::Mode {
@@ -930,33 +934,33 @@ pub(crate) fn transparent_black_predicates() {
     assert!(!ColorFilter::grayscale().modifies_transparent_black());
     let mut offset = [0.0_f32; 20];
     offset[19] = 1.0;
-    assert!(ColorFilter::matrix(offset).modifies_transparent_black());
+    let visible = ColorMatrix::new(offset);
+    assert!(ColorFilter::matrix(visible).modifies_transparent_black());
     assert!(!ColorFilter::linear_to_srgb_gamma().modifies_transparent_black());
 
     // An image filter answers as the colour matrix it applies, through a
     // composition too; a blur or a morphology keeps transparent transparent.
-    use flui_painting::paint::ImageFilter;
-    use flui_painting::paint::{ColorAdjustment, ColorMatrix};
-    let visible = ColorMatrix::new(offset);
-    let mut colour_only = ColorMatrix::identity();
-    colour_only.values[4] = 1.0;
+    let mut colour_only = *ColorMatrix::identity().values();
+    colour_only[4] = 1.0;
+    let colour_only = ColorMatrix::new(colour_only);
     assert!(ImageFilter::Matrix(visible).modifies_transparent_black());
     assert!(!ImageFilter::Matrix(colour_only).modifies_transparent_black());
     assert!(
         ImageFilter::ColorAdjust(ColorAdjustment::Matrix(visible)).modifies_transparent_black()
     );
     assert!(
-        !ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.5)).modifies_transparent_black()
+        !ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.5)))
+            .modifies_transparent_black()
     );
     assert!(
-        ImageFilter::Compose(vec![ImageFilter::blur(2.0), ImageFilter::Matrix(visible)])
+        ImageFilter::Compose(vec![ImageFilter::blur(two), ImageFilter::Matrix(visible)])
             .modifies_transparent_black()
     );
     for filter in [
-        ImageFilter::blur(2.0),
-        ImageFilter::dilate(2.0),
-        ImageFilter::erode(2.0),
-        ImageFilter::Compose(vec![ImageFilter::blur(2.0), ImageFilter::dilate(1.0)]),
+        ImageFilter::blur(two),
+        ImageFilter::dilate(two),
+        ImageFilter::erode(two),
+        ImageFilter::Compose(vec![ImageFilter::blur(two), ImageFilter::dilate(one)]),
     ] {
         assert!(!filter.modifies_transparent_black(), "{filter:?}");
     }

@@ -7,6 +7,7 @@ use std::time::Duration;
 use flui_protocol::act::{
     ActOutcome, ActParams, ActionabilityCheck, ActionabilityParams, EffectKind,
 };
+use flui_protocol::arguments::CommandCall;
 use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
 use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
@@ -826,29 +827,33 @@ impl<C: Connection> Tester<C> {
             .map(|()| self.returned(&step, ()))
     }
 
-    /// Ask the one element `find` names to do the command it offers under `label`, as assistive technology
-    /// does: the row that a swipe archives offers `Archive Alice`.
+    /// Ask the one element `find` names to do a command it offers, by its label, as assistive technology
+    /// does: the row that a swipe archives offers `Archive Alice`. A [`CommandCall`] gives it arguments.
     ///
     /// # Panics
     ///
     /// As [`Self::try_command`] fails.
     #[track_caller]
-    pub fn command(&mut self, find: &Find<One>, label: &str) {
-        if let Err(error) = self.try_command(find, label) {
+    pub fn command(&mut self, find: &Find<One>, call: impl Into<CommandCall>) {
+        if let Err(error) = self.try_command(find, call) {
             self.raise(error);
         }
     }
 
-    /// Ask the one element `find` names to do the command it offers under `label`.
+    /// Ask the one element `find` names to do a command it offers, by its label.
     ///
     /// # Errors
     ///
     /// As [`Self::try_semantics_action`]; [`TestError::Agent`] also where no command of the element has that
-    /// label.
+    /// label, and where the command does not take the arguments.
     #[track_caller]
-    pub fn try_command(&mut self, find: &Find<One>, label: &str) -> Result<(), TestError> {
+    pub fn try_command(
+        &mut self,
+        find: &Find<One>,
+        call: impl Into<CommandCall>,
+    ) -> Result<(), TestError> {
         let step = self.step("command", Location::caller());
-        let params = ActParams::command(find.locator().clone(), label);
+        let params = ActParams::command(find.locator().clone(), call);
         self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
