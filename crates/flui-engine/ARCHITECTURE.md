@@ -876,8 +876,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`; the early-Z shaders:
   `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`,
   `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`.
-- **One classification of blend modes.** Every routing predicate (`destination_alpha_scale_for`,
-  `coverage_must_not_fold`) matches `BlendMode::coverage_class` from
+- **One classification of blend modes.** Every routing predicate (`coverage_must_not_fold`,
+  `needs_portable`, `PipelineKey::for_tiles`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
   (`coverage_class_names_the_destination_factor_blend_state_for_uses`). Readbacks:
   `coverage_blend_reads_back_as_specified`, `featureless_direct_aa_refusal_recovers`,

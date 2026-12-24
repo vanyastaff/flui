@@ -1,7 +1,7 @@
 //! Shader variant keys and blend-mode tables shared by shaders, recording, and
-//! pipelines (ADR-0456 §2, ADR-0458 §3 M7).
+//! pipelines (ADR-0527, ADR-0458 §3 M7).
 
-use flui_painting::paint::{BlendMode, Paint};
+use flui_painting::paint::{BlendMode, CoverageClass, Paint};
 
 use crate::shaders::ShaderText;
 
@@ -53,14 +53,20 @@ impl PipelineKey {
         }
     }
 
-    /// The key a fill's tiles draw with under `mode`: `None` unless partial
-    /// coverage folds exactly into the source a fixed-function blend takes,
-    /// which is the `Absorbing` class of [`BlendMode::coverage_class`]. The
-    /// coverage of tiles is in their colour on every device, so a fill under
-    /// another mode is drawn from triangles (ADR-0512 §4).
-    pub(crate) fn for_tiles(mode: BlendMode) -> Option<Self> {
-        use flui_painting::paint::CoverageClass;
-        matches!(mode.coverage_class(), CoverageClass::Absorbing).then(|| Self::with_blend(mode))
+    /// The key a fill's tiles draw with under `mode` on a device of `sources`: `None` unless
+    /// their coverage, which is worked out in the fragment stage, reaches the blender exactly.
+    /// With two sources it does under every mode drawn in place but `Plus`, whose sum is
+    /// clamped; with one, under the `Absorbing` class of [`BlendMode::coverage_class`]. A fill
+    /// under another mode is drawn from triangles (ADR-0512 §4, ADR-0527 §3).
+    pub(crate) fn for_tiles(mode: BlendMode, sources: BlendSources) -> Option<Self> {
+        let is_exact = match mode.coverage_class() {
+            CoverageClass::Absorbing => true,
+            CoverageClass::Replacing | CoverageClass::Masking | CoverageClass::Advanced => {
+                sources == BlendSources::Two && sources.draws_in_place(mode)
+            }
+            CoverageClass::Saturating => false,
+        };
+        is_exact.then(|| Self::with_blend(mode))
     }
 
     /// Check if pipeline requires alpha blending.
@@ -88,9 +94,9 @@ impl PipelineKey {
     }
 }
 
-/// Every fixed-function Porter-Duff mode a pipeline cache is keyed by
-/// (ADR-0456 §6).
-pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
+/// Every mode with a blend state of one source (`blend_state_for`), which a pipeline cache of a
+/// device with one is keyed by (ADR-0456 §6).
+pub(crate) const COEFFICIENT_MODES: [BlendMode; 15] = [
     BlendMode::Clear,
     BlendMode::Src,
     BlendMode::Dst,
@@ -105,46 +111,117 @@ pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
     BlendMode::Xor,
     BlendMode::Plus,
     BlendMode::Modulate,
+    BlendMode::Screen,
 ];
 
-/// The Porter-Duff modes whose blend reads no destination alpha, other than
-/// `SrcOver`: on a device with a second blend source one pipeline of a
-/// shape or a gradient draws all seven (ADR-0456 §2).
-pub(crate) const FOLDED_MODES: [BlendMode; 7] = [
-    BlendMode::Clear,
-    BlendMode::Src,
-    BlendMode::Dst,
-    BlendMode::DstIn,
-    BlendMode::DstOut,
-    BlendMode::Plus,
-    BlendMode::Modulate,
-];
+/// How many colours a device's blender takes from the fragment stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum BlendSources {
+    /// The source alone.
+    One,
+    /// The source and the weight of what is under it
+    /// ([`wgpu::Features::DUAL_SOURCE_BLENDING`]).
+    Two,
+}
 
-/// The number a folded pipeline's fragment stage reads for a draw under
-/// `mode`: its `BLEND_*` constant where `mode` folds, and `0` for any other
+impl BlendSources {
+    /// What `device` takes.
+    pub(crate) fn of(device: &wgpu::Device) -> Self {
+        if device
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+        {
+            Self::Two
+        } else {
+            Self::One
+        }
+    }
+
+    /// Whether a shape, a path or a gradient under `mode` is drawn in the pass of its
+    /// neighbours. One under another mode is drawn apart and mixed with a copy of what is under
+    /// it (`DrawItem::AdvancedShape`).
+    pub(crate) const fn draws_in_place(self, mode: BlendMode) -> bool {
+        match self {
+            Self::One => !mode.is_advanced(),
+            Self::Two => SourceFactor::of(mode).is_some(),
+        }
+    }
+}
+
+/// What the blender multiplies the source by, under a mode whose result is
+/// `source * factor + destination * weight` with a weight the source alone gives (ADR-0527 §1).
+/// The fragment stage works the weight out (`include/fragment_weighted.wgsl`), so modes of one
+/// factor share a pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SourceFactor {
+    /// The source as it is.
+    One,
+    /// The source as far as there is a destination.
+    DestinationAlpha,
+    /// The source as far as there is no destination.
+    OneMinusDestinationAlpha,
+}
+
+impl SourceFactor {
+    /// The factor of `mode`; `None` for a mode that takes a minimum, a branch or a quotient of
+    /// the destination, and for `Exclusion`, whose factor is the destination's own colour and
+    /// would take a pipeline for itself.
+    pub(crate) const fn of(mode: BlendMode) -> Option<Self> {
+        Some(match mode {
+            BlendMode::Clear
+            | BlendMode::Src
+            | BlendMode::Dst
+            | BlendMode::SrcOver
+            | BlendMode::DstIn
+            | BlendMode::DstOut
+            | BlendMode::Plus
+            | BlendMode::Modulate
+            | BlendMode::Screen => Self::One,
+            BlendMode::SrcIn | BlendMode::SrcAtop => Self::DestinationAlpha,
+            BlendMode::DstOver
+            | BlendMode::SrcOut
+            | BlendMode::DstAtop
+            | BlendMode::Xor
+            | BlendMode::Multiply => Self::OneMinusDestinationAlpha,
+            BlendMode::Overlay
+            | BlendMode::Darken
+            | BlendMode::Lighten
+            | BlendMode::ColorDodge
+            | BlendMode::ColorBurn
+            | BlendMode::HardLight
+            | BlendMode::SoftLight
+            | BlendMode::Difference
+            | BlendMode::Exclusion
+            | BlendMode::Hue
+            | BlendMode::Saturation
+            | BlendMode::Color
+            | BlendMode::Luminosity => return None,
+        })
+    }
+}
+
+/// The number a weighted pipeline's fragment stage reads for a draw under
+/// `mode`: its `BLEND_*` constant where such a pipeline draws it, and `0` for any other
 /// mode, whose pipeline reads none.
-pub(crate) fn folded_mode_number(mode: BlendMode) -> u32 {
-    if FOLDED_MODES.contains(&mode) {
+pub(crate) fn weighted_mode_number(mode: BlendMode) -> u32 {
+    if mode != BlendMode::SrcOver && SourceFactor::of(mode).is_some() {
         crate::shaders::blend_mode_number(mode)
     } else {
         0
     }
 }
 
-/// The four WGSL assemblies of a coverage-correct shader: folded (works on
-/// every device), second-source and folded-modes (need `DUAL_SOURCE_BLENDING`)
-/// and isolation (two unblended attachments for destination-reading Porter-Duff
-/// modes).
+/// The three WGSL assemblies of a coverage-correct shader: folded (works on
+/// every device), weighted (needs `DUAL_SOURCE_BLENDING`)
+/// and isolation (two unblended attachments for the modes a device cannot draw in place under a
+/// partial coverage).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CoverageShaderSources {
     /// Coverage folded into the source alpha. Compiles on every device.
     pub folded: ShaderText,
-    /// Coverage emitted as `@blend_src(1)`. Requires
-    /// [`wgpu::Features::DUAL_SOURCE_BLENDING`] on the device that compiles it.
-    pub second_source: ShaderText,
-    /// The two blend sources of every mode of [`FOLDED_MODES`], chosen by the
-    /// draw's mode (ADR-0456 §2). Requires what [`Self::second_source`] does.
-    pub folded_modes: ShaderText,
+    /// The source and the weight of the destination, both by the draw's mode (ADR-0527 §2).
+    /// Requires [`wgpu::Features::DUAL_SOURCE_BLENDING`] on the device that compiles it.
+    pub weighted: ShaderText,
     /// Source and coverage on independent unblended attachments; `None` for a
     /// shader whose draws are never isolated.
     pub isolation: Option<ShaderText>,

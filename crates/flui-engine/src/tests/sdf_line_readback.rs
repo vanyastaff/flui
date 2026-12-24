@@ -337,6 +337,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
             order: &mut order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let mut state = crate::record::state_stack::GpuStateStack::new();
 

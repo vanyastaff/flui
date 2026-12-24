@@ -172,6 +172,10 @@ pub struct FramePainter {
     /// The points of the gradients drawn lately.
     ramps: crate::record::ramps::Ramps,
 
+    /// How many colours the device's blender takes, which says what modes a draw is recorded in
+    /// the pass of its neighbours under.
+    blends: crate::shaders::keys::BlendSources,
+
     /// The chunks' recordings kept past their frame. Beside the glyph atlas
     /// and the image cache whose texels they name: a new painter (device
     /// recovery, a torn painter replaced) starts with none.
@@ -558,6 +562,7 @@ impl FramePainter {
     ) -> Self {
         let device = Arc::clone(domain.device());
         let queue = Arc::clone(domain.queue());
+        let blends = crate::shaders::keys::BlendSources::of(&device);
         #[cfg(debug_assertions)]
         tracing::trace!(
             "FramePainter::new: format={:?}, size=({}, {})",
@@ -614,6 +619,7 @@ impl FramePainter {
             fills_drawn: FillRoute::default(),
             segment_pool: SegmentPool::new(),
             ramps: crate::record::ramps::Ramps::default(),
+            blends,
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
             splice_glyph_counts: Vec::new(),
@@ -1269,6 +1275,7 @@ impl FramePainter {
                 order: &mut self.draw_order,
                 pool: &mut self.segment_pool,
                 ramps: &mut self.ramps,
+                blends: self.blends,
             },
             state: &self.state,
             glyph_atlas: &mut self.glyph_atlas,

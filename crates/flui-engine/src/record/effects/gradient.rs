@@ -56,14 +56,14 @@ impl GradientStop {
 }
 
 /// The first bit of the flags word that holds the draw's folded mode:
-/// `GRADIENT_FOLDED_MODE_SHIFT` of `include/coverage.wgsl`.
-pub(crate) const GRADIENT_FOLDED_MODE_SHIFT: u32 = 8;
+/// `GRADIENT_MODE_SHIFT` of `include/coverage.wgsl`.
+pub(crate) const GRADIENT_MODE_SHIFT: u32 = 8;
 
 /// The bits of a gradient's flags word that tell a folded pipeline the
 /// draw's mode (ADR-0456 §2); none for a mode that does not fold.
 #[must_use]
-pub(crate) fn folded_mode_flags(blend: flui_painting::paint::BlendMode) -> u32 {
-    crate::shaders::keys::folded_mode_number(blend) << GRADIENT_FOLDED_MODE_SHIFT
+pub(crate) fn weighted_mode_flags(blend: flui_painting::paint::BlendMode) -> u32 {
+    crate::shaders::keys::weighted_mode_number(blend) << GRADIENT_MODE_SHIFT
 }
 
 /// Pack `TileMode` (bits `0..2`) and how the stops are encoded (bits `2..5`) into
@@ -97,7 +97,7 @@ pub(crate) struct LinearGradientInstance {
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
     /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
-    /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
+    /// `@location(5).w`: [`pack_gradient_flags`] and [`weighted_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
@@ -208,7 +208,7 @@ pub(crate) struct RadialGradientInstance {
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
     /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
-    /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
+    /// `@location(5).w`: [`pack_gradient_flags`] and [`weighted_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
@@ -330,7 +330,7 @@ pub(crate) struct SweepGradientInstance {
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
     /// Packed `tile_mode | (encoding << 2) | (folded_mode << 8)` flags in
-    /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
+    /// `@location(5).w`: [`pack_gradient_flags`] and [`weighted_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],

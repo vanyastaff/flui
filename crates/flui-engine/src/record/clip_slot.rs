@@ -420,7 +420,7 @@ impl ClipSlot {
     pub(crate) fn for_key(mut self, key: crate::shaders::keys::PipelineKey) -> Self {
         if key.is_alpha_blended() {
             self.kind |=
-                crate::shaders::keys::folded_mode_number(key.blend_mode()) << Self::MODE_SHIFT;
+                crate::shaders::keys::weighted_mode_number(key.blend_mode()) << Self::MODE_SHIFT;
         }
         self
     }

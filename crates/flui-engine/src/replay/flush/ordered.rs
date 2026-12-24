@@ -856,15 +856,6 @@ fn arena_slot(run: &DrawRun) -> Option<usize> {
     }
 }
 
-/// The run of the `kind` instances `range`.
-pub(super) fn gradient_run(kind: GradientKind, range: Range<usize>) -> DrawRun {
-    match kind {
-        GradientKind::Linear => DrawRun::LinearGradient(range),
-        GradientKind::Radial => DrawRun::RadialGradient(range),
-        GradientKind::Sweep => DrawRun::SweepGradient(range),
-    }
-}
-
 /// Refuses `segment` before any of it draws when a run isolates its coverage
 /// and `target` or the device cannot hold the isolation.
 fn check_coverage_blends(
@@ -901,8 +892,8 @@ fn check_coverage_blends(
                     check(mode, needs_portable(device, mode))?;
                 }
             }
-            // A fill is recorded as tiles only under a mode its coverage
-            // folds into (`DrawBatcher::draw_path`).
+            // A fill is recorded as tiles only under a mode their coverage is exact under
+            // (`PipelineKey::for_tiles`).
             DrawRun::PathTiles(_) => {}
             DrawRun::ShaderFill(range) => {
                 for fill in &segment.shader_fills[range.clone()] {

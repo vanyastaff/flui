@@ -10,7 +10,7 @@
 //! and future batcher/compositor modules can import from one place.
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::BlendMode;
+use flui_painting::paint::{BlendMode, CoverageClass};
 use smallvec::SmallVec;
 
 use crate::{
@@ -84,6 +84,37 @@ pub(crate) struct GradientRun {
     pub(crate) single_coverage: crate::device::samples::SingleCoverage,
 }
 
+/// How the partial coverage of an edge reaches the blender. The draws of a run are alike in it,
+/// so one that takes passes of its own takes no neighbour along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EdgeBlend {
+    /// In the draw's colour.
+    Folded,
+    /// Beside the colour: as the weight a second blend source takes, or, where there is none,
+    /// in passes of the draw's own.
+    Apart,
+    /// Beside the colour and in passes of the draw's own on every device: the sum of `Plus` is
+    /// clamped before it could be mixed.
+    Clamped,
+}
+
+impl EdgeBlend {
+    fn of(mode: BlendMode) -> Self {
+        match mode.coverage_class() {
+            CoverageClass::Absorbing | CoverageClass::Advanced => Self::Folded,
+            CoverageClass::Replacing | CoverageClass::Masking => Self::Apart,
+            CoverageClass::Saturating => Self::Clamped,
+        }
+    }
+}
+
+/// Whether a draw of triangles under `mode` and `clip` may be mixed in passes of its own, where
+/// what it holds is one operation: two of them drawn together would clear a pixel both cover in
+/// part once.
+fn is_mixed_alone(mode: BlendMode, clip: &crate::record::clip_chain::ClipChain) -> bool {
+    EdgeBlend::of(mode) != EdgeBlend::Folded && clip.has_antialias()
+}
+
 /// A recorded span of consecutive instances in one batch arena: a
 /// [`ScissorRegion`] or a [`GradientRun`].
 pub(crate) trait InstanceSpan {
@@ -151,11 +182,22 @@ pub(crate) struct TessellatedBatch {
     /// Whether this batch is a non-idempotent stroke requiring its own
     /// monotonic single-coverage depth step (ADR-0481 §1 & §2).
     pub(crate) single_coverage: crate::device::samples::SingleCoverage,
+    /// Where the edges of its triangles lie.
+    pub(crate) edges: TessEdges,
+}
+
+/// Where the edges of triangles lie, which says what pass smooths them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TessEdges {
+    /// Anywhere: they are smoothed by the four samples of their pass (ADR-0454).
+    Free,
+    /// On the sides of pixels, so that one sample draws them as four do.
+    OnPixels,
 }
 
 impl TessellatedBatch {
     /// Whether one draw can cover this batch and `next`: the same pipeline,
-    /// scissor and clip, indices that follow this batch's own, and no
+    /// scissor, clip and edges, indices that follow this batch's own, and no
     /// single-coverage step, which each stroke that needs one takes alone
     /// (ADR-0481 §2).
     pub(crate) fn runs_on_into(&self, next: &Self) -> bool {
@@ -165,6 +207,7 @@ impl TessellatedBatch {
             && self.pipeline_key == next.pipeline_key
             && self.scissor == next.scissor
             && self.clip == next.clip
+            && self.edges == next.edges
             && self.index_start.checked_add(self.index_count) == Some(next.index_start)
             && next.index_start.checked_add(next.index_count).is_some()
     }
@@ -839,14 +882,15 @@ impl DrawSegment {
             .any(|run| matches!(run.kind, DrawRun::GradientGlyph(_)))
     }
 
-    /// Whether `run` draws tessellated geometry: a `Tess` run with a batch
-    /// that holds indices, or a gradient run with a span that carries a mesh.
+    /// Whether `run` draws triangles whose edges four samples smooth: a `Tess` run with a batch
+    /// that holds indices and is not cut to pixels ([`TessEdges`]), or a gradient run with a
+    /// span that carries a mesh.
     /// A pass that draws such a run opens at four samples (ADR-0454 §3).
     pub(crate) fn run_draws_tessellated_edges(&self, run: &DrawRun) -> bool {
         match run {
             DrawRun::Tess(range) => self.tess_batches[range.clone()]
                 .iter()
-                .any(|batch| batch.index_count > 0),
+                .any(|batch| batch.index_count > 0 && batch.edges == TessEdges::Free),
             DrawRun::ResidentMesh(range) => self.resident_mesh_batches[range.clone()]
                 .iter()
                 .any(|batch| batch.instance_count > 0),
@@ -1226,6 +1270,30 @@ impl DrawSegment {
         SealedSegment(self)
     }
 
+    /// How the edges of the draws of `run` reach the blender, by its first: they do so alike.
+    fn edge_blend(&self, run: &DrawRun) -> EdgeBlend {
+        let mode = match run {
+            DrawRun::Tess(range) => {
+                (self.tess_batches.get(range.start)).map(|batch| batch.pipeline_key.blend_mode())
+            }
+            DrawRun::ResidentMesh(range) => (self.resident_mesh_batches.get(range.start))
+                .map(|batch| batch.pipeline_key.blend_mode()),
+            DrawRun::CachedImage(range) => {
+                (self.cached_images.get(range.start)).map(|draw| draw.mode)
+            }
+            gradient => (self.gradient_spans(gradient).next()).map(|(_, span)| span.blend),
+        };
+        mode.map_or(EdgeBlend::Folded, EdgeBlend::of)
+    }
+
+    /// Whether each batch of `run`, drawn from triangles, may be mixed in a pass of its own
+    /// ([`is_mixed_alone`]).
+    pub(crate) fn holds_operations_mixed_alone(&self, run: &RecordedRun) -> bool {
+        matches!(run.kind, DrawRun::Tess(_) | DrawRun::ResidentMesh(_))
+            && run.is_cut_smoothly()
+            && self.edge_blend(&run.kind) != EdgeBlend::Folded
+    }
+
     /// Number of `SingleCoverage::Required` draws inside `run`.
     pub(crate) fn run_single_coverage_steps(&self, run: &DrawRun) -> usize {
         use crate::device::samples::SingleCoverage;
@@ -1251,7 +1319,8 @@ impl DrawSegment {
     }
 
     /// Adds the draws `run` ranges over, after the ones recorded, to the last
-    /// run when it is of their kind and clip, and else in a run of their own.
+    /// run when it is of their kind and clip and their edges blend alike, and else in a run of
+    /// their own.
     pub(crate) fn record_run(&mut self, run: DrawRun, clip: &crate::record::clip_chain::ClipChain) {
         self.record_measured_run(run, clip, None);
     }
@@ -1274,8 +1343,10 @@ impl DrawSegment {
             SweepGradient, Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
-        let drawn_alike = (self.runs.last())
-            .is_none_or(|previous| self.fill_pass(&previous.kind) == self.fill_pass(&run));
+        let drawn_alike = (self.runs.last()).is_none_or(|previous| {
+            self.fill_pass(&previous.kind) == self.fill_pass(&run)
+                && self.edge_blend(&previous.kind) == self.edge_blend(&run)
+        });
         let merge = if drawn_alike
             && let Some(previous) = self
                 .runs
@@ -1346,6 +1417,7 @@ impl DrawSegment {
                 && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
         });
         if adjacent
+            && !is_mixed_alone(batch.pipeline_key.blend_mode(), chain)
             && let Some(last) = self.tess_batches.last_mut()
             && last.runs_on_into(&batch)
         {
@@ -1377,12 +1449,16 @@ impl DrawSegment {
     ) {
         let batch_index = self.resident_mesh_batches.len();
         let geometry = batch.geometry;
+        // The coverage of tiles is in the draw's own pass whatever the mode.
+        let is_mixed_alone = geometry != PathGeometry::Tiles
+            && is_mixed_alone(batch.pipeline_key.blend_mode(), chain);
         let adjacent = self.runs.last().is_some_and(|run| {
             &run.clip == chain
                 && run.kind.path_geometry() == Some(geometry)
                 && run.kind.range().end == batch_index
         });
         let merged = adjacent
+            && !is_mixed_alone
             && self.resident_mesh_batches.last_mut().is_some_and(|last| {
                 let runs_on = last.runs_on_into(&batch);
                 if runs_on {

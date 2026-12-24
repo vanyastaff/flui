@@ -29,7 +29,7 @@ use super::tests::{context_or_skip, drawn_frame};
 use crate::ProgramDraws;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
 use crate::gpu_context::pipeline_warmup::Order;
-use crate::shaders::keys::{PORTER_DUFF_MODES, PipelineKey};
+use crate::shaders::keys::{BlendSources, COEFFICIENT_MODES, PipelineKey};
 use crate::tests::support::half_float_image;
 
 pub(super) const SIDE: u32 = 96;
@@ -174,6 +174,16 @@ fn draw_triangle(canvas: &mut Canvas, paint: &Paint) {
     );
 }
 
+/// Ends the pass the draws before it are in: a mode that reads what is under it mixes with a
+/// copy of that, between two passes. What follows opens a pass of the samples and the depth it
+/// asks for.
+fn end_the_pass(canvas: &mut Canvas) {
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 64.0, 16.0, 16.0),
+        &Paint::fill(Color::rgba(0, 128, 255, 200)).with_blend_mode(BlendMode::Overlay),
+    );
+}
+
 /// A scene that draws through every cache a pipeline set fills on first
 /// use: under each fixed-function blend mode a mesh, an anti-aliased path,
 /// the three gradients, an image of each route plain and through a colour filter,
@@ -216,10 +226,11 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     canvas.draw_path(&path, &shaded);
     // A path no analytic shadow fits takes the path shadow's mask and blur.
     canvas.draw_shadow(&path, Color::BLACK, 2.0);
-    for mode in PORTER_DUFF_MODES {
+    for mode in COEFFICIENT_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
         draw_triangle(&mut canvas, &fill);
         canvas.draw_path(&path, &fill);
+        end_the_pass(&mut canvas);
         canvas.draw_rect(Rect::from_xywh(0.25, 0.25, 12.5, 12.5), &fill);
         for gradient in gradients() {
             canvas.draw_rect(
@@ -272,6 +283,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             VertexBlendMode::Modulate,
             &fill.clone().with_shader(shader()),
         );
+        end_the_pass(&mut canvas);
     }
     let clips: [fn(&mut Canvas); 3] = [
         |canvas| {
@@ -335,16 +347,12 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         Rect::from_xywh(64.0, 64.0, 16.0, 16.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
     );
-    // An advanced blend composites through the filter pipelines.
-    canvas.draw_rect(
-        Rect::from_xywh(16.0, 64.0, 16.0, 16.0),
-        &Paint::fill(Color::rgba(0, 128, 255, 200)).with_blend_mode(BlendMode::Multiply),
-    );
+    end_the_pass(&mut canvas);
     // Each kind again beside a stroke, so its pass draws at four samples
     // (ADR-0454 §1): the four-sample twins of every mode's shape, composite
     // and gradients, and of the Y'CbCr texture.
     let edge = Paint::stroke(Color::BLUE, 4.0).with_shared_edges(true);
-    for mode in PORTER_DUFF_MODES {
+    for mode in COEFFICIENT_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
         let at = Rect::from_xywh(0.25, 0.25, 12.5, 12.5);
         canvas.draw_path(&path, &edge);
@@ -366,6 +374,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     );
     draw_gradient_text(&mut canvas);
     canvas.draw_path(&path, &shaded);
+    end_the_pass(&mut canvas);
     // Each kind again inside a four-sample `StrokeDepth::Present` pass
     // (ADR-0481 §4), plus stroked ImageShader, FragmentProgram and isolated
     // stroke routes.
@@ -394,7 +403,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         canvas.draw_path(&path, &dst_stroke.clone().with_shader(gradient));
     }
     canvas.restore();
-    for mode in PORTER_DUFF_MODES {
+    for mode in COEFFICIENT_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
         let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0)
             .with_shared_edges(true)
@@ -502,11 +511,11 @@ fn draw_everyday_kinds(canvas: &mut Canvas, ordered: bool) {
     }
 }
 
-/// `path` filled under each mode its coverage folds into, which draws as tiles and opens no
-/// pass of four samples (ADR-0512 §4), each after what `before` draws.
+/// `path` filled under each mode its coverage folds into, which draws as tiles on every device
+/// and opens no pass of four samples (ADR-0512 §4), each after what `before` draws.
 fn draw_tiled_fills(canvas: &mut Canvas, path: &Path, before: impl Fn(&mut Canvas)) {
-    for mode in PORTER_DUFF_MODES {
-        if PipelineKey::for_tiles(mode).is_some() {
+    for mode in COEFFICIENT_MODES {
+        if PipelineKey::for_tiles(mode, BlendSources::One).is_some() {
             before(canvas);
             let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
             canvas.draw_path(path, &fill);
@@ -751,18 +760,18 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
 }
 
 /// What the queue holds and the scenes of [`builds_of_every_scene`] do not reach: the clear of
-/// the part a partial frame draws, two of the three formats a mip level is made in, `baked`
-/// shapes in a pass of one sample, which a shape is drawn in only where the device holds no
+/// the part a partial frame draws, two of the three formats a mip level is made in, an opaque
+/// `baked` shape in a pass of one sample, where it is drawn only if the device holds no
 /// four-sample target of the frame's size, and `resident` ones, whose mesh of 256 vertices or
 /// more is drawn on two frames in a row, or in a gradient in a frame that draws its paths from
 /// triangles (ADR-0515).
-fn undrawn_but_for_shapes(baked: usize, resident: usize) -> [(&'static str, usize); 5] {
+fn undrawn_but_for_shapes(resident: usize) -> [(&'static str, usize); 5] {
     [
         ("Background Clear Pipeline", 1),
         ("FLUI Mipmap Downsample Pipeline", 2),
         ("Instanced Gradient Shape Pipeline", 3),
         ("Instanced Resident Shape Pipeline", resident),
-        ("Specialized Shape Pipeline", baked),
+        ("Specialized Shape Pipeline", 1),
     ]
 }
 
@@ -778,7 +787,7 @@ fn undrawn_but_for_shapes(baked: usize, resident: usize) -> [(&'static str, usiz
 /// undrawn.
 #[test]
 fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
-    check_the_key_space(two_source_context, &undrawn_but_for_shapes(9, 38));
+    check_the_key_space(two_source_context, &undrawn_but_for_shapes(22));
 }
 
 /// On a device that blends from one source the queue holds a pipeline for
@@ -803,7 +812,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
         );
         context
     };
-    check_the_key_space(context, &undrawn_but_for_shapes(15, 60));
+    check_the_key_space(context, &undrawn_but_for_shapes(64));
 }
 
 /// The key space of a device with two blend sources, on the driver of the adapter the tests run

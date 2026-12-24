@@ -2,7 +2,7 @@
 //
 // This file is not a standalone shader: it is prepended to every shader whose
 // fragment stage ends in one of `include/fragment_folded.wgsl` or
-// `include/fragment_second_source.wgsl` (see the assemblies in `shaders.rs`),
+// `include/fragment_weighted.wgsl` (see the assemblies in `shaders.rs`),
 // because WGSL has no include directive and module-scope
 // declarations are order-independent.
 //
@@ -10,8 +10,8 @@
 // primitive's own SDF reports how much of the pixel its geometry covers;
 // `color.a` is how opaque the paint is. Handing the blender their product as
 // one number is exact only for a blend mode whose destination factor absorbs
-// `1 - coverage` — see `destination_alpha_scale_for` (`pipelines/variants.rs`) for which modes
-// those are and what the others need instead.
+// `1 - coverage`: `coverage_must_not_fold` (`pipelines/variants.rs`) says which modes
+// need the two apart.
 //
 // This file defines only the shared vocabulary — `ShadedFragment` and
 // `premultipliedSource`. The `@fragment` entry points that consume it live in
@@ -54,13 +54,13 @@ const GRADIENT_MESH_BIT: u32 = 0x80000000u;
 
 /// The first bit of a gradient instance's flags word that holds the number
 /// of its mode, which the folded-modes entry point reads
-/// (`GRADIENT_FOLDED_MODE_SHIFT`, `record/effects/gradient.rs`); the bits below
+/// (`GRADIENT_MODE_SHIFT`, `record/effects/gradient.rs`); the bits below
 /// hold the tile mode and how the stops are encoded (`pack_gradient_flags`).
-const GRADIENT_FOLDED_MODE_SHIFT: u32 = 8u;
+const GRADIENT_MODE_SHIFT: u32 = 8u;
 
 /// The number of a gradient draw's mode, from its instance's flags word.
-fn gradientFoldedMode(flags: u32) -> u32 {
-    return (flags >> GRADIENT_FOLDED_MODE_SHIFT) & 31u;
+fn gradientBlendMode(flags: u32) -> u32 {
+    return (flags >> GRADIENT_MODE_SHIFT) & 31u;
 }
 
 /// The stop count a gradient instance's stop-count word carries.

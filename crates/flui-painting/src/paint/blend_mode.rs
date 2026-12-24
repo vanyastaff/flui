@@ -3,7 +3,7 @@
 /// Algorithms for blending a source (the pixels being drawn) with a
 /// destination (the pixels already on the canvas).
 ///
-/// The first fourteen variants are Porter-Duff compositing operators; the
+/// The first fourteen variants are Porter-Duff compositing operators and `Modulate`; the
 /// rest are "advanced" (separable and non-separable) blend modes matching
 /// CSS/Skia semantics.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -89,7 +89,7 @@ pub enum BlendMode {
     /// Porter-Duff operator.
     Modulate,
 
-    // Advanced blend modes (non-Porter-Duff)
+    // Separable and non-separable modes
     /// Multiply the inverse of the components of the source and destination
     /// images.
     ///
@@ -185,9 +185,9 @@ pub enum BlendMode {
     reason = "each decision that folds coverage handles every class, and a `_` arm would fold a new one wrongly"
 )]
 pub enum CoverageClass {
-    /// The destination factor is `One` or `1 - srcAlpha`: a transparent
+    /// The destination factor is `One`, `1 - srcAlpha` or `1 - src`: a transparent
     /// source keeps the destination, and folding coverage is exact.
-    /// `Dst`, `SrcOver`, `DstOver`, `DstOut`, `SrcAtop`, `Xor`.
+    /// `Dst`, `SrcOver`, `DstOver`, `DstOut`, `SrcAtop`, `Xor`, `Screen`.
     Absorbing,
     /// `Plus`: a transparent source keeps the destination, but the sum
     /// saturates, so coverage folded in before the clamp differs from
@@ -200,9 +200,9 @@ pub enum CoverageClass {
     /// The destination factor is `srcAlpha`: a transparent source clears the
     /// destination, and folding coverage is wrong. `DstIn`, `DstAtop`.
     Masking,
-    /// The fifteen separable and non-separable modes, `Screen` through
-    /// `Luminosity`: composited source-over with a blend function of the
-    /// destination colour, which no fixed-function blend state expresses. A
+    /// The fourteen modes from `Overlay` to `Luminosity`: composited source-over with a
+    /// blend function of the destination colour, which no fixed-function blend state of one
+    /// source expresses. A
     /// transparent source keeps the destination, and folding coverage is
     /// exact, because the composite is linear in source alpha.
     Advanced,
@@ -219,7 +219,8 @@ impl BlendMode {
             | BlendMode::DstOver
             | BlendMode::DstOut
             | BlendMode::SrcAtop
-            | BlendMode::Xor => CoverageClass::Absorbing,
+            | BlendMode::Xor
+            | BlendMode::Screen => CoverageClass::Absorbing,
             BlendMode::Plus => CoverageClass::Saturating,
             BlendMode::Clear
             | BlendMode::Src
@@ -227,8 +228,7 @@ impl BlendMode {
             | BlendMode::SrcOut
             | BlendMode::Modulate => CoverageClass::Replacing,
             BlendMode::DstIn | BlendMode::DstAtop => CoverageClass::Masking,
-            BlendMode::Screen
-            | BlendMode::Overlay
+            BlendMode::Overlay
             | BlendMode::Darken
             | BlendMode::Lighten
             | BlendMode::ColorDodge
@@ -242,21 +242,6 @@ impl BlendMode {
             | BlendMode::Saturation
             | BlendMode::Color
             | BlendMode::Luminosity => CoverageClass::Advanced,
-        }
-    }
-
-    /// Returns `true` if this is one of the fourteen Porter-Duff compositing
-    /// operators (`Clear` through `Modulate`): every mode whose
-    /// [`coverage_class`](Self::coverage_class) is not `Advanced`.
-    #[must_use]
-    #[inline]
-    pub const fn is_porter_duff(&self) -> bool {
-        match self.coverage_class() {
-            CoverageClass::Absorbing
-            | CoverageClass::Saturating
-            | CoverageClass::Replacing
-            | CoverageClass::Masking => true,
-            CoverageClass::Advanced => false,
         }
     }
 
@@ -278,11 +263,11 @@ impl BlendMode {
         }
     }
 
-    /// Returns `true` for the advanced (non-Porter-Duff) blend modes, i.e.
-    /// `Screen` and beyond.
+    /// Returns `true` for a mode that no blend state of one source expresses, the
+    /// [`Advanced`](CoverageClass::Advanced) class: `Overlay` and beyond.
     #[must_use]
     #[inline]
     pub const fn is_advanced(&self) -> bool {
-        !self.is_porter_duff()
+        matches!(self.coverage_class(), CoverageClass::Advanced)
     }
 }

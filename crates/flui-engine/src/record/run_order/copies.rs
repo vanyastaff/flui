@@ -12,7 +12,6 @@
 //! A run is reordered in itself: its batches and their instances change places
 //! in the stretch of the arenas the run already holds.
 
-use flui_painting::paint::BlendMode;
 use rustc_hash::FxHashMap;
 
 use super::{Placed, PlacedBoxes};
@@ -49,26 +48,20 @@ pub(super) struct CopyOrder {
 impl CopyOrder {
     /// Brings the copies of a shape in each run of paths of `segment` next to
     /// each other where no batch drawn between them meets the later one, so
-    /// the segment draws the same pixels in fewer draws.
+    /// the segment draws the same pixels in fewer draws. A draw of any mode keeps what lies outside
+    /// its shape, so its box says what it meets.
     pub(super) fn gather(&mut self, segment: &mut DrawSegment) {
         for at in 0..segment.runs.len() {
             let (DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range)) = &segment.runs[at].kind
             else {
                 continue;
             };
+            // Two operations that are each mixed in a pass of its own are no two copies of a draw.
+            if segment.holds_operations_mixed_alone(&segment.runs[at]) {
+                continue;
+            }
             let range = range.clone();
             let batches = &segment.resident_mesh_batches[range.clone()];
-            // A mode that changes pixels its shape leaves uncovered reaches out of
-            // its box. Nothing in the segment is drawn after one: recording it
-            // seals the segment (`DrawBatcher::draw_path`).
-            debug_assert!(
-                batches
-                    .iter()
-                    .rev()
-                    .skip(1)
-                    .all(|batch| batch.pipeline_key.blend_mode() == BlendMode::SrcOver),
-                "BUG: a path is recorded after one of another blend mode in its segment"
-            );
             if self.repeats_apart(batches) && self.group(segment, range.clone()) {
                 self.rewrite(segment, range);
             }
@@ -172,7 +165,7 @@ const fn shape_of(batch: &ResidentMeshBatch) -> (EntryId, Generation) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlendMode, CopyOrder};
+    use super::CopyOrder;
     use crate::{
         device::samples::SingleCoverage,
         record::{
@@ -187,6 +180,7 @@ mod tests {
         shaders::keys::PipelineKey,
         tests::support::Numbers,
     };
+    use flui_painting::paint::BlendMode;
 
     /// One copy of a unit square: which shape it is, the whole pixels
     /// `[x, y, width, height]` it covers and the scissor it is under.

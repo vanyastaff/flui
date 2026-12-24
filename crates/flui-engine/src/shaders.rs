@@ -256,26 +256,26 @@ const PATH_FILL_GRADIENT: ShaderText = assembly![
 
 // Coverage-correct assemblies
 //
-// Every shader whose blend mode is chosen per draw comes in up to four assemblies
+// Every shader whose blend mode is chosen per draw comes in up to three assemblies
 // differing only in the fragment entry point. A device without
-// `wgpu::Features::DUAL_SOURCE_BLENDING` cannot compile the second-source and
-// folded-modes ones at all: naga rejects `@blend_src` without the matching
+// `wgpu::Features::DUAL_SOURCE_BLENDING` cannot compile the
+// weighted one at all: naga rejects `@blend_src` without the matching
 // validator capability. The owning pipeline cache picks between them per
 // device and per blend mode: `PipelineVariants` for the tessellated shape,
 // `GradientPipelines` for the three gradients.
 //
 // The pieces are the same in every assembly and in the same order: the clip
 // block, the `ShadedFragment` contract, the module's own vertex stage and
-// `shadeFragment`, and finally one of the four entry points. The module
+// `shadeFragment`, and finally one of the three entry points. The module
 // supplies `VertexOutput`, `shadeFragment` and `vertexStage`, a plain function
 // that both `vs_main` and `vs_isolation` call (WGSL forbids calling an entry
-// point); the macro supplies `foldedBlendMode`, where the folded-modes entry
+// point); the macro supplies `weightedBlendMode`, where the weighted entry
 // reads the draw's mode: a shape's in the high bits of its batch clip uniform, a gradient's
 // instance flags; `include/coverage.wgsl` and the entry-point files supply
 // everything else.
 
-/// The four assemblies of one coverage-correct shader from the module's own
-/// source, its isolation vertex entry, and the line its folded-modes assembly
+/// The three assemblies of one coverage-correct shader from the module's own
+/// source, its isolation vertex entry, and the line its weighted assembly
 /// reads the draw's mode with.
 ///
 /// A macro rather than hand-written assemblies because the order of the pieces
@@ -289,7 +289,7 @@ macro_rules! coverage_correct_shader {
             @of assembly![CLIP_CARRIED, CLIP_TABLE],
             assembly![COVERAGE, gradient_lookup!(1, 0), wgsl_source!($module)],
             [$vertex],
-            "fn foldedBlendMode(input: VertexOutput) -> u32 { return gradientFoldedMode(input.clip_and_flags.y); }\n"
+            "fn weightedBlendMode(input: VertexOutput) -> u32 { return gradientBlendMode(input.clip_and_flags.y); }\n"
         )
     };
     // A path: the pieces that fill it, which declare its `VertexOutput`, and the module.
@@ -299,7 +299,7 @@ macro_rules! coverage_correct_shader {
             @of CLIP_CARRIED,
             assembly![COVERAGE, $($($fill,)+)? wgsl_source!($module)],
             [$($vertex)?],
-            "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind >> CLIP_MODE_SHIFT; }\n"
+            "fn weightedBlendMode(input: VertexOutput) -> u32 { return clip.kind >> CLIP_MODE_SHIFT; }\n"
         )
     };
     (@isolation $shaded:expr, []) => {
@@ -313,30 +313,23 @@ macro_rules! coverage_correct_shader {
             ShaderText::Piece($vertex),
         ])
     };
-    (@of $clip:expr, $shaded:expr, $vertex:tt, $mode_reader:literal) => {{
-        const TWO_SOURCES: ShaderText = assembly![
-            ShaderText::Piece("enable dual_source_blending;\n"),
-            $clip,
-            $shaded
-        ];
+    (@of $clip:expr, $shaded:expr, $vertex:tt, $mode_reader:literal) => {
         CoverageShaderSources {
             folded: assembly![$clip, $shaded, FRAGMENT_FOLDED],
             isolation: coverage_correct_shader!(@isolation $shaded, $vertex),
-            second_source: assembly![
-                TWO_SOURCES,
-                wgsl_source!("include/fragment_second_source.wgsl")
-            ],
-            folded_modes: assembly![
-                TWO_SOURCES,
+            weighted: assembly![
+                ShaderText::Piece("enable dual_source_blending;\n"),
+                $clip,
+                $shaded,
                 ShaderText::Piece($mode_reader),
-                wgsl_source!("include/fragment_folded_modes.wgsl")
+                wgsl_source!("include/fragment_weighted.wgsl")
             ],
         }
-    }};
+    };
 }
 
 coverage_shaders! {
-    /// Tessellated shape shader — folded, dual-source and isolation assemblies.
+    /// Tessellated shape shader — folded, weighted and isolation assemblies.
     ///
     /// Tessellated geometry has no instances to hang a clip slot on, so its clip
     /// arrives in a per-batch uniform rather than per instance; the clip block is
@@ -347,20 +340,20 @@ coverage_shaders! {
     );
 
     /// Instanced tessellated shape shader for GPU-resident path meshes
-    /// (ADR-0466 §2): folded, dual-source and isolation assemblies.
+    /// (ADR-0466 §2): folded, weighted and isolation assemblies.
     SHAPE_INSTANCED = coverage_correct_shader!(
         [wgsl_source!("path_vertex_color.wgsl"), PATH_FILL_COLOR] "shape_instanced.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 
     /// [`SHAPE_INSTANCED`] in a gradient, for the outlines of [`PATH_TILES_GRADIENT`] in a
-    /// frame that draws its paths from triangles (ADR-0515): folded and dual-source assemblies.
+    /// frame that draws its paths from triangles (ADR-0515): folded and weighted assemblies.
     SHAPE_INSTANCED_GRADIENT = coverage_correct_shader!(
         [wgsl_source!("shape_instanced_gradient.wgsl"), PATH_FILL_GRADIENT] "shape_instanced.wgsl"
     );
 
-    /// A path drawn as tiles at one sample (ADR-0512): folded and dual-source
-    /// assemblies, since the coverage of tiles is always in their colour.
+    /// A path drawn as tiles at one sample (ADR-0512): folded and weighted assemblies. What
+    /// would need its coverage apart on a device with one blend source is drawn from triangles.
     PATH_TILES = coverage_correct_shader!(
         [wgsl_source!("path_tiles_color.wgsl"), PATH_FILL_COLOR] "path_tiles.wgsl"
     );
@@ -370,19 +363,19 @@ coverage_shaders! {
         [wgsl_source!("path_tiles_gradient.wgsl"), PATH_FILL_GRADIENT] "path_tiles.wgsl"
     );
 
-    /// Instanced linear gradient shader — folded, dual-source and isolation assemblies.
+    /// Instanced linear gradient shader — folded, weighted and isolation assemblies.
     LINEAR_GRADIENT = coverage_correct_shader!(
         gradient "gradients/linear.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 
-    /// Instanced radial gradient shader — folded, dual-source and isolation assemblies.
+    /// Instanced radial gradient shader — folded, weighted and isolation assemblies.
     RADIAL_GRADIENT = coverage_correct_shader!(
         gradient "gradients/radial.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 
-    /// Instanced sweep gradient shader — folded, dual-source and isolation assemblies.
+    /// Instanced sweep gradient shader — folded, weighted and isolation assemblies.
     SWEEP_GRADIENT = coverage_correct_shader!(
         gradient "gradients/sweep.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
@@ -688,8 +681,7 @@ mod tests {
             .collect();
         for (name, sources) in COVERAGE_SHADERS {
             shaders.push((format!("{name}.folded"), sources.folded));
-            shaders.push((format!("{name}.second_source"), sources.second_source));
-            shaders.push((format!("{name}.folded_modes"), sources.folded_modes));
+            shaders.push((format!("{name}.weighted"), sources.weighted));
             if let Some(isolation) = sources.isolation {
                 shaders.push((format!("{name}.isolation"), isolation));
             }
@@ -898,12 +890,11 @@ mod tests {
                 Ok(module) => module,
                 Err(error) => panic!("{name} does not parse:\n{}", error.emit_to_string(&text)),
             };
-            let capabilities =
-                if name.ends_with(".second_source") || name.ends_with(".folded_modes") {
-                    Capabilities::DUAL_SOURCE_BLENDING
-                } else {
-                    Capabilities::empty()
-                };
+            let capabilities = if name.ends_with(".weighted") {
+                Capabilities::DUAL_SOURCE_BLENDING
+            } else {
+                Capabilities::empty()
+            };
             let mut validator = Validator::new(ValidationFlags::all(), capabilities);
             if let Err(error) = validator.validate(&module) {
                 panic!(
@@ -937,7 +928,7 @@ mod tests {
         for (name, text) in compiled_texts() {
             // Texts with a second blend source are for pipelines that only a device with
             // `DUAL_SOURCE_BLENDING` builds.
-            if name.ends_with(".second_source") || name.ends_with(".folded_modes") {
+            if name.ends_with(".weighted") {
                 continue;
             }
             let module = wgpu::naga::front::wgsl::parse_str(&text).expect("every text parses");

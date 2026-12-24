@@ -19,7 +19,7 @@
 //! factor pair, not of `Clear`: `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate`,
 //! `DstIn` and `DstAtop` all fail it, while `DstOut`, the other erase-by-alpha
 //! mode — passes, because `(Zero, OneMinusSrcAlpha)` has exactly the absorbing
-//! shape. `crate::pipelines::variants::destination_alpha_scale_for` is the classification
+//! shape. `crate::pipelines::variants::coverage_must_not_fold` is the classification
 //! under test; the exhaustive cross-check that it agrees with
 //! `blend_state_for`'s own factor table lives beside it.
 //!
@@ -51,6 +51,7 @@ use flui_painting::{
 use crate::{
     headless::HeadlessRenderer,
     pipelines::effects::GradientKind,
+    shaders::keys::SourceFactor,
     tests::blend_oracle::{
         CLIP_HEIGHT, CLIP_LEFT, CLIP_RADIUS, CLIP_TOP, CLIP_WIDTH, EdgeSamples, FRINGE_COVERAGE,
         SIDE, assert_pixel, coverage_correct as coverage_correct_for,
@@ -302,20 +303,18 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
     assert!(failures.is_empty(), "coverage modes failed: {failures:?}");
 }
 
-/// The modes a device with a second blend source draws through one folded
-/// pipeline (ADR-0456 §2) read back as the coverage-correct definition at
-/// every sampled coverage, on that device and on one without the feature,
-/// which draws them through a pipeline of their own or isolated: the fold
-/// changes no pixel. `SrcOver` keeps its own pipeline and is read beside
-/// them.
+/// The sixteen modes a device with a second blend source draws in place (ADR-0527 §1) read back
+/// as the coverage-correct definition at every sampled coverage, on that device and on one
+/// without the feature, which draws them through a pipeline of their own or apart.
 ///
-/// A shape takes the folded shape pipeline under the clip's partial
-/// coverage for every folded mode but `Plus`, which no blend factor undoes
-/// the clamp of: it composites through the portable path on both devices.
-/// A gradient of each kind takes the folded gradient pipeline of its kind
-/// for the same modes, so the mode each instance carries in its flags is
-/// read back for all three.
-fn folded_modes_match_the_coverage_correct_definition(
+/// A shape takes the weighted shape pipeline of its mode's source factor under the clip's
+/// partial coverage for every mode but `SrcOver`, which has a pipeline of its own, and `Plus`,
+/// whose clamp no blend factor undoes: it composites through the portable path on both devices.
+/// A gradient of each kind takes the weighted pipeline of its kind for the same modes, so the
+/// mode each instance carries in its flags is read back for all three.
+///
+/// Red-check: take the coverage out of a mode's weight in `fragment_weighted.wgsl`.
+fn every_weighted_mode_matches_the_coverage_correct_definition(
     native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
 ) {
@@ -330,11 +329,12 @@ fn folded_modes_match_the_coverage_correct_definition(
         Some(GradientKind::Radial),
         Some(GradientKind::Sweep),
     ];
-    for mode in crate::shaders::keys::FOLDED_MODES
-        .into_iter()
-        .chain([BlendMode::SrcOver])
+    for mode in flui_painting::testing::EVERY_BLEND_MODE
+        .iter()
+        .copied()
+        .filter(|mode| SourceFactor::of(*mode).is_some())
     {
-        for (device, renderer) in [("folded", native), ("one source", portable)] {
+        for (device, renderer) in [("two sources", native), ("one source", portable)] {
             for (clip, fill) in EdgeClip::ALL
                 .into_iter()
                 .flat_map(|clip| fills.map(|fill| (clip, fill)))
@@ -367,7 +367,7 @@ fn folded_modes_match_the_coverage_correct_definition(
             }
         }
     }
-    assert!(failures.is_empty(), "folded modes failed: {failures:?}");
+    assert!(failures.is_empty(), "weighted modes failed: {failures:?}");
 }
 
 /// `DstOut` is the erase-by-alpha mode one would expect to break alongside
@@ -875,7 +875,7 @@ fn coverage_blend_reads_back_as_specified() {
     let cases: [(&str, CoverageCase); 9] = [
         (
             "folded Porter-Duff modes",
-            folded_modes_match_the_coverage_correct_definition,
+            every_weighted_mode_matches_the_coverage_correct_definition,
         ),
         (
             "translucent destination Porter-Duff",

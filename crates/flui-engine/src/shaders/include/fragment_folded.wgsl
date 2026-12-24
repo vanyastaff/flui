@@ -3,8 +3,8 @@
 //
 // One output channel carries both quantities, so a blend mode's destination
 // factor sees `alpha x coverage` where it should see `alpha`. That is exact
-// only when the factor absorbs the difference (`One`, or `1 - k*srcAlpha`);
-// `pipelines::variants::destination_alpha_scale_for` returns `None` for exactly those
+// only when the factor absorbs the difference (`One`, `1 - srcAlpha` or `1 - src`);
+// `pipelines::variants::coverage_must_not_fold` is false for exactly those
 // modes, and this entry point serves them.
 //
 // Destination-sensitive fractional coverage uses independent isolation planes

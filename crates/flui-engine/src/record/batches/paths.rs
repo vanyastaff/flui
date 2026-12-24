@@ -1112,7 +1112,7 @@ impl DrawBatcher {
         if paint.anti_alias
             && !paint.shares_edges
             && let Some(ink) = TileInk::of(paint)
-            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode)
+            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
             && self.draw_as_tiles(target, state, path, paint, ink, key)
         {
             return;
@@ -1137,7 +1137,7 @@ impl DrawBatcher {
         // Check cache for already-tessellated geometry. Advanced (dst-read)
         // blend modes divert to `DrawItem::AdvancedShape` and stay baked
         // (ADR-0466).
-        if pipeline_key.blend_mode().is_advanced() {
+        if !target.blends.draws_in_place(pipeline_key.blend_mode()) {
             if let Some((positions, cached_indices)) = self.path_cache.get(&key) {
                 let rgba = paint.color.to_rgba_f32_array();
                 let vertices = positions
@@ -1149,7 +1149,7 @@ impl DrawBatcher {
                     vertices,
                     cached_indices,
                     pipeline_key,
-                    Self::classify_tessellated_coverage(paint, state),
+                    Self::classify_tessellated_coverage(paint, state, target.blends),
                 );
                 return;
             }
@@ -1192,14 +1192,15 @@ impl DrawBatcher {
                                 clip: state.active_clip(),
                                 instance_start,
                                 instance_count: 1,
-                                single_coverage: Self::classify_tessellated_coverage(paint, state),
+                                single_coverage: Self::classify_tessellated_coverage(
+                                    paint,
+                                    state,
+                                    target.blends,
+                                ),
                             },
                             state.clip_chain_ref(),
                             None,
                         );
-                        if pipeline_key.blend_mode() != BlendMode::SrcOver {
-                            target.seal();
-                        }
                     }
                     return;
                 }
@@ -1218,7 +1219,7 @@ impl DrawBatcher {
                         vertices,
                         cached_indices,
                         pipeline_key,
-                        Self::classify_tessellated_coverage(paint, state),
+                        Self::classify_tessellated_coverage(paint, state, target.blends),
                     );
                     return;
                 }
@@ -1243,7 +1244,7 @@ impl DrawBatcher {
             vertices.iter().copied(),
             indices,
             pipeline_key,
-            Self::classify_tessellated_coverage(paint, state),
+            Self::classify_tessellated_coverage(paint, state, target.blends),
         );
     }
 
@@ -1334,9 +1335,6 @@ impl DrawBatcher {
             state.clip_chain_ref(),
             None,
         );
-        if pipeline_key.blend_mode() != BlendMode::SrcOver {
-            target.seal();
-        }
         true
     }
 
@@ -1878,6 +1876,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let state = GpuStateStack::new();
         let paint = Paint::fill(Color::RED);
@@ -1929,6 +1928,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let state = GpuStateStack::new();
         let vertices: Vec<Point<f64>> = (0..STRIP)
@@ -1990,6 +1990,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let state = GpuStateStack::new();
         let paint = Paint::fill(Color::RED);
@@ -2062,6 +2063,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let state = GpuStateStack::new();
         // BlendMode::Plus bypasses `try_draw_sdf_line` and goes to `draw_path`,
@@ -2113,6 +2115,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let mut state = GpuStateStack::new();
         state.scale(scale, scale);
@@ -2168,6 +2171,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         batcher.draw_path(&mut target, state, path, paint);
         (
@@ -2254,6 +2258,7 @@ mod tests {
                 order: &mut draw_order,
                 pool: &mut pool,
                 ramps: &mut ramps,
+                blends: crate::shaders::keys::BlendSources::Two,
             };
             batcher.draw_shadow(&mut target, &state, path, Color::BLACK, 4.0);
             (
@@ -2345,6 +2350,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         batcher.draw_shadow(&mut target, &state, &path, Color::BLACK, 4.0);
         assert!(matches!(
@@ -2373,6 +2379,7 @@ mod tests {
             order: &mut draw_order,
             pool: &mut pool,
             ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let state = GpuStateStack::new();
         let mut path = Path::new();
