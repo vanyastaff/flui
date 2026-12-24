@@ -350,16 +350,26 @@ gradient, a rounded clip and text, 1280 by 720 on Direct3D 12, by the first bloc
 | **32 MiB** | **122** | **222** | **154** | **284** |
 | 8 MiB | 87 | 190 | 121 | 254 |
 
+The table is of one build that differs in these two numbers alone. With layouts made as pipelines ask for them
+([ADR-0513](ADR-0513-a-pipeline-is-built-once-a-device-by-whoever-needs-it-first-and-found-in-one-table.md) §1) and what
+naga read of the shaders let go
+([ADR-0519](ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md)),
+the program holds 209 MiB on the UHD and 266 on the RTX.
+
 A window that changes its size asks for its targets anew at every frame. A capture of such frames, from 1280 by 720 to
 1875 by 1077, takes 2.6 ms a frame on the RTX with a first block of 128 or of 32 MiB, and 3.5 ms with one of 8, which
 their four-sample target does not fit in; the UHD takes 8.3 to 8.4 ms with each. So the first block is one that such a
-target fits in, and no larger. wgpu's `MemoryUsage`, which Iced asks for, begins at 8 MiB and stops at 64.
+target fits in, and no larger. The four-sample target of a larger window is past the first block (56 MiB at 2560 by
+1440) and fits the second or the third; its resizing was not timed, nor was any on Vulkan. wgpu's `MemoryUsage`, which
+Iced asks for, begins at 8 MiB and stops at 64.
 
 **Direct3D 12 takes the room of every descriptor** as the device is created: `max_non_sampler_bindings`, a million by
 default, 32 or 64 bytes each. The engine asks for four for each of the 65 536 objects its domain prepares at most
-(`MAX_BOUND_RESOURCES`). wgpu loses the device that runs out of them, so what binds is admitted first: a frame that
-would need more is refused by the domain. The widest group, of an application's program with its images, holds seven
-descriptors and is admitted as two objects.
+(`MAX_BOUND_RESOURCES`). wgpu loses the device that runs out of them, so what a draw binds for itself is admitted first:
+a fill with a shader, a layer's filters and its composite, a card of a 3D scene, a clip mask. A frame that would need
+more is refused by the domain. The widest group, of an application's program with its images, holds seven descriptors
+and is admitted as two objects. The groups kept with a texture (an image, a page of glyphs, a mip level) are as many as
+the textures, whose bytes the ledger bounds.
 
 ### Consequences
 
@@ -436,7 +446,7 @@ descriptors and is admitted as two objects.
   (`texture_cache_refuses_upload_past_hard_limit_without_corrupting_cache`); float images at their
   own size: `a_float_image_is_charged_at_eight_bytes_a_pixel`.
 - What a device takes ahead: `a_device_holds_little_memory_before_a_frame_asks` (both requests, by wgpu's own report) and
-  `a_frame_admits_what_its_shader_fills_bind`. The times and the memory of a process are of a run by hand.
+  `a_frame_admits_what_its_draws_bind`. The times and the memory of a process are of a run by hand.
 - The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
   carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes
   and the overrun reach the capture and the trace).

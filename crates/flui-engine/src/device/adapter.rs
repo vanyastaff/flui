@@ -149,7 +149,8 @@ pub(crate) async fn device_on(
 
 /// How a Direct3D 12 or Vulkan device takes its memory: in blocks, a run of them for each kind.
 /// The first of a run holds 32 MiB, 16 MiB of memory the processor writes or reads, and each after
-/// it twice the one before. What is larger than the next block, a 4K target, has one of its own.
+/// it twice the one before. What is larger than the next block, a 4K target of four samples, has one
+/// of its own.
 ///
 /// wgpu's own choice for speed begins at 128 MiB, which is hundreds of MiB for a window of text. A
 /// first block of 8 MiB saves some 30 MiB more, and costs the frames of a window that is resized

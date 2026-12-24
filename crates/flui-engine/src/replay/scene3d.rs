@@ -253,7 +253,7 @@ impl GpuReplay {
             op.axis_y,
         );
         let _ = self.texture_batch.add(quad_inst);
-        self.flush_texture_batch_premultiplied_with_mode_and_clip(
+        let drawn = self.flush_texture_batch_premultiplied_with_mode_and_clip(
             crate::replay::TextureBatchDraw {
                 mode: BlendMode::SrcOver,
                 target,
@@ -273,7 +273,7 @@ impl GpuReplay {
         {
             self.viewport_bind_group = unclipped_bg;
         }
-        Ok(())
+        drawn
     }
 
     pub(super) fn rasterize_isolated_surface(

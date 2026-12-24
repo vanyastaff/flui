@@ -264,6 +264,7 @@ If wgpu grows one, `Kept::Bytecode` goes and `KeptCode::Driver` serves both back
   | The same with a gradient, a rounded clip and a circle | 196 | 18 | 196 | 16 |
 
   With the file the warm-up is done 0.7 to 0.8 s after the process began.
-- A program the driver has never seen takes 1.9 s to its first frame on the UHD 770 with or without the file: Intel's
-  driver spends 160 to 250 ms in each new root signature, which the warm-up makes one after another
-  ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
+- A program the driver has never seen gains nothing from the file: Intel's driver spends 160 to 250 ms in each new root
+  signature. Its first frame on the UHD 770 takes 1.2 s, where it took 2.5 with every layout made ahead of the first
+  pipeline ([ADR-0513](ADR-0513-a-pipeline-is-built-once-a-device-by-whoever-needs-it-first-and-found-in-one-table.md) §1,
+  [gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
