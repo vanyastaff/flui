@@ -59,6 +59,16 @@ fn squareMiddle(sides: vec4<f32>, radii_x: vec4<f32>, radii_y: vec4<f32>, fringe
     return BoxMiddle(sides + CORNER_DEPTH * reach + fringe, vec4<f32>(0.0));
 }
 
+/// `cuts` made so small that the two of each side leave a part of its `room`. The corners of a pill
+/// meet, and a box the device grid made shorter than its two radii would have them cross, which
+/// folds the middle over itself. The grid moves a side by at most half a pixel, and an arc leaves
+/// its tangent by far less than the fringe there.
+fn fittedCuts(cuts: vec4<f32>, room: vec2<f32>) -> vec4<f32> {
+    let pairs = cuts + cuts.yzwx;
+    let fit = room.xyxy / max(pairs, vec4<f32>(1e-6));
+    return cuts * min(1.0, 0.999 * min(min(fit.x, fit.y), min(fit.z, fit.w)));
+}
+
 /// The scale of a box along each of its axes under the 2x2 map `linear`.
 fn boxScale(linear: vec4<f32>) -> vec2<f32> {
     return max(vec2<f32>(length(linear.xy), length(linear.zw)), vec2<f32>(1e-6));
@@ -97,7 +107,8 @@ fn boxCorner(
     let scale = boxScale(linear);
     let expand = BOX_FRINGE / scale * unit;
 
-    let extent = (size - middle.insets.xy - middle.insets.zw) * scale;
+    let room = max(size - middle.insets.xy - middle.insets.zw, vec2<f32>(0.0));
+    let extent = room * scale;
     let is_divided =
         min(extent.x, extent.y) >= BOX_MIDDLE_SIDE && extent.x * extent.y >= BOX_MIDDLE_AREA;
 
@@ -107,7 +118,8 @@ fn boxCorner(
     if is_divided && part != BOX_PART_OUTSIDE {
         let is_right = corner.x > 0.5;
         let is_low = corner.y > 0.5;
-        let cuts = select(middle.cuts.xy, middle.cuts.wz, is_low);
+        let fitted = fittedCuts(middle.cuts, room);
+        let cuts = select(fitted.xy, fitted.wz, is_low);
         let cut = select(cuts.x, cuts.y, is_right);
         let is_vertical = part == BOX_PART_RING_VERTICAL || part == BOX_PART_MIDDLE_VERTICAL;
         let along = select(vec2<f32>(cut, 0.0), vec2<f32>(0.0, cut), is_vertical);

@@ -149,7 +149,8 @@ impl FramePainter {
     /// enough frames to be admitted ([`Admission`]), outside a mesh surface,
     /// whose subtree records anew each time it is walked. The scissor and SDF
     /// clip it is entered under are not in the key: a recording takes the
-    /// entry's at the splice (ADR-0306 §2).
+    /// entry's at the splice (ADR-0306 §2). One with a stroke that asked how
+    /// its clip cuts pixels is dropped under a clip that cuts them otherwise.
     ///
     /// [`Admission`]: crate::record::cache::Admission
     pub(crate) fn begin_chunk(

@@ -31,9 +31,13 @@ enum Form {
     Radial,
     /// One colour around the middle.
     Sweep,
+    /// Corners that fill the shorter sides.
+    Pill,
+    /// The same under a gradient.
+    LinearPill,
 }
 
-const FORMS: [Form; 11] = [
+const FORMS: [Form; 13] = [
     Form::Sharp,
     Form::Round,
     Form::Uneven,
@@ -45,6 +49,8 @@ const FORMS: [Form; 11] = [
     Form::Linear,
     Form::Radial,
     Form::Sweep,
+    Form::Pill,
+    Form::LinearPill,
 ];
 
 fn draw(painter: &mut FramePainter, form: Form, area: Rect<f64>, is_aliased: bool) {
@@ -69,10 +75,12 @@ fn draw(painter: &mut FramePainter, form: Form, area: Rect<f64>, is_aliased: boo
         Form::Oval => painter.draw_rrect(RRect::from_rect_elliptical(area, 10.0, 5.0), &fill),
         Form::Frame => painter.draw_rrect(RRect::from_rect_circular(inner, 8.0), &line),
         Form::OvalFrame => painter.draw_rrect(RRect::from_rect_elliptical(inner, 8.0, 5.0), &line),
-        Form::Linear => {
+        Form::Pill => painter.draw_rrect(RRect::from_rect_circular(area, 36.0), &fill),
+        Form::Linear | Form::LinearPill => {
+            let radius = if form == Form::Linear { 9.0 } else { 36.0 };
             let end = Offset::new(area.left() + 12.0, area.top());
             let shader = Shader::linear_gradient(start, end, ramp, TileMode::Clamp);
-            painter.draw_rrect(RRect::from_rect_circular(area, 9.0), &shaded(shader));
+            painter.draw_rrect(RRect::from_rect_circular(area, radius), &shaded(shader));
         }
         Form::Radial => {
             let shader = Shader::radial_gradient(start, 14.0, ramp, TileMode::Clamp, None, None);
@@ -107,6 +115,9 @@ fn draw(painter: &mut FramePainter, form: Form, area: Rect<f64>, is_aliased: boo
 enum Place {
     /// On the grid, by whole pixels or by a part of one.
     Upright(f64),
+    /// On the grid, which makes the box 0.8 of a pixel shorter than its height: the corners of a
+    /// pill then reach past each other, over the centres of a row of pixels.
+    Shrunk,
     Turned(f32),
     Skewed,
     /// On the grid, and cut by a scissor through three of its corners.
@@ -117,9 +128,10 @@ enum Place {
     TurnedAndCut,
 }
 
-const PLACES: [Place; 8] = [
+const PLACES: [Place; 9] = [
     Place::Upright(0.0),
     Place::Upright(0.4),
+    Place::Shrunk,
     Place::Turned(0.2),
     Place::Turned(0.785),
     Place::Skewed,
@@ -160,6 +172,12 @@ fn put(painter: &mut FramePainter, form: Form, place: Place, pass: Pass) {
     painter.translate(Offset::new(64.0, 64.0));
     match place {
         Place::Upright(off) => painter.translate(Offset::new(off, off)),
+        Place::Shrunk => {
+            let scale = 35.9 / 36.0;
+            painter.transform(&Matrix4::new(
+                scale, 0.0, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 1.0,
+            ));
+        }
         Place::Turned(turn) => painter.rotate(turn),
         // Its upright sides are a quarter of a pixel apart for each unit of the box, and no
         // pixel's centre lies on its contour, where an aliased edge is a tie.
@@ -177,7 +195,7 @@ fn put(painter: &mut FramePainter, form: Form, place: Place, pass: Pass) {
 /// A box drawn as its ring and its middle has the pixels of one drawn whole, wherever it lies.
 ///
 /// Red-check: begin the middle on the contour in place of 1.5 pixels inside it, draw the middle
-/// of a frame, or keep the octagon of a box its scissor cuts.
+/// of a frame, keep the octagon of a box its scissor cuts, or let `fittedCuts` answer `cuts`.
 #[test]
 fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
     let mut stage = Stage::new((SIDE, SIDE));
@@ -195,7 +213,7 @@ fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
                 let (whole, divided) = (pixels(true), pixels(false));
                 let painted = whole.chunks_exact(4).filter(|pixel| pixel[2] > 0).count();
                 assert!(
-                    painted > 100,
+                    painted > 80,
                     "{form:?} {place:?} {pass:?}: {painted} pixels"
                 );
                 for (at, (got, expected)) in divided.iter().zip(&whole).enumerate() {
@@ -210,13 +228,15 @@ fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
         }
     }
     // The pass that tests depth takes a gradient in any place, and these boxes on the grid.
-    let [upright, any] = [4, PLACES.len()];
+    let [upright, any] = [5, PLACES.len()];
     let expected = [
         (Form::Sharp, upright),
         (Form::Round, upright),
         (Form::Uneven, upright),
         (Form::Frame, upright),
         (Form::Linear, any),
+        (Form::Pill, upright),
+        (Form::LinearPill, any),
     ];
     let expected: Vec<_> = expected
         .into_iter()

@@ -610,6 +610,7 @@ chunk replays it instead of recording again.
   `a_recording_is_kept_until_its_tile_goes_or_moves`). So is a recording with a stroke that took a
   depth step, or none, by how the clip cut pixels (ADR-0481 §1), where the clip it is entered
   under cuts them otherwise (`a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels`).
+  Such a chunk drawn under both kinds of clip in one frame is recorded on every one.
   The epoch is one per font source: a plugin loaded again drops the recordings of its own, and a
   raster panic (ADR-0304 §10) drops every one. The target format is not an input: no recording
   names a pipeline. An admitted capture that is refused starts its key over.
