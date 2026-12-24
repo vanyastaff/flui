@@ -26,6 +26,7 @@ use super::built_of::Artifacts;
 use super::harness_args::HarnessArgs;
 use super::harness_report::Target;
 use super::host_runner;
+use super::instrumented::THROUGH;
 use crate::build::util::cargo::metadata_failed;
 use crate::build::util::environment::rust_host_triple;
 use crate::error::{CliError, CliResult, ResultExt};
@@ -323,7 +324,7 @@ impl Start {
     /// Without what had this program stand in for the test program: a cargo that a test starts has
     /// the runner and the search path this process was given.
     fn without_the_stand_in(mut self, host: &str, found_in: Option<&Path>) -> Self {
-        for variable in [COLLECT_VARIABLE, &host_runner::variable(host)] {
+        for variable in [COLLECT_VARIABLE, THROUGH, &host_runner::variable(host)] {
             self.variables.remove(variable);
         }
         let path = self

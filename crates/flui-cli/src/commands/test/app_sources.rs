@@ -9,12 +9,15 @@ use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
 use cargo_platform::{Cfg, CfgExpr};
+use quote::ToTokens as _;
 use syn::visit::{self, Visit};
 
 /// The sources of an app's crates.
 #[derive(Debug, Default)]
 pub(super) struct AppSources {
     files: BTreeMap<PathBuf, (Of, ForTests)>,
+    /// The files that were read, each with the directory its modules are in.
+    followed: BTreeMap<(PathBuf, PathBuf), Option<Of>>,
 }
 
 /// What is known of the declaration of a file; of several the last here holds.
@@ -64,10 +67,13 @@ impl AppSources {
     fn follow(&mut self, source: Source, read: &impl Fn(&Path) -> Option<String>) {
         let mut waiting = vec![source];
         while let Some(source) = waiting.pop() {
-            let known = self.files.get(&source.file).map(|(of, _)| *of);
-            if known.is_some_and(|known| known >= source.of) {
+            // Where two crates share a file, each may look for its modules in a place of its own.
+            let followed = (source.file.clone(), source.modules.clone());
+            let followed = self.followed.entry(followed).or_insert(None);
+            if *followed >= Some(source.of) {
                 continue;
             }
+            *followed = Some(source.of);
             let Some(text) = read(&source.file) else {
                 continue;
             };
@@ -83,7 +89,10 @@ impl AppSources {
                 Of::App | Of::Unseen => ForTests::Lines(search.lines),
             };
             waiting.append(&mut search.declared);
-            self.files.insert(source.file, (source.of, for_tests));
+            let known = self.files.get(&source.file).map(|(of, _)| *of);
+            if known < Some(source.of) {
+                self.files.insert(source.file, (source.of, for_tests));
+            }
         }
     }
 
@@ -168,7 +177,7 @@ impl Search {
     fn declare(&mut self, module: &syn::ItemMod) {
         let of = self.of;
         for attribute in &module.attrs {
-            paths_of(&attribute.meta, &mut |path| {
+            paths_of(&attribute.meta, of, &mut |path, of| {
                 let file = joined(&self.beside, path);
                 self.declared.push(Source::first(&file, of));
             });
@@ -200,7 +209,7 @@ impl<'ast> Visit<'ast> for Search {
         }
         let mut within = self.modules.join(name_of(module));
         for attribute in &module.attrs {
-            paths_of(&attribute.meta, &mut |path| {
+            paths_of(&attribute.meta, self.of, &mut |path, _| {
                 within = joined(&self.beside, path);
             });
         }
@@ -249,17 +258,25 @@ impl<'ast> Visit<'ast> for Search {
 /// The attributes of a statement that is `expression`.
 fn attributes_of_expression(expression: &syn::Expr) -> &[syn::Attribute] {
     match expression {
+        // They are those of what is most to the left.
         syn::Expr::Assign(expression) => attributes_of_expression(&expression.left),
+        syn::Expr::Binary(expression) => attributes_of_expression(&expression.left),
+        syn::Expr::Cast(expression) => attributes_of_expression(&expression.expr),
+        syn::Expr::Await(expression) => &expression.attrs,
         syn::Expr::Block(expression) => &expression.attrs,
         syn::Expr::Call(expression) => &expression.attrs,
+        syn::Expr::Field(expression) => &expression.attrs,
         syn::Expr::ForLoop(expression) => &expression.attrs,
         syn::Expr::If(expression) => &expression.attrs,
+        syn::Expr::Index(expression) => &expression.attrs,
         syn::Expr::Loop(expression) => &expression.attrs,
         syn::Expr::Macro(expression) => &expression.attrs,
         syn::Expr::Match(expression) => &expression.attrs,
         syn::Expr::MethodCall(expression) => &expression.attrs,
+        syn::Expr::Path(expression) => &expression.attrs,
         syn::Expr::Return(expression) => &expression.attrs,
         syn::Expr::Try(expression) => &expression.attrs,
+        syn::Expr::Unary(expression) => &expression.attrs,
         syn::Expr::Unsafe(expression) => &expression.attrs,
         syn::Expr::While(expression) => &expression.attrs,
         _ => &[],
@@ -291,17 +308,19 @@ fn is_left_out(attribute: &syn::Attribute) -> bool {
             return false;
         };
         let condition = list.tokens.to_string();
-        return condition
-            .trim_end_matches([',', ' '])
-            .parse::<CfgExpr>()
-            .is_ok_and(|condition| needs_tests(&condition));
+        return is_of_tests(condition.trim_end_matches([',', ' ']));
     }
     path.segments
         .last()
         .is_some_and(|last| last.ident == "test")
 }
 
-/// Whether `condition` holds in a build of the tests alone.
+/// Whether `condition`, that of a `cfg`, holds in a build of the tests alone.
+fn is_of_tests(condition: &str) -> bool {
+    let condition = condition.parse::<CfgExpr>();
+    condition.is_ok_and(|condition| needs_tests(&condition))
+}
+
 fn needs_tests(condition: &CfgExpr) -> bool {
     match condition {
         CfgExpr::Value(Cfg::Name(name)) => name.name == "test",
@@ -313,9 +332,10 @@ fn needs_tests(condition: &CfgExpr) -> bool {
     }
 }
 
-/// Hands `each` the paths `attribute` names a module's file by: that of `#[path = "…"]`, and those a
-/// `#[cfg_attr(…, path = "…")]` names on one system or another.
-fn paths_of(attribute: &syn::Meta, each: &mut impl FnMut(&Path)) {
+/// Hands `each` the paths `attribute` names a module's file by, with what the declaration is then
+/// of, where the module is `of`: that of `#[path = "…"]`, and those a `#[cfg_attr(…, path = "…")]`
+/// names on one system or another, or in a build of the tests.
+fn paths_of(attribute: &syn::Meta, of: Of, each: &mut impl FnMut(&Path, Of)) {
     match attribute {
         syn::Meta::NameValue(named) if named.path.is_ident("path") => {
             if let syn::Expr::Lit(syn::ExprLit {
@@ -323,15 +343,20 @@ fn paths_of(attribute: &syn::Meta, each: &mut impl FnMut(&Path)) {
                 ..
             }) = &named.value
             {
-                each(Path::new(&path.value()));
+                each(Path::new(&path.value()), of);
             }
         }
         syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
             let parts = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
             let parts = list.parse_args_with(parts).unwrap_or_default();
-            // The first is the condition.
-            for attribute in parts.iter().skip(1) {
-                paths_of(attribute, each);
+            let mut parts = parts.iter();
+            let condition = parts.next().map(|part| part.to_token_stream().to_string());
+            let of = match condition {
+                Some(condition) if is_of_tests(&condition) => Of::Tests,
+                _ => of,
+            };
+            for attribute in parts {
+                paths_of(attribute, of, each);
             }
         }
         _ => {}
@@ -357,11 +382,12 @@ fn joined(directory: &Path, path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// Of a crate that starts in `src/lib.rs` and is made of `files`.
+    /// Of `files`, where a crate starts in `src/lib.rs`, and one in `src/bin/tool.rs`.
     fn of(files: &[(&str, &str)]) -> AppSources {
+        let is_first = |file: &str| ["src/bin/tool.rs", "src/lib.rs"].contains(&file);
         let sources = files
             .iter()
-            .map(|(file, _)| (PathBuf::from(file), *file == "src/lib.rs"));
+            .map(|(file, _)| (PathBuf::from(file), is_first(file)));
         AppSources::of(&sources.collect(), |asked| {
             let mut files = files.iter();
             let (_, text) = files.find(|(file, _)| Path::new(file) == asked)?;
@@ -394,6 +420,10 @@ mod tests {
             (
                 "fn a() {\n    #[cfg(test)]\n    b();\n    #[cfg(test)]\n    c!();\n    #[cfg(test)]\n    d.e();\n    f();\n}",
                 &[2, 3, 4, 5, 6, 7],
+            ),
+            (
+                "fn a() {\n    #[cfg(test)]\n    b = 1;\n    #[cfg(test)]\n    self.c += 1;\n    #[cfg(test)]\n    d[0] = 1;\n    #[cfg(test)]\n    *e = 1;\n    f = 1;\n}",
+                &[2, 3, 4, 5, 6, 7, 8, 9],
             ),
             (
                 "fn a() {\n    match b {\n        #[cfg(test)]\n        0 => {}\n        _ => {}\n    }\n}",
@@ -480,6 +510,17 @@ mod tests {
                 ],
                 &["src/tests.rs"],
             ),
+            (
+                &[
+                    (
+                        "src/lib.rs",
+                        "#[cfg_attr(test, path = \"fake.rs\")]\nmod clock;",
+                    ),
+                    ("src/clock.rs", CODE),
+                    ("src/fake.rs", CODE),
+                ],
+                &["src/fake.rs"],
+            ),
             // A module within a file has a directory of its own.
             (
                 &[
@@ -504,6 +545,16 @@ mod tests {
                     ("src/b.rs", CODE),
                 ],
                 &[],
+            ),
+            // Each of two crates looks for the modules of a file they share in its own place.
+            (
+                &[
+                    ("src/bin/tool.rs", "#[path = \"../shared.rs\"]\nmod shared;"),
+                    ("src/lib.rs", "mod shared;"),
+                    ("src/shared.rs", ITS),
+                    ("src/shared/tests.rs", CODE),
+                ],
+                &["src/shared/tests.rs"],
             ),
             // No declaration of it is seen.
             (

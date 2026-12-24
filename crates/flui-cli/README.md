@@ -675,7 +675,8 @@ the root of the workspace; `--coverage=FILE` writes it elsewhere.
 - The packages of the workspace are built to count, beside their ordinary build. What they depend
   on, FLUI included, is not built again, and is not in the report. Until the next build the
   project's program in `target/debug` is the one that counts: started by hand, it writes a
-  `.profraw` file where it runs.
+  `.profraw` file where it runs. A profile's `lto` is off for the run, so where `--release` sets
+  one, what the packages depend on is built for it once.
 - A file that no test comes near is in the report with none of its lines run.
 - What a program that a test starts runs is counted, where the program is the project's.
 - Code for tests alone is left out: what is under `#[cfg(test)]` or `#[test]`, the modules declared

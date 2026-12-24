@@ -99,7 +99,9 @@ fn a_program_a_test_starts() {
 
 #[test]
 fn a_cargo_a_test_starts_is_as_the_users() {
-    assert_eq!(std::env::var_os("RUSTC_WORKSPACE_WRAPPER"), None);
+    for name in ["RUSTC_WORKSPACE_WRAPPER", "FLUI_COUNTING_THROUGH"] {
+        assert_eq!(std::env::var_os(name), None, "{name}");
+    }
 }
 "#;
 
@@ -133,7 +135,7 @@ fn app(more: &[(&str, &str)]) -> (TempDir, TempDir) {
     ]);
     let manifest = format!(
         "{}\n[dependencies]\ndep = {{ path = {} }}\nshapes = {{ path = \"shapes\" }}\n\
-         stock = {{ path = \"stock\" }}\n\n[workspace]\ndefault-members = [\".\", \"shapes\"]\n",
+         stock = {{ path = \"stock\" }}\n\n[workspace]\ndefault-members = [\".\", \"shapes\"]\n\n[profile.release]\nlto = \"fat\"\n",
         package_of("app"),
         json!(dep.path())
     );
@@ -229,9 +231,12 @@ fn counted_are_the_lines_of_the_app_alone() {
     assert_eq!(at_zero(&report), zero);
 
     // The tests in `tests/` run the same lines, and a linker takes no module they do not refer to.
-    let integration = run(app.path(), &["--coverage", "--integration"]);
+    // Nor is there an object to take where the whole program is optimized at its link.
     missing.remove("shapes/src/lib.rs");
-    assert_eq!(missed(&integration), missing);
+    let args = ["--coverage", "--integration", "--release"];
+    for args in [&args[..2], &args] {
+        assert_eq!(missed(&run(app.path(), args)), missing, "{args:?}");
+    }
 
     // The counts themselves are gone, wherever they were written.
     let beside = report.parent().expect("its directory");

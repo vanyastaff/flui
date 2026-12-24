@@ -13,6 +13,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use sha2::{Digest as _, Sha256};
+
+use crate::build::util::cargo::argument_file;
 use crate::build::util::cargo_config;
 use crate::proc::run_in_place;
 use crate::runner::CargoCommand;
@@ -22,7 +25,7 @@ const STAND_IN: &str = "flui-counting-rustc";
 
 /// The variable that names the wrapper the project configures itself, which the compiler is still
 /// started through.
-const THROUGH: &str = "FLUI_COUNTING_THROUGH";
+pub(super) const THROUGH: &str = "FLUI_COUNTING_THROUGH";
 
 /// The variables cargo takes the wrapper of the workspace's compiler from, the first one first.
 const WRAPPER: [&str; 2] = [
@@ -43,22 +46,27 @@ pub(super) struct StandIn {
 }
 
 impl StandIn {
-    /// For a cargo that runs in `directory`. The link to this program is made in `beside`, and stays
-    /// there: cargo builds anew what another compiler built.
+    /// For a cargo that runs in `directory`. The link to this program is made under `beside`, and
+    /// stays there. Cargo knows a compiler by its path, so what this program and the project's
+    /// wrapper are is in it: another of either builds the project's crates anew.
     ///
     /// # Errors
     ///
     /// When the link cannot be made, or its path is not Unicode.
     pub(super) fn try_new(directory: &Path, beside: &Path) -> io::Result<Self> {
-        let link = beside.join(format!("{STAND_IN}{}", std::env::consts::EXE_SUFFIX));
-        place(&std::env::current_exe()?, &link)?;
+        let files = cargo_config::files(directory, cargo_config::cargo_home(directory));
+        let through = configured(|name| std::env::var_os(name), directory, &files);
+        let this = std::env::current_exe()?;
+        let link = beside
+            .join(identity(&this, through.as_deref())?)
+            .join(format!("{STAND_IN}{}", std::env::consts::EXE_SUFFIX));
+        place(&this, &link)?;
         let link = link
             .to_str()
             .ok_or_else(|| io::Error::other(format!("{} is not Unicode", link.display())))?;
-        let files = cargo_config::files(directory, cargo_config::cargo_home(directory));
         Ok(Self {
             configuration: format!("build.rustc-workspace-wrapper={}", toml::Value::from(link)),
-            through: configured(|name| std::env::var_os(name), directory, &files),
+            through,
         })
     }
 
@@ -66,6 +74,13 @@ impl StandIn {
     /// build script is no test, and of the lines a documentation example runs only some would be
     /// told, since rustdoc compiles the example, and what it takes in of the library, without them.
     pub(super) fn compiles_for(&self, cargo: CargoCommand) -> CargoCommand {
+        // A library compiled for a link that optimizes it holds no object to read its lines from.
+        let cargo = ["dev", "test", "release"]
+            .into_iter()
+            .fold(cargo, |cargo, profile| {
+                let configuration = format!("profile.{profile}.lto=false");
+                cargo.arg("--config").arg(configuration)
+            });
         let cargo = cargo
             .arg("--config")
             .arg(self.configuration.as_str())
@@ -74,18 +89,39 @@ impl StandIn {
             .env(COUNTS, if cfg!(windows) { "NUL" } else { "/dev/null" });
         match &self.through {
             Some(wrapper) => cargo.env(THROUGH, wrapper),
-            None => cargo,
+            None => cargo.without_env(THROUGH),
         }
     }
 }
 
-/// Makes `link` a link to `this` program where it is not. It is replaced whole, since another run may
-/// be using it.
+/// A name for `this` program as it is now, which goes on through `through`.
+fn identity(this: &Path, through: Option<&OsStr>) -> io::Result<String> {
+    let file = std::fs::metadata(this)?;
+    let written = file.modified()?.duration_since(std::time::UNIX_EPOCH);
+    let written = written.unwrap_or_default().as_nanos();
+    let mut hasher = Sha256::new();
+    hasher.update(file.len().to_le_bytes());
+    hasher.update(written.to_le_bytes());
+    for name in [Some(this.as_os_str()), through] {
+        hasher.update([u8::from(name.is_some())]);
+        hasher.update(name.unwrap_or_default().as_encoded_bytes());
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Makes `link` a link to `this` program where there is none. Another run may do so at the same time,
+/// and one may be using it.
 fn place(this: &Path, link: &Path) -> io::Result<()> {
-    if is_link_to(this, link) {
+    if link.exists() {
         return Ok(());
     }
     let beside = link.parent().unwrap_or(Path::new(""));
+    std::fs::create_dir_all(beside)?;
     let made_in = tempfile::Builder::new()
         .prefix("link-")
         .tempdir_in(beside)?;
@@ -95,22 +131,10 @@ fn place(this: &Path, link: &Path) -> io::Result<()> {
     // A user of Windows may make no symbolic link, and a hard one leads to no other volume.
     #[cfg(not(unix))]
     std::fs::hard_link(this, &made).or_else(|_| std::fs::copy(this, &made).map(drop))?;
-    std::fs::rename(made, link)
-}
-
-#[cfg(unix)]
-fn is_link_to(this: &Path, link: &Path) -> bool {
-    std::fs::read_link(link).is_ok_and(|named| named == this)
-}
-
-/// A copy keeps the time of what it is of.
-#[cfg(not(unix))]
-fn is_link_to(this: &Path, link: &Path) -> bool {
-    let of = |file: &Path| {
-        let of = std::fs::metadata(file).ok()?;
-        Some((of.len(), of.modified().ok()?))
-    };
-    of(link).is_some_and(|link| of(this) == Some(link))
+    match std::fs::rename(made, link) {
+        Err(_) if link.exists() => Ok(()),
+        placed => placed,
+    }
 }
 
 /// The wrapper the project's cargo configuration names for its workspace's compiler, for a cargo
@@ -172,22 +196,29 @@ pub(crate) fn stand_in_for_the_compiler() {
     // Cargo hands a build script the wrapper too: what the script compiles, for another system it
     // may be, is not the app. This variable is set for build scripts alone.
     let is_for_a_build_script = std::env::var_os("CARGO_CFG_TARGET_ARCH").is_some();
-    if !is_for_a_build_script && is_of_the_app(&arguments) {
+    if !is_for_a_build_script && is_of_the_app(&arguments, Path::new("")) {
         command.args(["-C", "instrument-coverage"]);
     }
     run_in_place(command)
 }
 
-/// Whether the compiler, started with `arguments`, compiles a crate that runs with the app or its
-/// tests: a build script and a procedural macro run while cargo builds, and with no crate named the
-/// compiler is asked about itself.
-fn is_of_the_app(arguments: &[OsString]) -> bool {
-    let of = |option: &str| {
+/// Whether the compiler, started in `directory` with `arguments`, compiles a crate that runs with
+/// the app or its tests: a build script and a procedural macro run while cargo builds, and with no
+/// crate named the compiler is asked about itself.
+fn is_of_the_app(arguments: &[OsString], directory: &Path) -> bool {
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .flat_map(|argument| match argument_file(&argument, directory) {
+            Some(Ok(arguments)) => arguments,
+            _ => vec![argument],
+        })
+        .collect();
+    let of = |option: &'static str| {
         let after = arguments.iter().zip(arguments.iter().skip(1));
-        let option = OsString::from(option);
-        after.filter_map(move |(name, value)| (*name == option).then_some(value.as_os_str()))
+        after.filter_map(move |(name, value)| (name == option).then_some(value.as_str()))
     };
-    let Some(name) = of("--crate-name").next().and_then(OsStr::to_str) else {
+    let Some(name) = of("--crate-name").next() else {
         return false;
     };
     // Cargo asks what the compiler's target is with a crate of this name.
@@ -201,6 +232,8 @@ mod tests {
 
     #[test]
     fn a_crate_that_runs_while_cargo_builds_counts_nothing() {
+        let directory = tempfile::tempdir().expect("a scratch directory");
+        let directory = directory.path();
         for (arguments, expected) in [
             (
                 "--crate-name app --edition=2024 src/lib.rs --crate-type lib",
@@ -226,8 +259,11 @@ mod tests {
             ),
             ("-vV", false),
         ] {
-            let arguments: Vec<OsString> = arguments.split(' ').map(OsString::from).collect();
-            assert_eq!(is_of_the_app(&arguments), expected, "{arguments:?}");
+            let given: Vec<OsString> = arguments.split(' ').map(OsString::from).collect();
+            assert_eq!(is_of_the_app(&given, directory), expected, "{arguments}");
+            // As cargo gives them where they are too long for a command line.
+            std::fs::write(directory.join("given"), arguments.replace(' ', "\n")).expect("a file");
+            assert_eq!(is_of_the_app(&["@given".into()], directory), expected);
         }
     }
 
@@ -266,23 +302,29 @@ mod tests {
         assert_eq!(of(&set(WRAPPER[0], "./wrap"), &files), Some(in_here));
     }
 
-    /// A link that leads elsewhere, as an earlier `flui` left it, is made anew; one in place stays.
+    /// Cargo keeps what one compiler built from another's, and tells them apart by their paths.
     #[test]
-    fn the_link_leads_to_this_program() {
+    fn a_link_is_of_one_program_and_one_wrapper() {
         let root = tempfile::tempdir().expect("a scratch directory");
-        let program = |name: &str| {
-            let program = root.path().join(name);
-            std::fs::write(&program, name).expect("a file");
-            program
+        let this = root.path().join("flui");
+        std::fs::write(&this, "one").expect("a file");
+        let name = |through: Option<&str>| {
+            identity(&this, through.map(OsStr::new)).expect("the file is there")
         };
-        let (earlier, this) = (program("earlier"), program("this one"));
-        let link = root.path().join("link");
-        for of in [&earlier, &this, &this] {
-            place(of, &link).expect("a link");
-            let read = std::fs::read(&link).expect("it leads to a file");
-            assert_eq!(read, std::fs::read(of).expect("the file"));
+        let (plain, wrapped) = (name(None), name(Some("wrap")));
+        assert_eq!(name(None), plain);
+        assert_ne!(plain, wrapped);
+        assert_ne!(name(Some("")), plain);
+        let link = root.path().join(&plain).join("link");
+        for _ in 0..2 {
+            place(&this, &link).expect("a link");
+            assert_eq!(std::fs::read(&link).expect("it leads to the file"), b"one");
         }
-        let left = std::fs::read_dir(root.path()).expect("a directory").count();
-        assert_eq!(left, 3, "nothing is left beside the link");
+        let beside = link.parent().expect("its directory");
+        let made = std::fs::read_dir(beside).expect("a directory").count();
+        assert_eq!(made, 1, "nothing is left beside the link");
+
+        std::fs::write(&this, "another").expect("a file");
+        assert_ne!(name(None), plain);
     }
 }

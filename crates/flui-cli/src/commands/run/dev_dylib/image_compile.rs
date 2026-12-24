@@ -36,6 +36,7 @@ use flui_protocol::overlay::Diagnostics;
 use serde::{Deserialize, Serialize};
 
 use super::IMAGE_CFG;
+use crate::build::util::cargo::argument_file;
 use crate::build::util::cargo_messages;
 
 /// The variable that makes `flui` cargo's rustc wrapper, naming the file the image's compile is
@@ -112,11 +113,8 @@ impl Recorded {
             .iter()
             .map(|arg| {
                 let arg = arg.to_str()?;
-                match arg.strip_prefix('@') {
-                    Some(file) => {
-                        let text = std::fs::read_to_string(cwd.join(file)).ok()?;
-                        Some(Argument::File(text.lines().map(str::to_owned).collect()))
-                    }
+                match argument_file(arg, &cwd) {
+                    Some(args) => Some(Argument::File(args.ok()?)),
                     None => Some(Argument::Plain(arg.to_owned())),
                 }
             })
