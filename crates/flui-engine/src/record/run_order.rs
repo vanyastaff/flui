@@ -134,6 +134,9 @@ pub(crate) struct RunOrder {
     /// Leaves [`Self::uncut_held_draws`] out.
     #[cfg(test)]
     pub(crate) keeps_every_slot: bool,
+    /// Leaves [`Self::share_scissors`] out.
+    #[cfg(test)]
+    pub(crate) keeps_every_scissor: bool,
 }
 
 impl RunOrder {
@@ -239,6 +242,16 @@ impl RunOrder {
     /// ([`copies`]), after [`Self::join`] has brought the runs together.
     pub(crate) fn gather_copies(&mut self, segment: &mut DrawSegment) {
         self.copies.gather(segment);
+    }
+
+    /// Has neighbours of `segment` share a scissor where it cuts neither
+    /// ([`DrawSegment::share_scissors`]).
+    pub(crate) fn share_scissors(&mut self, segment: &mut DrawSegment) {
+        #[cfg(test)]
+        if self.keeps_every_scissor {
+            return;
+        }
+        segment.share_scissors(&mut self.drawn);
     }
 
     /// Frees the scratch.

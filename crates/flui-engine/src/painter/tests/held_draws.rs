@@ -267,6 +267,115 @@ fn a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip() {
     }
 }
 
+/// Frames of draws of every kind at random, each few under a clip of their own, have the same
+/// pixels whether neighbours share a scissor or not, and fewer calls where they do.
+///
+/// Red-check: have `SharedScissor::with` take the scissor around two of which one cuts its draw,
+/// and draws show past their clips.
+#[test]
+fn draws_that_share_a_scissor_look_as_under_their_own() {
+    let mut stage = Stage::new(SIZE);
+    let contents = Contents::new(&mut stage);
+    let (mut own_calls, mut shared_calls) = (0, 0);
+    for seed in 1..=60 {
+        let mut frame = |keeps: bool| {
+            let mut random = Numbers::new(seed);
+            // One kind a frame at times, so that long rows of it lie together.
+            let only = (random.below(3) != 0).then(|| random.below(KINDS));
+            stage
+                .frame(|painter| {
+                    painter.segment_pool.keep_every_scissor(keeps);
+                    for _ in 0..14 {
+                        let mut place = |bound: u32| f64::from(random.below(bound * 2)) / 2.0;
+                        let clip = Rect::from_xywh(
+                            place(130),
+                            place(90),
+                            9.0 + place(50),
+                            9.0 + place(40),
+                        );
+                        painter.save();
+                        match random.below(4) {
+                            0 => {}
+                            1 => painter.clip_rect(clip, Clip::HardEdge),
+                            2 => painter.clip_rect(clip, Clip::AntiAlias),
+                            _ => painter
+                                .clip_rrect(RRect::from_rect_circular(clip, 8.0), Clip::AntiAlias),
+                        }
+                        for _ in 0..=random.below(2) {
+                            let kind = only.unwrap_or_else(|| random.below(KINDS));
+                            let grown = [-2.0, 0.0, 0.0, 4.0][random.below(4) as usize];
+                            let alpha = [255, 140][random.below(2) as usize];
+                            let color = Color::rgba(random.below(256) as u8, 90, 200, alpha);
+                            draw(painter, kind, clip.inflate(grown, grown), color, &contents);
+                        }
+                        painter.restore();
+                    }
+                })
+                .expect("the frame renders")
+        };
+        let (own, shared) = (frame(true), frame(false));
+        let differs = own
+            .pixels
+            .iter()
+            .zip(&shared.pixels)
+            .position(|(a, b)| a != b);
+        let at = differs.map(|at| (at / 4 % SIZE.0 as usize, at / 4 / SIZE.0 as usize));
+        assert_eq!(at, None, "seed {seed}: the first pixel that differs");
+        assert!(shared.work.draws <= own.work.draws, "seed {seed}");
+        own_calls += own.work.draws;
+        shared_calls += shared.work.draws;
+    }
+    assert!(
+        shared_calls < own_calls,
+        "{shared_calls} calls where {own_calls} were"
+    );
+}
+
+/// Pictures, pictures' frames, gradients and names that each fill a rounded clip of their own
+/// take the calls of ones under no clip.
+///
+/// Red-check: leave `DrawSegment::share_scissors` out, and each takes a call of its own.
+#[test]
+fn draws_that_fill_a_clip_each_take_one_call() {
+    let mut stage = Stage::new(SIZE);
+    let contents = Contents::new(&mut stage);
+    for kind in [0, 1, 2, 3, 4, 5, 8, 9, 10, 13, 17] {
+        let mut calls = |clipped: bool| {
+            let rendered = stage
+                .frame(|painter| {
+                    for at in 0..12 {
+                        let (column, row) = (f64::from(at % 4), f64::from(at / 4));
+                        let area =
+                            Rect::from_xywh(column * 40.0 + 2.0, row * 40.0 + 2.0, 36.0, 36.0);
+                        painter.save();
+                        if clipped {
+                            painter
+                                .clip_rrect(RRect::from_rect_circular(area, 18.0), Clip::AntiAlias);
+                        }
+                        // The ink of a stroke or a shape's soft edge lies within the clip too.
+                        let held = area.inflate(-3.0, -3.0);
+                        let drawn = if kind == 13 { area } else { held };
+                        draw(
+                            painter,
+                            kind,
+                            drawn,
+                            Color::rgba(200, 40, 90, 140),
+                            &contents,
+                        );
+                        painter.restore();
+                    }
+                })
+                .expect("the frame renders");
+            rendered.work.draws
+        };
+        let (free, clipped) = (calls(false), calls(true));
+        assert!(
+            clipped <= free + 1,
+            "kind {kind}: {clipped} calls under clips, {free} under none"
+        );
+    }
+}
+
 /// Of a run its clip cuts, the draws that the clip holds name no slot, one that passes the
 /// clip's sides between its corners among them: its scissor cuts it there.
 ///

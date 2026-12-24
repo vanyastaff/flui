@@ -351,8 +351,8 @@ fn rows_of_mixed_content_draw_each_kind_once() {
 /// Rows of a shadow, a card, a circle and a gradient on a page draw each kind
 /// once, in no clip and in the viewport of a list, which cuts every one of them:
 /// the scissor is the draws' own and keeps no run of them apart. Where each row
-/// has a clip of its own, the kinds whose instances hold no scissor take a call
-/// a row, and the cards and the page still one.
+/// has a clip of its own, a shadow that reaches past it takes a call a row, and the other kinds
+/// and the page still one.
 ///
 /// Red-check: with runs joined under one clip chain alone (`cut_alike`), the
 /// clipped rows take a call a kind and row.
@@ -411,7 +411,7 @@ fn rows_under_a_viewport_clip_draw_each_kind_once() {
         (Clipped::Nothing, 6, 5),
         (Clipped::List, 2, 5),
         (Clipped::List, 6, 5),
-        (Clipped::EachRow, 6, 2 + 3 * 6),
+        (Clipped::EachRow, 6, 4 + 6),
     ] {
         assert_eq!(
             calls(clipped, rows),

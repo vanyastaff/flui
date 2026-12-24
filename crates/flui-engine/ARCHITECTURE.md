@@ -749,6 +749,11 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`ClipSlot::middle`) reads nothing of it (`a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip`,
   `a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip`,
   `the_middle_of_a_shape_holds_whole_pixels_and_most_of_it`).
+- **A scissor that cuts nothing is no state of its own.** Once a segment's runs are joined, neighbours of a kind take one
+  scissor where each keeps the pixels its own left it (`DrawSegment::share_scissors`,
+  [ADR-0510](../../docs/adr/ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md) §5), so pictures in
+  a circle each are one call (`draws_that_fill_a_clip_each_take_one_call`,
+  `draws_that_share_a_scissor_look_as_under_their_own`).
 - **Hard clips of one transform that share a side share no pixel and leave none out,** at any angle,
   wherever they stand, and where a scissor holds one of them and a slot the other (`held_pixels`,
   `hard_sides`, `hard_clips_side_by_side_draw_each_pixel_once`,
