@@ -87,7 +87,7 @@ pub(crate) fn execute(
         &json!({
             "name": project_name.as_str(),
             "template": template.to_string(),
-            "path": project_dir,
+            "path": ui::path(project_dir),
         }),
     );
 
@@ -146,7 +146,7 @@ pub(crate) fn execute(
     ui::emit(
         "create.done",
         &json!({
-            "path": project_dir,
+            "path": ui::path(project_dir),
             "template": template.to_string(),
             "git": git_initialized,
             "check": check,
@@ -207,7 +207,7 @@ fn report_dry_run(
         &json!({
             "name": name.as_str(),
             "template": template.to_string(),
-            "path": dir,
+            "path": ui::path(dir),
         }),
     );
 
@@ -221,7 +221,7 @@ fn report_dry_run(
     ui::emit(
         "create.done",
         &json!({
-            "path": dir,
+            "path": ui::path(dir),
             "template": template.to_string(),
             "git": false,
             "check": "skipped",
@@ -244,7 +244,7 @@ fn emit_created_file(file: &PlannedFile) {
     ui::emit(
         "create.file",
         &json!({
-            "path": file.path,
+            "path": ui::path(&file.path),
             "bytes": file.contents.len(),
         }),
     );

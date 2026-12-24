@@ -17,10 +17,18 @@ use crate::dialog::{FileDialogCapability, MessageBoxCapability};
 use crate::grant::GrantCapability;
 use crate::jump_list::JumpListCapability;
 use crate::os::OsCapability;
+use crate::secrets::SecretCapability;
 use crate::share::ShareCapability;
 use crate::shortcuts::GlobalShortcutCapability;
 use crate::taskbar::TaskbarCapability;
 use crate::user_dirs::UserDirCapability;
+
+/// What a service that finds the application's things by its id answers one
+/// that has none.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub(crate) const NO_APP_ID: UnsupportedReason = UnsupportedReason::NotDeclared {
+    what: "the application id ([app] id in flui.toml)",
+};
 
 /// A platform's answer for `C`.
 pub(crate) enum Provision<C: Capability> {
@@ -64,6 +72,7 @@ pub(crate) struct Providers {
     pub(crate) jump_list: Provision<JumpListCapability>,
     pub(crate) os: Provision<OsCapability>,
     pub(crate) grants: Provision<GrantCapability>,
+    pub(crate) secrets: Provision<SecretCapability>,
 }
 
 impl Providers {
@@ -82,6 +91,7 @@ impl Providers {
             jump_list,
             os,
             grants,
+            secrets,
         } = self;
         launcher.register(registrar);
         file_dialogs.register(registrar);
@@ -94,5 +104,6 @@ impl Providers {
         jump_list.register(registrar);
         os.register(registrar);
         grants.register(registrar);
+        secrets.register(registrar);
     }
 }

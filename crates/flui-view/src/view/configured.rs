@@ -113,6 +113,11 @@ where
 pub(crate) struct Replaced(RefCell<Vec<Box<dyn Any>>>);
 
 impl Replaced {
+    /// Whether an update replaced nothing whose drop runs code.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
     /// Holds `value` beside what the update holds already. A value without a `Drop` is not held.
     pub(super) fn hold<T: 'static>(&self, value: T) {
         if std::mem::needs_drop::<T>() {

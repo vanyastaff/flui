@@ -765,7 +765,7 @@ A texture frame or retirement drained with a publication (`RasterHost::submit`; 
 changed, the held version §8 publishes for it) damages the device
 footprints of that texture's users in the version it draws, closed under §6
 (`SceneVersion::texture_damage`, which reads the texture-user index and works in a
-`TextureDamageScratch` the host keeps between frames); a texture no entry draws damages nothing.
+`RedrawScratch` the host keeps between frames); a texture no entry draws damages nothing.
 Damage already `Full` takes no union, and the union is held to the threshold the publication's
 damage was (`RasterBase::thresholded`, which `damage_for` answers through). A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its

@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_platform::{Unsupported, UnsupportedReason};
+use flui_platform::Unsupported;
 use futures_util::future::select;
 use zbus::Variant;
 
@@ -57,18 +57,14 @@ impl LauncherEntry {
     ///
     /// # Errors
     ///
-    /// [`UnsupportedReason::NotDeclared`] for an application with no id: the
+    /// [`NotDeclared`](flui_platform::UnsupportedReason::NotDeclared) for an application with no id: the
     /// signal names the desktop entry by it.
     pub(crate) fn try_new(
         portal: Rc<Portal>,
         app_id: Option<AppName>,
         feed: Arc<EntryFeed>,
     ) -> Result<Self, Unsupported> {
-        let app_id = app_id.ok_or(Unsupported::of::<TaskbarCapability>(
-            UnsupportedReason::NotDeclared {
-                what: "the application id ([app] id in flui.toml)",
-            },
-        ))?;
+        let app_id = app_id.ok_or(Unsupported::of::<TaskbarCapability>(super::NO_APP_ID))?;
         let element = app_id
             .as_str()
             .chars()

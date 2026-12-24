@@ -192,14 +192,30 @@ pub enum TracksDrawn {
     OnCadence,
     /// The window's frames move them.
     InFrame {
-        /// Whether the scene the window showed was drawn again as of the frame's time. Not
-        /// where the frame's own scene shows that time, where every track rests, and where the
-        /// draw failed, which leaves the tracks where they were.
-        redrawn: bool,
+        /// What became of the scene the window showed.
+        redraw: TracksRedraw,
         /// Whether a track is still on its way, so the window wants a frame at the next
         /// refresh.
         moving: bool,
     },
+}
+
+/// What a frame of the window's that moves the tracks did with the scene the window showed
+/// ([`TracksDrawn::InFrame`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the scene is drawn again or not, and a draw is presented or not; there is no fourth way"
+)]
+pub enum TracksRedraw {
+    /// It was not drawn again: the frame's own scene shows the frame's time, every track rests,
+    /// or the draw failed, which leaves the tracks where they were.
+    NotDrawn,
+    /// Its tracks stand at the frame's time, and nothing the window shows moved: the window
+    /// presented nothing, so no display paces the next frame.
+    Unchanged,
+    /// Its tracks stand at the frame's time, and the window presented them there.
+    Presented,
 }
 
 /// The seam a UI runtime's frame transaction submits through: the surface size

@@ -311,7 +311,9 @@ pub(crate) fn push<V, A, R>(
         );
         caught.resume();
     }
-    drop_replaced(core.state(), owner, TypeId::of::<V>(), replaced);
+    if !replaced.is_empty() {
+        drop_replaced(core.state(), owner, TypeId::of::<V>(), replaced);
+    }
 }
 
 /// Drops what an update replaced. The update is complete by then, so a panicking `Drop` is

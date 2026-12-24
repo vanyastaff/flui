@@ -11,7 +11,7 @@ mod spring;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{FrameStamp, MonotonicClock};
 
 pub use bezier::{CubicBezier, CubicBezierTrack};
@@ -204,6 +204,17 @@ impl MotionTrack {
         }
     }
 
+    /// The least and the greatest value of the whole motion, its first and its resting value
+    /// included: every [`evaluate`](Self::evaluate) answers one between them. They are a spring's
+    /// own; a curve that took over a velocity may stay short of them.
+    #[must_use]
+    pub fn extent(&self) -> (f64, f64) {
+        match self {
+            Self::Spring(track) => track.extent(),
+            Self::CubicBezier(track) => track.extent(),
+        }
+    }
+
     /// The same motion with every value and velocity multiplied by `factor`, at rest within
     /// `rest_distance` of its scaled rest: a track stated in one unit (a fraction of a size)
     /// drawn in another (logical pixels). A spring's settle time is computed again for
@@ -298,6 +309,14 @@ impl TransformTrack {
     #[must_use]
     pub fn rest(&self) -> Offset<f64> {
         Offset::new(self.x.rest(), self.y.rest())
+    }
+
+    /// The rect that holds every translation of the motion, from its start to its rest
+    /// ([`MotionTrack::extent`]): the ground a layer that follows it can cover.
+    #[must_use]
+    pub fn extent(&self) -> Rect<f64> {
+        let ((left, right), (top, bottom)) = (self.x.extent(), self.y.extent());
+        Rect::from_ltrb(left, top, right, bottom)
     }
 
     /// The first time from which both axes hold their resting value.

@@ -1,5 +1,7 @@
 //! `ImageFilterLayer` — filters its subtree's pixels: blur, dilate, erode, colour matrix.
 
+use std::sync::Arc;
+
 use flui_foundation::geometry::Offset;
 use flui_painting::paint::ImageFilter;
 
@@ -45,8 +47,8 @@ use flui_painting::paint::ImageFilter;
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageFilterLayer {
-    /// The image filter to apply
-    filter: ImageFilter,
+    /// Shared with whoever states it, so a layer built again each frame copies no filter.
+    filter: Arc<ImageFilter>,
 
     /// Optional offset (for optimization)
     offset: Offset<f64>,
@@ -56,9 +58,9 @@ impl ImageFilterLayer {
     /// Filters the subtree's pixels with `filter`.
     #[inline]
     #[must_use]
-    pub fn new(filter: ImageFilter) -> Self {
+    pub fn new(filter: impl Into<Arc<ImageFilter>>) -> Self {
         Self {
-            filter,
+            filter: filter.into(),
             offset: Offset::ZERO,
         }
     }
@@ -66,8 +68,11 @@ impl ImageFilterLayer {
     /// Like [`Self::new`], also translating the subtree by `offset`.
     #[inline]
     #[must_use]
-    pub fn with_offset(filter: ImageFilter, offset: Offset<f64>) -> Self {
-        Self { filter, offset }
+    pub fn with_offset(filter: impl Into<Arc<ImageFilter>>, offset: Offset<f64>) -> Self {
+        Self {
+            filter: filter.into(),
+            offset,
+        }
     }
 
     /// The filter applied to the subtree.

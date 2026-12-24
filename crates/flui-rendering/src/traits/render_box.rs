@@ -457,7 +457,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         false
     }
 
-    /// This node's own paint effects — opacity, clip, and transform — as one
+    /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
     /// Default: [`PaintEffects::NONE`]. See [`RenderObject::paint_effects`]

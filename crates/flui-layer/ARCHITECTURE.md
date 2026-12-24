@@ -42,12 +42,13 @@ that match and lands its GPU lowering in the same change. There is no third-part
 extension point, and plugin authors cannot define layer types — the accepted trade-off.
 
 Hot-path payloads (`Picture` at 8 B, `Offset` at 16 B, `ClipRect` at 40 B, `Leader` at 40 B,
-`Opacity` at 40 B with its optional track behind `Arc`, and `Transform` at 64 B storing 2D affine
+`Opacity` at 40 B with its optional track behind `Arc`, `ColorFilter` at 8 B and `ImageFilter` at
+24 B with a filter shared from whoever states it, and `Transform` at 64 B storing 2D affine
 matrices inline in `[f64; 6]` and general 3D matrices behind `Arc<Matrix4>`) sit inline, so a
-sealed picture run, a boundary offset, a rectangle clip, an opacity update or a 2D transform tick
-allocates nothing; the ten larger clip, filter, follower, annotation and surface payloads sit
-behind `Arc` so `Layer` and `Effect` fit in one 64 B cache line on 64-bit targets and clone without
-heap allocation. Pinned by compile-time assertions and
+sealed picture run, a boundary offset, a rectangle clip, an opacity or a filter update or a 2D
+transform tick allocates nothing; the eight larger clip, mask, backdrop, follower, annotation and
+surface payloads sit behind `Arc` so `Layer` and `Effect` fit in one 64 B cache line on 64-bit
+targets and clone without heap allocation. Pinned by compile-time assertions and
 `layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 
 ### 2. Append-only `LayerTree` with a leader index, not a mutable tree plus a side registry
@@ -392,8 +393,11 @@ zero velocity exactly, so every reader agrees on when a track rests without a me
 `TransformLayer::tracked` and `OpacityLayer::tracked` carry a track. A tracked transform's stored
 matrix is its matrix at rest, so a reader that names no time (`transform()`, bounds, a follower's
 link) sees the resting place; `sample(at)` and `alpha_at(at)` are the value at a time, and the one
-function the painter and the hit test both call. In the scene's geometry a tracked transform is
-followed by `Link::Everywhere`, so nothing under it is culled by the resting matrix, and
+function the painter and the hit test both call. In the scene's geometry, asked at no one time, a
+tracked transform is its resting matrix and a `Sweep`, the offsets its track takes over its whole
+motion (`TransformTrack::extent`), so a bound, a cull or a patch's damage under it holds at every
+tick; `Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
+([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the
 index of tracked nodes a patch maintains. Tests: `motion_tracks` and
 `sampling_a_track_allocates_nothing` (`tests/track.rs`).
@@ -422,8 +426,8 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 
 ## Producers
 
-Three variants have no production producer today: `Picture`, `ColorFilter` and `ImageFilter`.
-The other thirteen are written into the retained scene as effect entries of a boundary's content
+One variant has no production producer today: `Picture`.
+The other fifteen are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:
@@ -435,6 +439,8 @@ overlay, by `flui-runtime`:
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,
   which `RenderScene3dView` (`flui-objects`) calls around its surface child;
+- `own_effect_layers` turns the `PaintFilter` a node states into a `ColorFilter` or an `ImageFilter`
+  (`RenderColorFiltered` and `RenderImageFiltered` in `flui-objects`);
 - `FragmentComposer` writes `Offset` (the root at a device pixel ratio of 1) and `Transform` (the
   root's device-pixel-ratio scale, and a node's own paint transform in `own_effect_layers`). A
   sealed recording is a chunk, not a `Picture` (`seal_picture`), and a repaint-boundary child is a
@@ -453,16 +459,13 @@ clone drops. A newer frame of either kind replaces the one waiting for its textu
 view inside the UI has no
 form in the scene: the ADR that brings one decides its compositing, hit-testing and semantics
 ([`docs/gaps.md`](../../docs/gaps.md)). `Picture` is what a hand-built tree and
-`SceneVersion::flatten` draw a chunk as. `ColorFilter` and
-`ImageFilter` are lowered by `flui-engine` (`layers/dispatcher/layer_scope.rs`), but no `FragmentScope` produces
-them ([`docs/gaps.md`](../../docs/gaps.md), "No widget filters its subtree's colours or pixels"): a
-widget's color filter reaches the GPU as a draw command (`DrawOp::ImageFiltered` in
-`flui-painting`) inside a picture. `AnnotatedRegion` has both halves: the writer above and the
+`SceneVersion::flatten` draw a chunk as. A widget that recolours its own image (`Image` with a colour)
+records a draw command (`DrawOp::ImageFiltered` in `flui-painting`) and no layer. `AnnotatedRegion` has
+both halves: the writer above and the
 reader `SceneVersion::find_annotation`, which `flui-runtime`'s `overlay_style.rs` asks for the
 system UI overlay style under a probe point; `LayerTree::find_annotations`
 (`src/tree/annotations.rs`, feature `testing`, tested in `tests/annotations.rs`) answers the same for a hand-built
-tree, the oracle of the version's read. Whether each unproduced variant is "not wired yet" or
-"never" is a roadmap decision, not a crate one — recorded here so it is not re-derived.
+tree, the oracle of the version's read.
 
 ---
 

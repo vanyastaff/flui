@@ -90,11 +90,12 @@ pub use proxy::{
     ClipGeometry, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, Oval, RenderAnimatedDecoratedBox,
     RenderAnimatedOpacity, RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter,
     RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
-    RenderClipRect, RenderColoredBox, RenderCustomPaint, RenderDecoratedBox, RenderErrorBox,
-    RenderFollowerLayer, RenderIgnoreBaseline, RenderLeaderLayer, RenderOpacity, RenderPaintAnchor,
-    RenderPhysicalModel, RenderPhysicalShape, RenderRepaintBoundary, RenderSemanticsAnnotations,
-    RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSliverSubtreeAnchor,
-    RenderSubtreeAnchor, RenderVisibility, RoundedClipGeometry, SubtreeAnchor, TransformMotion,
+    RenderClipRect, RenderColorFiltered, RenderColoredBox, RenderCustomPaint, RenderDecoratedBox,
+    RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline, RenderImageFiltered,
+    RenderLeaderLayer, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape,
+    RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask,
+    RenderSkeleton, RenderSliverSubtreeAnchor, RenderSubtreeAnchor, RenderVisibility,
+    RoundedClipGeometry, SubtreeAnchor, TransformMotion,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,

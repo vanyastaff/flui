@@ -42,6 +42,7 @@ use crate::{FieldMask, impl_inherited_view};
 /// - [`high_contrast`](Self::high_contrast)
 /// - [`motion`](Self::motion)
 /// - [`preferred_locales`](Self::preferred_locales)
+/// - [`application_locales`](Self::application_locales)
 /// - [`regional_formats`](Self::regional_formats)
 /// - [`accent_color`](Self::accent_color)
 /// - [`scroll_bars`](Self::scroll_bars)
@@ -108,6 +109,12 @@ pub struct MediaQueryData {
     /// overriding another field.
     pub preferred_locales: Option<Arc<[Locale]>>,
 
+    /// The languages the application's package declares (`[app] languages` of
+    /// `flui.toml`), the one to fall back to first; `None` when it declares
+    /// none. An application widget that names no supported locales of its own
+    /// supports these.
+    pub application_locales: Option<Arc<[Locale]>>,
+
     /// The user's regional formats observed by the host: first weekday,
     /// hour cycle, measurement, numbering system and region override
     /// (ADR-0278). Empty when the host reported none. A date, time or number
@@ -141,6 +148,7 @@ impl Default for MediaQueryData {
             high_contrast: false,
             motion: MotionPolicy::Full,
             preferred_locales: None,
+            application_locales: None,
             regional_formats: RegionalFormats::default(),
             accent_color: None,
             scroll_bars: ScrollBarPreferences::default(),

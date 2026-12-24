@@ -140,6 +140,8 @@ mod editable_text_lines;
 mod editable_text_platform_selection;
 #[path = "equal_views.rs"]
 mod equal_views;
+#[path = "filtered.rs"]
+mod filtered;
 #[path = "first_click.rs"]
 mod first_click;
 #[path = "first_that_fits.rs"]

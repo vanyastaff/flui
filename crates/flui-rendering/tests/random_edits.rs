@@ -1,8 +1,8 @@
-//! Random trees of clips, repaint boundaries, scales and opacities under random edits: a scrolled
-//! window, a faded group, a strip that draws farther, a subtree taken out, put in or moved to
-//! another parent. Each frame shows what a fresh owner's of the same tree does, and once the owner
-//! owes no frame its scene is the fresh one's: the same layers, the same rects, as many scene
-//! nodes, and as many boundary records (ADR-0406, ADR-0490 §6).
+//! Random trees of clips, repaint boundaries, scales, opacities, blurs and tints under random edits:
+//! a scrolled window, a faded group, another blur, a strip that draws farther, a subtree taken out,
+//! put in or moved to another parent. Each frame shows what a fresh owner's of the same tree does,
+//! and once the owner owes no frame its scene is the fresh one's: the same layers, the same rects, as
+//! many scene nodes, and as many boundary records (ADR-0406, ADR-0490 §6).
 //!
 //! What the passes before left behind (a record of a boundary that is hidden now, an orphan of one
 //! that was removed, a boundary served alone and taken back) shows as a node or a record too many,
@@ -21,8 +21,12 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{Layer, ResyncReason};
-use flui_objects::{RenderOpacity, RenderRepaintBoundary, RenderTransform};
+use flui_objects::{
+    RenderColorFiltered, RenderImageFiltered, RenderOpacity, RenderRepaintBoundary, RenderTransform,
+};
 use flui_painting::DrawOp;
+use flui_painting::paint::{BlendMode, BlurAxis, ColorFilter, FilterLength, ImageFilter, TileMode};
+use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
@@ -40,6 +44,9 @@ const SEEDS: u64 = 600;
 const CARELESS: std::ops::Range<u64> = SEEDS..SEEDS + 200;
 const FRAMES: usize = 14;
 
+/// Room for all a filter fills.
+const EVERYTHING: Rect<f64> = Rect::from_ltrb(-1e6, -1e6, 1e6, 1e6);
+
 /// How far a strip draws above its box: not, inside a window that hides its box, and past a kept
 /// boundary's margin.
 const RISES: [f64; 4] = [0.0, 5.0, 30.0, 400.0];
@@ -47,6 +54,8 @@ const SCROLLS: [f64; 4] = [0.0, 15.0, 45.0, 400.0];
 const ALPHAS: [f64; 4] = [0.0, 0.3, 0.7, 1.0];
 const TOPS: [f64; 4] = [0.0, 30.0, 60.0, 400.0];
 const SCALES: [f64; 4] = [0.0, 0.5, 1.0, 2.0];
+/// Sigmas of no blur, of one on the shortest step, on a later one and past a kept boundary's margin.
+const SIGMAS: [f64; 4] = [0.0, 3.0, 15.0, 100.0];
 
 /// What a node of the random tree is.
 #[derive(Clone, Debug)]
@@ -63,6 +72,10 @@ enum Kind {
     Window { scroll: f64 },
     /// A transform of one child, which draws it `scale` times as large; at 0 it draws nothing.
     Scaled { scale: f64 },
+    /// A blur of one child. `tiled`, it smears the child over all its clips show.
+    Blurred { sigma: f64, tiled: bool },
+    /// A tint of one child, which paints every pixel its clips show if it `fills`.
+    Tinted { fills: bool },
     /// A box that paints its children `top` px down. The cell is the live render object's.
     Lowered { top: Rc<Cell<f64>> },
 }
@@ -86,6 +99,25 @@ struct Model {
 
 fn scaling(scale: f64) -> Matrix4 {
     Matrix4::scaling(scale, scale, 1.0)
+}
+
+fn blur(sigma: f64, tiled: bool) -> ImageFilter {
+    let sigma = FilterLength::new(sigma);
+    let edges = if tiled {
+        TileMode::Clamp
+    } else {
+        TileMode::Decal
+    };
+    ImageFilter::blur_with_tile_mode(sigma, sigma, edges)
+}
+
+fn tint(fills: bool) -> ColorFilter {
+    let mode = if fills {
+        BlendMode::SrcOver
+    } else {
+        BlendMode::SrcIn
+    };
+    ColorFilter::mode(Color::rgba(0, 0, 255, 128), mode)
 }
 
 fn strip(rise: f64, stated: Option<f64>) -> Strip {
@@ -155,9 +187,14 @@ impl Model {
         (rise, stated)
     }
 
+    /// How a node blurs: [`Kind::Blurred`].
+    fn blurred(&mut self) -> (f64, bool) {
+        (self.one_of(SIGMAS), self.rng.next(4) == 0)
+    }
+
     /// A random subtree at most `depth` levels above its strips, attached to nothing.
     fn subtree(&mut self, depth: usize) -> usize {
-        let roll = if depth == 0 { 0 } else { self.rng.next(9) };
+        let roll = if depth == 0 { 0 } else { self.rng.next(11) };
         let (kind, children) = match roll {
             0 | 1 if self.rng.next(4) == 0 => (Kind::Fill, 0),
             0 | 1 => {
@@ -176,6 +213,14 @@ impl Model {
             7 => {
                 let scroll = self.one_of(SCROLLS);
                 (Kind::Window { scroll }, 1 + self.rng.next(3))
+            }
+            8 => {
+                let (sigma, tiled) = self.blurred();
+                (Kind::Blurred { sigma, tiled }, 1)
+            }
+            9 => {
+                let fills = self.rng.next(2) == 0;
+                (Kind::Tinted { fills }, 1)
             }
             _ => {
                 let top = Rc::new(Cell::new(self.one_of(TOPS)));
@@ -202,6 +247,10 @@ impl Model {
             Kind::Boundary => box_node(RenderRepaintBoundary::new()),
             Kind::Opacity { alpha } => box_node(Mounted::new(RenderOpacity::new(*alpha))),
             Kind::Scaled { scale } => box_node(RenderTransform::new(scaling(*scale))),
+            Kind::Blurred { sigma, tiled } => {
+                box_node(RenderImageFiltered::new(blur(*sigma, *tiled)))
+            }
+            Kind::Tinted { fills } => box_node(RenderColorFiltered::new(tint(*fills))),
             Kind::Window { scroll } => box_node(Window {
                 scroll: *scroll,
                 ..Window::new()
@@ -302,7 +351,7 @@ impl Retained {
 
     /// Makes one random edit, of the model and of the retained owner alike.
     fn edit(&mut self) {
-        let roll = self.model.rng.next(27);
+        let roll = self.model.rng.next(33);
         let done = match roll {
             0..=2 => self.mark(),
             3..=5 => self.scroll(),
@@ -315,6 +364,8 @@ impl Retained {
             21 => self.turn_over(),
             22 => self.unwrap(),
             23 => Some(self.renew()),
+            24..=27 => self.blur(),
+            28 | 29 => self.tint(),
             _ => self.scale(),
         };
         if let Some(done) = done {
@@ -365,6 +416,32 @@ impl Retained {
             node.set_transform(scaling(scale))
         });
         Some(format!("scale {item} to {scale}"))
+    }
+
+    fn blur(&mut self) -> Option<String> {
+        let item = self
+            .model
+            .pick(|item| matches!(item.kind, Kind::Blurred { .. }))?;
+        let (sigma, tiled) = self.model.blurred();
+        self.model.items[item].kind = Kind::Blurred { sigma, tiled };
+        let id = self.model.live(item);
+        update_render_object::<RenderImageFiltered>(&mut self.owner, id, |node| {
+            node.set_filter(blur(sigma, tiled))
+        });
+        Some(format!("blur {item} by {sigma}, tiled {tiled}"))
+    }
+
+    fn tint(&mut self) -> Option<String> {
+        let item = self
+            .model
+            .pick(|item| matches!(item.kind, Kind::Tinted { .. }))?;
+        let fills = self.model.rng.next(2) == 0;
+        self.model.items[item].kind = Kind::Tinted { fills };
+        let id = self.model.live(item);
+        update_render_object::<RenderColorFiltered>(&mut self.owner, id, |node| {
+            node.set_filter(tint(fills))
+        });
+        Some(format!("tint {item}, filling {fills}"))
     }
 
     fn lower(&mut self) -> Option<String> {
@@ -458,7 +535,11 @@ impl Retained {
         let holder = self.model.pick(|item| {
             matches!(
                 item.kind,
-                Kind::Boundary | Kind::Opacity { .. } | Kind::Scaled { .. }
+                Kind::Boundary
+                    | Kind::Opacity { .. }
+                    | Kind::Scaled { .. }
+                    | Kind::Blurred { .. }
+                    | Kind::Tinted { .. }
             )
         })?;
         let child = self.model.items[holder].children[0];
@@ -514,34 +595,74 @@ fn owner() -> PipelineOwner {
 /// groups around it are together.
 type Seen = (Rect<f64>, f64);
 
-/// Every rect of `scene`'s frame of which anything shows, in paint order.
+/// What a layer around a drawing does to the pixels it shows.
+#[derive(Clone, Copy)]
+enum Around {
+    /// Shows what is inside this rect.
+    Clip(Rect<f64>),
+    /// Spreads what there is by this much on each side.
+    Halo(f64),
+    /// Shows every pixel there is room for once anything is drawn.
+    Smear,
+}
+
+/// What shows of `drawn` through `around`, outermost first.
+fn shown_of(drawn: Rect<f64>, around: &[Around]) -> Option<Rect<f64>> {
+    around.iter().rev().try_fold(drawn, |drawn, around| {
+        if drawn.is_empty() {
+            return None;
+        }
+        match *around {
+            Around::Clip(clip) => drawn.intersect(&clip),
+            Around::Halo(reach) => Some(drawn.expand(reach)),
+            Around::Smear => Some(EVERYTHING),
+        }
+    })
+}
+
+/// Every rect of `scene`'s frame of which anything shows, in paint order: a rect drawn, or what a
+/// tint fills.
 fn seen(scene: &SceneHost, owner: &PipelineOwner) -> Vec<Seen> {
     let mut out = Vec::new();
     let Some(layers) = scene.frame_tree(owner) else {
         return out;
     };
-    let mut stack = vec![(layers.root(), Matrix4::IDENTITY, None::<Rect<f64>>, 1.0)];
-    while let Some((id, at, clip, alpha)) = stack.pop() {
+    let mut stack = vec![(layers.root(), Matrix4::IDENTITY, Vec::<Around>::new(), 1.0)];
+    while let Some((id, at, mut around, alpha)) = stack.pop() {
         let layer = layers.get(id).expect("a layer of the tree").layer();
-        let (mut inside, mut faded) = (clip, alpha);
+        let mut faded = alpha;
         let offset = layer.local_translation();
         let mut below = at * Matrix4::translation(offset.dx, offset.dy, 0.0);
+        let mut show = |drawn: Rect<f64>, around: &[Around]| {
+            let left = shown_of(drawn, around).filter(|left| !left.is_empty());
+            out.extend(left.map(|left| (left, alpha)));
+        };
         match layer {
             Layer::Picture(picture) => {
                 for command in picture.picture() {
                     if let DrawOp::Rect { rect, .. } = command.op {
-                        let drawn = (at * *command.transform).transform_rect(rect);
-                        let left = clip.map_or(Some(drawn), |clip| drawn.intersect(&clip));
-                        out.extend(
-                            left.filter(|left| !left.is_empty())
-                                .map(|left| (left, alpha)),
-                        );
+                        show((at * *command.transform).transform_rect(rect), &around);
                     }
                 }
             }
             Layer::ClipRect(layer) => {
-                let own = at.transform_rect(&layer.clip_rect());
-                inside = Some(clip.map_or(own, |clip| clip.intersect(&own).unwrap_or(Rect::ZERO)));
+                around.push(Around::Clip(at.transform_rect(&layer.clip_rect())));
+            }
+            Layer::ImageFilter(layer) => match layer.filter() {
+                ImageFilter::Blur {
+                    sigma_x,
+                    sigma_y,
+                    tile_mode: TileMode::Decal,
+                } => {
+                    // The scales are even, so the kernel is.
+                    let kernel = ImageFilter::device_sigma([*sigma_x, *sigma_y], &at);
+                    around.push(Around::Halo(BlurAxis::of(kernel.lengths()[0]).reach()));
+                }
+                ImageFilter::Blur { .. } => around.push(Around::Smear),
+                other => panic!("the tree holds blurs alone: {other:?}"),
+            },
+            Layer::ColorFilter(layer) if layer.color_filter().modifies_transparent_black() => {
+                show(EVERYTHING, &around);
             }
             Layer::Opacity(layer) => faded *= layer.alpha(),
             Layer::Transform(layer) => below = at * layer.transform().flattened(),
@@ -552,7 +673,7 @@ fn seen(scene: &SceneHost, owner: &PipelineOwner) -> Vec<Seen> {
             children
                 .iter()
                 .rev()
-                .map(|&child| (child, below, inside, faded)),
+                .map(|&child| (child, below, around.clone(), faded)),
         );
     }
     out

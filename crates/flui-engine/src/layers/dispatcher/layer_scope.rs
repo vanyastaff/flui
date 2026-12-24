@@ -62,7 +62,7 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::ColorFilter(layer) => {
-                if !layer.is_identity() {
+                if !layer.color_filter().is_identity() {
                     // `color_filter()` returns `ColorFilter` by value (Copy).
                     let filter = layer.color_filter();
                     self.push_color_filter(&filter);
@@ -91,12 +91,16 @@ impl LayerDispatcher<'_> {
     }
 
     /// Record what an image filter's `layer` opens before its children, its
-    /// offset and the group its filter is drawn from; [`Self::exit_layer`]
-    /// undoes both. Answers how the filter's kernels are drawn, `None` for a
-    /// filter refused.
+    /// offset and the group its filter is drawn from, no group for a filter
+    /// that changes nothing; [`Self::exit_layer`] undoes both. Answers how the
+    /// filter's kernels are drawn, `None` for a filter with no group or one
+    /// refused.
     pub(crate) fn enter_image_filter(&mut self, layer: &ImageFilterLayer) -> Option<DrawnKernels> {
         if layer.has_offset() {
             self.push_offset(layer.offset());
+        }
+        if layer.filter().is_identity() {
+            return None;
         }
         self.push_image_filter(layer.filter())
     }
@@ -142,12 +146,14 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::ColorFilter(layer) => {
-                if !layer.is_identity() {
+                if !layer.color_filter().is_identity() {
                     self.pop_color_filter();
                 }
             }
             Layer::ImageFilter(layer) => {
-                self.pop_image_filter();
+                if !layer.filter().is_identity() {
+                    self.pop_image_filter();
+                }
                 if layer.has_offset() {
                     self.pop_transform();
                 }

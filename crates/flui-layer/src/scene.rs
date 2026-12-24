@@ -21,7 +21,7 @@ mod watched;
 pub use background::SceneBackground;
 pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
 pub use cull::{SubtreeCull, SubtreeCullScratch};
-pub use footprint::TextureDamageScratch;
+pub use footprint::RedrawScratch;
 // Its one reader outside `geometry` is the reference differ, which is test support.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use geometry::ToSurface;

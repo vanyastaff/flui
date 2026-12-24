@@ -120,7 +120,7 @@ fn three_frames(scenes: [&Scene; 3]) -> ([u64; 3], usize) {
 }
 
 /// A still scene renders on its first two frames and is admitted by the second; a
-/// full frame a sampled track elsewhere forces runs no 3D pass over it.
+/// full frame a track that moves most of the window forces runs no 3D pass over it.
 ///
 /// Red-check: drop the lookup in `prepare_scene3d` and the third frame renders.
 #[test]
@@ -135,7 +135,7 @@ fn a_still_scene_runs_no_pass_on_a_track_frame() {
         slot,
         &mut frame,
         &scene,
-        DamageRegion::Full(FullReason::TrackSampled),
+        DamageRegion::Full(FullReason::AboveThreshold),
     );
     assert!(first > 0 && second > 0, "the first two frames render");
     assert_eq!(tracked, 0, "the track frame composites the kept image");

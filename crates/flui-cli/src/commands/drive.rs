@@ -182,7 +182,7 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
     match &traced {
         Some(Traced::Whole(summary)) => {
             event["trace"] = json!({
-                "dir": summary.dir,
+                "dir": summary.dir.as_deref().map(ui::path),
                 "commands": summary.commands,
                 "complete": true,
                 "gaps": summary.gaps,

@@ -178,7 +178,7 @@ struct CheckEvent<'a> {
     status: Status,
     detail: &'a str,
     fix: Option<String>,
-    path: &'a Option<PathBuf>,
+    path: Option<String>,
     note: Option<&'a str>,
     url: Option<&'a str>,
 }
@@ -192,7 +192,7 @@ impl<'a> From<&'a Check> for CheckEvent<'a> {
             status: check.status,
             detail: &check.detail,
             fix: check.fix.as_ref().map(Fix::rendered),
-            path: &check.path,
+            path: check.path.as_deref().map(ui::path),
             note: check.note,
             url: check.url.as_deref(),
         }

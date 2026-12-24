@@ -43,6 +43,14 @@ struct PackageFacts {
     signing: SigningKey,
 }
 
+/// What the build puts into a package beside its libraries.
+struct PackageContents<'a> {
+    declarations: &'a crate::declarations::Declarations,
+    assets: &'a [crate::build::assets::PackagedAsset],
+    /// The resource naming the application's languages, where it declares any.
+    locales: Option<&'a Path>,
+}
+
 impl AndroidBuilder {
     /// Creates a new `AndroidBuilder`
     ///
@@ -536,6 +544,10 @@ impl AndroidBuilder {
         let by_gradle = gradle_wrapper_path.exists();
         let declarations = self.declarations(ctx)?;
         self.write_manifest(&facts.config, &declarations, by_gradle)?;
+        let locales = super::android_locales::sync(
+            &self.workspace_root,
+            facts.config.app.languages.as_ref(),
+        )?;
         // Both packagers write the same files, so a Gradle wrapper added later
         // replaces a package rather than leaving a second one beside it.
         let output = |extension: &str| {
@@ -551,8 +563,18 @@ impl AndroidBuilder {
         };
 
         if !by_gradle {
-            self.package_with_build_tools(ctx, artifacts, &facts, &declarations, &assets, &outputs)
-                .await?;
+            self.package_with_build_tools(
+                ctx,
+                artifacts,
+                &facts,
+                &PackageContents {
+                    declarations: &declarations,
+                    assets: &assets,
+                    locales: locales.as_deref(),
+                },
+                &outputs,
+            )
+            .await?;
             return outputs.delivered(&facts.signing);
         }
         crate::ui::debug("Packaging with Gradle...".to_string());
@@ -814,6 +836,7 @@ impl AndroidBuilder {
                 } else {
                     super::android_manifest::ApplicationId::Written(config.app.id.android_package())
                 },
+                names_languages: config.app.languages.is_some(),
             },
             declarations,
         )
@@ -824,12 +847,12 @@ impl AndroidBuilder {
         ctx: &BuilderContext,
         artifacts: &BuildArtifacts,
         facts: &PackageFacts,
-        declarations: &crate::declarations::Declarations,
-        assets: &[crate::build::assets::PackagedAsset],
+        contents: &PackageContents<'_>,
         outputs: &PackagePaths,
     ) -> BuildResult<()> {
         let manifest = super::android_manifest::path_in(&self.workspace_root);
-        let dex: Vec<PathBuf> = declarations
+        let dex: Vec<PathBuf> = contents
+            .declarations
             .android_dex()
             .map(|(_, path)| path.to_path_buf())
             .collect();
@@ -857,7 +880,8 @@ impl AndroidBuilder {
             version_code: facts.version_code,
             version_name: &facts.version_name,
             signing: &facts.signing,
-            assets,
+            assets: contents.assets,
+            locales: contents.locales,
         };
         tools
             .package(&spec, &ctx.output_dir.join("apk-work"), &outputs.apk)

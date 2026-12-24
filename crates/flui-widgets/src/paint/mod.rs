@@ -5,18 +5,22 @@
 
 mod annotated_region;
 mod backdrop_filter;
+mod color_filtered;
 mod colored_box;
 mod custom_paint;
 mod decorated_box;
 mod ignore_pointer;
+mod image_filtered;
 mod opacity;
 pub(crate) mod repaint_boundary;
 
 pub use annotated_region::AnnotatedRegion;
 pub use backdrop_filter::{BackdropFilter, BackdropGroup, BackdropGroupState};
+pub use color_filtered::ColorFiltered;
 pub use colored_box::ColoredBox;
 pub use custom_paint::CustomPaint;
 pub use decorated_box::DecoratedBox;
 pub use ignore_pointer::IgnorePointer;
+pub use image_filtered::ImageFiltered;
 pub use opacity::Opacity;
 pub use repaint_boundary::RepaintBoundary;

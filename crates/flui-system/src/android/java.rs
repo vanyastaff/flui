@@ -27,6 +27,7 @@
 //! the listener interfaces `Java::proxy` implements.
 
 mod alert;
+mod keystore;
 mod saf;
 mod starts;
 
@@ -59,6 +60,9 @@ use crate::off_owner::OffOwner;
 use crate::os::Os;
 use crate::owner::android::native_call::jni_native;
 use crate::providers::{Providers, Provision};
+use crate::secrets::lane::{LaneSecrets, blocking};
+use crate::secrets::sealed::SealedFiles;
+use crate::secrets::{SecretCapability, Secrets};
 use crate::share::{Share, ShareCapability};
 use crate::user_dirs::{UserDirCapability, UserDirs};
 
@@ -651,6 +655,24 @@ pub(crate) fn providers() -> Providers {
                 super::grants::AndroidGrants::new(
                     std::rc::Rc::new(JavaReach(java)),
                     OffOwner::of(ctx),
+                ),
+                ctx,
+            ))
+        }),
+        secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let (activity, java) = host::<SecretCapability>(ctx, Reach::FrameworkOnly)?;
+            let folder = keystore::folder(&activity);
+            Ok::<_, Unsupported>(Secrets::new(
+                LaneSecrets::new(
+                    ctx,
+                    blocking(OffOwner::clone(&OffOwner::of(ctx)), move || {
+                        let java = Arc::clone(&java);
+                        let seal = keystore::KeystoreSeal {
+                            java,
+                            folder: folder.clone(),
+                        };
+                        SealedFiles::new(folder.clone(), seal)
+                    }),
                 ),
                 ctx,
             ))

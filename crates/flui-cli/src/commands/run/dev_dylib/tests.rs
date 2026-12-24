@@ -235,7 +235,24 @@ fn the_dylib_is_built_with_the_features_of_the_applications_build() {
     let written = std::fs::metadata(&lock)
         .and_then(|lock| lock.modified())
         .expect("the workspace's lock file");
+    // It is compiled with the languages `flui.toml` lists by then.
+    std::fs::write(
+        fixture.app().join("flui.toml"),
+        "[app]\nname = \"app\"\nversion = \"0.1.0\"\nid = \"com.example.app\"\n\
+         languages = [\"en\", \"ar\"]\n",
+    )
+    .expect("the project's file");
     dev_dylib(&fixture, &plan).expect("the dylib builds again");
+    let config: toml::Table = std::fs::read_to_string(fixture.app().join(".cargo/config.toml"))
+        .expect("the cargo configuration")
+        .parse()
+        .expect("TOML");
+    assert!(
+        config["env"]["FLUI_APP_LANGUAGES"]
+            .to_string()
+            .contains("en,ar"),
+        "{config}"
+    );
     assert_eq!(
         std::fs::metadata(&lock)
             .and_then(|lock| lock.modified())

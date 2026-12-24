@@ -12,7 +12,7 @@
   [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
   §2 (the depth steps one run may count)
 - **Revised:** 2026-12-24: §4 says what a stretch of plain draws costs and saves, measured on two cards
-  for a larger `MAX_PLAIN_AREA`
+  for a larger `MAX_PLAIN_AREA`; §5, neighbours that no scissor cuts share one
 - **Sources:** `google/skia@0442877 src/gpu/graphite/geom/BoundsManager.h`;
   `servo/webrender@e1c924e webrender/src/batch.rs:341`
   (`AlphaBatchList::set_params_and_get_batch`)
@@ -102,6 +102,20 @@ both passes: draws in a row that name no slot draw apart where they come to more
 processor the 2 to 4 us of a call, more than their pixels cost a discrete card, and costs an integrated
 one up to 16 us. The opaque rectangles of the early-Z pass are in neither.
 
+### §5 Draws that no scissor cuts share one
+
+A clip gives each draw under it a scissor of its own, and a scissor is state of the pass, so 192 pictures in a circle each
+were 192 calls of one run. Most such scissors cut nothing: the clip was made to the bounds of what it cuts, and the slot
+the draw names does the cutting. When the runs are joined, `DrawSegment::share_scissors`
+(`record/command_ir/shared_scissors.rs`) goes over each run that holds more than one scissor and gives neighbours one
+where each keeps the pixels its own left it: the scissor of either, or, where neither is cut, the smallest around both. It
+measures the draws of such a run once more (`record/ink.rs`). Draws of two runs keep their scissors, for no call draws
+both, and a mask is made to those of its run. Kept recordings hold the scissors their draws were recorded under: the
+sharing comes after the splice.
+
+An indexed table of scissors in the shader would join the draws that are cut too. It costs every pixel a comparison, and
+the draws left are few. Paths, fills of a shader and textures of the application keep a scissor each.
+
 ### Consequences
 
 - Good, because each page of the table takes 4 draws, in a viewport and out of it.
@@ -111,8 +125,10 @@ one up to 16 us. The opaque rectangles of the early-Z pass are in neither.
   the instructions of the lists above in a viewport, on wgpu's no-op device, where a call costs least.
 - Bad, because joining reads the instances of runs early-Z had a cheaper scan for: 1.4% more
   instructions for 24 cards that each clip a header.
-- Bad, because the kinds whose instances hold no scissor still draw once a scissor: a list whose rows
-  each clip a circle takes a call a row.
+- Good, because a draw that fills a clip of its own shares its scissor (§5): a page of 192 pictures in a circle each takes 3
+  calls where it took 193, and 5% fewer instructions on the no-op device. A page of text under one clip takes 0.1% more.
+- Bad, because a kind whose instances hold no scissor still takes a call for each draw that its scissor cuts, as a
+  shadow is that reaches past its row.
 - Neutral, because the order is greedy. Three kinds that each paint over the next may take a draw
   more than the fewest.
 
@@ -134,6 +150,9 @@ one up to 16 us. The opaque rectangles of the early-Z pass are in neither.
   every sequence of up to seven draws, and
   `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip`
   (`src/painter/tests/rounded_clip.rs`) counts the pipelines of both passes.
+- `draws_that_share_a_scissor_look_as_under_their_own` (`src/painter/tests/held_draws.rs`) compares random frames of every
+  kind of draw pixel by pixel, with the sharing and without, and `draws_that_fill_a_clip_each_take_one_call` counts the
+  calls of seven kinds. `a_draw_under_a_mask_keeps_its_scissor` holds that runs share none.
 - `RunOrder::join` asserts in debug builds that every draw recorded under a chain of the form `Slot`
   carries one.
 

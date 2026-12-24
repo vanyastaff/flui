@@ -283,7 +283,7 @@ impl Frame {
             boundary_order: Vec::new(),
             boundaries: FxHashMap::default(),
             volatile: None,
-            closures: Closures::new(),
+            closures: Closures::default(),
         }
     }
 

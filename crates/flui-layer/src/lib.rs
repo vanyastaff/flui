@@ -106,9 +106,9 @@ pub use external_surface::{
 pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
-    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, FollowerLayer,
-    ImageFilterLayer, Layer, LeaderClip, LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer,
-    OpacityLayer, PictureLayer, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
+    FollowerLayer, ImageFilterLayer, Layer, LeaderClip, LeaderLayer, MeshSurfaceLayer, Motion,
+    OffsetLayer, OpacityLayer, PictureLayer, SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
@@ -116,9 +116,9 @@ pub use scene::SubtreeBounds;
 pub use scene::{
     AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
     ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,
-    Reclaimed, ReleasedContents, Scene, SceneBackground, SceneError, SceneNode, SceneNodeId,
-    SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion, SceneVersionId,
-    SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey, TextureDamageScratch, WatchedLeaders,
+    Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground, SceneError, SceneNode,
+    SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
+    SceneVersionId, SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey, WatchedLeaders,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{

@@ -8,7 +8,6 @@ use flui_foundation::geometry::Offset;
 use flui_layer::{BoundaryContent, Effect, EntryIndex, SceneNodeId};
 use flui_painting::{CommandValues, DisplayList};
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
 
 use crate::context::FragmentRecorder;
 
@@ -18,6 +17,7 @@ use super::{
     composer::BoundaryBuild,
     effect_layers::EffectSlots,
     kept_chunks::ChunkIndex,
+    layer_updates::LayerPatch,
     reach::ReachCache,
     records::{Orphan, Placed, Refreshed},
     retire::Retiring,
@@ -35,8 +35,8 @@ use super::{
 pub(in crate::pipeline::owner) struct PaintScratch {
     /// The queued nodes, as a set.
     pub(super) dirty_ids: FxHashSet<RenderId>,
-    /// The boundaries queued only for composited-layer updates.
-    pub(super) layer_updates: FxHashMap<RenderId, SmallVec<[RenderId; 2]>>,
+    /// The patches of the boundaries queued only for composited-layer updates.
+    pub(super) patches: FxHashMap<RenderId, LayerPatch>,
     pub(super) composer: ComposerScratch,
 }
 
@@ -46,7 +46,7 @@ impl PaintScratch {
     /// so a large frame must not make every later small one pay for it.
     pub(super) fn recycle(&mut self) {
         recycle_set(&mut self.dirty_ids);
-        recycle_map(&mut self.layer_updates);
+        recycle_map(&mut self.patches);
         let composer = &mut self.composer;
         recycle_vec(&mut composer.builds);
         recycle_vec(&mut composer.publishes);
@@ -252,7 +252,8 @@ pub(super) struct ComposerScratch {
     /// after its outer one's: what a subtree left out gives back of a render
     /// object painted before it. Empty between passes.
     pub(super) regrown: Vec<usize>,
-    pub(super) layer_patches: Vec<(EntryIndex, Effect)>,
+    /// The layers of the pass's [`LayerPatch`]es, each taken when its boundary is served.
+    pub(super) layer_patches: Vec<Option<(EntryIndex, Effect)>>,
     pub(super) republished: FxHashSet<SceneNodeId>,
     pub(super) retiring: Retiring,
     /// A staged patch's maps, handed back by `scene_applied`.

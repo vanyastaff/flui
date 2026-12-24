@@ -4,7 +4,9 @@
 - **Revised:** 2026-12-24: §5 says what a zoom does to a kernel. §6 states what the code does
   under a projection, where nothing drawn has a bound,
   and of a filter no length bounds, whose stored bound is `Unbounded` and not a finite rect under an infinite
-  kernel; `LocalReach` says its magnification. One readback holds §5's kernel rule for both filters.
+  kernel; `LocalReach` says its magnification. One readback holds §5's kernel rule for both filters. §1
+  says that a layer shares the node's filter, and that a bicubic read is no identity. §7 is a change of
+  its own.
 - **Date:** 2026-12-14
 - **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Supersedes:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -57,7 +59,7 @@ Four effects have no producer, and the pipeline answers for them in several plac
 
 | Fact | Evidence |
 |---|---|
-| `ColorFilterLayer` and `ImageFilterLayer` exist and the engine lowers both, and no render object pushes either | `enter_layer` (`crates/flui-engine/src/layers/dispatcher/layer_scope.rs`), [gaps.md](../gaps.md#no-widget-filters-its-subtrees-colours-or-pixels) |
+| `ColorFilterLayer` and `ImageFilterLayer` exist and the engine lowers both, and no render object pushes either | `enter_layer` (`crates/flui-engine/src/layers/dispatcher/layer_scope.rs`) |
 | `OpacityLayer` carries a blend mode and the engine composites the group with that mode in one step, and only tests build one. The effect lowering and the scope lowering both drop the mode | `OpacityLayer::with_blend` (`crates/flui-layer/src/layer/opacity.rs`), `push_opacity_blend` (`crates/flui-engine/src/layers/dispatcher/state_stack.rs`), `own_effect_layers` and `scope_layer` (`effect_layers.rs`) |
 | The scene's `OpacityLayer` cannot ask for an isolated group at alpha 1. The engine has a flag for one, set after the layer is saved, by the shader mask alone | `force_current_layer_isolation` (`crates/flui-engine/src/layers/compositor.rs`), `crates/flui-engine/src/painter/shader_mask.rs` |
 | Whether a group's composite changes nothing is tested by each of its readers, in expressions that differ | `PaintContext::with_opacity` (the alpha alone), `opacity_is_identity` (`layer_scope.rs`), `composites` (`compositor.rs`), the contrast audit (`crates/flui-rendering/src/audit/backdrop.rs`), the `effects` and `skip_paint` hooks of `RenderOpacity` (`crates/flui-objects/src/proxy/opacity.rs`), `PaintedChild::keeps_plain_order`, `OpacityLayer::is_opaque` |
@@ -162,19 +164,20 @@ A group's alpha is not one of these parameters: it keeps the mapping it has on `
 | Target | Bar | Held by |
 |---|---|---|
 | A change of a filter's value, an alpha or a blend mode, between two values at which the node is painted and states the field, that leaves the class and the step of its reach (§6) | 0 render objects painted | `a_filter_change_does_not_repaint_the_child`, `a_blend_mode_change_does_not_repaint_the_child` |
-| A blur whose sigma animates from 0 to 40 | its boundary painted 5 times, over any number of frames; under a clip above the boundary, the content that placed it there 5 times more | `a_growing_sigma_paints_its_boundary_once_a_step` |
+| A blur whose sigma animates from 0 to 40 | its boundary painted 5 times, over any number of frames; under a clip above the boundary, the content that placed it there painted in the frame after, at most 5 times | `a_growing_sigma_paints_its_boundary_once_a_step` |
 | A node with an alpha and a blend mode | 1 offscreen group | `a_half_transparent_blend_group_composites_once_against_the_page` |
 | A node with an alpha and an image filter | 2 offscreen groups, no more | `an_image_filter_under_an_alpha_is_two_groups` |
 | A disabled filter | 0 layers | `a_disabled_image_filter_pushes_no_layer` |
 | A filter or a composite whose value changes no pixel | 0 offscreen groups, for each identity of §1's table | `an_identity_filter_opens_no_group` |
-| A read of `paint_effects` on a filtered node, and a patch of a node that states all four effects | 0 allocations, a composed image filter apart (§1) | `harness_a_filtered_nodes_effects_read_allocates_nothing`, `a_patch_of_four_effects_allocates_nothing` |
+| A read of `paint_effects` on a filtered node | 0 allocations | `harness_a_filtered_nodes_effects_read_allocates_nothing` |
+| A patch of a node that states all four effects | as many allocations as a patch of its opacity alone, an image filter with a moved transform stage apart (§1) | `a_patch_of_four_effects_allocates_as_one_effect_does` |
 | A repaint inside a mask | damage inside the mask's box, and the pixels of a full frame | `a_repaint_inside_a_mask_damages_the_masks_box_alone`, `a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame` |
 | A partial frame beside a clipped tint that colours transparent pixels | stays partial, and presents the pixels of a full frame | `damage_beside_a_clipped_tint_stays_partial`, `a_partial_frame_beside_a_tint_matches_a_full_frame` |
 | A partial frame beside a clipped blur whose tile mode is not `Decal`, and an icon that moves under one | stays partial; the pixels of a full frame | `damage_beside_a_clipped_tiled_blur_stays_partial`, `a_moved_icon_under_a_clamp_blur_leaves_no_smear` |
 | A blur of sigma 4 at device pixel ratio 2 | the pixels of a blur of sigma 8 over the same scene authored at twice the size at ratio 1 | `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it` |
 | A blur with two sigmas under a turn, and a blur under a shear | a frame is presented, drawn with the device sigmas of §5, and 1 diagnostic for the layer over any number of frames | `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
 | A filtered row whose halo reaches into a clip its ink misses | painted | `a_blurred_child_outside_a_clip_is_painted_for_its_halo` |
-| A column of 500 rows, each under a blur of its own, in a clip that shows 20 | the rows whose reach, grown by the step of its margin, meets the clip are painted and no other; a second paint walks 0 clean rows | `a_blurred_row_far_from_its_clip_is_left_out` |
+| A column of 500 rows, each under a blur of its own, in a clip that shows 3 | the rows whose reach, grown by the step of its margin, meets the clip are painted and no other; a second paint walks 0 clean rows | `a_blurred_row_far_from_its_clip_is_left_out` |
 | A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint` |
 | One group's cost | the render passes, texture copies and target texels one group adds, held as counts | a perf scenario of the blend group under `flui_testing::perf::Baselines` |
 | A filter parameter that is NaN or infinite | refused by its type's `try_new` with `NonFiniteParameter`; a literal one in a `const` does not compile; no `f64` or `f32` builds a filter field | `a_filter_parameter_that_is_not_finite_is_refused`, the trybuild cases `a_filter_from_a_raw_float` and `a_const_filter_parameter_that_is_not_finite` |
@@ -203,8 +206,8 @@ impl PaintEffects {
 pub struct PaintFilter { /* the filter, shared; the pivot: private */ }
 
 impl PaintFilter {
-    pub fn color(filter: ColorFilter) -> Self;
-    pub fn image(filter: ImageFilter) -> Self;
+    pub fn color(filter: impl Into<Arc<ColorFilter>>) -> Self;
+    pub fn image(filter: impl Into<Arc<ImageFilter>>) -> Self;
     /// The same filter with its transform stages stated about `pivot`, a point of the node's
     /// box.
     #[must_use]
@@ -228,8 +231,10 @@ which the walk's layer-kind compare refuses to patch.
 
 A node can now state four effects. The walk's inline storage for a node's effects
 (`own_effects`, `EffectSlots::indices`, the patch arm's `fresh`) holds four, so a patch of a
-node with all four stays off the heap. The lowering copies an image filter into its layer: a
-composition's stage list is one allocation a patch, and every other filter is none.
+node with all four stays off the heap. The layer shares the object's filter, so no patch copies one:
+only an image filter with a transform stage, on a node painted away from its boundary's origin or with
+a pivot of its own, is built again with that stage moved, one allocation a patch and one more for the
+stage list of a composition.
 
 **A value that changes no pixel keeps its layer and opens no group.** The layer stays in the
 scene, so an animation through that value changes no structure. Whether a filter changes
@@ -244,22 +249,19 @@ impl ImageFilter { pub fn is_identity(&self) -> bool; }
 
 | Value | Identity |
 |---|---|
-| `ColorFilter::Matrix` | the identity matrix (the test `ColorFilterLayer::is_identity` makes today, which moves to the filter) |
+| `ColorFilter::Matrix` | the identity matrix (the one filter for which `ColorFilterLayer` had such a test) |
 | `ColorFilter::Mode` | a mode and a colour that return the destination: a transparent colour under a mode that keeps the destination under a transparent source, and `Dst` |
 | The two gamma filters | never |
-| `ImageFilter::Blur` | both sigmas zero |
+| `ImageFilter::Blur` | both sigmas zero with `TileMode::Decal`: a blur of any other mode extends its input past the edges at a sigma of zero too |
 | `ImageFilter::Dilate`, `Erode` | a zero radius |
 | `ImageFilter::Matrix`, `ColorAdjust` | the identity matrix, the neutral adjustment |
-| `ImageFilter::Transform` | the identity map |
+| `ImageFilter::Transform` | the identity map, read by the nearest pixel or bilinearly: a bicubic read weighs the pixels around one it lands on |
 | `ImageFilter::Compose` | every stage an identity |
 | `ImageFilter::ColorLut` | never: a table is not compared against the identity ramp, so an identity table opens a group |
 | `ImageFilter::Program` | never: what a program draws is not known without running it |
 
-`enter_layer` and `exit_layer` guard both filter layers with it. The guard for an image filter
-does not exist on `main`: every `ImageFilterLayer` opens a group there, since `composites`
-answers true for any image filter and `enter_layer` pushes it unconditionally. The arm is
-engine work of the change that builds the field, and the offset the layer pushes stays outside
-the guard, as it does for an opacity layer.
+`enter_layer` and `exit_layer` guard both filter layers with it. The offset a layer pushes stays
+outside the guard, as it does for an opacity layer.
 
 ### §2 The order is the group composite, the clip, the filter, the transform
 
@@ -766,7 +768,7 @@ under, the reach the walk returns, and what of the node shows under the cull abo
   boundary, or anything else only a paint answers for, has the row of `Moved` in place of its
   own and stays in the content, as under a transform. The entry of `docs/gaps.md` for that case
   ([gaps.md](../gaps.md#a-hidden-row-that-holds-a-repaint-boundary-or-a-transform-is-painted-to-learn-its-reach))
-  gains the filtered row with the change that builds the walk's part. `Reach::Pinned` stays pinned under every
+  holds the filtered row too. `Reach::Pinned` stays pinned under every
   class.
 - **A fragment scope answers the same way.** `ScopeReach::of` gives an opacity scope whose
   composite reaches past its content an arm of its own: the cull inside is the cull outside,
@@ -791,7 +793,8 @@ patch changes neither.
   that follows placed it by the reach its record had before anything under it changed: a halo that
   grew into the clip in that pass, or in an earlier one that marked the record `reach_stale`, was left
   out with it, and no paint was owed to show it again. A refusal known first makes the boundary below
-  one the paint reaches (`Way::Slot`), which reads both marks (ADR-0490 §7).
+  one the paint reaches (`Way::Slot`), which reads both marks (ADR-0490 §7). The effects of a node whose
+  boundary the frame then leaves out are asked for too, a value pure in the object and its committed size.
 - **A refused patch is then a paint like any other.** The node owes its own layers, so the paint
   records the chunks below it again (ADR-0490 §2). The boundary's record gets the reach that paint
   returns. Where it is another, the first content above that placed the boundary, or one that holds
@@ -829,8 +832,8 @@ no measure, or the step is past what an `f64` holds, the reach is `Unbounded`.
   reaches into it. The walk cannot see a map the scene applies above a content (ADR-0490 §3),
   which is the reason its edge is too narrow under an ancestor's scale below 1. The entry of
   `docs/gaps.md` for that case
-  ([gaps.md](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)) gains
-  this one with the change that builds the walk's part, and both close when a content's paint is
+  ([gaps.md](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)) holds
+  this one too, and both close when a content's paint is
   given the map above it.
 
 **The scene's footprint (ADR-0304 §4).**
@@ -1243,7 +1246,7 @@ Three rules follow:
   reported once for its layer (§5). No frame is refused for it.
 - **A transform filter that cannot follow its node** (the move leaves a coefficient that is not
   finite) keeps the filter as stated, with a warning, as the backdrop filter's lowering does
-  (`backdrop_filter_at`, which serves both).
+  (`image_filter_moved`, which serves both).
 - **No user code runs.** `paint_effects` stays pure, so a filter effect adds no point where a
   callback, a `Drop` or a waker runs under the walk. A panic in an object's `paint_effects` is
   contained in its node as a paint panic is (ADR-0478): its box is filled, and the panic of a
@@ -1371,7 +1374,7 @@ The spec that builds this record changes with it, in
 
 ### What each change builds
 
-Four changes build this record, the filter first.
+Five changes build this record, the filter first.
 
 - **The parameters and the kernel** build §8's parameter types with the filter constructors that take
   them, the deletion of the engine's arms for a parameter that is not finite, the closing of
@@ -1383,10 +1386,12 @@ Four changes build this record, the filter first.
   kernel that is not exact, with the readback that draws the two filters under a scale, a turn and a
   shear, and the scene's half of §6: `local_reach` with the stored bound, the
   closures and the differ's filter arms.
-- **The filter field** builds §1, §2, the walk's half of §6, §7's region and §8's rule for an
-  animation step: `EffectReach` and `ReachStep` in the walk and in the patch arm, the field and its lowering, the two
-  producers and their widgets, `is_identity` and the engine's guard. No node states a filter before
-  it, so nothing asks the walk for the class of one.
+- **The filter field** builds §1, §2, the walk's half of §6 and §8's rule for an animation step:
+  `EffectReach` and `ReachStep` in the walk and in the patch arm, the settling of every update before a
+  boundary is served, the field and its lowering, the two producers and their widgets, `is_identity`
+  and the engine's guard. No node states a filter before it, so nothing asks the walk for the class of
+  one.
+- **The region of a group** builds §7: a group's target is cut to the footprint of what it holds.
 - **The blend group** builds §3, §4 and the rest of §8: `GroupComposite` and every reader of
   the table, the deletion of `force_isolation`, the differ's opacity arm and the arm of
   `ScopeReach::of` for an opacity scope (§6), `RenderBlendGroup`, `RenderMask` and their widgets, and
@@ -1491,8 +1496,10 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   object that returns both), `a_filter_change_does_not_repaint_the_child`,
   `a_disabled_image_filter_pushes_no_layer`,
   `harness_a_filtered_nodes_effects_read_allocates_nothing` and
-  `a_patch_of_four_effects_allocates_nothing` under `CountingAllocator`. In `flui-painting`:
-  `is_identity` holds for each row of §1's table and for no neighbouring value. In
+  `a_patch_of_four_effects_allocates_as_one_effect_does` under `CountingAllocator`. In `flui-painting`:
+  `a_colour_filter_is_an_identity_at_one_value_of_its_kind` and
+  `an_image_filter_is_an_identity_at_one_value_of_its_kind` (each row of §1's table, beside values
+  that are not one). In
   `flui-engine`, over `GpuWork`: `an_identity_filter_opens_no_group`, a table with a row for
   each identity of §1, each beside a value one step away that opens a group, and a row for the
   identity composite.
@@ -1547,7 +1554,7 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` counts the events over frames of a
   blur under a shear, then under none, then under the shear again, then taken out of the scene and
   put back: one, none, one, none and one, for both filters. In `flui-objects`' harness:
-  `a_filter_about_the_box_centre_follows_the_size_and_not_the_offset`.
+  `harness_image_filtered_keeps_its_pivot_in_the_box`.
 - **§6**, in `flui-painting`: `the_linear_bound_covers_the_renderer_reach_at_every_sigma` (the linear
   bound of a sigma against `BlurAxis::reach` over the sigmas the renderer takes),
   `a_filter_no_length_bounds_has_no_reach` (a blur of `Clamp`, `Repeat` and `Mirror` among them, so a
@@ -1559,12 +1566,12 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `ReachStep::margin` of its step). In `flui-rendering`'s tests:
   `a_blurred_child_outside_a_clip_is_painted_for_its_halo`,
   `a_blurred_row_far_from_its_clip_is_left_out` (a column of 500 rows, each under a blur of
-  its own, in a clip that shows 20: the painted rows are those whose grown reach meets the
+  its own, in a clip that shows 3: the painted rows are those whose grown reach meets the
   clip, and a second paint walks no clean row), `a_growing_sigma_paints_its_boundary_once_a_step`
   (a sigma from 0 to 40 in 20 steps and in 200, in a boundary under no clip: five paints of the
-  boundary, a patch for every other frame, and the pixels' reach in the record after each; a second
-  row in a boundary a clip above placed: five more paints of the content that placed it, which keep
-  the chunks of the rows beside it),
+  boundary, a patch for every other frame; a second
+  boundary, which a clip above placed: five more paints of the content that placed it and none of the row
+  beside it),
   `a_left_out_row_whose_blur_grows_comes_into_the_content`,
   `a_boundary_whose_blur_grew_is_placed_by_its_new_halo` (a boundary in the scene, kept 240 units past
   the edge of a clip; its sigma grows from 1 to 100 in place, and a scroll then moves it 40 units

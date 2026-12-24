@@ -26,6 +26,8 @@ mod mesh_surface_readback;
 mod painter_reports;
 mod paragraph_readback;
 mod stroke_width_readback;
+mod subtree_filter_readback;
+mod track_damage_readback;
 mod version_readback;
 
 #[cfg(feature = "testing")]

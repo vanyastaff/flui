@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's sentence on an action that times out;
   [ADR-0176](ADR-0176-presentation-animation-playback.md)'s on a mutating request that does;
@@ -749,18 +749,32 @@ it and keeps no list of its own.
 
 ### §7. A front end whose caller outlives its connection
 
-**`flui mcp`.** The adapter holds at most two connections: an observer connection to the
+**`flui mcp`.** The adapter keeps at most two connections: an observer connection to the
 app, opened by the first call; and a driver connection, opened by the first call that
 `ClientRole::may_call` refuses an observer, and never under `--read-only`. One to the run
-endpoint is opened for its call and closed after it (ADR-0401 §4). A call goes through the
+endpoint (ADR-0401 §4) and one for a wait are opened for the call and closed after it. A call goes through the
 observer connection when an observer may make it and through the driver connection otherwise, so a
 model that only reads, records or
 measures leaves the driver's seat to a person. A role is never changed on a connection. The
-adapter sends one call at a time, on a thread that makes nothing but calls, the next after the last
+adapter makes the calls in the order they came, on a thread that makes nothing but calls, the next after the last
 one's answer, so a read on one connection follows an act on the other; whatever is no call is
 answered while one is made. A connection that reaches another run than the one before it closes
-the one beside it, so both are to one app. Its state is the sockets, the output directory and the
+the kept ones, so both are to one app. Its state is the sockets, the output directory and the
 epoch of the run it last reached (§5).
+
+- **A wait holds up no other call.** A conversation is answered one request at a time, so a wait over a
+  kept connection would hold every call until it ends, among them the one that brings about what it waits
+  for. A row of the group `wait` reads and leaves nothing: it goes over an observer connection of its
+  own, on a thread of its own, once every call before it was answered, and those after it are made as
+  soon as it is asked for. The two go over two connections, which nothing orders in the app: what
+  happens once and leaves no state behind, an event or a state shorter than a frame, can be missed by a
+  wait asked for just before the act that makes it. At most three are under way: a page's relay takes
+  eight clients, `flui run` and the adapter keep two each, and one is left to a person. One past them is
+  made when one ends, and lets those behind it by. Where no connection more is to be had and one is kept,
+  the wait goes over that one, and is then a call like the others: over the one that reads, or, the one
+  case where a call an observer may make goes over the driver's, over the one that acts while it is
+  open. A wait never opens a driver connection. One whose
+  app goes under it is made once more in the run that follows, unless it names a handle.
 
 - A call on a broken connection dials again within its connect wait. A driver hello refused
   `not_driver`, retry `soon`, is dialed again until that wait ends, since the seat may still be
@@ -787,7 +801,7 @@ epoch of the run it last reached (§5).
   dials. A close by this rule ended a lease that held nothing, so the next result says nothing
   of it, unless another run of the app answers: that one is said to have replaced the first.
 - **Traces.** Under `--traces <dir>` the adapter holds one connection, the driver's unless
-  `--read-only`, and makes every call over it, so a trace
+  `--read-only`, and makes every call over it one at a time, a wait among them, so a trace
   ([ADR-0241](ADR-0241-driver-trace-format.md)) has a model's reads and acts in the order they were
   made, and the test written from it finds by a locator what the model named by a handle
   ([ADR-0497](ADR-0497-the-app-writes-a-locator-for-an-element-and-a-trace-holds-one-beside-the-handle-an-act-is-aimed-at.md)).
@@ -992,9 +1006,14 @@ keeps is in §7.
   supported ones. The tools, their hints and their results are the same in both eras, and the
   adapter's state in neither is an MCP session: what a call leaves is the app's, under the
   adapter's lease, named by an explicit number and by `session.holds`, as "Stateful Tools" asks.
+- **A call that takes long.** A client that gives a call a `progressToken` is told every two seconds
+  that the call goes on, or which call it is behind (`notifications/progress`, its number the
+  seconds since it was asked for): some clients end a call they hear nothing of. No
+  such line is written while the client left another unread, so none pile up.
 - **Not used.** The Tasks extension, `input_required` and `subscriptions/listen`: no tool
   outlives its request, and each would be state of the adapter that a redial has to account
-  for.
+  for. A task would also answer a wait at once, and a model waits in order to go on only when it is
+  over; what a long call must not do is hold up the others, and §7 sees to that.
 
 ### §11. The questions the driver spec's CLI and MCP task asks
 
@@ -1224,6 +1243,8 @@ names one that exists.
 | A request is withdrawn when its client stops waiting, and runs only when the owner had taken it | `flui-runtime`'s `a_withdrawn_request_the_owner_had_not_taken_never_runs`, a tap and a `clock.set` release among them, answered with no `effect`; `a_withdrawn_request_the_owner_had_taken_runs_and_says_it_may_have`; `a_request_whose_client_went_before_the_owner_took_it_never_runs`; `a_request_withdrawn_before_its_turn_is_answered_at_once`; `withdrawn_requests_count_against_the_queue_until_the_owner_takes_them`, a cancel and resend loop that never holds more than `Limits::queue` commands; `a_cancelled_wait_frees_the_conversation_for_the_next_request` |
 | A call is sent again only when it repeats, at each of the five readers, or when another run refused it unlooked at (ADR-0502 §3) | `flui-protocol`'s `a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets`, over the table with parameters of each change; `flui-runtime`'s `a_start_past_its_deadline_is_made_when_it_is_asked_again` and `a_stop_past_its_deadline_keeps_its_report`; `flui-driver`'s `a_timed_out_call_is_resent_only_when_it_repeats` and `a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats`, through each of the driver's paths; the MCP adapter's `a_read_goes_again_on_the_connection_that_replaces_a_broken_one` and `an_act_that_may_have_run_is_not_made_again`; `flui-testing`'s `an_in_process_timeout_answers_by_repeats`; `flui-driver`'s `codegen_writes_a_call_that_does_not_repeat`, a `recording.start` written and a read left out, and `codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols`; ADR-0395's `a_report_past_its_deadline_may_be_sent_again` and `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, which exist and stay |
 | A client's cancel reaches the request it names, and its caller waits a moment at most | `flui-runtime`'s `a_cancel_that_comes_too_late_changes_nothing`; `flui-driver`'s `an_interrupt_withdraws_the_call_under_way_and_refuses_the_ones_after_it`, `a_call_over_a_page_is_withdrawn`, `a_wait_in_this_process_ends_as_its_caller_stops`, `a_budget_that_ends_withdraws_the_call`, `a_cancelled_request_is_not_answered` and `a_call_cancelled_while_no_app_answers_is_never_made`; `flui-cli`'s `ctrl_c_withdraws_the_commands_request_and_exits_130`, `an_answer_that_crosses_ctrl_c_is_printed_and_exits_130`, `a_command_told_to_stop_does_not_wait_for_its_reader`, `a_drive_session_forwards_a_cancel_only_for_its_clients_own_request`, `a_drive_session_withdraws_the_call_of_a_client_that_went`, `an_interrupted_drive_session_does_not_wait_for_a_call_that_goes_on` and `a_reload_nobody_waits_for_is_made_only_when_the_loop_had_taken_it` |
+| A wait holds up no call after it, and is asked for after those before it | `flui-driver`'s `a_wait_holds_up_no_call_after_it`, `a_wait_is_asked_for_in_its_turn`, `a_wait_too_many_lets_the_others_by`, `a_wait_an_app_has_no_room_for_is_a_call_like_the_others`, `a_wait_goes_over_the_connection_that_acts_where_it_is_the_only_one`, `a_wait_that_lost_the_connection_that_acts_takes_no_seat`, `a_wait_made_anew_is_made_before_the_calls_after_it`, `a_wait_outlives_a_restart_of_the_app`, `a_wait_that_finds_another_run_leaves_no_connection_to_the_one_before`, `a_wait_does_not_make_the_other_connections_idle`, `a_wait_does_not_keep_the_server` and `a_trace_holds_a_wait_where_it_was_made`; `a_wait_reads_and_leaves_nothing`, over the table |
+| A client hears that a call goes on, no faster than it reads | `flui-driver`'s `a_client_is_told_that_a_call_goes_on` and `a_client_that_left_is_not_told_that_a_wait_goes_on` |
 | A server whose client leaves, or that is told to end, ends its traces whole | `flui-driver`'s `a_client_that_leaves_during_a_long_call_leaves_a_whole_trace`, its three ways of leaving, `a_client_that_reads_no_more_leaves_a_whole_trace`, `each_answer_to_a_client_that_left_is_waited_for_anew` and `a_call_that_does_not_end_does_not_keep_the_server`; `flui-cli`'s `a_server_told_to_end_ends_its_trace` and `a_server_whose_client_reads_nothing_ends_as_it_is_told` |
 | What a client does not read is bounded | `flui-driver`'s `a_client_is_read_no_further_than_it_reads`, 200 requests written and none of the answers read, and `a_call_waits_for_the_answers_before_it_to_be_read` |
 | A request of another run is refused, and no call naming a handle of a replaced app is sent | `flui-protocol`'s `a_run_answers_only_requests_meant_for_it_or_for_none`; `flui-runtime`'s `a_request_meant_for_another_run_is_refused_before_its_method_is_looked_up`; `flui-cli`'s `a_request_meant_for_another_flui_run_reaches_nothing`, on the run endpoint; the tests ADR-0502 names, for `flui mcp` and `flui drive` |
@@ -1440,11 +1461,17 @@ what it leaves, and the hints are computed from it.
   `basic/utilities/cancellation` (`notifications/cancelled`); `schema` (`ToolAnnotations` and
   its defaults).
 - `rmcp` 3.12.1, which the adapter does not use (it is async over tokio, and the adapter is blocking
-  code that makes one call at a time): `ServerHandler` has `initialize`, `discover`,
+  code on a few threads): `ServerHandler` has `initialize`, `discover`,
   `list_tools` and `call_tool`;
   its README states 2026-07-28 with compatibility to 2025-11-25 and earlier.
 - The Dart and Flutter MCP server's `README.md`: `launch_app` is off by default, and tools are
   enabled by name or category.
+- Long calls in the clients and servers of 2026-12: Claude Code moves a call of its main conversation
+  to the background after two minutes and goes on calling, and ends one with neither answer nor
+  progress after 30 minutes over stdio (code.claude.com, "MCP"); Cursor's editor counts the time a
+  call may be silent anew at each progress notification, and its command line ends one after 60 s
+  whatever it hears (forum.cursor.com, topic 160548); Chrome DevTools MCP queues calls for each page,
+  so those on two pages overlap.
 - Revisit §8 when a client in use reads `subscriptions/listen` and an app event has a resource
   form; §10's "Not used" when a call outlasts what clients wait for a tool even with `cancel`;
   §5's width if a front end ever serves several runs at once.

@@ -136,13 +136,13 @@ impl PipelineOwner {
         let Recorded {
             start,
             end,
-            own_transform,
+            own,
             read_anchor,
             anchor,
         } = recorded;
         let children = render_node.children().len();
         let mut painted_children = PaintedChildren::default();
-        let mut reach = FragmentReach::new(cull, edge, own_transform);
+        let mut reach = FragmentReach::new(cull, edge, own);
         // Whether the walk came to something that only a paint bounds: the rest of the
         // fragment says no more.
         let stopped = 'fragment: {

@@ -104,7 +104,7 @@ pub(crate) fn execute(
 
     let selected = application_target()?;
     let root = std::env::current_dir().context("failed to resolve application directory")?;
-    crate::config::sync_app_id_env_of_project_at(&root)?;
+    crate::config::sync_app_env_of_project_at(&root)?;
 
     let target = resolve_target(device.as_deref())?;
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;
@@ -1214,7 +1214,8 @@ fn drive(
             }
             LoopEvent::Changed(paths) => {
                 log_changed_paths(&paths);
-                ui::emit("run.change", &serde_json::json!({ "paths": paths }));
+                let texts: Vec<String> = paths.iter().map(|path| ui::path(path)).collect();
+                ui::emit("run.change", &serde_json::json!({ "paths": texts }));
                 report_reload(
                     strategy.on_change(&paths, child)?,
                     &Cause::Saved(&paths),
@@ -1355,7 +1356,8 @@ fn start_watcher(paths: Vec<(PathBuf, bool)>) -> CliResult<SourceWatcher> {
         ui::info(format!("Watching {}", style(path.display()).dim()))?;
         watched.push(path);
     }
-    ui::emit("run.watch", &serde_json::json!({ "paths": watched }));
+    let texts: Vec<String> = watched.iter().map(|path| ui::path(path)).collect();
+    ui::emit("run.watch", &serde_json::json!({ "paths": texts }));
     Ok(watcher)
 }
 
@@ -1913,7 +1915,7 @@ impl ReloadStrategy for BrowserSession {
         let url = server.url();
         ui::emit(
             "run.web.serve",
-            &serde_json::json!({ "url": url, "dir": server.root() }),
+            &serde_json::json!({ "url": url, "dir": ui::path(server.root()) }),
         );
         ui::success(format!("Serving at {}", style(&url).cyan().underlined()))?;
         self.server = Some(server);
@@ -2091,6 +2093,9 @@ impl AndroidSession {
     /// `None` and the loop keeps watching.
     fn build(&self) -> CliResult<Option<PathBuf>> {
         use crate::build::android::{AndroidBuilder, PackageFormats};
+        // The package takes its languages from `flui.toml` at each build, and
+        // the library must be compiled with the same ones.
+        crate::config::sync_app_env_of_project_at(&self.root)?;
         let native_abis = self.adb_ok(
             &["shell", "getprop", "ro.product.cpu.abilist"],
             Duration::from_secs(10),

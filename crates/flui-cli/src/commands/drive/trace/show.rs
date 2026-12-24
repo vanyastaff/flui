@@ -59,7 +59,7 @@ impl Show {
             ui::emit(
                 "drive.trace",
                 &json!({
-                    "dir": trace.dir().display().to_string(), "target": trace.header().target,
+                    "dir": ui::path(trace.dir()), "target": trace.header().target,
                     "complete": trace.is_complete(), "missing": missing, "steps": steps,
                 }),
             );
