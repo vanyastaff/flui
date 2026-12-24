@@ -123,8 +123,10 @@ mod start {
         "--disable-renderer-backgrounding",
         "--disable-search-engine-choice-screen",
         "--disable-sync",
-        // WebGL where the host has no GPU, which Chrome no longer falls back to unasked.
+        // WebGL and WebGPU, which FLUI draws with, by the processor where the host has no GPU: Chrome gives
+        // neither unasked.
         "--enable-unsafe-swiftshader",
+        "--enable-unsafe-webgpu",
     ];
 
     /// A running browser and the profile it runs in: both go as it drops.
@@ -227,11 +229,8 @@ mod start {
             )
         })?;
         let profile = tempfile::Builder::new().prefix("flui-chrome-").tempdir()?;
-        let stderr = File::options()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(profile.path().join("stderr.log"))?;
+        // Outside the profile, which on Windows cannot go while a file in it is open.
+        let stderr = tempfile::tempfile()?;
         let (its_commands, commands) = io::pipe()?;
         let (messages, its_messages) = io::pipe()?;
         let mut command = piped(executable, its_commands, its_messages);

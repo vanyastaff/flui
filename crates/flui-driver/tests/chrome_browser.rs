@@ -55,6 +55,9 @@ fn the_web_input_scenario_runs_in_headless_chrome() {
         Err(error) if error.is_cannot_verify() => return not_run("web-input", error.to_string()),
         Err(error) => panic!("the web build did not start in headless Chrome: {error}"),
     };
+    let first_frame = std::time::Duration::from_secs(30);
+    flui_driver::testing::wait_for_committed_window(&mut driver, first_frame)
+        .expect("the app shows its window");
     let mut report = Report::new();
     driver.run_scenario(&mut report, "web-input", scenarios::web_input);
     assert_eq!(report.lane(), Some("chrome"));
@@ -394,7 +397,7 @@ fn a_page_that_goes_takes_what_was_held() {
     );
 }
 
-/// A crashed page's input fails at once with that reason, and nothing is left to release.
+/// Once Chrome tells of a crash, input fails at once with that reason, and nothing is left to release.
 #[test]
 fn a_page_that_crashes_is_told_of_at_once() {
     let Some((page, mut lane, _, _served)) = opened("crash") else {
@@ -405,19 +408,26 @@ fn a_page_that_crashes_is_told_of_at_once() {
         .expect("the lane takes it");
     lane.send(&shift).expect("Shift is down");
     page.crash();
-    let started = std::time::Instant::now();
-    let until = started + std::time::Duration::from_secs(5);
-    let refused = loop {
+    // Chrome tells of it once the renderer's process is gone, which may take the system long: it can write
+    // the process's memory out first.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
         match page.call("() => 1") {
-            Err(why) => break why,
-            Ok(_) => assert!(std::time::Instant::now() < until, "it never crashed"),
+            Err(why) if why.to_string().contains("crashed") => break,
+            still => assert!(
+                std::time::Instant::now() < until,
+                "it never crashed: {still:?}"
+            ),
         }
-    };
-    assert!(refused.to_string().contains("crashed"), "{refused}");
+    }
+    let told = std::time::Instant::now();
     let refused = lane.send(&shift).expect_err("nobody is there to take it");
     assert!(refused.to_string().contains("crashed"), "{refused}");
     lane.release_all().expect("nothing is held");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(
+        told.elapsed() < std::time::Duration::from_secs(5),
+        "at once"
+    );
 }
 
 /// No process of the browser listens on a port, and none is left, nor its profile, once the session ends.

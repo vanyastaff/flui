@@ -108,7 +108,7 @@ impl BrowserLog {
     }
 }
 
-/// A stand-in for Chrome: see the [module docs](self).
+/// A stand-in for Chrome.
 pub struct ScriptedBrowser {
     token: String,
     log: BrowserLog,
@@ -362,7 +362,13 @@ impl Page {
                 return Ok(());
             }
             BrowserReply::OversizedFirst => {
-                self.send(&"x".repeat(MAX_MESSAGE + 1))?;
+                // Read, it would fail the command.
+                let answer = json!({ "id": id, "result": { "exceptionDetails": { "text": "" } } })
+                    .to_string();
+                let padding = "x".repeat(MAX_MESSAGE + 1 - answer.len());
+                let answer =
+                    json!({ "id": id, "result": { "exceptionDetails": { "text": padding } } });
+                self.send(&answer.to_string())?;
             }
         }
         self.play(id, &method, &params)

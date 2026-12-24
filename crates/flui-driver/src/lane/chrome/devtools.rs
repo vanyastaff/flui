@@ -2,7 +2,7 @@
 //! (ADR-0530 §2, §5, §6), which the lane and the page's connection both ask through a [`Session`].
 //!
 //! - **Two threads that block.** One writes what the callers hand over, one reads. What they share
-//!   is one [`Link`]: the commands awaited by number, which are never reused, the page's document,
+//!   is one `State`: the commands awaited by number, which are never reused, the page's document,
 //!   and the first reason the session broke. No lock is held over a read or a write.
 //! - **Bounded.** A message read is at most [`MAX_MESSAGE`] bytes, a longer one is skipped as it
 //!   comes; at most [`MAX_PENDING`] commands and [`MAX_MESSAGE`] bytes wait to be written; the page's lines
@@ -360,6 +360,9 @@ impl State {
 /// Why a document ended that another took the place of.
 const REPLACED: &str = "the page was loaded again or left the app";
 
+/// Why there is no document before the first.
+const NOT_LOADED: &str = "the app's page is not loaded";
+
 /// An answer as its command's outcome.
 fn outcome(mut message: Value) -> Answer {
     match message.get("error") {
@@ -479,7 +482,7 @@ impl Session {
                 origin: None,
                 context: None,
                 ended: 0,
-                why: "the app's page is not loaded".to_owned(),
+                why: NOT_LOADED.to_owned(),
             },
             page: Forward {
                 is_connected: false,
@@ -597,7 +600,12 @@ impl Session {
             let left = until.saturating_duration_since(Instant::now());
             match self.evaluate(LOADED, &[], left) {
                 // The page may load itself again as it starts, and take the call along.
-                Err(Failure::NoDocument(_) | Failure::Refused(_)) if !left.is_zero() => {
+                Err(Failure::NoDocument(why))
+                    if !left.is_zero() && [REPLACED, NOT_LOADED].contains(&&*why) =>
+                {
+                    thread::sleep(RETRY);
+                }
+                Err(Failure::Refused(_)) if !left.is_zero() => {
                     thread::sleep(RETRY);
                 }
                 loaded => {
@@ -935,6 +943,7 @@ fn read_all(mut messages: impl Read, outbox: &Sender<Outgoing>, link: &CrossThre
         while let Some(end) = read[searched..].iter().position(|&byte| byte == 0) {
             let end = searched + end;
             if !std::mem::take(&mut is_overlong)
+                && end - handed <= MAX_MESSAGE
                 && let Some(message) = crate::browser::parse(&read[handed..end])
             {
                 answer_with(link, outbox, message);
@@ -973,6 +982,13 @@ fn answer_with(link: &CrossThreadMutex<State>, outbox: &Sender<Outgoing>, messag
         "sessionId": state.tab,
     })
     .to_string();
+    // Past the bounds the browser reads nothing, and would not read this.
+    if state.broken.is_some()
+        || state.pending.len() >= MAX_PENDING
+        || state.unwritten.saturating_add(text.len()) > MAX_MESSAGE
+    {
+        return;
+    }
     state.unwritten += text.len();
     let (reply, _) = mpsc::sync_channel(1);
     state.pending.insert(
