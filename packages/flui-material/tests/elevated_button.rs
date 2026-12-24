@@ -10,16 +10,17 @@
 use std::rc::Rc;
 
 use flui_material::{
-    ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, OutlinedButton, TextButton,
-    Theme, ThemeData,
+    ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, IconButton, OutlinedButton,
+    TextButton, Theme, ThemeData,
 };
 use flui_objects::RenderPhysicalShape;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
+use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{Alignment, DrawOp};
+use flui_sdk::painting::{Alignment, AlignmentDirectional, AlignmentGeometry, DrawOp};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Text, WidgetStateProperty};
+use flui_sdk::widgets::{Directionality, Text, WidgetStateProperty};
 use flui_testing::scenario::tree::{children_of, nodes_below_window};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -373,8 +374,8 @@ pub fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
         drawn.expect("the label is painted")
     }
     let label = || Text::new("Save");
-    let style = |alignment: Alignment| ButtonStyle {
-        alignment: Some(alignment.into()),
+    let style = |alignment: AlignmentGeometry| ButtonStyle {
+        alignment: Some(alignment),
         ..Default::default()
     };
     let light = ThemeData::light;
@@ -395,16 +396,25 @@ pub fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
             "text",
             offset(TextButton::new(label()).on_pressed(|_ctx| {}), light()),
         ),
+        (
+            "icon",
+            offset(IconButton::new(label()).on_pressed(|_ctx| {}), light()),
+        ),
     ] {
         assert!(x.abs() < 0.5 && y.abs() < 0.5, "{kind}: {x}, {y}");
     }
     let mut themed = light();
     themed.elevated_button_theme = Some(ElevatedButtonThemeData {
-        style: Some(style(Alignment::CENTER_RIGHT)),
+        style: Some(style(Alignment::CENTER_RIGHT.into())),
     });
     let button = || ElevatedButton::new(label()).on_pressed(|_ctx| {});
     let (x, y) = offset(button(), themed.clone());
     assert!(x > 1.0 && y.abs() < 0.5, "the theme's right: {x}, {y}");
-    let (x, y) = offset(button().style(style(Alignment::TOP_LEFT)), themed);
+    let (x, y) = offset(button().style(style(Alignment::TOP_LEFT.into())), themed);
     assert!(x < -1.0 && y < -1.0, "the button's own corner: {x}, {y}");
+    let start = || button().style(style(AlignmentDirectional::CENTER_START.into()));
+    let (x, _) = offset(start(), light());
+    assert!(x < -1.0, "the start, left to right: {x}");
+    let (x, _) = offset(Directionality::new(TextDirection::Rtl, start()), light());
+    assert!(x > 1.0, "the start, right to left: {x}");
 }

@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [tab_bar_alone]
-allocations = 242
-bytes = 44017
+allocations = 241
+bytes = 43913
 elements = 37
 reallocations = 1
 render_nodes = 24

@@ -151,6 +151,9 @@ pub struct FluiViewIvars {
     /// Whether [`FluiView::with_input_frame`] is running: an input UIKit delivers inside
     /// another leaves the frame to the outer call, so the two never run one each.
     input_dispatching: std::cell::Cell<bool>,
+    /// The size `layoutSubviews` last served. Apart from `metrics`, whose size the samples of the safe
+    /// area and the keyboard commit too, and those may come before the layout.
+    laid_out: std::cell::Cell<Size<f64>>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -469,9 +472,9 @@ define_class!(
                 // infer for a `void` super call.
                 let _: () = unsafe { msg_send![super(self), layoutSubviews] };
                 crate::owner::panic_boundary::contain_owner_callback(|| {
-                    let size = self.ivars().metrics.borrow().size;
                     self.sample_metrics();
-                    if self.ivars().metrics.borrow().size != size {
+                    let size = self.ivars().metrics.borrow().size;
+                    if self.ivars().laid_out.replace(size) != size {
                         self.run_asked_frame();
                     }
                 });
@@ -661,6 +664,7 @@ impl FluiView {
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
             input_dispatching: std::cell::Cell::new(false),
+            laid_out: std::cell::Cell::new(Size::new(0.0, 0.0)),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,

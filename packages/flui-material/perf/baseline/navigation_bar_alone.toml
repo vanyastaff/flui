@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [navigation_bar_alone]
-allocations = 352
-bytes = 65492
+allocations = 348
+bytes = 65076
 elements = 47
 reallocations = 2
 render_nodes = 26

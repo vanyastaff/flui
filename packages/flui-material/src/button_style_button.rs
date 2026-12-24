@@ -38,8 +38,7 @@
 //! The widget tree is trimmed to the properties [`crate::ButtonStyle`]
 //! actually carries (see that module's docs for the omitted slots this
 //! composition therefore also skips — `visual_density`/`tap_target_size` drop
-//! the tap-target padding wrapper, and
-//! there is no tooltip layer). What ships, outermost to innermost:
+//! the tap-target padding wrapper, and there is no tooltip layer). What ships, outermost to innermost:
 //!
 //! ```text
 //! ConstrainedBox(min/fixed/max size)

@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [dashboard_scroll_wheel_1000]
-allocated_bytes = 1392522
+allocated_bytes = 1386538
 allocations = 2589
 builds_run = 60
 damage_full = 0
@@ -20,7 +20,7 @@ layout_passes = 10
 layout_roots = 10
 nodes_laid_out = 130
 nodes_measured = 0
-nodes_painted = 4037
+nodes_painted = 4117
 paragraphs_shaped = 0
 reallocations = 259
 render_objects_created = 0

@@ -101,6 +101,8 @@ period to know.
 - Device runs of `perf.stop`'s `input_to_present` for a tap on an idle screen, before and after,
   on iOS and Android, are the row `input-frame-in-the-refresh-it-arrived-in` of
   `crates/flui-native/platform-parity.toml`.
+- The first rotation after a launch, on a phone whose safe area changes with it, and a live resize on
+  an iPad, with the frame of the new size run as it is laid out, are owed in the same row.
 - No Linux test reaches either host's vsync source; the rule lives in the two hosts' frame paths.
 
 ## Pros and cons of the options

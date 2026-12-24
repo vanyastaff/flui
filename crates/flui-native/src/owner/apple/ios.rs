@@ -1212,11 +1212,16 @@ define_class!(
             })
         }
 
+        /// UIKit names the sessions the user closed. A session closed while the application did not run is
+        /// named at the next launch, by an identifier the new launch's scene may already hold, so a session
+        /// with a scene is live and stays.
         #[unsafe(method(application:didDiscardSceneSessions:))]
         fn discarded(&self, _application: &UIApplication, sessions: &NSSet<UISceneSession>) {
             os_entry("application:didDiscardSceneSessions:", (), AfterPanic::Answer(|()| ()), || {
                 Self::with_platform(|platform| {
-                    for session in sessions { platform.enqueue(SceneAction::Discard(IOSSceneSessionId(session.persistentIdentifier().to_string()), false)); }
+                    for session in sessions.iter().filter(|session| session.scene().is_none()) {
+                        platform.discard_closed(IOSSceneSessionId(session.persistentIdentifier().to_string()));
+                    }
                 });
             });
         }
@@ -1397,6 +1402,23 @@ impl IOSLoop {
                     && record.origin.attachment == origin.attachment
             })
             .map(|record| (Rc::clone(&record.window), record.installed))
+    }
+
+    /// UIKit discarded `session`, which has no scene. One this launch never connected was closed in an
+    /// earlier launch: its identifier is not marked as closed for good, since UIKit may still connect a
+    /// scene to it.
+    fn discard_closed(&self, session: IOSSceneSessionId) {
+        let held = {
+            let state = self.state().borrow();
+            let record = state.session.as_ref().map(|record| &record.origin);
+            record
+                .into_iter()
+                .chain(&state.reservation)
+                .any(|origin| origin.session == session)
+        };
+        if held {
+            self.enqueue(SceneAction::Discard(session, false));
+        }
     }
 
     fn enqueue(&self, action: SceneAction) {
