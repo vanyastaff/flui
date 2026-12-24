@@ -36,6 +36,8 @@ pub(crate) mod error;
 /// The dependency that carries FLUI's build switches, and the features each
 /// build mode turns on through it.
 pub(crate) mod framework;
+/// What an optimized build learned of how the application runs.
+pub(crate) mod guide;
 /// iOS platform build support
 pub(crate) mod ios;
 mod ios_package;

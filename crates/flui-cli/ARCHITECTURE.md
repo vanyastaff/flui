@@ -529,6 +529,58 @@ directory and a rustflags string in an included file holds no directory of the f
 the two locations by package and by `build/`, and was compiled with the included flag
 (`a_release_binary_names_no_directory_of_the_build_machine`).
 
+### A build learns from the tests
+
+`flui build <desktop> --release --pgo` builds the application twice (`commands/build/training.rs`): its
+tests, which count which way the code goes while they run, and then the application, which the compiler
+optimizes by those counts (`build/guide.rs`). FLUI's CPU time in a frame is spread over hundreds of
+functions with no hot one among them, which is what this optimization is for.
+
+Measured on the acceptance application's dashboard, headless on four cores, the median of a program with a
+profile against the same build without one. The profile comes from a build of other features, as tests are,
+and is of starting, changing pages, scrolling and
+hovering at 300 rows; the operations marked with a star are not in it.
+
+| Operation | Without | With |
+|---|---|---|
+| Start, 3000 rows | 160 ms | 135 ms |
+| Change the page, 300 rows | 11.1 ms | 8.9 ms |
+| Search, 3000 rows* | 101 ms | 85 ms |
+| Filter, 3000 rows* | 30 ms | 25 ms |
+| Resize the window, 3000 rows* | 38 ms | 30 ms |
+| Scroll by a notch, 3000 rows | 5.4 ms | 4.5 ms |
+| Type a character* | 0.20 ms | 0.14 ms |
+
+In a window the gain is smaller, because the renderer and the driver's share of the main thread learn
+nothing from tests without a window. An application of `flui create` that shows this dashboard, with one
+test that changes pages and scrolls, on Xvfb with a software Vulkan driver: a click from page to page takes
+47.3 ms of the main thread's time without a profile and 43.6 ms with one at 300 rows, 197 ms and 171 ms
+at 3000. Its release build takes 10 minutes there from nothing, `--pgo` about twice as long, and the
+executable grows from 29.4 to 31.3 MB.
+
+- **The tests are the training.** They are what a project has that opens its screens and uses them
+  without a window, and the same way each time. `flui test` runs them (`commands/test/training.rs`),
+  so a failure is told as there, and it ends the build: a profile of an application that does not work
+  is of the wrong way. A script against a window would count the renderer too, and needs a display and
+  a script to maintain; a profile FLUI ships would need no training, and fits only the compiler and
+  the source it was taken with. Sampling (AutoFDO) needs no second build, but is unstable in rustc.
+- **A crate is known by its package.** A profile finds a function by its symbol, and a symbol holds what
+  cargo has the compiler tell the crate by, the features of the crate and of all it depends on among
+  it. The tests link FLUI with the feature `testing`, so by cargo's names no function they ran would be
+  the application's: the second build takes its time, warns of nothing and gains nothing. `flui`
+  therefore stands in for the compiler in both builds (`compiler_stand_in.rs`) and tells it each crate
+  by its package's name, version and directory. The compiler itself tells a library from a program
+  of one name, so a library's own tests may link it. Crates that run while cargo builds keep cargo's
+  names. `trained_is_what_the_application_shares_with_its_tests` holds this.
+- **The rest of the two builds is alike** where it changes the code that is counted: the features of
+  the build mode, `codegen-units = 1` and the rustflags. The link's optimization is not, and is off for
+  the tests.
+- **A function no test ran is optimized as without a profile**, since `llvm-profdata merge --sparse`
+  leaves it out rather than calls it cold. The renderer, which no headless test runs, stays as fast as it
+  was. Keeping the zeros gave the same times within the noise.
+- **A profile's file is named by what it holds.** Cargo does not look into a file a flag names, so a
+  new profile under the old name would leave every crate as it was built.
+
 ### Local source dependencies are explicit Cargo paths
 
 `flui create NAME --local` selects the current working directory as the source
