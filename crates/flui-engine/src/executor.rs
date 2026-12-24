@@ -159,6 +159,9 @@ pub struct StepOutcome {
     /// Slots that drew their tracked scene at a tick of its cadence, with no frame from the
     /// owner (ADR-0439 §3).
     pub ticks: usize,
+    /// Of [`ticks`](Self::ticks), those the window presented. The others left its picture as it
+    /// was, since their tracks move nothing it shows, and took no room in its swap chain.
+    pub ticks_presented: usize,
     /// When the executor gives its backend's transient pools back if no slot draws first
     /// ([`RasterBackend::reclaim_transient`]): an owner that turns the executor itself turns it
     /// again by then. `None` once they were given back, and before any slot drew.
@@ -546,6 +549,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             outcome.settled += serviced.settled;
             let ticked = self.tick(index, ticks, &mut first);
             outcome.ticks += usize::from(ticked.drawn);
+            outcome.ticks_presented += usize::from(ticked.presented);
             told |= ticked.told;
             drew |= serviced.rendered || ticked.rendered;
         }
@@ -1470,12 +1474,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A call before the render that the executor died during (a resize or a
         // texture upload that wedged) does not reach the window the owner gave
         // up: the frame settles failed, in its slot's order (ADR-0305 §9).
-        // A frame that carries tracks is drawn in full while a track moved since the slot's last
-        // draw: that motion is in no damage the owner sent (ADR-0439 §3, §5).
         let sampling = tracks::Sampling::of(&frame, slot.shows_tick(), ticks, &**clock, first);
 
         let previous = slot.forget_tracks();
-        let sampled = previous.is_some() || sampling.moving.is_some();
         let drawn = if died() {
             Err(Undrawn::Died)
         } else {
@@ -1489,7 +1490,6 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 &frame,
                 inbox_wait_us,
                 sampling.at,
-                sampled,
             )
         };
         let (drawn, after) = match drawn {
@@ -1614,8 +1614,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
             (FrameStatus::Presented, Some(cadence), Some(settles)) => {
                 slot.shows_tracks(cadence, sampling.at, settles)
             }
+            // The picture stands for this time too, so no tick up to it was missed.
+            (FrameStatus::NoPresent, Some(cadence), Some(settles)) => {
+                let _unseen = slot.shows_tracks(cadence, sampling.at, settles);
+                0
+            }
             // A scene with no track has no time on their timeline.
-            (FrameStatus::Presented, ..) => {
+            (FrameStatus::Presented | FrameStatus::NoPresent, ..) => {
                 slot.tracks_seen = None;
                 0
             }
@@ -1850,10 +1855,9 @@ enum Undrawn {
     Stale { stamped: SurfaceGeneration },
 }
 
-/// Render `frame` into `slot` with its tracks sampled at `at`, in full when `sampled` says a
-/// track moved since the slot's last draw, and read the draw's counters; `Err` for a frame the
-/// backend is not asked for, which owes the slot a full repaint all the same. A drawn frame
-/// comes with the panic of a backend call after the render ([`draw::draw`]).
+/// Render `frame` into `slot` with its tracks sampled at `at`, and read the draw's counters;
+/// `Err` for a frame the backend is not asked for, which owes the slot a full repaint all the
+/// same. A drawn frame comes with the panic of a backend call after the render ([`draw::draw`]).
 fn render<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
@@ -1861,7 +1865,6 @@ fn render<B: RasterBackend>(
     frame: &SceneSnapshot,
     inbox_wait_us: u64,
     at: TrackTime,
-    sampled: bool,
 ) -> Result<(Drawn, Option<Box<dyn std::any::Any + Send>>), Undrawn> {
     let stamped = frame.stamp.surface_generation;
     if !slot.visibility.is_shown() {
@@ -1872,11 +1875,7 @@ fn render<B: RasterBackend>(
         slot.owe_full(FullReason::SurfaceChanged);
         return Err(Undrawn::Stale { stamped });
     }
-    let damage = match (slot.full_redraw, sampled) {
-        (Some(reason), _) => DamageRegion::Full(reason),
-        (None, true) => DamageRegion::Full(FullReason::TrackSampled),
-        (None, false) => frame.damage,
-    };
+    let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
     Ok(draw::draw(backend, slot, state, |backend, id| {
         let render_start = web_time::Instant::now();
         if frame.keep_image {

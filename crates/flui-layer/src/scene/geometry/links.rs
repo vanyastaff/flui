@@ -7,8 +7,10 @@ use smallvec::SmallVec;
 
 use super::followers::Unresolved;
 use super::reach::{Reach, mapped, translated};
+use crate::damage::sweep::Sweep;
 use crate::layer::{Layer, Motion, TransformLayer};
 use crate::scene::version::Address;
+use crate::track::TrackTime;
 
 /// One step from a space into the one it holds, as a footprint crosses it
 /// outward.
@@ -31,6 +33,9 @@ pub(crate) enum Link<'v> {
     Resolved(usize),
     /// Nothing inside lands outside this rect of the inner space.
     Clip(Rect<f64>),
+    /// What is inside lands moved by any offset of this rect in the outer space: what a track
+    /// above it can still do to the place it rests at (ADR-0530 §2).
+    Swept(Sweep),
     /// What is inside spreads or moves as the filter sends it. The filter's
     /// entry in its version, `None` for one read from its layer alone.
     Filter(&'v ImageFilter, Option<Address>),
@@ -110,6 +115,7 @@ impl<'v> Links<'v> {
             Link::Matrix(layer) => Some(Map::of(layer)),
             Link::Resolved(index) => Some(Map::Matrix(self.resolved[index])),
             Link::Clip(_)
+            | Link::Swept(_)
             | Link::Filter(..)
             | Link::Extent(_)
             | Link::Everywhere
@@ -148,7 +154,17 @@ impl Map {
     }
 }
 
-/// The links `layer` puts between its parent's space and its children's: its
+/// When a chain of links is read, for the tracks on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Moment {
+    /// At every time: what is inside a tracked transform lands anywhere its track takes it.
+    /// What a version stores, and what a patch damages, holds whatever tick shows it.
+    Any,
+    /// At this one: each track is where [`TransformLayer::sample`] has it.
+    At(TrackTime),
+}
+
+/// The links `layer` puts between its parent's space and its children's at `moment`: its
 /// map first, then what it does inside it. `follows` is the map a follower
 /// resolved to, `None` for any other layer, and `at` the layer's entry, which
 /// a filter's step names.
@@ -156,17 +172,23 @@ pub(super) fn layer_links<'v>(
     layer: &'v Layer,
     at: Option<Address>,
     follows: Option<Result<Matrix4, Unresolved>>,
+    moment: Moment,
     out: &mut Links<'v>,
 ) {
     match (layer, follows) {
         (Layer::Transform(transform), _) => {
-            out.push(Link::Matrix(transform));
-            // A track moves what is inside with time alone: it can land anywhere the
-            // clips outside it allow, so no cull drops it and a change to it reaches
-            // them all (ADR-0439 §5).
-            if transform.track().is_some() {
-                out.push(Link::Everywhere);
+            // The matrix is the one the track rests at, and the track moves it in the space
+            // outside: by the way left at a moment, or by any offset of its whole motion.
+            if let Some(track) = transform.track() {
+                match moment {
+                    Moment::Any => out.push(Link::Swept(Sweep::of(track))),
+                    Moment::At(at) if track.is_settled(at) => {}
+                    Moment::At(at) => {
+                        out.push(Link::Translate(track.offset_at(at) - track.rest()));
+                    }
+                }
             }
+            out.push(Link::Matrix(transform));
         }
         (Layer::Follower(_), Some(Ok(transform))) => out.push_resolved(transform),
         (Layer::Follower(_), _) => out.push(Link::Hidden),
@@ -275,14 +297,14 @@ mod tests {
     }
 
     /// The class of one link of `layer` (ADR-0447 §6).
-    fn class(link: &Link<'_>, layer: &Layer) -> EffectReach {
+    fn class(link: &Link<'_>) -> EffectReach {
         match *link {
             Link::Clip(_) => EffectReach::Ink,
-            Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) | Link::Hidden => {
-                EffectReach::Moved
-            }
-            // Nothing bounds where a track carries the ink, and one of no ink shows nothing.
-            Link::Everywhere if matches!(layer, Layer::Transform(_)) => EffectReach::Moved,
+            Link::Translate(_)
+            | Link::Matrix(_)
+            | Link::Swept(_)
+            | Link::Resolved(_)
+            | Link::Hidden => EffectReach::Moved,
             Link::Everywhere | Link::Extent(_) => EffectReach::Everywhere,
             Link::Filter(filter, _) => {
                 let drawn = Scope::drawn(Reach::rect(BOX)).filtered(filter);
@@ -427,17 +449,19 @@ mod tests {
             };
             for &follows in answers {
                 let mut links = Links::new();
-                layer_links(&layer, None, follows, &mut links);
-                let widest = links.steps().iter().map(|link| class(link, &layer)).fold(
-                    EffectReach::Ink,
-                    |widest, class| {
-                        if width(class) > width(widest) {
-                            class
-                        } else {
-                            widest
-                        }
-                    },
-                );
+                layer_links(&layer, None, follows, Moment::Any, &mut links);
+                let widest =
+                    links
+                        .steps()
+                        .iter()
+                        .map(class)
+                        .fold(EffectReach::Ink, |widest, class| {
+                            if width(class) > width(widest) {
+                                class
+                            } else {
+                                widest
+                            }
+                        });
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }

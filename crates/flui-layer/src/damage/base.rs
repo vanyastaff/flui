@@ -64,32 +64,12 @@ impl RasterBase {
     }
 
     /// `damage` as this raster side draws it on a surface of `surface`
-    /// pixels: `Full(AboveThreshold)` when a region covers more than the
-    /// mode's fraction of the surface, `Full(DamageOff)` with damage off,
-    /// and as it is otherwise. [`Self::damage_for`] answers a publication's
+    /// pixels ([`DamageMode::thresholded`]). [`Self::damage_for`] answers a publication's
     /// own damage through it; the raster side asks it again of what it adds
     /// to that damage (a texture frame's, ADR-0304 §9).
     #[must_use]
     pub fn thresholded(&self, damage: DamageRegion, surface: (u32, u32)) -> DamageRegion {
-        let DamageMode::On { full_above } = self.mode else {
-            return DamageRegion::Full(FullReason::DamageOff);
-        };
-        match damage {
-            DamageRegion::Region(region) => {
-                let surface_area = f64::from(surface.0) * f64::from(surface.1);
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "an area compared against a fraction of the surface"
-                )]
-                let area = region.area() as f64;
-                if area <= full_above * surface_area {
-                    DamageRegion::Region(region)
-                } else {
-                    DamageRegion::Full(FullReason::AboveThreshold)
-                }
-            }
-            other => other,
-        }
+        self.mode.thresholded(damage, surface)
     }
 
     /// The image of `version`, drawn on `surface`, is on

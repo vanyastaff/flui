@@ -15,7 +15,7 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{ScenePublication, TrackCadence, TrackTime};
 use flui_objects::TranslationFraction;
 use flui_platform::{FrameRequest, RefreshPeriod};
-use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn};
+use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn, TracksRedraw};
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, UiRuntime};
 use flui_view::prelude::*;
 use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
@@ -249,26 +249,30 @@ fn another_smoothing_of_text_asks_for_a_frame() {
 
 /// Where the window's frames move the tracks a press finds them where the last frame drew them,
 /// however long ago that was: with its own scene, or by the scene drawn again, unless that
-/// failed. Where the raster side moves them by its clock the press finds them where the clock
-/// has them.
+/// failed. A draw that moved nothing on the screen counts for the press and not as a present,
+/// which would leave the loop to a display that paces nothing. Where the raster side moves them
+/// by its clock the press finds them where the clock has them.
 ///
-/// Red-check: read the cadence's newest tick everywhere, and the first and the third row miss
+/// Red-check: read the cadence's newest tick everywhere, and the first and the fourth row miss
 /// the box; take the tracks to stand at the time of a frame that could not draw them again, and
-/// the third row does.
+/// the fourth row does; answer `Unchanged` as a present, and the third row says so.
 #[test]
 fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
+    use TracksRedraw::{NotDrawn, Presented, Unchanged};
+
     const LONG: Duration = Duration::from_millis(400);
-    let again = |redrawn| TracksDrawn::InFrame {
-        redrawn,
+    let again = |redraw| TracksDrawn::InFrame {
+        redraw,
         moving: true,
     };
 
     // What the sink answers, whether a second frame runs later, and whether the box is still
     // where it began for a press later yet.
     for (tracks, second, at_start) in [
-        (again(false), None, true),
-        (again(false), Some(again(true)), false),
-        (again(false), Some(again(false)), true),
+        (again(NotDrawn), None, true),
+        (again(NotDrawn), Some(again(Presented)), false),
+        (again(NotDrawn), Some(again(Unchanged)), false),
+        (again(NotDrawn), Some(again(NotDrawn)), true),
         (TracksDrawn::OnCadence, None, false),
     ] {
         let host = ManualClock::new();
@@ -284,7 +288,7 @@ fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
         if let Some(second) = second {
             sink.1 = second;
             let presented = runtime.pump(&mut host.clone(), &mut sink).presented();
-            assert_eq!(presented, second == again(true), "{second:?}");
+            assert_eq!(presented, second == again(Presented), "{second:?}");
         }
         host.advance(LONG);
         let down = make_down_event(Offset::new(10.0, 10.0), PointerKind::Touch);
@@ -313,7 +317,7 @@ fn a_hover_ends_in_the_frame_that_moves_the_box_away() {
     let mut sink = Cadences(
         Vec::new(),
         TracksDrawn::InFrame {
-            redrawn: true,
+            redraw: TracksRedraw::Presented,
             moving: true,
         },
     );

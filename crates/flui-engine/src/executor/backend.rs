@@ -116,9 +116,11 @@ pub trait RasterBackend {
 
     /// Render `scene`, the frame `frame` stamps, into `slot`, repainting at
     /// least `damage`, with each track of the scene at its value at `at` (ADR-0439 §3);
-    /// [`TrackTime::REST`](flui_layer::TrackTime::REST) draws every track at rest. A window
-    /// slot hands `frame` to its surface target with
-    /// the present
+    /// [`TrackTime::REST`](flui_layer::TrackTime::REST) draws every track at rest. `damage` is
+    /// what the scene changed; what its tracks moved since the slot's last draw is the
+    /// backend's to repaint too, since it holds that image
+    /// ([`SceneVersion::track_damage`](flui_layer::SceneVersion::track_damage), ADR-0530 §3).
+    /// A window slot hands `frame` to its surface target with the present
     /// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)),
     /// so the window's report of the frame shown names it.
     ///

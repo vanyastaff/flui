@@ -18,7 +18,7 @@ use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_layer::{ScenePublication, TrackTime};
 use flui_platform::DisplayColor;
 use flui_runtime::pump::SampledClock;
-use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn};
+use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn, TracksRedraw};
 
 /// One frame's sink: the window's size measured once at frame start, and the
 /// host it submits through.
@@ -74,7 +74,7 @@ impl FrameSink for SlotFrame {
         self.host
             .try_with(|host| host.draw_tracks(self.address, at))
             .unwrap_or(TracksDrawn::InFrame {
-                redrawn: false,
+                redraw: TracksRedraw::NotDrawn,
                 moving: true,
             })
     }

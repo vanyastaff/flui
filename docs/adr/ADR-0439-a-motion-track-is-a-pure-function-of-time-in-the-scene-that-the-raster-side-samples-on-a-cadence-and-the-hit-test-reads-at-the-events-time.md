@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:** [ADR-0530](ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md) for §5 only
 - **Revised:** 2026-12-23: §3, a raster thread asks the window for a tick's room, and again where it has none.
   2026-12-24: §3 and §4, a frame's tracks are drawn as of its own time until it is seen, an owner that turns the
   executor itself draws them in its windows' frames, and tracks cut on their way are owed a frame.
@@ -279,8 +280,6 @@ curve still arrives on time.
   they cannot disagree about a time they are both given.
 - Good, because a raster tick evaluates closed forms over a retained scene and allocates nothing.
 - Good, because an interrupted spring or curve keeps its velocity.
-- Bad, because a tick repaints the whole target: a small moving layer costs a full raster of the
-  scene at the display's rate until swept bounds or a layer texture bound the repaint.
 - Bad, because the screen shows a tick a refresh or more after it was drawn, and the hit test
   maps an event to the tick drawn last at its time, not to the one on the screen then: the two differ
   by the track's velocity times the display latency.
@@ -376,5 +375,3 @@ curve still arrives on time.
 - What the code does not build yet is in `docs/gaps.md` under this record's number.
 - Mapping an event to the tick that is on the screen at its time, which a cadence that knows when its
   frame is seen allows, would remove the second "Bad" above.
-- Revisit §5 when a moving layer is promoted to a texture of its own or the scene computes a
-  track's swept bounds.
