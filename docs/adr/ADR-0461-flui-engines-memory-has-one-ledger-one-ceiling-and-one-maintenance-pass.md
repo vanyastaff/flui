@@ -336,16 +336,30 @@ frame's report cannot show: it is taken after the next frame filled the caches a
 ### §6. What a device takes before a frame asks
 
 The ledger counts what the engine asks for. A Direct3D 12 or Vulkan device takes more than that ahead, by two numbers
-of the request for it, the same for a window and for a capture:
+of the request for it, the same for a window and for a capture.
 
-- Memory comes in blocks, a run of them for each kind: textures, targets, buffers, uploads. The first of a kind is
-  8 MiB and each after it twice the one before, up to 256 MiB (`memory_blocks`). wgpu's `MemoryHints::Performance`
-  begins at 128 MiB, so a window of text held @@CONTEXT_BEFORE@@ of a process before its first frame. Its
-  `MemoryUsage`, which Iced asks for, begins at 8 MiB as well and stops at 64: a scene of a GiB then lives in
-  nineteen blocks, where doubling takes nine.
-- Direct3D 12 takes the room of every descriptor at once: `max_non_sampler_bindings`, a million by default, 32 or 64
-  bytes each. The engine asks for four for each of the 65 536 objects its domain prepares at most
-  (`MAX_BOUND_RESOURCES`). A bind group past them is refused as one the device has no memory for.
+**Memory comes in blocks**, a run of them for each kind of memory the device tells apart. The first block of a run holds
+32 MiB, 16 MiB of memory the processor writes or reads, and each after it twice the one before, up to 256 and 128 MiB
+(`memory_blocks`). An allocation larger than the block to come has one of its own, which goes with it. A program with a
+gradient, a rounded clip and text, 1280 by 720 on Direct3D 12, by the first block (2026-12-24, medians of four runs):
+
+| First block | UHD 770, before the first frame | after the warm-up | RTX 3070 Ti, before | after |
+|---|---|---|---|---|
+| 128 MiB, wgpu's `Performance`, a million descriptors | 321 MiB | 461 MiB | 321 MiB | 494 MiB |
+| 128 MiB | 275 | 415 | 299 | 474 |
+| **32 MiB** | **122** | **222** | **154** | **284** |
+| 8 MiB | 87 | 190 | 121 | 254 |
+
+A window that changes its size asks for its targets anew at every frame. A capture of such frames, from 1280 by 720 to
+1875 by 1077, takes 2.6 ms a frame on the RTX with a first block of 128 or of 32 MiB, and 3.5 ms with one of 8, which
+their four-sample target does not fit in; the UHD takes 8.3 to 8.4 ms with each. So the first block is one that such a
+target fits in, and no larger. wgpu's `MemoryUsage`, which Iced asks for, begins at 8 MiB and stops at 64.
+
+**Direct3D 12 takes the room of every descriptor** as the device is created: `max_non_sampler_bindings`, a million by
+default, 32 or 64 bytes each. The engine asks for four for each of the 65 536 objects its domain prepares at most
+(`MAX_BOUND_RESOURCES`). wgpu loses the device that runs out of them, so what binds is admitted first: a frame that
+would need more is refused by the domain. The widest group, of an application's program with its images, holds seven
+descriptors and is admitted as two objects.
 
 ### Consequences
 
@@ -421,6 +435,8 @@ of the request for it, the same for a window and for a capture:
   uploads past the hard limit are refused cleanly
   (`texture_cache_refuses_upload_past_hard_limit_without_corrupting_cache`); float images at their
   own size: `a_float_image_is_charged_at_eight_bytes_a_pixel`.
+- What a device takes ahead: `a_device_holds_little_memory_before_a_frame_asks` (both requests, by wgpu's own report) and
+  `a_frame_admits_what_its_shader_fills_bind`. The times and the memory of a process are of a run by hand.
 - The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
   carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes
   and the overrun reach the capture and the trace).
