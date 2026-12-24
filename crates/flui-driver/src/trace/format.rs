@@ -124,7 +124,25 @@ pub enum Row {
     End(EndRow),
 }
 
-/// `command{seq, t_ms, method, params, locators?}`.
+/// What a window showed at one moment, each part a file of the trace's `evidence/`
+/// ([`Trace::tree`](super::Trace::tree), [`Trace::picture`](super::Trace::picture)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Shown {
+    /// The window.
+    pub window: WindowId,
+    /// The elements it published, `evidence/<sha256>.json`: the answer of `window.snapshot`, at most
+    /// [`SNAPSHOT_NODES`](flui_protocol::snapshot::SNAPSHOT_NODES) of them, its text redacted unless the
+    /// trace keeps text. None where the app did not give them, and past the trace's evidence budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
+    /// Its pixels, `evidence/<sha256>.png`. None where the trace keeps no captures, the app draws
+    /// none or had none then, or the budget is spent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+}
+
+/// `command{seq, t_ms, method, params, locators?, shown?}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CommandRow {
@@ -143,6 +161,11 @@ pub struct CommandRow {
     /// `element.locator`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub locators: BTreeMap<String, Value>,
+    /// What the window showed as a command that acts was sent, where that is not what the row before
+    /// it that shows one says: at the trace's start, in another window, or when the app moved on by
+    /// itself. [`Step::before`](super::Step::before) reads either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Shown>,
 }
 
 /// Takes from an act's answer which of the application's code ran (`trail`, ADR-0496): its lines are
@@ -154,7 +177,7 @@ pub(super) fn leave_out_trail(answer: &mut Value) {
     }
 }
 
-/// `result{seq, t_ms, ok | error, evidence[], withheld?}`.
+/// `result{seq, t_ms, ok | error, evidence[], withheld?, shown?}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ResultRow {
@@ -175,6 +198,9 @@ pub struct ResultRow {
     /// session kept neither text nor captures.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub withheld: u64,
+    /// What the window showed after a command that acts, one that waits and one that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Shown>,
 }
 
 /// A command's failure as a trace keeps it.
@@ -212,6 +238,12 @@ impl TraceError {
                 REDACTED.to_owned()
             },
         }
+    }
+
+    /// Whether the trace left the failure's message out, as one that keeps no text does.
+    #[must_use]
+    pub fn is_redacted(&self) -> bool {
+        self.message == REDACTED
     }
 
     /// Whether `actual`, a replay's failure, has this recorded one's cause. A trace that names no
@@ -260,8 +292,8 @@ pub struct GapRow {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum GapReason {
-    /// Captures a result would have named: past the trace's budget, or ones that could not be read or
-    /// written.
+    /// Captures, and elements of a window, that a row would have named: past the trace's budget, or ones
+    /// that could not be read or written.
     #[serde(alias = "evidence_budget")]
     EvidenceLost,
     /// Events the connection dropped before the trace took them.

@@ -15,6 +15,7 @@
   mask, rewritten for a shader that takes the shape once a pixel in place of four times; and which
   rectangles a scissor and a slot hold, and the form of a group's composite, which read a mask for
   every clip
+- **Revised:** 2026-12-24: a shadow and the fills of ADR-0524 read a slot, where each took a mask.
 - **Sources:** `google/skia@0442877 src/gpu/graphite/ClipStack.cpp:1758`
   (`ClipStack::visitClipStackForDraw`: one rectangle or circular rounded rectangle a draw is
   evaluated in its shader, and an atlas mask holds the rest); `servo/webrender@e1c924e
@@ -76,8 +77,10 @@ A clip repeated over itself, a rounded card inside a `Material` of its shape, ad
 inside a shape twice is being inside it once, so the chain keeps its form (`ClipLink::is_repeated_by`).
 
 **The form of a run** (`run_clip`, `replay/flush/run_clip.rs`) is its chain's, and `Mask` where
-the run's pass cannot read it: a shadow, whose instances have no slot; a run that isolates its
-coverage (ADR-0103), which mixes by the mask; and a segment whose attachment maps to the root by
+the run's pass cannot read it: a run that isolates its coverage (ADR-0103), which mixes by the mask, but
+for the fills of images and programs, which fold the slot into the coverage they write
+([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §3);
+and a segment whose attachment maps to the root by
 more than the identity (`ClipChain::form_through`), which ADR-0102 §3 allows and no recording makes
 yet, since scissors and slots are in root pixels. The early-Z pass, the ordered pass, its passes
 of four samples and the runs between coverage operations all ask this function. Only runs of the
@@ -106,6 +109,10 @@ transform that share a side then share no pixel and leave none out, at any angle
 a target. Along the screen's axes the answer is a scissor's and a mask's to the last bit. Along
 others a coordinate is an `f32` product, and a mask beside the slot may give a centre within that
 rounding of the side, some ten thousandths of a pixel, to the other shape.
+
+An instance names its entry of the table in a lane of its own, a shadow in the bits of its first flag word
+above the eighth (`SHADOW_CLIP_SHIFT`), so that it stays 128 bytes; a tessellated batch and a fill of an
+image or a program hold the slot in their uniform.
 
 **Coverage** (`clipShapeCoverage`, `shaders/include/clip.wgsl`) runs at every pixel of a clipped
 draw, most of them inside the shape, so its cost is fill rate and it takes the shape once a pixel:
@@ -164,14 +171,17 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   list or out of it.
 - Good, because a rounded card inside a list's viewport takes the early-Z pass.
 - Bad, because two draws under one clip can stand a sample's step apart on its edge when one of
-  them reads the mask: a shadow, or a draw with a blend that isolates its coverage.
+  them reads the mask: a draw with a blend that isolates its coverage.
 - Bad, because a fill still feathers by a smoothstep (`sdfToAlpha`), so it stands up to a tenth of a
   pixel's coverage from a clip to its own shape, as it stood from the mask.
-- Bad, because a fragment program and an image shader draw outside segments and still read a mask
-  ([gaps](../gaps.md)).
 - Bad, because the composite of a group that reads its destination, for its blend or for the sake of
   its coverage, still takes a mask under a slot's shape, and so does a backdrop turned under another
   clip, whose own box is a second shape.
+- Bad, because every pixel of a clipped draw asks for the shape, one deep inside it too. At 1920 by
+  1080 three frames, each of 24 shadowed cards under one rounded clip, take 5, 12 and 15 % longer on an
+  Intel UHD 770 than under a mask (the last 2.23 ms for 1.94); on an Apple M1 one of the three takes 7 %
+  longer. The frame with its processor time is 9 % longer on the first for that last one, 16 to 44 % shorter on the
+  second, and shorter on an RTX 3070 Ti, whose GPU takes as long as before.
 
 ### Confirmation
 
@@ -181,6 +191,9 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   and counts the masks. `clip_layers_read_back_as_the_clip_contract_specifies`
   (`src/tests/clip_layer_readback.rs`) holds a group in a group under one slot, and the blends that
   read their destination.
+- `a_rounded_clip_cuts_a_shadow_as_its_mask_does` (`painter/tests/rounded_clip.rs`) compares seven kinds of
+  shadows cut by the slot with the same cut by a mask, and
+  `a_fill_is_cut_by_a_slot_as_by_a_mask` (`src/tests/shader_fill_readback.rs`) the fills of ADR-0524.
 - `a_chain_is_cut_by_what_its_draws_carry` (`crates/flui-engine/src/record/state_stack.rs`) holds
   the table above, in every order of links, and that a draw under `Slot` carries one;
   `a_rounded_clip_installs_the_slot_of_its_shape` holds which shapes have a slot.

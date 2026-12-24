@@ -36,6 +36,8 @@ pub(crate) struct RefreshTiming {
     pub(crate) since_refresh: Duration,
     /// How long after the reading the next refresh happens.
     pub(crate) until_refresh: Duration,
+    /// The time from one refresh to the next, which a display that rests is not at.
+    pub(crate) period: Duration,
 }
 
 /// The refresh timing at the counter reading `now`, given the counter of a refresh the system
@@ -65,6 +67,7 @@ pub(crate) fn refresh_timing(
     Some(RefreshTiming {
         since_refresh: counter_duration(since, frequency),
         until_refresh: counter_duration(until, frequency),
+        period: counter_duration(period, frequency),
     })
 }
 

@@ -287,7 +287,7 @@ impl From<()> for ActionOutcome {
 /// adapter sends a [`SemanticsActionRequest`], never the handler.
 ///
 /// A custom action's handler may offer arguments beside it: the fields of its operation an agent may set,
-/// each with its bounds and the value the application filled in (ADR-0524).
+/// each with its bounds and the value the application filled in (ADR-0526).
 #[derive(Clone)]
 pub struct SemanticsActionHandler {
     run: Rc<RunAction>,

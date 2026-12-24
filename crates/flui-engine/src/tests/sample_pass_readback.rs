@@ -6,7 +6,9 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_painting::{
     Canvas,
-    paint::{BlendMode, FilterQuality, Image, Paint, Path, Shader, TextureId, TileMode},
+    paint::{
+        BlendMode, FilterQuality, Image, ImageShader, Paint, Path, Shader, TextureId, TileMode,
+    },
     styling::Color,
 };
 
@@ -28,7 +30,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 15] = [
+const KINDS: [DrawRun; 16] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Circle(0..0),
@@ -42,6 +44,7 @@ const KINDS: [DrawRun; 15] = [
     DrawRun::PathTiles(0..0),
     DrawRun::CachedImage(0..0),
     DrawRun::ExternalImage(0..0),
+    DrawRun::ShaderFill(0..0),
     DrawRun::Glyph(0..0),
     DrawRun::GradientGlyph(0..0),
 ];
@@ -165,6 +168,18 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             register_external(painter);
             painter.draw_texture(EXTERNAL, area, None, FilterQuality::None, 1.0);
             ("external_image", Compare::Interior)
+        }
+        // Its pass has one sample, so a path beside it takes another.
+        DrawRun::ShaderFill(_) => {
+            let texels = [Color::RED, Color::BLUE].map(|color| color.to_rgba8());
+            let image = Image::from_rgba8(2, 1, texels.concat());
+            let mut tiled = ImageShader::from_image(image, TileMode::Repeat, TileMode::Repeat);
+            tiled.filter_quality = Some(FilterQuality::None);
+            painter.draw_rrect(
+                RRect::from_rect_xy(Rect::from_ltrb(8.25, 8.5, 55.5, 55.75), 9.0, 9.0),
+                &gradient(Shader::image(tiled)),
+            );
+            ("shader_fill", Compare::Whole)
         }
         DrawRun::Glyph(_) => {
             let fonts = flui_painting::FontCollection::new();

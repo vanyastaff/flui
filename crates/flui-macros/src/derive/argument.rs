@@ -1,4 +1,4 @@
-//! Codegen for `#[derive(Argument)]` (ADR-0524 §1): an enum of variants without fields, as an argument that
+//! Codegen for `#[derive(Argument)]` (ADR-0526 §1): an enum of variants without fields, as an argument that
 //! is one of their names, those its `Inspect` shows.
 
 use proc_macro2::TokenStream;

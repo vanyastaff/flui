@@ -2,8 +2,8 @@
 //! mesh, as its geometry and as every fragment its vertex stage may shade.
 
 use crate::record::command_ir::{
-    DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, TessellatedBatch,
-    spans_within,
+    DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ShaderFill,
+    ShaderFillGeometry, TessellatedBatch, spans_within,
 };
 
 /// Which box of a draw is asked for.
@@ -461,6 +461,11 @@ impl DrawSegment {
                     visit(quad_corners_aabb(instance.corners())?, *scissor);
                 }
             }
+            DrawRun::ShaderFill(range) => {
+                for fill in &self.shader_fills[range.clone()] {
+                    self.visit_shader_fill_box(fill, reach, visit)?;
+                }
+            }
             DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
                 for (piece, region) in spans_within(&self.glyph_scissors, range.clone()) {
                     for glyph in &self.glyph_batch.instances[piece] {
@@ -645,6 +650,42 @@ impl DrawSegment {
                 );
             }
         }
+        Some(())
+    }
+
+    /// [`Self::visit_boxes`] of `fill`: the box of its mesh where it draws one,
+    /// else of its quad.
+    fn visit_shader_fill_box(
+        &self,
+        fill: &ShaderFill,
+        reach: Reach,
+        visit: &mut impl FnMut([f32; 4], ScissorRect),
+    ) -> Option<()> {
+        let within = |range: &std::ops::Range<u32>| range.start as usize..range.end as usize;
+        let [_, _, width, height] = fill.bounds;
+        let unit = match &fill.geometry {
+            ShaderFillGeometry::Box => {
+                let quad = [0.0, 0.0, width, height];
+                let boxes = sdf_box_bounds(quad, fill.transform, fill.translate, 0.0)?;
+                visit(reach.of(boxes), fill.scissor);
+                return Some(());
+            }
+            ShaderFillGeometry::Mesh(drawn) => points_aabb(
+                self.gradient_mesh_indices[within(drawn)]
+                    .iter()
+                    .map(|&index| self.gradient_mesh_vertices[index as usize]),
+            )?,
+            ShaderFillGeometry::TexturedMesh { indices: drawn, .. } => points_aabb(
+                self.textured_mesh_indices[within(drawn)]
+                    .iter()
+                    .map(|&index| self.textured_mesh_vertices[index as usize].unit),
+            )?,
+        };
+        let local = scaled_unit_rect([0.0; 2], [width, height], unit)?;
+        visit(
+            transform_quad_aabb(local, fill.transform, fill.translate)?,
+            fill.scissor,
+        );
         Some(())
     }
 }

@@ -1,4 +1,4 @@
-//! An operation's intent opens fields to an agent (ADR-0524): what `#[derive(Intent)]` tells of them, what it
+//! An operation's intent opens fields to an agent (ADR-0526): what `#[derive(Intent)]` tells of them, what it
 //! takes and refuses, and how a command of a row is offered with them and done.
 
 use std::any::Any;

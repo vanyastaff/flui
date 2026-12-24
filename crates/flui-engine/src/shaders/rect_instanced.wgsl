@@ -165,8 +165,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let is_superellipse = (in.shape_flags & RECT_FLAG_SUPERELLIPSE) != 0u;
     let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
     let band = in.stroke_width > 0.0;
-    // Screen derivatives and clip evaluation run first in uniform control flow,
-    // before branching on `aliased`, `band` or `is_superellipse`.
+    // Screen derivatives are taken in uniform control flow, before branching on
+    // `aliased`, `band` or `is_superellipse`.
     let derivatives = screenDerivatives(p);
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 

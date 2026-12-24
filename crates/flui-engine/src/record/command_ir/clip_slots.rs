@@ -24,8 +24,9 @@ impl DrawSegment {
             DrawRun::Arc(range) => self.arc_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id != 0),
-            // A shadow has no slot.
-            DrawRun::Shadow(_) => false,
+            DrawRun::Shadow(range) => self.shadow_batch.instances[range.clone()]
+                .iter()
+                .all(|draw| draw.clip_id() != 0),
             DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => self.glyph_batch.instances
                 [range.clone()]
             .iter()
@@ -52,6 +53,9 @@ impl DrawSegment {
             DrawRun::ExternalImage(range) => self.external_images[range.clone()]
                 .iter()
                 .all(|(_, instance, _, _)| instance.clip_and_read[0] != 0),
+            DrawRun::ShaderFill(range) => self.shader_fills[range.clone()]
+                .iter()
+                .all(|fill| holds(&fill.clip)),
         }
     }
 }

@@ -827,8 +827,7 @@ fn one_painter_samples_each_frame_for_its_own_headroom() {
 
 /// A device that binds two uniform buffers a shader stage, the floor the
 /// range's texture and the headroom's flat varying are shaped for, draws a
-/// gain-mapped image. Such a device refuses an image shader for every image
-/// (the fragment-program pipelines need three, `pipelines/set.rs`).
+/// gain-mapped image, itself and as the image of a shader.
 #[test]
 fn a_ranged_image_draws_on_a_device_with_two_fragment_uniforms() {
     let limits = wgpu::Limits {
@@ -849,6 +848,13 @@ fn a_ranged_image_draws_on_a_device_with_two_fragment_uniforms() {
         painter.draw_image(&image, whole(), BlendMode::SrcOver);
     });
     assert_centre("an image", &as_image, expected);
+    let shader = Paint::fill(Color::WHITE).with_shader(Shader::image(ImageShader::from_image(
+        image.clone(),
+        TileMode::Clamp,
+        TileMode::Clamp,
+    )));
+    let as_shader = target.frame(4.0, |painter| painter.draw_rect(whole(), &shader));
+    assert_centre("an image shader", &as_shader, expected);
 }
 
 /// 3D PBR mesh materials (`base_color_texture`) and `CardScene3d` projective

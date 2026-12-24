@@ -1234,7 +1234,7 @@ impl ShadowInstance {
             7 => Float32x4,
             // Device blur sigma + local spread (location 8)
             8 => Float32x2,
-            // Shadow flags + padding (location 9)
+            // Shadow flags and clip entry, early-Z depth bits (location 9)
             9 => Uint32x2,
             // Linear RGBA shadow color (location 10)
             10 => Float32x4,

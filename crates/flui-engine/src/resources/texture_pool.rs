@@ -86,16 +86,6 @@ impl std::fmt::Debug for PooledTexture {
 }
 
 impl PooledTexture {
-    /// Get width in pixels
-    pub(crate) fn width(&self) -> u32 {
-        self.gpu_texture.desc.width
-    }
-
-    /// Get height in pixels
-    pub(crate) fn height(&self) -> u32 {
-        self.gpu_texture.desc.height
-    }
-
     /// The bytes of its texels.
     pub(crate) fn size_bytes(&self) -> u64 {
         self.gpu_texture.desc.size_bytes()

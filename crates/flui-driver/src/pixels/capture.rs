@@ -411,7 +411,7 @@ fn mask_rects(
                 }
                 if found.matches.is_empty() {
                     return Err(Error::not_found(format!(
-                        "a mask's locator matches nothing: {locator:?}"
+                        "a mask's locator matches nothing: {locator}"
                     )));
                 }
                 for matched in &found.matches {

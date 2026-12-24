@@ -1043,12 +1043,13 @@ fn warm_frame_graph_with_200_transients_allocates_nothing() {
 
 /// A warm frame that records a `ClipRRect`-clipped `FragmentProgram` quad fill
 /// and a `fill_past_box` nine-cell mesh fill allocates nothing on the heap:
-/// `fill_past_box` builds its 16 unit vertices on the stack, references the
-/// compile-time 54-index grid, and stores `ShaderFillOp` inline in `DrawItem`.
+/// `fill_past_box` builds its 16 unit vertices on the stack, reads the
+/// compile-time 54-index grid, and the fills stand in the arena of their
+/// segment, which keeps its room.
 ///
-/// Red-check: build `positions` or `indices` in `DrawBatcher::fill_past_box`
-/// with `Vec`, or box `ShaderFillOp` in `DrawItem::ShaderFill`, and the
-/// measured recording allocates.
+/// Red-check: build `positions` in `DrawBatcher::fill_past_box` with `Vec`, or
+/// box the fills of `DrawSegment::shader_fills`, and the measured recording
+/// allocates.
 #[test]
 fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
     let _guard = HEAP_LOCK.lock();

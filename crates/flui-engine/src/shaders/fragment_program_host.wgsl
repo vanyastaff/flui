@@ -1,8 +1,8 @@
 // Host wrapper for validated custom `FragmentProgram` shaders (ADR-0467).
-// Prepended with `include/clip_masked.wgsl`, `include/coverage.wgsl`,
+// Prepended with `include/clip.wgsl` and what it reads, `include/coverage.wgsl`,
 // `cubic.wgsl`, `include/tiled_image.wgsl`, followed by user
-// `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
-// and `include/fragment_folded.wgsl`.
+// `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`,
+// `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`.
 
 struct Viewport {
     size: vec2<f32>,
@@ -27,16 +27,22 @@ struct FragmentProgramHost {
     corner_radii_y: vec4<f32>,
     transform: vec4<f32>,
     transform_translate: vec4<f32>,
+    // The box `uv` spans in a PaintQuad or a Mask, `[x, y, width, height]` in the space of
+    // `local_pos`: `bounds` are fitted to the device grid, and it is not.
+    uv_box: vec4<f32>,
     // Paint/Mask: `[opacity, 0, 0, 0]`; Filter: `[reach_x, reach_y, 0, 0]`
     paint_meta: vec4<f32>,
     // `[0, user_vec4_count, use_mode, 0]`
     // use_mode: 0 = PaintQuad, 1 = PaintMesh, 2 = Filter, 3 = Mask
     flags: vec4<u32>,
+    // The shape that cuts a Paint or a Mask.
+    clip: ClipShape,
     slots: array<FragmentProgramSlot, 4>,
+    // The first `flags.y` of them are the draw's.
     user_vec4s: array<vec4<f32>, 256>,
 }
 
-@group(1) @binding(0)
+@group(2) @binding(0)
 var<uniform> flui_host: FragmentProgramHost;
 
 @group(1) @binding(1)
@@ -68,7 +74,11 @@ var flui_input_sampler: sampler;
 var<private> flui_input_pos: vec2<f32> = vec2<f32>(0.0, 0.0);
 
 fn flui_uniform(index: u32) -> vec4<f32> {
-    return flui_host.user_vec4s[min(index, 255u)];
+    // The buffer holds the rows the draw has and those of other draws after them.
+    if (index >= flui_host.flags.y) {
+        return vec4<f32>(0.0);
+    }
+    return flui_host.user_vec4s[index];
 }
 
 fn flui_sample_slot(slot_idx: u32, uv: vec2<f32>) -> vec4<f32> {
@@ -171,8 +181,9 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
     let col1_len = max(length(flui_host.transform.zw), 1e-6);
     let size_safe = max(flui_host.bounds.zw, vec2<f32>(1e-6));
     let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
-    let exp_pos = unit * (1.0 + 2.0 * expand) - expand;
-    return buildHostVertexOutput(exp_pos * flui_host.bounds.zw, exp_pos);
+    let local_pos = (unit * (1.0 + 2.0 * expand) - expand) * flui_host.bounds.zw;
+    let uv = (local_pos - flui_host.uv_box.xy) / max(flui_host.uv_box.zw, vec2<f32>(1e-6));
+    return buildHostVertexOutput(local_pos, uv);
 }
 
 @vertex
@@ -218,7 +229,7 @@ fn fs_filter(in: FilterVertexOutput) -> @location(0) vec4<f32> {
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - flui_host.bounds.zw * 0.5;
     // The box's derivatives come before user code, which may branch, and `flui_fragment` runs
-    // in uniform control flow, before `clipMaskAlpha`'s discard and the box's field,
+    // in uniform control flow, before `clipAlpha`'s discard and the box's field,
     // which branches per fragment, so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint
     // uniform.
     let box_derivatives = screenDerivatives(centered_pos);
@@ -226,7 +237,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     var user_color = clamp(flui_fragment(in.world_pos, clamped_uv), vec4<f32>(0.0), vec4<f32>(1.0));
     user_color.a = user_color.a * flui_host.paint_meta.x;
 
-    let clip_alpha = clipMaskAlpha(in.clip_position.xy);
+    let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, flui_host.clip);
     var box_alpha = 1.0;
     if (flui_host.flags.z == 0u) {
         box_alpha = ellipticalRoundedBoxCoverage(

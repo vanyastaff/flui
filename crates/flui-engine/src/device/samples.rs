@@ -121,7 +121,7 @@ impl PassDepth {
     }
 
     /// Single-coverage depth state for stroke-only passes (`isolation_pass`,
-    /// `replay_shader_fill`) with `stroke_depth`.
+    /// `GpuReplay::replay_shader_fills`) with `stroke_depth`.
     #[inline]
     pub(crate) const fn single_coverage(stroke_depth: StrokeDepth) -> Self {
         match stroke_depth {

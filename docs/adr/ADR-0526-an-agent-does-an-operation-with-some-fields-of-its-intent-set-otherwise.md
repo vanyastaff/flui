@@ -1,4 +1,4 @@
-# ADR-0524: An agent does an operation with some fields of its intent set otherwise
+# ADR-0526: An agent does an operation with some fields of its intent set otherwise
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24

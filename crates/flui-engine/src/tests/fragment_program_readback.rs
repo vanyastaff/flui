@@ -194,9 +194,9 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
 
     assert_eq!(
         painter.take_pipeline_builds(),
-        2,
-        "the program's pipeline was built ahead; the frame builds the rounded clip's mask \
-         pipeline and the image shader's"
+        1,
+        "the program's pipeline was built ahead, and its clip is read without a mask: the frame \
+         builds the image shader's"
     );
 
     let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
@@ -272,7 +272,7 @@ fn fragment_program_renders_exact_path_mesh_under_clip_path_and_advanced_blend()
     assert_eq!(
         pixel_at(&pixels, 64, 46, 52),
         [255, 255, 255, 255],
-        "ClipPath must clip ShaderFillOp"
+        "ClipPath must clip a program's fill"
     );
 }
 

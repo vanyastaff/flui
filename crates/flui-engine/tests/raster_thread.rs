@@ -1286,7 +1286,7 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
 /// when the owner waits through its platform's wait, which serves that
 /// message: the wait for a window's frames ends, the detach completes and the
 /// stop is told through the same wait, where a plain wait would hold the two
-/// threads on each other until the deadline (ADR-0305 §9, ADR-0504 §2).
+/// threads on each other until the deadline (ADR-0305 §9, ADR-0523 §3).
 ///
 /// Red-check: have `SharedState::wait_for_step` wait on its condition
 /// variable whatever the platform's wait, and the detach dies `Wedged`; have

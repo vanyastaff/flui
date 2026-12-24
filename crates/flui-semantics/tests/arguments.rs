@@ -1,4 +1,4 @@
-//! What a custom action takes (ADR-0524): a node offers the arguments beside the label, an agent reads them
+//! What a custom action takes (ADR-0526): a node offers the arguments beside the label, an agent reads them
 //! in the state the label is read in, and a change of them alone grows the revision and tells the platform
 //! nothing.
 

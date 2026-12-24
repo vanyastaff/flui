@@ -106,7 +106,7 @@ use crate::scenario::window::WindowStorage;
 pub enum TestError {
     /// Nothing matches the locator.
     #[error(
-        "nothing matches {locator:?}.\nThe window shows:\n{shown}\nA widget that publishes no \
+        "nothing matches {locator}.\nThe window shows:\n{shown}\nA widget that publishes no \
          semantics is found by an identifier on a group around it: wrap it in \
          `Semantics::new().container(true).role(SemanticsRole::Group).identifier(..)` and find it \
          with `find::id`. An identifier alone forms no node a reader sees."
@@ -121,7 +121,7 @@ pub enum TestError {
     /// the agent and the accessibility adapters lift into its parent, so
     /// nothing selects it by that identifier (ADR-0240 §3).
     #[error(
-        "nothing matches {locator:?}: the identifier {identifier:?} is on a node that publishes \
+        "nothing matches {locator}: the identifier {identifier:?} is on a node that publishes \
          nothing of its own (no role, label or text, or a generic or presentation role), which the \
          agent and accessibility clients lift into its parent, so nothing \
          selects it. {fix}\nThe window shows:\n{shown}",
@@ -140,7 +140,7 @@ pub enum TestError {
     },
     /// The locator matches several elements where one is needed.
     #[error(
-        "{count} elements match {locator:?}; narrow it, or pick one with `.pick(Pick::First)` or \
+        "{count} elements match {locator}; narrow it, or pick one with `.pick(Pick::First)` or \
          `Pick::Nth`:\n{candidates}"
     )]
     Ambiguous {
@@ -164,7 +164,7 @@ pub enum TestError {
     /// An expectation's condition is false and the application has no frame
     /// or work due: waiting would only move the clock.
     #[error(
-        "expected {expected} of {locator:?}, found {found}; the application is idle{next}.\nThe \
+        "expected {expected} of {locator}, found {found}; the application is idle{next}.\nThe \
          window shows:\n{shown}",
         next = next_deadline.map_or_else(String::new, |at| format!(
             " until a deadline {at:?} away (advance the clock with `pump_for` to reach it)"
@@ -185,7 +185,7 @@ pub enum TestError {
     /// An expectation's condition stayed false while the application worked
     /// for the whole timeout.
     #[error(
-        "expected {expected} of {locator:?} within {timeout:?}, found {found}.\nThe window \
+        "expected {expected} of {locator} within {timeout:?}, found {found}.\nThe window \
          shows:\n{shown}"
     )]
     Timeout {

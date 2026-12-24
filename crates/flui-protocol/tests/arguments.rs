@@ -1,5 +1,5 @@
 //! The arguments of an operation: how an outline writes them, what a call may give and what a refusal
-//! says (ADR-0524).
+//! says (ADR-0526).
 
 use flui_protocol::arguments::{
     ActionForm, ArgumentForm, ArgumentKind, ArgumentValue, ArgumentValues, Finite, Whole,

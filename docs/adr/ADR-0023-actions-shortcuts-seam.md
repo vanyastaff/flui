@@ -4,7 +4,7 @@
 - **Superseded-by:** ADR-0156 (character-only Shift policy in decision 2);
   ADR-0201 (source composition and ordinary command interpretation in decision 2)
 - **Date:** 2026-07-10
-- **Superseded-by:** [ADR-0524](ADR-0524-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md) for the clause of §3 that an
+- **Superseded-by:** [ADR-0526](ADR-0526-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md) for the clause of §3 that an
   `Intent` is a marker only: it also says which of its fields a call may set, none unless its author opens some
 - **Amended:** 2026-10-11 — shortcut resolution describes the implemented primary-focus chain and its own-chain fallback.
 - **Related:** ADR-0026 (focus widgets and traversal; Tab is an intent built on this)

@@ -548,6 +548,22 @@ impl Refreshes {
     }
 }
 
+/// How long before `now` the last refresh began and how long after it the next one does, of a
+/// display that refreshes every `period` and began a refresh when it `told` so. `None` where
+/// that was too long ago to count on from.
+#[cfg(any(windows, test))]
+pub(crate) fn beside_refreshes(
+    now: Instant,
+    told: Instant,
+    period: Duration,
+) -> Option<(Duration, Duration)> {
+    if now.saturating_duration_since(told) > COUNTED {
+        return None;
+    }
+    let since = now.saturating_duration_since(Refreshes::around(now, told, period).last);
+    Some((since, period.saturating_sub(since)))
+}
+
 impl FrameLead {
     /// When the window's next frame starts, as far as is known at `now`; `None` while the
     /// chain has no room for it. The host asks again then, and at each word of the chain
@@ -2395,6 +2411,22 @@ mod tests {
             refresh += REFRESH * 4;
         }
         assert_eq!(lead.lead, known);
+    }
+
+    /// A moment is counted from the last refresh a display told of, unless that was long ago.
+    ///
+    /// Red-check: count from an old one, and the error of the period says where the refreshes
+    /// were; count from one ahead as if it were past, and the two times change places.
+    #[test]
+    fn a_moment_lies_between_the_refreshes_counted_from_a_told_one() {
+        let ms = Duration::from_millis;
+        let before = Instant::now();
+        let told = before + ms(3);
+        let beside = |now: Instant| beside_refreshes(now, told, ms(10));
+        assert_eq!(beside(told), Some((ms(0), ms(10))));
+        assert_eq!(beside(told + ms(34)), Some((ms(4), ms(6))));
+        assert_eq!(beside(before), Some((ms(7), ms(3))));
+        assert_eq!(beside(told + COUNTED + ms(1)), None);
     }
 
     /// What a window that wants its frame right away asks with.

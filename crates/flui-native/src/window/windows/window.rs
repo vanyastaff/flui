@@ -523,6 +523,7 @@ impl WindowsWindow {
                     interaction: flui_platform::WindowInteraction::None,
                     cursor_grab: flui_platform::CursorGrab::None,
                     kept_below: false,
+                    next_size: super::resize_step::NextSize::Unknown,
                 },
             )));
 
@@ -644,6 +645,7 @@ impl WindowsWindow {
                 show_requests: super::show_requests::ShowRequests::default(),
                 visibility: super::visibility::Visibility::new(),
                 in_size_move: std::cell::Cell::new(false),
+                next_size: std::cell::Cell::default(),
                 in_system_command: std::cell::Cell::new(false),
                 in_app_command: std::cell::Cell::new(false),
                 last_resize: std::cell::Cell::new(None),
@@ -2199,6 +2201,14 @@ impl flui_platform::SurfaceTarget for Win32Surface {
         // present, and one counted and not made holds a later frame back for its
         // whole grace.
         self.room.presents(frame);
+    }
+
+    /// A frame drawn before its window takes the size (ADR-0523 §2).
+    fn before_shown(&self, finish: &dyn Fn()) {
+        if self.room.is_before_size() {
+            finish();
+            super::live_resize::await_time_to_show(&self.room);
+        }
     }
 
     /// The frame keeps the room it started with until it presents, so the window

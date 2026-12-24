@@ -2503,7 +2503,7 @@ impl SemanticsOwner {
             // rebuilt handler behind an unchanged action is still that action.
             // The arguments a command takes are no part of its AccessKit node:
             // where they are others, an agent alone reads another tree, and the
-            // revision tells it so (ADR-0524).
+            // revision tells it so (ADR-0526).
             let _ = self.tree.take_removed_accessibility_ids();
             for id in &dropped {
                 state.forget(*id);
@@ -2706,7 +2706,7 @@ impl SemanticsOwner {
     /// The revision of the tree an agent reads: it grows by one at
     /// every publication that told the platform something, and at one that did
     /// not where a command takes other arguments than before, which only an
-    /// agent is told (ADR-0524). So two readings compare by
+    /// agent is told (ADR-0526). So two readings compare by
     /// revision (`Match::revision`, `Actionability::revision`).
     ///
     /// A flush that finds nothing changed, or no root yet, leaves it as it was.

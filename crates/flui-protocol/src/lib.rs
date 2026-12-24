@@ -132,6 +132,7 @@ pub mod version;
 pub mod wait;
 pub mod window;
 pub mod wire;
+mod words;
 
 /// The FLUI framework release-train version (`[workspace.package].version`).
 ///

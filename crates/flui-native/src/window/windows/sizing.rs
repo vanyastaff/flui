@@ -81,15 +81,21 @@ pub(crate) struct ResizeRule {
     pub(crate) base: PixelSize,
     /// The content keeps this proportion.
     pub(crate) aspect: Option<AspectRatio>,
+    /// The smallest and the largest content the window takes, by the application's limits and
+    /// the system's: what is held beyond them, the window would take as another size.
+    pub(crate) least: PixelSize,
+    pub(crate) most: PixelSize,
 }
 
 impl ResizeRule {
     /// `proposed` held to this rule, when the user drags `edge` of a window
     /// whose frame adds `frame` to its content: the content takes the
-    /// proportion (the dragged dimension decides, the width at a corner),
-    /// then the steps (rounded down toward the base; a size at or below the
+    /// proportion (the dragged dimension decides, the width at a corner, as
+    /// far as the other one stays within the limits too), then the steps
+    /// (rounded down toward the base; a size at or below the
     /// base stays), and the edges the drag moves give
-    /// way, the opposite ones staying where they are. The arithmetic is
+    /// way, the opposite ones staying where they are. Limits no content of
+    /// that proportion is within go before it. The arithmetic is
     /// wide, so no rectangle overflows it.
     pub(crate) fn hold(
         &self,
@@ -101,23 +107,26 @@ impl ResizeRule {
         let outer_height = i64::from(proposed.bottom) - i64::from(proposed.top);
         let mut width = (outer_width - i64::from(frame.width)).max(1);
         let mut height = (outer_height - i64::from(frame.height)).max(1);
+        let widths = Limits::between(self.least.width, self.most.width);
+        let heights = Limits::between(self.least.height, self.most.height);
         if let Some(aspect) = self.aspect {
             let (w, h) = (
                 i64::from(aspect.width().get()),
                 i64::from(aspect.height().get()),
             );
             if edge.is_vertical_only() {
+                height = heights.and(widths.scaled(h, w)).hold(height);
                 width = (height * w + h / 2) / h;
             } else {
+                width = widths.and(heights.scaled(w, h)).hold(width);
                 height = (width * h + w / 2) / w;
             }
-            width = width.max(1);
-            height = height.max(1);
         }
         if let Some(step) = self.increments {
             width = stepped(width, i64::from(self.base.width), i64::from(step.width));
             height = stepped(height, i64::from(self.base.height), i64::from(step.height));
         }
+        let (width, height) = (widths.hold(width), heights.hold(height));
         let outer_width = width + i64::from(frame.width);
         let outer_height = height + i64::from(frame.height);
         let (left, right) = if edge.moves_left() {
@@ -148,6 +157,44 @@ impl ResizeRule {
             right: saturate(right),
             bottom: saturate(bottom),
         }
+    }
+}
+
+/// The least and the most one side of the content is.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    least: i64,
+    most: i64,
+}
+
+impl Limits {
+    /// Content of nothing is one pixel wide and high.
+    fn between(least: i32, most: i32) -> Self {
+        Self {
+            least: i64::from(least).max(1),
+            most: i64::from(most),
+        }
+    }
+
+    /// What the other side may be, which is `times` this one over `over`, for this one to stay
+    /// within its limits.
+    fn scaled(self, times: i64, over: i64) -> Self {
+        Self {
+            least: (self.least * times + over - 1) / over,
+            most: self.most * times / over,
+        }
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            least: self.least.max(other.least),
+            most: self.most.min(other.most),
+        }
+    }
+
+    /// `size` within the limits; the least of two that exclude each other.
+    fn hold(self, size: i64) -> i64 {
+        size.min(self.most).max(self.least)
     }
 }
 
@@ -189,17 +236,25 @@ mod tests {
 
     const FRAME: PixelSize = PixelSize::new(16, 39);
 
+    /// Limits no drag of these tests reaches.
+    const LEAST: PixelSize = PixelSize::new(1, 1);
+    const MOST: PixelSize = PixelSize::new(i32::MAX, i32::MAX);
+
     #[test]
     fn a_sizing_drag_keeps_the_steps_and_the_proportion_and_moves_only_its_edges() {
         let steps = ResizeRule {
             increments: Some(PixelSize::new(10, 20)),
             base: PixelSize::new(100, 100),
             aspect: None,
+            least: LEAST,
+            most: MOST,
         };
         let wide = ResizeRule {
             increments: None,
             base: PixelSize::new(0, 0),
             aspect: Some(ratio(16, 9)),
+            least: LEAST,
+            most: MOST,
         };
         let both = ResizeRule {
             increments: Some(PixelSize::new(16, 9)),
@@ -267,20 +322,74 @@ mod tests {
         }
     }
 
+    /// The proportion holds at the limits of either side, so the window takes what is held.
+    ///
+    /// Red-check: leave the limits to the window, and a drag past the least height of a
+    /// proportion gives it another width than the proposal, and no proportion.
+    #[test]
+    fn a_proportion_stays_within_the_limits_of_both_sides() {
+        let rule = ResizeRule {
+            increments: None,
+            base: PixelSize::new(0, 0),
+            aspect: Some(ratio(2, 1)),
+            least: PixelSize::new(100, 100),
+            most: PixelSize::new(1000, 400),
+        };
+        let content = |edge, width, height| {
+            let held = rule.hold(edge, rect(0, 0, width, height), PixelSize::new(0, 0));
+            (held.right - held.left, held.bottom - held.top)
+        };
+        // The width decides: 150 would be 75 high, and 1000 would be 500.
+        assert_eq!(content(SizingEdge::Right, 150, 300), (200, 100));
+        assert_eq!(content(SizingEdge::Left, 1000, 300), (800, 400));
+        assert_eq!(content(SizingEdge::BottomRight, 500, 300), (500, 250));
+        // The height decides: 40 would be 80 wide.
+        assert_eq!(content(SizingEdge::Bottom, 500, 40), (200, 100));
+        assert_eq!(content(SizingEdge::Top, 500, 900), (800, 400));
+
+        let steps = ResizeRule {
+            increments: Some(PixelSize::new(30, 30)),
+            aspect: None,
+            ..rule
+        };
+        let frame = PixelSize::new(0, 0);
+        let held = steps.hold(SizingEdge::Right, rect(0, 0, 110, 110), frame);
+        assert_eq!(held, rect(0, 0, 100, 100), "90 is less than the least");
+        let square_in_a_strip = ResizeRule {
+            aspect: Some(ratio(1, 1)),
+            least: PixelSize::new(500, 10),
+            most: PixelSize::new(900, 100),
+            ..rule
+        };
+        let held = square_in_a_strip.hold(SizingEdge::Right, rect(0, 0, 600, 50), frame);
+        assert_eq!(held, rect(0, 0, 500, 100), "no square is within the limits");
+    }
+
     #[test]
     fn a_rectangle_at_the_edge_of_the_numbers_saturates_instead_of_overflowing() {
         let rule = ResizeRule {
             increments: None,
             base: PixelSize::new(0, 0),
             aspect: Some(ratio(1, 1_000)),
+            least: LEAST,
+            most: MOST,
         };
         let held = rule.hold(
             SizingEdge::BottomRight,
-            rect(0, 0, i32::MAX, 10),
+            rect(0, i32::MAX - 10, 100, i32::MAX),
             PixelSize::new(0, 0),
         );
-        assert_eq!(held.bottom, i32::MAX);
-        assert_eq!(held.right, i32::MAX);
+        assert_eq!(held.bottom, i32::MAX, "100,000 pixels lower");
+        let held = rule.hold(
+            SizingEdge::BottomRight,
+            rect(0, 0, i32::MAX, 10),
+            PixelSize::new(16, 39),
+        );
+        assert_eq!(
+            held.right,
+            i32::MAX / 1_000 + 16,
+            "the width of the highest"
+        );
     }
 
     #[test]

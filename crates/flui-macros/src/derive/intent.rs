@@ -1,4 +1,4 @@
-//! Codegen for `#[derive(Intent)]` (ADR-0524 §1).
+//! Codegen for `#[derive(Intent)]` (ADR-0526 §1).
 //!
 //! A field marked `#[argument(...)]` is open: a caller that is no person may set it. The derive writes the
 //! two methods of `Intent` that say so, `arguments` with what each open field takes and holds, and

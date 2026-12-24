@@ -27,3 +27,4 @@ mod tree_revision;
 mod wire_conventions;
 mod wire_schema;
 mod wire_spelling;
+mod words;

@@ -1,4 +1,4 @@
-//! A driver does an application's command with some fields of its intent set otherwise (ADR-0524), and what a
+//! A driver does an application's command with some fields of its intent set otherwise (ADR-0526), and what a
 //! trace holds of it.
 
 use std::convert::Infallible;

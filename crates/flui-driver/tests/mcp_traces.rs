@@ -25,6 +25,10 @@ fn shop() -> ScriptedAgent {
 }
 
 fn answer(name: &str, _: &Value) -> Reply {
+    if name == "window.screenshot" {
+        let covered = "the window is covered";
+        return Reply::Error(ErrorObject::new(ErrorCode::Gone, covered));
+    }
     Reply::Result(match name {
         "window.placement" => json!({
             "window": "w1", "size": { "width": 320.0, "height": 200.0 }, "scale": 2.0,
@@ -44,6 +48,11 @@ fn answer(name: &str, _: &Value) -> Reply {
             "end": "satisfied", "revision": 2, "frames": 1, "elapsed_ms": 1, "matched": 1,
         }),
         "window.log" => json!({ "entries": [] }),
+        // What the trace itself keeps of the window around a command.
+        "window.snapshot" => json!({
+            "revision": 1, "truncated": false,
+            "nodes": [{ "depth": 0, "id": "e1", "role": "window", "native_role": "Window" }],
+        }),
         "session.holds" => json!({
             "windows": [holds_a_recording("w1"), holds_a_recording("w2")], "app_subscriptions": [],
         }),
@@ -433,12 +442,10 @@ fn a_trace_takes_what_the_app_sends_while_the_model_is_silent() {
     const ROWS: usize = 60;
     let dir = tempfile::tempdir().expect("a directory");
     let used = app(|name, params| {
-        let Reply::Result(result) = answer(name, params) else {
-            unreachable!("the shop answers all it is asked");
+        let result = match answer(name, params) {
+            Reply::Result(result) if name == "element.tap" => result,
+            other => return other,
         };
-        if name != "element.tap" {
-            return Reply::Result(result);
-        }
         let row = json!({
             "event": "recording.row",
             "params": { "recording": 1, "window": "w1", "row": { "gap": { "rows": 1 } } },
@@ -492,9 +499,12 @@ fn a_trace_that_fails_is_told_at_once_and_ends_no_call() {
         traces: Some(TraceOptions::new(dir.path()).keep_captures(true)),
         ..Grant::default()
     };
-    let app = app(|name, params| match name {
+    let mut shade = 0;
+    let app = app(move |name, params| match name {
         "window.screenshot" => {
-            let pixels = Pixels::rgba8(vec![0; 4]);
+            // The trace writes no picture that it holds already.
+            shade += 1;
+            let pixels = Pixels::rgba8(vec![shade; 4]);
             Reply::Screenshot(Screenshot::new(CaptureSource::Presented, 1, 1, 1.0, pixels))
         }
         _ => answer(name, params),
@@ -502,7 +512,9 @@ fn a_trace_that_fails_is_told_at_once_and_ends_no_call() {
     let mut client = Client::start(grant, vec![app]);
     client.call("element_tap", tap());
     let trace = dir.path().join("mcp-1.flui-trace");
-    std::fs::write(trace.join("evidence"), "a file").expect("something in the captures' place");
+    let evidence = trace.join("evidence");
+    std::fs::remove_dir_all(&evidence).expect("what the tap showed");
+    std::fs::write(&evidence, "a file").expect("something in the captures' place");
     let shot = client.request(
         "tools/call",
         &json!({ "name": "window_screenshot", "arguments": {} }),

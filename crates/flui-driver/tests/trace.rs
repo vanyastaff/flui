@@ -114,8 +114,9 @@ pub(crate) fn trace_dir(root: &tempfile::TempDir, name: &str) -> PathBuf {
     root.path().join(format!("{name}.flui-trace"))
 }
 
-/// `trace.jsonl` with what varies between hosts and runs set aside: the start time, the OS, and
-/// the handles the app minted, numbered by first appearance as a replay pairs them.
+/// `trace.jsonl` with what varies between hosts and runs set aside: the start time, the OS, what
+/// names the trees by their contents, and the handles the app minted, numbered by first appearance as
+/// a replay pairs them.
 fn normalized_rows(dir: &Path) -> Vec<serde_json::Value> {
     let text = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     let mut handles = std::collections::BTreeMap::new();
@@ -125,6 +126,11 @@ fn normalized_rows(dir: &Path) -> Vec<serde_json::Value> {
             if value.get("flui_trace").is_some() {
                 value["started_unix_ms"] = 0.into();
                 value["target"]["os"] = "any".into();
+            }
+            for row in ["command", "result"] {
+                if let Some(tree) = value.pointer_mut(&format!("/{row}/shown/tree")) {
+                    *tree = "evidence/<sha256>.json".into();
+                }
             }
             renumber(&mut value, &mut handles);
             value
@@ -446,8 +452,8 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
     let file = trace.evidence(names[0]).expect("an evidence name");
     let kept = flui_driver::pixels::read_png(&file).expect("the evidence reads back");
     assert_eq!(kept.pixel(0, 0), Some([40, 80, 120, 255]));
-    let json_name = names[0].replace(".png", ".json");
-    assert!(trace.evidence(&json_name).is_err(), "evidence is PNG only");
+    let other_name = names[0].replace(".png", ".exe");
+    assert!(trace.evidence(&other_name).is_err(), "a picture or a tree");
     // A replay sends the captures nowhere: their rows are not in the method table yet, so it
     // lists them, and a replay that skipped a command did not match.
     let replayed = trace::replay(&trace, &mut counter()).expect("the replay runs");

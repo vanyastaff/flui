@@ -73,7 +73,7 @@ app's own agent alone, since UI Automation offers no pattern that says an elemen
 app offers beside them, `commands` lists: the labels of the element's custom actions, as an assistive
 technology offers them. The action `command` does one, named by its label; an element does not list it
 among its `actions`, and only the app's own agent has it. What a command takes beside its label, `forms` says, and
-`arguments` gives (ADR-0524). State
+`arguments` gives (ADR-0526). State
 is flat and left out at its default: `disabled`, `focused`, `focusable`, `checked` (`true` /
 `false` / `"mixed"`), `expanded`, `selected` (on any element with a selected state, where the
 backend's API reads one), and a heading's `level` (1 for the topmost).

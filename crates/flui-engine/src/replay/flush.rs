@@ -14,12 +14,14 @@ use std::sync::Arc;
 use super::{GpuReplay, ReplayContext};
 use crate::{
     device::{domain::PreparedCost, encoder::CountedPass},
+    filters::program::ProgramTexturesKey,
     pipelines::effects::GradientKind,
+    pipelines::samplers::Tiling,
     pipelines::textures::{TextureCompositeKey, texture_bind_group},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     replay::pipeline_set::PipelineSet,
-    resources::texture_cache::TexelRoute,
+    resources::texture_cache::{TexelRoute, TextureKey},
     resources::{
         GpuResources,
         generation::{Generation, PageGeneration},
@@ -71,17 +73,24 @@ pub(crate) struct ImageBindGroupCache {
     /// The shared bind group of each atlas page, by the page's generation.
     atlas_pages: rustc_hash::FxHashMap<PageGeneration, wgpu::BindGroup>,
     /// Each image's binding and the generation of the entry it was made for.
-    entries: rustc_hash::FxHashMap<
-        crate::resources::texture_cache::TextureKey,
-        (Generation, CachedImageBinding),
-    >,
+    entries: rustc_hash::FxHashMap<TextureKey, (Generation, CachedImageBinding)>,
+    /// The binding of an image to an image shader, by how it is tiled.
+    tiled: rustc_hash::FxHashMap<(TextureKey, Tiling), (Generation, wgpu::BindGroup)>,
+    /// The binding of the images a program reads, placed as the key says.
+    programs: rustc_hash::FxHashMap<ProgramTexturesKey, wgpu::BindGroup>,
 }
 
 impl ImageBindGroupCache {
+    /// The most bindings of programs kept: a program that is given another
+    /// image each frame makes one a frame, as long as its images stay.
+    const MAX_PROGRAMS: usize = 64;
+
     pub(crate) fn new() -> Self {
         Self {
             atlas_pages: rustc_hash::FxHashMap::default(),
             entries: rustc_hash::FxHashMap::default(),
+            tiled: rustc_hash::FxHashMap::default(),
+            programs: rustc_hash::FxHashMap::default(),
         }
     }
 
@@ -92,6 +101,14 @@ impl ImageBindGroupCache {
         self.entries
             .retain(|key, (generation, _)| cache.is_placed(key, *generation));
         self.atlas_pages.retain(|page, _| cache.holds_page(*page));
+        self.tiled
+            .retain(|(key, _), (generation, _)| cache.is_placed(key, *generation));
+        self.programs.retain(|images, _| {
+            images
+                .iter()
+                .flatten()
+                .all(|(key, generation, _)| cache.is_placed(key, *generation))
+        });
     }
 
     pub(crate) fn reclaim(&mut self) {
@@ -99,15 +116,15 @@ impl ImageBindGroupCache {
         self.entries.shrink_to_fit();
         self.atlas_pages.clear();
         self.atlas_pages.shrink_to_fit();
+        self.tiled.clear();
+        self.tiled.shrink_to_fit();
+        self.programs.clear();
+        self.programs.shrink_to_fit();
     }
 
     /// The binding of `key`'s texture at `generation`; `None` when none was
     /// made for that placement.
-    fn binding(
-        &self,
-        key: &crate::resources::texture_cache::TextureKey,
-        generation: Generation,
-    ) -> Option<&CachedImageBinding> {
+    fn binding(&self, key: &TextureKey, generation: Generation) -> Option<&CachedImageBinding> {
         self.entries
             .get(key)
             .filter(|(made_for, _)| *made_for == generation)
@@ -122,7 +139,7 @@ impl ImageBindGroupCache {
     /// one.
     fn ensure_entry(
         &mut self,
-        (key, generation): (&crate::resources::texture_cache::TextureKey, Generation),
+        (key, generation): (&TextureKey, Generation),
         atlas_page: Option<PageGeneration>,
         source: (&wgpu::Sampler, &wgpu::TextureView),
         range: &ImageRangeBinding,
@@ -159,6 +176,38 @@ impl ImageBindGroupCache {
         created
     }
 
+    /// The binding of an image shader's image as `read` reads it; `None` where
+    /// none was made for the placement `generation`.
+    fn tiled(
+        &self,
+        read: &(TextureKey, Tiling),
+        generation: Generation,
+    ) -> Option<wgpu::BindGroup> {
+        let (made_for, binding) = self.tiled.get(read)?;
+        (*made_for == generation).then(|| binding.clone())
+    }
+
+    fn keep_tiled(
+        &mut self,
+        read: (TextureKey, Tiling),
+        generation: Generation,
+        binding: wgpu::BindGroup,
+    ) {
+        self.tiled.insert(read, (generation, binding));
+    }
+
+    /// The binding of the images a program reads; `None` where none is kept.
+    fn of_program(&self, images: &ProgramTexturesKey) -> Option<wgpu::BindGroup> {
+        self.programs.get(images).cloned()
+    }
+
+    fn keep_of_program(&mut self, images: ProgramTexturesKey, binding: wgpu::BindGroup) {
+        if self.programs.len() >= Self::MAX_PROGRAMS {
+            self.programs.clear();
+        }
+        self.programs.insert(images, binding);
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn entry_count(&self) -> usize {
         self.entries.len()
@@ -175,17 +224,44 @@ pub(super) struct PreparedCachedImages {
     pub(super) instance_buffer: wgpu::Buffer,
 }
 
-/// A segment's gradient mesh arena, uploaded once per flush. A mesh run
-/// (`GradientRun::mesh`) binds it in place of the unit quad; its vertices
-/// share the quad's layout, so the gradient pipelines draw either.
-struct GradientMesh {
+/// A mesh arena of a segment, uploaded once per flush. A run of gradients
+/// that draws its triangles (`GradientRun::mesh`) binds the segment's in place
+/// of the unit quad, whose layout its vertices share; a fill of a shader binds
+/// the same, or that of the textured meshes (`ShaderFillGeometry`).
+struct MeshBuffers {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
 }
 
-impl GradientMesh {
-    fn prepare(segment: &DrawSegment, ctx: &mut ReplayContext<'_>) -> Option<Self> {
-        if segment.gradient_mesh_indices.is_empty() {
+impl MeshBuffers {
+    /// The arena of `segment` its gradients and fills draw triangles of.
+    fn of_gradients(segment: &DrawSegment, ctx: &mut ReplayContext<'_>) -> Option<Self> {
+        Self::upload(
+            &segment.gradient_mesh_vertices,
+            &segment.gradient_mesh_indices,
+            ["Gradient Mesh Vertex Buffer", "Gradient Mesh Index Buffer"],
+            ctx,
+        )
+    }
+
+    /// The arena of the meshes whose vertices say where their image is read.
+    fn textured(segment: &DrawSegment, ctx: &mut ReplayContext<'_>) -> Option<Self> {
+        Self::upload(
+            &segment.textured_mesh_vertices,
+            &segment.textured_mesh_indices,
+            ["Textured Mesh Vertex Buffer", "Textured Mesh Index Buffer"],
+            ctx,
+        )
+    }
+
+    /// `None` for an arena of no index.
+    fn upload<V: bytemuck::Pod>(
+        vertices: &[V],
+        indices: &[u32],
+        [vertices_named, indices_named]: [&'static str; 2],
+        ctx: &mut ReplayContext<'_>,
+    ) -> Option<Self> {
+        if indices.is_empty() {
             return None;
         }
         let (vertex_buffer, index_buffer) = ctx
@@ -194,10 +270,10 @@ impl GradientMesh {
             .acquire_vertex_and_index_buffers_with_belt(
                 ctx.device,
                 ctx.encoder.untallied(),
-                "Gradient Mesh Vertex Buffer",
-                bytemuck::cast_slice(&segment.gradient_mesh_vertices),
-                "Gradient Mesh Index Buffer",
-                bytemuck::cast_slice(&segment.gradient_mesh_indices),
+                vertices_named,
+                bytemuck::cast_slice(vertices),
+                indices_named,
+                bytemuck::cast_slice(indices),
             );
         Some(Self {
             vertex_buffer: vertex_buffer.clone(),
@@ -341,7 +417,7 @@ impl GpuReplay {
         enum BoundTexture<'a> {
             None,
             Atlas(PageGeneration),
-            Standalone(&'a crate::resources::texture_cache::TextureKey),
+            Standalone(&'a TextureKey),
         }
 
         let (vp_w, vp_h) = *size;
@@ -436,7 +512,7 @@ impl GpuReplay {
             return Ok(());
         }
 
-        let mut active_texture_id: Option<crate::resources::texture_cache::TextureKey> = None;
+        let mut active_texture_id: Option<TextureKey> = None;
         let mut active_texture: Option<(wgpu::TextureView, Option<ImageRangeBinding>)> = None;
         let mut active_route = TexelRoute::Sampled;
         let mut active_scissor: ScissorRect = None;
@@ -918,6 +994,7 @@ pub(super) mod early_z;
 pub(crate) mod ordered;
 mod path_meshes;
 mod run_clip;
+pub(super) mod shader_fills;
 
 #[cfg(all(test, feature = "testing"))]
 mod image_cache_tests {

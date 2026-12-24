@@ -2155,6 +2155,8 @@ pub fn limit_reduction(
 /// ([`SurfaceTarget::swap_chain_notify`](flui_platform::SurfaceTarget::swap_chain_notify)),
 /// the frame each pass named when it told the window a present follows
 /// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)),
+/// when each was about to be seen
+/// ([`SurfaceTarget::before_shown`](flui_platform::SurfaceTarget::before_shown)),
 /// each frame it was told is on its way to one
 /// ([`SurfaceTarget::frame_sent_notify`](flui_platform::SurfaceTarget::frame_sent_notify)),
 /// each it was told ended without it, or that none is on its way
@@ -2170,6 +2172,10 @@ pub struct FakeWindow {
         flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
     gpu_times: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::GpuFrameTime>>,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedPresent>>,
+    about_to_show: flui_foundation::sync::CrossThreadMutex<Vec<usize>>,
+    /// Where the frames are drawn, and whether the last one was as it was about to be shown.
+    gpu: flui_foundation::sync::CrossThreadMutex<Option<wgpu::Queue>>,
+    shown_drawn: std::sync::atomic::AtomicBool,
     swap_chains: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedSwapChain>>,
     pacing: flui_platform::FramePacing,
     /// Whether a tick a renderer draws alone has room.
@@ -2206,6 +2212,9 @@ impl FakeWindow {
             frames_settled: flui_foundation::sync::CrossThreadMutex::default(),
             gpu_times: flui_foundation::sync::CrossThreadMutex::default(),
             announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+            about_to_show: flui_foundation::sync::CrossThreadMutex::default(),
+            gpu: flui_foundation::sync::CrossThreadMutex::default(),
+            shown_drawn: std::sync::atomic::AtomicBool::new(false),
             swap_chains: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
             pacing: flui_platform::FramePacing::Display,
             ticks: std::sync::atomic::AtomicBool::new(true),
@@ -2274,6 +2283,26 @@ impl FakeWindow {
             .collect()
     }
 
+    /// Each time a renderer told this window that a frame is about to be seen: how
+    /// many presents were announced before.
+    #[must_use]
+    pub fn about_to_show(&self) -> Vec<usize> {
+        self.about_to_show.lock().clone()
+    }
+
+    /// The frames of this window are drawn on `queue`, for [`Self::was_shown_drawn`].
+    #[cfg(test)]
+    pub(crate) fn draws_on(&self, queue: &wgpu::Queue) {
+        *self.gpu.lock() = Some(queue.clone());
+    }
+
+    /// Whether the GPU was done with the last frame once the window had it finished, right
+    /// before it was seen.
+    #[cfg(test)]
+    pub(crate) fn was_shown_drawn(&self) -> bool {
+        self.shown_drawn.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The changes of its swap chain a renderer announced to this window, in order.
     #[must_use]
     pub fn announced_swap_chains(&self) -> Vec<AnnouncedSwapChain> {
@@ -2324,6 +2353,23 @@ impl flui_platform::SurfaceTarget for FakeWindow {
         self.announced
             .lock()
             .push(AnnouncedPresent { frame, statistics });
+    }
+
+    fn before_shown(&self, finish: &dyn Fn()) {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+        // Only a test that asks has the frame finished first: a host whose window is not being
+        // resized leaves it to the GPU.
+        let queue = self.gpu.lock().clone();
+        if let Some(queue) = queue {
+            let drawn = std::sync::Arc::new(AtomicBool::new(false));
+            let done = std::sync::Arc::clone(&drawn);
+            queue.on_submitted_work_done(move || done.store(true, SeqCst));
+            finish();
+            self.shown_drawn.store(drawn.load(SeqCst), SeqCst);
+        }
+        let presents = self.announced.lock().len();
+        self.about_to_show.lock().push(presents);
     }
 
     fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {

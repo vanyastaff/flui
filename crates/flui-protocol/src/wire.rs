@@ -226,13 +226,20 @@ impl schemars::JsonSchema for Checked {
     }
 }
 
-impl fmt::Display for Checked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Checked {
+    /// The state as an outline names it.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
             Self::True => "checked",
             Self::False => "unchecked",
             Self::Mixed => "mixed",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Checked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.word())
     }
 }
 

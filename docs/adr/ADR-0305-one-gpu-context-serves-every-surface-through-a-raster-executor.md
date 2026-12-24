@@ -111,7 +111,7 @@ what does each failure cost?
   (ADR-0091 §3).
 - The owner thread waits on raster work in two places: where a surface comes or goes, for as long as
   the thread gets on (§9; ADR-0045 decisions 1 and 7), and in a step of a live resize on Win32, for
-  at most a tenth of a second at a time (ADR-0504 §2). With one owner thread for every runtime
+  at most a tenth of a second at a time (ADR-0523 §3). With one owner thread for every runtime
   (ADR-0266), a GPU wait there costs every window's input.
 - A surface is made on the owner thread, and that is a type, not a comment.
 - No lock and no `Send` the compiler did not ask for (ADR-0136; AGENTS.md, "The frame path is
@@ -621,7 +621,7 @@ ADR-0045 decision 7 stands per executor and slot.
   `PM_QS_SENDMESSAGE`): a present can send a message to the window's thread, and a message thread
   that waits on the render thread without serving it deadlocks (Microsoft's DXGI guidance, below).
   `ExecutorHandle::await_frames`, the wait of a resize step, has a bound of its own and declares
-  nothing dead (ADR-0504 §2).
+  nothing dead (ADR-0523 §3).
 - On a timeout the window is quarantined, not closed, and the executor is marked `Died`. A
   wedged raster thread holds the context, so every window stops drawing, not one: the
   owner asks every open window for a frame, and each window's wake settles the frames its slot
@@ -724,7 +724,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   has no vsync, so its pacing could not be judged. macOS stays inline until a run on it meets the
   budget; the headless host and every run of `flui_app::testing` stay inline, and so does an
   application whose development hook draws scenes (ADR-0391 §2). No other switch chooses the
-  placement. On Win32 a step of a live resize returns once its frame is drawn (ADR-0504).
+  placement. On Win32 a step of a live resize returns once its frame is drawn (ADR-0523).
 - `render_immediate` serves the hot-reload plugin's scene, lent by reference for the length of one
   call (`ScenePlugin::own_frame` in `crates/flui-app/src/app/hot_reload.rs`, through
   `RasterHost::render_immediate` on every native host, ADR-0391).

@@ -199,38 +199,35 @@ impl SoftExpect<'_> {
 
     /// As [`Expect::to_have_value`], recorded.
     pub fn to_have_value(self, value: &str) {
-        let name = format!("{:?} has value {value:?}", self.expect.subject.locator());
+        let name = format!("{} has value {value:?}", self.expect.subject.locator());
         let result = self.expect.to_have_value(value);
         self.report.push(Check::from_result(name, &result));
     }
 
     /// As [`Expect::to_have_name`], recorded.
     pub fn to_have_name(self, name: &str) {
-        let check = format!("{:?} has name {name:?}", self.expect.subject.locator());
+        let check = format!("{} has name {name:?}", self.expect.subject.locator());
         let result = self.expect.to_have_name(name);
         self.report.push(Check::from_result(check, &result));
     }
 
     /// As [`Expect::to_have_count`], recorded.
     pub fn to_have_count(self, count: u32) {
-        let check = format!(
-            "{:?} matches {count} elements",
-            self.expect.subject.locator()
-        );
+        let check = format!("{} matches {count} elements", self.expect.subject.locator());
         let result = self.expect.to_have_count(count);
         self.report.push(Check::from_result(check, &result));
     }
 
     /// As [`Expect::to_appear`], recorded.
     pub fn to_appear(self) {
-        let check = format!("{:?} appears", self.expect.subject.locator());
+        let check = format!("{} appears", self.expect.subject.locator());
         let result = self.expect.to_appear();
         self.report.push(Check::from_result(check, &result));
     }
 
     /// As [`Expect::to_be_gone`], recorded.
     pub fn to_be_gone(self) {
-        let check = format!("{:?} is gone", self.expect.subject.locator());
+        let check = format!("{} is gone", self.expect.subject.locator());
         let result = self.expect.to_be_gone();
         self.report.push(Check::from_result(check, &result));
     }
