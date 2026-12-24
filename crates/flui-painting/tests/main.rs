@@ -427,6 +427,47 @@ mod text_counted_lines;
 mod text_decorations;
 #[path = "text_fill.rs"]
 mod text_fill;
+#[path = "text_memory.rs"]
+mod text_memory;
+
+/// A laid-out text keeps the heap it fills, not the room of the buffers it was built in.
+#[test]
+fn text_memory_contract() {
+    use text_memory as tm;
+    run_cases(
+        "text_memory",
+        &[
+            (
+                "a_text_keeps_the_heap_it_fills",
+                tm::a_text_keeps_the_heap_it_fills,
+            ),
+            (
+                "a_new_text_asks_for_what_it_keeps",
+                tm::a_new_text_asks_for_what_it_keeps,
+            ),
+            (
+                "a_changed_text_is_shaped_where_the_last_one_was",
+                tm::a_changed_text_is_shaped_where_the_last_one_was,
+            ),
+            (
+                "a_text_does_not_keep_the_room_of_one_unlike_it",
+                tm::a_text_does_not_keep_the_room_of_one_unlike_it,
+            ),
+            (
+                "a_text_shaped_again_keeps_the_heap_it_fills",
+                tm::a_text_shaped_again_keeps_the_heap_it_fills,
+            ),
+            (
+                "a_further_layout_is_counted_with_the_room_of_its_lines",
+                tm::a_further_layout_is_counted_with_the_room_of_its_lines,
+            ),
+            (
+                "the_cache_counts_what_its_texts_hold",
+                tm::the_cache_counts_what_its_texts_hold,
+            ),
+        ],
+    );
+}
 
 /// A text is filled with a colour or a gradient, laid over the text it was set for (ADR-0509).
 #[test]
@@ -2218,10 +2259,6 @@ fn shape_cache_contract() {
                 sc::a_page_of_labels_shown_again_is_not_shaped,
             ),
             (
-                "an_evicted_layout_is_built_into",
-                sc::an_evicted_layout_is_built_into,
-            ),
-            (
                 "the_painters_of_a_kept_paragraph_share_its_glyphs",
                 sc::the_painters_of_a_kept_paragraph_share_its_glyphs,
             ),
@@ -2312,8 +2349,8 @@ fn long_text_contract() {
                 lt::blocks_that_fit_in_one_become_one,
             ),
             (
-                "a_block_is_laid_out_into_the_buffers_of_one_that_went",
-                lt::a_block_is_laid_out_into_the_buffers_of_one_that_went,
+                "a_block_that_changes_is_laid_out_into_its_own_buffers",
+                lt::a_block_that_changes_is_laid_out_into_its_own_buffers,
             ),
             (
                 "a_new_widest_line_breaks_the_touched_block_alone",

@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [moving_gradient_heading]
-allocated_bytes = 8624
+allocated_bytes = 8496
 allocations = 64
 builds_run = 16
 damage_full = 0

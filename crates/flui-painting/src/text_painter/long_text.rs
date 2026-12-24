@@ -26,7 +26,7 @@ use super::{
     Invalidation, TextBaseline, TextMeasurement, TextMeasurementError, TextPainter,
     TextResolvedSize, TextSizing,
 };
-use crate::parley_text::{ParagraphLayout, ParagraphSpec};
+use crate::parley_text::{Dropped, ParagraphLayout, ParagraphSpec};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
 use crate::typography::{InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle};
 
@@ -300,9 +300,6 @@ impl LongTextPainter {
         };
 
         let context = &mut *measurement.context;
-        if let Some(spare) = self.spare.take() {
-            context.recycle(spare);
-        }
         let mut shaper = Shaper {
             text: &self.text,
             resolved: &laid_as.resolved,
@@ -310,6 +307,7 @@ impl LongTextPainter {
             text_direction: self.text_direction,
             font_weight_adjustment: self.font_weight_adjustment,
             span: [(String::new(), None)],
+            room: self.spare.take(),
         };
         let last = self.blocks.all().len() - 1;
         // The widest line, over every block, is how wide the box is that aligns
@@ -320,7 +318,7 @@ impl LongTextPainter {
         let guess = self.widest(least);
         for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
             if !kept && let Some(stale) = block.laid.take() {
-                context.recycle(stale.layout);
+                shaper.room = Some(stale.layout);
             }
             if same_lines && block.laid.is_some() {
                 continue;
@@ -417,6 +415,7 @@ impl LongTextPainter {
             text_direction: self.text_direction,
             font_weight_adjustment: self.font_weight_adjustment,
             span: [(String::new(), None)],
+            room: None,
         };
         let last = self.blocks.all().len() - 1;
         for index in blocks {
@@ -428,7 +427,7 @@ impl LongTextPainter {
             let mut layout = shaper.lay_out(measurement.context, block, widths, None)?;
             layout.leave_last_line_out(index != last);
             visit(&layout);
-            measurement.context.recycle(layout);
+            shaper.room = Some(layout);
         }
         Ok(())
     }
@@ -506,6 +505,8 @@ struct Shaper<'a> {
     /// The one span a block is shaped from, whose room every block's text takes
     /// in turn.
     span: [(String, Option<TextStyle>); 1],
+    /// A layout nothing reads any more, whose buffers the next block is shaped into.
+    room: Option<ParagraphLayout>,
 }
 
 impl Shaper<'_> {
@@ -555,7 +556,9 @@ impl Shaper<'_> {
                 overflow: TextOverflow::Visible,
                 max_height: None,
             },
-            before,
+            before
+                .map(Dropped::Shaping)
+                .or_else(|| self.room.take().map(Dropped::Buffers)),
         )
     }
 }

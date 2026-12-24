@@ -161,7 +161,7 @@ box shows is painted and kept by its exact reach, so the scene does not depend o
   quarter of the allocations. Opening the page costs what it did.
 - Good, because a long text laid out in blocks (ADR-0492) has the blocks out of view counted too: a drag of
   the edge of a field that holds a book places the lines on screen.
-- Good, because a painter still takes 1024 bytes: the lines' baselines and whether any was dropped are read
+- Good, because a painter takes no more for it: the lines' baselines and whether any was dropped are read
   from the layout and no longer copied beside it.
 - Bad, because the table is a second statement of where lines may end. Parley's segmenter options are named
   in one function (`line_segmenter`), the words are checked against Parley's breaker as the table is read,
@@ -195,7 +195,7 @@ In `flui-painting`, `text_rewrap_contract` and `text_counted_lines_contract`:
   drag that moves its lines), `lines_read_at_every_width_are_placed_in_one_layout`,
   `what_is_drawn_beside_the_glyphs_moves_with_the_lines`, `placed_lines_stand_where_a_fresh_layout_has_them`;
 - §4: the same tests hold that the box measured contains the box drawn, and by how much;
-- the size of a painter: `a_painter_holds_room_for_one_layout`;
+- the size of a painter: `a_painter_holds_its_shaping_behind_a_pointer`;
 - no test holds §3's order against a panic inside Parley, which no input is known to start.
 
 `dashboard_messages_resize_*` in `perf/baseline/` holds the allocations of the drag, and the instructions of the

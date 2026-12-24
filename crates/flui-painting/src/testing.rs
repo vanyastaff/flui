@@ -243,6 +243,18 @@ pub fn paragraph_with_font_ids(
     Ok(paragraph)
 }
 
+/// How many bytes `text` counts the paragraphs it keeps for.
+#[must_use]
+pub fn kept_text_bytes(text: &TextContext) -> usize {
+    text.shape_cache.bytes()
+}
+
+/// Drops the paragraphs `text` keeps for the next request of the same text, and none of the
+/// hashes it remembers: what the heap gets back is what [`kept_text_bytes`] counts.
+pub fn drop_kept_texts(text: &mut TextContext) {
+    text.shape_cache.drop_kept();
+}
+
 /// Bounds the paragraphs `text` keeps to `entries` and `bytes`, and the
 /// hashes it remembers to `seen`, dropping what it holds: a test of the
 /// eviction rules fills small bounds instead of the production ones.

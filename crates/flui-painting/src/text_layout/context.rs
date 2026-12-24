@@ -1178,8 +1178,9 @@ pub struct TextContext {
     lent: u64,
     pub(crate) font_ctx: parley::FontContext,
     pub(crate) layout_ctx: parley::LayoutContext<Unpainted>,
-    /// A dropped layout the next shaping builds into, keeping its buffers.
-    pub(crate) spare_layout: Option<parley::Layout<Unpainted>>,
+    /// The buffers a text is laid out in when its painter gives none: the painter keeps a copy
+    /// that fits, and they stay for the next text.
+    pub(crate) working_layout: parley::Layout<Unpainted>,
     /// The style properties of the paragraph being shaped, its root's and then
     /// each span's in order; empty between shapings, which keep its capacity.
     pub(crate) style_scratch: Vec<parley::StyleProperty<'static, Unpainted>>,
@@ -1220,7 +1221,7 @@ impl TextContext {
                 source_cache: fonts.0.source_cache.clone(),
             },
             layout_ctx: parley::LayoutContext::new(),
-            spare_layout: None,
+            working_layout: parley::Layout::default(),
             style_scratch: Vec::new(),
             span_scratch: Vec::new(),
             spare_spans: AuthoredSpans::new(),
@@ -1303,7 +1304,7 @@ impl TextContext {
     /// blob id, on its next use.
     pub fn reclaim(&mut self, level: MemoryPressureLevel) {
         self.layout_ctx = parley::LayoutContext::new();
-        self.spare_layout = None;
+        self.working_layout = parley::Layout::default();
         self.style_scratch = Vec::new();
         self.span_scratch = Vec::new();
         self.spare_spans = AuthoredSpans::new();

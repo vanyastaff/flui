@@ -38,12 +38,12 @@
 use std::hash::{Hash as _, Hasher as _};
 use std::mem::{size_of, size_of_val};
 use std::num::NonZeroUsize;
-use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 use flui_foundation::TextDirection;
 use lru::LruCache;
 use parley::Layout;
+use parley::layout::BreakReason;
 use smallvec::SmallVec;
 
 use super::glyph_fills::{GlyphFills, SpanFill};
@@ -54,18 +54,17 @@ use crate::display_list::ShapedParagraph;
 use crate::styling::Gradient;
 use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
 
-/// How many laid-out paragraphs a context keeps. A table of 3000 orders of
-/// a dozen labels each keeps about 7000 distinct ones (the gui-bench
-/// dashboard), so two such pages fit.
+/// How many laid-out paragraphs a context keeps, twice what a table of 3000 orders of
+/// a dozen labels each shows: about 7000 distinct ones (the gui-bench dashboard).
+/// [`MAX_BYTES`] is reached first: a label of one letter counts for 2.8 KiB.
 const MAX_ENTRIES: usize = 16 * 1024;
 
-/// How many bytes the kept paragraphs hold at most, by [`held_bytes`]. A
-/// short label holds about 3 KiB, so the count bounds a cache of labels
-/// first and this bounds one of paragraphs.
+/// How many bytes the kept paragraphs hold at most, by [`held_bytes`]: about 8500 labels of
+/// twenty characters, at 3.8 KiB each with its painting and its key.
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// The largest entry kept, counted as [`held_bytes`] plus [`key_bytes`]: about
-/// 400 characters of text on a few lines, with the painting, the line ends and the
+/// 500 characters of text on a few lines, with the painting, the line ends and the
 /// key it keeps. A longer one is rarely laid out twice the same, and would push out
 /// many short ones.
 const MAX_ENTRY_BYTES: usize = 36 * 1024;
@@ -75,15 +74,22 @@ const MAX_ENTRY_BYTES: usize = 36 * 1024;
 /// than this many others is made each time and never kept.
 const SEEN: usize = 16 * 1024;
 
-/// What Parley 0.14 keeps per character of a layout's text: a `Character`
-/// (12 bytes), a `ShapedCluster` (24) and a `Glyph` (16), each reserved per
-/// character before shaping. These and the sizes below are the compiler's
-/// (`-Zprint-type-sizes`) for Parley 0.14.0; a Parley upgrade measures them again.
-const CHARACTER_BYTES: usize = 12 + 24 + 16;
+/// What Parley 0.14 keeps per character of a layout's text: a `Character`. This and the sizes
+/// below are the compiler's (`-Zprint-type-sizes`) for Parley 0.14.0; a Parley upgrade measures
+/// them again.
+const CHARACTER_BYTES: usize = 12;
 
-/// A glyph past one per character, in a script that shapes a character into
-/// several glyphs.
+/// What Parley 0.14 keeps per cluster of its shaping: a `ShapedCluster`, which holds the glyph of
+/// one that has a single glyph at its pen. It is counted for every character: the characters of a
+/// ligature share one, and a mark shares its letter's only where the two are one glyph.
+const CLUSTER_BYTES: usize = 24;
+
+/// A glyph its cluster does not hold: one of several, or one set off its pen.
 const GLYPH_BYTES: usize = 16;
+
+/// What Parley 0.14 keeps per `ShapedCluster` of a run set wider or closer than its font sets it, or
+/// justified: its `Gaps`.
+const GAP_BYTES: usize = 8;
 
 /// What Parley 0.14 keeps per run: its `ShapedRun` (176 bytes) and its
 /// `RunData` (68), rounded up for the font instance and the per-run settings
@@ -96,6 +102,14 @@ const LINE_BYTES: usize = 112;
 /// What Parley 0.14 keeps per run on a line: its `LineItemData`.
 const LINE_ITEM_BYTES: usize = 56;
 
+/// What Parley 0.14 keeps of a run it shaped again for a line that begins or ends inside joined
+/// letters, beside its clusters: its `ReshapedRun`.
+const RESHAPED_RUN_BYTES: usize = 184;
+
+/// How many letters weigh as much as a run on a line does: its [`LINE_BYTES`],
+/// [`LINE_ITEM_BYTES`] and the run itself, over what a letter's character and cluster take.
+const LETTERS_PER_LINE_RUN: usize = 12;
+
 /// What Parley 0.14 keeps per resolved style: its `Style` (76 bytes) and its
 /// `StyleMetrics` (36), rounded up.
 const STYLE_BYTES: usize = 128;
@@ -106,6 +120,14 @@ const STYLE_BYTES: usize = 128;
 #[derive(Clone, Default)]
 pub(super) struct Shaping {
     pub(super) layout: Layout<Unpainted>,
+    /// How long a text would fill the layout's buffers ([`Self::filled`]), at the most they have
+    /// held, where they are those of a painter whose text changes, for its next one
+    /// ([`Self::serves`]). Zero where they were made as long as what they hold ([`Self::fit`]),
+    /// which only the lines of another width outgrow ([`Self::lines_moved`]).
+    pub(super) room: u32,
+    /// How many of its lines have ended inside a word, at the most, since other lines than the
+    /// buffers were fitted to came into them.
+    pub(super) parted: u32,
     /// The text the layout holds, shared with every paragraph painted from the
     /// shaping.
     pub(super) text: Arc<str>,
@@ -135,6 +157,66 @@ pub(super) struct Shaping {
     /// How far around its pen any glyph inks, once
     /// [`glyph_overhang`](Self::glyph_overhang) has asked.
     pub(super) overhang: OnceLock<Option<InkBox>>,
+}
+
+impl Shaping {
+    /// Holds the layout in buffers as long as what it holds, and returns the ones it was in.
+    ///
+    /// Parley builds a layout in buffers that grow by doubling, and reserves a glyph for every
+    /// character though most are held in their cluster: a label of a dozen letters fills
+    /// 1.2 kB of 3.2.
+    pub(super) fn fit(&mut self) -> Layout<Unpainted> {
+        (self.room, self.parted) = (0, 0);
+        self.spans.shrink_to_fit();
+        // A clone of a `Vec` takes the room its items need.
+        let fitting = self.layout.clone();
+        std::mem::replace(&mut self.layout, fitting)
+    }
+
+    /// How many lines end inside a word. Parley shapes the runs on both sides of such an end again
+    /// where the letters it parts join, and holds them beside the text's own.
+    pub(super) fn words_parted(&self) -> u32 {
+        let lines = self.layout.lines();
+        let parted = lines.filter(|line| line.break_reason() == BreakReason::Emergency);
+        u32::try_from(parted.count()).unwrap_or(u32::MAX)
+    }
+
+    /// How long a text would fill the buffers what is held here fills: this one's length in bytes,
+    /// or that of its lines where they outweigh it, as those of a word a line do.
+    fn filled(&self) -> u32 {
+        let line_runs: usize = self.layout.lines().map(|line| line.len().max(1)).sum();
+        let lines = LETTERS_PER_LINE_RUN * line_runs.saturating_sub(1);
+        u32::try_from(self.text.len().max(lines)).unwrap_or(u32::MAX)
+    }
+
+    /// Remembers how much stands in the buffers, for as long as they are not fitted.
+    pub(super) fn remember_room(&mut self) {
+        self.room = self.room.max(self.filled());
+    }
+
+    /// Remembers what other lines have made of the buffers, `parted` of which ended inside a word
+    /// before they came.
+    pub(super) fn lines_moved(&mut self, parted: u32) {
+        self.parted = self.parted.max(parted).max(self.words_parted());
+        if self.room > 0 {
+            self.remember_room();
+        }
+    }
+
+    /// Whether the text of `spans` is laid out in this layout's buffers, now that nothing reads
+    /// them: where it takes the place of another near it in length and in its number of spans,
+    /// as each value of a counter and each key in a field does, since one more may follow.
+    ///
+    /// The same text in another font or size, and one far longer or shorter, may well stand
+    /// there from now on. A copy that fits costs it a few allocations beside its shaping, and
+    /// the room of these buffers would stay held.
+    pub(super) fn serves(&self, spans: &[(String, Option<TextStyle>)]) -> bool {
+        let near = |count: usize, room: usize| count / 2 <= room && room / 2 <= count;
+        let length = spans.iter().map(|(text, _)| text.len()).sum::<usize>();
+        near(length, self.room.max(self.filled()) as usize)
+            && near(spans.len(), self.spans.capacity())
+            && !spans_text_is(spans, &self.text)
+    }
 }
 
 /// What the lines of a kept paragraph were first painted as. Every layout of it that
@@ -169,74 +251,6 @@ impl SharedPainting {
             paragraph: Arc::clone(&paragraph),
         });
         paragraph
-    }
-}
-
-/// A paragraph's shaping: its own, or one it shares with the shape cache.
-///
-/// A paragraph is shaped into a shaping of its own, which allocates no `Arc`;
-/// the shaping moves into one only when the cache keeps the paragraph. An
-/// `Arc` and not an `Rc`: a painter keeps its layout, and a render object
-/// holding the painter moves between threads.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "an own shaping is what most paragraphs hold: boxing it would allocate on the shapings the cache does not keep"
-)]
-pub(super) enum HeldShaping {
-    Own(Shaping),
-    Shared(Arc<Shaping>),
-}
-
-impl HeldShaping {
-    /// The shaping, shared from now on: one of its own moves into an `Arc`.
-    pub(super) fn share(&mut self) -> Arc<Shaping> {
-        let kept = match std::mem::replace(self, Self::Own(Shaping::default())) {
-            Self::Own(shaping) => Arc::new(shaping),
-            Self::Shared(kept) => kept,
-        };
-        *self = Self::Shared(Arc::clone(&kept));
-        kept
-    }
-
-    /// The layout's buffers, when nothing else holds them.
-    pub(super) fn into_unshared(self) -> Option<Layout<Unpainted>> {
-        match self {
-            Self::Own(shaping) => Some(shaping.layout),
-            Self::Shared(kept) => Arc::into_inner(kept).map(|shaping| shaping.layout),
-        }
-    }
-
-    /// The whole shaping: the one it holds when nothing else holds it, and
-    /// a copy of the one it shares otherwise, which costs far less than
-    /// shaping the text again.
-    pub(super) fn into_copy(self) -> Shaping {
-        match self {
-            Self::Own(shaping) => shaping,
-            Self::Shared(kept) => Arc::unwrap_or_clone(kept),
-        }
-    }
-
-    /// The shaping for this holder alone to change: a copy of the one it shared.
-    pub(super) fn to_mut(&mut self) -> &mut Shaping {
-        if matches!(self, Self::Shared(_)) {
-            let shared = std::mem::replace(self, Self::Own(Shaping::default()));
-            *self = Self::Own(shared.into_copy());
-        }
-        match self {
-            Self::Own(shaping) => shaping,
-            Self::Shared(_) => unreachable!("BUG: a shared shaping was just copied"),
-        }
-    }
-}
-
-impl Deref for HeldShaping {
-    type Target = Shaping;
-
-    fn deref(&self) -> &Shaping {
-        match self {
-            Self::Own(shaping) => shaping,
-            Self::Shared(kept) => kept,
-        }
     }
 }
 
@@ -573,33 +587,68 @@ impl Slots {
     }
 }
 
-/// An estimate of the bytes `paragraph`'s layout holds, from what Parley's
-/// public API counts (characters, glyphs, runs, lines) and the record sizes
+/// An estimate of the bytes the layout of `paragraph`, laid out from `spec`, holds, from what
+/// Parley's public API counts (characters, glyphs, runs, lines) and the record sizes
 /// of Parley 0.14, with the text and span records the paragraph holds beside
 /// it, and, made after it is kept, the table of its line ends and the
-/// [`ShapedParagraph`] of its painting. Lengths, not capacities: a buffer may
-/// hold up to twice its length.
-fn held_bytes(paragraph: &ParagraphLayout) -> usize {
+/// [`ShapedParagraph`] of its painting. Lengths, not capacities: a kept layout is in buffers that
+/// fit it ([`Shaping::fit`]), but for the lines another width has moved, which may have as much
+/// room again. That is less than the records of a run on several lines are counted over their own,
+/// but where a line ends inside a word, which is counted.
+fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> usize {
     let layout: &Layout<Unpainted> = &paragraph.shaping.layout;
     let characters = paragraph.shaping.text.chars().count();
     let mut glyphs = 0;
+    let mut stored_glyphs = 0;
     // A run that spans lines counts once per line it is on, as its line item
     // does: an overestimate of its run records.
     let mut line_runs = 0;
     for line in layout.lines() {
         for run in line.runs() {
             line_runs += 1;
-            glyphs += run
-                .clusters()
-                .map(|cluster| cluster.glyphs().count())
-                .sum::<usize>();
+            for cluster in run.clusters() {
+                let (mut count, mut at_its_pen) = (0, true);
+                for glyph in cluster.glyphs() {
+                    count += 1;
+                    at_its_pen &= glyph.x == 0.0 && glyph.y == 0.0;
+                }
+                glyphs += count;
+                if count != 1 || !at_its_pen {
+                    stored_glyphs += count;
+                }
+            }
         }
     }
-    size_of::<Layout<Unpainted>>()
+    let shaping = &paragraph.shaping;
+    let reshaped = match shaping.words_parted().max(shaping.parted) as usize {
+        0 => 0,
+        // The runs on both sides of each, at the most the whole text once more.
+        parted => {
+            2 * parted * RESHAPED_RUN_BYTES
+                + characters * CLUSTER_BYTES
+                + stored_glyphs * GLYPH_BYTES
+        }
+    };
+    // Lines that came to a layout that fitted others have grown its buffers.
+    let doubled = if shaping.parted > 0 && shaping.room == 0 {
+        2
+    } else {
+        1
+    };
+    let gaps = if may_have_gaps(paragraph, spec) {
+        characters
+    } else {
+        0
+    };
+    size_of::<Shaping>()
+        + 2 * size_of::<usize>()
         + characters * CHARACTER_BYTES
-        + glyphs.saturating_sub(characters) * GLYPH_BYTES
+        + characters * CLUSTER_BYTES
+        + stored_glyphs * GLYPH_BYTES
+        + gaps * GAP_BYTES
         + line_runs * (RUN_BYTES + LINE_ITEM_BYTES)
         + layout.len() * LINE_BYTES
+        + doubled * reshaped
         + (paragraph.shaping.spans.len() + 1) * STYLE_BYTES
         + size_of::<ParagraphLayout>()
         + paragraph.shaping.text.len()
@@ -610,6 +659,26 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
             .as_ref()
             .map_or(0, |cutting| cutting.held_bytes())
         + painted_bytes(paragraph, glyphs, line_runs)
+}
+
+/// Whether some of `paragraph` may be set wider or closer than its font sets it: by its own
+/// spacing, or by the advance a synthesized bold adds, which every weight that may ask for one
+/// is taken to have. Parley adds the gaps into the advances it reports, so they do not tell. A
+/// justified paragraph has gaps too, in place of the table of its line ends, which is counted.
+fn may_have_gaps(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> bool {
+    let spaced = |style: &TextStyle| {
+        [style.letter_spacing, style.word_spacing]
+            .into_iter()
+            .flatten()
+            .any(|spacing| spacing != 0.0)
+    };
+    let bold = |span: &ShapedSpan| span.weight >= crate::glyphs::Synthesis::BOLD_THRESHOLD;
+    spec.default_style.is_some_and(spaced)
+        || spec
+            .spans
+            .iter()
+            .any(|(_, style)| style.as_ref().is_some_and(spaced))
+        || paragraph.shaping.spans.iter().any(bold)
 }
 
 /// What the [`ShapedParagraph`] a kept paragraph is painted as holds: a
@@ -750,15 +819,13 @@ impl ShapeCache {
     /// `shaped` where its text was shaped for it. A text is kept the second time it is
     /// shaped, and a further layout of a kept one the second time it is laid out so,
     /// within the bounds, evicting the least recently used; the paragraph's layout is
-    /// then shared with the cache. An evicted layout nothing else holds becomes `spare`
-    /// when there is none.
+    /// then shared with the cache.
     pub(super) fn offer(
         &mut self,
         slots: Slots,
         spec: &ParagraphSpec<'_>,
         shaped: bool,
         paragraph: &mut ParagraphLayout,
-        spare: &mut Option<Layout<Unpainted>>,
     ) {
         if self.bounds.entries == 0 || self.bounds.seen == 0 {
             return;
@@ -767,7 +834,7 @@ impl ShapeCache {
             return;
         }
         paragraph.stand();
-        let paragraph_bytes = held_bytes(paragraph);
+        let paragraph_bytes = held_bytes(paragraph, spec);
         let entry_cap = MAX_ENTRY_BYTES.min(self.bounds.bytes);
         if paragraph_bytes > entry_cap {
             return;
@@ -777,10 +844,12 @@ impl ShapeCache {
             return;
         }
         let key = ShapeKey::of(spec);
+        // What is shared serves no later text.
+        paragraph.fit();
         let paragraph = paragraph.share();
         // `held` found nothing for this spec, so what stands in its slot is another's of its hash.
         if let Some(replaced) = self.entries.pop(&slots.spec) {
-            self.release(replaced, spare);
+            self.release(&replaced);
         }
         while self.entries.len() >= self.bounds.entries
             || self.bytes.saturating_add(bytes) > self.bounds.bytes
@@ -788,7 +857,7 @@ impl ShapeCache {
             let Some((_, oldest)) = self.entries.pop_lru() else {
                 break;
             };
-            self.release(oldest, spare);
+            self.release(&oldest);
         }
         // Read after the room is made: where that took the text's own entry, this layout is
         // the one its others are found by.
@@ -842,11 +911,22 @@ impl ShapeCache {
         self.bounds = bounds;
     }
 
+    /// How many bytes the kept paragraphs are counted for.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Drops every kept paragraph.
+    pub(crate) fn drop_kept(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
     /// Drops every kept paragraph and remembered hash.
     pub(crate) fn clear(&mut self) {
-        self.entries.clear();
+        self.drop_kept();
         self.seen.clear();
-        self.bytes = 0;
     }
 
     fn retire_older_than(&mut self, generation: u64) {
@@ -856,13 +936,9 @@ impl ShapeCache {
         }
     }
 
-    /// Takes `entry`'s bytes off the count; its layout becomes `spare` when
-    /// there is none and nothing else holds it.
-    fn release(&mut self, entry: Entry, spare: &mut Option<Layout<Unpainted>>) {
+    /// Takes `entry`'s bytes off the count.
+    fn release(&mut self, entry: &Entry) {
         self.bytes -= entry.bytes;
-        if spare.is_none() {
-            *spare = entry.paragraph.shaping.into_unshared();
-        }
     }
 }
 
