@@ -1676,6 +1676,8 @@ trait depends on `flui-platform` instead.
   focus (`a_window_asks_for_attention_with_a_token_that_names_no_input`). The protocol takes no
   activation back, so `RequestAttention(None)` there drops a token not handed back yet, and a mark
   the compositor has made stays until the window is seen.
+  A window keeps its screen on by an inhibitor on its surface where the compositor has
+  `idle-inhibit`, else through the desktop's session ([below](#a-window-keeps-its-screen-on)).
   The window tells its AT-SPI bridge each change of the
   compositor's activation, which `UnixAccessibility::focus_changed` passes to
   the adapter (the X11 window already called it), and where its content is
@@ -5508,6 +5510,39 @@ again. Tests:
 `a_window_is_classed_by_the_application_id_or_the_executable`, and
 `a_window_carries_the_application_id_it_was_started_with` on Xvfb with
 openbox and under sway (read through `zwlr_foreign_toplevel_manager_v1`).
+
+### A window keeps its screen on
+
+`WindowCommand::KeepScreenOn` is a switch, and `window::screen_on::ScreenOn` its one state on
+every host with a screen: the system's hold, taken when the window first asks, dropped when it no
+longer does, closes, or gives its place to another (an Android activity's next window). A headless
+window notes the switch and has nothing to hold. What the hold is differs, and letting go of it is
+its `Drop`:
+
+| Host | The hold | Ends by itself |
+|------|----------|----------------|
+| Windows | a power request for the display and one for the system beside it, without which the machine sleeps under a lit display | the user puts the machine to sleep, after which the window asks again (`PBT_APMRESUMESUSPEND`, subscribed to while it holds, since Modern Standby is not told to every window); five minutes after its time to sleep, a machine with Modern Standby on its battery |
+| macOS | an activity that disables idle display sleep (`NSProcessInfo`) | no |
+| iOS | `UIApplication.idleTimerDisabled`, one switch for the application, so its windows share an `IdleTimer`, which counts them and leaves the switch as it was found | the application leaves the foreground |
+| Android | `FLAG_KEEP_SCREEN_ON` on the activity's window, set on its main thread; the flag is FLUI's, so one the application's own Java code set goes with the hold | the window is not visible |
+| X11 | the server's saver and power saving suspended (`MIT-SCREEN-SAVER` 1.1), and the desktop's session | the connection ends |
+| Wayland | an inhibitor on the window's surface (`idle-inhibit`), else the desktop's session | the surface is not visible |
+| Web | a screen wake lock | the page is hidden, or the browser saves a battery |
+
+The desktop's session (`window::linux::desktop_idle::BusyDesktop`) is asked over the session bus:
+the portal's `Inhibit`, then `org.freedesktop.ScreenSaver`. X11 asks both the server and the
+session, since a desktop turns the server's saver off in favour of a timer of its own and a bare
+window manager has no session. A hold has a bus connection of its own, so a process that dies
+holds nothing. The answer is late and optional: the portal names the request at once and may say
+later that its backend failed, after which the screen saver is asked. A service that leaves the bus
+takes the request along, so both are asked again three seconds later. That neither took it is told
+in the log, and that the user forbade it to this application by nobody. So the capability on Linux
+without the inhibitor is `Emulated`.
+
+A host does not weigh whether the window is seen, though some systems do: `WindowHandle` of
+`flui-view` takes the switch back from a window nobody sees, so the rule is the same on all of
+them. Where a system ends the hold as it takes the window from sight, the window asks again by the
+same rule once it is seen.
 
 ### Linux displays come from the compositor on a connection of their own, and a window names its display by native number
 

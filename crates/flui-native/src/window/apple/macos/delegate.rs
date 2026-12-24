@@ -515,6 +515,7 @@ impl MacOSWindow {
         // A closed window owes no attention.
         attention::put_away(&self.attention, self.main, self.id);
         self.dock.ask(self.main, None);
+        self.screen_on.let_go();
         failure.contain(|| {
             self.delivery.dispatch_close();
             tracing::debug!("Window closed");

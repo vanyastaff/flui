@@ -987,6 +987,37 @@ fn a_window_is_kept_out_of_captures_where_its_platform_can() {
     );
 }
 
+/// A window keeps its screen on from one command to the other, and no longer
+/// than it is open; where its platform keeps no screen on, only letting it go
+/// is taken.
+///
+/// Red-check: leave the screen on past the close.
+fn a_window_keeps_its_screen_on_while_it_is_told_to() {
+    let window = Opened::on(&HeadlessPlatform::new(), WindowOptions::default())
+        .expect("a headless window opens");
+    let on = || mock(&window).window_system().screen_on;
+    assert!(!on());
+    for given in [true, true, false, true] {
+        let (before, after) = applied(&window, WindowCommand::KeepScreenOn(given));
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(on(), given);
+    }
+    applied(&window, WindowCommand::Close);
+    assert!(!on(), "the window is closed");
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.keeps_screen_on = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let platform = HeadlessPlatform::new().with_window_capabilities(without.into_capabilities());
+    let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::KeepScreenOn(true)),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+    applied(&window, WindowCommand::KeepScreenOn(false));
+}
+
 /// Record the snapshot read inside every `state_changed` of `window`'s handler
 /// from here on.
 fn listen(window: &Opened) -> Arc<CrossThreadMutex<Vec<WindowState>>> {
@@ -1240,6 +1271,10 @@ fn window_state_contract() {
             (
                 "a_window_is_kept_out_of_captures_where_its_platform_can",
                 a_window_is_kept_out_of_captures_where_its_platform_can,
+            ),
+            (
+                "a_window_keeps_its_screen_on_while_it_is_told_to",
+                a_window_keeps_its_screen_on_while_it_is_told_to,
             ),
             (
                 "window_facts_arrive_only_in_the_snapshot",

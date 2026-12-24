@@ -406,8 +406,9 @@ mod x11 {
             // feature asked of it.
             let peers = PeerWindows::new(connection);
             let class = AppClass::current(app_id);
+            let session = executor.clone();
             Self::try_from_parts(
-                |positions| X11Windows::new(positions, peers, driver, atoms, class),
+                |positions| X11Windows::new(positions, peers, driver, atoms, class, session),
                 |windows| X11Loop::try_new::<X11>(Rc::clone(windows) as _, executor, instance),
             )
         }

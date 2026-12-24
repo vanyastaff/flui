@@ -30,6 +30,7 @@ pub(crate) mod cursor;
 pub(crate) mod delegate;
 pub(crate) mod ext;
 mod redraw;
+mod screen;
 
 pub use backdrop::{
     GlassStyle, GlassTint, LiquidGlass, MacOSBackdrop, MacOSBackdropError, MacOSMaterial,
@@ -85,6 +86,7 @@ use crate::window::capabilities::{
     AppKitFacts, appkit_presentation, appkit_window_capabilities, capture_absence,
     frame_rate_absence,
 };
+use crate::window::screen_on::ScreenOn;
 use raw_window_handle::{
     AppKitDisplayHandle, AppKitWindowHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle,
@@ -191,6 +193,9 @@ pub struct MacOSWindow {
 
     /// The bounce of the Dock icon the window asked for itself.
     dock: attention::DockRequest,
+
+    /// The display it keeps lit.
+    screen_on: ScreenOn<screen::LitDisplay>,
 
     /// What the table's positions made for this window once its content view
     /// was installed: the accessibility bridge, subclassed onto that view;
@@ -791,6 +796,7 @@ impl MacOSWindow {
             facts: windows.facts,
             attention: Rc::clone(&windows.attention),
             dock: attention::DockRequest::default(),
+            screen_on: ScreenOn::default(),
             facets,
             redraw: OnceCell::new(),
             timed_frame: RefCell::new(TimedFrame::default()),
@@ -1464,6 +1470,9 @@ impl PlatformWindow for MacOSWindow {
             WindowCommand::ExcludeFromCapture(excluded) => {
                 self.exclude_from_capture(excluded);
                 return Ok(());
+            }
+            WindowCommand::KeepScreenOn(on) => {
+                return self.screen_on.keep(on, || Ok(screen::LitDisplay::begin()));
             }
             // A command added to the contract that this backend has not met
             // is refused, not ignored.

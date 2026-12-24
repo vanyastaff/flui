@@ -558,3 +558,93 @@ fn notices_arrive_once_in_order_and_are_not_replayed() {
     assert!(handle.subscribe_notices(|_| {}).is_err());
     assert!(source.commit_notice(HostNotice::Wake).is_err());
 }
+
+const ON: WindowCommand = WindowCommand::KeepScreenOn(true);
+const OFF: WindowCommand = WindowCommand::KeepScreenOn(false);
+
+/// The window is asked for its screen with the first hold and lets it go with
+/// the last, whichever that is; one that closed is asked for nothing.
+#[test]
+fn the_screen_stays_on_until_the_last_hold_is_dropped() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let handle = handle.expect("window");
+
+    let film = handle.keep_screen_on().expect("accepted");
+    let route = handle.keep_screen_on().expect("accepted");
+    assert_eq!(*submitted.borrow(), [ON]);
+    drop(film);
+    assert_eq!(*submitted.borrow(), [ON], "the other hold still stands");
+    drop(route);
+    assert_eq!(*submitted.borrow(), [ON, OFF]);
+
+    let late = handle.keep_screen_on().expect("accepted");
+    source.expect("source").close();
+    drop(late);
+    assert_eq!(*submitted.borrow(), [ON, OFF, ON]);
+    let refused = handle.keep_screen_on().map(drop);
+    assert_eq!(refused, Err(SubmitError::Closed));
+}
+
+/// A window out of sight, by any of the ways there are, lets its screen go
+/// while the hold stands, and takes it back as it is seen again; a hold taken
+/// there waits.
+#[test]
+fn a_window_out_of_sight_lets_the_screen_go() {
+    type Hidden = fn(WindowState) -> WindowState;
+    let ways: [(&str, Hidden); 3] = [
+        ("minimized", |state| state.with_mode(WindowMode::Minimized)),
+        ("hidden", |state| state.with_visible(false)),
+        ("covered", |state| state.with_occluded(true)),
+    ];
+    for (way, hidden) in ways {
+        let control = StubControl::default();
+        let submitted = Rc::clone(&control.submitted);
+        let (source, handle) = mount(Some(control.clone()));
+        let (source, handle) = (source.expect("source"), handle.expect("window"));
+        let publish = |state| {
+            source.publish(state);
+            source.drain();
+        };
+
+        let hold = handle.keep_screen_on().expect("accepted");
+        publish(control.state().with_title(Some("renamed".to_owned())));
+        assert_eq!(*submitted.borrow(), [ON], "{way}: nothing hid the window");
+        publish(hidden(control.state()));
+        assert_eq!(*submitted.borrow(), [ON, OFF], "{way}");
+        publish(control.state());
+        assert_eq!(*submitted.borrow(), [ON, OFF, ON], "{way}: seen again");
+        publish(hidden(control.state()));
+        drop(hold);
+
+        submitted.borrow_mut().clear();
+        let waits = handle.keep_screen_on().expect("accepted");
+        assert_eq!(*submitted.borrow(), [], "{way}: nobody sees the window");
+        publish(control.state());
+        assert_eq!(*submitted.borrow(), [ON], "{way}: the hold waited");
+        drop(waits);
+    }
+}
+
+/// Where the window keeps no screen on, the caller hears it at once, though
+/// the window is out of sight and would be asked later.
+#[test]
+fn a_window_that_keeps_no_screen_on_refuses_the_hold() {
+    let control = StubControl {
+        capabilities: WindowCapabilities::NONE
+            .publish()
+            .expect("the process has publications left"),
+        ..StubControl::default()
+    };
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control.clone()));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    for state in [control.state(), control.state().with_visible(false)] {
+        source.publish(state);
+        source.drain();
+        let refused = handle.keep_screen_on().map(drop).unwrap_err();
+        assert!(refused.unsupported().is_some(), "{refused}");
+    }
+    assert_eq!(*submitted.borrow(), []);
+}

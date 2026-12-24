@@ -276,9 +276,14 @@ this one path (ADR-0151 §9).
   `requests_attention`, and the window the user is in asks for nothing. `ExcludeFromCapture(true)`
   is admitted against `excludes_from_capture`, which a host answers for the running system: a
   capability that the system no longer honours is an absence, since an application that shows a
-  password must know that a recording sees it. `RequestAttention(None)` and
-  `ExcludeFromCapture(false)` ask for what every window already is, so every host admits them.
-  Neither is a snapshot fact.
+  password must know that a recording sees it. `KeepScreenOn(true)` is admitted against
+  `keeps_screen_on`. `RequestAttention(None)`, `ExcludeFromCapture(false)` and
+  `KeepScreenOn(false)` ask for what every window already is, so every host admits them. None is
+  a snapshot fact.
+- **A host holds the screen on until it is told otherwise, or the window closes.** Who asks and
+  when is not its matter: `KeepScreenOn` is a switch, and the holds that add up to it, and the
+  rule that a window nobody sees keeps no screen on, are `WindowHandle::keep_screen_on`'s in
+  `flui-view`, once for every host.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no

@@ -4,7 +4,9 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderSliverOffstage;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, IntoView, RenderView, ViewExt, impl_render_view};
+
+use crate::interaction::hidden_scope::HiddenScope;
 
 /// A sliver that, when `offstage` is `true`, collapses its reported geometry to
 /// zero, skips painting, and is unreachable by hit-testing — while still laying
@@ -53,7 +55,7 @@ impl SliverOffstage {
     /// Set the sliver child.
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
-        self.child = Child::some(child.into_view());
+        self.child = Child::some(HiddenScope::new(self.offstage, child.into_view().boxed()));
         self
     }
 }

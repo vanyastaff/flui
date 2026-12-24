@@ -23,7 +23,8 @@ use flui_testing::replay::PointerScript;
 use flui_view::navigation::{NavigationIntent, NavigationOp, RoutePath};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AnimatedBuilder, Focus, IndexedStack, Offstage, Row, SizedBox, Visibility, WidgetsApp,
+    AnimatedBuilder, CustomScrollView, Focus, IndexedStack, Offstage, Row, SizedBox,
+    SliverToBoxAdapter, SliverVisibility, Visibility, WidgetsApp,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -172,6 +173,43 @@ fn back_without_focus_enters_the_last_activated_local_router() {
     assert!(!host.simulate_system_back(window));
 }
 
+/// A page keeps which of its Routers was touched last while another page
+/// covers it.
+#[test]
+fn a_page_uncovered_sends_back_where_it_went_before() {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(600, 400));
+    let window = host.primary_window();
+    let outer = Captured::<AppRoute>::default();
+    let left = Captured::<SideRoute>::default();
+    let right = Captured::<SideRoute>::default();
+    let field = FocusNode::new();
+    let app = {
+        let (left, right, field) = (Rc::clone(&left), Rc::clone(&right), Rc::clone(&field));
+        app(&outer, move || {
+            let field = Focus::new(SizedBox::new(200.0, 400.0))
+                .focus_node(Rc::clone(&field))
+                .boxed();
+            Row::new(vec![side_on_second(&left), side_on_second(&right), field]).boxed()
+        })
+    };
+    host.attach(&app).expect("a fresh window");
+    settle(&mut host);
+    tap(&mut host, 100.0, 200.0);
+
+    push(&outer, AppRoute::About);
+    settle(&mut host);
+    assert!(host.simulate_system_back(window));
+    settle(&mut host);
+    assert_eq!(stack(&outer), [AppRoute::Home]);
+
+    let _ = field.request_focus();
+    settle(&mut host);
+    assert!(host.simulate_system_back(window));
+    settle(&mut host);
+    assert_eq!(stack(&left), [SideRoute::First], "touched last");
+    assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
+}
+
 #[test]
 fn back_enters_the_focused_local_router_of_two() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
@@ -215,6 +253,10 @@ enum Hiding {
     Offstage,
     Visibility,
     IndexedStack,
+    /// In a scroll view, taking no extent.
+    Sliver,
+    /// In a scroll view, its place kept.
+    SizedSliver,
 }
 
 fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
@@ -250,6 +292,18 @@ fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
                     ])
                     .index(Some(usize::from(!shown.get())))
                     .boxed(),
+                    Hiding::Sliver | Hiding::SizedSliver => {
+                        let sized = matches!(hiding, Hiding::SizedSliver);
+                        CustomScrollView::new((SliverVisibility::new(
+                            SliverToBoxAdapter::new().child(side(&inner, false)),
+                        )
+                        .visible(shown.get())
+                        .maintain_state(true)
+                        .maintain_animation(sized)
+                        .maintain_size(sized)
+                        .boxed(),))
+                        .boxed()
+                    }
                 },
             )
             .boxed()
@@ -294,6 +348,12 @@ fn back_never_enters_a_local_router_kept_offstage() {
 #[test]
 fn back_never_enters_a_local_router_visibility_hides() {
     a_hidden_router_takes_no_back_until_shown(Hiding::Visibility);
+}
+
+#[test]
+fn back_never_enters_a_local_router_a_scroll_view_hides() {
+    a_hidden_router_takes_no_back_until_shown(Hiding::Sliver);
+    a_hidden_router_takes_no_back_until_shown(Hiding::SizedSliver);
 }
 
 #[test]

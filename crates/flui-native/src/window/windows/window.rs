@@ -229,6 +229,7 @@ pub(crate) const fn window_capabilities(
     capabilities.sets_icon = Native;
     capabilities.requests_attention = Native;
     capabilities.excludes_from_capture = Native;
+    capabilities.keeps_screen_on = Native;
     capabilities.cursor_image = Availability::Native;
     // From the frame statistics of the swap chain the renderer presents
     // through, which it hands the surface target before each present.
@@ -650,6 +651,7 @@ impl WindowsWindow {
                 next_size: std::cell::Cell::default(),
                 flash: super::attention::TaskbarFlash::default(),
                 out_of_captures: std::cell::Cell::new(false),
+                screen_on: crate::window::screen_on::ScreenOn::default(),
                 in_system_command: std::cell::Cell::new(false),
                 in_app_command: std::cell::Cell::new(false),
                 last_resize: std::cell::Cell::new(None),
@@ -1722,6 +1724,14 @@ impl PlatformWindow for WindowsWindow {
                         ctx.publish_window_state(self.hwnd);
                     }
                     set
+                })
+                .ok_or(ApplyError::Closed)?
+                .map_err(ApplyError::Platform);
+            }
+            WindowCommand::KeepScreenOn(on) => {
+                return super::proc::with_window_context(self.hwnd, "screen", |ctx| {
+                    ctx.screen_on
+                        .keep(on, || super::screen::LitDisplay::request(self.hwnd))
                 })
                 .ok_or(ApplyError::Closed)?
                 .map_err(ApplyError::Platform);

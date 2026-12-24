@@ -1149,6 +1149,22 @@ of each pins its E0603 (`flui-sdk`'s `sdk_runtime_is_private`, the facade's
 `facade_runtime_seam_is_private`). Pinned from outside the crate by
 `tests/runtime_seam.rs`.
 
+### Holds keep a window's screen on, and a window nobody sees has none
+
+`WindowHandle::keep_screen_on` returns a hold, and the screen may turn off once the last one is
+dropped. A shared on/off flag, as the systems have it, lets the first of two videos to end turn
+the screen off under the second.
+
+`window_handle::screen_hold` decides when the window is asked: while a hold lives and the
+published state says that the window is seen (`WindowState::is_seen`). The systems disagree on
+this: a Wayland inhibitor and Android's flag end with a covered window by themselves, a Windows
+power request and a macOS activity keep the display lit for a minimized one. Decided here, an
+application behaves the same on all of them, and a browser, which takes a wake lock from a hidden
+page and never gives it back, is asked again as the page is shown. The command goes out before the
+state is delivered to the application, and one the window did not take is sent again with the next
+state. One it took and could not carry out, as where the system has no power request left, is told
+in the log and tried again once the window was out of sight or its last hold was dropped.
+
 ### A presentation's URL owner is a slot below the catalog
 
 `navigation` holds `RoutePath`, `NavigationIntent` and the `UrlOwner` trait

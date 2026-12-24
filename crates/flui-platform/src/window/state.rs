@@ -844,6 +844,17 @@ pub enum WindowCommand {
     /// It guards against a careless capture, not against a program with rights
     /// of its own or a camera. Not a fact of the snapshot.
     ExcludeFromCapture(bool),
+    /// Keep the display the window is on lit though nobody touches the machine
+    /// (a video, a recipe, a route), or let it dim, turn off and lock itself as
+    /// the user set it. `false` is admitted on every window, and what a window
+    /// asked ends with the window.
+    ///
+    /// It holds while it is asked, however the window stands: whoever asks takes
+    /// it back once the window is not [seen](WindowState::is_seen), as
+    /// `WindowHandle::keep_screen_on` of `flui-view` does for every host. The
+    /// user's own hand is stronger: a lock, a closed lid or a power button is not
+    /// held up. Not a fact of the snapshot.
+    KeepScreenOn(bool),
 }
 
 impl WindowCommand {
@@ -879,7 +890,8 @@ impl WindowCommand {
             | Self::SetAspectRatio(_)
             | Self::SetIcon(_)
             | Self::RequestAttention(_)
-            | Self::ExcludeFromCapture(_) => Ok(()),
+            | Self::ExcludeFromCapture(_)
+            | Self::KeepScreenOn(_) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)
     }

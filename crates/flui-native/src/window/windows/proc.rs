@@ -36,13 +36,14 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{
         DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClientRect,
         GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCLIENT,
-        IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, SC_KEYMENU, SC_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-        SW_SHOWMINIMIZED, SWP_NOSIZE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CLOSE,
-        WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETDPISCALEDSIZE,
-        WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
-        WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
-        WM_STYLECHANGED, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_CAPTION,
-        WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
+        IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, PBT_APMRESUMESUSPEND, SC_KEYMENU, SC_RESTORE,
+        SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOSIZE, WA_INACTIVE, WINDOWPOS,
+        WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+        WM_ERASEBKGND, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVE, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_SETCURSOR, WM_SETFOCUS,
+        WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND,
+        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_CAPTION, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW,
+        WS_POPUP, WS_THICKFRAME,
     },
 };
 
@@ -367,6 +368,8 @@ pub(crate) struct WindowContext {
     pub(super) flash: super::attention::TaskbarFlash,
     /// The system keeps the window out of captures.
     pub(super) out_of_captures: std::cell::Cell<bool>,
+    /// The display it keeps lit.
+    pub(super) screen_on: crate::window::screen_on::ScreenOn<super::screen::LitDisplay>,
     /// Set while the default procedure carries out a placement system command
     /// (`SC_MAXIMIZE`, `SC_MINIMIZE`, `SC_RESTORE`) the user worked: a caption
     /// button, the system menu or a double click on the title bar. A system
@@ -870,6 +873,7 @@ impl WindowMessages for WindowProc {
             | WM_KILLFOCUS | WM_ACTIVATE | WM_NCACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE
             | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE => true,
             WM_TIMER => wparam.0 == MODAL_DEADLINE_TIMER,
+            WM_POWERBROADCAST => wparam.0 == PBT_APMRESUMESUSPEND as usize,
             WM_SYSCOMMAND => {
                 (wparam.0 & 0xFFF0) == SC_KEYMENU as usize || is_user_placement_command(wparam)
             }
@@ -1645,6 +1649,20 @@ impl WindowProc {
                         if held && ctx.pointer_hold.get().is_none() {
                             ctx.publish_window_state(hwnd);
                         }
+                    }
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+
+                // The user is back after a sleep, which ended the power
+                // request the window's screen stayed on by. A machine that
+                // woke by itself is not told of here, so it may sleep again.
+                WM_POWERBROADCAST => {
+                    let renewed = ctx.map(|ctx| {
+                        ctx.screen_on
+                            .renew(|| super::screen::LitDisplay::request(hwnd))
+                    });
+                    if let Some(Err(error)) = renewed {
+                        tracing::warn!(%error, "the display is not kept on after a sleep");
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }

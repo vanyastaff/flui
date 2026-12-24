@@ -344,7 +344,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** desktop · **Who it hurts:** Background, messaging and utility apps · **Parity:** [System services](platform-parity.md#system-services)
 
-- No tray, notifications, keep-awake or secure storage anywhere.
+- No tray, notifications or secure storage anywhere.
+- A window keeps its screen on (`KeepScreenOn`), and nothing keeps a machine awake with its screen off, as a long download or an export wants. What a system refuses after the window took the command reaches the log and not the application: a desktop session with neither the portal's `Inhibit` nor `org.freedesktop.ScreenSaver` under a compositor without `idle-inhibit`, a Windows without a power request left. Nobody at all hears of a portal whose user forbade the request to this application. A browser that takes a wake lock back from a page still shown, as its battery runs low, is asked again only once the page was hidden. No host was watched keeping a real display lit yet ([parity](platform-parity.md#system-services)).
 - The launcher entry's progress and count, global shortcuts, autostart and the user's folders exist on Windows, macOS and Linux only ([The OS shell services](#the-os-shell-services-exist-on-windows-and-macos-and-partly-on-ios-linux-android-and-the-web)). On the Web the launcher entry is the Badging API's count on an installed application's icon (never confirmed, no progress), and autostart, global shortcuts and the user's folders answer `NotOnThisPlatform`. iOS names its container's folders, answers `NotOnThisPlatform` for autostart and global shortcuts, which it has no form of, and `NotYetOnThisHost` for the launcher entry, whose form there is the icon's badge; Android names the user's public folders, and answers `NotOnThisPlatform` for the launcher entry, global shortcuts and autostart.
 
 ### Text services
