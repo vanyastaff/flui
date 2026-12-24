@@ -17,7 +17,7 @@ pub(crate) mod hlsl;
 use std::{
     borrow::Cow,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -28,41 +28,84 @@ use sha2::{Digest as _, Sha256};
 
 use self::hlsl::{Group, Hlsl, NotWritten, ParsedStage};
 use crate::device::{
-    built_once::Interned,
+    built_once::{Found, Interned},
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::Modules,
 };
 
-/// The longest payload written, in bytes. The engine's own shaders are a few megabytes; what an
-/// application's programs add beyond this is compiled at every launch.
+/// The longest payload written, in bytes, over twenty times the engine's own shaders. What does
+/// not fit beside the rest is compiled at every launch.
 const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 
-/// How many times bytecode is saved again after a run that did not use it. A page an
-/// application rarely shows keeps its shaders; those of an earlier build go.
+/// How many times bytecode is saved again by a run that did not use it. A page an application
+/// rarely shows keeps its shaders; those of an earlier build go.
 const MAX_IDLE_RUNS: u8 = 16;
 
 /// The bytes of an entry of a payload beside its code: its key, its idle runs and its length.
 const ENTRY_HEADER_BYTES: usize = 32 + 1 + 4;
 
-/// Compiles a stage, or says why it does not.
-pub(crate) type Compiler = fn(&Hlsl) -> Result<Box<[u8]>, String>;
+/// A compiler of stages. A clone names the same.
+#[derive(Clone)]
+pub(crate) struct Compiler {
+    name: Arc<str>,
+    compile: Arc<Compile>,
+}
 
-/// The compiler and how it is called, which what is saved is named by: bytecode of another one
-/// is not read. A change of the format of a payload is told here too.
-pub(crate) const COMPILED_BY: &str = "d3dcompiler_47 strict 1";
+/// Answers with a stage's bytecode, or with why it has none.
+type Compile = dyn Fn(&Hlsl) -> Result<Box<[u8]>, String> + Send + Sync;
 
-/// Compiles with the system's compiler.
-#[cfg(windows)]
-pub(crate) use fxc::compile;
+impl Compiler {
+    /// `compile`, whose bytecode is saved under `name`. The name tells it from every compiler that
+    /// answers a stage with other bytecode, one of another version or flags included.
+    pub(crate) fn new(
+        name: &str,
+        compile: impl Fn(&Hlsl) -> Result<Box<[u8]>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            compile: Arc::new(compile),
+        }
+    }
 
-/// Direct3D's compiler is Windows' own. Elsewhere a test sees what it would be given.
-#[cfg(not(windows))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "it stands where the system's compiler does, which refuses some"
-)]
-pub(crate) fn compile(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
-    Ok(hlsl.source.as_bytes().into())
+    /// The compiler of the system; `None` on one that has none.
+    #[cfg(windows)]
+    pub(crate) fn of_system() -> Option<Self> {
+        fxc::of_system()
+    }
+
+    /// Direct3D's compiler is Windows' own. Elsewhere a test sees what it would be given.
+    #[cfg(not(windows))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it stands where the system's compiler does, which may be missing"
+    )]
+    pub(crate) fn of_system() -> Option<Self> {
+        Some(Self::new("the text itself", |hlsl| {
+            Ok(hlsl.source.as_bytes().into())
+        }))
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl std::fmt::Debug for Compiler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Compiler").field(&self.name).finish()
+    }
+}
+
+/// Why a pipeline of a device that takes bytecode was left to wgpu to compile.
+#[derive(Clone, Debug, thiserror::Error)]
+pub(crate) enum LeftToWgpu {
+    #[error("a shader has no HLSL of the engine's: {0}")]
+    NotWritten(#[from] NotWritten),
+    #[error("a shader was not compiled: {0}")]
+    NotCompiled(Arc<str>),
+    /// The device took the text of a pipeline whose bytecode it had refused.
+    #[error("the device refused the bytecode of a shader: {0}")]
+    Refused(Arc<str>),
 }
 
 /// The SHA-256 of everything the compiler is given.
@@ -91,20 +134,16 @@ impl Key {
 #[derive(Debug)]
 struct Code {
     bytes: Box<[u8]>,
-    /// Whether a pipeline could not be created from it.
-    refused: AtomicBool,
+    /// Why no pipeline is created from it any more.
+    refused: OnceLock<Arc<str>>,
 }
 
 impl Code {
     fn new(bytes: Box<[u8]>) -> Arc<Self> {
         Arc::new(Self {
             bytes,
-            refused: AtomicBool::new(false),
+            refused: OnceLock::new(),
         })
-    }
-
-    fn is_refused(&self) -> bool {
-        self.refused.load(Ordering::Relaxed)
     }
 }
 
@@ -119,7 +158,8 @@ impl Stages {
     /// `device` is its scope's or its handler's.
     #[expect(
         unsafe_code,
-        reason = "wgpu takes bytecode only through an unsafe call: it hands the driver what it is given"
+        clippy::disallowed_methods,
+        reason = "ADR-0519 §3: the one site that hands wgpu bytecode, which is an unsafe call"
     )]
     pub(super) fn modules(
         &self,
@@ -157,23 +197,35 @@ impl Stages {
 #[derive(Clone, Debug)]
 pub(crate) struct Bytecode(Arc<Kept>);
 
+/// A stage is in one of the two tables, and stays there: `left` where an earlier run compiled
+/// it, `compiled` where this one did.
 #[derive(Debug)]
 struct Kept {
     compiler: Compiler,
-    /// What this run asked for, each compiled by one thread while the others wait. A stage the
-    /// compiler refused is `None`, and is not tried again.
-    used: Interned<Key, Option<Arc<Code>>>,
-    /// What an earlier run left and this one has not asked for.
     left: CrossThreadMutex<FxHashMap<Key, Left>>,
-    /// Whether what `unsaved_payload` last wrote, or an earlier run left, is out of date.
+    /// Each compiled by one thread while the others wait; one the compiler refused is not tried
+    /// again.
+    compiled: Interned<Key, Result<Arc<Code>, Arc<str>>>,
+    /// Whether the stored payload is out of date.
     unsaved: AtomicBool,
 }
 
-/// Bytecode of an earlier run, and how many runs before this one saved it without a use.
+/// Bytecode of an earlier run.
 #[derive(Debug)]
 struct Left {
-    bytes: Box<[u8]>,
+    code: Arc<Code>,
+    /// How many runs up to the one that saved it passed it by.
     idle_runs: u8,
+    now: InThisRun,
+}
+
+/// What this run has done with bytecode of an earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InThisRun {
+    Nothing,
+    /// It saved the bytecode as passed by once more.
+    SavedAsIdle,
+    Used,
 }
 
 /// A payload that does not divide into entries.
@@ -186,7 +238,7 @@ impl Bytecode {
         Self::with(compiler, FxHashMap::default())
     }
 
-    /// What [`Self::unsaved_payload`] wrote in an earlier run.
+    /// What [`Self::unsaved_payload`] wrote in an earlier run with `compiler`.
     pub(crate) fn from_payload(compiler: Compiler, payload: &[u8]) -> Result<Self, Malformed> {
         let mut left = FxHashMap::default();
         let mut rest = payload;
@@ -196,11 +248,15 @@ impl Bytecode {
             let (len, after) = after.split_first_chunk::<4>().ok_or(Malformed)?;
             let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| Malformed)?;
             let (bytes, after) = after.split_at_checked(len).ok_or(Malformed)?;
+            if bytes.is_empty() {
+                return Err(Malformed);
+            }
             left.insert(
                 Key(*key),
                 Left {
-                    bytes: bytes.into(),
+                    code: Code::new(bytes.into()),
                     idle_runs: *idle_runs,
+                    now: InThisRun::Nothing,
                 },
             );
             rest = after;
@@ -211,19 +267,23 @@ impl Bytecode {
     fn with(compiler: Compiler, left: FxHashMap<Key, Left>) -> Self {
         Self(Arc::new(Kept {
             compiler,
-            used: Interned::default(),
             left: CrossThreadMutex::new(left),
+            compiled: Interned::default(),
             unsaved: AtomicBool::new(false),
         }))
     }
 
-    /// The bytecode of the stages of a pipeline of `descriptor` that binds `groups`; `None` where
-    /// the compiler refuses one of them, or a pipeline could not be created from it before.
+    /// What the bytecode is saved under ([`Compiler::name`]).
+    pub(crate) fn compiler_name(&self) -> &str {
+        self.0.compiler.name()
+    }
+
+    /// The bytecode of the stages of a pipeline of `descriptor` that binds `groups`.
     pub(super) fn stages(
         &self,
         groups: &[Group],
         descriptor: &PipelineDescriptor<'_>,
-    ) -> Result<Option<Stages>, NotWritten> {
+    ) -> Result<Stages, LeftToWgpu> {
         let multisampled = descriptor.multisample.count > 1;
         let vertex_shader = descriptor.vertex.shader.parsed()?;
         let vertex = ParsedStage {
@@ -232,7 +292,7 @@ impl Bytecode {
         };
         let fragment_shader = descriptor
             .fragment
-            .map(|(stage, _)| Ok((stage.shader.parsed()?, stage)))
+            .map(|(stage, _)| Ok::<_, NotWritten>((stage.shader.parsed()?, stage)))
             .transpose()?;
         let fragment = fragment_shader.as_ref().map(|(parsed, stage)| ParsedStage {
             parsed,
@@ -243,52 +303,52 @@ impl Bytecode {
             .map(|fragment| hlsl::fragment(groups, fragment, multisampled))
             .transpose()?;
         let vertex = self.code(&vertex);
-        let fragment = fragment.map(|hlsl| self.code(&hlsl));
-        Ok(match (vertex, fragment) {
-            (Some(vertex), None) => Some(Stages {
-                vertex,
-                fragment: None,
-            }),
-            (Some(vertex), Some(Some(fragment))) => Some(Stages {
-                vertex,
-                fragment: Some(fragment),
-            }),
-            (None, _) | (_, Some(None)) => None,
+        let fragment = fragment.map(|hlsl| self.code(&hlsl)).transpose();
+        Ok(Stages {
+            vertex: vertex?,
+            fragment: fragment?,
         })
     }
 
-    /// The bytecode of `hlsl`: what an earlier run or this one kept, or compiled now. `None`
-    /// where the compiler refuses it or a pipeline could not be created from it.
-    fn code(&self, hlsl: &Hlsl) -> Option<Arc<Code>> {
-        let kept = &*self.0;
+    /// The bytecode of `hlsl`: what an earlier run or this one kept, or compiled now.
+    fn code(&self, hlsl: &Hlsl) -> Result<Arc<Code>, LeftToWgpu> {
         let key = Key::of(hlsl);
-        let mut compiled = false;
-        let (code, _) = kept.used.get_or_build(key, || {
-            let left = kept.left.lock().remove(&key);
-            if let Some(left) = left {
-                return Some(Code::new(left.bytes));
-            }
-            match (kept.compiler)(hlsl) {
-                Ok(bytes) => {
-                    compiled = true;
-                    Some(Code::new(bytes))
-                }
-                Err(reason) => {
-                    tracing::warn!(
-                        %reason,
-                        profile = %hlsl.profile,
-                        entry_point = %hlsl.entry_point,
-                        "a shader was not compiled ahead of wgpu"
-                    );
-                    None
-                }
-            }
-        });
-        if compiled {
-            // Once `used` has it: a save on another thread that sees this finds the code there.
-            kept.unsaved.store(true, Ordering::Release);
+        let code = match self.left(key) {
+            Some(code) => code,
+            None => self.compiled(key, hlsl).map_err(LeftToWgpu::NotCompiled)?,
+        };
+        match code.refused.get() {
+            Some(reason) => Err(LeftToWgpu::Refused(Arc::clone(reason))),
+            None => Ok(code),
         }
-        code.filter(|code| !code.is_refused())
+    }
+
+    /// The bytecode an earlier run left of the stage of `key`, which this run uses from now on.
+    fn left(&self, key: Key) -> Option<Arc<Code>> {
+        let mut table = self.0.left.lock();
+        let left = table.get_mut(&key)?;
+        let before = std::mem::replace(&mut left.now, InThisRun::Used);
+        let code = Arc::clone(&left.code);
+        drop(table);
+        if before == InThisRun::SavedAsIdle {
+            self.save_again();
+        }
+        Some(code)
+    }
+
+    /// The bytecode of `hlsl`, whose key is `key`, compiled the first time this run asks.
+    fn compiled(&self, key: Key, hlsl: &Hlsl) -> Result<Arc<Code>, Arc<str>> {
+        let kept = &*self.0;
+        let (code, found) = kept.compiled.get_or_build(key, || {
+            (kept.compiler.compile)(hlsl)
+                .map(Code::new)
+                .map_err(Arc::from)
+        });
+        if found == Found::Built && code.is_ok() {
+            // Once the table has it: a save on another thread that sees this finds the code there.
+            self.save_again();
+        }
+        code
     }
 
     /// What an earlier run left, and `compiler` for the rest.
@@ -300,53 +360,62 @@ impl Bytecode {
     /// Whether the bytecode of `hlsl`, which there is, has to be compiled to be had.
     #[cfg(all(test, feature = "testing", not(windows)))]
     pub(crate) fn compiles(&self, hlsl: &Hlsl) -> bool {
-        let before = self.0.unsaved.swap(false, Ordering::Relaxed);
-        assert!(self.code(hlsl).is_some());
-        // What was set before is set again, and what this call set is the answer.
-        self.0.unsaved.fetch_or(before, Ordering::Relaxed)
+        let before = self.0.compiled.built().len();
+        assert!(self.code(hlsl).is_ok());
+        self.0.compiled.built().len() > before
     }
 
-    /// Has no pipeline created from `stages` again, in this run or a later one.
-    pub(super) fn refuse(&self, stages: &Stages) {
+    /// Has no pipeline created from `stages` again, in this run or a later one, for `reason`.
+    pub(super) fn refuse(&self, stages: &Stages, reason: &Arc<str>) {
         for code in [Some(&stages.vertex), stages.fragment.as_ref()]
             .into_iter()
             .flatten()
         {
-            code.refused.store(true, Ordering::Relaxed);
+            // The first reason stays.
+            let _ = code.refused.set(Arc::clone(reason));
         }
+        self.save_again();
+    }
+
+    /// Has the next [`Self::unsaved_payload`] answer, whatever was saved before.
+    pub(crate) fn save_again(&self) {
         self.0.unsaved.store(true, Ordering::Release);
     }
 
-    /// What to save for the next run, where what is saved no longer is that: this run compiled
-    /// something since the last call, or bytecode was refused. What the run used comes first,
-    /// then what earlier runs left, the latest used first, as far as [`MAX_PAYLOAD_BYTES`] goes.
+    /// What to save for the next run, where what is saved no longer is that: since the last call
+    /// this run compiled something, used what it had saved as passed by, or had bytecode refused.
+    /// What the run used comes first, then what earlier runs left, the latest used first, as far
+    /// as [`MAX_PAYLOAD_BYTES`] goes.
     pub(crate) fn unsaved_payload(&self) -> Option<Vec<u8>> {
         let kept = &*self.0;
         if !kept.unsaved.swap(false, Ordering::Acquire) {
             return None;
         }
-        let mut used: Vec<_> = kept
-            .used
+        let mut entries: Vec<_> = kept
+            .compiled
             .built()
             .into_iter()
-            .filter_map(|(key, code)| Some((key, code.filter(|code| !code.is_refused())?)))
+            .filter_map(|(key, code)| Some((0, key, code.ok()?)))
             .collect();
-        used.sort_unstable_by_key(|(key, _)| *key);
+        let mut table = kept.left.lock();
+        entries.extend(table.iter_mut().map(|(key, left)| {
+            let idle_runs = if left.now == InThisRun::Used {
+                0
+            } else {
+                left.now = InThisRun::SavedAsIdle;
+                left.idle_runs.saturating_add(1)
+            };
+            (idle_runs, *key, Arc::clone(&left.code))
+        }));
+        drop(table);
+        entries.retain(|(idle_runs, _, code)| {
+            *idle_runs <= MAX_IDLE_RUNS && code.refused.get().is_none()
+        });
+        entries.sort_unstable_by_key(|(idle_runs, key, _)| (*idle_runs, *key));
         let mut payload = Payload::default();
-        for (key, code) in &used {
-            payload.push(*key, 0, &code.bytes);
+        for (idle_runs, key, code) in &entries {
+            payload.push(*key, *idle_runs, &code.bytes);
         }
-        let left = kept.left.lock();
-        let mut idle: Vec<_> = left
-            .iter()
-            .map(|(key, left)| (left.idle_runs.saturating_add(1), *key, &*left.bytes))
-            .filter(|(idle_runs, ..)| *idle_runs <= MAX_IDLE_RUNS)
-            .collect();
-        idle.sort_unstable_by_key(|(idle_runs, key, _)| (*idle_runs, *key));
-        for (idle_runs, key, bytes) in idle {
-            payload.push(key, idle_runs, bytes);
-        }
-        drop(left);
         Some(payload.0)
     }
 }

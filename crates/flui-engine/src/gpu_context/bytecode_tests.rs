@@ -15,7 +15,7 @@ use super::{
     },
 };
 use crate::{
-    ProgramDraws, device::bytecode::hlsl::Hlsl, pipelines::store::PIPELINE_CACHE,
+    ProgramDraws, device::bytecode::Compiler, pipelines::store::PIPELINE_CACHE,
     tests::support::readback_bytes,
 };
 
@@ -79,10 +79,10 @@ impl log::Log for Listener {
 /// `hlsl::vertex` or write a four-sample pipeline as one of one sample, and the texts differ.
 #[test]
 fn every_stage_is_the_text_wgpu_compiles() {
-    fn listed(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
+    let listed = Compiler::new("a list", |hlsl| {
         GIVEN.lock().insert(hlsl.source.clone());
         Err("the test has wgpu compile it".to_owned())
-    }
+    });
     let Some(mut context) = keeping_context(&MemoryStorage::new()) else {
         return;
     };
@@ -148,9 +148,9 @@ fn pixels_of_every_scene(context: GpuContext) -> (GpuContext, Vec<Vec<u8>>) {
 /// pipelines, whose texts wgpu then compiles; leave `save` out, and the second launch compiles.
 #[test]
 fn a_second_launch_compiles_no_shader_and_draws_the_same() {
-    fn nothing(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
+    let nothing = Compiler::new("none", |hlsl| {
         Err(format!("{} was not kept", hlsl.entry_point))
-    }
+    });
     let storage = MemoryStorage::new();
     let Some(mut first) = keeping_context(&storage) else {
         return;

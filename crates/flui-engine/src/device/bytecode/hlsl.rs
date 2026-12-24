@@ -55,7 +55,7 @@ impl Parsed {
 }
 
 /// What one group of a pipeline's layout binds; `None` for a group it leaves out.
-pub(crate) type Group = Option<Box<[wgpu::BindGroupLayoutEntry]>>;
+pub(crate) type Group = Option<Arc<[wgpu::BindGroupLayoutEntry]>>;
 
 /// One stage as the compiler takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,7 +178,7 @@ fn options(groups: &[Group]) -> Result<hlsl::Options, NotWritten> {
     for (group, layout) in (0_u32..).zip(groups) {
         let mut entries = layout
             .iter()
-            .flatten()
+            .flat_map(|entries| entries.iter())
             .map(|entry| Ok((entry.binding, Register::of(entry)?)))
             .collect::<Result<Vec<_>, NotWritten>>()?;
         entries.sort_unstable_by_key(|(binding, _)| *binding);

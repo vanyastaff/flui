@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use super::{
-    Bytecode, ENTRY_HEADER_BYTES, MAX_IDLE_RUNS, Malformed, Stages,
+    Bytecode, Compiler, ENTRY_HEADER_BYTES, MAX_IDLE_RUNS, Malformed, Stages,
     hlsl::{self, Group, Hlsl, Parsed, ParsedStage},
 };
 use crate::device::{pipeline_descriptor::Stage, shader::Shader};
 
-/// A stage whose text is `source`; [`compile`] answers with the text.
+/// A stage whose text is `source`; [`compiler`] answers with the text.
 fn stage(source: &str) -> Hlsl {
     Hlsl {
         source: source.to_owned(),
@@ -13,30 +15,37 @@ fn stage(source: &str) -> Hlsl {
     }
 }
 
-fn compile(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
-    if hlsl.source.contains("refuse") {
-        return Err("refused".to_owned());
-    }
-    Ok(hlsl.source.as_bytes().into())
+fn compiler() -> Compiler {
+    Compiler::new("a test's", |hlsl| {
+        if hlsl.source.contains("refuse") {
+            return Err("refused".to_owned());
+        }
+        Ok(hlsl.source.as_bytes().into())
+    })
 }
 
-fn compiles_nothing(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
-    panic!("compiled {}", hlsl.source)
+/// Fails the test that has it compile.
+fn no_compiler() -> Compiler {
+    Compiler::new("a test's", |hlsl| panic!("compiled {}", hlsl.source))
 }
 
 fn bytes_of(bytecode: &Bytecode, source: &str) -> Option<Vec<u8>> {
-    bytecode
-        .code(&stage(source))
-        .map(|code| code.bytes.to_vec())
+    let code = bytecode.code(&stage(source)).ok()?;
+    Some(code.bytes.to_vec())
 }
 
 /// A run that saved `sources` and nothing else.
 fn payload_of(sources: &[&str]) -> Vec<u8> {
-    let run = Bytecode::empty(compile);
+    let run = Bytecode::empty(compiler());
     for source in sources {
-        assert!(run.code(&stage(source)).is_some());
+        assert!(run.code(&stage(source)).is_ok());
     }
     run.unsaved_payload().expect("something was compiled")
+}
+
+/// The run after the one that saved `payload`.
+fn run_after(payload: &[u8], compiler: Compiler) -> Bytecode {
+    Bytecode::from_payload(compiler, payload).expect("a whole payload")
 }
 
 /// What one run compiled the next one has, and compiles nothing; a run that compiled nothing
@@ -47,7 +56,7 @@ fn payload_of(sources: &[&str]) -> Vec<u8> {
 #[test]
 fn a_run_finds_the_bytecode_of_the_one_before() {
     let payload = payload_of(&["one", "another"]);
-    let next = Bytecode::from_payload(compiles_nothing, &payload).expect("a whole payload");
+    let next = run_after(&payload, no_compiler());
     assert_eq!(bytes_of(&next, "one").as_deref(), Some(&b"one"[..]));
     assert_eq!(bytes_of(&next, "another").as_deref(), Some(&b"another"[..]));
     assert_eq!(next.unsaved_payload(), None);
@@ -93,19 +102,19 @@ fn a_stage_that_differs_in_anything_has_bytecode_of_its_own() {
 fn threads_that_ask_for_one_stage_compile_it_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static COMPILED: AtomicUsize = AtomicUsize::new(0);
-    fn slowly(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
-        COMPILED.fetch_add(1, Ordering::Relaxed);
+    let times = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&times);
+    let run = Bytecode::empty(Compiler::new("a slow one", move |hlsl| {
+        counted.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(std::time::Duration::from_millis(20));
-        compile(hlsl)
-    }
-    let run = Bytecode::empty(slowly);
+        Ok(hlsl.source.as_bytes().into())
+    }));
     std::thread::scope(|threads| {
         for _ in 0..4 {
-            threads.spawn(|| assert!(run.code(&stage("one")).is_some()));
+            threads.spawn(|| assert!(run.code(&stage("one")).is_ok()));
         }
     });
-    assert_eq!(COMPILED.load(Ordering::Relaxed), 1);
+    assert_eq!(times.load(Ordering::Relaxed), 1);
 }
 
 /// A stage the compiler refuses has no bytecode, and neither has one a pipeline could not be
@@ -117,23 +126,23 @@ fn threads_that_ask_for_one_stage_compile_it_once() {
 #[test]
 fn what_is_refused_is_not_used_again_nor_saved() {
     let refuse = |run: &Bytecode| {
-        run.refuse(&Stages {
+        let stages = Stages {
             vertex: run.code(&stage("torn")).expect("there is bytecode"),
             fragment: None,
-        });
+        };
+        run.refuse(&stages, &"torn".into());
         assert_eq!(bytes_of(run, "torn"), None);
     };
     let whole = ENTRY_HEADER_BYTES + "whole".len();
 
-    let run = Bytecode::empty(compile);
+    let run = Bytecode::empty(compiler());
     assert_eq!(bytes_of(&run, "refuse this"), None);
-    assert!(run.code(&stage("whole")).is_some());
+    assert!(run.code(&stage("whole")).is_ok());
     refuse(&run);
     let payload = run.unsaved_payload().expect("something was compiled");
     assert_eq!(payload.len(), whole);
 
-    let next = Bytecode::from_payload(compiles_nothing, &payload_of(&["torn", "whole"]))
-        .expect("a whole payload");
+    let next = run_after(&payload_of(&["torn", "whole"]), no_compiler());
     refuse(&next);
     let payload = next
         .unsaved_payload()
@@ -151,24 +160,74 @@ fn what_is_refused_is_not_used_again_nor_saved() {
 fn bytecode_no_run_uses_goes_after_a_while() {
     let mut payload = payload_of(&["old", "used"]);
     for run in 1..=MAX_IDLE_RUNS {
-        let next = Bytecode::from_payload(compile, &payload).expect("a whole payload");
-        assert!(next.code(&stage("used")).is_some());
-        assert!(next.code(&stage(&format!("new {run}"))).is_some());
+        let next = run_after(&payload, compiler());
+        assert!(next.code(&stage("used")).is_ok());
+        assert!(next.code(&stage(&format!("new {run}"))).is_ok());
         payload = next.unsaved_payload().expect("something was compiled");
-        let after = Bytecode::from_payload(compiles_nothing, &payload).expect("a whole payload");
-        assert!(after.code(&stage("old")).is_some(), "after {run} runs");
+        let after = run_after(&payload, no_compiler());
+        assert!(after.code(&stage("old")).is_ok(), "after {run} runs");
     }
-    let next = Bytecode::from_payload(compile, &payload).expect("a whole payload");
-    assert!(next.code(&stage("one more")).is_some());
+    let next = run_after(&payload, compiler());
+    assert!(next.code(&stage("one more")).is_ok());
     let payload = next.unsaved_payload().expect("something was compiled");
-    let last = Bytecode::from_payload(compile, &payload).expect("a whole payload");
+    let last = run_after(&payload, compiler());
     // The one every run used, and what each of the runs compiled.
     assert_eq!(last.0.left.lock().len(), 1 + usize::from(MAX_IDLE_RUNS) + 1);
-    assert!(last.code(&stage("old")).is_some());
+    assert!(last.code(&stage("old")).is_ok());
     assert!(
         last.unsaved_payload().is_some(),
         "the old shader had to be compiled again"
     );
+}
+
+/// Bytecode used after a save of the same run, which had it down as passed by, is saved again as
+/// used: however often an application is updated, what every run draws with stays.
+///
+/// Red-check: leave `save_again` out of `Bytecode::left` and the shader is gone after
+/// [`MAX_IDLE_RUNS`] runs.
+#[test]
+fn bytecode_used_after_a_save_does_not_age() {
+    let mut payload = payload_of(&["used late"]);
+    for run in 0..=MAX_IDLE_RUNS {
+        let next = run_after(&payload, compiler());
+        assert!(next.code(&stage(&format!("new {run}"))).is_ok());
+        assert!(next.unsaved_payload().is_some(), "something was compiled");
+        assert!(next.code(&stage("used late")).is_ok());
+        payload = next
+            .unsaved_payload()
+            .expect("what is saved is out of date");
+        assert_eq!(next.unsaved_payload(), None);
+    }
+    assert!(
+        run_after(&payload, no_compiler())
+            .code(&stage("used late"))
+            .is_ok()
+    );
+}
+
+/// A payload written while other threads take what an earlier run left holds all of that.
+///
+/// Red-check: take the entry out of the table in `Bytecode::left` and put it back when the lock
+/// was let go, and a payload written in between lacks it.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_payload_written_beside_other_threads_lacks_nothing() {
+    let names: Vec<_> = (100..400).map(|name| name.to_string()).collect();
+    let sources: Vec<_> = names.iter().map(String::as_str).collect();
+    let payload = payload_of(&sources);
+    let run = run_after(&payload, no_compiler());
+    std::thread::scope(|threads| {
+        let taking = threads.spawn(|| {
+            for source in &sources {
+                assert!(run.code(&stage(source)).is_ok());
+            }
+        });
+        while !taking.is_finished() {
+            run.save_again();
+            let written = run.unsaved_payload().expect("it was asked for");
+            assert_eq!(written.len(), payload.len());
+        }
+    });
 }
 
 /// A payload cut anywhere but between two entries is refused, whatever the lengths in it say.
@@ -179,13 +238,13 @@ fn a_payload_cut_short_is_refused() {
     let payload = payload_of(&["one"]);
     for len in 1..payload.len() {
         assert_eq!(
-            Bytecode::from_payload(compile, &payload[..len]).err(),
+            Bytecode::from_payload(compiler(), &payload[..len]).err(),
             Some(Malformed),
             "{len} bytes"
         );
     }
-    assert!(Bytecode::from_payload(compile, &payload).is_ok());
-    assert!(Bytecode::from_payload(compile, &[]).is_ok());
+    assert!(Bytecode::from_payload(compiler(), &payload).is_ok());
+    assert!(Bytecode::from_payload(compiler(), &[]).is_ok());
 }
 
 /// The shader reads each binding from the register wgpu's root signature gives it, counted by
@@ -224,14 +283,14 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
     let sampler = BindingType::Sampler(SamplerBindingType::Filtering);
     let groups: Vec<Group> = vec![
         // Out of order, as a layout may name them.
-        Some(Box::new([
+        Some(Arc::new([
             entry(3, uniform(false)),
             entry(0, uniform(true)),
             entry(1, texture),
             entry(2, sampler),
         ])),
         None,
-        Some(Box::new([
+        Some(Arc::new([
             entry(0, texture),
             entry(1, uniform(false)),
             entry(2, sampler),
@@ -303,7 +362,7 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
     let without_the_last = &groups[..1];
     assert!(hlsl::fragment(without_the_last, fragment, false).is_err());
     let mut unknown = groups.clone();
-    unknown.push(Some(Box::new([entry(
+    unknown.push(Some(Arc::new([entry(
         0,
         BindingType::StorageTexture {
             access: wgpu::StorageTextureAccess::WriteOnly,

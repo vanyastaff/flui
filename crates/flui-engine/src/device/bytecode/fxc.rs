@@ -1,23 +1,31 @@
 //! The shader compiler Windows ships, `d3dcompiler_47.dll`: the one wgpu uses.
 //!
 //! A tier R crate reaches `windows` only through wgpu (ADR-0081), which exports nothing of
-//! its compiler, so the one function and the two methods called here are declared by hand.
+//! its compiler, so the functions called here are declared by hand: three of the loader's, the
+//! compiler's one and the methods of the blobs it answers with.
 
 use std::{
-    ffi::{CStr, CString, c_char, c_void},
+    ffi::{CStr, CString, OsString, c_char, c_void},
+    os::windows::{
+        ffi::{OsStrExt as _, OsStringExt as _},
+        fs::MetadataExt as _,
+    },
+    path::{Path, PathBuf},
     ptr::{self, NonNull},
-    sync::OnceLock,
 };
 
-use super::hlsl::Hlsl;
+use super::{Compiler, hlsl::Hlsl};
 
 /// `D3DCOMPILE_ENABLE_STRICTNESS`, as wgpu asks. A debug build of wgpu asks for no optimization
 /// and for debug information besides; bytecode is compiled once and drawn with for many runs, so
 /// every build has it optimized.
 const FLAGS: u32 = 1 << 11;
 
-/// `LOAD_LIBRARY_SEARCH_SYSTEM32`: a file beside the application is not taken for the system's.
+/// `LOAD_LIBRARY_SEARCH_SYSTEM32`: what the library itself loads is the system's too.
 const FROM_SYSTEM: u32 = 0x800;
+
+/// `MAX_PATH`, which the path of the system's directory stays under.
+const MAX_PATH: usize = 260;
 
 /// `D3DCompile` of `d3dcompiler.h`.
 type D3DCompile = unsafe extern "system" fn(
@@ -37,6 +45,7 @@ type D3DCompile = unsafe extern "system" fn(
 #[link(name = "kernel32")]
 #[expect(unsafe_code, reason = "declares the loader functions of kernel32")]
 unsafe extern "system" {
+    fn GetSystemDirectoryW(path: *mut u16, len: u32) -> u32;
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(
         library: *mut c_void,
@@ -89,20 +98,32 @@ impl Drop for Blob {
     }
 }
 
+/// The compiler of this system; `None` on one without the library.
+///
+/// Its name holds the size of the library's file and the time it was written, so bytecode of the
+/// library before an update of Windows is compiled again.
+pub(super) fn of_system() -> Option<Compiler> {
+    let path = system_directory()?.join("d3dcompiler_47.dll");
+    let file = std::fs::metadata(&path).ok()?;
+    let compiler = load(&path)?;
+    let name = format!(
+        "d3dcompiler_47 {} {:x} flags {FLAGS:x}",
+        file.file_size(),
+        file.last_write_time(),
+    );
+    Some(Compiler::new(&name, move |hlsl| compile(compiler, hlsl)))
+}
+
 /// Compiles `hlsl` to the bytecode Direct3D 12 creates a pipeline from.
-pub(crate) fn compile(hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
-    static COMPILER: OnceLock<Option<D3DCompile>> = OnceLock::new();
-    let compiler = COMPILER
-        .get_or_init(load)
-        .ok_or("the system has no d3dcompiler_47.dll")?;
+fn compile(compiler: D3DCompile, hlsl: &Hlsl) -> Result<Box<[u8]>, String> {
     let c_text = |text: &str| CString::new(text).map_err(|error| error.to_string());
     let entry_point = c_text(&hlsl.entry_point)?;
     let profile = c_text(&hlsl.profile)?;
     let (result, code, errors) = call(compiler, &hlsl.source, &entry_point, &profile);
     match code {
-        Some(code) if result >= 0 => Ok(code.bytes().into()),
+        Some(code) if result >= 0 && !code.bytes().is_empty() => Ok(code.bytes().into()),
         _ => Err(errors.map_or_else(
-            || format!("D3DCompile answered {result:#010x}"),
+            || format!("D3DCompile answered {result:#010x} and no bytecode"),
             |errors| String::from_utf8_lossy(errors.bytes()).into_owned(),
         )),
     }
@@ -143,16 +164,30 @@ fn call(
     )
 }
 
-/// `D3DCompile` of the system's library, which stays loaded.
+/// The directory of the system's libraries.
+#[expect(unsafe_code, reason = "asks the system for a path")]
+fn system_directory() -> Option<PathBuf> {
+    let mut path = [0_u16; MAX_PATH];
+    // SAFETY: the buffer holds as many units as the call is told.
+    let len = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), MAX_PATH as u32) };
+    // Zero is an error, and more than the buffer holds the length it had needed.
+    let path = path.get(..usize::try_from(len).ok()?)?;
+    (!path.is_empty()).then(|| PathBuf::from(OsString::from_wide(path)))
+}
+
+/// `D3DCompile` of the library at `path`, which stays loaded.
+///
+/// The path is whole: by its name alone the loader answers with a library of that name the
+/// process has loaded already, which may be one beside the application.
 #[expect(
     unsafe_code,
     reason = "loads a system library and takes a function of it"
 )]
-fn load() -> Option<D3DCompile> {
-    let name: Vec<u16> = "d3dcompiler_47.dll\0".encode_utf16().collect();
-    // SAFETY: the name ends with a zero, and the file handle is reserved and null. The library
+fn load(path: &Path) -> Option<D3DCompile> {
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path ends with a zero, and the file handle is reserved and null. The library
     // is the system's, whose entry point has no conditions.
-    let library = unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), FROM_SYSTEM) };
+    let library = unsafe { LoadLibraryExW(path.as_ptr(), ptr::null_mut(), FROM_SYSTEM) };
     if library.is_null() {
         return None;
     }

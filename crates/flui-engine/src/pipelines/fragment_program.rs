@@ -12,7 +12,7 @@ use super::variants::blend_state_for;
 use crate::device::{
     built_once::Found,
     pipeline_descriptor::{PipelineDescriptor, Stage},
-    pipeline_device::PipelineDevice,
+    pipeline_device::{PipelineDevice, PipelineRequest},
     pipeline_table::{GroupLayout, PipelineLayout},
     samples::{PassDepth, StrokeDepth},
     shader::Shader,
@@ -496,7 +496,7 @@ impl FragmentProgramPipelines {
             {
                 self.fragment_pipelines.remove(&lru_key);
             }
-            let started = web_time::Instant::now();
+            let request = gpu.request(program.label());
             let mut of_program = self.fragment_pipelines.iter();
             let shader = if let Some((_, held)) = of_program.find(|(held, _)| held.0 == key.0) {
                 held.shader.clone()
@@ -505,14 +505,14 @@ impl FragmentProgramPipelines {
                 program_shader(program)
             };
             let pipeline = create_program_pipeline(
-                gpu,
+                &request,
                 program,
                 &shader,
                 &self.host_pipe_layout,
                 self.surface_format,
                 key,
             );
-            gpu.report(program.label(), Found::Built, started);
+            request.answered(Found::Built);
             self.fragment_pipelines.insert(
                 key,
                 CachedFragmentPipeline {
@@ -629,7 +629,7 @@ pub(super) fn program_shader(program: &FragmentProgram) -> Shader {
 
 /// Creates the pipeline of `key` over `format` from the program's `shader`.
 pub(super) fn create_program_pipeline(
-    gpu: PipelineDevice<'_>,
+    request: &PipelineRequest<'_>,
     program: &FragmentProgram,
     shader: &Shader,
     layout: &PipelineLayout,
@@ -637,7 +637,7 @@ pub(super) fn create_program_pipeline(
     (_, mode, geometry, program_use): ProgramPipelineKey,
 ) -> wgpu::RenderPipeline {
     match program_use {
-        ProgramUse::Filter => gpu.create(
+        ProgramUse::Filter => request.create(
             layout,
             &PipelineDescriptor {
                 label: program.label(),
@@ -656,7 +656,7 @@ pub(super) fn create_program_pipeline(
                 multisample: wgpu::MultisampleState::default(),
             },
         ),
-        ProgramUse::Paint | ProgramUse::Mask => gpu.create(
+        ProgramUse::Paint | ProgramUse::Mask => request.create(
             layout,
             &shader_fill_descriptor(
                 program.label(),

@@ -1,6 +1,8 @@
 //! The one seam through which layouts, shaders and render pipelines are created
 //! (ADR-0513 §1, ADR-0456 §5, ADR-0458 §3 M7).
 
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+use std::sync::Arc;
 use std::{borrow::Cow, cell::Cell};
 
 use crate::device::{
@@ -9,9 +11,9 @@ use crate::device::{
     pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
     shader::Shader,
 };
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::{
-    bytecode::{Bytecode, Stages},
+    bytecode::{Bytecode, LeftToWgpu, Stages},
     frame_errors,
 };
 
@@ -26,7 +28,7 @@ pub(crate) enum KeptCode {
     )]
     Driver(wgpu::PipelineCache),
     /// The engine keeps it, on Direct3D 12.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     Bytecode(Bytecode),
 }
 
@@ -96,6 +98,17 @@ impl PipelineSource {
     pub(crate) fn table(&self) -> &PipelineTable {
         &self.table
     }
+}
+
+/// One pipeline asked of a device, from the first look for it to what is said of it once it is
+/// there: [`PipelineDevice::request`] and [`Self::answered`].
+pub(crate) struct PipelineRequest<'a> {
+    gpu: PipelineDevice<'a>,
+    label: &'a str,
+    started: web_time::Instant,
+    /// Why wgpu compiled the pipeline, where the engine keeps the bytecode of its shaders.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    left_to_wgpu: Cell<Option<LeftToWgpu>>,
 }
 
 /// The modules of a pipeline's stages.
@@ -170,45 +183,32 @@ impl<'a> PipelineDevice<'a> {
         layout: &PipelineLayout,
         descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
-        let started = web_time::Instant::now();
+        let request = self.request(descriptor.label);
         let (pipeline, found) = self.source.table.render_pipeline(layout, descriptor, || {
             #[cfg(all(test, feature = "testing"))]
             self.source
                 .table
                 .watch
                 .begins(self.device, descriptor.label);
-            self.create(layout, descriptor)
+            request.create(layout, descriptor)
         });
-        self.report(descriptor.label, found, started);
+        request.answered(found);
         pipeline
     }
 
-    /// Creates the pipeline `descriptor` describes over `layout` for a table of its own
-    /// (`ProgramTable`) or for a cache that lets it go again: an
-    /// application's program. Whoever asks reports how the pipeline was
-    /// found ([`Self::report`]).
-    ///
-    /// Its targets blend alike and write the same channels, on every backend:
-    /// GLES 3.0 and WebGL2 have one blend state for all of a pass's targets
-    /// (`DownlevelFlags::INDEPENDENT_BLEND`), and a device that has more would
-    /// hide the pipeline they refuse. A debug build holds it.
-    pub(crate) fn create(
-        self,
-        layout: &PipelineLayout,
-        descriptor: &PipelineDescriptor<'_>,
-    ) -> wgpu::RenderPipeline {
-        debug_assert!(
-            targets_blend_alike(descriptor),
-            "BUG: the targets of {:?} blend apart, which GLES 3.0 and WebGL2 refuse",
-            descriptor.label,
-        );
-        #[cfg(any(windows, test))]
-        if let Some(KeptCode::Bytecode(bytecode)) = &self.source.kept
-            && let Some(stages) = self.bytecode_of(bytecode, layout, descriptor)
-        {
-            return self.create_from_bytecode(bytecode, &stages, layout, descriptor);
+    /// A pipeline called `label` for a table of its own (`ProgramTable`) or for a cache that lets
+    /// it go again: an application's program.
+    pub(crate) fn request<'l>(self, label: &'l str) -> PipelineRequest<'l>
+    where
+        'a: 'l,
+    {
+        PipelineRequest {
+            gpu: self,
+            label,
+            started: web_time::Instant::now(),
+            #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+            left_to_wgpu: Cell::new(None),
         }
-        self.create_from_text(layout, descriptor)
     }
 
     /// Creates the pipeline from the text of its shaders, which wgpu compiles.
@@ -232,42 +232,14 @@ impl<'a> PipelineDevice<'a> {
         self.create_from(&modules, layout, descriptor)
     }
 
-    /// The bytecode of the pipeline's stages, kept or compiled now; `None` where a stage has none.
-    #[cfg(any(windows, test))]
-    fn bytecode_of(
-        self,
-        bytecode: &Bytecode,
-        layout: &PipelineLayout,
-        descriptor: &PipelineDescriptor<'_>,
-    ) -> Option<Stages> {
-        let groups = self.source.table.groups_of(layout)?;
-        bytecode
-            .stages(&groups, descriptor)
-            .inspect_err(|error| {
-                #[cfg(all(test, feature = "testing"))]
-                self.source.table.watch.has_no_hlsl(descriptor.label);
-                tracing::warn!(
-                    %error,
-                    label = descriptor.label,
-                    "a pipeline is compiled by wgpu: its shaders were not written as HLSL"
-                );
-            })
-            .ok()?
-    }
-
-    /// Creates the pipeline from `stages`, or from the text where the device refuses that.
-    ///
-    /// The bytecode is at fault where the device then takes the text, and is not used again. A
-    /// device that takes neither is lost, out of memory or asked for what it cannot do: the
-    /// bytecode stays, and what is wrong wgpu says of the text.
-    #[cfg(any(windows, test))]
+    /// Creates the pipeline from `stages`, or answers with what the device refuses in it.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     fn create_from_bytecode(
         self,
-        bytecode: &Bytecode,
         stages: &Stages,
         layout: &PipelineLayout,
         descriptor: &PipelineDescriptor<'_>,
-    ) -> wgpu::RenderPipeline {
+    ) -> Result<wgpu::RenderPipeline, wgpu::Error> {
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let modules = stages.modules(self.device, descriptor);
@@ -277,20 +249,11 @@ impl<'a> PipelineDevice<'a> {
             pollster::block_on(validation.pop()),
             pollster::block_on(internal.pop()),
         ];
-        let Some(error) = refused.into_iter().flatten().next() else {
-            return pipeline;
-        };
-        let raised = frame_errors::raised_on_this_thread();
-        let pipeline = self.create_from_text(layout, descriptor);
-        if frame_errors::raised_on_this_thread() == raised {
-            bytecode.refuse(stages);
-            tracing::warn!(
-                %error,
-                label = descriptor.label,
-                "the device refused the kept bytecode of a pipeline and took its text"
-            );
-        }
-        pipeline
+        refused
+            .into_iter()
+            .flatten()
+            .next()
+            .map_or(Ok(pipeline), Err)
     }
 
     /// Creates the pipeline of `modules`, which are `descriptor`'s shaders.
@@ -307,7 +270,7 @@ impl<'a> PipelineDevice<'a> {
         };
         let descriptor = wgpu::RenderPipelineDescriptor {
             label: Some(descriptor.label),
-            layout: Some(&layout.0),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &modules.vertex,
                 entry_point: Some(descriptor.vertex.entry_point),
@@ -332,25 +295,96 @@ impl<'a> PipelineDevice<'a> {
         )]
         self.device.create_render_pipeline(&descriptor)
     }
+}
+
+impl PipelineRequest<'_> {
+    /// Creates the pipeline `descriptor` describes over `layout`.
+    ///
+    /// Its targets blend alike and write the same channels, on every backend:
+    /// GLES 3.0 and WebGL2 have one blend state for all of a pass's targets
+    /// (`DownlevelFlags::INDEPENDENT_BLEND`), and a device that has more would
+    /// hide the pipeline they refuse. A debug build holds it.
+    pub(crate) fn create(
+        &self,
+        layout: &PipelineLayout,
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> wgpu::RenderPipeline {
+        debug_assert!(
+            targets_blend_alike(descriptor),
+            "BUG: the targets of {:?} blend apart, which GLES 3.0 and WebGL2 refuse",
+            descriptor.label,
+        );
+        #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+        if let Some(KeptCode::Bytecode(bytecode)) = &self.gpu.source.kept {
+            return self.create_keeping(bytecode, layout, descriptor);
+        }
+        self.gpu.create_from_text(layout, descriptor)
+    }
+
+    /// Creates the pipeline from the bytecode of its stages, or from their text where a stage has
+    /// none or the device refuses it.
+    ///
+    /// The bytecode is at fault where the device then takes the text, and is not used again. A
+    /// device that says of the text too what is wrong is out of memory or asked for what it
+    /// cannot do: the bytecode stays. One lost between the two says nothing, and the bytecode is
+    /// compiled once more for it.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    fn create_keeping(
+        &self,
+        bytecode: &Bytecode,
+        layout: &PipelineLayout,
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> wgpu::RenderPipeline {
+        let gpu = self.gpu;
+        let why = match bytecode.stages(layout.groups(), descriptor) {
+            Err(why) => {
+                #[cfg(all(test, feature = "testing"))]
+                if matches!(why, LeftToWgpu::NotWritten(_)) {
+                    gpu.source.table.watch.has_no_hlsl(descriptor.label);
+                }
+                why
+            }
+            Ok(stages) => match gpu.create_from_bytecode(&stages, layout, descriptor) {
+                Ok(pipeline) => return pipeline,
+                Err(error) => {
+                    let raised = frame_errors::raised_on_this_thread();
+                    let pipeline = gpu.create_from_text(layout, descriptor);
+                    if frame_errors::raised_on_this_thread() == raised {
+                        let reason: Arc<str> = error.to_string().into();
+                        bytecode.refuse(&stages, &reason);
+                        self.left_to_wgpu.set(Some(LeftToWgpu::Refused(reason)));
+                    }
+                    return pipeline;
+                }
+            },
+        };
+        self.left_to_wgpu.set(Some(why));
+        gpu.create_from_text(layout, descriptor)
+    }
 
     /// Counts a pipeline that was not ready for a frame, and says how long the
-    /// frame, or the warm-up, took to have it. It runs once the pipeline is
-    /// there and its place is let go: a subscriber is an application's code.
-    /// A create that unwinds (wgpu's error handler) is not counted.
-    pub(crate) fn report(self, label: &str, found: Found, started: web_time::Instant) {
+    /// frame, or the warm-up, took to have it, and why, where wgpu compiled what the engine
+    /// keeps. It runs once the pipeline is there and its place is let go: a subscriber is an
+    /// application's code. A create that unwinds (wgpu's error handler) is not counted.
+    pub(crate) fn answered(self, found: Found) {
         if found == Found::Ready {
             return;
         }
-        if let Some(demanded) = self.demanded {
+        let Self { gpu, label, .. } = self;
+        if let Some(demanded) = gpu.demanded {
             demanded.add_one();
         }
         // A frame may build dozens, each in a moment, and take seconds.
         crate::pulse::beat();
+        #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+        if let Some(why) = self.left_to_wgpu.take() {
+            tracing::warn!(%why, label, "wgpu compiled the shaders of a pipeline");
+        }
         tracing::debug!(
             label,
-            counted = self.demanded.is_some(),
+            counted = gpu.demanded.is_some(),
             awaited = found == Found::Awaited,
-            took = ?started.elapsed(),
+            took = ?self.started.elapsed(),
             "a render pipeline was not ready"
         );
     }
@@ -373,7 +407,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Bytecode, KeptCode, PipelineDescriptor, PipelineSource, PipelineTable, Stage};
-    use crate::{device::domain::DeviceDomain, tests::support};
+    use crate::{
+        device::{bytecode::Compiler, domain::DeviceDomain},
+        tests::support,
+    };
 
     /// Builds a pipeline over two targets that blend by `blends`.
     fn build_over_two_targets(blends: [wgpu::BlendState; 2]) {
@@ -425,7 +462,7 @@ mod tests {
             support::noop_device_and_queue_with(wgpu::Features::PASSTHROUGH_SHADERS);
         let domain = DeviceDomain::new(Arc::clone(&device), queue);
         for (samples, at_fault) in [(3, false), (1, true)] {
-            let bytecode = Bytecode::empty(|hlsl| Ok(hlsl.source.as_bytes().into()));
+            let bytecode = Bytecode::empty(Compiler::of_system().expect("a test has one"));
             let source = PipelineSource::new(
                 Some(KeptCode::Bytecode(bytecode.clone())),
                 &PipelineTable::default(),

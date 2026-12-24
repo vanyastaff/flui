@@ -109,7 +109,7 @@ impl<T: Clone + Send> BuiltOnce<T> {
     }
 
     /// The object, where the place holds one.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn get(&self) -> Option<T> {
         match &*self.place.lock() {
             Place::Holds(built) => Some(built.clone()),
@@ -171,7 +171,7 @@ impl<K: Eq + Hash + Send, T: Clone + Send> Interned<K, T> {
     }
 
     /// Every object that is there, with its key.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn built(&self) -> Vec<(K, T)>
     where
         K: Clone,

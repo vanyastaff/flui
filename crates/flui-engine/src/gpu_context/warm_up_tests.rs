@@ -824,7 +824,7 @@ fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
 ///
 /// Red-check: count samplers among the textures in `hlsl::options`, or leave the buffers of a
 /// dynamic offset out, and naga finds no register for a binding; answer the refused pipeline in
-/// `PipelineDevice::create_from_bytecode` and the table holds none.
+/// `PipelineRequest::create_keeping` and the table holds none.
 #[test]
 fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
     use crate::pipelines::store::PipelineStore;

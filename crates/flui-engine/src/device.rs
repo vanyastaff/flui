@@ -7,7 +7,7 @@
 pub(crate) mod adapter;
 pub(crate) mod backend;
 pub(crate) mod built_once;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 pub(crate) mod bytecode;
 pub(crate) mod clear;
 pub(crate) mod color;

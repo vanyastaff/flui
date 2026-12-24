@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::device::built_once::{BuiltOnce, Found, Interned};
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::bytecode::hlsl::{NotWritten, Parsed};
 
 /// A shader of one device: its WGSL, and the module wgpu compiled it to, once a pipeline needed
@@ -25,7 +25,7 @@ struct Compiled {
     wgsl: Cow<'static, str>,
     module: BuiltOnce<wgpu::ShaderModule>,
     /// What naga read of the text, where a stage of it was asked for as bytecode.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     parsed: BuiltOnce<Result<Arc<Parsed>, NotWritten>>,
 }
 
@@ -51,13 +51,13 @@ impl Shader {
             label: label.into(),
             wgsl,
             module: BuiltOnce::default(),
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
             parsed: BuiltOnce::default(),
         }))
     }
 
     /// What wgpu's messages call it.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(super) fn label(&self) -> &str {
         &self.0.label
     }
@@ -68,7 +68,7 @@ impl Shader {
     }
 
     /// What naga reads of the text, once for every stage and pipeline.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(super) fn parsed(&self) -> Result<Arc<Parsed>, NotWritten> {
         let (parsed, _) = self
             .0

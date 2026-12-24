@@ -2,8 +2,10 @@
 //! (ADR-0513 §1).
 
 use std::ops::Deref;
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+use std::sync::Arc;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::bytecode::hlsl::Group;
 use crate::device::{
     built_once::{Found, Interned},
@@ -32,20 +34,45 @@ pub(crate) struct PipelineTable {
 /// The layout of a bind group, one object a device for equal entries:
 /// `PipelineDevice::bind_group_layout` makes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct GroupLayout(wgpu::BindGroupLayout);
+pub(crate) struct GroupLayout {
+    handle: wgpu::BindGroupLayout,
+    /// What it binds, which wgpu does not tell.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    entries: Arc<[wgpu::BindGroupLayoutEntry]>,
+}
 
 impl Deref for GroupLayout {
     type Target = wgpu::BindGroupLayout;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.handle
     }
 }
 
 /// The layout of a pipeline, one object a device for equal groups:
 /// `PipelineDevice::pipeline_layout` makes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PipelineLayout(pub(super) wgpu::PipelineLayout);
+pub(crate) struct PipelineLayout {
+    handle: wgpu::PipelineLayout,
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    groups: Arc<[Group]>,
+}
+
+impl PipelineLayout {
+    /// What each group binds.
+    #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(super) fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+}
+
+impl Deref for PipelineLayout {
+    type Target = wgpu::PipelineLayout;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
+    }
+}
 
 impl PipelineTable {
     /// The engine's own shaders.
@@ -64,11 +91,15 @@ impl PipelineTable {
                 clippy::disallowed_methods,
                 reason = "ADR-0513 §1: the one site that creates a bind group layout"
             )]
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            let handle = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
                 entries,
             });
-            GroupLayout(layout)
+            GroupLayout {
+                handle,
+                #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+                entries: entries.into(),
+            }
         });
         layout
     }
@@ -81,40 +112,26 @@ impl PipelineTable {
     ) -> PipelineLayout {
         let key = groups.iter().map(|group| group.cloned()).collect();
         let (layout, _) = self.pipeline_layouts.get_or_build(key, || {
-            let groups: Vec<_> = groups.iter().map(|group| group.map(Deref::deref)).collect();
+            let handles: Vec<_> = groups.iter().map(|group| group.map(Deref::deref)).collect();
             #[expect(
                 clippy::disallowed_methods,
                 reason = "ADR-0513 §1: the one site that creates a pipeline layout"
             )]
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let handle = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &groups,
+                bind_group_layouts: &handles,
                 immediate_size: 0,
             });
-            PipelineLayout(layout)
+            PipelineLayout {
+                handle,
+                #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+                groups: groups
+                    .iter()
+                    .map(|group| group.map(|group| Arc::clone(&group.entries)))
+                    .collect(),
+            }
         });
         layout
-    }
-
-    /// What each group of `layout`, one of this table's, binds.
-    #[cfg(any(windows, test))]
-    pub(super) fn groups_of(&self, layout: &PipelineLayout) -> Option<Vec<Group>> {
-        let (groups, _) = self
-            .pipeline_layouts
-            .built()
-            .into_iter()
-            .find(|(_, built)| built == layout)?;
-        let layouts = self.group_layouts.built();
-        groups
-            .into_iter()
-            .map(|group| {
-                let Some(group) = group else {
-                    return Some(None);
-                };
-                let (entries, _) = layouts.iter().find(|(_, built)| *built == group)?;
-                Some(Some(entries.clone()))
-            })
-            .collect()
     }
 
     /// The pipeline `descriptor` describes over `layout`, created by `create` where the table

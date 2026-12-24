@@ -330,11 +330,12 @@ impl ProgramTable {
         layout: &PipelineLayout,
         key: ProgramPipelineKey,
     ) -> Option<wgpu::RenderPipeline> {
-        let started = web_time::Instant::now();
         let ((program, shader), place) = self.places(format, key)?;
-        let (pipeline, found) = place
-            .get_or_build(|| create_program_pipeline(gpu, &program, &shader, layout, format, key));
-        gpu.report(program.label(), found, started);
+        let request = gpu.request(program.label());
+        let (pipeline, found) = place.get_or_build(|| {
+            create_program_pipeline(&request, &program, &shader, layout, format, key)
+        });
+        request.answered(found);
         Some(pipeline)
     }
 
