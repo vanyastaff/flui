@@ -80,15 +80,6 @@ pub use crate::windows::{OpenTicket, WindowHost, WindowTable};
 
 /// What an [`AgentWindow`] and its [`WindowLease`]s call: one window's requests, enqueued on its
 /// owner. The runtime's development-agent port is the implementation.
-// A refusal is the protocol's error object itself, which the window answers with.
-// The error object is under the lint's size only where a pointer is 32 bits.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 pub trait AgentPort: Send + Sync {
     /// Whether the window is still open. A port a call still holds outlives
     /// its window's close, so this, not the port's lifetime, says whether
@@ -325,13 +316,6 @@ impl<T> Reply<T> {
     /// # Errors
     ///
     /// The answer, when nobody takes it.
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the answer given back is the one the owner sent, returned once"
-        )
-    )]
     pub fn deliver(&self, answer: Result<T, ErrorObject>) -> Result<(), Result<T, ErrorObject>> {
         match self.tx.try_send(answer) {
             Ok(()) => {

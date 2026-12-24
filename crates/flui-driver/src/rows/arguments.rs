@@ -60,9 +60,9 @@ impl Arguments {
     /// # Errors
     ///
     /// `stale`, with a handle that is of another run.
-    pub fn for_run(&self, run: Option<RunMark>) -> Result<Value, Box<ErrorObject>> {
+    pub fn for_run(&self, run: Option<RunMark>) -> Result<Value, ErrorObject> {
         match &self.meant {
-            Some(meant) if Some(meant.run) != run => Err(Box::new(meant.refusal())),
+            Some(meant) if Some(meant.run) != run => Err(meant.refusal()),
             _ => Ok(self.params.clone()),
         }
     }
@@ -207,6 +207,8 @@ pub fn qualify_refusal(refusal: &mut ErrorObject, run: RunMark) {
     {
         *handle = Qualified::new(&*handle, run).to_string();
     }
+    // Taken apart once: two fields are lent out together.
+    let refusal = &mut **refusal;
     let lines = refusal.candidates.iter_mut().chain(&mut refusal.covered_by);
     for line in lines {
         if let Some(of_run) = line_of_run(line, run) {

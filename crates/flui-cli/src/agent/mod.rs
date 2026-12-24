@@ -26,6 +26,7 @@ pub(crate) mod app_process;
 pub(crate) mod browser;
 pub(crate) mod build_report;
 pub(crate) mod drive_session;
+pub(crate) mod explorer;
 pub(crate) mod forward;
 pub(crate) mod listener;
 pub(crate) mod named_window;
@@ -265,7 +266,7 @@ impl Session {
         self.file.as_deref()
     }
 
-    /// Names `address` as where the run serves `app.reload` and `app.process`
+    /// Names `address` as where the run serves `app.reload`, `app.process` and `app.explore`
     /// ([`supervisor::RunEndpoint`]), rewriting the session file, so `flui mcp` finds it with the
     /// app, and keeps `processes`, which that endpoint reads, for the run to record the app's
     /// processes in. Called once the endpoint is bound: the file never names one nobody serves.

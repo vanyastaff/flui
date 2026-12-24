@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use flui_protocol::app::AppConfigReading;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
+use flui_protocol::explore::ExploreParams;
 use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
 use flui_protocol::locator::{DerivedLocator, LocatorParams};
 use flui_protocol::method::{self, ElementLocator, Method, ServedBy};
@@ -48,7 +49,7 @@ const SOCKET_MARGIN: Duration = Duration::from_secs(10);
 /// The agent's reply bound (`Limits::reply_timeout` of the app's agent).
 const AGENT_REPLY: Duration = Duration::from_secs(5);
 
-/// How long the run that started an app may hold a call past serving it: a build of a workspace
+/// How long the run that started an app may hold a call for a build: that of a workspace
 /// whose dependencies changed takes minutes.
 const RUN_HOLDS: Duration = Duration::from_mins(10);
 
@@ -743,8 +744,9 @@ impl Driver {
             // The run that started the app speaks the same conversation at an endpoint of its own, and
             // introduces no app there. What it does not serve it refuses itself, with the reason.
             ServedBy::Supervisor if self.serves(row.name) || self.hello.app.is_none() => {
+                let holds = RUN_HOLDS + holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
-                self.agent_reply(row.name, repeats, params, RUN_HOLDS)
+                self.agent_reply(row.name, repeats, params, holds)
             }
             ServedBy::Supervisor => Err(Error::not_supported(
                 row.name,
@@ -1501,7 +1503,7 @@ where
 }
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's
-/// timeout, an input sequence's span, a gesture's act timeout. A window method's own parameters
+/// timeout, an input sequence's span, a gesture's act timeout, an exploration. A window method's own parameters
 /// say it ([`Addressed::holds_for`](flui_protocol::method::Addressed::holds_for)); a frame or
 /// settle wait holds for its timeout.
 fn holds_for(method: &str, params: &Value) -> Duration {
@@ -1521,6 +1523,11 @@ fn holds_for(method: &str, params: &Value) -> Duration {
                 .map_or(Duration::ZERO, |p| timeout(p.timeout_ms));
         }
         method::InputPerformActions::NAME => return held::<InputParams>(params),
+        method::AppExplore::NAME => {
+            // None at all are the defaults, as the run reads them.
+            return serde_json::from_value::<Option<ExploreParams>>(params.clone())
+                .map_or(Duration::ZERO, |p| p.unwrap_or_default().holds_for());
+        }
         _ => {}
     }
     macro_rules! window_methods {

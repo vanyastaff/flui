@@ -1049,6 +1049,12 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "measurement",
         "numbering",
         "region",
+        // What an exploration came to, which a run answers and no trace of an app holds.
+        "cut_short",
+        "silent",
+        "steps",
+        "test",
+        "what",
     ];
     let schema_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../flui-protocol/tests/schema/protocol-{}.json",

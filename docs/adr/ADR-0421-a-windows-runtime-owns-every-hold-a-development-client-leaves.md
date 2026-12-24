@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's sentence on an action that times out;
   [ADR-0176](ADR-0176-presentation-animation-playback.md)'s on a mutating request that does;
@@ -660,7 +660,7 @@ pub struct Request<P> { /* … */ pub epoch: Option<Epoch> }
 impl<P> Request<P> {
     /// Whether run `run` may answer the request: `stale` for one that names another run. The
     /// one form of the check, for the app's service and `flui run`'s endpoint alike.
-    pub fn check_run(&self, run: Epoch) -> Result<(), Box<ErrorObject>>;
+    pub fn check_run(&self, run: Epoch) -> Result<(), ErrorObject>;
 }
 
 // flui_runtime::agent

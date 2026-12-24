@@ -157,7 +157,7 @@ pub(crate) struct Live {
 ///
 /// `busy` when one is starting or ending and is still at it after [`NAMED_WAIT`], and `platform`
 /// when its files could not be read.
-pub(crate) fn find(session: Option<&Path>) -> Result<Option<Live>, Box<ErrorObject>> {
+pub(crate) fn find(session: Option<&Path>) -> Result<Option<Live>, ErrorObject> {
     let Some(place) = Place::of(session) else {
         return Ok(None);
     };
@@ -180,7 +180,7 @@ pub(crate) fn find(session: Option<&Path>) -> Result<Option<Live>, Box<ErrorObje
             }));
         }
         if Instant::now() >= until {
-            return Err(busy("the drive session is starting or ending").into());
+            return Err(busy("the drive session is starting or ending"));
         }
         thread::sleep(LOOK);
     }
@@ -199,15 +199,15 @@ impl Live {
     ///
     /// `busy` when the session does not accept it: it is ending, or full. What it refuses, such as
     /// a protocol it does not speak, is answered as it refused it.
-    pub(crate) fn connect(&self, role: ClientRole) -> Result<Driver, Box<ErrorObject>> {
+    pub(crate) fn connect(&self, role: ClientRole) -> Result<Driver, ErrorObject> {
         let mut driver =
             self.credentials
                 .connect(role, ACCEPT_WAIT)
                 .map_err(|error| match error {
                     Error::Io(_) | Error::Protocol { .. } => {
-                        busy(&format!("the drive session is ending, or full: {error}")).into()
+                        busy(&format!("the drive session is ending, or full: {error}"))
                     }
-                    refused => Box::new(refused.to_wire()),
+                    refused => refused.to_wire(),
                 })?;
         driver.set_reply_budget(TURN_WAIT);
         Ok(driver)
@@ -640,9 +640,9 @@ impl Turnstile {
         Call { method, params }: Call,
         role: ClientRole,
         is_waiting: bool,
-    ) -> Result<Awaited, Box<ErrorObject>> {
+    ) -> Result<Awaited, ErrorObject> {
         if is_waiting {
-            return Err(busy("this connection waits for an answer already").into());
+            return Err(busy("this connection waits for an answer already"));
         }
         let row = method::find(&method).ok_or_else(|| {
             refused(
@@ -654,11 +654,10 @@ impl Turnstile {
             return Err(refused(
                 ErrorCode::NotDriver,
                 format!("`{method}` changes the app; connect as a driver"),
-            )
-            .into());
+            ));
         }
         if let Some(why) = unread(row) {
-            return Err(refused(ErrorCode::NotSupported, why).into());
+            return Err(refused(ErrorCode::NotSupported, why));
         }
         let (answer, awaited) = handed_on(
             "the drive session ended before it answered this call",

@@ -2297,7 +2297,7 @@ fn input_whose_window_stops_drawing_is_answered_within_its_play_time() {
     };
     let refused = answer.expect_err("its input did not play out");
     assert_eq!(refused.code, ErrorCode::Timeout, "{refused:?}");
-    let effect = refused.effect.expect("a partial effect");
+    let effect = refused.effect.as_ref().expect("a partial effect");
     assert_eq!(
         (effect.sent, effect.total),
         (Some(2), Some(4)),
@@ -2368,7 +2368,7 @@ fn input_under_way_is_answered_at_its_deadline_and_play_time() {
         .expect("answered as its promise ends")
         .expect_err("its input did not play out");
     assert_eq!(refused.code, ErrorCode::Timeout, "{refused:?}");
-    let effect = refused.effect.expect("a partial effect");
+    let effect = refused.effect.as_ref().expect("a partial effect");
     assert_eq!(
         (effect.sent, effect.total),
         (Some(2), Some(4)),
@@ -2384,13 +2384,13 @@ fn answered_by_wakes(
     rig: &mut crate::agent_rig::Rig,
     act: &mut AgentAnswer<ActOutcome>,
     period: Duration,
-) -> Result<ActOutcome, Box<ErrorObject>> {
+) -> Result<ActOutcome, ErrorObject> {
     rig.runtime.pump_background();
     assert!(act.try_take().is_none(), "held past its first attempt");
     for _ in 0..30 {
         rig.wake_after(period);
         if let Some(answer) = act.try_take() {
-            return answer.map_err(Box::new);
+            return answer;
         }
     }
     panic!("no answer within 30 wakes");

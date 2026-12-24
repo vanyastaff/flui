@@ -152,13 +152,6 @@ fn agent_motion_sets_rate_and_steps_a_paused_window() {
     let window = runtime
         .leased_window(runtime.presentation_id())
         .expect("window");
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the protocol's error object is the answer under test"
-        )
-    )]
     let motion = |request| window.call::<method::ClockSet>(ClockParams::new(window.id(), request));
     let mut paused = motion(ClockRequest::new().rate(0.0)).expect("enqueued");
     assert!(

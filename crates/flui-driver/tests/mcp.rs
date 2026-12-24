@@ -51,7 +51,7 @@ struct Run {
 }
 
 impl Host for Run {
-    fn app(&mut self) -> Result<App, Box<ErrorObject>> {
+    fn app(&mut self) -> Result<App, ErrorObject> {
         let agents = self.agents.lock();
         let agent = agents
             .get(if self.one_app { 0 } else { self.dialed })
@@ -68,7 +68,7 @@ impl Host for Run {
         method: &str,
         params: Value,
         _interrupt: &Interrupt,
-    ) -> Result<Value, Box<ErrorObject>> {
+    ) -> Result<Value, ErrorObject> {
         self.asked.lock().push((method.to_owned(), params));
         Ok(json!({ "state": "running" }))
     }
@@ -541,6 +541,7 @@ fn the_hints_say_what_a_call_leaves() {
         ("element_tap", [false, true, false, true]),
         ("perf_start", [false, false, false, false]),
         ("clock_set", [false, true, false, true]),
+        ("app_explore", [false, true, false, true]),
         ("app_reload", [false, true, false, true]),
         ("app_process", [true, false, true, false]),
     ];
@@ -2494,7 +2495,12 @@ fn the_instructions_name_listed_tools_only() {
         tiers: vec![Tier::Control],
         ..Grant::default()
     });
-    for tool in ["`app_reload`", "`app_process`", "`app_trail`"] {
+    for tool in [
+        "`app_reload`",
+        "`app_process`",
+        "`app_trail`",
+        "`app_explore`",
+    ] {
         assert!(control.contains(tool), "{tool}: {control}");
     }
     let reading = said(Grant {
@@ -2745,10 +2751,10 @@ fn a_cancelled_call_does_not_swallow_what_was_lost() {
 fn a_panic_of_the_host_ends_the_server() {
     struct Panics;
     impl Host for Panics {
-        fn app(&mut self) -> Result<App, Box<ErrorObject>> {
+        fn app(&mut self) -> Result<App, ErrorObject> {
             panic!("the host broke")
         }
-        fn run(&mut self, _: &str, _: Value, _: &Interrupt) -> Result<Value, Box<ErrorObject>> {
+        fn run(&mut self, _: &str, _: Value, _: &Interrupt) -> Result<Value, ErrorObject> {
             panic!("the host broke")
         }
 
@@ -2917,11 +2923,11 @@ fn each_answer_to_a_client_that_left_is_waited_for_anew() {
 fn a_call_that_does_not_end_does_not_keep_the_server() {
     struct Stuck(Sender<()>, Receiver<()>);
     impl Host for Stuck {
-        fn app(&mut self) -> Result<App, Box<ErrorObject>> {
+        fn app(&mut self) -> Result<App, ErrorObject> {
             unreachable!("no app is asked for")
         }
 
-        fn run(&mut self, _: &str, _: Value, _: &Interrupt) -> Result<Value, Box<ErrorObject>> {
+        fn run(&mut self, _: &str, _: Value, _: &Interrupt) -> Result<Value, ErrorObject> {
             self.0.send(()).expect("the test waits");
             let _ = self.1.recv();
             Ok(Value::Null)

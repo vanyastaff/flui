@@ -6,10 +6,10 @@ use std::process::{Command, Output};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::cli_live_agent::{counter_project, flui, on_the_desktop};
+use super::cli_live_agent::{Edits, connect, count, counter_project, flui, launch, on_the_desktop};
 
 fn explore(project: &Path, args: &[&str]) -> Output {
     flui()
@@ -64,6 +64,7 @@ fn what_cannot_be_kept_is_refused_before_the_build() {
 
 /// A counter that panics once it counts to three is explored: the presses of its one button that make three are
 /// what is left, and they are written as a test of the project. Nothing is found where the button is left alone.
+/// A run of the app answers a client the same, and its own app counts none of it.
 #[test]
 fn a_counter_that_fails_at_three_is_found() {
     const TEST: &str = "a_counter_that_fails_at_three_is_found";
@@ -109,6 +110,31 @@ fn a_counter_that_fails_at_three_is_found() {
     let said = String::from_utf8_lossy(&clean.stdout);
     assert_eq!(clean.status.code(), Some(0), "{said}");
     assert!(said.contains("seed 0"), "{said}");
+
+    // A run with an agent explores the same sources for its client, and answers the same.
+    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    started.unwrap_or_else(|message| panic!("{message}"));
+    let mut mcp = connect(&project, None, &received);
+    let mut asked = |params: Value| {
+        mcp.call("app_explore", params.clone())
+            .unwrap_or_else(|error| panic!("{params}: {error}"))
+    };
+    let told = asked(json!({ "seconds": 120 }));
+    let written = told["found"]["test"].as_str().expect("a test");
+    assert_eq!(
+        written.replace("what_an_exploration_found", "three"),
+        test,
+        "{told}"
+    );
+    let told = asked(json!({ "seconds": 120, "keyboard": true }));
+    let steps = told["found"]["steps"].to_string();
+    assert!(steps.contains("press"), "{told}");
+    assert!(!steps.contains("tap"), "{told}");
+    let left_alone = json!([{ "role": "button", "name": "Increment" }]);
+    let told = asked(json!({ "seconds": 3, "avoid": left_alone }));
+    assert_eq!(told["found"], Value::Null, "{told}");
+    let tree = mcp.tree().expect("the app of the run goes on");
+    assert_eq!(count(&tree), Some(0), "none of it was done to that app");
 }
 
 /// A workspace with a stand-in for FLUI and the member `shop`, whose program is `main` and whose manifest
@@ -311,4 +337,201 @@ fn start_and_interrupt(workspace: &TempDir, shop: &Path, unit: &[&str]) -> Strin
         std::thread::sleep(Duration::from_millis(20));
     }
     read(&said)
+}
+
+/// `flui run --agent` of `shop` in `workspace`, once its app runs. Its own process group, ended with the test.
+#[cfg(unix)]
+struct AgentRun {
+    child: std::process::Child,
+    events: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl AgentRun {
+    fn start(workspace: &TempDir) -> Self {
+        let events = workspace.path().join("events");
+        let file = |name: &str| {
+            std::fs::File::create(workspace.path().join(name)).expect("a file of the test's own")
+        };
+        let mut command = in_the_shop(workspace);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        command
+            .args(["--json", "run", "--agent", "--no-build-overlay"])
+            .stdin(std::process::Stdio::null())
+            .stdout(file("events"))
+            .stderr(file("said"));
+        let child = command.spawn().expect("run flui");
+        let mut run = Self { child, events };
+        run.until("the app runs", |events| events.contains("run.app.start"));
+        run
+    }
+
+    /// Waits until `holds` of the events written so far.
+    fn until(&mut self, what: &str, holds: impl Fn(&str) -> bool) {
+        within(Duration::from_mins(2), what, || {
+            holds(&std::fs::read_to_string(&self.events).unwrap_or_default())
+        });
+    }
+
+    /// Ends it as Ctrl-C does, and waits for that.
+    fn interrupt(&mut self) {
+        let group = rustix::process::Pid::from_child(&self.child);
+        rustix::process::kill_process_group(group, rustix::process::Signal::INT)
+            .expect("signalled");
+        self.child.wait().expect("it ends");
+    }
+}
+
+#[cfg(unix)]
+impl Drop for AgentRun {
+    fn drop(&mut self) {
+        let group = rustix::process::Pid::from_child(&self.child);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = self.child.wait();
+    }
+}
+
+/// `flui` in the directory of `shop`, which builds into the workspace's `target`.
+#[cfg(unix)]
+fn in_the_shop(workspace: &TempDir) -> Command {
+    let mut command = flui();
+    command
+        .current_dir(workspace.path().join("shop"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", workspace.path().join("target"))
+        .env_remove("FLUI_AGENT_ENDPOINT")
+        .env_remove("FLUI_AGENT_TOKEN");
+    command
+}
+
+#[cfg(unix)]
+fn within(limit: Duration, what: &str, mut holds: impl FnMut() -> bool) {
+    let since = Instant::now();
+    while !holds() {
+        assert!(since.elapsed() < limit, "not in {limit:?}: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A run of the app is asked to explore it, and what the exploration's own processes and builds come to is told
+/// as that, never as the app or the run being gone. A client that goes, and a run that ends, take the build
+/// under way with them.
+#[cfg(unix)]
+#[test]
+fn a_run_answers_for_what_it_explores() {
+    // Started by a driver it leaves at once, with the code its file names; by the run it stays.
+    const MAIN: &str = r#"
+use flui as _;
+fn main() {
+    if std::env::var_os("FLUI_AGENT_EXIT_ON_DISCONNECT").is_some() {
+        let code = std::fs::read_to_string("../code").expect("the code to leave with");
+        std::process::exit(code.parse().expect("a number"));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(600));
+}
+"#;
+    // While there is a file `slow` in the workspace, it says that it began and goes on.
+    const BUILD: &str = r#"
+fn main() {
+    println!("cargo::rerun-if-changed=../slow");
+    if std::path::Path::new("../slow").exists() {
+        std::fs::write("../building.part", std::process::id().to_string()).expect("say it began");
+        std::fs::rename("../building.part", "../building").expect("say it began");
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    }
+}
+"#;
+    let workspace = a_shop(MAIN, "", "");
+    let at = |name: &str| workspace.path().join(name);
+    std::fs::write(at("shop/build.rs"), BUILD).expect("a build script");
+    let mut run = AgentRun::start(&workspace);
+    let explore = || {
+        let mut command = in_the_shop(&workspace);
+        command.args(["--json", "drive", "app", "explore"]);
+        command
+    };
+
+    for (code, of_one_instance) in [("101", false), ("0", true)] {
+        std::fs::write(at("code"), code).expect("the code to leave with");
+        let answered = explore().output().expect("run flui");
+        let said = String::from_utf8_lossy(&answered.stdout);
+        assert!(!answered.status.success(), "{code}: {said}");
+        let refusal = said
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("an event"))
+            .find_map(|mut event| event.get_mut("error").map(Value::take))
+            .unwrap_or_else(|| panic!("{code}: no refusal in {said}"));
+        assert_eq!(refusal["code"], "platform", "{refusal}");
+        assert_eq!(refusal["retry"], "never", "{refusal}");
+        let why = refusal["message"].as_str().unwrap_or_default();
+        assert!(why.contains("the app cannot be explored"), "{why}");
+        assert!(why.contains(&format!("exit code {code}")), "{why}");
+        assert_eq!(why.contains("single instance"), of_one_instance, "{why}");
+    }
+    let events = std::fs::read_to_string(&run.events).expect("the run's events");
+    assert_eq!(events.matches("run.build.start").count(), 1, "{events}");
+    assert_eq!(
+        events.matches("run.explore.build.done").count(),
+        2,
+        "{events}"
+    );
+
+    let begun = || {
+        let mut began = None;
+        within(Duration::from_mins(2), "a build began", || {
+            began = std::fs::read_to_string(at("building")).ok();
+            began.is_some()
+        });
+        std::fs::remove_file(at("building"))
+            .expect("what one build said is not what the next says");
+        let pid = began.unwrap_or_default().parse().expect("a process id");
+        rustix::process::Pid::from_raw(pid).expect("a process id")
+    };
+    let ends = |build: rustix::process::Pid| {
+        within(Duration::from_secs(20), "the build ended", || {
+            rustix::process::test_kill_process(build).is_err()
+        });
+    };
+    std::fs::write(at("slow"), "").expect("the builds are slow from here on");
+    let mut gone = explore()
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("run flui");
+    let build = begun();
+    gone.kill().expect("the client goes");
+    gone.wait().expect("the client went");
+    ends(build);
+
+    let waits = explore()
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("run flui");
+    let build = begun();
+    // The run builds for this one, and waits for the directory both build in.
+    let reloads = in_the_shop(&workspace)
+        .args([
+            "--json",
+            "drive",
+            "app",
+            "reload",
+            "--at-least",
+            "process_restart",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("run flui");
+    run.until("the run builds again", |events| {
+        events.matches("run.build.start").count() == 2
+    });
+    run.interrupt();
+    ends(build);
+    for (client, why) in [
+        (waits, "the run ended before the exploration did"),
+        (reloads, "the run ended before the reload did"),
+    ] {
+        let answered = client.wait_with_output().expect("the client ends");
+        let said = String::from_utf8_lossy(&answered.stdout);
+        assert!(said.contains("shutting_down"), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
 }

@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, LazyLock, Once};
+use std::sync::{LazyLock, Once};
 use std::time::Duration;
 
 use flui_driver::Interrupt;
@@ -21,6 +21,12 @@ pub(crate) fn is_set() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
+/// Whether this process is ending because the user asked it to. [`is_set`] may be taken back by the loop
+/// that ends the process, so that what it does last runs; this is not.
+pub(crate) fn is_ending() -> bool {
+    CALLS.is_raised()
+}
+
 /// Listens as [`listen`] does; what this returns is raised for good as the user asks this process to
 /// stop, and withdraws the calls a driver makes under it.
 pub(crate) fn for_calls() -> &'static Interrupt {
@@ -32,32 +38,40 @@ pub(crate) fn for_calls() -> &'static Interrupt {
 /// takes the place of, [`Stop::raise`] too.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stop {
-    is_superseded: Option<Arc<AtomicBool>>,
+    superseded: Option<Interrupt>,
 }
 
 impl Stop {
     /// The word of work something newer may take the place of.
     pub(crate) fn supersedable() -> Self {
         Self {
-            is_superseded: Some(Arc::default()),
+            superseded: Some(Interrupt::new()),
         }
     }
 
     /// Something else than the user may say it.
     pub(crate) fn is_supersedable(&self) -> bool {
-        self.is_superseded.is_some()
+        self.superseded.is_some()
     }
 
     /// Ends the work, where it is [`Self::supersedable`].
     pub(crate) fn raise(&self) {
-        if let Some(is_superseded) = &self.is_superseded {
-            is_superseded.store(true, Ordering::SeqCst);
+        if let Some(superseded) = &self.superseded {
+            superseded.raise();
         }
     }
 
     pub(crate) fn is_set(&self) -> bool {
-        let is_superseded = self.is_superseded.as_deref();
-        is_set() || is_superseded.is_some_and(|of| of.load(Ordering::SeqCst))
+        is_set() || self.superseded.as_ref().is_some_and(Interrupt::is_raised)
+    }
+}
+
+/// The word of work that ends once `interrupt` is raised, too: once nobody waits for it.
+impl From<&Interrupt> for Stop {
+    fn from(interrupt: &Interrupt) -> Self {
+        Self {
+            superseded: Some(interrupt.clone()),
+        }
     }
 }
 
@@ -117,8 +131,9 @@ pub(crate) fn listen() -> &'static AtomicBool {
 }
 
 fn stop() {
-    INTERRUPTED.store(true, Ordering::SeqCst);
+    // First, so that who sees the flag finds the process ending.
     CALLS.raise();
+    INTERRUPTED.store(true, Ordering::SeqCst);
 }
 
 /// Hears each of the signals that ask this process to stop, once it told `installed` that it does.

@@ -99,8 +99,8 @@ impl From<Answer> for Taken {
     }
 }
 
-impl From<Box<ErrorObject>> for Taken {
-    fn from(refusal: Box<ErrorObject>) -> Self {
+impl From<ErrorObject> for Taken {
+    fn from(refusal: ErrorObject) -> Self {
         Self::Answered(Answer::from(refusal))
     }
 }
@@ -108,23 +108,17 @@ impl From<Box<ErrorObject>> for Taken {
 /// The answer to a call.
 #[derive(Debug)]
 pub(super) struct Answer {
-    pub(super) result: Result<Value, Box<ErrorObject>>,
+    pub(super) result: Result<Value, ErrorObject>,
     /// The bytes `result` announces as its `blob`.
     pub(super) payload: Option<Vec<u8>>,
 }
 
-impl From<Box<ErrorObject>> for Answer {
-    fn from(refusal: Box<ErrorObject>) -> Self {
+impl From<ErrorObject> for Answer {
+    fn from(refusal: ErrorObject) -> Self {
         Self {
             result: Err(refusal),
             payload: None,
         }
-    }
-}
-
-impl From<ErrorObject> for Answer {
-    fn from(refusal: ErrorObject) -> Self {
-        Box::new(refusal).into()
     }
 }
 
@@ -665,7 +659,7 @@ impl Client {
             .as_ref()
             .ok()
             .and_then(|result| BlobRef::deserialize(result.get("blob")?).ok());
-        let line = ServerLine::answer(request, result.map_err(|error| *error));
+        let line = ServerLine::answer(request, result);
         self.send(&line);
         if self.service == Service::Open
             && let (Some(blob), Some(bytes)) = (blob, payload)
@@ -799,7 +793,7 @@ mod tests {
     /// What the client is told of a call that nobody answered; `None` while it waits.
     fn told(awaited: &Awaited) -> Option<ErrorObject> {
         let answer = awaited.answer()?;
-        Some(*answer.result.expect_err("nobody answered it"))
+        Some(answer.result.expect_err("nobody answered it"))
     }
 
     /// A call is made, or answered as one that was not, and never both, whichever comes first: its
@@ -815,7 +809,7 @@ mod tests {
             assert!(told(&awaited).is_none(), "its turn may still come");
             ends(&mut awaited);
             let error = told(&awaited).expect("nobody waits for it");
-            assert_eq!((error.code, error.effect), (code, None));
+            assert_eq!((error.code, &error.effect), (code, &None));
             assert!(
                 !answering.begin(),
                 "its client was told that it did not run"
@@ -830,7 +824,7 @@ mod tests {
                 assert!(answering.interrupt().is_raised(), "whoever makes it stops");
                 drop(answering);
                 let error = told(&awaited).expect("whoever made it went");
-                let effect = error.effect.map(|effect| effect.kind);
+                let effect = error.effect.as_ref().map(|effect| effect.kind);
                 let ran = (!repeats).then_some(EffectKind::MayHaveRun);
                 assert_eq!((error.code, effect), (code, ran));
             }

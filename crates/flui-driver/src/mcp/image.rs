@@ -18,10 +18,10 @@ pub(super) fn fit(
     answer: &mut Value,
     pixels: Vec<u8>,
     budget: Budget,
-) -> Result<Vec<u8>, Box<ErrorObject>> {
+) -> Result<Vec<u8>, ErrorObject> {
     let unread = |why: String| {
         let why = format!("the app's screenshot cannot be read: {why}");
-        Box::new(ErrorObject::new(ErrorCode::Platform, why))
+        ErrorObject::new(ErrorCode::Platform, why)
     };
     let mut shot = serde_json::from_value::<Screenshot>(answer.clone())
         .map_err(|error| unread(error.to_string()))?;

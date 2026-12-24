@@ -35,7 +35,7 @@ const LOOK: Duration = Duration::from_millis(20);
 const PAUSE: Duration = Duration::from_millis(100);
 
 /// The answer to a call, or the refusal of it, its handles as the model reads them.
-pub(super) type Outcome = Result<Answer, Box<ErrorObject>>;
+pub(super) type Outcome = Result<Answer, ErrorObject>;
 
 /// What happened to the connections that the model has to hear.
 #[derive(Debug, Default)]
@@ -282,7 +282,7 @@ impl<H: Host> Session<H> {
         let mut app_subscriptions = Vec::new();
         for role in ROLES {
             // A connection that is not open holds nothing.
-            let held = self.held(role).map_err(|error| Box::new(error.to_wire()))?;
+            let held = self.held(role).map_err(|error| error.to_wire())?;
             let Some(held) = held else { continue };
             app_subscriptions.extend(held.app_subscriptions);
             for held in held.windows {
@@ -300,7 +300,7 @@ impl<H: Host> Session<H> {
                 image: None,
                 run,
             })
-            .map_err(|error| Box::new(ErrorObject::new(ErrorCode::Platform, error.to_string())))
+            .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()))
     }
 
     /// When the connections are to be tended, with no call to make: never while none is open.
@@ -398,7 +398,7 @@ impl<H: Host> Session<H> {
             }
             let may_go_again = was_replaced || (is_gone && arguments.repeats());
             if !(may_go_again && std::mem::take(&mut again)) {
-                let mut refusal = Box::new(error.to_wire());
+                let mut refusal = error.to_wire();
                 qualify_refusal(&mut refusal, run);
                 return Err(refusal);
             }
@@ -490,11 +490,11 @@ impl<H: Host> Session<H> {
     /// Connects to the app the host names, asking again until [`CONNECT_WAIT`] ends while the app
     /// does not answer or another client, this adapter's own last conversation perhaps, has the
     /// driver's seat. It gives up once nobody waits for the call of `method` it is for.
-    fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), Box<ErrorObject>> {
+    fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), ErrorObject> {
         let deadline = Instant::now() + CONNECT_WAIT;
         loop {
             if self.interrupt.is_raised() {
-                return Err(Box::new(crate::connection::not_sent(method).to_wire()));
+                return Err(crate::connection::not_sent(method).to_wire());
             }
             let app = self.host.app()?;
             let error = match self.connect(&app, role) {
@@ -516,7 +516,7 @@ impl<H: Host> Session<H> {
                 continue;
             }
             if !error.may_pass() || Instant::now() >= deadline {
-                return Err(Box::new(error.into_answer()));
+                return Err(error.into_answer());
             }
             thread::sleep(PAUSE);
         }

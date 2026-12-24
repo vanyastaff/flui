@@ -214,7 +214,7 @@ pub enum TestError {
     },
     /// The window's agent refused or failed a call.
     #[error("the window's agent answered {}: {}", .0.code, .0.message)]
-    Agent(Box<ErrorObject>),
+    Agent(ErrorObject),
     /// Frames kept changing the window between a locate and the readings of
     /// what it found (its semantics tree, or the scene a drawing is read
     /// from), every time it was read.
@@ -267,7 +267,7 @@ pub enum TestError {
 
 impl From<ErrorObject> for TestError {
     fn from(error: ErrorObject) -> Self {
-        Self::Agent(Box::new(error))
+        Self::Agent(error)
     }
 }
 
@@ -999,10 +999,10 @@ impl Tester {
         // the chords' ticks; the agent plays them as one act, which leaves a key the lease
         // already holds held.
         let sequence = flui_protocol::input::gestures::chords(&keys).map_err(|error| {
-            TestError::Agent(Box::new(ErrorObject::new(
+            TestError::Agent(ErrorObject::new(
                 flui_protocol::error::ErrorCode::InvalidArgument,
                 error.to_string(),
-            )))
+            ))
         })?;
         let call = self
             .lease

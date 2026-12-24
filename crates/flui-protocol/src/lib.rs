@@ -50,6 +50,9 @@
 //!   alike on every host, and, behind the `testing` feature, `testing::ScriptedPipe`, a stream
 //!   that answers from a script for tests of it (ADR-0243);
 //! - [`error`]: the fixed [`ErrorCode`](error::ErrorCode)s, [`Retry`](error::Retry) and the [`ErrorObject`](error::ErrorObject) that carries them;
+//! - [`explore`]: `app.explore`, which the tool that started the app serves at its own endpoint: the
+//!   application is built, started afresh and used as somebody would who tries everything, and an
+//!   [`ExploreReport`](explore::ExploreReport) says what went wrong;
 //! - [`input_recording`]: the schema of an input recording, the `HostInput` stream
 //!   a UI runtime applied with its gesture decisions and preferences (ADR-0215 §2), which
 //!   `flui-runtime` converts to and from the event vocabulary and a reader such as the driver
@@ -97,6 +100,7 @@ pub mod endpoint;
 pub mod envelope;
 pub mod error;
 pub mod events;
+pub mod explore;
 pub mod framing;
 pub mod geometry;
 pub mod input;
