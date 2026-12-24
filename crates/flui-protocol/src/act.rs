@@ -26,6 +26,12 @@ pub struct ActionRequest {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub value: Option<String>,
+    /// The label of the command to do, for `command`: one of the element's `commands`, as it is written.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub command: Option<String>,
 }
 
 impl ActionRequest {
@@ -36,6 +42,16 @@ impl ActionRequest {
             element,
             action,
             value: None,
+            command: None,
+        }
+    }
+
+    /// The command of `element` labelled `command`.
+    #[must_use]
+    pub fn command(element: ElementId, command: impl Into<String>) -> Self {
+        Self {
+            command: Some(command.into()),
+            ..Self::new(element, ActionName::Command)
         }
     }
 
@@ -46,6 +62,7 @@ impl ActionRequest {
             element,
             action: ActionName::SetValue,
             value: Some(value.into()),
+            command: None,
         }
     }
 }
@@ -177,6 +194,12 @@ pub struct ActParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub value: Option<String>,
+    /// The label of the command to do, for `command`: one of the element's `commands`, as it is written.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub command: Option<String>,
     /// What to read back once the action settled.
     #[cfg_attr(
         feature = "serde",
@@ -193,6 +216,7 @@ impl ActParams {
             target: target.into(),
             action,
             value: None,
+            command: None,
             snapshot: Snapshot::None,
         }
     }
@@ -203,6 +227,15 @@ impl ActParams {
         Self {
             value: Some(value.into()),
             ..Self::new(target, ActionName::SetValue)
+        }
+    }
+
+    /// Do the command of `target` labelled `command`, one of those it lists as its [`commands`](crate::tree::Node::commands).
+    #[must_use]
+    pub fn command(target: impl Into<Target>, command: impl Into<String>) -> Self {
+        Self {
+            command: Some(command.into()),
+            ..Self::new(target, ActionName::Command)
         }
     }
 

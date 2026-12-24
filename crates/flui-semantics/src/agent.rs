@@ -53,7 +53,7 @@ use flui_protocol::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::action::{ActionCall, SemanticsAction, SemanticsActionRequest};
+use crate::action::{ActionCall, CustomActionId, SemanticsAction, SemanticsActionRequest};
 use crate::identity::AccessibilityNodeId;
 use crate::owner::SemanticsOwner;
 use crate::role::SemanticsRole;
@@ -140,7 +140,13 @@ pub enum WireActionError {
         /// The action it does not offer.
         action: ActionName,
     },
-    /// `set_value` without a value, or a value on another action.
+    /// The element offers no command of the label asked for now.
+    #[error("element {element} offers no command of that label; its `commands` are what it offers")]
+    CommandUnsupported {
+        /// The element the action addressed.
+        element: ElementId,
+    },
+    /// A value or a command's label that is missing, is no such thing or is given to another action.
     #[error("{reason}")]
     InvalidArgument {
         /// What is wrong with the request.
@@ -446,6 +452,19 @@ fn wire_actions(node: &NodeRef<'_>) -> Vec<ActionName> {
         actions.push(ActionName::ShowContextMenu);
     }
     actions
+}
+
+/// The commands assistive technology is offered on `node`, each with the id it is asked for by.
+fn offered_commands<'s>(node: &NodeRef<'s>) -> impl Iterator<Item = (CustomActionId, &'s str)> {
+    let offered = if node.supports_action(Action::CustomAction, &unclipped_filter) {
+        node.data().custom_actions()
+    } else {
+        &[]
+    };
+    offered.iter().filter_map(|command| {
+        let id = CustomActionId::from_published(command.id)?;
+        Some((id, &*command.description))
+    })
 }
 
 /// What an agent reads and acts on: AccessKit's common filter without its
@@ -901,6 +920,9 @@ pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bo
             .and_then(|level| u8::try_from(level).ok());
     }
     out.actions = wire_actions(node);
+    out.commands = offered_commands(node)
+        .map(|(_, label)| label.to_owned())
+        .collect();
     out
 }
 
@@ -1135,6 +1157,10 @@ impl SemanticsOwner {
             {
                 return Err(WireActionError::Disabled { element });
             }
+            if request.action == ActionName::Command {
+                let label = request.command.as_deref();
+                return command_labelled(&node, element, label).map(Asked::Command);
+            }
             if !wire.actions.contains(&request.action) {
                 return Err(WireActionError::ActionUnsupported {
                     element,
@@ -1145,19 +1171,26 @@ impl SemanticsOwner {
             // the node has one and falls back to `RangeValue` only without
             // it, so a node with both a text value and a number takes text
             // here too, and both backends reach the same handler.
-            Ok(node
+            let range = node
                 .numeric_value()
                 .filter(|_| !has_text_value(&node))
-                .map(|_| (node.min_numeric_value(), node.max_numeric_value())))
+                .map(|_| (node.min_numeric_value(), node.max_numeric_value()));
+            Ok(range.map_or(Asked::Action, |(min, max)| Asked::Number { min, max }))
         });
-        let numeric = match checked {
+        let asked = match checked {
             Ok(result) => result?,
             Err(Published::NoTree) => return Err(WireActionError::NoTree),
             Err(Published::Malformed) => return Err(WireActionError::Malformed),
         };
 
-        let call = match (request.action, &request.value) {
-            (ActionName::SetValue, Some(text)) if numeric.is_some() => {
+        if request.command.is_some() && request.action != ActionName::Command {
+            return Err(WireActionError::InvalidArgument {
+                reason: "only command takes the label of a command",
+            });
+        }
+        let call = match (request.action, &request.value, asked) {
+            (_, None, Asked::Command(id)) => ActionCall::CustomAction(id),
+            (ActionName::SetValue, Some(text), Asked::Number { min, max }) => {
                 let value = text
                     .parse::<f64>()
                     .ok()
@@ -1165,27 +1198,25 @@ impl SemanticsOwner {
                     .ok_or(WireActionError::InvalidArgument {
                         reason: "numeric set_value needs a finite number",
                     })?;
-                if numeric.is_some_and(|(min, max)| {
-                    min.is_some_and(|min| value < min) || max.is_some_and(|max| value > max)
-                }) {
+                if min.is_some_and(|min| value < min) || max.is_some_and(|max| value > max) {
                     return Err(WireActionError::InvalidArgument {
                         reason: "numeric set_value lies outside the published range",
                     });
                 }
                 ActionCall::SetNumericValue(value)
             }
-            (ActionName::SetValue, Some(text)) => ActionCall::SetValue(text.clone()),
-            (ActionName::SetValue, None) => {
+            (ActionName::SetValue, Some(text), Asked::Action) => ActionCall::SetValue(text.clone()),
+            (ActionName::SetValue, None, _) => {
                 return Err(WireActionError::InvalidArgument {
                     reason: "set_value needs a value",
                 });
             }
-            (_, Some(_)) => {
+            (_, Some(_), _) => {
                 return Err(WireActionError::InvalidArgument {
                     reason: "only set_value takes a value",
                 });
             }
-            (action, None) => semantics_action_for_wire(action)
+            (action, None, _) => semantics_action_for_wire(action)
                 .and_then(ActionCall::without_payload)
                 .ok_or(WireActionError::ActionUnsupported { element, action })?,
         };
@@ -1193,6 +1224,38 @@ impl SemanticsOwner {
             .ok_or(WireActionError::NotFound { element })?;
         Ok(SemanticsActionRequest::new(node_id, call))
     }
+}
+
+/// What the element says of an action asked of it.
+enum Asked {
+    /// It offers the action.
+    Action,
+    /// It offers the action and holds a number, within these ends.
+    Number { min: Option<f64>, max: Option<f64> },
+    /// It offers the command of the label asked for.
+    Command(CustomActionId),
+}
+
+/// The command `node` offers under `label`. Two of one label are the same to whoever reads them, so
+/// neither is done.
+fn command_labelled(
+    node: &NodeRef<'_>,
+    element: ElementId,
+    label: Option<&str>,
+) -> Result<CustomActionId, WireActionError> {
+    let label = label.ok_or(WireActionError::InvalidArgument {
+        reason: "command needs the label of one of the element's commands",
+    })?;
+    let mut labelled = offered_commands(node).filter(|(_, of)| *of == label);
+    let (id, _) = labelled
+        .next()
+        .ok_or(WireActionError::CommandUnsupported { element })?;
+    if labelled.next().is_some() {
+        return Err(WireActionError::InvalidArgument {
+            reason: "the element offers two commands of that label",
+        });
+    }
+    Ok(id)
 }
 
 /// Why no published tree could be read.

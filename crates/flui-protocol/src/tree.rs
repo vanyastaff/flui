@@ -444,6 +444,13 @@ pub struct Node {
         )
     )]
     pub actions: Vec<ActionName>,
+    /// What the application lets be done with this element beside its actions, by the label assistive
+    /// technology offers it under: the swipe of a row that archives it is `Archive Alice` here.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub commands: Vec<String>,
     /// The window this element is the root of; on roots only.
     #[cfg_attr(
         feature = "serde",
@@ -497,6 +504,7 @@ impl Node {
             selected: None,
             level: None,
             actions: Vec::new(),
+            commands: Vec::new(),
             window: None,
             omitted_children: None,
             children_unread: false,

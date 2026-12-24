@@ -484,7 +484,8 @@ identifier or its role. `--keep-captures` keeps the screenshots alone.
 #### Finding what nobody tried
 
 `flui drive explore` needs no running app and no test. It builds the project, starts the app and
-taps, types, swipes and presses keys in it, led towards the code no step has reached yet, until
+taps, types, swipes, presses keys and does what a screen reader is offered in it, led towards the code no
+step has reached yet, until
 something goes wrong: the app panics or hangs, its log tells of a failure, input is left held, or a
 control that offers a press cannot be pressed.
 

@@ -349,6 +349,12 @@ fn every_wire_action_routes_to_a_semantics_action() {
             Ak::ShowContextMenu,
             SemanticsAction::ShowContextMenu,
         ),
+        // Nor a command: the request is AccessKit's `CustomAction` with the id its label stands for.
+        (
+            ActionName::Command,
+            Ak::CustomAction,
+            SemanticsAction::CustomAction,
+        ),
     ];
 
     let listed: Vec<ActionName> = table.iter().map(|(name, _, _)| *name).collect();
@@ -770,6 +776,91 @@ fn set_value_reaches_the_handler_with_its_payload() {
             "numeric wire input {text:?} was admitted"
         );
     }
+}
+
+/// A node lists the commands an assistive technology is offered there, by their labels, and the one asked
+/// for by its label reaches its own handler: the one done is the one read, whatever came before it.
+#[test]
+fn a_command_is_read_and_done_by_its_label() {
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    let says = |what: &'static str| -> crate::SemanticsActionHandler {
+        let done = Rc::clone(&done);
+        Rc::new(move |_| done.borrow_mut().push(what))
+    };
+    f.add(Some(root), 2, |c| {
+        c.set_label("Alice");
+        c.add_action(SemanticsAction::Click, noop());
+        c.add_custom_action("Archive Alice", says("archive"));
+        c.add_custom_action("Pin \"Alice\"", says("pin"));
+        c.add_custom_action("Mute", says("one mute"));
+        c.add_custom_action("Mute", says("another"));
+    });
+    f.add(Some(root), 3, |c| {
+        c.set_label("Bob");
+        c.add_custom_action("Archive Bob", says("bob"));
+        c.set_blocks_user_actions(true);
+    });
+    f.add(Some(root), 4, |c| {
+        c.set_label("Carol");
+        c.add_custom_action("Archive Carol", says("carol"));
+        c.set_enabled(Some(false));
+    });
+    // One that is nothing else by itself is a group, which is not looked through.
+    f.add(Some(root), 5, |c| {
+        c.add_custom_action("Undo", says("undo"));
+    });
+
+    let alice = f.only(e(2));
+    assert_eq!(
+        alice.commands,
+        ["Archive Alice", "Pin \"Alice\"", "Mute", "Mute"]
+    );
+    assert_eq!(alice.actions, [ActionName::Invoke], "none is an action");
+    assert!(f.only(e(3)).commands.is_empty(), "nothing is offered there");
+    let unnamed = f.only(e(5));
+    assert_eq!(
+        (unnamed.role, unnamed.commands),
+        (Role::Group, vec!["Undo".to_owned()])
+    );
+
+    let asked = |element, label: &str| {
+        let request = ActionRequest::command(element, label);
+        let resolved = f.owner.resolve_wire_action(&request)?;
+        f.owner
+            .resolve_action(resolved)
+            .expect("the owner routes what the wire resolved")
+            .invoke();
+        Ok(())
+    };
+    asked(e(2), "Pin \"Alice\"").expect("it is offered");
+    asked(e(2), "Archive Alice").expect("it is offered");
+    assert_eq!(*done.borrow(), ["pin", "archive"]);
+
+    let unsupported = |element| Err(WireActionError::CommandUnsupported { element });
+    assert_eq!(asked(e(2), "archive alice"), unsupported(e(2)));
+    assert_eq!(asked(e(3), "Archive Bob"), unsupported(e(3)));
+    assert_eq!(
+        asked(e(4), "Archive Carol"),
+        Err(WireActionError::Disabled { element: e(4) })
+    );
+    let refused = |request: ActionRequest| {
+        let answer = f.owner.resolve_wire_action(&request);
+        assert!(
+            matches!(answer, Err(WireActionError::InvalidArgument { .. })),
+            "{request:?}: {answer:?}"
+        );
+    };
+    refused(ActionRequest::command(e(2), "Mute"));
+    refused(ActionRequest::new(e(2), ActionName::Command));
+    let mut both = ActionRequest::command(e(2), "Archive Alice");
+    both.value = Some("now".to_owned());
+    refused(both);
+    let mut click = ActionRequest::new(e(2), ActionName::Invoke);
+    click.command = Some("Archive Alice".to_owned());
+    refused(click);
+    assert_eq!(done.borrow().len(), 2, "nothing else was done");
 }
 
 /// What one node publishes for `set_value`: a text value, a numeric range,

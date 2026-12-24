@@ -91,6 +91,12 @@ pub(crate) enum AgentError {
         /// The action it does not offer.
         action: ActionName,
     },
+    /// The element offers no command of the label asked for now.
+    #[error("element {element} offers no command of that label; its `commands` are what it offers")]
+    CommandUnsupported {
+        /// The element addressed.
+        element: ElementId,
+    },
     /// The element refuses interaction.
     #[error("element {element} is disabled")]
     Disabled {
@@ -334,7 +340,9 @@ impl AgentError {
             Self::NodeNotFound { issued: false, .. } | Self::UnknownHold { .. } => {
                 ErrorCode::UnknownHandle
             }
-            Self::ActionUnsupported { .. } => ErrorCode::ActionUnsupported,
+            Self::ActionUnsupported { .. } | Self::CommandUnsupported { .. } => {
+                ErrorCode::ActionUnsupported
+            }
             Self::Disabled { .. } => ErrorCode::Disabled,
             Self::InvalidArgument { .. } | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
             Self::NoMatch | Self::ScrollEnded => ErrorCode::NotFound,
@@ -390,6 +398,7 @@ impl AgentError {
         match self {
             Self::NodeNotFound { element, .. }
             | Self::ActionUnsupported { element, .. }
+            | Self::CommandUnsupported { element }
             | Self::Disabled { element }
             | Self::HandlerPanicked { element }
             | Self::ResolvePanicked { element }
@@ -483,6 +492,7 @@ impl AgentError {
             WireActionError::ActionUnsupported { element, action } => {
                 Self::ActionUnsupported { element, action }
             }
+            WireActionError::CommandUnsupported { element } => Self::CommandUnsupported { element },
             WireActionError::InvalidArgument { reason } => Self::InvalidArgument { reason },
             _ => Self::Malformed,
         }

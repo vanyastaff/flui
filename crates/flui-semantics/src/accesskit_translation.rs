@@ -74,7 +74,8 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
 /// whose size is declared (a lazy list's scroll container) is a [`Role::List`]:
 /// the size is read from the nearest ancestor the consumer keeps, and it keeps
 /// no [`Role::GenericContainer`]. A node that carries a label (a plain `Text`,
-/// a labelled `Semantics` wrapper) is a [`Role::Label`] — static text — and a
+/// a labelled `Semantics` wrapper) is a [`Role::Label`], static text; one without a label that offers custom
+/// actions is a [`Role::Group`], since nobody is offered anything on a node that is looked through; and a
 /// node with neither becomes [`Role::GenericContainer`], present in the tree
 /// for structure but making no claim about what it is.
 ///
@@ -93,6 +94,8 @@ pub(crate) fn resolve_role(attrs: &SemanticsAttributes) -> Role {
     // beneath its regions (ADR-0214 §2 as amended).
     if attrs.text.is_some() || has_label(attrs) {
         Role::Label
+    } else if !attrs.rare().custom_actions.is_empty() {
+        Role::Group
     } else {
         Role::GenericContainer
     }

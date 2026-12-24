@@ -154,6 +154,14 @@ pub fn element_line(node: &Node, run: Option<RunMark>, limit: TextLimit) -> Stri
         let names: Vec<&str> = node.actions.iter().map(|a| a.name()).collect();
         let _ = write!(out, " [actions={}]", names.join(","));
     }
+    if !node.commands.is_empty() {
+        let labels: Vec<String> = node
+            .commands
+            .iter()
+            .map(|label| quoted(label).to_string())
+            .collect();
+        let _ = write!(out, " [commands={}]", labels.join(","));
+    }
     out.push('\n');
     out
 }
@@ -225,6 +233,7 @@ pub(super) fn texts_of(node: &Node) -> impl Iterator<Item = &str> {
     ]
     .into_iter()
     .flatten()
+    .chain(&node.commands)
     .map(String::as_str)
 }
 

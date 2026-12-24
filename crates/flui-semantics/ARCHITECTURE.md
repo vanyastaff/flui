@@ -426,6 +426,15 @@ number is refused; on a text-only range every `RangeValue` number is. Either ref
 after the adapter reported the write accepted. Marking the node read-only would hide the write
 that works, which is the worse failure.
 
+**Commands.** What the author offers by `custom_action` and the like is on the wire as `Node::commands`, the
+labels an assistive technology offers them under, and `ActionName::Command` names one of them by its label.
+It takes the route a screen reader's choice takes (`ActionData::CustomAction` with the node's own id), so a
+row that a swipe archives is archived for an agent by the same binding, with no gesture to aim. A gate that
+says no takes the label out of the list, and a label that is not in it is refused as `action_unsupported`
+before any handler runs. Two commands of one label are listed twice and refused by it, since whoever reads
+them cannot tell which is which. No id is on the wire: it says something to one run alone
+(`a_command_is_read_and_done_by_its_label` in `src/agent/tests.rs`; `commands.rs` in the driver's tests).
+
 **Test.** `every_wire_action_routes_to_a_semantics_action` (one row per `ActionName::ALL`) in
 `src/agent/tests.rs`; `every_action_round_trips_through_accesskit` and `platform_requests_decode_to_their_typed_call` in
 `accesskit_translation.rs`; `disclosure_requests_follow_the_expanded_state` in

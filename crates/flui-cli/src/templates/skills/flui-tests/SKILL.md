@@ -56,7 +56,7 @@ The `flui` dev-dependency needs the `testing` feature. Run the tests with `flui 
 ## Acting and checking
 
 - `tap`, `long_press`, `secondary_tap`, `drag`, `fling`, `scroll_into_view`,
-  `scroll_until_visible`, `type_text`, `press_keys`, `set_value`, `semantics_action`.
+  `scroll_until_visible`, `type_text`, `press_keys`, `set_value`, `semantics_action`, `command`.
 - `expect(&find, matcher)` with `exists()`, `gone()`, `count(n)`, `name(..)`, `value(..)`,
   `checked()`, `enabled()`, `disabled()`, `focused()`, `visible()`, `all([..])`, `any([..])`.
 - `rect(&find)` gives an element's bounds in logical pixels, for a layout check.

@@ -73,6 +73,8 @@ pub struct Mix {
     pub type_text: u32,
     /// Keys pressed to whatever holds the focus.
     pub press: u32,
+    /// Commands of an element, done as an assistive technology does them.
+    pub command: u32,
 }
 
 impl Mix {
@@ -85,11 +87,12 @@ impl Mix {
         drag: 0,
         type_text: 0,
         press: 1,
+        command: 0,
     };
 }
 
 impl Default for Mix {
-    /// Taps first, then texts; held presses, double taps and drags now and then.
+    /// Taps first, then texts; held presses, double taps, drags and commands now and then.
     fn default() -> Self {
         Self {
             tap: 20,
@@ -99,6 +102,7 @@ impl Default for Mix {
             drag: 1,
             type_text: 10,
             press: 4,
+            command: 4,
         }
     }
 }
@@ -171,6 +175,9 @@ pub(super) enum Offered {
     Gesture(Gesture),
     /// A drag of one of its elements to another.
     DragToAnother,
+    /// The command at this place among those one of its elements offers: `Archive Alice` of one row and
+    /// `Archive Bob` of the next are one. Off a row what it is called is a part of it.
+    Command { nth: usize, called: Option<String> },
     /// A key chord to whatever holds the focus.
     Press(&'static str),
 }
@@ -189,6 +196,8 @@ pub(super) struct Shown {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct LeftAlone {
     elements: BTreeSet<ElementId>,
+    /// The commands left alone, each with the element that offers it.
+    commands: BTreeSet<(ElementId, String)>,
     /// Whether one of them holds the focus.
     is_focused: bool,
 }
@@ -198,14 +207,29 @@ impl LeftAlone {
         let mut left = Self::default();
         // How deep the one stands that the node read may be within.
         let mut within = None;
+        // The node read and those above it, the root first.
+        let mut above: Vec<&Node> = Vec::new();
         for place in &tree.nodes {
             let node = place.node();
-            within = within
-                .filter(|depth| place.depth() > *depth)
-                .or_else(|| avoid(node).then(|| place.depth()));
+            above.truncate(place.depth());
+            above.push(node);
+            within = within.filter(|depth| place.depth() > *depth);
+            if within.is_none() && avoid(node) {
+                within = Some(place.depth());
+                // A command of a row does what a control in it does, and nothing says which.
+                for holder in &above {
+                    let all = holder.commands.iter().cloned();
+                    left.commands.extend(all.map(|label| (holder.id, label)));
+                }
+            }
             if within.is_some() {
                 left.elements.insert(node.id);
                 left.is_focused |= node.focused;
+            }
+            for label in &node.commands {
+                if within.is_some() || is_avoided_as_shown(label, node.id, avoid) {
+                    left.commands.insert((node.id, label.clone()));
+                }
             }
         }
         left
@@ -213,6 +237,11 @@ impl LeftAlone {
 
     pub(super) fn takes(&self, element: ElementId) -> bool {
         self.elements.contains(&element)
+    }
+
+    /// Whether the command `element` offers under `label` is left alone.
+    pub(super) fn takes_command(&self, element: ElementId, label: &str) -> bool {
+        self.takes(element) || self.commands.contains(&(element, label.to_owned()))
     }
 
     /// Whether `chord` may be pressed: any while the focus is elsewhere, and what moves it on.
@@ -235,6 +264,16 @@ impl LeftAlone {
             .filter(|element| self.takes(*element))
             .collect()
     }
+}
+
+/// Whether `avoid` takes what would show the command `label`: the button or the entry of a menu named by it.
+/// A menu that is closed is in no tree, and its commands are offered all the same.
+fn is_avoided_as_shown(label: &str, element: ElementId, avoid: &dyn Fn(&Node) -> bool) -> bool {
+    [Role::Button, Role::MenuItem].into_iter().any(|role| {
+        let mut shown = Node::new(element, role, role.name());
+        shown.name = Some(label.to_owned());
+        avoid(&shown)
+    })
 }
 
 /// The element something is offered on.
@@ -324,6 +363,13 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Sh
         let shown = bounds(node).is_some_and(|at| window.is_none_or(|window| meet(at, window)));
         if node.disabled || !shown || is_left_alone {
             continue;
+        }
+        for (nth, label) in node.commands.iter().enumerate() {
+            if left_alone.is_none_or(|left| !left.takes_command(node.id, label)) {
+                let called = (!in_row).then(|| without_digits(label));
+                let weight = share(mix.command, node.commands.len());
+                offers.join(on, Offered::Command { nth, called }, weight);
+            }
         }
         if place.depth() == 0 {
             for direction in DIRECTIONS {
@@ -459,7 +505,7 @@ fn is_row(role: Role, parent: Option<&Above>) -> bool {
 fn said(node: &Node) -> impl std::hash::Hash + '_ {
     (
         (node.role.name(), &node.identifier),
-        (&node.name, &node.value, &node.description),
+        (&node.name, &node.value, &node.description, &node.commands),
         (node.disabled, node.expanded, node.selected, node.level),
         node.checked,
     )

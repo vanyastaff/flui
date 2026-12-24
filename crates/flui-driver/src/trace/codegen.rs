@@ -806,6 +806,9 @@ fn gesture(
         _ if method == method::ElementScrollIntoView::NAME && only(&[]) => {
             "scroll_into_view()".to_owned()
         }
+        _ if method == method::ElementPerformAction::NAME && only(&["action", "command"]) => {
+            format!("command({:?})", fields.get("command")?.as_str()?)
+        }
         _ if method == method::ElementTypeText::NAME && only(&["text", "mode"]) => {
             let text = fields.get("text")?.as_str()?;
             let mode = fields.get("mode").cloned().map(serde_json::from_value);

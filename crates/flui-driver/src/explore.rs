@@ -1,6 +1,6 @@
-//! Exploration: a run nobody wrote (ADR-0238 §10). [`Explore`] taps, types, swipes and presses keys on
-//! what it finds in an app until something goes wrong, and answers the shortest list of steps that
-//! makes it go wrong again.
+//! Exploration: a run nobody wrote (ADR-0238 §10). [`Explore`] taps, types, swipes, presses keys and does
+//! commands (what a screen reader is offered on an element) in an app until something goes wrong, and
+//! answers the shortest list of steps that makes it go wrong again.
 //!
 //! ```no_run
 //! # #[cfg(feature = "headless")]
@@ -275,7 +275,8 @@ impl<'a> Explore<'a> {
     /// Leave alone what `avoid` takes, and all within it: a button that signs out, a link out of the app.
     /// No pointer is aimed at it, or lands on it by way of what holds it; nothing is tapped twice, as the
     /// second tap falls on whatever the first brought up; and while it holds the focus no key is pressed
-    /// but `Tab`.
+    /// but `Tab`. No command is done of an element that holds it, nor one that `avoid` takes a button or an
+    /// entry of a menu of that name for.
     ///
     /// It is looked for before every step and at each frame that waits for its element, in what the app shows
     /// then, those that shorten a failure or [replay](Self::replay) one among them: a step that would reach
@@ -824,6 +825,14 @@ fn aim(
     let gesture = match &offer.act {
         Offered::Press(chord) => return Ok(Some(Step::press(*chord))),
         Offered::Gesture(gesture) => gesture.clone(),
+        Offered::Command { nth, .. } => {
+            let mut nodes = run.tree.nodes.iter();
+            let node = nodes.find(|place| place.node().id == element);
+            let Some(label) = node.and_then(|place| place.node().commands.get(*nth)) else {
+                return Ok(None);
+            };
+            Gesture::Command(label.clone())
+        }
         Offered::DragToAnother => {
             let elements = offer.elements.iter().map(|(_, other)| *other);
             let others: Vec<ElementId> = elements.filter(|other| *other != element).collect();

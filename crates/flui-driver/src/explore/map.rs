@@ -655,6 +655,7 @@ mod tests {
             drag: 0,
             type_text: 0,
             press: 0,
+            command: 0,
         };
         screen::read(&Tree::new(Preorder::under(root, below), false), &mix, None)
     }
@@ -687,6 +688,7 @@ mod tests {
             drag: 0,
             type_text: 0,
             press: 0,
+            command: 0,
         };
         let tree = Preorder::under(node(1, Role::Window, "Menu"), [list]);
         screen::read(&Tree::new(tree, false), &mix, None)
@@ -988,6 +990,7 @@ mod tests {
                 drag: 0,
                 type_text: 0,
                 press: 1,
+                command: 0,
             };
             let tree = Preorder::under(node(1, Role::Window), buttons);
             screen::read(&Tree::new(tree, false), &mix, None)
