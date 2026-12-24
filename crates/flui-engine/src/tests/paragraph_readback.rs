@@ -700,7 +700,7 @@ fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
             max_height: None,
         })
         .expect("readback fixture has valid shaping inputs")
-        .to_shaped(None);
+        .to_shaped();
     let paragraph = std::sync::Arc::new(
         flui_painting::testing::paragraph_with_font_ids(&paragraph, 1)
             .expect("fixture font ids fit u64"),
@@ -845,7 +845,7 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
                 max_height: None,
             })
             .expect("readback fixture has valid shaping inputs")
-            .to_shaped(None),
+            .to_shaped(),
         )
     };
     let app = shape("Hamburg", 14.0);
@@ -900,7 +900,7 @@ fn off_scissor_paragraph_skips_atlas_rasterization() {
             max_height: None,
         })
         .expect("readback fixture has valid shaping inputs")
-        .to_shaped(None),
+        .to_shaped(),
     );
     assert!(
         paragraph.ink_bounds().is_some(),

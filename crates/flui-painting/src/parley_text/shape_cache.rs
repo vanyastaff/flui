@@ -1,21 +1,26 @@
-//! Laid-out paragraphs kept by everything they were laid out from, so a
-//! paragraph laid out again shares the finished layout instead of shaping it.
+//! Laid-out paragraphs kept by the text they were shaped from, so that a text laid out
+//! again is not shaped again, whatever its colours, its box and what ends its lines.
 //!
 //! Flutter's text takes a similar shortcut: Skia's `ParagraphImpl::layout`
 //! looks the paragraph's text, placeholders and styles up in its font
 //! collection's `ParagraphCache` (128 entries, least recently used out) and
 //! breaks the shaped runs it finds at the new width. Here an entry is the
 //! shaping already broken into lines and aligned, with its text and span
-//! records, shared through an [`Arc`], so a hit copies no glyph and breaks no
-//! line; the width, the alignment and the line limit are therefore part of the
-//! key, and a paragraph laid out at another width is not found here: the
-//! painter that laid it out keeps the shaping and adds its lines up at the new
-//! width (`shape::widths`), or has Parley break it again (`TextContext::relayout`),
-//! as Skia does. The entry
-//! also keeps the paragraph its first painter built for the display list, which
-//! the later painters share.
+//! records, shared through an [`Arc`], and the paragraph its first painter built for
+//! the display list. The same text in the same box ([`ShapeKey`]) copies no glyph and
+//! breaks no line, and neither does it in any other box its lines fit as they are: a label
+//! at the left of its box is one shaping and one painting in every box it fits.
 //!
-//! A paragraph is kept only the second time it is laid out. Text seen once (a
+//! In a box that ends the lines elsewhere the kept layout is a start ([`Held`]). Its lines
+//! are added up at the new width (`shape::widths`), or a copy of its shaping is broken by
+//! Parley, as Skia breaks the runs it finds; a paragraph of another alignment, line limit,
+//! wrapping or ellipsis takes a copy of the shaping alone. A layout made so is kept beside
+//! the first the second time it is asked for, and shared from then on.
+//!
+//! A colour is in no key: the shaping has none ([`GlyphColors`]), and the painting kept is
+//! in the colours of the first painter, which the later ones in those share.
+//!
+//! A text is kept only the second time it is shaped. Text seen once (a
 //! counter, a clock, a field being typed into, the rows of a long list
 //! scrolled past) costs its hash and one entry in the table of remembered
 //! hashes, and does not push out the paragraphs that come back.
@@ -30,7 +35,7 @@
 //! layouts, paintings and keys hold ([`held_bytes`]); a font registered on the
 //! collection, or a [`reclaim`](crate::TextContext::reclaim), drops them all.
 
-use std::hash::Hasher as _;
+use std::hash::{Hash as _, Hasher as _};
 use std::mem::{size_of, size_of_val};
 use std::num::NonZeroUsize;
 use std::ops::Deref;
@@ -41,8 +46,9 @@ use lru::LruCache;
 use parley::Layout;
 use smallvec::SmallVec;
 
+use super::glyph_colors::GlyphColors;
 use super::line_ends::LineEnds;
-use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
+use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
 use crate::display_list::ShapedParagraph;
 use crate::styling::Color;
 use crate::typography::{TextAlign, TextOverflow, TextStyle};
@@ -63,54 +69,53 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// many short ones.
 const MAX_ENTRY_BYTES: usize = 36 * 1024;
 
-/// How many paragraphs laid out once are remembered by hash, waiting for the
-/// second layout that admits them. A paragraph that comes back after more
-/// than this many others is shaped each time and never kept.
+/// How many texts shaped once, or layouts of a kept text made once, are remembered by
+/// hash, waiting for the second time that keeps them. One that comes back after more
+/// than this many others is made each time and never kept.
 const SEEN: usize = 16 * 1024;
 
-/// What Parley 0.13 keeps per character of a layout's text: a `Character`
+/// What Parley 0.14 keeps per character of a layout's text: a `Character`
 /// (12 bytes), a `ShapedCluster` (24) and a `Glyph` (16), each reserved per
-/// character before shaping. Measured with `size_of` on `parley_engine`
-/// 0.13.0; a Parley upgrade measures them again.
+/// character before shaping. These and the sizes below are the compiler's
+/// (`-Zprint-type-sizes`) for Parley 0.14.0; a Parley upgrade measures them again.
 const CHARACTER_BYTES: usize = 12 + 24 + 16;
 
 /// A glyph past one per character, in a script that shapes a character into
 /// several glyphs.
 const GLYPH_BYTES: usize = 16;
 
-/// What Parley 0.13 keeps per run: its `ShapedRun` (176 bytes), its
-/// `RunData` (about 84) and its `LayoutItem` (24), rounded up for the font
-/// instance and the per-run settings beside them.
+/// What Parley 0.14 keeps per run: its `ShapedRun` (176 bytes) and its
+/// `RunData` (68), rounded up for the font instance and the per-run settings
+/// beside them.
 const RUN_BYTES: usize = 320;
 
-/// What Parley 0.13 keeps per line: its `LineData` (about 112 bytes).
+/// What Parley 0.14 keeps per line: its `LineData`.
 const LINE_BYTES: usize = 112;
 
-/// What Parley 0.13 keeps per run on a line: its `LineItemData` (40 bytes).
-const LINE_ITEM_BYTES: usize = 40;
+/// What Parley 0.14 keeps per run on a line: its `LineItemData`.
+const LINE_ITEM_BYTES: usize = 56;
 
-/// What Parley 0.13 keeps per resolved style: its `Style` (76 bytes) and its
-/// `StyleMetrics`, rounded up.
+/// What Parley 0.14 keeps per resolved style: its `Style` (76 bytes) and its
+/// `StyleMetrics` (36), rounded up.
 const STYLE_BYTES: usize = 128;
 
 /// What shaping a paragraph produced and nothing changes afterwards: the
-/// Parley layout, the text it holds, the span records and the colour each
-/// paint run was shaped with.
+/// Parley layout, the text it holds and the span records. It names no colour
+/// ([`GlyphColors`]).
 #[derive(Clone, Default)]
 pub(super) struct Shaping {
-    pub(super) layout: Layout<SpanBrush>,
+    pub(super) layout: Layout<Unpainted>,
     /// The text the layout holds, shared with every paragraph painted from the
     /// shaping.
     pub(super) text: Arc<str>,
     pub(super) spans: Vec<ShapedSpan>,
-    /// The colour each paint run paints with, by the run's index in its
-    /// glyph runs' [`SpanBrush`], as the spans gave them.
-    pub(super) run_colors: Box<[Option<Color>]>,
     /// The narrowest and widest width of the text: `(min, max)`, with every soft
     /// break taken and with none.
     pub(super) content_widths: (f32, f32),
-    /// Whether a cluster moves the pen back, once a breaking has asked.
-    pub(super) steps_back: Option<bool>,
+    /// Whether some of the text is set closer than its font sets it.
+    pub(super) set_closer: bool,
+    /// Whether a cluster moves the pen back, once something has asked.
+    pub(super) steps_back: OnceLock<bool>,
     /// Whether no span gives the line it is on a box of its own but by the font of its
     /// glyphs, which the layout tells ([`LineEnds::read`]).
     pub(super) one_line_box: bool,
@@ -128,26 +133,39 @@ pub(super) struct Shaping {
     pub(super) overhang: OnceLock<Option<InkBox>>,
 }
 
-/// A shaping the cache keeps, with the paragraph it was first painted as.
-pub(super) struct KeptShaping {
-    shaping: Shaping,
-    /// The paragraph built from the shaping for paint, over the root colour
-    /// it was built for: a later layout with the shaped run colours under that
-    /// root shares it instead of collecting the glyphs again.
-    painted: OnceLock<Painted>,
-}
-
-impl Deref for KeptShaping {
-    type Target = Shaping;
-
-    fn deref(&self) -> &Shaping {
-        &self.shaping
-    }
-}
+/// What the lines of a kept paragraph were first painted as. Every layout of it that
+/// has not moved its lines paints that again, whatever colour it is drawn in, instead
+/// of collecting the glyphs once more.
+#[derive(Default)]
+pub(super) struct SharedPainting(OnceLock<Painted>);
 
 struct Painted {
-    root: Option<Color>,
+    colors: GlyphColors,
     paragraph: Arc<ShapedParagraph>,
+}
+
+impl SharedPainting {
+    /// The painting in `colors`: the one kept where it is in those, and otherwise the one
+    /// `paint` builds, which is kept where none is.
+    pub(super) fn in_colors(
+        &self,
+        colors: &GlyphColors,
+        paint: impl FnOnce() -> ShapedParagraph,
+    ) -> Arc<ShapedParagraph> {
+        if let Some(painted) = self.0.get() {
+            if painted.colors == *colors {
+                return Arc::clone(&painted.paragraph);
+            }
+            return Arc::new(paint());
+        }
+        let paragraph = Arc::new(paint());
+        // One another holder of the lines kept meanwhile stays.
+        let _ = self.0.set(Painted {
+            colors: colors.clone(),
+            paragraph: Arc::clone(&paragraph),
+        });
+        paragraph
+    }
 }
 
 /// A paragraph's shaping: its own, or one it shares with the shape cache.
@@ -162,17 +180,14 @@ struct Painted {
 )]
 pub(super) enum HeldShaping {
     Own(Shaping),
-    Shared(Arc<KeptShaping>),
+    Shared(Arc<Shaping>),
 }
 
 impl HeldShaping {
     /// The shaping, shared from now on: one of its own moves into an `Arc`.
-    pub(super) fn share(&mut self) -> Arc<KeptShaping> {
+    pub(super) fn share(&mut self) -> Arc<Shaping> {
         let kept = match std::mem::replace(self, Self::Own(Shaping::default())) {
-            Self::Own(shaping) => Arc::new(KeptShaping {
-                shaping,
-                painted: OnceLock::new(),
-            }),
+            Self::Own(shaping) => Arc::new(shaping),
             Self::Shared(kept) => kept,
         };
         *self = Self::Shared(Arc::clone(&kept));
@@ -180,8 +195,11 @@ impl HeldShaping {
     }
 
     /// The layout's buffers, when nothing else holds them.
-    pub(super) fn into_unshared(self) -> Option<Layout<SpanBrush>> {
-        self.into_own().map(|shaping| shaping.layout)
+    pub(super) fn into_unshared(self) -> Option<Layout<Unpainted>> {
+        match self {
+            Self::Own(shaping) => Some(shaping.layout),
+            Self::Shared(kept) => Arc::into_inner(kept).map(|shaping| shaping.layout),
+        }
     }
 
     /// The whole shaping: the one it holds when nothing else holds it, and
@@ -190,9 +208,7 @@ impl HeldShaping {
     pub(super) fn into_copy(self) -> Shaping {
         match self {
             Self::Own(shaping) => shaping,
-            Self::Shared(kept) => {
-                Arc::try_unwrap(kept).map_or_else(|kept| kept.shaping.clone(), |kept| kept.shaping)
-            }
+            Self::Shared(kept) => Arc::unwrap_or_clone(kept),
         }
     }
 
@@ -207,41 +223,6 @@ impl HeldShaping {
             Self::Shared(_) => unreachable!("BUG: a shared shaping was just copied"),
         }
     }
-
-    /// The whole shaping, when nothing else holds it.
-    pub(super) fn into_own(self) -> Option<Shaping> {
-        match self {
-            Self::Own(shaping) => Some(shaping),
-            Self::Shared(kept) => Arc::into_inner(kept).map(|kept| kept.shaping),
-        }
-    }
-
-    /// The paragraph a kept shaping was first painted as, when that was under
-    /// `root`; otherwise the one `paint` builds, which a kept shaping not yet
-    /// painted remembers.
-    pub(super) fn painted(
-        &self,
-        root: Option<Color>,
-        paint: impl FnOnce() -> ShapedParagraph,
-    ) -> Arc<ShapedParagraph> {
-        let Self::Shared(kept) = self else {
-            return Arc::new(paint());
-        };
-        if let Some(painted) = kept.painted.get() {
-            if painted.root == root {
-                return Arc::clone(&painted.paragraph);
-            }
-            return Arc::new(paint());
-        }
-        let paragraph = Arc::new(paint());
-        // A painting another holder of the shaping set first stays; this one
-        // is built from the same shaping and root.
-        let _ = kept.painted.set(Painted {
-            root,
-            paragraph: Arc::clone(&paragraph),
-        });
-        paragraph
-    }
 }
 
 impl Deref for HeldShaping {
@@ -250,55 +231,90 @@ impl Deref for HeldShaping {
     fn deref(&self) -> &Shaping {
         match self {
             Self::Own(shaping) => shaping,
-            Self::Shared(kept) => &kept.shaping,
+            Self::Shared(kept) => kept,
         }
     }
 }
 
-/// A paragraph the cache does not hold: what [`ShapeCache::offer`] needs to
-/// keep it once it is laid out. A paragraph kept after a registration that
-/// came while it was shaped carries the generation read before it, and the
-/// next [`find`](ShapeCache::find) drops it with the rest.
-pub(super) struct Miss {
-    hash: u64,
+/// What the cache holds of a paragraph asked for.
+pub(super) enum Held {
+    /// Nothing: its text is to be shaped.
+    Nothing,
+    /// The paragraph.
+    Paragraph(ParagraphLayout),
+    /// Its text with lines ended and placed by the same rules, in another box.
+    InAnotherBox(ParagraphLayout),
+    /// Its text with lines ended or placed by other rules, so that only the shaping is the
+    /// paragraph's.
+    ByOtherRules(ParagraphLayout),
 }
 
-/// A kept paragraph's [`ParagraphSpec`], owned: its spans' lengths and
-/// styles. Their text is the kept shaping's, so it is held once.
+/// Where a paragraph may be kept, by the hash of what it is found by.
+#[derive(Clone, Copy)]
+pub(super) struct Slots {
+    /// Of its text and all it is shaped with: the first layout of a text stays here, so
+    /// that every other box and rule finds the shaping.
+    text: u64,
+    /// Of the whole spec, for each further layout of it.
+    spec: u64,
+}
+
+/// What a kept paragraph is found by: a [`ParagraphSpec`] but for its paint.
 struct ShapeKey {
+    text: TextKey,
+    rules: LineRules,
+    within: BoxSides,
+}
+
+/// What a text is shaped from, owned: its spans' lengths and styles, and what they are
+/// laid over. Their text is the kept shaping's, so it is held once.
+struct TextKey {
     spans: SmallVec<[(usize, Option<TextStyle>); 1]>,
     default_style: Option<TextStyle>,
     font_size: f32,
     font_weight_adjustment: i32,
-    max_width: Option<f32>,
-    min_width: f32,
-    text_align: TextAlign,
     line_height: Option<f32>,
     direction: TextDirection,
-    max_lines: Option<usize>,
-    wrap: bool,
-    overflow: TextOverflow,
-    max_height: Option<f32>,
 }
 
-impl ShapeKey {
-    /// The spec's fields, every one named, so that a field added to
-    /// [`ParagraphSpec`] does not compile until the key holds it.
+/// What ends the lines of a shaped text and places them, beside the box.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct LineRules {
+    text_align: TextAlign,
+    max_lines: Option<usize>,
+    wrap: bool,
+    /// Which ellipsis cuts them, if one does: whatever else becomes of the text past the
+    /// box is the painter's.
+    ellipsis: Option<TextOverflow>,
+}
+
+/// The box a text is laid out in, each side by its bits: a valid one is no NaN, and the
+/// bits tell 0.0 from -0.0 as the layout may.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct BoxSides {
+    max_width: Option<u32>,
+    min_width: u32,
+    max_height: Option<u32>,
+}
+
+impl TextKey {
     fn of(spec: &ParagraphSpec<'_>) -> Self {
         let ParagraphSpec {
             spans,
             default_style,
             font_size,
             font_weight_adjustment,
-            max_width,
-            min_width,
-            text_align,
             line_height,
             direction,
-            max_lines,
-            wrap,
-            overflow,
-            max_height,
+            // [`LineRules`] and [`BoxSides`] read these: every field is named, so that one added
+            // to the spec does not compile until it is found by.
+            text_align: _,
+            max_lines: _,
+            wrap: _,
+            overflow: _,
+            max_width: _,
+            min_width: _,
+            max_height: _,
         } = *spec;
         Self {
             spans: spans
@@ -308,59 +324,66 @@ impl ShapeKey {
             default_style: default_style.cloned(),
             font_size,
             font_weight_adjustment,
-            max_width,
-            min_width,
-            text_align,
             line_height,
             direction,
-            max_lines,
-            wrap,
-            overflow,
-            max_height,
         }
     }
 
-    /// Whether `spec` is the spec the key was made from; `shaped_text` is the
-    /// text of the shaping kept with the key.
+    /// Whether `spec` is shaped from what the key was made from; `shaped_text` is the text
+    /// of the shaping kept with it.
     fn matches(&self, spec: &ParagraphSpec<'_>, shaped_text: &str) -> bool {
-        let ParagraphSpec {
+        let Self {
             spans,
             default_style,
             font_size,
             font_weight_adjustment,
-            max_width,
-            min_width,
-            text_align,
             line_height,
             direction,
-            max_lines,
-            wrap,
-            overflow,
-            max_height,
-        } = *spec;
-        // Sizes by their bits: a validated spec holds no NaN, and the bits
-        // tell 0.0 from -0.0 as the layout may.
-        self.font_size.to_bits() == font_size.to_bits()
-            && self.font_weight_adjustment == font_weight_adjustment
-            && self.max_width.map(f32::to_bits) == max_width.map(f32::to_bits)
-            && self.min_width.to_bits() == min_width.to_bits()
-            && self.text_align == text_align
-            && self.line_height.map(f32::to_bits) == line_height.map(f32::to_bits)
-            && self.direction == direction
-            && self.max_lines == max_lines
-            && self.wrap == wrap
-            && self.overflow == overflow
-            && self.max_height.map(f32::to_bits) == max_height.map(f32::to_bits)
-            && style_matches_for_shape(self.default_style.as_ref(), default_style)
-            && self.spans.len() == spans.len()
-            && self
-                .spans
+        } = self;
+        font_size.to_bits() == spec.font_size.to_bits()
+            && *font_weight_adjustment == spec.font_weight_adjustment
+            && line_height.map(f32::to_bits) == spec.line_height.map(f32::to_bits)
+            && *direction == spec.direction
+            && shapes_alike(default_style.as_ref(), spec.default_style)
+            && spans.len() == spec.spans.len()
+            && spans
                 .iter()
-                .zip(spans)
+                .zip(spec.spans)
                 .all(|((len, style), (text, other))| {
-                    *len == text.len() && style_matches_for_shape(style.as_ref(), other.as_ref())
+                    *len == text.len() && shapes_alike(style.as_ref(), other.as_ref())
                 })
-            && spans_text_is(spans, shaped_text)
+            && spans_text_is(spec.spans, shaped_text)
+    }
+}
+
+impl LineRules {
+    fn of(spec: &ParagraphSpec<'_>) -> Self {
+        Self {
+            text_align: spec.text_align.resolve(spec.direction),
+            max_lines: spec.max_lines,
+            wrap: spec.wrap,
+            ellipsis: spec.overflow.is_ellipsis().then_some(spec.overflow),
+        }
+    }
+}
+
+impl BoxSides {
+    fn of(spec: &ParagraphSpec<'_>) -> Self {
+        Self {
+            max_width: spec.max_width.map(f32::to_bits),
+            min_width: spec.min_width.to_bits(),
+            max_height: spec.max_height.map(f32::to_bits),
+        }
+    }
+}
+
+impl ShapeKey {
+    fn of(spec: &ParagraphSpec<'_>) -> Self {
+        Self {
+            text: TextKey::of(spec),
+            rules: LineRules::of(spec),
+            within: BoxSides::of(spec),
+        }
     }
 }
 
@@ -381,13 +404,12 @@ fn spans_text_is(spans: &[(String, Option<TextStyle>)], text: &str) -> bool {
         .is_some_and(str::is_empty)
 }
 
-/// Compares the style fields hashed by [`hash_text_style`] (layout-affecting
-/// fields plus glyph colour), allowing paint-only differences (`background_color`,
-/// `shadows`, `decoration`) to share a cached shaped layout without thrashing.
-fn style_matches_for_shape(a: Option<&TextStyle>, b: Option<&TextStyle>) -> bool {
-    match (a, b) {
+/// Whether text is shaped the same in both styles, whatever they paint: the fields
+/// [`hash_text_style`] hashes.
+fn shapes_alike(one: Option<&TextStyle>, other: Option<&TextStyle>) -> bool {
+    match (one, other) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.layout_affecting_eq(b) && a.color == b.color,
+        (Some(one), Some(other)) => one.layout_affecting_eq(other),
         _ => false,
     }
 }
@@ -428,7 +450,7 @@ fn key_bytes(spec: &ParagraphSpec<'_>) -> usize {
 }
 
 /// Hashes a canonical `f64` option so `-0.0` and `+0.0` hash identically,
-/// matching `PartialEq` in [`ShapeKey::matches`].
+/// matching `PartialEq` in [`TextKey::matches`].
 fn hash_opt_f64(hasher: &mut rustc_hash::FxHasher, value: Option<f64>) {
     match value {
         Some(v) => {
@@ -440,10 +462,7 @@ fn hash_opt_f64(hasher: &mut rustc_hash::FxHasher, value: Option<f64>) {
     }
 }
 
-/// Hashes all layout-affecting fields of `style` plus glyph `color` into
-/// `hasher` without allocating, keeping identical text rendered with distinct
-/// weights, families, sizes, features, variations, or colours in separate
-/// [`ShapeCache`] slots.
+/// Hashes the fields of `style` text is shaped with into `hasher` without allocating.
 fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>) {
     let Some(style) = style else {
         hasher.write_u8(0);
@@ -451,7 +470,8 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
     };
     hasher.write_u8(1);
     let TextStyle {
-        color,
+        // Painted: [`shapes_alike`] reads none of these either.
+        color: _,
         font_size,
         sizing,
         font_weight,
@@ -463,7 +483,6 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
         font_family_fallback,
         font_features,
         font_variations,
-        // Paint-only fields; excluded from both the hash and `ShapeKey::matches`.
         background_color: _,
         shadows: _,
         decoration: _,
@@ -480,7 +499,7 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
         hasher.write(fallback.as_bytes());
     }
     hash_opt_f64(hasher, *font_size);
-    std::hash::Hash::hash(sizing, hasher);
+    sizing.hash(hasher);
     hasher.write_u16(font_weight.map_or(u16::MAX, crate::typography::FontWeight::value));
     hasher.write_u8(font_style.map_or(u8::MAX, |s| s as u8));
     hash_opt_f64(hasher, *letter_spacing);
@@ -501,47 +520,40 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
         };
         hasher.write_u64(canonical.to_bits());
     }
-    if let Some(color) = color {
-        hasher.write_u8(1);
-        std::hash::Hash::hash(color, hasher);
-    } else {
-        hasher.write_u8(0);
-    }
 }
 
-/// A hash of the spec's text, sizes, alignment, direction, and layout styles.
-/// [`ShapeKey::matches`] verifies equality on the same fields on lookup.
-fn spec_hash(spec: &ParagraphSpec<'_>) -> u64 {
-    let mut hasher = rustc_hash::FxHasher::default();
-    hasher.write_usize(spec.spans.len());
-    for (text, style) in spec.spans {
-        hasher.write_usize(text.len());
-        hasher.write(text.as_bytes());
-        hash_text_style(&mut hasher, style.as_ref());
+impl Slots {
+    fn of(spec: &ParagraphSpec<'_>) -> Self {
+        let mut hasher = rustc_hash::FxHasher::default();
+        hasher.write_usize(spec.spans.len());
+        for (text, style) in spec.spans {
+            hasher.write_usize(text.len());
+            hasher.write(text.as_bytes());
+            hash_text_style(&mut hasher, style.as_ref());
+        }
+        hash_text_style(&mut hasher, spec.default_style);
+        hasher.write_u32(spec.font_size.to_bits());
+        hasher.write_i32(spec.font_weight_adjustment);
+        hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
+        hasher.write_u8(spec.direction as u8);
+        let text = hasher.finish();
+        LineRules::of(spec).hash(&mut hasher);
+        BoxSides::of(spec).hash(&mut hasher);
+        Self {
+            text,
+            spec: hasher.finish(),
+        }
     }
-    hash_text_style(&mut hasher, spec.default_style);
-    hasher.write_u32(spec.font_size.to_bits());
-    hasher.write_i32(spec.font_weight_adjustment);
-    hasher.write_u32(spec.max_width.map_or(u32::MAX, f32::to_bits));
-    hasher.write_u32(spec.min_width.to_bits());
-    hasher.write_u8(spec.text_align as u8);
-    hasher.write_u8(spec.direction as u8);
-    hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
-    hasher.write_usize(spec.max_lines.unwrap_or(usize::MAX));
-    hasher.write_u8(u8::from(spec.wrap));
-    hasher.write_u8(spec.overflow as u8);
-    hasher.write_u32(spec.max_height.map_or(u32::MAX, f32::to_bits));
-    hasher.finish()
 }
 
 /// An estimate of the bytes `paragraph`'s layout holds, from what Parley's
 /// public API counts (characters, glyphs, runs, lines) and the record sizes
-/// of Parley 0.13, with the text and span records the paragraph holds beside
+/// of Parley 0.14, with the text and span records the paragraph holds beside
 /// it, and, made after it is kept, the table of its line ends and the
 /// [`ShapedParagraph`] of its painting. Lengths, not capacities: a buffer may
 /// hold up to twice its length.
 fn held_bytes(paragraph: &ParagraphLayout) -> usize {
-    let layout: &Layout<SpanBrush> = &paragraph.shaping.layout;
+    let layout: &Layout<Unpainted> = &paragraph.shaping.layout;
     let characters = paragraph.shaping.text.chars().count();
     let mut glyphs = 0;
     // A run that spans lines counts once per line it is on, as its line item
@@ -556,7 +568,7 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
                 .sum::<usize>();
         }
     }
-    size_of::<Layout<SpanBrush>>()
+    size_of::<Layout<Unpainted>>()
         + characters * CHARACTER_BYTES
         + glyphs.saturating_sub(characters) * GLYPH_BYTES
         + line_runs * (RUN_BYTES + LINE_ITEM_BYTES)
@@ -565,7 +577,6 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
         + size_of::<ParagraphLayout>()
         + paragraph.shaping.text.len()
         + size_of_val(paragraph.shaping.spans.as_slice())
-        + size_of_val(&*paragraph.shaping.run_colors)
         + LineEnds::bytes_for(&paragraph.shaping.text, paragraph.cutting.is_some())
         + paragraph
             .cutting
@@ -576,15 +587,19 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
 
 /// What the [`ShapedParagraph`] a kept paragraph is painted as holds: a
 /// glyph per glyph and a run record per line run of its kept lines, the
-/// text, a description per span and a face.
+/// text, a description per span and a face. A line run is painted in pieces
+/// where its spans differ in colour, which the paragraph does not know: at
+/// most one more for each span after the first.
 fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -> usize {
-    use crate::display_list::{FontFace, ShapedGlyph, SpanDescription};
-    size_of::<ShapedParagraph>()
-        + 2 * size_of::<usize>()
+    use crate::display_list::{FontFace, RunData, ShapedGlyph, SpanDescription};
+    let spans = paragraph.shaping.spans.len();
+    size_of::<SharedPainting>()
+        + size_of::<ShapedParagraph>()
+        + 4 * size_of::<usize>()
         + glyphs * size_of::<ShapedGlyph>()
-        + line_runs * size_of::<crate::display_list::RunData>()
+        + (line_runs + spans.saturating_sub(1)) * size_of::<RunData>()
         + paragraph.shaping.text.len()
-        + paragraph.shaping.spans.len() * size_of::<SpanDescription>()
+        + spans * (size_of::<SpanDescription>() + size_of::<Option<Color>>())
         + size_of::<FontFace>()
 }
 
@@ -596,19 +611,27 @@ struct Entry {
     bytes: usize,
 }
 
+impl Entry {
+    /// Whether it is a layout of the text of `spec`, shaped as `spec` says.
+    fn holds_text(&self, spec: &ParagraphSpec<'_>) -> bool {
+        self.key.text.matches(spec, &self.paragraph.shaping.text)
+    }
+}
+
 /// The laid-out paragraphs of one [`TextContext`](crate::TextContext), valid
 /// for one generation of its font collection.
 ///
-/// Both tables are keyed by [`spec_hash`] under the `lru` crate's randomly
+/// Both tables are keyed by [`Slots`] under the `lru` crate's randomly
 /// seeded hasher, so text an application shows cannot choose colliding
-/// buckets. Two specs of one hash share a slot: the later one replaces the
-/// earlier, which costs a shaping and nothing else.
+/// buckets. A text whose hash a kept one has is kept by its whole spec, so it is found in
+/// the box it was laid out in alone; two specs of one hash replace each other. Either costs
+/// a shaping and nothing else, since a found entry is compared with the spec.
 pub(crate) struct ShapeCache {
     /// The collection generation the entries were shaped at.
     generation: u64,
     entries: LruCache<u64, Entry>,
     bytes: usize,
-    /// Hashes of paragraphs laid out once and not kept, the least recently
+    /// Hashes of texts shaped once and of layouts made once and not kept, the least recently
     /// seen forgotten first, each with whether it is still remembered. Grown
     /// as hashes come, so a context that lays out a few paragraphs holds room
     /// for a few; its capacity is the bound, so at the bound a new hash takes
@@ -651,43 +674,68 @@ impl Default for ShapeCache {
 }
 
 impl ShapeCache {
-    /// The paragraph `spec` names, laid out at `generation`;
-    /// or what [`offer`](Self::offer) needs to keep it once it is laid out.
+    /// What is held of the paragraph `spec` names, laid out at `generation`, and the slots
+    /// [`offer`](Self::offer) may keep it in once it is laid out.
+    ///
     /// A generation other than the entries' drops them all first: a face
-    /// registered since may shape the same text differently.
-    pub(super) fn find(
-        &mut self,
-        generation: u64,
-        spec: &ParagraphSpec<'_>,
-    ) -> Result<ParagraphLayout, Miss> {
+    /// registered since may shape the same text differently. A paragraph kept after a
+    /// registration that came while it was shaped carries the generation read before it,
+    /// and the next call drops it with the rest.
+    pub(super) fn find(&mut self, generation: u64, spec: &ParagraphSpec<'_>) -> (Slots, Held) {
         self.retire_older_than(generation);
-        let hash = spec_hash(spec);
-        let miss = Miss { hash };
-        match self.entries.get_mut(&hash) {
-            Some(entry) if entry.key.matches(spec, &entry.paragraph.shaping.text) => {
-                Ok(entry.paragraph.share())
-            }
-            _ => Err(miss),
-        }
+        let slots = Slots::of(spec);
+        (slots, self.held(slots, spec))
     }
 
-    /// Offers `paragraph`, just laid out from `spec` and validated, after
-    /// `miss`. It is kept on its second layout, within the bounds, evicting
-    /// the least recently used; its layout is then shared with the cache. An
-    /// evicted layout nothing else holds becomes `spare` when there is none.
+    fn held(&mut self, slots: Slots, spec: &ParagraphSpec<'_>) -> Held {
+        let (rules, within) = (LineRules::of(spec), BoxSides::of(spec));
+        // Most texts are laid out one way, and are kept as their text alone.
+        let near = match self.entries.get_mut(&slots.text) {
+            Some(entry) if entry.holds_text(spec) => {
+                let kept = entry.paragraph.share();
+                if entry.key.rules != rules {
+                    Held::ByOtherRules(kept)
+                } else if entry.key.within != within {
+                    Held::InAnotherBox(kept)
+                } else {
+                    return Held::Paragraph(kept);
+                }
+            }
+            _ => Held::Nothing,
+        };
+        if let Some(entry) = self.entries.get_mut(&slots.spec)
+            && entry.key.rules == rules
+            && entry.key.within == within
+            && entry.holds_text(spec)
+        {
+            let paragraph = entry.paragraph.share();
+            self.keep_text_longest(slots);
+            return Held::Paragraph(paragraph);
+        }
+        near
+    }
+
+    /// Offers `paragraph`, just laid out from `spec` and validated, for one of `slots`:
+    /// `shaped` where its text was shaped for it. A text is kept the second time it is
+    /// shaped, and a further layout of a kept one the second time it is laid out so,
+    /// within the bounds, evicting the least recently used; the paragraph's layout is
+    /// then shared with the cache. An evicted layout nothing else holds becomes `spare`
+    /// when there is none.
     pub(super) fn offer(
         &mut self,
-        miss: Miss,
+        slots: Slots,
         spec: &ParagraphSpec<'_>,
+        shaped: bool,
         paragraph: &mut ParagraphLayout,
-        spare: &mut Option<Layout<SpanBrush>>,
+        spare: &mut Option<Layout<Unpainted>>,
     ) {
         if self.bounds.entries == 0 || self.bounds.seen == 0 {
             return;
         }
-        if !self.remember(miss.hash) {
+        if !self.remember(if shaped { slots.text } else { slots.spec }) {
             return;
         }
+        paragraph.stand();
         let paragraph_bytes = held_bytes(paragraph);
         let entry_cap = MAX_ENTRY_BYTES.min(self.bounds.bytes);
         if paragraph_bytes > entry_cap {
@@ -698,7 +746,9 @@ impl ShapeCache {
             return;
         }
         let key = ShapeKey::of(spec);
-        if let Some(replaced) = self.entries.pop(&miss.hash) {
+        let paragraph = paragraph.share();
+        // `held` found nothing for this spec, so what stands in its slot is another's of its hash.
+        if let Some(replaced) = self.entries.pop(&slots.spec) {
             self.release(replaced, spare);
         }
         while self.entries.len() >= self.bounds.entries
@@ -709,15 +759,29 @@ impl ShapeCache {
             };
             self.release(oldest, spare);
         }
+        // Read after the room is made: where that took the text's own entry, this layout is
+        // the one its others are found by.
+        let slot = if self.entries.contains(&slots.text) {
+            slots.spec
+        } else {
+            slots.text
+        };
         self.bytes += bytes;
         self.entries.put(
-            miss.hash,
+            slot,
             Entry {
                 key,
-                paragraph: paragraph.share(),
+                paragraph,
                 bytes,
             },
         );
+        self.keep_text_longest(slots);
+    }
+
+    /// Has the text's own entry leave after every other layout of it: they are looked for by
+    /// it, and the text is shaped again without it.
+    fn keep_text_longest(&mut self, slots: Slots) {
+        self.entries.promote(&slots.text);
     }
 
     /// Whether `hash` was seen since it was last forgotten, forgetting it if
@@ -763,7 +827,7 @@ impl ShapeCache {
 
     /// Takes `entry`'s bytes off the count; its layout becomes `spare` when
     /// there is none and nothing else holds it.
-    fn release(&mut self, entry: Entry, spare: &mut Option<Layout<SpanBrush>>) {
+    fn release(&mut self, entry: Entry, spare: &mut Option<Layout<Unpainted>>) {
         self.bytes -= entry.bytes;
         if spare.is_none() {
             *spare = entry.paragraph.shaping.into_unshared();
@@ -775,7 +839,7 @@ impl ShapeCache {
 mod tests {
     use flui_foundation::TextDirection;
 
-    use super::{ParagraphSpec, ShapeCache, ShapeCacheBounds, ShapeKey, key_bytes};
+    use super::{ParagraphSpec, ShapeCache, ShapeCacheBounds, ShapeKey, TextKey, key_bytes};
     use crate::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
 
     fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
@@ -808,7 +872,7 @@ mod tests {
     #[test]
     fn a_key_reads_its_text_from_the_shaping_that_holds_it() {
         let kept = spans(&["Some ", "words"]);
-        let key = ShapeKey::of(&spec(&kept));
+        let key = TextKey::of(&spec(&kept));
         let one = spans(&["Some words"]);
         assert_eq!(
             key_bytes(&spec(&one)),
@@ -907,7 +971,7 @@ mod tests {
     #[test]
     fn a_key_matches_only_its_own_spans() {
         let kept = spans(&["Some ", "words"]);
-        let key = ShapeKey::of(&spec(&kept));
+        let key = TextKey::of(&spec(&kept));
         let bold = TextStyle {
             font_weight: Some(FontWeight::W700),
             ..TextStyle::default()

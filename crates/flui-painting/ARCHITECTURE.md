@@ -204,25 +204,31 @@ style's family is resolved by one rule (decision 8).
 
 Beneath the painters' caches the context keeps laid-out paragraphs
 (`parley_text/shape_cache.rs`), as Skia's `ParagraphCache` does beneath
-Flutter's: a spec laid out a second time is kept, keyed by every field of its
-`ParagraphSpec`, and a later layout of the same spec shares its shaping (the
-layout, its text, span records and run colours) through an `Arc`, with no
-shaping, no line breaking and no copy. The first painting of a kept shaping is
-kept with it, so a later painter of the paragraph paints that
-`ShapedParagraph` instead of collecting its glyphs again; a painter that
-recolours its runs builds its own. A paragraph lays out into a shaping of its
-own and moves into an `Arc` only when it is kept, and a spec seen once is
-remembered by its hash alone (16 384 hashes, the least recently seen
-forgotten first), so a counter or the rows of a scrolled list hold no
-paragraph for the cache. It holds at most 16 384 paragraphs and an estimate of
+Flutter's. A text is found by what shapes it: its characters, the sizes, fonts and
+spacing of its spans, the direction. A later layout of it in the same box, or of
+left-aligned text in any box its lines fit as they stand, shares the shaping (the
+layout, its text and span records) through an `Arc`, with no shaping, no line
+breaking and no copy. In a box that ends the lines elsewhere, or under another
+alignment, line limit, wrapping or ellipsis, its lines are found anew from that
+shaping and nothing is shaped. A colour is in no shaping: the painter holds the
+colours of its spans' glyphs beside it (`GlyphColors`). The first painting of a kept
+shaping is kept with it and the colours it is in, so a later painter in those paints
+that `ShapedParagraph` instead of collecting its glyphs again, and one in others
+builds its own. A paragraph lays out into a shaping of its own and moves into an
+`Arc` only when it is kept: a text the second time it is shaped, a further layout of
+a kept text the second time it is asked for. Until then it is remembered by its hash
+alone (16 384 hashes, the least recently seen forgotten first), so a counter, the rows
+of a scrolled list or a text dragged through a hundred widths hold no paragraph for
+the cache. It holds at most 16 384 paragraphs and an estimate of
 32 MiB of their buffers and paintings, least recently used out, found by hash
 in constant time: the labels of a page of a few thousand rows, where Skia's
 128 entries hold a screen, so a page shown again shares every shaping of its
-last visit. A kept paragraph whose page is mounted is the `Arc` its painter
+last visit. The layout a text is found by leaves after its others, since they would be
+shaped again without it. A kept paragraph whose page is mounted is the `Arc` its painter
 holds, counted against the bound and held once. A registration (the
 collection's generation) and `reclaim` drop it.
-`shape_cache_contract` holds the key, the admission, the shared painting and
-both resets.
+`shape_cache_contract` holds what a text is found by, the admission, the shared painting,
+that a kept text lays out what one shaped for its box does, and both resets.
 
 A paragraph laid out at another width keeps its shaping. Its lines are added up (ADR-0491): Parley breaks them
 at the first width that moves them, the
@@ -285,12 +291,11 @@ out of the shape cache, where a long text would push out what labels share.
 `TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
 with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
 the engine rasterises those runs and shapes nothing. The root colour rides on
-the command; a span's own colour is carried by its runs. A glyph run's brush is
-the index of its paint run (adjacent non-empty spans of one colour), whose
-colour the layout keeps beside the runs: a root recolour keeps the very `Arc`,
-a span recolour builds a new paragraph from the cached layout without shaping,
-and only a recolour that gives one paint run's spans different colours lays
-out again (ADR-0065, amended 2026-11-03). `describe_spans` prints the colour a
+the command; a span's own colour is carried by its runs. The layout names no colour:
+the painter keeps each span's beside it, so a root recolour keeps the very `Arc`
+(unless it takes the colour of a span, or leaves one behind), a span recolour builds a
+new paragraph from the measured layout, and no recolour shapes or breaks a line
+(ADR-0065). `describe_spans` prints the colour a
 span paints with. `TextStyle::layout_affecting_eq` and
 `TextSpan::layout_affecting_eq` destructure every field with no `..`, so a new
 field is classified as shaping or not before it compiles;
@@ -1542,7 +1547,7 @@ order. `a_last_kept_soft_line_retains_native_justification` pins the policy that
 truncation without ellipsis does not turn a kept soft line into a hard or final
 line of the original paragraph.
 
-The dependency adapter confines Parley 0.13's public but doc-hidden line-width
+The dependency adapter confines Parley 0.14's public but doc-hidden line-width
 escape hatch. Upstream describes the separate alignment-width use while warning
 that the escape hatch has not been carefully evaluated; the behavioral controls
 pin the contract on which FLUI relies. This adds a line-break pass and makes no

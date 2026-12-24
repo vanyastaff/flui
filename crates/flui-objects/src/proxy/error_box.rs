@@ -153,7 +153,7 @@ impl RenderBox for RenderErrorBox {
                 overflow: flui_painting::typography::TextOverflow::Visible,
                 max_height: None,
             })?;
-            Some(Arc::new(paragraph.to_shaped(Some(DEBUG_TEXT))))
+            Some(Arc::new(paragraph.to_shaped()))
         } else {
             None
         };

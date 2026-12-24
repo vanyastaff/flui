@@ -20,6 +20,8 @@ use proptest::prelude::{ProptestConfig, any};
 use proptest::sample::select;
 use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
+use crate::text_rewrap::keeping_nothing;
+
 /// Everything a layout is made from.
 #[derive(Clone, Debug)]
 struct Setting {
@@ -467,7 +469,7 @@ pub(crate) fn a_long_text_answers_as_one_paragraph_does() {
     let cut = std::cell::Cell::new(0);
     let run = runner(300).run(&(pieces(140), settings()), |(text, setting)| {
         let text = lettered(&text);
-        let mut contexts = (TextContext::new(&fonts), TextContext::new(&fonts));
+        let mut contexts = (keeping_nothing(&fonts), TextContext::new(&fonts));
         let one = as_one(&text, &setting, &mut contexts.0);
         let mut blocks = in_blocks(&text, &setting);
         lay_out(&mut blocks, &mut contexts.1, setting.widths);
@@ -519,7 +521,7 @@ pub(crate) fn an_edited_text_is_the_text_laid_out_afresh() {
         &(pieces(140), settings(), vec(edit, 1..10)),
         |(text, mut setting, edits)| {
             let mut text = lettered(&text);
-            let mut contexts = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let mut contexts = (keeping_nothing(&fonts), TextContext::new(&fonts));
             let mut blocks = in_blocks(&text, &setting);
             lay_out(&mut blocks, &mut contexts.1, setting.widths);
             for (from, gone, with, laid_out, widths) in edits {
@@ -713,7 +715,7 @@ pub(crate) fn an_edit_at_an_end_or_a_cut_is_laid_out_afresh() {
         ),
     ];
     let fonts = FontCollection::new();
-    let mut contexts = (TextContext::new(&fonts), TextContext::new(&fonts));
+    let mut contexts = (TextContext::new(&fonts), keeping_nothing(&fonts));
     let setting = Setting::plain(300.0);
     for (name, texts) in chains {
         let mut blocks = in_blocks(&texts[0], &setting);

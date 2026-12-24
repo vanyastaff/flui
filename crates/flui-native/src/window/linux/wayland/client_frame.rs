@@ -1597,7 +1597,7 @@ pub(crate) mod title {
             let height = device_extent(metrics.height, ratio)?;
             let bytes = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
             let mut coverage = vec![0_u8; bytes];
-            let shaped = layout.to_shaped(None);
+            let shaped = layout.to_shaped();
             for run in shaped.runs() {
                 let Ok(key) = self.rasterizer.fonts_mut().prepare_run(&run) else {
                     continue;

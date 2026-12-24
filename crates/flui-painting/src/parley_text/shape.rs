@@ -11,8 +11,9 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 use super::caret::PlacedLine;
-use super::line_ends::{LineEnds, Lines, lines_reach};
-use super::shape_cache::{HeldShaping, Shaping};
+use super::glyph_colors::GlyphColors;
+use super::line_ends::{Lines, lines_reach};
+use super::shape_cache::{Held, HeldShaping, Shaping, SharedPainting};
 use super::stable_widths::{StableWidths, break_lines, steps_back};
 use crate::display_list::ShapedParagraph;
 use crate::display_list::{GenericFamily as Generic, ShapedFamily, SpanDescription};
@@ -33,7 +34,7 @@ use parley::{Alignment, AlignmentOptions, BaseDirection, Layout, Run};
 use smallvec::SmallVec;
 
 use crate::text_layout::font_resolve::{Family, resolve_families};
-use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult, paint_color};
+use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult};
 
 mod cutting;
 mod display;
@@ -132,9 +133,12 @@ impl ParagraphSpec<'_> {
 /// width its size comes from sums over it, and its lines are placed once one of the
 /// others reads where they stand (ADR-0491).
 pub struct ParagraphLayout {
-    /// The layout, its text, its spans and their run colours, which a kept
+    /// The layout, its text and its spans, which a kept
     /// paragraph shares with the shape cache.
     pub(super) shaping: HeldShaping,
+    /// What its lines were painted as, which every layout that shares them paints again;
+    /// `None` where none does.
+    painting: Option<Arc<SharedPainting>>,
     pub(super) lines: KeptLines,
     alignment_width: f32,
     /// How the box's width places the lines; `None` where it places none, as in
@@ -157,10 +161,6 @@ pub struct ParagraphLayout {
     /// The kept lines by run and grapheme, for `TextPainter::line_layouts`;
     /// built on the first query.
     pub(super) line_layouts: OnceLock<Box<[crate::typography::TextLineLayout]>>,
-    /// The colour each paint run paints with when a recolour replaced the
-    /// shaped ones ([`Shaping::run_colors`]): a colour is not shaped, so
-    /// [`recolor`](Self::recolor) gives the runs new ones beside the layout.
-    recolored: Option<Box<[Option<Color>]>>,
     /// The widths that break the lines it has now.
     stable_widths: StableWidths,
     /// The lines, where they were counted and the shaping's layout has others.
@@ -187,14 +187,11 @@ pub(super) struct ShapedSpan {
     weight: f32,
     italic: bool,
     size: Option<f32>,
-    /// The paint run it paints in; `None` for an empty span, which paints
-    /// nothing.
-    paint_run: Option<usize>,
 }
 
 impl ShapedSpan {
     /// What [`ShapedParagraph::describe_spans`] prints for this span, with
-    /// `color` where its run paints in another colour than the paragraph
+    /// `color` where it paints in another colour than the paragraph
     /// command's.
     fn description(&self, color: Option<Color>) -> SpanDescription {
         SpanDescription {
@@ -235,7 +232,7 @@ impl KeptLines {
     /// The first `count` lines of `layout`, the last of them cut as `cuts` says, which reach
     /// `reach`; a paragraph without a line stands `line_height` tall.
     fn of(
-        layout: &Layout<SpanBrush>,
+        layout: &Layout<Unpainted>,
         count: usize,
         cuts: &[CutLine],
         reach: f32,
@@ -291,7 +288,7 @@ impl KeptLines {
     /// The lines once `layout` is justified: a line's metrics say how wide its
     /// text is, and its clusters how wide it is set. The ones cut as `cuts` says end at
     /// hard breaks, and are not stretched.
-    fn justified(self, layout: &Layout<SpanBrush>, cuts: &[CutLine]) -> Self {
+    fn justified(self, layout: &Layout<Unpainted>, cuts: &[CutLine]) -> Self {
         let set = layout
             .lines()
             .take(self.count - cuts.len())
@@ -375,6 +372,7 @@ impl ParagraphLayout {
                 ..KeptLines::of(layout, count, &[], self.lines.reach, self.lines.line_height)
             }
         };
+        self.painting = None;
         self.placed = OnceLock::new();
         self.line_layouts = OnceLock::new();
         true
@@ -409,7 +407,7 @@ impl ParagraphLayout {
                 .is_some_and(str::is_empty)
     }
 
-    pub(super) fn visible_line_width(line: &parley::layout::Line<'_, SpanBrush>) -> f32 {
+    pub(super) fn visible_line_width(line: &parley::layout::Line<'_, Unpainted>) -> f32 {
         let advance: f32 = line
             .runs()
             .map(|run| run.clusters().map(|cluster| cluster.advance()).sum::<f32>())
@@ -441,43 +439,33 @@ impl ParagraphLayout {
     /// as wide unless the lines sit at the left of the box whatever its width:
     /// then it is as wide as they are ([`ShapedParagraph::size`]).
     ///
-    /// `root` is the colour the paragraph command paints with; a run whose
-    /// span colour equals it carries none of its own, so a root-only recolour
-    /// repaints without reshaping.
+    /// Every glyph takes the colour the paragraph is drawn in: the shaping has none.
     ///
     /// Lines use Parley's alignment in the allocated paragraph box. These
     /// same offsets and cluster advances are used by the caret queries.
     #[must_use]
-    pub fn to_shaped(&self, root: Option<Color>) -> ShapedParagraph {
-        self.shaped_with(root, self.run_colors(), None)
+    pub fn to_shaped(&self) -> ShapedParagraph {
+        self.shaped_with(&GlyphColors::default(), None)
     }
 
-    /// [`to_shaped`](Self::to_shaped), shared: a kept paragraph with the run
-    /// colours it was shaped with is built once per root colour and handed
-    /// to every layout of it.
-    pub(crate) fn painted(&self, root: Option<Color>) -> Arc<ShapedParagraph> {
-        let recut = self.cutting.as_ref().is_some_and(|cutting| cutting.recut);
-        if self.recolored.is_some() || self.counted.is_some() || recut {
-            return Arc::new(self.to_shaped(root));
+    /// [`to_shaped`](Self::to_shaped) with the spans' glyphs in `colors`, shared: a kept
+    /// paragraph is built once for the colours it is first painted in and handed to every
+    /// layout of it that paints alike.
+    pub(crate) fn painted(&self, colors: &GlyphColors) -> Arc<ShapedParagraph> {
+        let paint = || self.shaped_with(colors, None);
+        match &self.painting {
+            Some(shared) => shared.in_colors(colors, paint),
+            None => Arc::new(paint()),
         }
-        self.shaping.painted(root, || self.to_shaped(root))
-    }
-
-    /// The colour each paint run paints with: a recolour's, else the shaped
-    /// ones.
-    pub(super) fn run_colors(&self) -> &[Option<Color>] {
-        self.recolored
-            .as_deref()
-            .unwrap_or(&self.shaping.run_colors)
     }
 
     /// The glyphs of the paragraph spans `casts` names, as the shadow they
-    /// cast draws them (ADR-0309 §3): every run colour cleared. A glyph
+    /// cast draws them (ADR-0309 §3): in one colour. A glyph
     /// belongs to the span its cluster starts in, so spans that share a
     /// Parley run (they differ only in paint) still cast apart. `None` when
     /// no kept glyph is cast.
     pub(crate) fn silhouette(&self, casts: &dyn Fn(usize) -> bool) -> Option<ShapedParagraph> {
-        let paragraph = self.shaped_with(None, &[], Some(casts));
+        let paragraph = self.shaped_with(&GlyphColors::default(), Some(casts));
         (!paragraph.glyphs.is_empty()).then_some(paragraph)
     }
 
@@ -584,23 +572,13 @@ impl ParagraphLayout {
                     Shows::Cluster(cluster) => {
                         let text = cluster.text_range();
                         let span = ends.at(text.start).filter(|_| text.start < trailing);
-                        let site =
-                            span.and_then(|span| {
-                                Some(ClusterSite {
-                                    span,
-                                    text,
-                                    glyph: self.shaping.spans.get(span)?.paint_run.and_then(
-                                        |run| self.run_colors().get(run).copied().flatten(),
-                                    ),
-                                })
-                            });
+                        let site = span.map(|span| ClusterSite { span, text });
                         (site, Some(cluster.run()))
                     }
                     Shows::Ellipsis(hidden) => {
                         let site = ClusterSite {
                             span: self.ellipsis_span(),
                             text: hidden.clone(),
-                            glyph: None,
                         };
                         (Some(site), self.ellipsis_run())
                     }
@@ -641,7 +619,7 @@ impl ParagraphLayout {
     }
 
     /// The run the ellipsis is set in.
-    fn ellipsis_run(&self) -> Option<Run<'_, SpanBrush>> {
+    fn ellipsis_run(&self) -> Option<Run<'_, Unpainted>> {
         let cutting = self.cutting.as_deref()?;
         cutting.ellipsis.layout.get(0)?.runs().next()
     }
@@ -659,51 +637,13 @@ impl ParagraphLayout {
         line.start + kept.len()
     }
 
-    /// The paint runs' colours when the paragraph's spans, in the order it
-    /// was shaped from, paint `colors`, or `None` when they do not fit this
-    /// layout: a different number of spans, or two spans that share a paint
-    /// run given different colours, which only a new layout can split.
-    fn recolored_runs(&self, colors: &[Option<Color>]) -> Option<Box<[Option<Color>]>> {
-        if colors.len() != self.shaping.spans.len() {
-            return None;
-        }
-        let mut runs: Vec<Option<Option<Color>>> = vec![None; self.run_colors().len()];
-        for (span, color) in self.shaping.spans.iter().zip(colors) {
-            let Some(run) = span.paint_run else {
-                continue;
-            };
-            let slot = runs.get_mut(run)?;
-            match slot {
-                Some(set) if *set != *color => return None,
-                Some(_) => {}
-                None => *slot = Some(*color),
-            }
-        }
-        runs.into_iter()
-            .collect::<Option<Vec<Option<Color>>>>()
-            .map(Vec::into_boxed_slice)
-    }
-
-    /// Gives the paragraph's spans the colours `colors` (one per span it
-    /// was shaped from, as [`span_paint_color`] resolves them) without
-    /// shaping: what [`painted`](Self::painted) builds from now on paints with
-    /// them. `false`, and the layout unchanged, when the colours do not fit its
-    /// paint runs ([`recolored_runs`](Self::recolored_runs)).
-    pub(crate) fn recolor(&mut self, colors: &[Option<Color>]) -> bool {
-        let Some(runs) = self.recolored_runs(colors) else {
-            return false;
-        };
-        // The shaped colours need no copy beside them.
-        self.recolored = (*runs != *self.shaping.run_colors).then_some(runs);
-        true
-    }
-
     /// A copy of this paragraph that shares its shaping, which is shared from
-    /// now on (the context's shape cache keeps one). A recolour is copied;
+    /// now on (the context's shape cache keeps one):
     /// the caret and line queries are built again on the copy's first use.
     pub(super) fn share(&mut self) -> Self {
         Self {
             shaping: HeldShaping::Shared(self.shaping.share()),
+            painting: Some(Arc::clone(self.painting.get_or_insert_default())),
             lines: self.lines,
             alignment_width: self.alignment_width,
             alignment: self.alignment,
@@ -714,7 +654,6 @@ impl ParagraphLayout {
             kept_text: self.kept_text,
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),
-            recolored: self.recolored.clone(),
             stable_widths: self.stable_widths,
             counted: None,
             read: OnceLock::new(),
@@ -754,9 +693,6 @@ pub(crate) struct ClusterSite {
     pub(crate) span: usize,
     /// The text it is, or stands for.
     pub(crate) text: std::ops::Range<usize>,
-    /// The colour the cluster's glyphs paint in; `None` paints the
-    /// paragraph's root colour.
-    pub(crate) glyph: Option<Color>,
 }
 
 impl ClusterSite {
@@ -937,7 +873,7 @@ fn trim_hard_breaks(text: &str, end: usize) -> usize {
 
 /// The alignment that places `spec`'s lines by the width of its box, or `None`
 /// when that width places none of them, whatever it is.
-fn placing_alignment(layout: &Layout<SpanBrush>, spec: &ParagraphSpec<'_>) -> Option<Alignment> {
+fn placing_alignment(layout: &Layout<Unpainted>, spec: &ParagraphSpec<'_>) -> Option<Alignment> {
     let alignment = match spec.text_align.resolve(spec.direction) {
         TextAlign::Left | TextAlign::Start => Alignment::Left,
         TextAlign::Right | TextAlign::End => Alignment::Right,
@@ -967,7 +903,7 @@ pub(super) fn longest_line(width: f32, above: usize) -> f32 {
 /// The shaped clusters are reused: this repeats line breaking, not shaping. Parley aligns the
 /// lines when the breaker finishes, so the alignment is set first.
 fn break_above(
-    layout: &mut Layout<SpanBrush>,
+    layout: &mut Layout<Unpainted>,
     width: f32,
     above: usize,
     aligned: Option<(Alignment, f32)>,
@@ -1002,38 +938,21 @@ fn allocated(min_width: f32, box_width: f32, reach: f32, wraps: bool) -> f32 {
     min_width.max(if wraps { reach } else { reach.min(box_width) })
 }
 
-/// The paint run a glyph run belongs to: an index into its layout's run
-/// colours, not the colour itself, so recolouring a span changes no style
-/// Parley shaped with. Parley splits shaping items only on font properties,
-/// never on the brush, so the index splits glyph runs where colours differ
-/// and shapes nothing differently.
+/// What Parley takes for the brush a span is painted with: nothing. A colour moves no
+/// glyph, so it is given to a painting (`GlyphColors`) and never to the shaper, which
+/// splits the runs of a line at each brush.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SpanBrush(usize);
+pub(crate) struct Unpainted;
 
-/// The colour a span styled `style` paints with in a paragraph whose
-/// default style is `default`: its own, or the default's where it sets
-/// none. The one rule shaping and a recolour both use.
-pub(crate) fn span_paint_color(
-    style: Option<&TextStyle>,
-    default: Option<&TextStyle>,
-) -> Option<Color> {
-    style
-        .and_then(paint_color)
-        .or_else(|| default.and_then(paint_color))
-}
-
-/// A layout and what it was shaped from.
-struct Shaped {
-    layout: Layout<SpanBrush>,
-    text: Arc<str>,
-    spans: Vec<ShapedSpan>,
-    run_colors: Vec<Option<Color>>,
-    content_widths: (f32, f32),
-    steps_back: Option<bool>,
-    one_line_box: bool,
-    moved: OnceLock<()>,
-    ends: OnceLock<Option<Arc<LineEnds>>>,
-    overhang: OnceLock<Option<InkBox>>,
+/// What a paragraph is laid out from.
+enum Start {
+    /// Its spans, to be shaped.
+    Spans,
+    /// A layout of it in another box.
+    Lines(ParagraphLayout),
+    /// A layout of its text whose lines are ended or placed by other rules than its own, so
+    /// that it takes the shaping alone.
+    Shaping(ParagraphLayout),
 }
 
 /// The lines a shaping broken for a box keeps.
@@ -1053,7 +972,7 @@ impl Kept {
     /// The lines `paragraph` keeps of `shaped`, broken at `width`, as it is at `stable_widths`.
     fn of(
         paragraph: &ParagraphSpec<'_>,
-        shaped: &Shaped,
+        shaped: &Shaping,
         width: f32,
         stable_widths: StableWidths,
         justified: bool,
@@ -1080,49 +999,35 @@ impl Kept {
     }
 }
 
-impl Shaped {
-    /// `before`'s shaping, a copy where the cache shares it, and what cut its lines. The colours
-    /// its runs paint with are the ones it paints now, a recolour's included.
-    fn of(before: ParagraphLayout) -> (Self, Option<Box<Cutting>>) {
-        let shaping = before.shaping.into_copy();
-        let shaped = Self {
-            layout: shaping.layout,
-            text: shaping.text,
-            spans: shaping.spans,
-            run_colors: before.recolored.unwrap_or(shaping.run_colors).into_vec(),
-            content_widths: shaping.content_widths,
-            steps_back: shaping.steps_back,
-            one_line_box: shaping.one_line_box,
-            moved: shaping.moved,
-            ends: shaping.ends,
-            overhang: shaping.overhang,
-        };
-        (shaped, before.cutting)
-    }
-
-    /// Whether a cluster moves the pen back, `paragraph` being what it was
-    /// shaped from: one spaced closer than it is wide. A line edge shapes the
-    /// clusters beside it on their own, so where letters are set closer than
-    /// the font sets them each breaking is asked; otherwise the shaping is, once.
-    fn steps_back(&mut self, paragraph: &ParagraphSpec<'_>) -> bool {
-        let closer = |style: &TextStyle| {
-            [style.letter_spacing, style.word_spacing]
-                .into_iter()
-                .flatten()
-                .any(|spacing| spacing < 0.0)
-        };
-        let set_closer = paragraph.default_style.is_some_and(closer)
-            || paragraph
-                .spans
-                .iter()
-                .any(|(_, style)| style.as_ref().is_some_and(closer));
-        if set_closer {
+impl Shaping {
+    /// Whether a cluster moves the pen back: one spaced closer than it is wide. A line
+    /// edge shapes the clusters beside it on their own, so where letters are set closer
+    /// than the font sets them each breaking is asked; otherwise the shaping is, once.
+    pub(super) fn steps_back(&self) -> bool {
+        if self.set_closer {
             return steps_back(&self.layout);
         }
-        *self
-            .steps_back
-            .get_or_insert_with(|| steps_back(&self.layout))
+        *self.steps_back.get_or_init(|| steps_back(&self.layout))
     }
+}
+
+/// Whether some of `paragraph` is set closer than its font sets it.
+fn sets_closer(paragraph: &ParagraphSpec<'_>) -> bool {
+    let closer = |style: &TextStyle| {
+        [style.letter_spacing, style.word_spacing]
+            .into_iter()
+            .flatten()
+            .any(|spacing| spacing < 0.0)
+    };
+    let of_spans = paragraph
+        .spans
+        .iter()
+        .filter_map(|(_, style)| style.as_ref());
+    paragraph
+        .default_style
+        .into_iter()
+        .chain(of_spans)
+        .any(closer)
 }
 
 fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), TextLayoutError> {
@@ -1270,7 +1175,9 @@ impl TextContext {
     /// again at a new width, and keeps its lines where that width is one of
     /// their [`StableWidths`]; a shaping the shape cache still holds is copied
     /// first, which costs far less than shaping it. The buffers of a layout of
-    /// other spans are kept for the shaping ([`recycle`](Self::recycle)).
+    /// other spans are kept for the shaping ([`recycle`](Self::recycle)). A text the shape
+    /// cache holds in another box, or with its lines ended and placed by other rules, is
+    /// laid out from there the same way.
     pub(crate) fn relayout(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
@@ -1281,18 +1188,32 @@ impl TextContext {
         // A paragraph laid out before from the same spec, on the same fonts,
         // shares that layout (`shape_cache`).
         let generation = self.fonts().generation();
-        let miss = match self.shape_cache.find(generation, paragraph) {
-            Ok(hit) => {
+        let (slots, held) = self.shape_cache.find(generation, paragraph);
+        let before = self.layout_of(paragraph, before);
+        let shaped = before.is_none() && matches!(held, Held::Nothing);
+        let mut layout = match (before, held) {
+            (before, Held::Paragraph(kept)) => {
                 if let Some(before) = before {
                     self.recycle(before);
                 }
-                return Ok(hit);
+                return Ok(kept);
             }
-            Err(miss) => miss,
+            (Some(before), _) => self.lay_out(paragraph, Start::Lines(before))?,
+            (None, Held::InAnotherBox(mut kept)) => {
+                let (min_width, max_width) = (paragraph.min_width, paragraph.max_width);
+                match kept.move_to_box(min_width, max_width, paragraph.max_height) {
+                    // The cache holds these lines as they are.
+                    Moved::Nothing => return Ok(kept),
+                    Moved::Lines => kept,
+                    Moved::Unknown => self.lay_out(paragraph, Start::Lines(kept))?,
+                }
+            }
+            (None, Held::ByOtherRules(kept)) => self.lay_out(paragraph, Start::Shaping(kept))?,
+            (None, Held::Nothing) => self.lay_out(paragraph, Start::Spans)?,
         };
-        let mut layout = self.lay_out(paragraph, before)?;
+        let spare = &mut self.spare_layout;
         self.shape_cache
-            .offer(miss, paragraph, &mut layout, &mut self.spare_layout);
+            .offer(slots, paragraph, shaped, &mut layout, spare);
         Ok(layout)
     }
 
@@ -1305,35 +1226,62 @@ impl TextContext {
         before: Option<ParagraphLayout>,
     ) -> Result<ParagraphLayout, TextLayoutError> {
         validate_request(paragraph)?;
-        self.lay_out(&paragraph.in_the_height_it_reads(), before)
+        let start = self
+            .layout_of(paragraph, before)
+            .map_or(Start::Spans, Start::Lines);
+        self.lay_out(&paragraph.in_the_height_it_reads(), start)
     }
 
-    /// Lays out `paragraph`, a valid request, from `before` as
-    /// [`relayout`](Self::relayout) says.
-    fn lay_out(
+    /// `before` where it is a layout of `paragraph`'s spans; one of others is
+    /// [recycled](Self::recycle).
+    fn layout_of(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
         before: Option<ParagraphLayout>,
+    ) -> Option<ParagraphLayout> {
+        let before = before?;
+        if before.holds_whole(paragraph) {
+            return Some(before);
+        }
+        self.recycle(before);
+        None
+    }
+
+    /// Lays out `paragraph`, a valid request, from `start`.
+    fn lay_out(
+        &mut self,
+        paragraph: &ParagraphSpec<'_>,
+        start: Start,
     ) -> Result<ParagraphLayout, TextLayoutError> {
         let box_width = break_width(paragraph.max_width);
         let mut broken = None;
         let mut cutting = None;
-        let mut shaped = match before {
-            Some(before) if before.holds_whole(paragraph) => {
+        let shaped_anew = matches!(start, Start::Spans);
+        let mut shaped = match start {
+            Start::Spans => self.shape_spans(paragraph)?,
+            Start::Lines(before) => {
                 // Counted lines stand in no layout: this one was broken at a width before theirs.
                 broken = Some((before.stable_widths, before.counted.is_none()));
-                let (shaped, held) = Shaped::of(before);
-                cutting = held;
+                cutting = before.cutting;
+                before.shaping.into_copy()
+            }
+            Start::Shaping(kept) => {
+                #[cfg(any(test, feature = "testing"))]
+                {
+                    self.rebroken += 1;
+                }
+                let mut shaped = kept.shaping.into_copy();
+                if paragraph.overflow.is_ellipsis() && kept.cutting.is_none() {
+                    // Read without the units an ellipsis may hide.
+                    shaped.ends = OnceLock::new();
+                }
+                // As `shape_spans` leaves it.
+                let layout = &mut shaped.layout;
+                layout.set_alignment(Alignment::Start, AlignmentOptions::default());
+                layout.break_all_lines(paragraph.shaped_width());
                 shaped
             }
-            before => {
-                if let Some(before) = before {
-                    self.recycle(before);
-                }
-                self.shape_spans(paragraph)?
-            }
         };
-        let shaped_anew = broken.is_none();
         if paragraph.overflow.is_ellipsis() && cutting.is_none() {
             cutting = Some(Box::new(self.cutting(paragraph, &shaped)?));
         }
@@ -1373,16 +1321,13 @@ impl TextContext {
                     {
                         self.rebroken += 1;
                     }
-                    let steps_back = shaped.steps_back(paragraph);
+                    let steps_back = shaped.steps_back();
                     let (layout, em) = (&mut shaped.layout, paragraph.font_size);
                     break_lines(layout, stable_widths, width, em, steps_back)
                 }
             };
             Kept::of(paragraph, &shaped, width, stable_widths, justified)
         };
-        if let Some(cutting) = &mut cutting {
-            cutting.recut = false;
-        }
         let wraps = paragraph.wrap && cutting.is_none();
         let alignment_width = allocated(paragraph.min_width, box_width, kept.reach, wraps);
         // Lines that end at hard breaks alone are cut where they are placed by the text they
@@ -1408,20 +1353,11 @@ impl TextContext {
         if justified {
             lines = lines.justified(&shaped.layout, cuts);
         }
+        // Its lines may be others than the ones the box was found of.
+        shaped.ink = OnceLock::new();
         let layout = ParagraphLayout {
-            shaping: HeldShaping::Own(Shaping {
-                layout: shaped.layout,
-                text: shaped.text,
-                spans: shaped.spans,
-                run_colors: shaped.run_colors.into_boxed_slice(),
-                content_widths: shaped.content_widths,
-                steps_back: shaped.steps_back,
-                one_line_box: shaped.one_line_box,
-                moved: shaped.moved,
-                ends: shaped.ends,
-                overhang: shaped.overhang,
-                ink: OnceLock::new(),
-            }),
+            shaping: HeldShaping::Own(shaped),
+            painting: None,
             lines,
             alignment_width,
             alignment,
@@ -1432,7 +1368,6 @@ impl TextContext {
             kept_text: kept.text,
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),
-            recolored: None,
             stable_widths: kept.stable_widths,
             counted: None,
             read: OnceLock::new(),
@@ -1450,7 +1385,7 @@ impl TextContext {
     fn cutting(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
-        shaped: &Shaped,
+        shaped: &Shaping,
     ) -> Result<Cutting, TextLayoutError> {
         let mut ellipsis = self.shape(&ParagraphSpec {
             spans: &[(ELLIPSIS.to_owned(), None)],
@@ -1476,18 +1411,13 @@ impl TextContext {
     /// Shapes `paragraph`'s spans. Lines that an ellipsis cuts, or that end at hard breaks
     /// alone, are left as long as the text makes them.
     ///
-    /// Adjacent non-empty spans that paint one colour share a paint run, and
-    /// each run's index is the brush over its spans, so the run colours are
-    /// the layout's to replace without shaping. An empty span paints nothing
-    /// and opens no run.
-    ///
     /// A run painted with synthetic bold (painting ARCHITECTURE, mapping
     /// decision 10) advances each cluster by the width its outline grows, so
     /// emboldened glyphs keep the face's side bearings instead of crowding:
     /// the spans are shaped again with that width added to their letter
     /// spacing over each such run. Text no style asks to be SemiBold or
     /// heavier is shaped once.
-    fn shape_spans(&mut self, paragraph: &ParagraphSpec<'_>) -> Result<Shaped, TextLayoutError> {
+    fn shape_spans(&mut self, paragraph: &ParagraphSpec<'_>) -> Result<Shaping, TextLayoutError> {
         #[cfg(any(test, feature = "testing"))]
         {
             self.shaped += 1;
@@ -1511,7 +1441,7 @@ impl TextContext {
         &mut self,
         paragraph: &ParagraphSpec<'_>,
         advances: &[BoldAdvance],
-    ) -> Result<Shaped, TextLayoutError> {
+    ) -> Result<Shaping, TextLayoutError> {
         let spans = paragraph.spans;
         let text = self.joined_text(spans);
         let breaks = one_break_per_crlf(&text);
@@ -1557,8 +1487,6 @@ impl TextContext {
         );
         let mut start = 0;
         let mut shaped_spans = Vec::with_capacity(spans.len());
-        // At most one run per span, so boxing the runs reallocates nothing.
-        let mut run_colors: Vec<Option<Color>> = Vec::with_capacity(spans.len());
         for (span, style) in spans {
             let range = start..start + span.len();
             start = range.end;
@@ -1570,17 +1498,6 @@ impl TextContext {
                     paragraph.font_weight_adjustment,
                     &mut style_scratch,
                 );
-            }
-            let paint_run = (!span.is_empty()).then(|| {
-                let color = span_paint_color(style.as_ref(), paragraph.default_style);
-                if run_colors.last() != Some(&color) {
-                    run_colors.push(color);
-                }
-                run_colors.len() - 1
-            });
-            // Run 0 is the default brush, which every span starts with.
-            if let Some(run) = paint_run.filter(|&run| run > 0) {
-                style_scratch.push(StyleProperty::Brush(SpanBrush(run)));
             }
             let shaped = match style {
                 Some(style) => {
@@ -1598,10 +1515,7 @@ impl TextContext {
                     ..default_span.clone()
                 },
             };
-            shaped_spans.push(ShapedSpan {
-                paint_run,
-                ..shaped
-            });
+            shaped_spans.push(shaped);
             span_scratch.push((range, style_scratch.len()));
         }
 
@@ -1644,7 +1558,7 @@ impl TextContext {
         let mut properties = style_scratch.drain(..);
         {
             let mut push_root =
-                |property: StyleProperty<'static, SpanBrush>| match strut.takes(&property) {
+                |property: StyleProperty<'static, Unpainted>| match strut.takes(&property) {
                     true if !tail.is_empty() => builder.push(property, tail.clone()),
                     true => {}
                     false => builder.push_default(property),
@@ -1712,17 +1626,18 @@ impl TextContext {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
         layout.break_all_lines(paragraph.shaped_width());
-        Ok(Shaped {
+        Ok(Shaping {
             layout,
             content_widths: (widths.min, widths.max),
-            steps_back: None,
+            set_closer: sets_closer(paragraph),
+            steps_back: OnceLock::new(),
             one_line_box: set_one_line_box(paragraph),
             moved: OnceLock::new(),
             ends: OnceLock::new(),
             overhang: OnceLock::new(),
             text,
             spans: shaped_spans,
-            run_colors,
+            ink: OnceLock::new(),
         })
     }
 }
@@ -1755,7 +1670,7 @@ struct BoldAdvance {
 /// spacing splits that run on the second pass, so paint reads each span's
 /// weight from a run of its own.
 fn bold_advances(
-    layout: &Layout<SpanBrush>,
+    layout: &Layout<Unpainted>,
     spans: &[(String, Option<TextStyle>)],
     default: Option<&TextStyle>,
     adjustment: i32,
@@ -1845,8 +1760,7 @@ fn one_break_per_crlf(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// What a span of `len` bytes styled `style` in `family` was shaped with;
-/// its paint run is the caller's to set.
+/// What a span of `len` bytes styled `style` in `family` was shaped with.
 fn shaped_span(
     len: usize,
     family: ShapedFamily,
@@ -1873,7 +1787,6 @@ fn shaped_span(
         size: style
             .and_then(|style| style.font_size)
             .map(|size| size as f32),
-        paint_run: None,
     }
 }
 
@@ -1900,7 +1813,7 @@ fn families_of<'a, 'c>(
 fn family(
     collection: &mut Collection,
     style: Option<&TextStyle>,
-) -> StyleProperty<'static, SpanBrush> {
+) -> StyleProperty<'static, Unpainted> {
     let families: SmallVec<[Family<'_>; 4]> = families_of(collection, style).collect();
     let mut faces: SmallVec<[FamilyId; 4]> = SmallVec::new();
     let mut names: SmallVec<[FontFamilyName<'static>; 1]> = SmallVec::new();
@@ -2036,7 +1949,7 @@ impl Strut {
     const LINE_HEIGHT: u8 = 1 << 6;
 
     /// The kind of a property that sizes a run's box, or `None`.
-    fn kind(property: &StyleProperty<'_, SpanBrush>) -> Option<u8> {
+    fn kind(property: &StyleProperty<'_, Unpainted>) -> Option<u8> {
         Some(match property {
             StyleProperty::FontFamily(_) => Self::FAMILY,
             StyleProperty::FontSize(_) => Self::SIZE,
@@ -2049,11 +1962,11 @@ impl Strut {
         })
     }
 
-    fn shapes_the_box(property: &StyleProperty<'_, SpanBrush>) -> bool {
+    fn shapes_the_box(property: &StyleProperty<'_, Unpainted>) -> bool {
         Self::kind(property).is_some()
     }
 
-    fn of(first_text: &[StyleProperty<'static, SpanBrush>]) -> Self {
+    fn of(first_text: &[StyleProperty<'static, Unpainted>]) -> Self {
         Self {
             first: first_text
                 .iter()
@@ -2065,7 +1978,7 @@ impl Strut {
 
     /// Whether the first text's value replaces this root property at the root, in which case
     /// the root's value goes over the text after the first.
-    fn takes(&mut self, property: &StyleProperty<'_, SpanBrush>) -> bool {
+    fn takes(&mut self, property: &StyleProperty<'_, Unpainted>) -> bool {
         match Self::kind(property) {
             Some(kind) if self.first & kind != 0 => {
                 self.root |= kind;
@@ -2077,7 +1990,7 @@ impl Strut {
 
     /// Parley's defaults for the kinds the first text sets and the root does not, which the
     /// text after the first gets back. The root always holds a family, a size and a line height.
-    fn unset_by_root(&self) -> impl Iterator<Item = StyleProperty<'static, SpanBrush>> {
+    fn unset_by_root(&self) -> impl Iterator<Item = StyleProperty<'static, Unpainted>> {
         let unset = self.first & !self.root;
         [
             (Self::WEIGHT, StyleProperty::FontWeight(FontWeight::NORMAL)),
@@ -2110,7 +2023,7 @@ fn properties(
     style: &TextStyle,
     default: Option<&TextStyle>,
     adjustment: i32,
-    properties: &mut Vec<StyleProperty<'static, SpanBrush>>,
+    properties: &mut Vec<StyleProperty<'static, Unpainted>>,
 ) {
     let adjusted = adjusted_weight(Some(style), default, adjustment);
     if style.font_family.is_some() || !style.font_family_fallback.is_empty() {
@@ -2528,7 +2441,7 @@ mod relayout_tests {
 
     use parley::Layout;
 
-    use super::{ParagraphLayout, ParagraphSpec, SpanBrush};
+    use super::{ParagraphLayout, ParagraphSpec, Unpainted};
     use crate::text_layout::{FontCollection, TextContext};
 
     type Spans = Vec<(String, Option<TextStyle>)>;
@@ -2587,11 +2500,11 @@ mod relayout_tests {
             let spans: Spans = vec![(TEXT.to_owned(), Some(style))];
             let paragraph = spec(&spans, max_width);
             let mut shaped = ctx.shape_spans(&paragraph).expect("the fixture shapes");
-            let steps_back = shaped.steps_back(&paragraph);
+            let steps_back = shaped.steps_back();
             shaped.layout.break_all_lines(None);
-            (steps_back, shaped.steps_back(&paragraph), shaped.layout)
+            (steps_back, shaped.steps_back(), shaped.layout)
         };
-        let space = |layout: &Layout<SpanBrush>| {
+        let space = |layout: &Layout<Unpainted>| {
             layout
                 .lines()
                 .flat_map(|line| line.runs())
@@ -2664,7 +2577,7 @@ mod relayout_tests {
     }
 
     /// A painted paragraph holds the text of the shaping it was painted
-    /// from, shared, under any root colour, and so does one painted after
+    /// from, shared, and so does one painted after
     /// the shaping is broken again at another width.
     #[test]
     fn a_painted_paragraph_shares_its_shaping_text() {
@@ -2672,14 +2585,9 @@ mod relayout_tests {
         let words = spans(&["Some words ", "that wrap here"]);
         let mut ctx = TextContext::new(&fonts);
         let layout = ctx.shape(&spec(&words, 400.0)).expect("the fixture shapes");
-        for root in [None, Some(crate::styling::Color::BLACK)] {
-            let painted = layout.to_shaped(root);
-            assert!(
-                std::sync::Arc::ptr_eq(&painted.text, &layout.shaping.text),
-                "{root:?}"
-            );
-            assert_eq!(painted.text(), "Some words that wrap here");
-        }
+        let painted = layout.to_shaped();
+        assert!(std::sync::Arc::ptr_eq(&painted.text, &layout.shaping.text));
+        assert_eq!(painted.text(), "Some words that wrap here");
         let text = std::sync::Arc::clone(&layout.shaping.text);
         let narrow = ctx
             .relayout(&spec(&words, 60.0), Some(layout))
@@ -2689,7 +2597,7 @@ mod relayout_tests {
             std::sync::Arc::ptr_eq(&narrow.shaping.text, &text),
             "breaking again keeps the text"
         );
-        assert!(std::sync::Arc::ptr_eq(&narrow.to_shaped(None).text, &text));
+        assert!(std::sync::Arc::ptr_eq(&narrow.to_shaped().text, &text));
     }
 
     /// A `before` shaped from other spans is shaped again, never broken

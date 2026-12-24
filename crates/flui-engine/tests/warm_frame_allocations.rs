@@ -99,7 +99,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
                 max_height: None,
             })
             .expect("valid text")
-            .to_shaped(None),
+            .to_shaped(),
     );
     let gradient_paint = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
         Offset::new(0.0, 500.0),

@@ -576,10 +576,10 @@ impl RenderParagraph {
     ///
     /// - [`RenderUpdateImpact::LAYOUT`](flui_rendering::RenderUpdateImpact::LAYOUT)
     ///   with `SEMANTICS`: the glyph geometry changed (text content, font
-    ///   selection, sizes, spacing), or a span's colour did, which its shaped
-    ///   runs carry.
+    ///   selection, sizes, spacing).
     /// - [`RenderUpdateImpact::PAINT`](flui_rendering::RenderUpdateImpact::PAINT):
-    ///   only the root colour, or a field shaping does not read, changed.
+    ///   only colours, of the root or of any span, or a field shaping does not
+    ///   read, changed.
     /// - [`RenderUpdateImpact::NONE`](flui_rendering::RenderUpdateImpact::NONE):
     ///   no observable change.
     ///

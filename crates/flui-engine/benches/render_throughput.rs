@@ -217,7 +217,7 @@ fn render_throughput(c: &mut Criterion) {
                 max_height: None,
             })
             .expect("benchmark text has valid shaping inputs")
-            .to_shaped(None),
+            .to_shaped(),
     );
     let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
@@ -1210,7 +1210,7 @@ fn path_scene(c: &mut Criterion) {
                 max_height: None,
             })
             .expect("benchmark text has valid shaping inputs")
-            .to_shaped(None),
+            .to_shaped(),
     );
     let mut group = c.benchmark_group("path_scene");
     for (width, height) in [(1920_u32, 1080_u32), (3840, 2160)] {

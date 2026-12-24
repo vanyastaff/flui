@@ -98,8 +98,8 @@ impl LaidAs {
 /// The text's style under one sizing authority.
 #[derive(Debug)]
 struct Resolved {
-    /// The style a block is shaped with. It names no colour, so a recolour leaves
-    /// every block as it is.
+    /// The style a block is shaped with, in the colour it was resolved in: a recolour leaves it
+    /// and every block as they are, and the blocks are painted in the painter's own.
     style: Option<TextStyle>,
     font_size: f32,
     /// Live resolved answers remain authoritative after warm-cache eviction.
@@ -369,10 +369,7 @@ impl LongTextPainter {
         sizing: &TextSizing,
     ) -> Result<Resolved, TextMeasurementError> {
         let root = InlineSpan::from(TextSpan::styled("", self.style.clone()));
-        let mut resolved = prepare(&root, sizing, context.spare_spans())?;
-        if let Some(style) = &mut resolved.default_style {
-            style.color = None;
-        }
+        let resolved = prepare(&root, sizing, context.spare_spans())?;
         context.keep_spans(resolved.spans);
         Ok(Resolved {
             style: resolved.default_style,

@@ -78,9 +78,15 @@ impl<'a> SpanPaint<'a> {
     }
 }
 
-/// The colour a style paints its glyphs with.
+/// The colour a style names for its glyphs.
 pub(crate) fn paint_color(style: &TextStyle) -> Option<crate::styling::Color> {
     SpanPaint::of(style).glyph
+}
+
+/// The colour a paragraph is drawn in whose root is styled `root`: black where it names none.
+pub(crate) fn drawn_color(root: Option<&TextStyle>) -> crate::styling::Color {
+    root.and_then(paint_color)
+        .unwrap_or(crate::styling::Color::BLACK)
 }
 
 /// Text layout result containing computed metrics.

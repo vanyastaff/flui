@@ -38,7 +38,7 @@ use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
 use super::cut::{Unit, units_of};
-use super::shape::{SpanBrush, longest_line};
+use super::shape::{Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::is_line_break;
 
@@ -79,7 +79,7 @@ pub(super) fn hangs(c: char) -> bool {
 /// shaped clusters where this one is a grapheme. `None` where the two may be added in
 /// another order, which rounds otherwise: more than one glyph of what they share
 /// moves the pen.
-fn step(cluster: &Cluster<'_, SpanBrush>, bytes: usize) -> Option<f32> {
+fn step(cluster: &Cluster<'_, Unpainted>, bytes: usize) -> Option<f32> {
     if cluster.is_ligature_continuation() {
         // The ligature's first grapheme takes the whole of it.
         return Some(0.0);
@@ -104,8 +104,8 @@ fn step(cluster: &Cluster<'_, SpanBrush>, bytes: usize) -> Option<f32> {
 /// The clusters of `line` in the order of its text: its runs come in visual order,
 /// a run's clusters in the text's.
 pub(super) fn in_text_order<'l>(
-    line: &Line<'l, SpanBrush>,
-) -> impl Iterator<Item = Cluster<'l, SpanBrush>> + use<'l> {
+    line: &Line<'l, Unpainted>,
+) -> impl Iterator<Item = Cluster<'l, Unpainted>> + use<'l> {
     let mut runs: SmallVec<[_; 4]> = line.runs().collect();
     runs.sort_by_key(|run| run.text_range().start);
     runs.into_iter().flat_map(|run| run.clusters())
@@ -126,13 +126,13 @@ pub(super) struct Reach {
 /// reach: the sum [`LineEnds::lines_at`] answers with. The clusters of a `justified`
 /// paragraph are stretched, and tell no sum.
 pub(super) fn lines_reach(
-    layout: &Layout<SpanBrush>,
+    layout: &Layout<Unpainted>,
     text: &str,
     kept: usize,
     width: f32,
     justified: bool,
 ) -> Reach {
-    let visible = |line: &Line<'_, SpanBrush>| {
+    let visible = |line: &Line<'_, Unpainted>| {
         let metrics = line.metrics();
         metrics.advance - metrics.hanging_advance
     };
@@ -184,7 +184,7 @@ pub(super) const ROUNDED: f32 = 1.0 / 16_384.0;
 
 /// The breaker's sum of `line`, a line of `text`, up to its last cluster that does not
 /// hang; `None` where a cluster does not tell its [`step`].
-fn visible_sum(line: &Line<'_, SpanBrush>, text: &str) -> Option<f32> {
+fn visible_sum(line: &Line<'_, Unpainted>, text: &str) -> Option<f32> {
     let range = line.text_range();
     let text = text.get(range.clone())?;
     let shown = text.trim_end_matches(hangs);
@@ -208,7 +208,7 @@ fn visible_sum(line: &Line<'_, SpanBrush>, text: &str) -> Option<f32> {
 
 /// The sum of the clusters of `line` that `shown`, its text from byte `start` on, is made
 /// of; `None` where one does not tell its [`step`].
-fn added_up(line: &Line<'_, SpanBrush>, shown: &str, start: usize) -> Option<f32> {
+fn added_up(line: &Line<'_, Unpainted>, shown: &str, start: usize) -> Option<f32> {
     let end = start + shown.len();
     in_text_order(line)
         .map(|cluster| (cluster.text_range(), cluster))
@@ -352,7 +352,7 @@ impl LineEnds {
     /// by a sum of its own, a line may end inside one or where a dictionary says, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
-    pub(super) fn read(mut layout: Layout<SpanBrush>, text: &str, cut: bool) -> Option<Self> {
+    pub(super) fn read(mut layout: Layout<Unpainted>, text: &str, cut: bool) -> Option<Self> {
         if text.chars().any(needs_a_dictionary) {
             return None;
         }
@@ -372,7 +372,7 @@ impl LineEnds {
     }
 
     /// As [`read`](Self::read) finds them in a layout none of whose lines wrapped.
-    fn of(layout: &Layout<SpanBrush>, text: &str) -> Option<Self> {
+    fn of(layout: &Layout<Unpainted>, text: &str) -> Option<Self> {
         if !has_one_line_box(layout) {
             return None;
         }
@@ -434,7 +434,7 @@ impl LineEnds {
     /// changes that whitespace alone, unless the face places a letter by what stands
     /// past the space beside it: a line that ends there is then not as wide as its
     /// words are in one that goes on.
-    fn stand_alone(&self, layout: &mut Layout<SpanBrush>) -> bool {
+    fn stand_alone(&self, layout: &mut Layout<Unpainted>) -> bool {
         let words = || {
             let mut start = 0;
             self.ends
@@ -580,7 +580,7 @@ impl LineEnds {
         &self,
         width: f32,
         above: usize,
-        layout: &mut Layout<SpanBrush>,
+        layout: &mut Layout<Unpainted>,
         aligned: Option<(Alignment, f32)>,
     ) {
         // Parley aligns the lines when the breaker goes.
@@ -620,7 +620,7 @@ impl LineEnds {
 /// Whether every line of `layout` has one height and one baseline whichever runs
 /// it holds. A line is as tall as the boxes of the spans on it, a box as tall as
 /// the span's first font at its size makes it.
-fn has_one_line_box(layout: &Layout<SpanBrush>) -> bool {
+fn has_one_line_box(layout: &Layout<Unpainted>) -> bool {
     let mut of_runs = layout
         .lines()
         .flat_map(|line| line.items())
@@ -628,7 +628,7 @@ fn has_one_line_box(layout: &Layout<SpanBrush>) -> bool {
             PositionedLayoutItem::GlyphRun(run) => Some(run),
             PositionedLayoutItem::InlineBox(_) => None,
         })
-        .map(|run: GlyphRun<'_, SpanBrush>| (run.span_metrics(), run.run().font_size()));
+        .map(|run: GlyphRun<'_, Unpainted>| (run.span_metrics(), run.run().font_size()));
     let Some(first) = of_runs.next() else {
         return true;
     };

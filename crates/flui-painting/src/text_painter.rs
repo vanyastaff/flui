@@ -18,7 +18,8 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::{Moved, ParagraphLayout};
+use crate::parley_text::{GlyphColors, Moved, ParagraphLayout};
+use crate::text_layout::drawn_color;
 
 mod constraints;
 mod decor;
@@ -45,13 +46,11 @@ pub(crate) const DEFAULT_FONT_SIZE: f64 = 14.0;
 /// What a property change invalidates — the shaped/paint split.
 ///
 /// [`TextPainter::set_text`] diffs the old and new span trees
-/// ([`InlineSpan::layout_affecting_eq`] and the span colours the shaped runs
-/// carry) and reports which half actually changed. A paint-only change KEEPS
-/// the shaped layout: metrics, baselines, and cursor geometry stay valid, and
-/// the next paint re-emits draw commands at zero reshape cost. Root and span
-/// recolours are paint-only; the exception is a recolour that splits a glyph
-/// run (two adjacent spans of one colour given different colours), which
-/// reports [`Invalidation::Layout`].
+/// ([`InlineSpan::layout_affecting_eq`]) and reports which half actually
+/// changed. A paint-only change KEEPS the shaped layout: metrics, baselines,
+/// and cursor geometry stay valid, and the next paint re-emits draw commands
+/// at zero reshape cost. Every recolour is one, of the root or of any span: the
+/// shaping holds no colour.
 ///
 /// The variants are ordered by severity, so a prop-diff over several
 /// properties can fold with `max`.
@@ -63,9 +62,9 @@ pub(crate) const DEFAULT_FONT_SIZE: f64 = 14.0;
 pub enum Invalidation {
     /// Nothing observable changed.
     None,
-    /// Only colours that keep every glyph run, or a field shaping does not
-    /// read (background, shadows, a span's link, cursor or semantics label),
-    /// changed: repaint with the existing shaped layout.
+    /// Only colours, or a field shaping does not read (background, shadows, a
+    /// span's link, cursor or semantics label), changed: repaint with the
+    /// existing shaped layout.
     Paint,
     /// Glyph geometry changed: re-shape before the next paint.
     Layout,
@@ -225,6 +224,9 @@ pub(super) struct TextLayoutCache {
     /// The layout that measured and painted, which carets, selection, line
     /// metrics, hit-testing and word boundaries read.
     pub(super) layout: ParagraphLayout,
+    /// The colours the current text's spans paint their glyphs in: a paint-only
+    /// `set_text` replaces them with the layout kept.
+    pub(super) colors: GlyphColors,
     /// The span backgrounds and shadows `paint` records under the paragraph,
     /// for the current text: a paint-only `set_text` replaces them with the
     /// layout kept. `None` when the text paints neither.
@@ -445,9 +447,7 @@ impl TextPainter {
     /// [`paint`](TextPainter::paint) emits the new attributes with zero
     /// reshape cost. A root-only recolour keeps the painted paragraph
     /// itself (the same `Arc`); a span recolour rebuilds it from the kept
-    /// layout (ADR-0065). The one paint-only change that shapes again is a
-    /// recolour that gives two adjacent spans of one colour different
-    /// colours, which splits their glyph run. A layout-affecting change
+    /// layout (ADR-0065). A layout-affecting change
     /// (text content, font selection, sizes, spacing) drops the cache, and
     /// only then must [`layout`](TextPainter::layout) run again before
     /// painting. The caller (a render object) routes the returned
@@ -456,42 +456,28 @@ impl TextPainter {
         if self.text == text {
             return Invalidation::None;
         }
-        let recolor = match (&self.text, &text) {
-            (Some(old), Some(new)) if old.layout_affecting_eq(new) => {
-                let styles = measure::authored_styles(new);
-                let root = new.style().and_then(crate::text_layout::paint_color);
-                let colors = Self::paint_colors_of(new, &styles);
-                let old_root = old.style().and_then(crate::text_layout::paint_color);
-                // The cached paragraph paints each span in its own colour or,
-                // where that is the root's, in the command's: it already
-                // paints `new` when the colours agree relative to each root.
-                let painted =
-                    Self::paint_alike(&Self::span_paint_colors(old), old_root, &colors, root);
-                let decor = decor::SpanDecor::of(
-                    styles.iter().map(Option::as_ref),
-                    self.ellipsis_style(new.style()),
-                );
-                Some((colors, painted, decor))
-            }
-            // Appearing/disappearing text, or new geometry, is a layout change.
+        let paints_alone = match (&self.text, &text) {
+            (Some(old), Some(new)) => old.layout_affecting_eq(new).then_some(new),
+            // Text that appears or goes is laid out.
             _ => None,
         };
-        let invalidation = match (recolor, self.layout_cache.current_mut()) {
-            (Some((colors, painted, decor)), Some(cache)) => {
-                if cache.layout.recolor(&colors) {
-                    if !painted {
-                        cache.paragraph = OnceLock::new();
-                    }
-                    cache.decor = decor;
-                    Invalidation::Paint
-                } else {
-                    // Spans that shared a paint run now differ: only a new
-                    // layout splits the run.
-                    Invalidation::Layout
+        let invalidation = if let Some(new) = paints_alone {
+            let authored = measure::authored_styles(new);
+            let styles = authored.iter().map(Option::as_ref);
+            let ellipsis = self.ellipsis_style(new.style());
+            if let Some(cache) = self.layout_cache.current_mut() {
+                let colors = GlyphColors::of(styles.clone(), drawn_color(new.style()));
+                // The painting stands while its spans' colours do beside the one it is
+                // drawn in.
+                if cache.colors != colors {
+                    cache.colors = colors;
+                    cache.paragraph = OnceLock::new();
                 }
+                cache.decor = decor::SpanDecor::of(styles, ellipsis);
             }
-            (Some((_, true, _)), None) => Invalidation::Paint,
-            _ => Invalidation::Layout,
+            Invalidation::Paint
+        } else {
+            Invalidation::Layout
         };
         self.text = text;
         if invalidation == Invalidation::Layout {

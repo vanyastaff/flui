@@ -35,7 +35,7 @@ fn glyphs_of(text: &str) -> Vec<u16> {
             max_height: None,
         })
         .expect("the text shapes")
-        .to_shaped(None);
+        .to_shaped();
     paragraph
         .runs()
         .flat_map(|run| run.glyphs().iter().map(|glyph| glyph.id))

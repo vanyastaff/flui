@@ -106,7 +106,7 @@ fn shape(text_ctx: &mut TextContext, text: &str) -> Arc<ShapedParagraph> {
                 max_height: None,
             })
             .expect("benchmark text has valid shaping inputs")
-            .to_shaped(None),
+            .to_shaped(),
     )
 }
 
