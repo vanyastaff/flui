@@ -107,6 +107,14 @@ impl Request {
     }
 }
 
+impl Request {
+    /// The name its client gives to what it wants to be told of the request while it is not answered.
+    pub(super) fn progress_token(&self) -> Option<&Value> {
+        let token = &self.params["_meta"]["progressToken"];
+        (token.is_string() || token.is_number()).then_some(token)
+    }
+}
+
 /// The revision that serves a handshake asking for `wanted`: that one, or else the newest before
 /// it, which its client knows as well. The newest of all for a client older than each.
 pub(super) fn handshake(wanted: Option<&str>) -> &'static str {
@@ -147,6 +155,16 @@ pub(super) fn refuse(id: &Value, refusal: Refusal) -> Value {
         error["data"] = data;
     }
     json!({ "jsonrpc": "2.0", "id": id, "error": error })
+}
+
+/// The line that tells of a request, by the `token` its client gave it, that it goes on after so many
+/// `seconds`, and what is done.
+pub(super) fn progress(token: &Value, seconds: u64, words: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": { "progressToken": token, "progress": seconds, "message": words },
+    })
 }
 
 /// The next message of `input`; `None` once it ended. A notification the server has no use for,

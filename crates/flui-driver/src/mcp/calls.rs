@@ -9,7 +9,8 @@ use std::time::Instant;
 use serde_json::Value;
 
 use super::budget::Budget;
-use super::session::{News, Session};
+use super::session::Session;
+use super::waits::Waits;
 use super::{Event, Grant, Host, result};
 use crate::Interrupt;
 use crate::rows::{Arguments, Row};
@@ -22,21 +23,41 @@ pub(super) struct Call {
     pub(super) budget: Budget,
     /// Raised once nobody waits for it.
     pub(super) interrupt: Interrupt,
+    /// Whether it is one of the [`Waits`], which hold up no other.
+    pub(super) only_waits: bool,
+    /// Whether such a one may still be made anew, once, where the app goes meanwhile.
+    pub(super) goes_again: bool,
+}
+
+/// A call whose turn it is.
+#[derive(Debug)]
+pub(super) struct Turn {
+    /// What the events of it name it by.
+    pub(super) ticket: u64,
+    pub(super) call: Call,
+}
+
+/// The end of a call.
+#[derive(Debug)]
+pub(super) struct Made {
+    /// Its [`Turn`]'s.
+    pub(super) ticket: u64,
+    pub(super) came_to: CameTo,
 }
 
 /// What a call came to.
 #[derive(Debug)]
-pub(super) struct Made {
+pub(super) enum CameTo {
     /// The tool's result.
-    pub(super) result: Value,
-    /// What happened to the connections since the last call.
-    pub(super) news: News,
+    Result(Value),
+    /// Nothing yet: the app a wait was asked of is gone, and it is to be made anew.
+    Again(Call),
 }
 
 /// The thread, and the way to it.
 pub(super) struct Calls {
     /// `None` once no call is to come.
-    to_make: Option<SyncSender<Call>>,
+    to_make: Option<SyncSender<Turn>>,
     /// Raised once nobody waits for what the thread does between the calls.
     left: Interrupt,
     /// `None` once it ended.
@@ -60,7 +81,7 @@ impl Calls {
             .spawn(move || {
                 let events = Ending(events);
                 let mut session = Session::new(host, &grant, leaves);
-                make(&asked, &events, &mut session);
+                make(&asked, &events.0, &mut session);
                 session.end();
             })?;
         Ok(Self {
@@ -70,11 +91,12 @@ impl Calls {
         })
     }
 
-    /// Makes `call`, whose answer is an [`Event::Made`]. The one before it was answered.
-    pub(super) fn make(&self, call: Call) {
+    /// Makes the call of `turn`, whose end is an [`Event::Made`]. The one before it ended, or stands
+    /// apart since its [`Event::Asked`].
+    pub(super) fn make(&self, turn: Turn) {
         if let Some(to_make) = &self.to_make {
             // A thread that ended says so by an event of its own, which ends the server.
-            let _ = to_make.send(call);
+            let _ = to_make.send(turn);
         }
     }
 
@@ -117,19 +139,37 @@ impl Drop for Ending {
     }
 }
 
-fn make<H: Host>(asked: &Receiver<Call>, events: &Ending, session: &mut Session<H>) {
+fn make<H: Host>(asked: &Receiver<Turn>, events: &SyncSender<Event>, session: &mut Session<H>) {
+    let mut waits = Waits::new(events.clone());
     loop {
-        match receive(asked, session.to_be_tended_at()) {
-            Ok(call) => {
-                let (answer, news) = session.call(call.row, &call.arguments, call.interrupt);
-                let result = result::of(call.row, answer, call.budget);
-                let made = Made { result, news };
-                if events.0.send(Event::Made(made)).is_err() {
-                    return;
-                }
-            }
+        let until = session.to_be_tended_at(waits.lasted_until());
+        let turn = match receive(asked, until) {
+            Ok(turn) => turn,
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => session.tend(),
+            Err(RecvTimeoutError::Timeout) => {
+                session.tend(waits.lasted_until());
+                continue;
+            }
+        };
+        let (ticket, row, budget) = (turn.ticket, turn.call.row, turn.call.budget);
+        let answer = if turn.call.only_waits {
+            let (connection, news) = session.connect_a_wait(&turn.call);
+            // Told before the wait is made, whose own result may be the first to say it.
+            let _ = events.send(Event::News(news));
+            match connection.and_then(|connection| waits.make(turn, connection)) {
+                Ok(()) => continue,
+                Err(why) => Err(why),
+            }
+        } else {
+            let call = turn.call;
+            let (answer, news) = session.call(row, &call.arguments, call.interrupt);
+            let _ = events.send(Event::News(news));
+            answer
+        };
+        let came_to = CameTo::Result(result::of(row, answer, budget));
+        let made = Event::Made(Made { ticket, came_to });
+        if events.send(made).is_err() {
+            return;
         }
     }
 }

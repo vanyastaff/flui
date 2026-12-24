@@ -17,7 +17,7 @@ use flui_driver::testing::{AfterLines, Reply, ScriptedAgent};
 use flui_driver::trace::{CodegenOptions, Trace, TraceOptions, TraceSummary, codegen};
 use serde_json::{Value, json};
 
-use crate::mcp::{Client, app, cancelled, is_another_run, process_by, run, tap_by_name};
+use crate::mcp::{Client, LIMIT, app, cancelled, is_another_run, process_by, run, tap_by_name};
 
 /// An app of one window with a button, which records its input for whoever asks.
 fn shop() -> ScriptedAgent {
@@ -708,4 +708,37 @@ fn a_trace_ends_with_its_app_while_the_model_is_silent() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(leave(client).len(), 1);
+}
+
+/// A trace is one line of steps, and the test written from it does them one after another: a server
+/// that keeps one makes a wait as every other call, and none after it before it ended.
+#[test]
+fn a_trace_holds_a_wait_where_it_was_made() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (asks, asked) = mpsc::channel();
+    let (lets_go, waits) = mpsc::channel::<()>();
+    let agent = app(move |name, params| {
+        if name == "wait.until" {
+            let _ = asks.send(name.to_owned());
+            let _ = waits.recv_timeout(LIMIT);
+        } else if name == "element.tap" {
+            let _ = asks.send(name.to_owned());
+        }
+        answer(name, params)
+    });
+    let mut client = Client::start(traces_in(dir.path()), vec![agent]);
+    let appears = json!({ "condition": { "appears": { "role": "button" } } });
+    let call = |tool: &str, arguments| json!({ "name": tool, "arguments": arguments });
+    let wait = client.send("tools/call", &call("wait_until", appears));
+    let tap = client.send("tools/call", &call("element_tap", tap()));
+    assert_eq!(asked.recv_timeout(LIMIT).as_deref(), Ok("wait.until"));
+    client.request("ping", &json!({}));
+    // What the server had made of the second would have come by now.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(asked.try_recv(), Err(mpsc::TryRecvError::Empty));
+    lets_go.send(()).expect("the app waits");
+    assert_eq!(
+        [client.answer()["id"].take(), client.answer()["id"].take()],
+        [wait, tap]
+    );
 }

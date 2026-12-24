@@ -114,6 +114,12 @@ impl Row {
             .any(|property| property.name == name && is(&property))
     }
 
+    /// Whether a call does nothing but wait for something in the app: it reads, and leaves nothing.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) fn only_waits(&self) -> bool {
+        self.method().group() == "wait"
+    }
+
     /// Whether the method has the parameter `name`.
     #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) fn takes(&self, name: &str) -> bool {

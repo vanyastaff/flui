@@ -60,6 +60,8 @@ mod macos_lane;
 mod mcp;
 #[cfg(any(unix, windows))]
 mod mcp_traces;
+#[cfg(any(unix, windows))]
+mod mcp_waits;
 #[cfg(windows)]
 mod microsoft_ime;
 #[cfg(windows)]
