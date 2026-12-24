@@ -120,8 +120,8 @@ impl TexelWindow {
     }
 
     /// Whether this window of some level holds enough of `source` of level zero to stand for
-    /// it: three quarters of the span `source` has there, or two texels, along both axes, or
-    /// all of it. With fewer a texel would be stretched over the whole draw. Repeats are no part
+    /// it: three quarters of the span `source` has there, and a whole texel, or two texels, or
+    /// all of it, along both axes. With fewer a texel would be stretched over the whole draw. Repeats are no part
     /// of the source, nor is the part of a texel they fill.
     fn stands_for(&self, source: &Self) -> bool {
         (0..2).all(|axis| {

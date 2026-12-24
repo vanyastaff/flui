@@ -240,7 +240,7 @@ fn area_means(texel: impl Fn(u32, u32) -> [u8; 4], of: u32, side: u32) -> Vec<f6
         .collect()
 }
 
-/// A whole image of an odd side comes at least a fifth nearer to the mean of the texels under each
+/// A whole image of an odd side comes at least 15 % nearer to the mean of the texels under each
 /// pixel from a page of levels than from a chain of its own, whose levels stretch the odd texel over
 /// the whole side. Half floats take the chain.
 #[test]
@@ -275,7 +275,7 @@ fn an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own() {
                 (squares / f64::from(side * side)).sqrt()
             });
             assert!(
-                page <= own,
+                page <= own * 0.85,
                 "{of} at {side}: {page:.2} codes off, {own:.2} its own"
             );
         }
@@ -325,7 +325,7 @@ fn a_crop_at_the_edge_of_an_odd_image_keeps_its_first_columns() {
             let expected = 255.0 * (1.0 - f64::from(dark) / cut);
             let shown = f64::from(pixels[at * 4]);
             assert!(
-                (shown - expected).abs() <= 60.0,
+                (shown - expected).abs() <= 50.0,
                 "{side} from {start}, along y {along_y}: {shown}, not {expected}"
             );
         }
@@ -357,4 +357,32 @@ fn a_full_kind_of_page_frees_no_image_of_the_other() {
     assert!(!cache.textures_contains_test(&TextureKey::drawn(&images[0], true)));
     assert!(cache.textures_contains_test(&TextureKey::drawn(&icon, false)));
     assert!(!cache.repack_atlas(), "no page is full any more");
+}
+
+/// A kind of page whose images are all of the current draw stays full while the other is
+/// repacked, so its own images go once they are stale.
+///
+/// Red-check: clear the mark of both kinds in `TextureCache::repack_atlas`.
+#[test]
+fn a_kind_of_page_stays_full_while_the_other_is_repacked() {
+    let (device, queue) = noop_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, SIZE);
+    let icon = Image::from_rgba8(8, 8, vec![255; 8 * 8 * 4]);
+    let levels = Image::from_rgba8(8, 8, vec![255; 8 * 8 * 4]);
+    let cache = painter.resources.texture_cache_mut();
+    cache
+        .load_image_with_options(&levels, true)
+        .expect("the image uploads");
+    painter.begin_draw();
+    let cache = painter.resources.texture_cache_mut();
+    cache.load_image(&icon).expect("the icon uploads");
+    cache.mark_atlas_full();
+    assert!(cache.repack_atlas());
+    assert!(!cache.textures_contains_test(&TextureKey::drawn(&levels, true)));
+    assert!(cache.textures_contains_test(&TextureKey::drawn(&icon, false)));
+
+    painter.begin_draw();
+    let cache = painter.resources.texture_cache_mut();
+    assert!(cache.repack_atlas(), "the plain pages are still full");
+    assert!(!cache.textures_contains_test(&TextureKey::drawn(&icon, false)));
 }

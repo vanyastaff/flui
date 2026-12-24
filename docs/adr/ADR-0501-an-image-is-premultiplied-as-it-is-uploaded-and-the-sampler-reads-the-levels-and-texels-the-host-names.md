@@ -109,7 +109,8 @@ pixel and every picture is still the one the walk draws.
   level the first and the last texel centre a point may take.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
-  least three quarters of the source's span there, or two texels, along both axes: with fewer, one texel
+  least three quarters of the source's span there and a whole texel, or two texels, or all of the source,
+  along both axes: with fewer, one texel
   would be stretched over the whole draw. The texels that repeat an edge (§7) may be read and do not count.
 - Two reads are outside that rule: the levels of a `KTX2` image, whose author's filter may have reached
   past the crop, and a gain map, which is interpolated at the texel's place by a bilinear read of its
@@ -188,7 +189,7 @@ pixel and every picture is still the one the walk draws.
 - A level is the mean of two by two of the one before, and an odd last texel is its own mean. The
   downsampler of a texture of its own stretches the next level over an odd side in place of that. Against
   the mean of the texels under each pixel, whole images of 33, 47 and 101 texels shown at a half to a fifth
-  come out at least a fifth nearer from a page
+  come out at least 15 % nearer from a page
   (`an_odd_image_is_shown_nearer_than_through_a_chain_of_its_own`).
 - The first page of levels is 1024 texels a side, 5.6 MB, and each one after it 2048. Four pages of each
   kind are kept; an image past them has a texture and a chain of its own.

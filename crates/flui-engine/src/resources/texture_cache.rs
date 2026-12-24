@@ -1551,7 +1551,7 @@ impl TextureCache {
 
     #[cfg(test)]
     pub(crate) fn mark_atlas_full(&mut self) {
-        self.atlas_full[PageLevels::One as usize] = true;
+        self.atlas_full = [true; 2];
     }
 
     /// Frees the atlas slots of the entries the current draw did not use, on the
@@ -1564,11 +1564,14 @@ impl TextureCache {
             return false;
         }
         let now = self.now;
-        let is_stale = |t: &CachedTexture| {
-            t.is_atlas_entry() && full[PageLevels::of(t.has_levels) as usize] && t.last_used < now
-        };
-        let has_stale = self.textures.values().any(is_stale);
-        if !has_stale {
+        let kind = |t: &CachedTexture| PageLevels::of(t.has_levels) as usize;
+        let is_stale = |t: &CachedTexture| t.is_atlas_entry() && full[kind(t)] && t.last_used < now;
+        // A kind whose images are all of this draw stays full.
+        let mut freed = [false; 2];
+        for stale in self.textures.values().filter(|t| is_stale(t)) {
+            freed[kind(stale)] = true;
+        }
+        if freed == [false; 2] {
             return false;
         }
         let pages = &mut self.atlas_pages;
@@ -1600,7 +1603,9 @@ impl TextureCache {
         }
         self.atlas_bytes = self.atlas_bytes.saturating_sub(freed_pages);
         self.dropped.add(MemoryClass::Cache, freed_pages);
-        self.atlas_full = [false; 2];
+        for (full, freed) in self.atlas_full.iter_mut().zip(freed) {
+            *full &= !freed;
+        }
         self.placements_gone = true;
         true
     }
