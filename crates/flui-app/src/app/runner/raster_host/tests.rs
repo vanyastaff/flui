@@ -3470,15 +3470,17 @@ fn hiding_windows_keeps_the_shared_gpu_caches_warm() {
 /// §3): the window's frames move the scene's tracks on from there. The same scene stated with
 /// no cadence is drawn at rest and moves in no frame.
 ///
-/// Fails if the host drops the publication's cadence.
+/// Fails if the host drops the publication's cadence, or takes a draw that changed nothing on
+/// the screen for a present.
 #[test]
 fn a_frame_cadence_reaches_the_executor() {
     use flui_layer::{
         BoundaryContent, CubicBezier, CubicBezierTrack, MotionTrack, SceneOp, TrackCadence,
         TrackTime, TransformLayer, TransformTrack,
     };
+    use flui_runtime::sink::{TracksDrawn, TracksRedraw};
 
-    let (mut host, _slots) = host();
+    let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
     let now = TrackTime::now(&flui_foundation::SystemClock);
     let axis = |from: f64| {
@@ -3535,6 +3537,22 @@ fn a_frame_cadence_reaches_the_executor() {
         SubmitVerdict::Presented
     );
     assert!(host.tracks_move(address()));
+
+    // Only a draw the window presented is told as one: no display paces the frame after another.
+    let mut drawn_at = |millis| {
+        let at = now.saturating_add(std::time::Duration::from_millis(millis));
+        host.draw_tracks(address(), at)
+    };
+    let moves = |redraw| TracksDrawn::InFrame {
+        redraw,
+        moving: true,
+    };
+    assert_eq!(drawn_at(16), moves(TracksRedraw::Presented));
+    assert_eq!(drawn_at(16), moves(TracksRedraw::NotDrawn), "shown already");
+    slots.script_render(ScriptedAnswer::Answer(
+        flui_engine::executor::PresentOutcome::NoDamage,
+    ));
+    assert_eq!(drawn_at(32), moves(TracksRedraw::Unchanged));
 }
 
 /// An inline executor's idle release is the owner's turn's work, not a frame's: the host

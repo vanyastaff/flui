@@ -605,25 +605,18 @@ impl SceneVersion {
 
     /// `region`, on a surface of `surface` pixels, closed over what this
     /// version's filters and destination-reading chunks read where it
-    /// redraws them at `at`, a time of its tracks (ADR-0304 §6): what the raster side redraws when the damage it
-    /// owes joins more than one publication, each closed under its own
-    /// version.
+    /// redraws them with its tracks at `at` (ADR-0304 §6): what the raster
+    /// side redraws when the damage it owes joins more than one publication,
+    /// each closed under its own version.
     #[must_use]
     pub fn close_damage(
         &self,
         region: DamageRegion,
         surface: (u32, u32),
         at: TrackTime,
+        scratch: &mut RedrawScratch,
     ) -> DamageRegion {
-        let mut cost = super::footprint::FootprintCost::default();
-        let mut closures = crate::damage::closure::Closures::new();
-        super::footprint::close_filtered(
-            region,
-            &[(Geometry::shown(&self.0).at(at), &self.0)],
-            surface,
-            &mut cost,
-            &mut closures,
-        )
+        super::footprint::close_damage(&self.0, region, surface, at, scratch)
     }
 
     /// What new images of `textures` damage on a surface of `surface`

@@ -159,6 +159,9 @@ pub struct StepOutcome {
     /// Slots that drew their tracked scene at a tick of its cadence, with no frame from the
     /// owner (ADR-0439 §3).
     pub ticks: usize,
+    /// Of [`ticks`](Self::ticks), those the window presented. The others left its picture as it
+    /// was, since their tracks move nothing it shows, and took no room in its swap chain.
+    pub ticks_presented: usize,
     /// When the executor gives its backend's transient pools back if no slot draws first
     /// ([`RasterBackend::reclaim_transient`]): an owner that turns the executor itself turns it
     /// again by then. `None` once they were given back, and before any slot drew.
@@ -546,6 +549,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             outcome.settled += serviced.settled;
             let ticked = self.tick(index, ticks, &mut first);
             outcome.ticks += usize::from(ticked.drawn);
+            outcome.ticks_presented += usize::from(ticked.presented);
             told |= ticked.told;
             drew |= serviced.rendered || ticked.rendered;
         }
@@ -1609,6 +1613,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let passed_over = match (verdict, frame.cadence, sampling.settles) {
             (FrameStatus::Presented, Some(cadence), Some(settles)) => {
                 slot.shows_tracks(cadence, sampling.at, settles)
+            }
+            // The picture stands for this time too, so no tick up to it was missed.
+            (FrameStatus::NoPresent, Some(cadence), Some(settles)) => {
+                let _unseen = slot.shows_tracks(cadence, sampling.at, settles);
+                0
             }
             // A scene with no track has no time on their timeline.
             (FrameStatus::Presented, ..) => {

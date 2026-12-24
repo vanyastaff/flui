@@ -103,7 +103,12 @@ impl CubicBezier {
         let b = 3.0 * (self.y2 - self.y1) - c;
         let a = 1.0 - c - b;
         let (square, half, constant) = (3.0 * a, b, c);
-        let root = (half * half - square * constant).max(0.0).sqrt();
+        let inside = half * half - square * constant;
+        if !inside.is_finite() {
+            // Control points past the squares' range: the curve stays within their hull.
+            return (self.y1.min(self.y2).min(0.0), self.y1.max(self.y2).max(1.0));
+        }
+        let root = inside.max(0.0).sqrt();
         // Both roots without a difference of near equals, a slope of the first degree included.
         let far = -(half + root.copysign(half));
         [far / square, constant / far]

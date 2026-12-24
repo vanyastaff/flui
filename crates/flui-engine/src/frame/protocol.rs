@@ -556,7 +556,7 @@ impl FrameProtocol {
             // destination-reading chunks, reading only those (ADR-0304 §6):
             // each publication's damage was closed under its version, and the
             // damage owed here may join several.
-            let closed = version.close_damage(owed, size, at);
+            let closed = version.close_damage(owed, size, at, &mut self.redraw);
             self.apply_closed(owed, closed);
             let Some(region) = self.damage.region() else {
                 return;

@@ -297,14 +297,14 @@ mod tests {
     }
 
     /// The class of one link of `layer` (ADR-0447 §6).
-    fn class(link: &Link<'_>, layer: &Layer) -> EffectReach {
+    fn class(link: &Link<'_>) -> EffectReach {
         match *link {
             Link::Clip(_) => EffectReach::Ink,
-            Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) | Link::Hidden => {
-                EffectReach::Moved
-            }
-            // Nothing bounds where a track carries the ink, and one of no ink shows nothing.
-            Link::Everywhere if matches!(layer, Layer::Transform(_)) => EffectReach::Moved,
+            Link::Translate(_)
+            | Link::Matrix(_)
+            | Link::Swept(_)
+            | Link::Resolved(_)
+            | Link::Hidden => EffectReach::Moved,
             Link::Everywhere | Link::Extent(_) => EffectReach::Everywhere,
             Link::Filter(filter, _) => {
                 let drawn = Scope::drawn(Reach::rect(BOX)).filtered(filter);
@@ -449,8 +449,8 @@ mod tests {
             };
             for &follows in answers {
                 let mut links = Links::new();
-                layer_links(&layer, None, follows, &mut links);
-                let widest = links.steps().iter().map(|link| class(link, &layer)).fold(
+                layer_links(&layer, None, follows, Moment::Any, &mut links);
+                let widest = links.steps().iter().map(|link| class(link)).fold(
                     EffectReach::Ink,
                     |widest, class| {
                         if width(class) > width(widest) {

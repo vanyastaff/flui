@@ -30,6 +30,7 @@ use web_time::Instant;
 
 use flui_engine::{
     Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
+    executor::StepOutcome,
     executor::{
         FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
         SlotVisibility, Ticks,
@@ -42,7 +43,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_layer::{DamageMode, RasterBase, SurfaceKey, TrackTime};
 use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SubpixelOrder, SurfaceTarget};
-use flui_runtime::sink::TracksDrawn;
+use flui_runtime::sink::{TracksDrawn, TracksRedraw};
 
 /// Which backend the loop's executor is placed on.
 #[derive(Clone, Default)]
@@ -201,13 +202,13 @@ enum Executor {
 
 impl Executor {
     /// Turn an inline executor, which draws the `ticks` of moving scenes asked for, and answer
-    /// how many it drew; a raster thread turns on its own, rung by every send, and draws its
+    /// what it did; a raster thread turns on its own, rung by every send, and draws its
     /// ticks itself (ADR-0439 §3).
-    fn turn(&mut self, ticks: Ticks) -> usize {
+    fn turn(&mut self, ticks: Ticks) -> StepOutcome {
         match self {
-            Self::Inline(executor) => executor.step_with(ticks).ticks,
+            Self::Inline(executor) => executor.step_with(ticks),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Threaded(_) => 0,
+            Self::Threaded(_) => StepOutcome::default(),
         }
     }
 
@@ -533,18 +534,18 @@ impl Placed {
         let _none = self.turn_with(Ticks::None);
     }
 
-    /// Turn the executor, which draws the `ticks` asked for, and answer how many it drew. A
+    /// Turn the executor, which draws the `ticks` asked for, and answer what it did. A
     /// turn that leaves an idle release owed where none was owes the loop an owner turn, after
     /// which the loop reads its turn deadline.
-    fn turn_with(&mut self, ticks: Ticks) -> usize {
-        let drawn = self.executor.turn(ticks);
+    fn turn_with(&mut self, ticks: Ticks) -> StepOutcome {
+        let outcome = self.executor.turn(ticks);
         let owed = self
             .executor
             .inline()
             .is_some_and(|executor| executor.idle_release_at().is_some());
         self.owner_turn_owed |= owed && !self.idle_owed;
         self.idle_owed = owed;
-        drawn
+        outcome
     }
 }
 
@@ -567,16 +568,21 @@ impl RasterHost {
         address: PresentationAddress,
         at: TrackTime,
     ) -> TracksDrawn {
-        let mut redrawn = false;
+        let mut redraw = TracksRedraw::NotDrawn;
         if self.tracks_move(address)
             && let Some(placed) = self.placed.as_mut()
             && let Some(slot) = placed.slots.get(&address).map(|slot| slot.slot)
         {
-            let (_turned, drawn) = Self::turn_ticks(placed, address, Ticks::InFrame { slot, at });
-            redrawn = drawn > 0;
+            let (_turned, outcome) = Self::turn_ticks(placed, address, Ticks::InFrame { slot, at });
+            // The turn draws the ticks of this slot alone.
+            if outcome.ticks_presented > 0 {
+                redraw = TracksRedraw::Presented;
+            } else if outcome.ticks > 0 {
+                redraw = TracksRedraw::Unchanged;
+            }
         }
         TracksDrawn::InFrame {
-            redrawn,
+            redraw,
             moving: self.tracks_move(address),
         }
     }

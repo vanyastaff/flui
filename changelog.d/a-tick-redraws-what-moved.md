@@ -10,7 +10,10 @@
   ([ADR-0530](/docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md)).
 - **`flui-engine`**: `RasterBackend::render` is no longer asked for a full repaint while a track
   moves: a backend that keeps its image between frames adds `SceneVersion::track_damage` itself.
-- **`flui-layer`**: `SceneVersion::close_damage` takes the time the tracks are drawn at.
+- **`flui-layer`**: `SceneVersion::close_damage` takes the time the tracks are drawn at and a scratch,
+  and `TextureDamageScratch` is named `RedrawScratch`.
+- **`flui-runtime`**: `TracksDrawn::InFrame` states a `TracksRedraw` in place of `redrawn`: a sink tells
+  a draw that changed nothing on the screen from one the window presented.
 
 ### Removed
 

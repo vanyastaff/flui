@@ -248,10 +248,12 @@ fn placed_reach<'v>(
     reach
 }
 
-/// The working vectors of [`SceneVersion::texture_damage`] and
-/// [`SceneVersion::track_damage`], kept by the raster side between frames so
-/// a frame allocates only when it outgrows them. Each call clears what it uses before it reads it.
+/// The working vectors of [`SceneVersion::texture_damage`],
+/// [`SceneVersion::track_damage`] and [`SceneVersion::close_damage`], kept by
+/// the raster side between frames so a frame allocates only when it outgrows
+/// them. Each call clears what it uses before it reads it.
 ///
+/// [`SceneVersion::close_damage`]: super::SceneVersion::close_damage
 /// [`SceneVersion::texture_damage`]: super::SceneVersion::texture_damage
 /// [`SceneVersion::track_damage`]: super::SceneVersion::track_damage
 #[derive(Debug, Default)]
@@ -264,8 +266,9 @@ pub struct RedrawScratch {
 /// The damage the tracks of `version` make as they move on from `from` to `to`, on a surface
 /// of `surface` device pixels (ADR-0530 §1): where each layer that a track shows otherwise at
 /// the two times stood and where it stands, closed over what filters read at either. The way
-/// between was never drawn. It costs the version's tracked nodes, each by the depth of its
-/// place, and as the closure of a patch's damage where anything moved.
+/// between was never drawn. It costs the version's tracked nodes, the depth and the scope of
+/// each effect that moved, one inside another that moved left out, and as the closure of a
+/// patch's damage where anything moved.
 pub(crate) fn track_damage(
     version: &VersionInner,
     (from, to): (TrackTime, TrackTime),
@@ -283,9 +286,16 @@ pub(crate) fn track_damage(
         let Some(record) = version.record(key) else {
             continue;
         };
-        for (entry, layer) in record.content().tracked_effects() {
+        let content = record.content();
+        // The end of the last scope damaged at both times, which holds all under it.
+        let mut held = 0;
+        for (entry, layer) in content.tracked_effects() {
+            if entry.get() < held {
+                continue;
+            }
             match layer {
                 Layer::Transform(transform) if transform.sample(from) != transform.sample(to) => {
+                    held = content.scope_end(entry.get());
                     footprints.add(before.entry_reach(key, entry));
                     footprints.add(after.entry_reach(key, entry));
                 }
@@ -306,6 +316,23 @@ pub(crate) fn track_damage(
         surface,
         &mut FootprintCost::default(),
         closures,
+    )
+}
+
+/// [`SceneVersion::close_damage`](super::SceneVersion::close_damage) over `scratch`.
+pub(crate) fn close_damage(
+    version: &VersionInner,
+    region: DamageRegion,
+    surface: (u32, u32),
+    at: TrackTime,
+    scratch: &mut RedrawScratch,
+) -> DamageRegion {
+    close_filtered(
+        region,
+        &[(Geometry::shown(version).at(at), version)],
+        surface,
+        &mut FootprintCost::default(),
+        &mut scratch.closures,
     )
 }
 

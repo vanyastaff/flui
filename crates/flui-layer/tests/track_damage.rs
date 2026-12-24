@@ -454,6 +454,15 @@ pub(crate) fn a_tracks_extent_holds_its_motion() {
             );
         }
     }
+
+    // The squares of these control points leave the range of a number.
+    let steep = CubicBezier::try_new(0.3, 1e200, 0.7, 0.0).expect("finite control points");
+    let whole = Duration::from_millis(100);
+    let track = CubicBezierTrack::try_new(steep, START, whole, 0.0, 1.0).expect("a curve track");
+    let track = MotionTrack::from(track);
+    let top = (0..100).map(|n| track.evaluate(after(n)).value);
+    let top = top.fold(0.0, f64::max);
+    assert!(top > 4e199 && track.extent().1 >= top, "{top}");
 }
 
 /// A tick's damage asks nothing of the heap once its vectors have the room, over a boundary
@@ -489,8 +498,10 @@ pub(crate) fn a_warm_ticks_damage_allocates_nothing() {
         (0..12)
             .filter(|n| {
                 let from = after(n * 8);
-                let damage = scene.track_damage(from, after(n * 8 + 8), SURFACE.size, scratch);
-                matches!(damage, DamageRegion::Region(_))
+                let to = after(n * 8 + 8);
+                let damage = scene.track_damage(from, to, SURFACE.size, scratch);
+                let closed = scene.close_damage(damage, SURFACE.size, to, scratch);
+                matches!(closed, DamageRegion::Region(_))
             })
             .count()
     };

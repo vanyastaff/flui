@@ -161,6 +161,8 @@ fn track_now(clock: &dyn MonotonicClock, first: &mut FirstPanic) -> Option<Track
 pub(super) struct Ticked {
     /// Whether the slot drew its scene at a new tick.
     pub(super) drawn: bool,
+    /// Whether the window presented that tick: one that moves nothing the window shows is not.
+    pub(super) presented: bool,
     /// Whether the tick's draw reached the painter ([`Drawn::painted`]).
     pub(super) rendered: bool,
     /// Whether the slot's record holds something new for the owner: the settle report, or a
@@ -174,7 +176,7 @@ impl ExecutorSlot {
         self.tracked.take().map(|tracked| tracked.frame)
     }
 
-    /// The window shows a draw, at `at`, of a scene that is drawn on `cadence` and rests from
+    /// The window's picture stands for a draw, at `at`, of a scene that is drawn on `cadence` and rests from
     /// `settles` on. Answers the ticks nobody saw since the draw of a moving scene it showed
     /// before. Where the rate changed between the two the slower one counts: the first draw at
     /// the new rate comes as late as the old one or the new one has it.
@@ -341,9 +343,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
     ) -> Ticked {
         let ended = match drawn {
             Drawn::Shown { outcome, .. } => {
-                if outcome == PresentOutcome::Presented {
+                let presented = outcome == PresentOutcome::Presented;
+                let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
+                // A tick that changed nothing on the screen hides no late one before it.
+                if presented {
                     slot.full_redraw = None;
-                    let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
                     slot.inbox.lock().count_ticks(1, passed_over);
                 }
                 let rests = at >= tracked.settles;
@@ -360,6 +364,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
                 Ticked {
                     drawn: true,
+                    presented,
                     told: rests,
                     ..Ticked::default()
                 }

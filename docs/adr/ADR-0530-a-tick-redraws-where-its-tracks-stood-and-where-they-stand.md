@@ -30,7 +30,8 @@ two times, and what may the scene's stored bounds say about a layer whose place 
 ## Decision drivers
 
 - A partial frame draws the picture a full frame of the same time does, to the pixel.
-- A tick allocates nothing, and costs what moved.
+- A tick costs what moved, and its damage takes no heap memory once its scratch is warm. A chain of
+  more than sixteen steps from the window to a layer is the exception: it leaves the inline room.
 - The time an image was drawn at has one owner. A frame can fail, be skipped, be drawn in the
   owner's turn or in a raster thread's, and a copy of the time kept elsewhere would miss one of them.
 - A stored bound may be wide. It may not be wrong at any time.
@@ -69,8 +70,9 @@ and added up through nested tracks. A patch that replaces a moving layer therefo
 place the old one can have been drawn at, and needs no time from the raster side. Under a perspective
 an offset is no one distance, and the bound is the clip above, as before.
 
-`extent` may be wider than the motion: a spring's is bounded by its envelope at each turn, a curve's
-by its control points and the peak of its carry term. It is never narrower.
+`extent` may be wider than the motion, never narrower. A spring's is its values at its ends and its
+first two turns, the widest ones, whether or not it settles before them. A curve's is the curve's own
+least and greatest progress, and the peak of its carry term added to both.
 
 Followers resolve against their leaders at rest at every time, as the renderer draws them.
 
@@ -81,6 +83,12 @@ frame adds `track_damage` from that time to its own before it is planned, and th
 the damage owed: a frame that fails leaves both to the next. `RasterBackend::render` is given the
 damage of the owner alone. The executor sends `Unchanged` with a tick, or `Full` where the slot owes
 a full frame or the host's damage is off. `FullReason::TrackSampled` does not exist.
+
+A tick whose tracks move nothing the window shows is skipped, so a tick drawn is not always a tick
+presented. An owner that draws the ticks in its window's frames is told which
+(`StepOutcome::ticks_presented`, `TracksRedraw`): the tracks stand at the frame's time for a hit test
+either way, and only a present lets the display pace the next frame. The refreshes such ticks stood
+for are not counted as missed.
 
 A backend outside this repository that keeps an image between frames owes the same: `damage` is what
 the scene changed, and `track_damage` is what the time changed.
@@ -104,7 +112,10 @@ the scene changed, and `track_damage` is what the time changed.
 - `flui-engine` `a_tick_over_the_retained_image_draws_what_a_full_frame_does`: ticks of springs,
   curves, a blur, a fade and two sheets of glass, with a patch midway, are partial frames equal to
   full ones pixel for pixel.
-- `flui-engine` `a_track_tick_allocates_nothing`.
+- `flui-layer` `a_warm_ticks_damage_allocates_nothing`, closure included, and `flui-engine`
+  `a_track_tick_allocates_nothing` for the executor.
+- `flui-engine` `a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one`, and
+  `flui-runtime` `a_press_finds_the_tracks_where_the_last_frame_drew_them`.
 - The compiler: `TrackSampled` is gone, and `close_damage` asks for its time.
 
 ## Pros and cons of the options

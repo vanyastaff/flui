@@ -402,6 +402,40 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
     assert_eq!(settled.at, settles);
 }
 
+/// A tick whose tracks move nothing the window shows is drawn and not presented, so an owner
+/// that turns the executor itself knows no display paces its next frame. The ticks and the frames
+/// it stood through are not late ones once the layer comes into view.
+///
+/// Red-check: count such a tick among `ticks_presented`; leave `tracks_seen` where the last
+/// present had it, at a tick or at a frame, and the count of those passed over is not zero.
+#[test]
+fn a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one() {
+    let mut rig = rig();
+    let start = rig.now();
+    let (track, _) = rig.send_spring();
+    let slot = rig.slot;
+    let frame_at = |n: u32| start.saturating_add(INTERVAL * n);
+    let draw = |rig: &mut Rig, n| {
+        let at = frame_at(n);
+        let turned = rig.executor.step_with(Ticks::InFrame { slot, at });
+        (turned.ticks, turned.ticks_presented)
+    };
+    let unchanged = || ScriptedAnswer::Answer(PresentOutcome::NoDamage);
+
+    for n in 1..=4 {
+        rig.backend.script_render(unchanged());
+        assert_eq!(draw(&mut rig, n), (1, 0));
+    }
+    rig.backend.script_render(unchanged());
+    let cadence = TrackCadence::try_new(frame_at(5), INTERVAL).expect("a cadence");
+    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    assert_eq!(sent, FrameStatus::NoPresent);
+    assert_eq!(draw(&mut rig, 6), (1, 1));
+    assert_eq!(rig.counted(), (1, 0), "every refresh had its tick");
+    assert_eq!(draw(&mut rig, 9), (1, 1));
+    assert_eq!(rig.counted(), (2, 2), "two were missed in view");
+}
+
 /// A frame is drawn at rest and asks for no tick unless it carries both a track and a cadence,
 /// and a frame that replaces a moving scene is drawn with the damage its owner sent: a layer that
 /// left is in it wherever its track had it.
