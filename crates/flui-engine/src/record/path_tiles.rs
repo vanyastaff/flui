@@ -34,7 +34,7 @@ use glam::{DVec2, dvec2};
 pub(crate) use contours::TileScale;
 
 /// The side of a tile, in tile units.
-pub(crate) const TILE: f64 = 16.0;
+pub(crate) const TILE: f64 = 4.0;
 
 /// How far a tile's reach runs past the tile, in tile units: half the widest
 /// pixel box ([`MAX_HALF_BOX`]) and room for what interpolating a position
@@ -47,7 +47,7 @@ pub(crate) const REACH: f64 = 0.5 + 1.0 / 64.0;
 pub(crate) const MAX_HALF_BOX: f32 = 0.5;
 
 /// The most cells a grid may have. A path past it is not drawn as tiles.
-const MAX_CELLS: usize = 1 << 18;
+const MAX_CELLS: usize = 1 << 20;
 
 /// The most pieces one tile may list: what its vertices can count.
 const MAX_TILE_SEGMENTS: usize = u16::MAX as usize;
@@ -78,32 +78,69 @@ pub(crate) struct TileSegment {
     pub(crate) to: [f32; 2],
 }
 
-/// A corner of a tile or of a filled rectangle.
+/// The bits of [`TileVertex::pieces`] that say where a tile's pieces start
+/// in the sheet of its page.
+const FIRST_BITS: u32 = (1 << 28) - 1;
+
+/// Set in [`TileVertex::pieces`] at the two right corners of a tile.
+const RIGHT: u32 = 1 << 28;
+
+/// Set in [`TileVertex::pieces`] at the two bottom corners of a tile.
+const BOTTOM: u32 = 1 << 29;
+
+/// Set in [`TileVertex::pieces`] where the path fills by the even-odd rule.
+const EVEN_ODD: u32 = 1 << 30;
+
+/// A corner of a tile or of a filled stretch of whole cells.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct TileVertex {
     /// In tile space.
     pub(crate) position: [f32; 2],
-    /// The same point from the top left corner of its tile's reach.
-    pub(crate) in_reach: [f32; 2],
-    /// Where the tile's pieces start among the path's.
-    pub(crate) first: u32,
+    /// Where the tile's pieces start in [`FIRST_BITS`], which corner of the
+    /// tile this is in [`RIGHT`] and [`BOTTOM`], the fill rule in
+    /// [`EVEN_ODD`].
+    pieces: u32,
     /// The number of pieces in the low half, the winding of the reach's top
     /// left corner in the high half. No pieces: the fill covers the triangle.
-    pub(crate) count_and_winding: u32,
+    count_and_winding: u32,
 }
 
 const _: () = assert!(size_of::<TileSegment>() == 16);
-const _: () = assert!(size_of::<TileVertex>() == 24);
+const _: () = assert!(size_of::<TileVertex>() == 16);
 
 impl TileVertex {
-    fn new(position: DVec2, in_reach: DVec2, first: u32, count: u16, winding: i16) -> Self {
+    /// A corner of a tile with pieces: `right` and `down` say which.
+    fn of_tile(
+        position: DVec2,
+        (right, down): (bool, bool),
+        pieces: std::ops::Range<u32>,
+        winding: i16,
+        even_odd: bool,
+    ) -> Self {
+        let flags = if right { RIGHT } else { 0 }
+            | if down { BOTTOM } else { 0 }
+            | if even_odd { EVEN_ODD } else { 0 };
         Self {
             position: [position.x as f32, position.y as f32],
-            in_reach: [in_reach.x as f32, in_reach.y as f32],
-            first,
-            count_and_winding: u32::from(count) | (u32::from(winding.cast_unsigned()) << 16),
+            pieces: pieces.start | flags,
+            count_and_winding: (pieces.end - pieces.start)
+                | (u32::from(winding.cast_unsigned()) << 16),
         }
+    }
+
+    /// A corner of a stretch the fill covers whole.
+    fn filled(position: DVec2) -> Self {
+        Self {
+            position: [position.x as f32, position.y as f32],
+            pieces: 0,
+            count_and_winding: 0,
+        }
+    }
+
+    /// Where the pieces of the vertex's tile start.
+    pub(crate) fn first(self) -> u32 {
+        self.pieces & FIRST_BITS
     }
 
     /// The number of pieces the vertex's tile lists.
@@ -114,6 +151,41 @@ impl TileVertex {
     /// The winding of the top left corner of the reach of the vertex's tile.
     pub(crate) fn winding(self) -> i32 {
         self.count_and_winding.cast_signed() >> 16
+    }
+
+    /// The vertex from the top left corner of its tile's reach, as the
+    /// vertex stage of `path_tiles.wgsl` works it out.
+    pub(crate) fn in_reach(self) -> [f32; 2] {
+        let side = |bit: u32| {
+            REACH as f32
+                + if self.pieces & bit != 0 {
+                    TILE as f32
+                } else {
+                    0.0
+                }
+        };
+        [side(RIGHT), side(BOTTOM)]
+    }
+
+    /// The vertex once its path's pieces start at `start` in a sheet.
+    pub(crate) fn placed(mut self, start: u32) -> Self {
+        if self.count() != 0 {
+            self.pieces += start;
+        }
+        self
+    }
+
+    /// The layout of vertex slot 0 of the tile pipeline. Locations 1 to 3
+    /// are the instance's
+    /// ([`ResidentMeshDraw`](crate::record::command_ir::ResidentMeshDraw)).
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+            wgpu::vertex_attr_array![0 => Float32x2, 4 => Uint32x2];
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &ATTRIBUTES,
+        }
     }
 }
 
@@ -161,10 +233,8 @@ fn fills(winding: i32, even_odd: bool) -> bool {
 
 /// Cuts contours into tiles. Kept from path to path, so a warm frame bins in
 /// memory it holds.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct TileBinner {
-    /// The side of a tile, in tile units.
-    tile: f64,
     /// A cell's share of its row's winding, then the winding of its reach's
     /// top left corner.
     winding: Vec<i32>,
@@ -186,46 +256,24 @@ pub(crate) struct TileBinner {
 
 /// The left side of the reach of column `col`, from the grid's origin. The
 /// top side of a row's reach is the same number.
-fn reach_start(tile: f64, col: usize) -> f64 {
-    col as f64 * tile - REACH
+fn reach_start(col: usize) -> f64 {
+    col as f64 * TILE - REACH
 }
 
 /// The right side of the reach of column `col`, from the grid's origin.
-fn reach_end(tile: f64, col: usize) -> f64 {
-    (col + 1) as f64 * tile + REACH
+fn reach_end(col: usize) -> f64 {
+    (col + 1) as f64 * TILE + REACH
 }
 
 /// The cells from the one a coordinate `low` may still reach to the one
 /// `high` may, clamped to `count` cells; empty when `count` is zero.
-fn reached(tile: f64, low: f64, high: f64, count: usize) -> std::ops::Range<usize> {
-    let first = (((low - REACH) / tile).floor() - 1.0).max(0.0) as usize;
-    let last = (((high + REACH) / tile).floor() + 1.0).max(0.0) as usize;
+fn reached(low: f64, high: f64, count: usize) -> std::ops::Range<usize> {
+    let first = (((low - REACH) / TILE).floor() - 1.0).max(0.0) as usize;
+    let last = (((high + REACH) / TILE).floor() + 1.0).max(0.0) as usize;
     first.min(count)..last.saturating_add(1).min(count)
 }
 
-impl Default for TileBinner {
-    fn default() -> Self {
-        Self::with_tile(TILE)
-    }
-}
-
 impl TileBinner {
-    /// A binner whose tiles are `tile` units a side.
-    pub(crate) fn with_tile(tile: f64) -> Self {
-        Self {
-            tile,
-            winding: Vec::new(),
-            ends: Vec::new(),
-            listed: Vec::new(),
-            runs: Vec::new(),
-            row_runs: Vec::new(),
-            side: Vec::new(),
-            cols: 0,
-            rows: 0,
-            origin: DVec2::ZERO,
-        }
-    }
-
     /// Bins `edges`, the closed contours of a fill in tile space, into `tiles`.
     ///
     /// A refusal leaves `tiles` empty.
@@ -250,10 +298,8 @@ impl TileBinner {
         if !(low.x < high.x && low.y < high.y) {
             return Ok(());
         }
-        self.origin = ((low - REACH) / self.tile).floor() * self.tile;
-        let extent = ((high + REACH - self.origin) / self.tile)
-            .ceil()
-            .max(DVec2::ONE);
+        self.origin = ((low - REACH) / TILE).floor() * TILE;
+        let extent = ((high + REACH - self.origin) / TILE).ceil().max(DVec2::ONE);
         // At most 2^17 each, by `FARTHEST`.
         (self.cols, self.rows) = (extent.x as usize, extent.y as usize);
         let cells = self.cols * self.rows;
@@ -287,7 +333,6 @@ impl TileBinner {
     /// Lists the edge from `a` to `b` in every tile whose reach it enters,
     /// and counts it for the corners of the rows whose top it crosses.
     fn list(&mut self, a: DVec2, b: DVec2) {
-        let tile = self.tile;
         if a == b {
             return;
         }
@@ -298,8 +343,8 @@ impl TileBinner {
         // Asked only where the edge crosses a top or a bottom, so it is not
         // level.
         let x_at = |y: f64| (a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)).clamp(x_low, x_high);
-        for row in reached(tile, a.y.min(b.y), a.y.max(b.y), self.rows) {
-            let (top, bottom) = (reach_start(tile, row), reach_end(tile, row));
+        for row in reached(a.y.min(b.y), a.y.max(b.y), self.rows) {
+            let (top, bottom) = (reach_start(row), reach_end(row));
             let (a_above, b_above) = (a.y <= top, b.y <= top);
             if (a_above && b_above) || (a.y >= bottom && b.y >= bottom) {
                 continue;
@@ -320,19 +365,19 @@ impl TileBinner {
                 // left side at the crossing has it to its left, as the
                 // columns below read it.
                 let crossing = if a_above { a.x } else { b.x };
-                let mut col = ((crossing + REACH) / tile).ceil().max(0.0) as usize;
-                while col > 0 && reach_start(tile, col - 1) >= crossing {
+                let mut col = ((crossing + REACH) / TILE).ceil().max(0.0) as usize;
+                while col > 0 && reach_start(col - 1) >= crossing {
                     col -= 1;
                 }
-                while col < self.cols && reach_start(tile, col) < crossing {
+                while col < self.cols && reach_start(col) < crossing {
                     col += 1;
                 }
                 if col < self.cols {
                     self.winding[row * self.cols + col] += step;
                 }
             }
-            for col in reached(tile, a.x.min(b.x), a.x.max(b.x), self.cols) {
-                let (left, right) = (reach_start(tile, col), reach_end(tile, col));
+            for col in reached(a.x.min(b.x), a.x.max(b.x), self.cols) {
+                let (left, right) = (reach_start(col), reach_end(col));
                 let (a_left, b_left) = (a.x <= left, b.x <= left);
                 if (a_left && b_left) || (a.x >= right && b.x >= right) {
                     continue;
@@ -418,7 +463,7 @@ impl TileBinner {
     /// that meets there is given this value, so their sides are one line to
     /// the rasteriser.
     fn corner(&self, col: usize, row: usize) -> DVec2 {
-        self.origin + dvec2(col as f64, row as f64) * self.tile
+        self.origin + dvec2(col as f64, row as f64) * TILE
     }
 
     /// Writes the vertices of the tiles with pieces and of the cells the fill
@@ -444,16 +489,14 @@ impl TileBinner {
                 }
                 let winding =
                     i16::try_from(self.winding[cell]).map_err(|_| TileRefusal::TooDense)?;
-                let count = (pieces.end - pieces.start) as u16;
                 let base = tiles.vertices.len() as u32;
                 for (right, down) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
-                    let in_tile = dvec2(right as f64, down as f64) * self.tile;
-                    tiles.vertices.push(TileVertex::new(
+                    tiles.vertices.push(TileVertex::of_tile(
                         self.corner(col + right, row + down),
-                        in_tile + REACH,
-                        pieces.start,
-                        count,
+                        (right == 1, down == 1),
+                        pieces.clone(),
                         winding,
+                        even_odd,
                     ));
                 }
                 tiles
@@ -515,7 +558,7 @@ impl TileBinner {
         below: std::ops::Range<usize>,
         tiles: &mut PathTiles,
     ) {
-        let filled = |at: DVec2| TileVertex::new(at, DVec2::ZERO, 0, 0, 0);
+        let filled = TileVertex::filled;
         let base = tiles.vertices.len();
         self.kept(run, above);
         for &col in &self.side {
@@ -711,18 +754,18 @@ mod tests {
             return None;
         }
         assert_eq!(
-            (a.first, a.count_and_winding),
-            (b.first, b.count_and_winding)
+            (a.first(), a.count_and_winding),
+            (b.first(), b.count_and_winding)
         );
         assert_eq!(
-            (a.first, a.count_and_winding),
-            (c.first, c.count_and_winding)
+            (a.first(), a.count_and_winding),
+            (c.first(), c.count_and_winding)
         );
         // The position in the reach, as the rasteriser interpolates it.
         let corner = dvec2(a.position[0].into(), a.position[1].into())
-            - dvec2(a.in_reach[0].into(), a.in_reach[1].into());
+            - dvec2(a.in_reach()[0].into(), a.in_reach()[1].into());
         let in_reach = at - corner;
-        let pieces = &tiles.segments[a.first as usize..(a.first + a.count()) as usize];
+        let pieces = &tiles.segments[a.first() as usize..(a.first() + a.count()) as usize];
         Some(pieces.iter().fold(a.winding() as f32, |area, &segment| {
             area + segment_area(
                 segment,

@@ -1,10 +1,9 @@
 // A path's fill drawn as tiles (ADR-0511).
 //
-// Vertex slot 0 holds the 24-byte `TileVertex` corners of the path's tiles in
-// tile space, the path's own space times a power of two. Vertex slot 1 holds a
-// 48-byte `PathTilesDraw` stepped per instance: the transform from tile space
-// to device pixels, a straight colour, where the path's pieces start in the
-// segment sheet and its fill rule.
+// Vertex slot 0 holds the 16-byte `TileVertex` corners of the path's tiles in
+// tile space, the path's own space times a power of two. Vertex slot 1 holds
+// the 40-byte `ResidentMeshDraw` stepped per instance: the transform from
+// tile space to device pixels and a straight colour.
 //
 // A tile no contour passes has no pieces and is covered whole. Any other adds
 // up, for the pixel, the area each of its pieces leaves to its right in the
@@ -25,13 +24,18 @@ var<uniform> viewport: Viewport;
 var<uniform> clip: ClipShape;
 
 // One texel a piece: `from` in `xy`, `to` in `zw`, in tile units from the top
-// left corner of its tile's reach. Piece `i` is the texel
-// `(i % SHEET_WIDTH, i / SHEET_WIDTH)`.
+// left corner of its tile's reach. Piece `i` of a page is the texel
+// `(i % SHEET_WIDTH, i / SHEET_WIDTH)` of the page's sheet.
 @group(3) @binding(0)
 var segment_sheet: texture_2d<f32>;
 
 const SHEET_WIDTH_SHIFT: u32 = 10u;
 const SHEET_WIDTH_MASK: u32 = 1023u;
+
+// The side of a tile and how far its reach runs past it, in tile units
+// (`TILE`, `REACH`).
+const TILE: f32 = 4.0;
+const REACH: f32 = 0.515625;
 
 // Half the widest box a pixel is given, in tile units (`MAX_HALF_BOX`): a
 // tile's reach holds every piece such a box can meet.
@@ -40,22 +44,25 @@ const MAX_HALF_BOX: f32 = 0.5;
 // A width below which a piece counts as upright, in pixel boxes (`UPRIGHT`).
 const UPRIGHT: f32 = 1e-3;
 
-const FILL_EVEN_ODD: u32 = 1u;
+// The parts of `VertexInput.pieces.x` (`FIRST_BITS`, `RIGHT`, `BOTTOM`,
+// `EVEN_ODD`).
+const FIRST_BITS: u32 = 0x0fffffffu;
+const RIGHT_SHIFT: u32 = 28u;
+const BOTTOM_SHIFT: u32 = 29u;
+const EVEN_ODD: u32 = 0x40000000u;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
-    @location(1) in_reach: vec2<f32>,
-    // The tile's first piece among the path's; its piece count in the low
-    // half and the winding of its reach's corner in the high half.
-    @location(2) pieces: vec2<u32>,
+    // Where the tile's pieces start in the sheet, which corner of the tile
+    // this is and the fill rule; the tile's piece count in the low half and
+    // the winding of its reach's corner in the high half.
+    @location(4) pieces: vec2<u32>,
 }
 
 struct InstanceInput {
-    @location(3) affine_xy: vec4<f32>,
-    @location(4) affine_t: vec2<f32>,
-    @location(5) color: vec4<f32>,
-    // The path's first piece in the sheet; its fill rule.
-    @location(6) sheet: vec2<u32>,
+    @location(1) affine_xy: vec4<f32>,
+    @location(2) affine_t: vec2<f32>,
+    @location(3) color: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -64,9 +71,9 @@ struct VertexOutput {
     @location(1) world_pos: vec2<f32>,
     @location(2) in_reach: vec2<f32>,
     @location(3) @interpolate(flat) half_box: vec2<f32>,
-    // The tile's first piece in the sheet, its count and winding, the fill
-    // rule. Every corner of a tile holds the same three.
-    @location(4) @interpolate(flat) pieces: vec3<u32>,
+    // As `VertexInput.pieces`. The corners of a tile differ only in the
+    // corner bits, which the fragment stage does not read.
+    @location(4) @interpolate(flat) pieces: vec2<u32>,
 }
 
 fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
@@ -86,12 +93,17 @@ fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     let det = abs(a.x * a.w - a.z * a.y);
     let reach = vec2<f32>(length(a.wz), length(a.yx)) / det;
 
+    let corner = vec2<f32>(
+        f32((input.pieces.x >> RIGHT_SHIFT) & 1u),
+        f32((input.pieces.x >> BOTTOM_SHIFT) & 1u),
+    );
+
     output.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     output.color = instance.color;
     output.world_pos = world;
-    output.in_reach = input.in_reach;
+    output.in_reach = vec2<f32>(REACH) + TILE * corner;
     output.half_box = min(0.5 * reach, vec2<f32>(MAX_HALF_BOX));
-    output.pieces = vec3<u32>(instance.sheet.x + input.pieces.x, input.pieces.y, instance.sheet.y);
+    output.pieces = input.pieces;
 
     return output;
 }
@@ -131,13 +143,14 @@ fn shadeFragment(input: VertexOutput) -> ShadedFragment {
         // The pixel's box becomes the unit square.
         let corner = input.in_reach - input.half_box;
         let scale = 0.5 / input.half_box;
+        let first = input.pieces.x & FIRST_BITS;
         var area = f32(i32(input.pieces.y) >> 16u);
-        for (var piece = input.pieces.x; piece < input.pieces.x + count; piece++) {
+        for (var piece = first; piece < first + count; piece++) {
             let texel = vec2<u32>(piece & SHEET_WIDTH_MASK, piece >> SHEET_WIDTH_SHIFT);
             let segment = textureLoad(segment_sheet, texel, 0);
             area += segmentArea((segment.xy - corner) * scale, (segment.zw - corner) * scale);
         }
-        let even_odd = (input.pieces.z & FILL_EVEN_ODD) != 0u;
+        let even_odd = (input.pieces.x & EVEN_ODD) != 0u;
         covered = select(
             min(abs(area), 1.0),
             abs(area - 2.0 * round(0.5 * area)),
