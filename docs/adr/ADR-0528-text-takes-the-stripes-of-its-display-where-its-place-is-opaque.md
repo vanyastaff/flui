@@ -99,7 +99,7 @@ same. What a later draw of the same target reads is asked first: a glyph that me
 filter other than a plain blur, or of a shape in one of those four modes, is grayscale. The reach of a filter
 is what it writes and what its chain reads to write it, so a magnifier reaches the text under its lens and the
 text it shows there. A plain blur keeps each stripe's share of the light and spreads it over pixels, so text
-under it may keep its stripes.
+under it may keep its stripes, unless a draw that mixes channels reads in turn what the blur wrote.
 
 A kept recording holds the glyphs with stripes and no choice: each frame that splices it chooses anew.
 `AmbientKey` says whether a recording was made for stripes, so a window that moves to another kind of
@@ -129,27 +129,33 @@ glyphs overlap. The devices they would serve are GLES on Linux, since a browser 
 
 ### §4 Who says that a window has stripes
 
-`flui_platform::SubpixelOrder` is `Rgb` or `Bgr`, left to right as the user sees the screen.
-`DisplayDescription::subpixels` is `Result<Option<SubpixelOrder>, CapabilityAbsence>`: `Ok(None)` where
-text is to be grayscale, by the user's setting, by a panel with other or horizontal stripes or turned by a
-quarter, and an absence where the host cannot tell. The host turns the order with the output, by half a
-turn.
+Two parties know a part each, and one place puts the parts together. `SubpixelOrder` is `Rgb` or `Bgr`, left
+to right as the user sees the screen.
 
-A window has the order of its display only while its buffer is shown pixel for pixel on that display alone.
-Wayland scales the buffer of a window without a viewport on a scaled output, of one larger than a surface
-may be, and of one that lies on two outputs of different scale: none of these has an order. Nor has a
-window with two device pixels or more a logical pixel, where the stripes are too fine to be missed. Both are
-known to the host of the window and not to the engine, so the host answers with the order of the *window*.
+- **The display says what stripes it has.** `DisplayDescription::subpixels` is
+  `Result<Option<SubpixelOrder>, CapabilityAbsence>`: `Ok(None)` where none stand side by side, for a pixel of
+  another shape or a panel turned by a quarter, and an absence where the host cannot tell. Where the system
+  tells the panel's own order, as Wayland does, the host turns it with the panel: stripes one above another
+  stand side by side once it is turned.
+- **The user says what they want.** `SystemPreferences::text_smoothing` is `Grayscale`, or `Subpixel` with the
+  order the setting names beside the wish; none where the system has no such setting.
+- **`WindowDisplay::text_stripes` answers for a window.** `Grayscale` is none. Else the display's order stands,
+  and the one named beside the wish only for a display that does not tell.
 
-| Host | From |
-|---|---|
-| Windows | `SPI_GETFONTSMOOTHING`, `SPI_GETFONTSMOOTHINGTYPE` equal to ClearType, and the pixel geometry of `IDWriteFactory::CreateMonitorRenderingParams` for the monitor |
-| X11 | `Xft.antialias` and `Xft.rgba` |
-| Wayland | the settings portal's `font-antialiasing` (`rgba`) and `font-rgba-order`, and `wl_output`'s subpixel and transform; the output decides where the two differ |
-| macOS, iOS, Android, web, headless | none: the systems draw grayscale, or name no order |
+A window takes that answer only while its pixels are the display's: the scale it is laid out for is the scale
+of its display, within 1/256, since a display's may be told as a quotient of whole sizes. A window at another
+scale is stretched by the window system, as Wayland stretches the buffer of one on a scaled output that cannot
+take a fraction. There are none either from two device pixels a logical pixel on, where the stripes are too
+fine to be missed. The UI runtime holds all of it (`UiRuntime::window_text_stripes`), so no host has the rule.
 
-The renderer takes that order a window at a time (`SlotChange::Subpixels`), as it takes the display's colour,
-and uses it while the frame reaches the screen unmixed (`OutputEncoding::Identity`). A change is a full frame.
+| Host | The display | The user |
+|---|---|---|
+| Windows | the pixel geometry of `IDWriteFactory::CreateMonitorRenderingParams`, `Ok(None)` on a turned monitor, since nothing says whether the geometry is the panel's or the picture's | `SPI_GETFONTSMOOTHING`, and `SPI_GETFONTSMOOTHINGTYPE` equal to ClearType |
+| X11 | `Xft.rgba`; `Ok(None)` with `Xft.antialias` off, and on a monitor its CRTC turns, mirrors or scales, since toolkits draw that one order on every monitor and nothing says of which it is | the same resources, which a desktop that is not GNOME sets too; its portal may answer with GNOME's default, so it is not asked |
+| Wayland | `wl_output`'s subpixel and transform | the settings portal: GNOME's `font-antialiasing` (`rgba`) and `font-rgba-order` |
+| macOS, iOS, Android, web | absent: the systems draw grayscale, or name no order | none |
+
+The renderer takes the answer a window at a time, ahead of its next frame (`SlotChange::Subpixels`), and uses it while the frame reaches the screen unmixed (`OutputEncoding::Identity`). A change is a full frame.
 A frame that no window shows (an image of a subtree, a headless frame) has no stripes unless a test asks; a
 snapshot of a window is a copy of the image it shows, stripes and all.
 
@@ -163,9 +169,12 @@ snapshot of a window is a copy of the image it shows, stripes and all.
   its look at the end. A group of few draws apart from each other is folded into them and is not concerned.
 - Bad, because the text a magnifier shows is grayscale while it is over it.
 - Bad, because ADR-0103's rule now has an exception, which that record names.
+- Bad, because a window that lies on two displays of one scale has the order of the one it names, and an X11
+  window that a Wayland compositor stretches does not know it.
 - Neutral, because a partial frame may cut a glyph that stands half on an opaque box, and may meet fewer boxes
   than the whole frame keeps: it can draw stripes where the whole frame draws grays. Both are right for their
-  pixels, and neither happens in a window with an opaque background.
+  pixels. In a window with an opaque background it takes a hole, or a draw that mixes channels, that meets
+  only the part of the glyph outside the damage.
 
 ### Confirmation
 
@@ -176,19 +185,26 @@ snapshot of a window is a copy of the image it shows, stripes and all.
   an opaque window, a card in a transparent one, a rounded card, a sheet under more boxes than are kept, text
   under a rounded clip and across its curve, a card under one, a hole closed again, a group with a background,
   a filtered backdrop and a magnifier beside the text, frosted glass on a card under the text, a plain blur
-  over the text, a pass of four samples, a gradient that keeps the alpha, a colour outside of sRGB, a glyph
+  over the text, a group, a blurred path, a shape and a backdrop in `Hue` under it, a pass of four samples, a
+  gradient that keeps the alpha, a colour outside of sRGB, a glyph
   across the window's edge, and of two glyphs the one that is not across the card's edge. Grays: a transparent
   window, a translucent card, a ring, a rounded clip's corner over a card, a card under two such clips and
   under a path clip, a hole cut by `Clear`, by a gradient, an image, a path, a mesh, a blurred path, a
   backdrop and a group, text that a dilation, a blur before a colour matrix or a magnifier reads from beside
   it, a group without a background, one in `Hue`, a filtered one, a blurred one, text under a colour backdrop
-  filter and under a shape in `Hue`, a turned text. The text's channels lie in three rows of the correction.
+  filter and under a shape or an image in `Hue`, a turned text. The text's channels lie in three rows of the correction.
 - `each_glyph_shader_draws_the_stripes`: the five pipelines, each by its name, two with a clip across the glyph.
 - `a_partial_frame_draws_text_as_the_whole_frame_does`, on an opaque window and on a transparent one.
 - `the_grays_of_a_striped_window_are_those_of_any`: a turned text, a shadow, a colour glyph and a colour
   outside of sRGB, within one step.
 - `a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in`: nothing is rasterized again.
 - `a_format_without_stripes_builds_no_twin`, and `a_window_is_ordered_the_pipelines_of_its_displays_stripes`.
+- `text_takes_the_stripes_of_a_display_whose_pixels_are_the_window_s`: the wish, the display and the two scales.
+- `a_monitor_shows_the_stripes_of_the_resources_as_it_stands` and
+  `the_x_resources_and_not_the_portal_say_how_text_is_smoothed_on_x11` (X11), `an_output_shows_its_stripes_as_it_stands`
+  (Wayland), `pixel_geometries_map_to_the_stripes_of_an_upright_display` (Windows) and the portal's table.
+- `a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish`: the slot is told before the frame, once.
+  `another_smoothing_of_text_asks_for_a_frame`: a changed wish draws one without any other cause.
 - Runs on Windows, a drag of the window's edge among them, on X11 and on Wayland with a real panel: the row
   "Text in the stripes of the display" of `docs/platform-parity.md`.
 

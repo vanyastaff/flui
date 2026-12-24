@@ -161,7 +161,7 @@ pub use backoff::Backoff;
 pub use cursor_icon::CursorIcon;
 pub use display::{
     ColorGamut, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
-    DisplayIdsExhausted, DisplayKey, DisplayParts, DisplayRegistry, DisplayRevision,
+    DisplayIdsExhausted, DisplayKey, DisplayParts, DisplayPixels, DisplayRegistry, DisplayRevision,
     DisplayRevisionExhausted, DisplaySnapshot, DynamicRange, FrameRateHint, Headroom,
     InvalidDisplayBounds, InvalidHeadroom, InvalidRefreshPeriod, RefreshPeriod, SubpixelOrder,
     SurfaceColorSpace, WindowDisplay,
@@ -190,7 +190,8 @@ pub use preferences::{
     Distance, DurationScale, FlingSpeeds, GestureGeometry, GestureParts, GesturePreferences,
     InvalidPreference, MotionPreference, NativeMouseGeometry, NativeTouchGeometry, PreferenceParts,
     ScrollBarParts, ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick, SrgbColor,
-    SystemPreferences, TextWeightPreference, WheelParts, WheelPreferences, WheelStep,
+    SystemPreferences, TextSmoothing, TextWeightPreference, WheelParts, WheelPreferences,
+    WheelStep,
 };
 pub use storage::{
     AppDataDir, CopiedAside, InvalidAppDataDir, Storage, StorageError, StorageFuture, StorageName,

@@ -54,6 +54,7 @@ use std::time::Duration;
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Rect};
 use flui_foundation::{IdExhausted, IdMint, UniqueKey};
 
+use crate::preferences::TextSmoothing;
 use crate::unsupported::{CapabilityAbsence, Unsupported};
 
 /// A display's identity within one platform instance.
@@ -548,11 +549,16 @@ pub struct DisplayDescription {
     /// like any other display change. Read it through
     /// [`color_space`](Self::color_space) and [`headroom`](Self::headroom).
     pub color: Result<DisplayColor, CapabilityAbsence>,
+    /// How the stripes of the display's pixels stand as the user sees them, with the display's
+    /// rotation taken in: `None` where no stripes stand side by side (other shapes, stripes one
+    /// above another, a display turned by a quarter), and the reason where the platform does not
+    /// say. Read it for a window through [`WindowDisplay::text_stripes`].
+    pub subpixels: Result<Option<SubpixelOrder>, CapabilityAbsence>,
 }
 
 impl DisplayDescription {
     /// A display at `origin` with these bounds, an unknown refresh period, not
-    /// primary, and a colour the host has not read
+    /// primary, and a colour and stripes the host has not read
     /// ([`CapabilityAbsence::NOT_YET_ON_THIS_HOST`]). Refine it with the `with_*`
     /// methods.
     #[must_use]
@@ -573,6 +579,7 @@ impl DisplayDescription {
             is_primary: false,
             persistent_key: None,
             color: Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
+            subpixels: Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
         }
     }
 
@@ -601,6 +608,16 @@ impl DisplayDescription {
     #[must_use]
     pub fn with_color(mut self, color: Result<DisplayColor, CapabilityAbsence>) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Record how the stripes of the display's pixels stand, or why the platform does not say.
+    #[must_use]
+    pub fn with_subpixels(
+        mut self,
+        subpixels: Result<Option<SubpixelOrder>, CapabilityAbsence>,
+    ) -> Self {
+        self.subpixels = subpixels;
         self
     }
 
@@ -909,6 +926,10 @@ impl DisplaySnapshot {
             id: display.id,
             refresh_period: display.refresh_period,
             color: display.color.ok(),
+            pixels: (display.subpixels != Ok(None)).then_some(DisplayPixels {
+                scale_factor: display.scale_factor,
+                subpixels: display.subpixels,
+            }),
         })
     }
 }
@@ -927,8 +948,9 @@ pub enum FrameRateHint {
 }
 
 /// The part of a display a window paces and presents by: which display it is
-/// on, that display's refresh period and its colour profile. The scale factor
-/// is not here; it reaches the window through its own metrics observation.
+/// on, that display's refresh period, its colour profile and its pixels. The
+/// scale the window is drawn at is not here; it reaches the window through its
+/// own metrics observation.
 ///
 /// A window whose display changes colour (HDR switched on, the window moved to
 /// an SDR monitor) receives a different value, which is how its surface learns
@@ -943,6 +965,18 @@ pub struct WindowDisplay {
     /// That display's colour profile; `None` where the platform reports none
     /// ([`DisplayDescription::color`] says why).
     pub color: Option<DisplayColor>,
+    /// That display's pixels; `None` for a display without stripes, whose scale is then nothing
+    /// to the window, and where nothing was told of them.
+    pub pixels: Option<DisplayPixels>,
+}
+
+/// The pixels of the display a window is on, as its text is drawn for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayPixels {
+    /// [`DisplayDescription::scale_factor`].
+    pub scale_factor: DevicePixelRatio,
+    /// [`DisplayDescription::subpixels`].
+    pub subpixels: Result<Option<SubpixelOrder>, CapabilityAbsence>,
 }
 
 impl WindowDisplay {
@@ -953,6 +987,7 @@ impl WindowDisplay {
             id,
             refresh_period,
             color: None,
+            pixels: None,
         }
     }
 
@@ -961,6 +996,43 @@ impl WindowDisplay {
     pub const fn with_color(mut self, color: Option<DisplayColor>) -> Self {
         self.color = color;
         self
+    }
+
+    /// The same display with the pixels `pixels`.
+    #[must_use]
+    pub const fn with_pixels(mut self, pixels: Option<DisplayPixels>) -> Self {
+        self.pixels = pixels;
+        self
+    }
+
+    /// The stripes the text of a window drawn at `scale` on this display takes, for a user who
+    /// wants `smoothing`: `None` where it is drawn with one coverage a pixel.
+    ///
+    /// The user's word comes first and the display's order next; the order named beside the
+    /// user's word stands in for that of a display that does not tell. There are none for a
+    /// window whose pixels are not the display's (it is drawn at another scale than its display
+    /// has, so the window system stretches it), and none from two device pixels a logical pixel
+    /// on, where the stripes are too fine to be missed (ADR-0528 §4).
+    #[must_use]
+    pub fn text_stripes(
+        &self,
+        scale: DevicePixelRatio,
+        smoothing: Option<TextSmoothing>,
+    ) -> Option<SubpixelOrder> {
+        const DENSE: f64 = 2.0;
+        // A display's scale may be told as the quotient of two whole sizes.
+        const SAME_SCALE: f64 = 1.0 / 256.0;
+        let named = match smoothing {
+            Some(TextSmoothing::Grayscale) => return None,
+            Some(TextSmoothing::Subpixel { order }) => order,
+            None => None,
+        };
+        let pixels = self.pixels?;
+        let scale = scale.get();
+        if scale >= DENSE || (scale - pixels.scale_factor.get()).abs() > SAME_SCALE {
+            return None;
+        }
+        pixels.subpixels.unwrap_or(named)
     }
 }
 
@@ -1055,6 +1127,8 @@ pub struct DisplayParts {
     /// [`DisplayDescription::color`]. A mirror matches the colour's variants, each
     /// of which holds all it says.
     pub color: Result<DisplayColor, CapabilityAbsence>,
+    /// [`DisplayDescription::subpixels`].
+    pub subpixels: Result<Option<SubpixelOrder>, CapabilityAbsence>,
 }
 
 impl DisplayDescription {
@@ -1071,6 +1145,7 @@ impl DisplayDescription {
             is_primary,
             persistent_key,
             color,
+            subpixels,
         } = self;
         (
             id,
@@ -1083,6 +1158,7 @@ impl DisplayDescription {
                 is_primary,
                 persistent_key,
                 color,
+                subpixels,
             },
         )
     }
@@ -1102,6 +1178,7 @@ impl DisplayParts {
             is_primary,
             persistent_key,
             color,
+            subpixels,
         } = self;
         DisplayDescription {
             id,
@@ -1113,6 +1190,7 @@ impl DisplayParts {
             is_primary,
             persistent_key,
             color,
+            subpixels,
         }
     }
 }

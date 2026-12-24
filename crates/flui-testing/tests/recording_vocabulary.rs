@@ -35,8 +35,8 @@ use flui_platform::{
     InsetMotion, KeyboardPlacement, Locale, MeasurementSystem, MotionPreference,
     NativeMouseGeometry, NativeTouchGeometry, NumberingSystem, PlatformInput, RegionOverride,
     RegionalFormats, ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick, SoftKeyboard,
-    SrgbColor, SystemPreferences, TextWeightPreference, Weekday, WheelPreferences, WheelStep,
-    WindowExecutionState, WindowId, WindowInsets,
+    SrgbColor, SubpixelOrder, SystemPreferences, TextSmoothing, TextWeightPreference, Weekday,
+    WheelPreferences, WheelStep, WindowExecutionState, WindowId, WindowInsets,
 };
 use flui_runtime::owner::{InputOutcome, WindowObservation};
 use flui_runtime::{
@@ -278,6 +278,9 @@ fn full_preferences() -> SystemPreferences {
         .with_haptics(false)
         .with_energy_saver(Some(true))
         .with_text_weight(TextWeightPreference::Bold)
+        .with_text_smoothing(TextSmoothing::Subpixel {
+            order: Some(SubpixelOrder::Bgr),
+        })
         .with_locales(vec![
             Locale::en_us(),
             Locale::from_language_tag("ar-EG").expect("tag"),
@@ -1060,6 +1063,7 @@ fn preference_rows_keep_their_json_spelling() {
             concat!(
                 r#"{"preferences":{"revision":7,"text_scale":1.25,"motion":"reduce","#,
                 r#""high_contrast":true,"haptics":false,"energy_saver":true,"text_weight":"bold","#,
+                r#""text_smoothing":{"subpixel":{"order":"bgr"}},"#,
                 r#""locales":["en-US","ar-EG"],"#,
                 r#""regional":{"first_weekday":"mon","hour_cycle":"h23","measurement":"metric","#,
                 r#""numbering":"arab","region":"GB"},"#,

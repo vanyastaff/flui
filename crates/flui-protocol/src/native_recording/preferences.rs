@@ -1,5 +1,7 @@
 //! A read of the system preferences, in the plain fields a backend copies out of the OS.
 
+use super::display::StripeOrder;
+
 /// The system's motion preference.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -199,6 +201,12 @@ pub struct Preferences {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub text_weight: Option<TextWeight>,
+    /// How the user wants the edges of text drawn.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub text_smoothing: Option<TextSmoothing>,
     /// The preferred UI locales as BCP 47 tags, in priority order.
     #[cfg_attr(
         feature = "serde",
@@ -246,6 +254,26 @@ pub struct Preferences {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub scroll_track_click: Option<ScrollTrackClick>,
+}
+
+/// How the user wants the edges of text drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum TextSmoothing {
+    /// With one coverage for each pixel.
+    Grayscale,
+    /// With a coverage for each stripe of a pixel.
+    Subpixel {
+        /// The order of the stripes named beside the wish, for a display that does not tell.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        order: Option<StripeOrder>,
+    },
 }
 
 vocabulary! {

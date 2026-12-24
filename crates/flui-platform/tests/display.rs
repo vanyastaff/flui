@@ -4,8 +4,9 @@ use std::time::Duration;
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Rect, Size};
 use flui_platform::{
     CapabilityAbsence, ColorGamut, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription,
-    DisplayId, DisplayKey, DisplayRegistry, DisplaySnapshot, DynamicRange, Headroom,
-    InvalidHeadroom, RefreshPeriod, SurfaceColorSpace, UnsupportedReason, WindowDisplay,
+    DisplayId, DisplayKey, DisplayPixels, DisplayRegistry, DisplaySnapshot, DynamicRange, Headroom,
+    InvalidHeadroom, RefreshPeriod, SubpixelOrder, SurfaceColorSpace, TextSmoothing,
+    UnsupportedReason, WindowDisplay,
 };
 
 fn same_connector_after_replug_keeps_the_id() {
@@ -86,7 +87,12 @@ fn snapshot_derives_the_window_display_from_its_id() {
     assert_eq!(snapshot.primary(), Some(&display));
     assert_eq!(
         snapshot.window_display(Some(id)),
-        Some(WindowDisplay::new(id, display.refresh_period))
+        Some(
+            WindowDisplay::new(id, display.refresh_period).with_pixels(Some(DisplayPixels {
+                scale_factor: DevicePixelRatio::ONE,
+                subpixels: display.subpixels,
+            }))
+        )
     );
     assert_eq!(
         snapshot.window_display(None),
@@ -584,6 +590,90 @@ fn a_profile_change_is_a_new_revision() {
         again.revision(),
         second.revision(),
         "the same profile sampled again is no change"
+    );
+}
+
+/// What the user wants, the display's stripes and the two scales, to the stripes text takes.
+#[test]
+fn text_takes_the_stripes_of_a_display_whose_pixels_are_the_window_s() {
+    use SubpixelOrder::{Bgr, Rgb};
+    let unread = Err(CapabilityAbsence::NOT_ON_THIS_DEVICE);
+    let named = |order| Some(TextSmoothing::Subpixel { order });
+    let gray = Some(TextSmoothing::Grayscale);
+    let id = DisplayRegistry::new()
+        .mint(&DisplayKey::Injected(1))
+        .expect("id");
+    let ratio = |value| DevicePixelRatio::try_new(value).expect("a ratio");
+    for (case, subpixels, smoothing, (display, window), stripes) in [
+        (
+            "the display's order",
+            Ok(Some(Bgr)),
+            None,
+            (1.0, 1.0),
+            Some(Bgr),
+        ),
+        ("a wish", Ok(Some(Bgr)), named(None), (1.0, 1.0), Some(Bgr)),
+        (
+            "the display knows better",
+            Ok(Some(Bgr)),
+            named(Some(Rgb)),
+            (1.0, 1.0),
+            Some(Bgr),
+        ),
+        ("the user wants none", Ok(Some(Rgb)), gray, (1.0, 1.0), None),
+        (
+            "the display has none",
+            Ok(None),
+            named(Some(Rgb)),
+            (1.0, 1.0),
+            None,
+        ),
+        (
+            "the named order stands in",
+            unread,
+            named(Some(Rgb)),
+            (1.0, 1.0),
+            Some(Rgb),
+        ),
+        (
+            "nobody names an order",
+            unread,
+            named(None),
+            (1.0, 1.0),
+            None,
+        ),
+        ("nobody says a word", unread, None, (1.0, 1.0), None),
+        (
+            "a display at a fraction",
+            Ok(Some(Rgb)),
+            None,
+            (1.75, 1.75),
+            Some(Rgb),
+        ),
+        (
+            "a quotient of whole sizes",
+            Ok(Some(Rgb)),
+            None,
+            (1.5, 1.501),
+            Some(Rgb),
+        ),
+        ("a stretched window", Ok(Some(Rgb)), None, (1.5, 1.0), None),
+        ("a dense display", Ok(Some(Rgb)), None, (2.0, 2.0), None),
+    ] {
+        let display = WindowDisplay::new(id, None).with_pixels(Some(DisplayPixels {
+            scale_factor: ratio(display),
+            subpixels,
+        }));
+        assert_eq!(
+            display.text_stripes(ratio(window), smoothing),
+            stripes,
+            "{case}"
+        );
+    }
+    assert_eq!(
+        WindowDisplay::new(id, None).text_stripes(DevicePixelRatio::ONE, named(Some(Rgb))),
+        None,
+        "nothing was told of the display's pixels"
     );
 }
 

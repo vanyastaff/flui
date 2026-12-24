@@ -18,8 +18,9 @@ use flui_runtime::{sink::SubmitVerdict, testing::ScriptedSink, ui_runtime::UiRun
 
 use super::super::host::OwnerHostClearGuard;
 use super::super::owner_dispatch::{
-    DispatchError, PresentationDispatcher, RuntimeTask, close_this_window, dispatch_platform_frame,
-    dispatch_platform_ui_runtime, prepare_replacement_ui_runtime, teardown_platform_ui_runtime,
+    DispatchError, PresentationDispatcher, RuntimeEvent, RuntimeTask, close_this_window,
+    dispatch_platform_frame, dispatch_platform_ui_runtime, prepare_replacement_ui_runtime,
+    teardown_platform_ui_runtime,
 };
 use super::super::window_install::WindowInstall;
 use super::{FrameDriver, FrameRegistration, TestFrameDriver};
@@ -1210,6 +1211,14 @@ fn installed_frame_driver_contract() {
                 not(any(target_os = "android", target_os = "ios"))
             ))]
             (
+                "a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish",
+                a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish as fn(),
+            ),
+            #[cfg(all(
+                feature = "testing",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            (
                 "a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime",
                 a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime as fn(),
             ),
@@ -2193,6 +2202,78 @@ fn a_desktop_windows_grant_reaches_the_application_through_its_handle() {
     );
     assert_eq!(before, Ok(None), "the grant rides the next frame request");
     assert_eq!(after, Ok(Some(downgraded)));
+}
+
+/// The stripes of a window's display reach its slot ahead of the next frame, which repaints; a
+/// user who then wants grayscale text takes them back with a frame of its own, and the same
+/// display told again draws nothing.
+///
+/// Red-check: drop `follow_text_stripes` from `RasterHost::before_frame`, and no
+/// `SlotCall::Subpixels` reaches the backend.
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish() {
+    use flui_engine::testing::SlotCall;
+    use flui_platform::{
+        DisplayKey, DisplayPixels, DisplayRegistry, SubpixelOrder, SystemPreferences,
+        TextSmoothing, WindowDisplay,
+    };
+
+    let window = ScriptedDesktopWindow::open();
+    window.request_frame();
+    let told = || -> Vec<Option<SubpixelOrder>> {
+        let calls = window.slots.calls();
+        (calls.iter())
+            .filter_map(|call| {
+                if let SlotCall::Subpixels(_, order) = *call {
+                    Some(order)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    assert_eq!(told(), [], "a window on an unknown display is told nothing");
+
+    let id = DisplayRegistry::new()
+        .mint(&DisplayKey::Injected(1))
+        .expect("an id");
+    let display = WindowDisplay::new(id, None).with_pixels(Some(DisplayPixels {
+        scale_factor: flui_foundation::geometry::DevicePixelRatio::ONE,
+        subpixels: Ok(Some(SubpixelOrder::Bgr)),
+    }));
+    for _ in 0..2 {
+        dispatch_platform_ui_runtime(
+            window.dispatcher,
+            RuntimeTask::Event(RuntimeEvent::DisplayChanged(
+                flui_runtime::owner::DisplayUpdate::new(Some(display)),
+            )),
+        )
+        .expect("the window hears of its display");
+        window.request_frame();
+        assert_eq!(told(), [Some(SubpixelOrder::Bgr)]);
+        assert_eq!(
+            window.slots.renders().len(),
+            2,
+            "one frame draws the change"
+        );
+    }
+
+    dispatch_platform_ui_runtime(
+        window.dispatcher,
+        RuntimeTask::TestCallback(Box::new(|runtime| {
+            runtime.apply_system_preferences_for_test(
+                SystemPreferences::default().with_text_smoothing(TextSmoothing::Grayscale),
+            );
+        })),
+    )
+    .expect("the user's wish arrives");
+    window.request_frame();
+    assert_eq!(told(), [Some(SubpixelOrder::Bgr), None]);
+    assert_eq!(window.slots.renders().len(), 3);
+    window.close();
 }
 
 /// Calling `WindowHandle::set_swap_mode` and `WindowHandle::set_frame_latency`
