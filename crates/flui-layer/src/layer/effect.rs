@@ -1,5 +1,8 @@
 //! [`Effect`]: a layer a retained scene's content may open, which is every
-//! layer but a picture.
+//! layer but a picture. [`EffectReach`]: what it does with the ink inside it.
+
+use flui_foundation::geometry::Offset;
+use flui_painting::paint::{ImageFilter, LocalReach};
 
 use super::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
@@ -41,6 +44,115 @@ impl Effect {
     #[must_use]
     pub fn into_layer(self) -> Layer {
         self.0
+    }
+}
+
+/// What an effect layer does with the ink drawn inside it, whatever the clips and the maps around
+/// it are (ADR-0447 §6).
+///
+/// It is the coarse form of the links a scene builds for the layer. A walk that has not placed a
+/// layer in a scene reads it to tell whether a clip that hides a node's ink also hides what the
+/// node's effects show of it. The classes widen in the order they are declared.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a walk that met a class it does not know would leave out ink that shows"
+)]
+pub enum EffectReach {
+    /// Shows it where it is.
+    Ink,
+    /// Shows it within this reach of the box around it, and any of it may tell in any pixel
+    /// there.
+    Near(LocalReach),
+    /// Shows it where this class does not bound: where a map puts it, over the device box around
+    /// it, or across all its clips show.
+    Moved,
+    /// Changes every pixel the clips above it allow, with or without ink.
+    Everywhere,
+}
+
+impl Layer {
+    /// What this layer does with the ink drawn inside it.
+    ///
+    /// ```
+    /// use flui_layer::{EffectReach, ImageFilterLayer, Layer, OpacityLayer};
+    /// use flui_painting::paint::{FilterLength, ImageFilter};
+    ///
+    /// let blur = ImageFilter::blur(FilterLength::new(4.0));
+    /// let reach = blur.local_reach().expect("a blur with decal edges has a bound");
+    /// let blurred = Layer::from(ImageFilterLayer::new(blur));
+    /// assert_eq!(blurred.effect_reach(), EffectReach::Near(reach));
+    /// assert_eq!(Layer::from(OpacityLayer::new(0.5)).effect_reach(), EffectReach::Ink);
+    /// ```
+    #[must_use]
+    pub fn effect_reach(&self) -> EffectReach {
+        let reach = match self {
+            Self::Picture(_)
+            | Self::ClipRect(_)
+            | Self::ClipRRect(_)
+            | Self::ClipPath(_)
+            | Self::ClipSuperellipse(_)
+            | Self::Offset(_)
+            | Self::Leader(_)
+            | Self::AnnotatedRegion(_) => EffectReach::Ink,
+            Self::Transform(_) | Self::Follower(_) => EffectReach::Moved,
+            Self::Opacity(opacity) => {
+                if opacity.blend().keeps_destination_under_transparent_source() {
+                    EffectReach::Ink
+                } else {
+                    EffectReach::Everywhere
+                }
+            }
+            Self::ColorFilter(filter) => {
+                if filter.color_filter().modifies_transparent_black() {
+                    EffectReach::Everywhere
+                } else {
+                    EffectReach::Ink
+                }
+            }
+            Self::ImageFilter(filter) => EffectReach::of_filter(filter.filter()),
+            Self::ShaderMask(_) | Self::BackdropFilter(_) | Self::MeshSurface(_) => {
+                EffectReach::Everywhere
+            }
+        };
+        match reach {
+            EffectReach::Ink | EffectReach::Near(_) if self.local_translation() != Offset::ZERO => {
+                EffectReach::Moved
+            }
+            _ => reach,
+        }
+    }
+}
+
+impl EffectReach {
+    fn of_filter(filter: &ImageFilter) -> Self {
+        if filter.modifies_transparent_black() {
+            return Self::Everywhere;
+        }
+        if places_its_input(filter) {
+            return Self::Moved;
+        }
+        match filter.local_reach() {
+            // Every stage draws each pixel from the one at its place.
+            Some(reach) if reach.pixels() == 0.0 => Self::Ink,
+            Some(reach) => Self::Near(reach),
+            None => Self::Moved,
+        }
+    }
+}
+
+/// Whether a stage of `filter` draws its input somewhere else, or over all of the device box around
+/// it.
+fn places_its_input(filter: &ImageFilter) -> bool {
+    match filter {
+        ImageFilter::Transform { .. } | ImageFilter::Program { .. } => true,
+        ImageFilter::Compose(stages) => stages.iter().any(places_its_input),
+        ImageFilter::Blur { .. }
+        | ImageFilter::Dilate { .. }
+        | ImageFilter::Erode { .. }
+        | ImageFilter::Matrix(_)
+        | ImageFilter::ColorAdjust(_)
+        | ImageFilter::ColorLut(_) => false,
     }
 }
 

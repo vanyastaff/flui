@@ -748,7 +748,7 @@ fn a_program_registered_for_another_target_format_builds_on_the_frame() {
 
     // Warm up standard filter pipelines once on Rgba8Unorm.
     let mut warmup_sb = SceneBuilder::new();
-    warmup_sb.push_image_filter(ImageFilter::blur(FilterLength::new(0.0)));
+    warmup_sb.push_image_filter(ImageFilter::blur(FilterLength::new(1.0)));
     let mut warmup_cv = Canvas::new();
     warmup_cv.draw_rect(
         Rect::from_xywh(8.0, 8.0, 16.0, 16.0),

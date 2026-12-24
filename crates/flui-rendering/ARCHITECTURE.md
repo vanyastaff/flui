@@ -386,15 +386,25 @@ the chain that placed one under a clip is painted again next frame.
 Three things keep a subtree in whatever the clips are. It is `Pinned` when the scene reads it
 besides its pixels: a leader, a follower, an annotated region, a mesh surface, a shader mask
 or a backdrop filter, a paint that read its anchor. A transform scope or the node's own transform
-effect opens the cull below it, since the clip is not mapped through the transform. And a clip
-declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
+effect opens the cull below it, since the clip is not mapped through the transform, and a node's own
+blur, dilation or erosion opens it too, since what a clip hides may tell inside it once it is spread. And
+a clip declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
 replaces it without a paint.
+
+A node under a filter of its own is one part, and reaches as far as its ink grown by the filter's
+`ReachStep` (`own_reach.rs`, ADR-0447 §6): the sum of the filter's lengths rounded up to a power of two,
+so a sigma that animates leaves its step seldom. The content keeps the step it was painted with. A layer
+update that stays on it patches the layer, and one that leaves it is a paint. A filter no length bounds
+(a tiled blur, a program, a transform stage) keeps the node in the content, and so does a boundary or
+anything else no measure answers for below one that has a length. A filter that colours transparent
+pixels shows wherever its clips do, with no ink under it.
 
 The device pixel is measured where the child is (`Edge`): by the pixel ratio at the content's
 root, wider under a transform scope that shrinks, and without a measure under a node's own
 transform effect, where a clip then hides nothing. An update of a node's effects
-that keeps their kinds patches the content and records nothing. One the content cannot be
-patched for (an effect comes or goes, the node was left out) is served by a paint, and that
+that keeps their kinds and the step of a filter's reach patches the content and records nothing. One
+the content cannot be patched for (an effect comes or goes, a step is left, the node was left out) is
+served by a paint, and that
 paint records the chunks below the node again, since a transform that comes or goes moves
 where a parent under a clip cuts its runs
 (`a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again`).
@@ -597,10 +607,13 @@ content (`effect_slots` of its `BoundaryRecord`). An alpha change rebuilds
 those entries through the same `own_effect_layers` constructor the paint walk
 uses, at the origin the record holds, and republishes the content at the same
 scene node through `SceneWriter::with_effects`, sharing the entry stream
-(`refresh_boundary`, `layer_patches_for` in `src/pipeline/owner/paint.rs`) —
+(`refresh_boundary` in `src/pipeline/owner/paint.rs`, `layer_patch` in `paint/layer_updates.rs`),
 with the node still an ordinary non-boundary and nothing repainted. The pass
 stages only the new content and the boundary's placement
-(`Refreshed::Patched`); the committed record keeps every other field.
+(`Refreshed::Patched`); the committed record keeps every other field. The pass settles every queued
+update as a patch or a paint before it serves a boundary (`settle_layer_updates`), so a boundary below
+one whose patch is refused is placed by that paint and not by the reach its record had
+(`a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has`).
 
 **Alternatives:** promoting the node to its own repaint boundary — rejected on two grounds. (a) It buys
 nothing: the enclosing boundary's content is already what gets republished,
@@ -762,7 +775,7 @@ byte-identical, so nothing downstream needs to react, even though the raw
 value is still stored. Same parity (even ↔ even or odd ↔ odd), different
 quadrant, reports `COMPOSITED_LAYER_UPDATE | SEMANTICS` — the same route
 `RenderTransform` already uses (`own_effect_layers` composes the node's
-layers from its one `paint_effects` value — opacity, clip, transform, in
+layers from its one `paint_effects` value: opacity, clip, filter, transform, in
 that fixed nesting order). A parity change
 (odd ↔ even) reports `LAYOUT`, the pre-existing behaviour: it swaps which axis
 the child sees, so the child must be re-laid-out under (un)flipped
@@ -791,7 +804,7 @@ it cannot move without a relayout either. Neither size argument is in
 question; only the origin is.
 
 **Cost.** A patch is O(effect-owning nodes in the boundary) + O(effects and
-slots of the boundary's content) — `layer_patches_for` walks every `effect_slots`
+slots of the boundary's content): `layer_patch` walks every `effect_slots`
 entry of the record regardless of how many nodes actually asked for an update,
 `SceneWriter::with_effects` copies the effect layers and shares the entry
 stream, and the scene's damage and subtree bounds of a content that shares its
@@ -806,7 +819,7 @@ dirtied it) or sits under it.
 
 **Two edge cases, both inert rather than unsafe.** A childless rotated box
 that receives a same-parity-quadrant-change mark still reports
-`COMPOSITED_LAYER_UPDATE`: `layer_patches_for` finds no slot for a target
+`COMPOSITED_LAYER_UPDATE`: `layer_patch` finds no slot for a target
 with no effect layers of its own and refuses the patch, so the enclosing
 boundary's FULL subtree repaints instead — correct, just
 unaccelerated. Not worth a `has_child` gate on the setter: that would trade
@@ -916,7 +929,6 @@ this.
 |---|---|---|---|
 | `RenderBackdropFilter` filter/blend (`enabled` -> `PAINT`) | `BackdropFilter` pushes its layer through `with_backdrop_filter` on repaint | animated backdrop-filter property updates without boundary re-record | `backdrop_filter:` field at a fixed position (alpha does not commute, position decided at the field) |
 | `RenderShaderMask` | no widget; its shader is lane-resolved like a path clipper | the `ShaderMask` widget | `shader_mask:` field with a walk-resolved target, as `PathTarget` |
-| `ImageFiltered` | no render object | its port (driver: a stretching overscroll indicator) | a field; `enabled` → `PAINT` |
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
 | `RenderFittedBox` | NOT nesting (the fixed order is exactly its clip-outside-transform) but its translation fast path (`paint_child_at`, a `Some ↔ None` transform transition) and its overflow-gated layout-derived clip | a per-frame fit animation in the catalog | a per-node fragment re-record for the child offset; the overflow clip stays structural |
@@ -1050,7 +1062,7 @@ and its pixels on lavapipe.
 
 ### A transform patch may reuse a recorded origin only because layout forces a repaint
 
-**Rule:** `layer_patches_for` rebuilds a node's effect layers at the `origin`
+**Rule:** `layer_patch` rebuilds a node's effect layers at the `origin`
 recorded in the boundary's `BoundaryRecord` when its content was painted, not a live one. An `OpacityLayer` is
 position-independent (always `Offset::ZERO`), so an alpha patch is correct
 wherever the node sits. A `TransformLayer` is **conjugated by** that origin, so a
@@ -1079,7 +1091,7 @@ count and discriminant right and the translation column wrong when the loop body
 is replaced with a no-op.
 
 **A patch that panics sends the boundary to a repaint without its target.**
-A structural shape mismatch is refused by `layer_patches_for` returning `None`, falling back to
+A structural shape mismatch is refused by `layer_patch` returning `None`, falling back to
 a repaint, and so is a panic while rebuilding a target's own effect layers (inside
 `paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` it reports): the target is
 caught into the pass's caught set and reported at the `LayerUpdate` site, and the repaint finds
@@ -1407,7 +1419,7 @@ object never aborts the process. Specifically:
 
 - `RenderEntry::layout` ([`src/storage/entry.rs`](src/storage/entry.rs)) wraps `render_object.perform_layout_raw(...)` and returns `RenderResult<P::Geometry>`. On the panic path, state is left untouched (`NEEDS_LAYOUT` stays set) so the next frame can retry. The retry is not unbounded: the pipeline counts consecutive layout failures per node and poisons nodes that fail structurally or exhaust the budget ([`src/pipeline/owner/poison.rs`](src/pipeline/owner/poison.rs)); a poisoned node is skipped in later walks until `mark_needs_layout` freshly invalidates it or `PipelineOwner::reassemble`, which lifts every node's poison after a hot reload, runs. A dirty root that fails ends its pass, not its batch: the relayout roots after it go back to the queue, and so does the root itself while it has budget left, so the retry of the failed frame lays them out and attempts the root again (`a_failed_dirty_root_keeps_the_rest_of_its_batch`). What a reader can tell apart afterwards, and where: a poisoned node that once committed keeps that geometry, `RenderNode::geometry_box()` is `Some(last committed)`, while one that never succeeded reads `None` and is served as `Size::ZERO`; the parent that consumed the stand-in carries `RenderNode::geometry_degraded()`; and the node's own layout-call counter shows the poison skipped the re-attempt. Pinned by `a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero` (`tests/layout_poison.rs`), whose doc states the two mutations that turn it red. The never-committed half (`None`, served as `Size::ZERO`): **Unasserted:** no test pins this.
 - `PipelineOwner::record_node` ([`src/pipeline/owner/paint/node.rs`](src/pipeline/owner/paint/node.rs)), which a paint and a measure of a hidden subtree share, runs `render_node.paint_raw(&mut recorder, text, ...)` (the fragment recorder and the node's text source) together with the node's own effect-layer build, `own_effect_layers(render_node.paint_effects(), origin)`, under ONE `flui_foundation::panic::catch`. Both run only after the three return gates of `enter_node` in the same file (`skip_paint`, `needs_layout`, the sliver visibility cull): a gated-out node never builds a `PaintEffects` descriptor it will not use. Building it there matters: reached outside those gates, a node whose `needs_layout` flag is still set carries stale geometry, its last committed size, or `Size::ZERO` if it has never been laid out, so its descriptor would be built against a size this pass never computed. A panic in either half, the node's own `paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` inside `own_effect_layers`'s clip arm, clears the node's effects, hands what its recorder held to the scene's owner (it drops once the pipeline is free), records the node in the pass's caught set and paints its hole: its box filled with `error_fill`, no effects, an empty child order, so its subtree is out of the picture, the input regions and the semantics; the hit walk hands a node in `PaintPoison` no child. A panic in a measure is caught the same way, except of a painter that had read its commands back, which the paint that follows calls again (ADR-0490 §4). The walk returns no error.
-- `PipelineOwner::<PaintPhase>::layer_patches_for` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)), the composited-layer-update patch arm, runs the same `own_effect_layers(node.paint_effects(), slots.origin)` rebuild, once per target being patched into a published boundary's content, under its own catch. A panic records the target in the caught set at the `LayerUpdate` site and answers `None`, as a structural shape mismatch does: the boundary repaints, and the repaint finds the target caught and fills its box without asking its paint again.
+- `PipelineOwner::layer_patch` ([`src/pipeline/owner/paint/layer_updates.rs`](src/pipeline/owner/paint/layer_updates.rs)), the composited-layer-update patch arm, runs the same `own_effect_layers(node.paint_effects(), slots.origin)` rebuild, once per target being patched into a published boundary's content, under its own catch. A panic records the target in the caught set at the `LayerUpdate` site and answers `None`, as a structural shape mismatch does: the boundary repaints, and the repaint finds the target caught and fills its box without asking its paint again.
 - `PipelineOwner::reassemble` ([`src/pipeline/owner/reassemble.rs`](src/pipeline/owner/reassemble.rs)) runs what it does not own under one `FirstPanic`: the host's wake each mark delivers, each object's `reassemble` hook, which runs after every node has its marks, its cleared layout cache and its lifted poisons, and the subscriber of its event. One that panics keeps no node from its marks and no later hook from running, and the first panic is raised when the last of them has returned: a reload has no frame to discard and no `RenderResult` to return, so the panic is not turned into `Poisoned` (`a_panicking_reassemble_hook_leaves_every_node_reassembled`, `a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics`, `a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics`). That holds for one owner's tree: the runtime's loop over its presentations stops at the first that raises.
 
 The phase entry points (`run_layout` / `run_paint` / `run_semantics`) return `RenderResult<()>`; `run_paint`'s error is a pipeline error (paint before layout), never a render object's panic. `PipelineOwner::run_frame(&mut self, writer)` runs every pass on the owner in place and answers whether it painted, or the first phase's error with its path in the tree; `PipelineCell::run_frame` and `PipelineCell::run_layout` do the same for an owner in a cell. The owner never leaves its slot, so it is the same owner on every exit, a panic included; see the next rule.

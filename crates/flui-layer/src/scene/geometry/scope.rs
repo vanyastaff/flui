@@ -219,7 +219,7 @@ impl Scope {
     /// magnifier scales the kernel and the blurs it takes. What a filter no length bounds draws
     /// has no bound but the nearest clip outside it, and so has what magnifiers past an `f64`
     /// make of a blur.
-    fn filtered(self, filter: &ImageFilter) -> Self {
+    pub(super) fn filtered(self, filter: &ImageFilter) -> Self {
         let bounded = filter.local_reach().and_then(|reach| {
             let spread = self.spread * reach.magnification();
             let kernel = self.kernel * reach.magnification() + reach.pixels();

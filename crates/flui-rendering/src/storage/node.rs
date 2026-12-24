@@ -590,8 +590,8 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().reports_input_regions())
     }
 
-    /// This node's own paint effects (opacity, clip, transform), resolved at
-    /// its committed size.
+    /// This node's own paint effects (opacity, clip, filter, transform),
+    /// resolved at its committed size.
     ///
     /// The laid-out size is resolved from
     /// [`RenderState`](crate::storage::RenderState) (geometry's sole owner)

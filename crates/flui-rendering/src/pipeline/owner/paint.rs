@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Size};
-use flui_layer::{Effect, EntryIndex, OffsetLayer, SceneWriter, TransformLayer};
+use flui_layer::{Effect, OffsetLayer, SceneWriter, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -13,15 +13,17 @@ use crate::{
     pipeline::scheduler::PhaseKind,
 };
 
-use super::{PaintPanicSite, PipelineOwner, subtree_arena::ensure_stack};
+use super::{PipelineOwner, subtree_arena::ensure_stack};
 
 mod caught;
 mod child_order;
 mod composer;
 mod effect_layers;
 mod kept_chunks;
+mod layer_updates;
 mod measure;
 mod node;
+mod own_reach;
 mod reach;
 mod records;
 mod retire;
@@ -31,8 +33,9 @@ mod settled_tracks;
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
 use composer::{FragmentComposer, PaintOutcome};
-use effect_layers::{own_effect_layers, scope_layer};
+use effect_layers::scope_layer;
 use kept_chunks::PaintedSlots;
+use layer_updates::LayerPatch;
 use measure::Look;
 use node::{Entered, Recorded, RecordedFor};
 use reach::{Cull, Edge, FragmentReach, Reach, Walked};
@@ -67,7 +70,7 @@ impl PipelineOwner {
     /// Only owed boundaries paint: a boundary absent from the queue emits
     /// nothing, one that moved emits a `Place`, and one queued only for a
     /// composited-layer update is republished with just the effect layers of
-    /// the node that asked rebuilt — see `layer_patches_for`. The caller
+    /// the node that asked rebuilt: see [`layer_updates`]. The caller
     /// applies the patch and reports the version with
     /// [`scene_applied`](PipelineOwner::scene_applied); a patch never
     /// reported, a renewed lineage, a new pixel ratio or a pass with no root
@@ -214,7 +217,7 @@ impl PipelineOwner {
         // a pass that fails or unwinds leaves the next one fresh ones.
         let mut scratch = self.paint_scratch.take().unwrap_or_default();
         scratch.dirty_ids.clear();
-        scratch.layer_updates.clear();
+        scratch.patches.clear();
         // Whether the walk finished, so the composer's `visited` holds which
         // queued nodes it reached — the residue scan's oracle. False when
         // there is no root to paint from, which correctly makes every queued
@@ -231,23 +234,10 @@ impl PipelineOwner {
         {
             let PaintScratch {
                 dirty_ids,
-                layer_updates,
+                patches,
                 composer: work,
             } = &mut *scratch;
             dirty_ids.extend(self.scheduler.nodes_needing_paint().iter().map(|d| d.id));
-            // Boundaries queued only to have some node's own effect layers
-            // rebuilt. The queue carries its own reason, so there is no second
-            // record to reconcile and nothing here reads a node flag: after a
-            // pass that failed partway the queue is what the retry runs on,
-            // while every flag the walk touched is already clear.
-            layer_updates.extend(self.scheduler.nodes_needing_paint().iter().filter_map(|e| {
-                match &e.kind {
-                    crate::pipeline::PaintKind::LayerUpdate(targets) => {
-                        Some((e.id, targets.clone()))
-                    }
-                    crate::pipeline::PaintKind::Repaint => None,
-                }
-            }));
             let root_is_boundary = root.is_repaint_boundary();
             // The frame node is repainted when there is none, when the root
             // paints inline and is queued, or when the root changed: anything
@@ -260,12 +250,13 @@ impl PipelineOwner {
                         || (!root_is_boundary && dirty_ids.contains(&root_id))
                 }
             };
+            let mut composer = FragmentComposer::new(writer, work, keep_chunks);
+            self.settle_layer_updates(composer.work, patches);
             let inputs = PaintInputs {
                 dirty_set: dirty_ids,
-                layer_updates,
+                patches,
                 frame_dirty,
             };
-            let mut composer = FragmentComposer::new(writer, work, keep_chunks);
             self.paint_owed(&mut composer, root_id, root_is_boundary, &inputs);
             let PaintOutcome { staged, counts } = composer.finish(self, lineage);
             self.counters.nodes_painted += counts.nodes_painted;
@@ -751,109 +742,6 @@ impl PipelineOwner {
         ensure_stack(|| self.paint_subtree_impl(composer, node_id, site, inputs))
     }
 
-    /// Fills `patches` with the effect-layer replacements `record`'s content
-    /// needs this frame and returns the nodes whose requests they serve, or
-    /// `None` when one of them cannot be expressed as a patch.
-    ///
-    /// Walks the nodes whose own effect layers this content holds and rebuilds
-    /// those of them that asked for a composited-layer update, through the
-    /// same [`own_effect_layers`] the paint walk uses. Everything else in the
-    /// content is kept untouched.
-    ///
-    /// Returns `None`, meaning "repaint instead", when a node's effect
-    /// layers no longer have the same SHAPE they were recorded with: a
-    /// different count, or a different layer kind at the same position. Both
-    /// are structural changes a patch cannot express (an alpha crossing out of
-    /// the layered range drops its layer entirely), and both are correctly
-    /// served by a repaint.
-    ///
-    /// A target that owns no effect in this content cannot be served by a
-    /// patch either: its effect layers did not exist when the content was
-    /// recorded. A childless `RenderRotatedBox` is a real caller of that
-    /// branch: its setter reports `COMPOSITED_LAYER_UPDATE` for a same-parity
-    /// turn change whether or not it has a child, while `paint_effects`
-    /// returns no transform without one. An empty patch reported as `Some`
-    /// would keep the stale content and strand the node's own flag.
-    ///
-    /// A target whose `paint_effects`, or the resolution of a
-    /// `PaintClip::PathTarget` it reports, panics is caught into `caught`
-    /// and answers `None` too (ADR-0478 §2): the repaint of the boundary finds
-    /// it caught and fills its box without calling its paint again, and paints
-    /// every other target with its current effects.
-    fn layer_patches_for(
-        &self,
-        record: &BoundaryRecord,
-        targets: &[RenderId],
-        patches: &mut Vec<(EntryIndex, Effect)>,
-        caught: &mut caught::CaughtPaints,
-    ) -> Option<SmallVec<[RenderId; 2]>> {
-        if targets.iter().any(|target| {
-            !record
-                .effect_slots()
-                .iter()
-                .any(|(owner, _)| owner == target)
-        }) {
-            return None;
-        }
-        patches.clear();
-        // Nodes whose request this patch serves, cleared by `run_paint` only
-        // once the frame commits: the walk can still unwind after this point.
-        let mut consumed: SmallVec<[RenderId; 2]> = SmallVec::new();
-        // In record order, so a target resolves in the sequence a full
-        // repaint's paint walk would visit it in.
-        for (render_id, slots) in record.effect_slots() {
-            let render_id = *render_id;
-            let Some(node) = self.render_tree.get(render_id) else {
-                // The node is gone but its layers are still in the content.
-                // Nothing asked for an update, so keeping them is what a clean
-                // frame would do anyway.
-                continue;
-            };
-            if !node.needs_composited_layer_update() {
-                continue;
-            }
-            // A node the pass caught already is not asked again: the repaint
-            // fills it.
-            if caught.caught(render_id) {
-                return None;
-            }
-            let mut fresh = SmallVec::<[Effect; 3]>::new();
-            let built = flui_foundation::panic::catch(|| {
-                own_effect_layers(node.paint_effects(), slots.origin, &mut fresh);
-            });
-            if let Err(panic) = built {
-                // Recorded first: what the build left drops contained after.
-                caught.catch(
-                    self,
-                    render_id,
-                    node.kind(),
-                    PaintPanicSite::LayerUpdate,
-                    panic,
-                );
-                flui_foundation::panic::drop_contained(fresh);
-                return None;
-            }
-            if fresh.len() != slots.indices.len() {
-                return None;
-            }
-            for (&index, layer) in slots.indices.iter().zip(fresh) {
-                let Some(recorded) = record.content.effect_layer(index) else {
-                    debug_assert!(false, "BUG: an effect slot names no effect of its content");
-                    return None;
-                };
-                // Under the fixed order `own_effect_layers` emits (opacity,
-                // clip, transform), the count check plus this per-position
-                // kind compare is a complete shape check.
-                if std::mem::discriminant(layer.as_layer()) != std::mem::discriminant(recorded) {
-                    return None;
-                }
-                patches.push((index, layer));
-            }
-            consumed.push(render_id);
-        }
-        Some(consumed)
-    }
-
     /// Body of [`Self::paint_subtree`]; split out so every recursion
     /// level enters through the [`ensure_stack`] probe.
     fn paint_subtree_impl(
@@ -896,7 +784,7 @@ impl PipelineOwner {
         let Recorded {
             start,
             end,
-            own_transform,
+            own,
             read_anchor,
             anchor,
         } = recorded;
@@ -918,14 +806,14 @@ impl PipelineOwner {
             let layer_id = composer.push_layer(node_id, layer);
             // Record where this node's own effect layers landed, so a later
             // frame can rebuild just these and replay everything else.
-            composer.record_effect_layer(node_id, layer_id, origin);
+            composer.record_effect_layer(node_id, layer_id, origin, own.reach);
         }
         composer.work.own_effects = own_effects;
 
         let mut painted_children = PaintedChildren::default();
         // Which slots this paint painted, to tell a child painted again.
         let mut painted_slots = PaintedSlots::default();
-        let mut reach = FragmentReach::new(cull, edge, own_transform);
+        let mut reach = FragmentReach::new(cull, edge, own);
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {
@@ -1341,51 +1229,41 @@ impl PipelineOwner {
         if inputs.dirty_set.contains(&id) {
             composer.work.visited.insert(id);
         }
-        let update_targets = inputs.layer_updates.get(&id);
+        let patch = inputs.patches.get(&id);
         let kept = committed.filter(|record| {
-            !(repaint || record.stale || update_targets.is_none() && inputs.dirty_set.contains(&id))
+            !(repaint || record.stale || patch.is_none() && inputs.dirty_set.contains(&id))
         });
         if let Some(record) = kept {
-            let targets = update_targets?;
-            // Lent out of the composer while the patch is built; an unwind
-            // leaves the composer a fresh one.
-            let mut patches = std::mem::take(&mut composer.work.layer_patches);
-            let served =
-                self.layer_patches_for(record, targets, &mut patches, &mut composer.work.caught);
-            let fresh = served.map(|consumed| {
-                composer.work.consumed_updates.extend(consumed);
-                if patches.is_empty() {
-                    return None;
-                }
-                tracing::trace!(
-                    boundary = id.as_u64(),
-                    layers = patches.len(),
-                    "paint: composited-layer update, content republished"
-                );
-                let rebuilt = patches.len() as u64;
-                let content = composer
-                    .writer
-                    .with_effects(&record.content, patches.drain(..))
-                    .expect("BUG: a layer patch names effects of the content it patches");
-                composer.counts.layers_produced += rebuilt;
-                composer.counts.layers_reused +=
-                    (content.entries().len() as u64).saturating_sub(rebuilt);
-                // The patched content keeps every slot of the one it replaces.
-                composer
-                    .work
-                    .slotted
-                    .extend(record.children.iter().map(|&(_, node)| node));
-                composer.publish(record.node, Arc::clone(&content));
-                Some(Refreshed::Patched {
-                    content,
-                    placed: record.placed,
-                })
-            });
-            patches.clear();
-            composer.work.layer_patches = patches;
-            if let Some(fresh) = fresh {
-                return fresh;
+            let patch = patch?;
+            let work = &mut *composer.work;
+            work.consumed_updates.extend(patch.consumed.iter().copied());
+            if patch.layers.is_empty() {
+                return None;
             }
+            tracing::trace!(
+                boundary = id.as_u64(),
+                layers = patch.layers.len(),
+                "paint: composited-layer update, content republished"
+            );
+            let rebuilt = patch.layers.len() as u64;
+            let layers = &mut work.layer_patches[patch.layers.clone()];
+            let content = composer
+                .writer
+                .with_effects(&record.content, layers.iter_mut().filter_map(Option::take))
+                .expect("BUG: a layer patch names effects of the content it patches");
+            composer.counts.layers_produced += rebuilt;
+            composer.counts.layers_reused +=
+                (content.entries().len() as u64).saturating_sub(rebuilt);
+            // The patched content keeps every slot of the one it replaces.
+            composer
+                .work
+                .slotted
+                .extend(record.children.iter().map(|&(_, node)| node));
+            composer.publish(record.node, Arc::clone(&content));
+            return Some(Refreshed::Patched {
+                content,
+                placed: record.placed,
+            });
         }
         // A stale record's paint was owed and never made: the residue scan
         // cleared the boundary's flag, so its chunks cannot be told apart
@@ -1503,18 +1381,17 @@ enum Way {
 struct PaintInputs<'a> {
     /// Every queued node: a boundary absent from it is clean.
     dirty_set: &'a FxHashSet<RenderId>,
-    /// Boundaries queued only for composited-layer updates, with the nodes that
-    /// asked.
-    layer_updates: &'a FxHashMap<RenderId, SmallVec<[RenderId; 2]>>,
+    /// The queued boundaries that a patch of their effect layers serves; any other is painted.
+    patches: &'a FxHashMap<RenderId, LayerPatch>,
     /// Whether the frame node is repainted this pass.
     frame_dirty: bool,
 }
 
 impl PaintInputs<'_> {
-    /// Whether the boundary `id` is queued for a repaint rather than only a
-    /// composited-layer update.
+    /// Whether the boundary `id` is queued for a repaint: its own, or one in place of a
+    /// composited-layer update no patch serves.
     fn repaints(&self, id: RenderId) -> bool {
-        self.dirty_set.contains(&id) && !self.layer_updates.contains_key(&id)
+        self.dirty_set.contains(&id) && !self.patches.contains_key(&id)
     }
 }
 

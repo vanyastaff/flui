@@ -928,6 +928,25 @@ impl ColorFilter {
         }
     }
 
+    /// Whether the filter leaves every pixel as it was, so that a renderer draws the content it
+    /// filters with no group.
+    ///
+    /// The identity matrix does, and so does a `Mode` filter of a transparent colour under a mode
+    /// that keeps what a transparent source covers, or of any colour under `Dst`. The gamma
+    /// transfers never do.
+    #[must_use]
+    pub fn is_identity(&self) -> bool {
+        match self {
+            ColorFilter::Mode { color, blend_mode } => {
+                *blend_mode == BlendMode::Dst
+                    || (color.is_transparent()
+                        && blend_mode.keeps_destination_under_transparent_source())
+            }
+            ColorFilter::Matrix(matrix) => *matrix == ColorMatrix::identity(),
+            ColorFilter::LinearToSrgbGamma | ColorFilter::SrgbToLinearGamma => false,
+        }
+    }
+
     /// Creates a color filter that applies a color blend mode.
     #[inline]
     #[must_use]

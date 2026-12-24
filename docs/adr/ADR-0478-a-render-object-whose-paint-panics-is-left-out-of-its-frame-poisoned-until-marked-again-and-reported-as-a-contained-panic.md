@@ -138,7 +138,7 @@ and costs nothing on a frame without a panic.
 - **Return.** The node's reach is the fill's; every ancestor finishes as on a normal return.
 - **The walk returns no error.** With both poison returns gone nothing in the walk fails:
   `paint_owed`, `serve_alone`, `paint_subtree`, `place_boundary`, `refresh_boundary` and
-  `layer_patches_for` return their values without `RenderResult`, and `run_paint`'s `Err` arm
+  `layer_patch` return their values without `RenderResult`, and `run_paint`'s `Err` arm
   goes. A panic outside every node's catch (a `tracing` subscriber, a visual-update callback)
   still unwinds out of `flush_paint`, and the runtime reports a `SegmentPanic` in
   `SegmentPhase::Pipeline`. The pass commits nothing then and the queue stays, the rule ADR-0062
@@ -146,7 +146,7 @@ and costs nothing on a frame without a panic.
 
 ### §2. Layer updates
 
-- **The catch.** `layer_patches_for` catches a target's `paint_effects` the same way, records the
+- **The catch.** `layer_patch` catches a target's `paint_effects` the same way, records the
   target in the pass's caught set (§3) and returns `None`, "repaint instead", as it does for a
   shape mismatch.
 - **The repaint.** `refresh_boundary` repaints the boundary. The walk reaches the caught target,
