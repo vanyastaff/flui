@@ -1,20 +1,44 @@
 //! A slot's tracked scene: the frame the executor draws again at each tick of its cadence while
-//! one of its tracks still moves, with no frame from the owner (ADR-0439 §3).
+//! one of its tracks still moves, with no frame from the owner (ADR-0439 §3). A raster thread
+//! draws each tick as it comes; an owner that turns its executor itself draws one in each frame
+//! of the window's that has no scene ([`Ticks`]).
 //!
 //! A track is a function of time the owner stated in the scene, so a tick reads nothing the
 //! owner writes: it takes the slot's record only to write the settle report or a failure.
 //! Dropping a tracked scene is always sound, since the owner's next frame draws the same
-//! tracks at its own time; a tick that cannot draw drops it, and one the backend refused or that
-//! panicked tells the owner.
+//! tracks at its own time: the owner is told of it, unless that frame is why.
 
-use flui_foundation::{MonotonicClock, panic::FirstPanic};
+use flui_foundation::{FrameStamp, MonotonicClock, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSettled, TrackTime};
 
 use super::{
-    ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor, SlotFailure,
+    ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor, SlotFailure, SlotId,
     draw::{DrawState, Drawn, draw},
     hold, hold_panic, retire, surface_lost,
 };
+
+/// Who moves the tracks of the scenes the slots show, as a step is asked for
+/// ([`RasterExecutor::step_with`]).
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every way a step is asked for, matched whole by the executor"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ticks {
+    /// The executor, by its clock: it draws each tick that is due, and a frame at the tick due
+    /// then. A raster thread, which no frame turns.
+    Due,
+    /// The owner, in its windows' frames: a frame is drawn at its own time and no tick is.
+    None,
+    /// The owner, in a frame of `slot`'s window that drew no scene of its own: the one the slot
+    /// shows is drawn again as of `at`, the frame's time, unless it shows that time already.
+    InFrame {
+        /// The slot of the window whose frame it is.
+        slot: SlotId,
+        /// The frame's time, which its animations show.
+        at: TrackTime,
+    },
+}
 
 /// A frame whose tracks still move, with the tick the slot last drew it at.
 pub(super) struct TrackedScene {
@@ -39,20 +63,25 @@ impl TrackedScene {
     pub(super) const fn next_tick(&self) -> TrackTime {
         match self.asks_again {
             Some(at) => at,
-            None => self.cadence.tick_after(self.passed),
+            None => self.drawn_after(self.passed),
         }
+    }
+
+    /// From when on the tick after `tick` is drawn.
+    const fn drawn_after(&self, tick: TrackTime) -> TrackTime {
+        self.cadence.drawn_from(self.cadence.tick_after(tick))
     }
 
     /// The tick to draw when the clock reads `now`, if it is later than the one passed.
     fn due(&self, now: TrackTime) -> Option<TrackTime> {
-        let tick = self.cadence.tick_at_or_before(now);
+        let tick = self.cadence.tick_drawn_at(now);
         (tick > self.passed && self.asks_again.is_none_or(|at| at <= now)).then_some(tick)
     }
 
     /// The window refused at `now` the tick that was due.
     fn refused(&mut self, now: TrackTime) {
         let soon = now.saturating_add(self.cadence.interval() / Self::ASKS_PER_TICK);
-        self.asks_again = Some(soon.min(self.cadence.tick_after(now)));
+        self.asks_again = Some(soon.min(self.drawn_after(self.cadence.tick_drawn_at(now))));
     }
 }
 
@@ -64,8 +93,8 @@ pub(super) struct Sampling {
     pub(super) at: TrackTime,
     /// The cadence and the settle time of a frame one of whose tracks still moves at `at`.
     pub(super) moving: Option<(TrackCadence, TrackTime)>,
-    /// Whether the frame is sampled on a cadence at all.
-    pub(super) on_cadence: bool,
+    /// When the last track of a frame that is sampled on a cadence settles.
+    pub(super) settles: Option<TrackTime>,
 }
 
 impl Sampling {
@@ -73,13 +102,18 @@ impl Sampling {
     const AT_REST: Self = Self {
         at: TrackTime::REST,
         moving: None,
-        on_cadence: false,
+        settles: None,
     };
 
-    /// Where `frame` is sampled now. The clock is read only for a frame that holds a track and
-    /// a cadence; a read that panics draws the frame at rest and is held in `first`.
+    /// Where `frame` is sampled now, after `shown`, the tick the slot drew last while its tracks
+    /// moved. An owner that draws the ticks in its frames shows each at its own time. The clock
+    /// shows it at that time until it is seen, and at the newest tick once it is late; it is read
+    /// only for a frame that holds a track and a cadence, and a read that panics draws the frame
+    /// at rest and is held in `first`. What a tick showed before the frame came is not taken back.
     pub(super) fn of(
         frame: &SceneSnapshot,
+        shown: Option<TrackTime>,
+        ticks: Ticks,
         clock: &dyn MonotonicClock,
         first: &mut FirstPanic,
     ) -> Self {
@@ -88,14 +122,18 @@ impl Sampling {
         else {
             return Self::AT_REST;
         };
-        let Some(now) = track_now(clock, first) else {
+        let own = match ticks {
+            Ticks::Due => track_now(clock, first).map(|now| cadence.tick_drawn_at(now)),
+            Ticks::None | Ticks::InFrame { .. } => Some(cadence.anchor()),
+        };
+        let Some(own) = own else {
             return Self::AT_REST;
         };
-        let at = cadence.tick_at_or_before(now);
+        let at = (shown.unwrap_or(TrackTime::ZERO)).max(own);
         Self {
             at,
             moving: (at < settles).then_some((cadence, settles)),
-            on_cadence: true,
+            settles: Some(settles),
         }
     }
 }
@@ -123,11 +161,26 @@ impl ExecutorSlot {
     pub(super) fn forget_tracks(&mut self) -> Option<SceneSnapshot> {
         self.tracked.take().map(|tracked| tracked.frame)
     }
+
+    /// The slot shows `frame` at `at`, when the last of its tracks, which settles at `settles`,
+    /// rests: its record tells the owner. Once for each settle time, since a render object may
+    /// keep a settled track in every scene from then on.
+    pub(super) fn tracks_rest(&mut self, frame: FrameStamp, at: TrackTime, settles: TrackTime) {
+        if self.rest_told.replace(settles) != Some(settles) {
+            self.inbox.lock().track_settled = Some(TrackSettled { frame, at });
+        }
+    }
+
+    /// The tick the slot shows of a scene whose tracks still move.
+    pub(super) fn shows_tick(&self) -> Option<TrackTime> {
+        self.tracked.as_ref().map(|tracked| tracked.passed)
+    }
 }
 
 impl<B: RasterBackend> RasterExecutor<B> {
     /// The earliest tick a slot's tracked scene is next drawn at; `None` while no track moves.
-    pub(super) fn next_track_tick(&self) -> Option<TrackTime> {
+    #[must_use]
+    pub fn next_track_tick(&self) -> Option<TrackTime> {
         self.slots
             .iter()
             .flatten()
@@ -135,10 +188,17 @@ impl<B: RasterBackend> RasterExecutor<B> {
             .min()
     }
 
-    /// Draw slot `index`'s tracked scene at the cadence's newest tick, when the slot has not
+    /// Whether `slot` shows a scene one of whose tracks still moves, so a window whose owner
+    /// turns the executor itself runs a frame at each refresh ([`Ticks::InFrame`]).
+    #[must_use]
+    pub fn tracks_move(&self, slot: SlotId) -> bool {
+        (self.slots.iter().flatten()).any(|held| held.id == slot && held.tracked.is_some())
+    }
+
+    /// Draw slot `index`'s tracked scene at the tick `ticks` asks for, when the slot has not
     /// shown that tick yet. The draw repaints the whole target: what a track moved since the
     /// last tick is not in any damage the owner sent.
-    pub(super) fn tick(&mut self, index: usize, first: &mut FirstPanic) -> Ticked {
+    pub(super) fn tick(&mut self, index: usize, ticks: Ticks, first: &mut FirstPanic) -> Ticked {
         let Self {
             backend,
             slots,
@@ -159,14 +219,19 @@ impl<B: RasterBackend> RasterExecutor<B> {
             return Ticked::default();
         };
         // A slot hidden or configured again since the frame no longer shows it: the owner's
-        // next frame, which a hidden or resized slot owes in full, takes the tracks up.
+        // next frame, which such a slot draws in full, takes the tracks up.
         if !slot.visibility.is_shown() || tracked.frame.stamp.surface_generation != slot.applied {
             slot.owe_full(RESET);
-            retire(Some(tracked.frame), None, first);
-            return Ticked::default();
+            return Self::cut_tracks(slot, tracked, None, first);
         }
-        let now = track_now(&**clock, first);
-        let Some((now, at)) = now.and_then(|now| Some((now, tracked.due(now)?))) else {
+        let asked = match ticks {
+            Ticks::Due => track_now(&**clock, first).and_then(|now| Some((now, tracked.due(now)?))),
+            Ticks::InFrame { slot: of, at } if of == slot.id => {
+                (at > tracked.passed).then_some((at, at))
+            }
+            Ticks::InFrame { .. } | Ticks::None => None,
+        };
+        let Some((now, at)) = asked else {
             slot.tracked = Some(tracked);
             return Ticked::default();
         };
@@ -180,11 +245,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let Some(room) = caught.contain(|| backend.tick_has_room(slot.id, interval)) else {
                 hold_panic(&slot.inbox, caught, first);
                 slot.owe_full(RESET);
-                retire(Some(tracked.frame), None, first);
-                return Ticked {
-                    told: true,
-                    ..Ticked::default()
-                };
+                return Self::cut_tracks(slot, tracked, None, first);
             };
             if !room {
                 tracked.refused(now);
@@ -234,44 +295,30 @@ impl<B: RasterBackend> RasterExecutor<B> {
         rendered: bool,
         first: &mut FirstPanic,
     ) -> Ticked {
-        match drawn {
+        let ended = match drawn {
             Drawn::Shown { outcome, .. } => {
                 if outcome == PresentOutcome::Presented {
                     slot.full_redraw = None;
                 }
-                if at < tracked.settles {
+                let rests = at >= tracked.settles;
+                if rests {
+                    // The last track rests in what the slot shows now: the ticks end.
+                    slot.tracks_rest(tracked.frame.stamp, at, tracked.settles);
+                    retire(Some(tracked.frame), None, first);
+                } else {
                     slot.tracked = Some(TrackedScene {
                         passed: at,
                         asks_again: None,
                         ..tracked
                     });
-                    return Ticked {
-                        drawn: true,
-                        rendered,
-                        told: false,
-                    };
                 }
-                // The last track rests in what the slot shows now: the ticks end, and the
-                // record says so.
-                slot.inbox.lock().track_settled = Some(TrackSettled {
-                    frame: tracked.frame.stamp,
-                    at,
-                });
-                retire(Some(tracked.frame), None, first);
                 Ticked {
                     drawn: true,
-                    rendered,
-                    told: true,
+                    told: rests,
+                    ..Ticked::default()
                 }
             }
-            Drawn::NotShown => {
-                retire(Some(tracked.frame), None, first);
-                Ticked {
-                    drawn: false,
-                    rendered,
-                    told: false,
-                }
-            }
+            Drawn::NotShown => Self::cut_tracks(slot, tracked, None, first),
             // The failure that ended the ticks waits in the slot's record for the owner.
             Drawn::Refused { error, loss, .. } => {
                 let extra = {
@@ -279,22 +326,30 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     surface_lost(&mut state, &mut slot.applied, loss);
                     state.hold_failure(SlotFailure::Refused(error))
                 };
-                retire(Some(tracked.frame), extra, first);
-                Ticked {
-                    drawn: false,
-                    rendered,
-                    told: true,
-                }
+                Self::cut_tracks(slot, tracked, extra, first)
             }
             Drawn::Panicked { payload, .. } => {
                 hold(&slot.inbox, SlotFailure::Panicked(payload), first);
-                retire(Some(tracked.frame), None, first);
-                Ticked {
-                    drawn: false,
-                    rendered,
-                    told: true,
-                }
+                Self::cut_tracks(slot, tracked, None, first)
             }
+        };
+        Ticked { rendered, ..ended }
+    }
+
+    /// End the ticks of `tracked` with its tracks on their way, for anything but a frame that
+    /// takes them up: the slot's record asks the owner for that frame. `extra` is a failure the
+    /// record had no place for.
+    pub(super) fn cut_tracks(
+        slot: &ExecutorSlot,
+        tracked: TrackedScene,
+        extra: Option<SlotFailure>,
+        first: &mut FirstPanic,
+    ) -> Ticked {
+        slot.inbox.lock().tracks_cut = true;
+        retire(Some(tracked.frame), extra, first);
+        Ticked {
+            told: true,
+            ..Ticked::default()
         }
     }
 }

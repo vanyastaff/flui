@@ -423,6 +423,15 @@ impl RasterSender {
         self.inbox(slot)?.lock().track_settled.take()
     }
 
+    /// Whether the ticks of `slot`'s scene ended with its tracks on their way, taken once: one
+    /// could not be drawn (its surface withheld it, the backend refused it, the draw panicked),
+    /// or the slot was hidden, configured again or lost its painter. The tracks move on with the
+    /// next frame the owner sends (ADR-0439 §3).
+    #[must_use]
+    pub fn take_tracks_cut(&self, slot: SlotId) -> bool {
+        (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().tracks_cut))
+    }
+
     /// The failure `slot` holds since the last take: the first, or the first
     /// panic in place of a refusal held before it, since the owner reports a
     /// panic and only logs a refusal. Taking it ends the slot's panic mark:

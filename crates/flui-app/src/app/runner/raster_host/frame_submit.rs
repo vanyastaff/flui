@@ -542,6 +542,15 @@ impl RasterHost {
         placed.sender.take_track_settled(slot.slot)
     }
 
+    /// Take the executor's report that a tick of `address`'s scene could not be drawn, so its
+    /// tracks move on with the window's next frame alone (ADR-0439 §3), once.
+    pub(super) fn take_tracks_cut(&self, address: PresentationAddress) -> bool {
+        self.placed.as_ref().is_some_and(|placed| {
+            let slot = placed.slots.get(&address);
+            slot.is_some_and(|slot| placed.sender.take_tracks_cut(slot.slot))
+        })
+    }
+
     /// Take the raster counters of `address`'s last inline frame, if any.
     pub(super) fn take_last_counters(
         &mut self,

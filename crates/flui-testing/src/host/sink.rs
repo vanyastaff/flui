@@ -222,7 +222,7 @@ impl HeadlessSink {
 
     /// The tick at which the frame presented last shows every track settled, the first time
     /// the clock reading `now` reaches it, as a raster executor reports a scene come to rest
-    /// once (ADR-0439 §6): the tick of the frame's cadence at or before `now`, once that tick
+    /// once (ADR-0439 §6): the tick of the frame's cadence drawn at `now`, once that tick
     /// is at or past the time the version's last track settles. `None` for a version with no
     /// track or no cadence, one still moving at `now`, and one already reported.
     pub(super) fn take_tracks_settled(
@@ -231,7 +231,7 @@ impl HeadlessSink {
     ) -> Option<flui_layer::TrackTime> {
         let (version, _) = self.last.as_ref()?;
         let settles = version.tracks_settle_at()?;
-        let tick = self.cadence?.tick_at_or_before(now);
+        let tick = self.cadence?.tick_drawn_at(now);
         if tick < settles || self.settled == Some(version.id()) {
             return None;
         }

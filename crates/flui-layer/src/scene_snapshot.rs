@@ -68,9 +68,8 @@ impl SceneSnapshot {
         self
     }
 
-    /// This snapshot sampled on `cadence`: its tracks are drawn at the last tick at or before
-    /// each time the raster side draws, and the raster side draws again at each later tick
-    /// until the last track settles.
+    /// This snapshot sampled on `cadence`: its tracks are drawn at the frame's time and again at
+    /// each later tick until the last one settles (ADR-0439 §3).
     #[must_use]
     pub fn cadence(mut self, cadence: TrackCadence) -> Self {
         self.cadence = Some(cadence);
