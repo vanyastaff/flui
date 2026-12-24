@@ -106,6 +106,7 @@ one up to 16 us. The opaque rectangles of the early-Z pass are in neither.
 
 A clip gives each draw under it a scissor of its own, and a scissor is state of the pass, so 192 pictures in a circle each
 were 192 calls of one run. Most such scissors cut nothing: the clip was made to the bounds of what it cuts, and the slot
+the draw names does the cutting. When the runs are joined, `DrawSegment::share_scissors`
 (`record/command_ir/shared_scissors.rs`) goes over each run that holds more than one scissor and gives neighbours one
 where each keeps the pixels its own left it: the scissor of either, or, where neither is cut, the smallest around both. It
 measures the draws of such a run once more (`record/ink.rs`). Draws of two runs keep their scissors, for no call draws
@@ -124,7 +125,8 @@ the draws left are few. Paths, fills of a shader and textures of the application
   the instructions of the lists above in a viewport, on wgpu's no-op device, where a call costs least.
 - Bad, because joining reads the instances of runs early-Z had a cheaper scan for: 1.4% more
   instructions for 24 cards that each clip a header.
-- Good, because a draw that fills a clip of its own shares its scissor (§5): 192 pictures in a circle each are one call.
+- Good, because a draw that fills a clip of its own shares its scissor (§5): a page of 192 pictures in a circle each takes 3
+  calls where it took 193, and 5% fewer instructions on the no-op device. A page of text under one clip takes 0.1% more.
 - Bad, because a kind whose instances hold no scissor still takes a call for each draw that its scissor cuts, as a
   shadow is that reaches past its row.
 - Neutral, because the order is greedy. Three kinds that each paint over the next may take a draw
