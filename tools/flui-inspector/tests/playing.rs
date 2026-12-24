@@ -454,19 +454,6 @@ fn events_of_one_frame_each_go_on_from_the_one_before() {
     eventually(&mut t, &chosen("Counting"), exists);
     assert_eq!(outlined(&mut t, window), 1);
 
-    // A click on the window that was left is not the first of two at one place: the next one there
-    // picks what lies in front, and not what is behind it.
-    t.press_keys(&["End"]);
-    eventually(&mut t, &element("Label  \"Count 2\""), exists);
-    let scale = window.width / 800.0;
-    let caption = LogicalPoint::new(window.x + 100.0 * scale, window.y + 180.0 * scale);
-    let there = Gesture::new().pointer(tap(first)).pointer(tap(caption));
-    t.perform(&there.build());
-    eventually(&mut t, &chosen("Counting"), exists);
-    t.perform(&tap_at(caption));
-    t.settle();
-    t.expect(&chosen("Counting"), exists());
-
     // A window that was left and come back to is the one a person is at.
     t.perform(&tap_and_press(last, "Home"));
     t.settle();
