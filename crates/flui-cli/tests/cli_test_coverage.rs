@@ -266,7 +266,7 @@ fn counted_are_the_lines_of_an_app_with_a_compiler_wrapper() {
     for (name, counts) in [
         ("app", true),
         ("stock", true),
-        ("shapes", false),
+        ("___", false),
         ("build_script_build", false),
         ("asked", false),
     ] {
@@ -315,9 +315,9 @@ fn a_toolchain_without_the_tools_is_told_how_to_get_them() {
     );
 }
 
-/// `flui --json test --coverage=FILE` in `package`, where LLVM's reader is a script of `lines`.
+/// `flui --json test` with `args` in `package`, where LLVM's reader is a script of `lines`.
 #[cfg(unix)]
-fn run_with_reader(package: &Path, report: &Path, lines: &str) -> Run {
+fn run_with_reader(package: &Path, args: &[&str], lines: &str) -> Run {
     let tool = |name: &str, lines: &str| {
         let tool = package.join(name);
         script(&tool, lines);
@@ -325,8 +325,7 @@ fn run_with_reader(package: &Path, report: &Path, lines: &str) -> Run {
     };
     let (merge, export) = (tool("merge", "exit 0"), tool("export", lines));
     let tools = [("LLVM_PROFDATA", &*merge), ("LLVM_COV", &*export)];
-    let named = format!("--coverage={}", report.display());
-    run_with(package, &[&named], &tools)
+    run_with(package, args, &tools)
 }
 
 /// What the tests say of the app goes before what became of the report.
@@ -342,12 +341,11 @@ fn a_report_that_fails_hides_no_failed_test() {
         (passes, "kill -INT $PPID\nexec sleep 60", 130),
         (fails, "kill -INT $PPID\nexec sleep 60", 130),
     ] {
-        let app = package(&[("tests/it.rs", tests)]);
-        let report = app.path().join("app.info");
-        std::fs::write(&report, "of an earlier run").expect("a file");
-        let run = run_with_reader(app.path(), &report, reader);
+        let earlier = "target/flui-coverage/lcov.info";
+        let app = package(&[("tests/it.rs", tests), (earlier, "of an earlier run")]);
+        let run = run_with_reader(app.path(), &["--coverage"], reader);
         assert_eq!(run.code, Some(code), "{tests}{reader}: {run:#?}");
         assert_eq!(run.events("test.coverage").len(), 0);
-        assert!(!report.exists(), "the earlier report is gone");
+        assert!(!app.path().join(earlier).exists(), "the report is gone");
     }
 }

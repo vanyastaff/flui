@@ -13,7 +13,6 @@ use std::process::Command;
 
 use console::style;
 use object::read::archive::ArchiveFile;
-use object::{Object as _, ObjectSection as _};
 use serde_json::json;
 
 use super::CoverageReport;
@@ -24,7 +23,7 @@ use super::programs::{Build, Program, Project};
 use crate::build::util::environment::rust_sysroot;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::interrupt::Stop;
-use crate::process_tree::{End, follow_stdout};
+use crate::process_tree::{End, follow};
 use crate::runner::CargoCommand;
 use crate::ui;
 use crate::watch::canonical_or_given;
@@ -181,7 +180,7 @@ impl<'a> Coverage<'a> {
         for (at, library) in self.project.libraries(build).into_iter().enumerate() {
             let directory = self.scratch.path().join(format!("library-{at}"));
             std::fs::create_dir(&directory)?;
-            for object in mapped_objects(library, &directory)? {
+            for object in objects_of(library, &directory)? {
                 name(&object);
             }
         }
@@ -189,33 +188,23 @@ impl<'a> Coverage<'a> {
     }
 }
 
-/// Copies the objects of `library` that map its lines to `directory`. LLVM's own reader stops at the
-/// first member of a library that maps none, which is where rustc keeps what it says of the crate.
-fn mapped_objects(library: &Path, directory: &Path) -> io::Result<Vec<PathBuf>> {
+/// Copies the objects of `library` to `directory`. LLVM's own reader gives a library up at its first
+/// member that counts nothing, and one that is no object, as rustc's notes on a crate may be, by
+/// itself.
+fn objects_of(library: &Path, directory: &Path) -> io::Result<Vec<PathBuf>> {
     let library = std::fs::read(library)?;
     let members = ArchiveFile::parse(&*library).map_err(io::Error::other)?;
     let mut objects = Vec::new();
     for member in members.members() {
         let member = member.map_err(io::Error::other)?;
         let member = member.data(&*library).map_err(io::Error::other)?;
-        if maps_lines(member) {
+        if object::File::parse(member).is_ok() {
             let object = directory.join(objects.len().to_string());
             std::fs::write(&object, member)?;
             objects.push(object);
         }
     }
     Ok(objects)
-}
-
-/// Whether `object` tells where the lines are that it counts.
-fn maps_lines(object: &[u8]) -> bool {
-    object::File::parse(object).is_ok_and(|object| {
-        // Windows shortens it, and has what follows a `$` order the parts of one section.
-        let is_map = |name: &str| name == "__llvm_covmap" || name.starts_with(".lcovmap");
-        object
-            .sections()
-            .any(|section| section.name().is_ok_and(is_map))
-    })
 }
 
 /// `path` as LLVM reads one in a file of arguments, by the rules of the system's own shell.
@@ -436,24 +425,22 @@ fn percent(part: usize, whole: usize) -> String {
     format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
-/// What `tool` printed, which runs until `stop`. What it says of a failure goes where this program's
-/// own does.
+/// What `tool` printed, which runs until `stop`.
 fn run(tool: Command, stop: &Stop) -> CliResult<String> {
     ui::debug(format!("running: {tool:?}"));
     let name = tool.get_program().to_string_lossy().into_owned();
     let mut printed = Vec::new();
-    let end = follow_stdout(tool, stop, |chunk| printed.extend_from_slice(chunk))
+    let end = follow(tool, None, stop, |chunk| printed.extend_from_slice(chunk))
         .with_context(|| format!("failed to start {name}"))?;
+    let printed = String::from_utf8_lossy(&printed);
     match end {
-        End::Ended(status) if status.success() => {
-            Ok(String::from_utf8_lossy(&printed).into_owned())
+        End::Ended(status) if status.success() => Ok(printed.into_owned()),
+        End::Ended(status) => {
+            let said = printed.trim();
+            let failure = format!("{name} did not read what the tests counted: {said}");
+            Err(CliError::command_failed(failure, status.code()))
         }
-        // Ctrl-C reaches the tool as well.
-        End::Ended(status) if !stop.is_set() => Err(CliError::command_failed(
-            format!("{name} did not read what the tests counted: {status}"),
-            status.code(),
-        )),
-        _ => Err(CliError::Interrupted),
+        End::Interrupted | End::OverTime => Err(CliError::Interrupted),
     }
 }
 
@@ -514,6 +501,17 @@ mod tests {
         assert_eq!(told[FILES_TOLD], "and 2 more files");
         assert!(told[FILES_TOLD + 1].starts_with("Report: "), "{summary}");
         assert!(!summary.contains("all.rs"), "{summary}");
+    }
+
+    #[test]
+    fn a_name_is_read_back_whole() {
+        let named = if cfg!(windows) {
+            (r"C:\my app\a.exe", r#""C:\my app\a.exe""#)
+        } else {
+            (r#"/my "app"/a\b"#, r#""/my \"app\"/a\\b""#)
+        };
+        let (path, expected) = named;
+        assert_eq!(quoted(Path::new(path)), expected.as_bytes());
     }
 
     #[test]
