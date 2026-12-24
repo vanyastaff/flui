@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 73);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 74);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,6 +448,16 @@ pub const BREAKING: &[Break] = &[
         // said it: an app speaking 0.67 refuses older clients, which read it there.
         renamed: &[],
         removed: &["/$defs/Placement/properties/platform"],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 74),
+        adr: "ADR-0080",
+        // An act the element was asked for and did not do answers the effect `declined`, where it
+        // answered `ran`: an older client reads no other effect than those it knows, so an app
+        // speaking 0.74 refuses it.
+        renamed: &[],
+        removed: &[],
         required: &[],
     },
 ];

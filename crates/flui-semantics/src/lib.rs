@@ -78,8 +78,9 @@ pub use accesskit_translation::{
     semantics_action_for, semantics_action_request_for, tree_to_update,
 };
 pub use action::{
-    ActionCall, ActionDecodeError, AssistiveFocusHandler, CustomActionId, Reveal, ScrollUnit,
-    SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection, UnroutedAction,
+    ActionCall, ActionDecodeError, ActionOutcome, AssistiveFocusHandler, CustomActionId, Reveal,
+    ScrollUnit, SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection,
+    UnroutedAction,
 };
 pub use agent::{
     ActionabilityReading, EventSet, FocusReading, InputCounts, Placement, ScrollRange, WaitFacts,

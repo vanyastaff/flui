@@ -269,7 +269,7 @@ fn a_selection_is_read_only_from_the_fields_own_runs() {
             c.set_text_content(first);
             c.add_action(
                 flui_semantics::SemanticsAction::SetTextSelection,
-                std::rc::Rc::new(|_| {}),
+                flui_semantics::SemanticsActionHandler::new(|_| {}),
             );
         },
         |c| {

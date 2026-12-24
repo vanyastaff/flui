@@ -14,17 +14,17 @@ use flui_interaction::pointer::{InteractionDispatchError, LocalPayloadTarget};
 use flui_objects::{GatedCustomAction, RenderSemanticsAnnotations, SemanticsActionRoute};
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::{
-    ActionCall, AutoComplete, CellPosition, Current, HasPopup, HeadingLevel, Invalid, LiveSetting,
-    Reveal, ScrollUnit, SemanticsAction, SemanticsActionHandler, SemanticsAnchor,
-    SemanticsConfiguration, SemanticsRelation, SemanticsRole, SetSize, SortDirection, TableShape,
-    Toggled,
+    ActionCall, ActionOutcome, AutoComplete, CellPosition, Current, HasPopup, HeadingLevel,
+    Invalid, LiveSetting, Reveal, ScrollUnit, SemanticsAction, SemanticsActionHandler,
+    SemanticsAnchor, SemanticsConfiguration, SemanticsRelation, SemanticsRole, SetSize,
+    SortDirection, TableShape, Toggled,
 };
 use flui_view::{
     Child, EventContext, EventOutcome, IntoView, RenderObjectContext, RenderObjectContextError,
     RenderView, impl_render_view,
 };
 
-use flui_view::handler::{Handler, ref_callback, value_callback};
+use flui_view::handler::{Handler, value_callback};
 
 use super::actions::{
     CustomEntry, EventActionHandler, EventActions, SemanticsActionCell, deliver,
@@ -680,17 +680,14 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            action,
-            Rc::new(move |ctx, call| match call {
-                ActionCall::ScrollUp(unit)
-                | ActionCall::ScrollDown(unit)
-                | ActionCall::ScrollLeft(unit)
-                | ActionCall::ScrollRight(unit) => handler(ctx, unit),
-                _ => {}
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::ScrollUp(unit)
+            | ActionCall::ScrollDown(unit)
+            | ActionCall::ScrollLeft(unit)
+            | ActionCall::ScrollRight(unit) => Some(unit),
+            _ => None,
+        });
+        self.event_actions.insert(action, handler);
         self
     }
 
@@ -751,15 +748,12 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>, f64) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetNumericValue,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetNumericValue(value) = call {
-                    handler(ctx, value);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetNumericValue(value) => Some(value),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetNumericValue, handler);
         self
     }
 
@@ -804,15 +798,12 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>, Option<Reveal>) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::ScrollIntoView,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::ScrollIntoView(reveal) = call {
-                    handler(ctx, reveal);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::ScrollIntoView(reveal) => Some(reveal),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::ScrollIntoView, handler);
         self
     }
 
@@ -854,15 +845,12 @@ impl Semantics {
         F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = ref_callback::<str, _, _>(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetValue,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetValue(text) = call {
-                    handler(ctx, &text);
-                }
-            }),
-        );
+        let handler = text_action(handler, |call| match call {
+            ActionCall::SetValue(text) => Some(text),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetValue, handler);
         self
     }
 
@@ -877,15 +865,12 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>, flui_semantics::TextSelection) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetTextSelection,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetTextSelection(selection) = call {
-                    handler(ctx, selection);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetTextSelection(selection) => Some(selection),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetTextSelection, handler);
         self
     }
 
@@ -934,15 +919,12 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>, flui_semantics::DocumentSelection) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetTextSelection,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetDocumentSelection(selection) = call {
-                    handler(ctx, selection);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetDocumentSelection(selection) => Some(selection),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetTextSelection, handler);
         self
     }
 
@@ -972,15 +954,12 @@ impl Semantics {
         F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = ref_callback::<str, _, _>(handler);
-        self.event_actions.insert(
-            SemanticsAction::ReplaceSelectedText,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::ReplaceSelectedText(text) = call {
-                    handler(ctx, &text);
-                }
-            }),
-        );
+        let handler = text_action(handler, |call| match call {
+            ActionCall::ReplaceSelectedText(text) => Some(text),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::ReplaceSelectedText, handler);
         self
     }
 
@@ -993,15 +972,12 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>, Offset<f64>) -> R + 'static,
         R: EventOutcome,
     {
-        let handler = value_callback(handler);
-        self.event_actions.insert(
-            SemanticsAction::SetScrollOffset,
-            Rc::new(move |ctx, call| {
-                if let ActionCall::SetScrollOffset(offset) = call {
-                    handler(ctx, offset);
-                }
-            }),
-        );
+        let handler = payload_action(handler, |call| match call {
+            ActionCall::SetScrollOffset(offset) => Some(offset),
+            _ => None,
+        });
+        self.event_actions
+            .insert(SemanticsAction::SetScrollOffset, handler);
         self
     }
 
@@ -1109,7 +1085,8 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>, ActionCall) -> R + 'static,
         R: EventOutcome,
     {
-        self.event_actions.insert(action, value_callback(handler));
+        let handler = payload_action(handler, Some);
+        self.event_actions.insert(action, handler);
         self
     }
 
@@ -1130,7 +1107,7 @@ impl Semantics {
         let mut configuration = self.configuration.clone();
         if let Some(route) = route {
             for action in self.event_actions.actions() {
-                configuration.add_action(action, Rc::clone(route.handler()));
+                configuration.add_action(action, route.handler().clone());
             }
             if self.event_actions.assistive_focus.is_some()
                 && let Some(handler) = route.assistive_focus_handler()
@@ -1153,7 +1130,7 @@ impl Semantics {
             .map(|entry| {
                 GatedCustomAction::new(
                     entry.label.as_str(),
-                    Rc::clone(route.handler()),
+                    route.handler().clone(),
                     entry.enabled.clone(),
                 )
             })
@@ -1195,7 +1172,7 @@ impl Semantics {
             Ok(target) => {
                 let deliver_target = target.clone();
                 let handler: SemanticsActionHandler =
-                    Rc::new(move |call| deliver(deliver_target.clone(), call));
+                    SemanticsActionHandler::new(move |call| deliver(deliver_target.clone(), call));
                 let route = SemanticsActionRoute::new(target, handler);
                 Some(self.with_assistive_focus_route(route))
             }
@@ -1290,6 +1267,37 @@ where
 {
     let handler = Handler::new(handler);
     Rc::new(move |ctx: &mut EventContext<'_>, _call| handler.enter(ctx)(ctx).report())
+}
+
+/// Keeps a handler of what `read` finds in the call; a call without it does nothing.
+#[track_caller]
+fn payload_action<T, F, R>(handler: F, read: fn(ActionCall) -> Option<T>) -> EventActionHandler
+where
+    T: 'static,
+    F: Fn(&mut EventContext<'_>, T) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx: &mut EventContext<'_>, call| {
+        read(call).map_or(ActionOutcome::NotPerformed, |payload| {
+            handler.enter(ctx)(ctx, payload).report()
+        })
+    })
+}
+
+/// [`payload_action`] for a handler that borrows a text.
+#[track_caller]
+fn text_action<F, R>(handler: F, read: fn(ActionCall) -> Option<String>) -> EventActionHandler
+where
+    F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx: &mut EventContext<'_>, call| {
+        read(call).map_or(ActionOutcome::NotPerformed, |text| {
+            handler.enter(ctx)(ctx, &text).report()
+        })
+    })
 }
 
 /// Release the action table `part` holds in the owner lane: what a

@@ -579,6 +579,8 @@ pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history(
         assert!(measurement.width.is_finite() && measurement.height > 0.0);
     }
     drop(cohort);
+    // A painter keeps the sizes it was measured at for its layout, so the history is the painters'.
+    drop(painters);
     assert!(matches!(
         sizing.resolve(request(inputs[0])),
         Err(TextMeasurementError::Pending(_))
@@ -761,10 +763,7 @@ pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
             .dry_size(&painter, TextConstraints::of_width(0.0, 400.0))
             .expect("nested answer was actually measured");
         assert!(geometry.width > 0.0 && geometry.height > 0.0);
-        assert!(
-            !painter.has_layout(),
-            "dry measurement owns no live layout lease"
-        );
+        assert!(!painter.has_layout(), "a dry measurement lays nothing out");
         drop(seed);
         measured.push((painter, geometry));
     }
@@ -775,6 +774,9 @@ pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
         assert_eq!(revisited, *expected);
     }
     drop(root_attempt);
+    // A painter keeps the sizes it was measured at for its layout, and gives them back with itself.
+    assert!(nested_policy.resolve(request(12.25)).is_ok());
+    drop(measured);
     assert!(matches!(
         nested_policy.resolve(request(12.25)),
         Err(TextMeasurementError::Pending(_))
@@ -829,7 +831,7 @@ pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
             let geometry = TextMeasurement::new(&mut context, &inherited)
                 .dry_size(&painter, TextConstraints::of_width(0.0, 400.0))
                 .expect("root attempt retains a nested frontier");
-            assert!(!painter.has_layout(), "only copied geometry is retained");
+            assert!(!painter.has_layout(), "a dry measurement lays nothing out");
             measured.push((painter, geometry));
         }
         for (painter, expected) in &measured {
@@ -846,6 +848,10 @@ pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
             Err(TextMeasurementError::Pending(_))
         ));
         drop(attempt);
+        for (policy, authored) in [(&first, 12.25), (&second, 17.75)] {
+            assert!(policy.resolve(request(authored)).is_ok(), "still measured");
+        }
+        drop(measured);
         for (policy, authored) in [(&first, 12.25), (&second, 17.75)] {
             assert!(matches!(
                 policy.resolve(request(authored)),

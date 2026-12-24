@@ -219,6 +219,15 @@ impl DeferredPipeline {
         list.extend(PASSES.map(|(samples, stroke_depth)| {
             Self::Run(RunPipeline::GlyphGradient, samples, stroke_depth)
         }));
+        // A path in a gradient, as tiles or as the triangles of a frame that draws its paths so.
+        for geometry in [
+            ShapeGeometry::GradientTiles,
+            ShapeGeometry::GradientResident,
+        ] {
+            list.extend(TILE_PASSES.map(|(samples, depth)| {
+                Self::Shape(geometry, PipelineKey::alpha_blend(), samples, depth)
+            }));
+        }
         list.extend(four_sample_twins(StrokeDepth::Present));
         if can_isolate {
             list.extend([
@@ -283,14 +292,9 @@ impl DeferredPipeline {
             // single-coverage step.
             if let Some(key) = PipelineKey::for_tiles(mode).filter(|_| !tiles.contains(&blend)) {
                 tiles.push(blend);
-                list.extend(
-                    [
-                        (Samples::One, PassDepth::None),
-                        (Samples::Four, PassDepth::None),
-                        (Samples::Four, PassDepth::Passthrough),
-                    ]
-                    .map(|(samples, depth)| Self::Shape(ShapeGeometry::Tiles, key, samples, depth)),
-                );
+                list.extend(TILE_PASSES.map(|(samples, depth)| {
+                    Self::Shape(ShapeGeometry::Tiles, key, samples, depth)
+                }));
             }
             list.extend(composites(mode, TexelRoute::Sampled));
             if !crate::pipelines::variants::needs_portable(device, mode)
@@ -376,6 +380,13 @@ impl DeferredPipeline {
 
 /// The geometries whose coverage the samples of a pass or an isolated target hold.
 const MESHES: [ShapeGeometry; 2] = [ShapeGeometry::Baked, ShapeGeometry::Resident];
+
+/// The sample counts and depths a pass draws tiles at, which ask no single-coverage step.
+const TILE_PASSES: [(Samples, PassDepth); 3] = [
+    (Samples::One, PassDepth::None),
+    (Samples::Four, PassDepth::None),
+    (Samples::Four, PassDepth::Passthrough),
+];
 
 /// What a four-sample pass with `stroke_depth` draws under `SrcOver` that a one-sample pass has
 /// among [`DeferredPipeline::LIKELY`], and the draws it opens and closes with.
@@ -591,8 +602,8 @@ mod tests {
     /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, its folded modes
     /// sharing one: its only ones more are the shape's four-sample `SingleCoverage` pipelines of
     /// `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 405;
-    const UNLIKELY_PIPELINES: u32 = 423;
+    const UNLIKELY_ENTRIES: usize = 411;
+    const UNLIKELY_PIPELINES: u32 = 429;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
@@ -730,7 +741,8 @@ mod tests {
                 crate::shaders::RADIAL_GRADIENT,
                 crate::shaders::SWEEP_GRADIENT,
             ] {
-                assert!(!holds(sources.isolation), "{features:?}");
+                let isolation = sources.isolation.expect("a shader some draw isolates");
+                assert!(!holds(isolation), "{features:?}");
                 assert!(!holds(sources.second_source), "{features:?}");
             }
             assert!(!holds(crate::shaders::SHAPE_INSTANCED.folded));

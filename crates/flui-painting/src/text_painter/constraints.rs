@@ -66,3 +66,12 @@ pub(crate) struct ShapedBox {
     pub(super) max_width: Option<f32>,
     pub(super) max_height: Option<f32>,
 }
+
+impl ShapedBox {
+    /// A box that ends no line and stretches none.
+    pub(super) const UNBOUNDED: Self = Self {
+        min_width: 0.0,
+        max_width: None,
+        max_height: None,
+    };
+}

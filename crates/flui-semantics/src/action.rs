@@ -6,7 +6,7 @@
 //! exactly the payload it takes.
 
 use std::num::NonZeroU32;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Offset, Rect};
 use thiserror::Error;
@@ -217,11 +217,92 @@ pub struct TextSelection {
 // SemanticsActionHandler
 // ============================================================================
 
-/// Handler for semantics actions: receives the request with its payload.
+/// What came of an action when it was asked for: a key, a pointer, an assistive technology and an agent
+/// are told the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "what was asked for is so or it is not, and who asks decides on both"
+)]
+pub enum ActionOutcome {
+    /// The action did what it was asked for, as far as that goes, or found it so: an offset past the end is the
+    /// end, a focus is held already, an element is in view. A handler that says nothing else did it.
+    #[default]
+    Performed,
+    /// The action did not do what it was asked for: it was off, had nowhere to go (a `Tab` at a `Stop`
+    /// edge, a scroll at the end), or was gone by then. A key that asked for it is not consumed.
+    NotPerformed,
+}
+
+impl ActionOutcome {
+    /// [`Performed`](Self::Performed) where `did` holds.
+    #[must_use]
+    pub const fn performed_if(did: bool) -> Self {
+        if did {
+            Self::Performed
+        } else {
+            Self::NotPerformed
+        }
+    }
+}
+
+impl From<()> for ActionOutcome {
+    /// A handler that says nothing else did what it was asked for.
+    fn from((): ()) -> Self {
+        Self::Performed
+    }
+}
+
+/// Handler for semantics actions: receives the request with its payload and answers what it did.
 ///
 /// Invoked on the UI owner by the semantics-action drain; an accessibility
 /// adapter sends a [`SemanticsActionRequest`], never the handler.
-pub type SemanticsActionHandler = Rc<dyn Fn(ActionCall)>;
+#[derive(Clone)]
+pub struct SemanticsActionHandler(Rc<dyn Fn(ActionCall) -> ActionOutcome>);
+
+impl SemanticsActionHandler {
+    /// The handler that calls `run`, which answers nothing where it always does what it is asked for.
+    pub fn new<F, R>(run: F) -> Self
+    where
+        F: Fn(ActionCall) -> R + 'static,
+        R: Into<ActionOutcome>,
+    {
+        Self(Rc::new(move |call| run(call).into()))
+    }
+
+    /// Does what `call` asks for.
+    pub fn run(&self, call: ActionCall) -> ActionOutcome {
+        (self.0)(call)
+    }
+
+    /// Whether `self` and `other` are clones of one handler.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for SemanticsActionHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SemanticsActionHandler")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Which handler it is, without keeping the handler's captures alive and without letting
+/// its address be reused.
+pub(crate) struct HandlerIdentity(Weak<dyn Fn(ActionCall) -> ActionOutcome>);
+
+impl HandlerIdentity {
+    pub(crate) fn of(handler: &SemanticsActionHandler) -> Self {
+        Self(Rc::downgrade(&handler.0))
+    }
+
+    /// Whether `handler` is the one this was taken of.
+    pub(crate) fn is(&self, handler: &SemanticsActionHandler) -> bool {
+        std::ptr::addr_eq(self.0.as_ptr(), Rc::as_ptr(&handler.0))
+    }
+}
 
 /// Told `true` when the assistive technology's cursor (VoiceOver, TalkBack)
 /// enters the subtree of the node holding it and `false` when it leaves, by

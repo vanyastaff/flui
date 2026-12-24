@@ -422,12 +422,12 @@ pub(crate) fn a_bound_adds_no_volatile_part_and_no_empty_drawing() {
     assert_eq!(list.damage_extent(), Some(DamageExtent::rect(BOUND)));
     assert_eq!(list.volatile_extent(), Some(DamageExtent::rect(picture)));
 
-    let nothing = record(|canvas| canvas.draw_within(BOUND, |_| {}));
+    let mut nothing = record(|canvas| canvas.draw_within(BOUND, |_| {}));
     assert!(nothing.is_empty());
     assert_eq!(nothing.damage_extent(), None);
     let small = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0);
     let mut list = record(|canvas| canvas.draw_rect(small, &red()));
-    list.append(nothing);
+    list.append(&mut nothing);
     assert_eq!(list.damage_extent(), Some(DamageExtent::rect(small)));
 }
 

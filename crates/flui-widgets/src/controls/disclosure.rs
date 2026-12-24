@@ -243,22 +243,24 @@ impl Drop for LiveDisclosure {
     }
 }
 
+/// Ask the application for `target`, the other state where there is none; the state it is in already
+/// is what was asked for.
 fn propose(
     live: &Rc<RefCell<LiveDisclosure>>,
     ctx: &mut EventContext<'_>,
     target: Option<ExpansionState>,
-) -> bool {
+) -> ActionOutcome {
     let (handler, writer, target) = {
         let current = live.borrow();
         if !current.mounted {
-            return false;
+            return ActionOutcome::NotPerformed;
         }
         let target = target.unwrap_or_else(|| current.state.toggled());
         if target == current.state {
-            return false;
+            return ActionOutcome::Performed;
         }
         let Some(handler) = current.handler.as_ref() else {
-            return false;
+            return ActionOutcome::NotPerformed;
         };
         (
             Terminal::new(Rc::clone(handler)),
@@ -268,10 +270,10 @@ fn propose(
         )
     };
     if writer.check_context(ctx).is_err() {
-        return false;
+        return ActionOutcome::NotPerformed;
     }
     handler(ctx, target);
-    true
+    ActionOutcome::Performed
 }
 
 impl StatefulView for Disclosure {
@@ -387,17 +389,11 @@ impl ViewState<Disclosure> for DisclosureState {
                 let expand = Rc::clone(&live);
                 let collapse = Rc::clone(&live);
                 semantics = semantics
-                    .on_click(move |ctx| {
-                        let _ = propose(&activate, ctx, None);
-                    })
+                    .on_click(move |ctx| propose(&activate, ctx, None))
                     .expandable(
                         expanded,
-                        move |ctx| {
-                            let _ = propose(&expand, ctx, Some(ExpansionState::Expanded));
-                        },
-                        move |ctx| {
-                            let _ = propose(&collapse, ctx, Some(ExpansionState::Collapsed));
-                        },
+                        move |ctx| propose(&expand, ctx, Some(ExpansionState::Expanded)),
+                        move |ctx| propose(&collapse, ctx, Some(ExpansionState::Collapsed)),
                     );
             }
             let changed = Rc::clone(&focused);
@@ -467,11 +463,7 @@ impl<T: Intent> Action<T> for DisclosureActivate {
     }
 
     fn invoke(&self, ctx: &mut EventContext<'_>, _intent: &T) -> ActionOutcome {
-        if propose(&self.live, ctx, None) {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        propose(&self.live, ctx, None)
     }
 }
 

@@ -106,3 +106,27 @@ fn a_text_match_compares_the_way_it_says() {
 fn a_criterion_names_the_text_it_looks_for() {
     assert_eq!(TextMatch::prefix("Sa").ignoring_case().needle(), "Sa");
 }
+
+/// The text itself is the whole text it looks for, which is what a caller writes first; it is written back in
+/// full, and what is neither says what it takes.
+#[cfg(feature = "serde")]
+#[test]
+fn a_bare_string_is_the_whole_text() {
+    let read = serde_json::from_value::<TextMatch>;
+    assert_eq!(
+        read(serde_json::json!("Save")).unwrap(),
+        TextMatch::exact("Save")
+    );
+    let full = serde_json::json!({ "match": "exact", "text": "Save" });
+    assert_eq!(read(full.clone()).unwrap(), TextMatch::exact("Save"));
+    assert_eq!(
+        serde_json::to_value(TextMatch::exact("Save")).unwrap(),
+        full
+    );
+
+    let neither = read(serde_json::json!(4)).unwrap_err().to_string();
+    assert!(neither.contains("the text, or {\"match\""), "{neither}");
+    let unknown = read(serde_json::json!({ "match": "regex", "text": "S.*" }));
+    let unknown = unknown.unwrap_err().to_string();
+    assert!(unknown.contains("`contains`"), "{unknown}");
+}

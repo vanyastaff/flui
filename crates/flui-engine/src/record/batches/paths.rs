@@ -4,7 +4,7 @@
 use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{BoxShadowSide, paint::BlendMode, paint::Paint, paint::PaintStyle};
-use flui_painting::{paint::Path, styling::Color};
+use flui_painting::{paint::Path, paint::Shader, styling::Color};
 
 use super::{
     super::{
@@ -12,10 +12,13 @@ use super::{
             DrawItem, DrawSegment, GroupClip, PathShadowOp, ShaderFillGeometry, ShaderFillPaint,
             TexturedMeshVertex,
         },
+        path_cache::TileHit,
+        path_tiles::TileScale,
         state_stack::{GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
+    gradients::{MAX_GRADIENT_STOPS, packed_geometry, place_header},
     shader_fills::ShaderFillShape,
 };
 
@@ -29,6 +32,80 @@ struct PathShadowStyle {
     color: [f32; 4],
     blur_style: flui_painting::paint::BlurStyle,
     blend_mode: BlendMode,
+}
+
+/// What the tiles of a path are filled with.
+#[derive(Clone, Copy)]
+enum TileInk<'a> {
+    Color(Color),
+    /// A linear, radial or sweep gradient.
+    Gradient(&'a Shader),
+}
+
+impl<'a> TileInk<'a> {
+    /// What `paint` fills tiles with; `None` for an image or a fragment program, which draw
+    /// through pipelines of their own, and for a gradient under another mode than `SrcOver`:
+    /// the warm-up would build six pipelines more a mode for a draw next to none make.
+    fn of(paint: &'a Paint) -> Option<Self> {
+        match &paint.shader {
+            // A solid shader supplies its whole colour, its alpha included.
+            Some(Shader::Solid { color }) => Some(Self::Color(*color)),
+            Some(
+                shader @ (Shader::LinearGradient { .. }
+                | Shader::RadialGradient { .. }
+                | Shader::SweepGradient { .. }),
+            ) => (paint.blend_mode == BlendMode::SrcOver).then_some(Self::Gradient(shader)),
+            _ => (!DrawBatcher::shades_with_gradient_pipeline(paint))
+                .then_some(Self::Color(paint.color)),
+        }
+    }
+}
+
+/// Where a path drawn as tiles lies in a gradient.
+struct GradientPlace {
+    /// The index of the gradient's header among the segment's stops.
+    header: u32,
+    /// The origin of tile space in the box of the gradient.
+    origin: [f32; 2],
+}
+
+/// Adds the stops of `shader`, a gradient, and its header to the open segment for the path of
+/// `tiles`, or to the next one where they do not fit in this. `None`, and nothing is recorded,
+/// for a gradient [`DrawBatcher::dispatch_shader`] refuses or cannot place, which says why.
+fn place_in_gradient(
+    target: &mut RecordTarget<'_>,
+    shader: &Shader,
+    opacity: f32,
+    tiles: &TileHit,
+    scale: TileScale,
+) -> Option<GradientPlace> {
+    let colors = shader.ramp()?.stops().len();
+    if colors == 0 || colors > MAX_GRADIENT_STOPS {
+        return None;
+    }
+    // The gradient is laid over the box the tiles colour a pixel in: ink on the half pixel
+    // around the path takes the gradient's own colour there.
+    let [left, top, right, bottom] = tiles.bounds.map(|edge| f64::from(edge) / scale.units());
+    let [across, down] = tiles.anchor;
+    let bounds = Rect::from_ltrb(across + left, down + top, across + right, down + bottom);
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return None;
+    }
+    let packed = packed_geometry(shader, bounds).ok()??;
+    let stops = DrawBatcher::shader_to_gradient_stops(shader, opacity);
+    let box_size = [bounds.width() as f32, bounds.height() as f32];
+    let to_box = scale.units().recip() as f32;
+    let place = |target: &mut RecordTarget<'_>| {
+        place_header(target.segment, &stops, None, &packed, box_size, to_box)
+    };
+    let placed = place(target).or_else(|| {
+        target.seal();
+        place(target)
+    })?;
+    Some(GradientPlace {
+        header: placed.header,
+        origin: [-left as f32, -top as f32],
+    })
 }
 
 struct ShadowAffineFrame {
@@ -909,14 +986,14 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a filled or stroked path: a solid one as tiles of its
-    /// contour or its outline, any other from the per-frame tessellation cache.
+    /// Record a filled or stroked path: one in a colour or a gradient as tiles
+    /// of its contour or its outline, any other from the per-frame tessellation
+    /// cache.
     ///
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
-    ///    A gradient or solid shader then takes `draw_shaded_path` instead.
-    /// 2. A solid anti-aliased path in a mode [`PipelineKey::for_tiles`] has a
+    /// 2. An anti-aliased path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
     ///    key for, whose paint does not share its edges, is an instance of
     ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
     ///    refuse goes on.
@@ -1030,16 +1107,16 @@ impl DrawBatcher {
             return;
         }
 
-        // A solid anti-aliased path is drawn as tiles at one sample, a stroke as
-        // the tiles of its outline (ADR-0520), unless its paint asks for edges
-        // without seams (`Paint::shares_edges`), under a blend mode its coverage
-        // folds into (ADR-0512). What the tiles refuse is drawn from triangles
-        // below.
+        // An anti-aliased path in a colour or a gradient is drawn as tiles at one
+        // sample, a stroke as the tiles of its outline (ADR-0520), unless its
+        // paint asks for edges without seams (`Paint::shares_edges`), under a
+        // blend mode its coverage folds into (ADR-0512). What the tiles refuse is
+        // drawn from triangles below.
         if paint.anti_alias
             && !paint.shares_edges
-            && !Self::shades_with_gradient_pipeline(paint)
+            && let Some(ink) = TileInk::of(paint)
             && let Some(key) = PipelineKey::for_tiles(paint.blend_mode)
-            && self.draw_as_tiles(target, state, path, paint, key)
+            && self.draw_as_tiles(target, state, path, paint, ink, key)
         {
             return;
         }
@@ -1111,6 +1188,7 @@ impl DrawBatcher {
                                 slot,
                                 generation,
                                 geometry: crate::record::command_ir::PathGeometry::Mesh,
+                                fill: crate::record::command_ir::PathFill::Color,
                                 mesh_bounds,
                                 pipeline_key,
                                 scissor: state.current_scissor(),
@@ -1173,7 +1251,7 @@ impl DrawBatcher {
     }
 
     /// Records `path`, a fill or a stroke, as tiles (ADR-0512): one instance of the tiles
-    /// the path cache keeps for the scale of the current transform, drawn
+    /// the path cache keeps for the scale of the current transform, in `ink`, drawn
     /// with `pipeline_key`, which blends whatever the paint's alpha, since
     /// the coverage is in the colour. `false` where the path is not drawn as
     /// tiles, and nothing was recorded.
@@ -1183,9 +1261,12 @@ impl DrawBatcher {
         state: &GpuStateStack,
         path: &Path,
         paint: &Paint,
+        ink: TileInk<'_>,
         pipeline_key: PipelineKey,
     ) -> bool {
-        use crate::record::command_ir::{PathGeometry, ResidentMeshBatch, ResidentMeshDraw};
+        use crate::record::command_ir::{
+            PathFill, PathGeometry, ResidentMeshBatch, ResidentMeshDraw,
+        };
         let transform = state.current_transform();
         let linear = [
             transform.x_axis.x,
@@ -1193,7 +1274,7 @@ impl DrawBatcher {
             transform.y_axis.x,
             transform.y_axis.y,
         ];
-        let Some(scale) = crate::record::path_tiles::TileScale::of(linear.map(f64::from)) else {
+        let Some(scale) = TileScale::of(linear.map(f64::from)) else {
             return false;
         };
         let Some(tiles) = self.path_cache.tiles(path, paint, scale, state.max_scale()) else {
@@ -1215,24 +1296,35 @@ impl DrawBatcher {
             placed(transform.x_axis.x, transform.y_axis.x, transform.w_axis.x),
             placed(transform.x_axis.y, transform.y_axis.y, transform.w_axis.y),
         ];
+        let is_finite = affine.iter().all(|v| v.is_finite());
+        let (draw, fill) = match ink {
+            _ if !is_finite => return matches!(ink, TileInk::Color(_)),
+            TileInk::Color(color) => {
+                let color = color.to_rgba_f32_array();
+                (ResidentMeshDraw { affine, color }, PathFill::Color)
+            }
+            TileInk::Gradient(shader) => {
+                let opacity = paint.color.alpha_f32();
+                let Some(place) = place_in_gradient(target, shader, opacity, &tiles, scale) else {
+                    return false;
+                };
+                let draw = ResidentMeshDraw::in_gradient(affine, place.header, place.origin);
+                (draw, PathFill::Gradient)
+            }
+        };
         let Ok(instance_start) = u32::try_from(target.segment.resident_mesh_instances.len()) else {
             return true;
         };
-        if !affine.iter().all(|v| v.is_finite()) {
-            return true;
-        }
-        target.segment.resident_mesh_instances.push(
-            &mut target.segment.budget,
-            ResidentMeshDraw {
-                affine,
-                color: paint.color.to_rgba_f32_array(),
-            },
-        );
+        target
+            .segment
+            .resident_mesh_instances
+            .push(&mut target.segment.budget, draw);
         target.segment.push_resident_mesh_batch(
             ResidentMeshBatch {
                 slot: tiles.slot,
                 generation: tiles.generation,
                 geometry: PathGeometry::Tiles,
+                fill,
                 mesh_bounds: tiles.bounds,
                 pipeline_key,
                 scissor: state.current_scissor(),
@@ -2099,7 +2191,7 @@ mod tests {
         let stroke = Paint::stroke(Color::RED, 2.0).with_shared_edges(true);
         let mut dashed = stroke.clone();
         dashed.dash_pattern = Some(DashPattern::new(vec![4.0, 2.0], 0.0));
-        let mut shaded = Paint::fill(Color::RED);
+        let mut shaded = Paint::fill(Color::RED).with_shared_edges(true);
         shaded.shader = Some(Shader::linear_gradient(
             Offset::new(0.0, 0.0),
             Offset::new(40.0, 0.0),

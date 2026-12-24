@@ -55,7 +55,7 @@ pub(crate) struct PipelineSet {
     demanded: BuildCount,
 
     /// By [`ShapeGeometry`], in the order of [`ShapeGeometry::ALL`].
-    pub(super) shapes: [PipelineVariants; 3],
+    pub(super) shapes: [PipelineVariants; ShapeGeometry::ALL.len()],
 
     run_layouts: RunLayouts,
     runs: PerPass<[OnceCell<wgpu::RenderPipeline>; RunPipeline::COUNT]>,

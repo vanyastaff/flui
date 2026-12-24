@@ -29,7 +29,7 @@ use crate::{
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
-        command_ir::{FillPass, RecordedRun, spans_within},
+        command_ir::{FillPass, PathFill, RecordedRun, ResidentMeshDraw, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
         instancing::GlyphInstance,
     },
@@ -235,6 +235,7 @@ pub(crate) struct GradientStopRamp {
     radial_scratch: Vec<RadialGradientInstance>,
     sweep_scratch: Vec<SweepGradientInstance>,
     glyph_scratch: Vec<GlyphInstance>,
+    path_scratch: Vec<ResidentMeshDraw>,
 }
 
 impl GradientStopRamp {
@@ -251,6 +252,7 @@ impl GradientStopRamp {
             radial_scratch: Vec::new(),
             sweep_scratch: Vec::new(),
             glyph_scratch: Vec::new(),
+            path_scratch: Vec::new(),
         }
     }
 
@@ -518,6 +520,24 @@ impl GradientStopRamp {
         ]
     }
 
+    /// The instances of the paths of `segment`, `base_stop` added to the place of the header
+    /// that each in a gradient reads.
+    pub(super) fn rebased_paths<'a>(
+        &'a mut self,
+        segment: &'a DrawSegment,
+        base_stop: u32,
+    ) -> &'a [u8] {
+        let paths: &[ResidentMeshDraw] = &segment.resident_mesh_instances;
+        let batches = &segment.resident_mesh_batches;
+        if base_stop == 0 || batches.iter().all(|batch| batch.fill == PathFill::Color) {
+            return bytemuck::cast_slice(paths);
+        }
+        self.path_scratch.clear();
+        self.path_scratch
+            .extend(paths.iter().map(|draw| draw.with_stops_after(base_stop)));
+        bytemuck::cast_slice(&self.path_scratch)
+    }
+
     pub(crate) fn finish_frame(&mut self) {
         self.cursor_rows = 0;
         let retired: u64 = self
@@ -543,6 +563,8 @@ impl GradientStopRamp {
         self.sweep_scratch.shrink_to_fit();
         self.glyph_scratch.clear();
         self.glyph_scratch.shrink_to_fit();
+        self.path_scratch.clear();
+        self.path_scratch.shrink_to_fit();
         if let Some(ramp) = &mut self.ramp {
             ramp.with_glyphs = None;
         }
@@ -574,6 +596,7 @@ impl GradientStopRamp {
             + self.radial_scratch.capacity()
             + self.sweep_scratch.capacity()
             + self.glyph_scratch.capacity()
+            + self.path_scratch.capacity()
     }
 }
 
@@ -946,7 +969,8 @@ impl GpuReplay {
         let glyph_gradient_binding = self.prepare_glyph_gradients(segment, ctx)?;
         let buffers = self.upload_arenas(segment, base_stop, ctx);
         let tess = self.prepare_tessellated_geometry(segment, ctx)?;
-        let resident_meshes = self.prepare_resident_meshes(segment, ctx)?;
+        let resident_meshes =
+            self.prepare_resident_meshes(segment, (stop_binding.as_ref(), base_stop), ctx)?;
         let gradient_mesh = MeshBuffers::of_gradients(segment, ctx);
         let textured_mesh = MeshBuffers::textured(segment, ctx);
         let external_images_buffer = self.prepare_segment_external_images(segment, ctx)?;

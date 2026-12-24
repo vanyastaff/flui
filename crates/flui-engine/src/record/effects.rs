@@ -5,8 +5,8 @@
 //! `Paint` and a shadow as `DrawOp::Shadow` or `DrawOp::BoxShadow`; the batches build these payloads
 //! from those.
 
-pub(crate) mod glyph_gradient;
 pub(crate) mod gradient;
+pub(crate) mod gradient_header;
 pub(crate) mod shadow;
 
 pub(crate) use gradient::GradientStop;

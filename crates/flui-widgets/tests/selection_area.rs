@@ -240,7 +240,7 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
             runs_of(&paragraph(state, "Other")),
         )
     };
-    let refused = |result: Result<(), InvokeActionError>| {
+    let refused = |result: Result<flui_widgets::ActionOutcome, InvokeActionError>| {
         matches!(
             result,
             Err(InvokeActionError::Decode(

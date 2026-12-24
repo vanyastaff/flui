@@ -212,6 +212,8 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         1.0,
     );
     draw_gradient_text(&mut canvas);
+    let shaded = Paint::fill(Color::WHITE).with_shader(gradients()[0].clone());
+    canvas.draw_path(&path, &shaded);
     // A path no analytic shadow fits takes the path shadow's mask and blur.
     canvas.draw_shadow(&path, Color::BLACK, 2.0);
     for mode in PORTER_DUFF_MODES {
@@ -363,6 +365,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         1.0,
     );
     draw_gradient_text(&mut canvas);
+    canvas.draw_path(&path, &shaded);
     // Each kind again inside a four-sample `StrokeDepth::Present` pass
     // (ADR-0481 §4), plus stroked ImageShader, FragmentProgram and isolated
     // stroke routes.
@@ -435,6 +438,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         1.0,
     );
     draw_gradient_text(&mut canvas);
+    canvas.draw_path(&path, &shaded);
     builder.add_picture(canvas.finish());
     builder.build()
 }
@@ -750,11 +754,13 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
 /// the part a partial frame draws, two of the three formats a mip level is made in, `baked`
 /// shapes in a pass of one sample, which a shape is drawn in only where the device holds no
 /// four-sample target of the frame's size, and `resident` ones, whose mesh of 256 vertices or
-/// more is drawn on two frames in a row.
-fn undrawn_but_for_shapes(baked: usize, resident: usize) -> [(&'static str, usize); 4] {
+/// more is drawn on two frames in a row, or in a gradient in a frame that draws its paths from
+/// triangles (ADR-0515).
+fn undrawn_but_for_shapes(baked: usize, resident: usize) -> [(&'static str, usize); 5] {
     [
         ("Background Clear Pipeline", 1),
         ("FLUI Mipmap Downsample Pipeline", 2),
+        ("Instanced Gradient Shape Pipeline", 3),
         ("Instanced Resident Shape Pipeline", resident),
         ("Specialized Shape Pipeline", baked),
     ]

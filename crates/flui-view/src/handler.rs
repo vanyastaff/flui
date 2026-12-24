@@ -112,7 +112,9 @@ where
     R: EventOutcome,
 {
     let handler = Handler::new(callback);
-    Rc::new(move |ctx: &mut EventContext<'_>| handler.enter(ctx)(ctx).report())
+    Rc::new(move |ctx: &mut EventContext<'_>| {
+        handler.enter(ctx)(ctx).report();
+    })
 }
 
 /// [`event_callback`] for a callback that also receives a value.
@@ -124,7 +126,9 @@ where
     R: EventOutcome,
 {
     let handler = Handler::new(callback);
-    Rc::new(move |ctx: &mut EventContext<'_>, value: T| handler.enter(ctx)(ctx, value).report())
+    Rc::new(move |ctx: &mut EventContext<'_>, value: T| {
+        handler.enter(ctx)(ctx, value).report();
+    })
 }
 
 /// [`event_callback`] for a callback that also receives a borrowed value.
@@ -136,5 +140,7 @@ where
     R: EventOutcome,
 {
     let handler = Handler::new(callback);
-    Rc::new(move |ctx: &mut EventContext<'_>, value: &T| handler.enter(ctx)(ctx, value).report())
+    Rc::new(move |ctx: &mut EventContext<'_>, value: &T| {
+        handler.enter(ctx)(ctx, value).report();
+    })
 }

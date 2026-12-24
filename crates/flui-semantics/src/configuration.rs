@@ -72,7 +72,7 @@ impl std::fmt::Debug for DeclaredCustomAction<'_> {
 /// let mut config = SemanticsConfiguration::new();
 /// config.set_label("Submit button");
 /// config.set_role(SemanticsRole::Button);
-/// config.add_action(SemanticsAction::Click, Rc::new(|_| {
+/// config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {
 ///     println!("Button tapped!");
 /// }));
 /// ```
@@ -173,7 +173,7 @@ impl PartialEq for SemanticsConfiguration {
                 other
                     .actions
                     .get(action)
-                    .is_some_and(|other_handler| Rc::ptr_eq(handler, other_handler))
+                    .is_some_and(|other_handler| handler.is(other_handler))
             });
 
         self.has_reveal_ancestor == other.has_reveal_ancestor
@@ -192,7 +192,7 @@ impl PartialEq for SemanticsConfiguration {
                 .custom_handlers()
                 .iter()
                 .zip(other.custom_handlers())
-                .all(|((a_id, a), (b_id, b))| a_id == b_id && Rc::ptr_eq(a, b))
+                .all(|((a_id, a), (b_id, b))| a_id == b_id && a.is(b))
             && self.assistive_focus_handlers.len() == other.assistive_focus_handlers.len()
             && self
                 .assistive_focus_handlers
@@ -1919,13 +1919,13 @@ impl SemanticsConfiguration {
             }
             match planned {
                 None => {
-                    self.actions.insert(*action, Rc::clone(handler));
+                    self.actions.insert(*action, handler.clone());
                 }
                 Some((plan, place)) => {
                     if plan.admits(*action, place) {
                         self.actions
                             .entry(*action)
-                            .or_insert_with(|| Rc::clone(handler));
+                            .or_insert_with(|| handler.clone());
                     }
                 }
             }
@@ -1944,11 +1944,9 @@ impl SemanticsConfiguration {
             }
             let handlers = other.custom_handlers();
             if !handlers.is_empty() {
-                self.rare_mut().custom_handlers.extend(
-                    handlers
-                        .iter()
-                        .map(|(id, handler)| (*id, Rc::clone(handler))),
-                );
+                self.rare_mut()
+                    .custom_handlers
+                    .extend(handlers.iter().map(|(id, handler)| (*id, handler.clone())));
             }
         }
         // The cursor in the contributor's subtree is in the merged node's:
@@ -2294,18 +2292,21 @@ mod tests {
         assert_compatibility_is_symmetric(&label_a, &label_b, true);
 
         let mut tap = SemanticsConfiguration::new();
-        tap.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        tap.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
         let mut long_press = SemanticsConfiguration::new();
-        long_press.add_action(SemanticsAction::ShowContextMenu, Rc::new(|_| {}));
+        long_press.add_action(
+            SemanticsAction::ShowContextMenu,
+            SemanticsActionHandler::new(|_| {}),
+        );
         let mut another_tap = SemanticsConfiguration::new();
-        another_tap.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        another_tap.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
         assert_compatibility_is_symmetric(&tap, &long_press, true);
         assert_compatibility_is_symmetric(&tap, &another_tap, false);
         // Custom actions each carry their own handler: two sets share a node.
         let mut archive = SemanticsConfiguration::new();
-        archive.add_custom_action("Archive", Rc::new(|_| {}));
+        archive.add_custom_action("Archive", SemanticsActionHandler::new(|_| {}));
         let mut delete = SemanticsConfiguration::new();
-        delete.add_custom_action("Delete", Rc::new(|_| {}));
+        delete.add_custom_action("Delete", SemanticsActionHandler::new(|_| {}));
         assert_compatibility_is_symmetric(&archive, &delete, true);
 
         let mut selected_a = SemanticsConfiguration::new();
@@ -2407,7 +2408,7 @@ mod tests {
                 let ran = Rc::clone(&ran);
                 config.add_custom_action(
                     label,
-                    Rc::new(move |_| ran.borrow_mut().push((side, label))),
+                    SemanticsActionHandler::new(move |_| ran.borrow_mut().push((side, label))),
                 );
             }
             config
@@ -2430,7 +2431,9 @@ mod tests {
             .iter()
             .map(|&(id, _)| {
                 let declared = merged.custom_action(id).expect("a declared id");
-                (declared.handler)(crate::ActionCall::CustomAction(declared.own_id));
+                declared
+                    .handler
+                    .run(crate::ActionCall::CustomAction(declared.own_id));
                 declared.own_id
             })
             .collect();
@@ -2466,8 +2469,8 @@ mod tests {
     #[test]
     fn removing_the_custom_action_removes_every_one() {
         let mut config = SemanticsConfiguration::new();
-        config.add_custom_action("Archive", Rc::new(|_| {}));
-        config.add_custom_action("Pin", Rc::new(|_| {}));
+        config.add_custom_action("Archive", SemanticsActionHandler::new(|_| {}));
+        config.add_custom_action("Pin", SemanticsActionHandler::new(|_| {}));
         config.remove_action(SemanticsAction::CustomAction);
         assert!(!config.has_action(SemanticsAction::CustomAction));
         assert_eq!(config.custom_actions().count(), 0);
@@ -2481,7 +2484,7 @@ mod tests {
         let mut config = SemanticsConfiguration::new();
         config.set_focusable(true);
         assert!(config.is_focus_state_only());
-        config.add_custom_action("Archive", Rc::new(|_| {}));
+        config.add_custom_action("Archive", SemanticsActionHandler::new(|_| {}));
         assert!(!config.is_focus_state_only());
     }
 
@@ -2624,7 +2627,10 @@ mod tests {
                     for action in *actions {
                         let ran = Rc::clone(&ran);
                         let name = *name;
-                        part.add_action(*action, Rc::new(move |_| *ran.borrow_mut() = Some(name)));
+                        part.add_action(
+                            *action,
+                            SemanticsActionHandler::new(move |_| *ran.borrow_mut() = Some(name)),
+                        );
                     }
                     part
                 })
@@ -2650,7 +2656,7 @@ mod tests {
                     if node.effective_actions_as_bits() & action.value() == 0 {
                         return None;
                     }
-                    handler(crate::ActionCall::Click);
+                    handler.run(crate::ActionCall::Click);
                     *ran.borrow()
                 })
                 .collect()
@@ -2896,7 +2902,7 @@ mod tests {
         wrapper.set_expanded(false);
         wrapper.set_enabled(Some(false));
         let mut detector = SemanticsConfiguration::new();
-        detector.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        detector.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
         assert!(wrapper.can_absorb(&detector, false));
         wrapper.absorb(&detector);
         assert!(wrapper.has_action(SemanticsAction::Click));
@@ -2904,7 +2910,10 @@ mod tests {
         let mut value = SemanticsConfiguration::new();
         value.set_value("4");
         let mut writer = SemanticsConfiguration::new();
-        writer.add_action(SemanticsAction::SetValue, Rc::new(|_| {}));
+        writer.add_action(
+            SemanticsAction::SetValue,
+            SemanticsActionHandler::new(|_| {}),
+        );
         assert!(value.can_absorb(&writer, false));
         value.absorb(&writer);
         assert!(value.has_action(SemanticsAction::SetValue));
@@ -3171,7 +3180,7 @@ mod tests {
         assert!(!with(R::Slider, "s").can_stay_beside(&check_box, true));
         let tapped = |role: R| {
             let mut config = with(role, "t");
-            config.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+            config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
             config
         };
         assert!(!tapped(R::Image).can_stay_beside(&tapped(R::CheckBox), true));
@@ -3214,7 +3223,7 @@ mod tests {
     fn a_blocked_node_keeps_only_blur() {
         for &action in SemanticsAction::ALL {
             let mut config = SemanticsConfiguration::new();
-            config.add_action(action, Rc::new(|_| {}));
+            config.add_action(action, SemanticsActionHandler::new(|_| {}));
             config.set_blocks_user_actions(true);
 
             let expected = if action == SemanticsAction::Blur {

@@ -10,10 +10,9 @@ use smallvec::SmallVec;
 use super::route::{DeviceGrid, GlyphRoute};
 use crate::record::batches::DrawBatcher;
 use crate::record::batches::gradients::{
-    GRADIENT_STOPS_PER_SEGMENT, PackedGeometry, packed_geometry,
+    PackedGeometry, PlacedHeader, packed_geometry, place_header,
 };
 use crate::record::command_ir::DrawSegment;
-use crate::record::effects::glyph_gradient::{GLYPH_GRADIENT_KIND_SHIFT, GlyphGradient};
 use crate::record::instancing::GlyphInstance;
 
 /// What the glyphs of one run are drawn in.
@@ -164,33 +163,14 @@ fn hold<'a>(
     scale: f32,
 ) -> Option<HeldGradient<'a>> {
     let bounds = gradient.bounds();
+    let box_size = [bounds.width() as f32, bounds.height() as f32];
     let stops = DrawBatcher::shader_to_gradient_stops(gradient.shader(), 1.0);
-    let table = &mut segment.current_gradient_stops;
-    let added = first_stop.map_or(stops.len(), |_| 0) + GlyphGradient::STOPS;
-    if table.len() + added > GRADIENT_STOPS_PER_SEGMENT {
-        return None;
-    }
-    let first_stop = first_stop.unwrap_or_else(|| {
-        let first = table.len();
-        table.extend_from_slice(&mut segment.budget, &stops);
-        first
-    });
-    let header = table.len();
-    let entry = GlyphGradient {
-        scale,
-        box_size: [bounds.width() as f32, bounds.height() as f32],
-        flags: (packed.flags | (packed.kind << GLYPH_GRADIENT_KIND_SHIFT)) as f32,
-        stop_count: stops.len() as f32,
-        stops_back: (header - first_stop) as f32,
-        padding: [0.0; 2],
-        geometry: packed.geometry,
-        focal: packed.focal,
-    };
-    table.extend_from_slice(&mut segment.budget, &entry.into_stops());
+    let placed = place_header(segment, &stops, first_stop, packed, box_size, scale)?;
+    let PlacedHeader { first_stop, header } = placed;
     Some(HeldGradient {
         gradient,
         first_stop,
         scale: scale.to_bits(),
-        header: header as u32,
+        header,
     })
 }

@@ -747,14 +747,14 @@ fn inline_picture_replay_owns_its_root_clips() {
         let mut picture = source.finish();
         if nested {
             let mut wrapper = flui_painting::DisplayList::new();
-            wrapper.append_isolated(picture);
+            wrapper.append_isolated(&mut picture);
             picture = wrapper;
         }
 
         let mut ambient = Canvas::new();
         ambient.clip_rect(Rect::from_xywh(0.0, 0.0, 48.0, 48.0));
         let mut frame = ambient.finish();
-        frame.append_isolated(picture);
+        frame.append_isolated(&mut picture);
         // A plain append after the run: no enclosing save/restore that would
         // hide a clip the run leaked.
         let mut after = Canvas::new();
@@ -766,7 +766,7 @@ fn inline_picture_replay_owns_its_root_clips() {
             Rect::from_xywh(52.0, 52.0, 8.0, 8.0),
             &Paint::fill(Color::BLUE),
         );
-        frame.append(after.finish());
+        frame.append(&mut after.finish());
         let mut builder = SceneBuilder::new();
         builder.add_picture(frame);
         let pixels = renderer

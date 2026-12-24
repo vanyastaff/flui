@@ -8,7 +8,10 @@ use flui_painting::{paint::BlendMode, paint::Paint};
 use super::{
     super::{
         command_ir::{DrawRun, DrawSegment, ShaderFillPaint},
-        effects::GradientStop,
+        effects::{
+            GradientStop,
+            gradient_header::{GRADIENT_KIND_SHIFT, GradientHeader},
+        },
         state_stack::GpuStateStack,
     },
     DrawBatcher, RecordTarget,
@@ -429,6 +432,53 @@ pub(super) fn packed_geometry(
         }
         _ => Ok(None),
     }
+}
+
+/// Where the header of a gradient and the first of its stops stand among a segment's stops.
+#[derive(Clone, Copy)]
+pub(super) struct PlacedHeader {
+    pub(super) first_stop: usize,
+    pub(super) header: u32,
+}
+
+/// Adds the header of the gradient of `stops`, whose geometry in a box of `box_size` is
+/// `packed`, to the segment's stops, for vertices placed in a space of which a unit goes
+/// `scale` in that box. The stops go before it, unless `first_stop` says that they stand in the
+/// table already. `None` where they do not fit, which they do in a segment just begun.
+pub(super) fn place_header(
+    segment: &mut DrawSegment,
+    stops: &[GradientStop],
+    first_stop: Option<usize>,
+    packed: &PackedGeometry,
+    box_size: [f32; 2],
+    scale: f32,
+) -> Option<PlacedHeader> {
+    let table = &mut segment.current_gradient_stops;
+    let added = first_stop.map_or(stops.len(), |_| 0) + GradientHeader::STOPS;
+    if table.len() + added > GRADIENT_STOPS_PER_SEGMENT {
+        return None;
+    }
+    let first_stop = first_stop.unwrap_or_else(|| {
+        let first = table.len();
+        table.extend_from_slice(&mut segment.budget, stops);
+        first
+    });
+    let header = table.len();
+    let entry = GradientHeader {
+        scale,
+        box_size,
+        flags: (packed.flags | (packed.kind << GRADIENT_KIND_SHIFT)) as f32,
+        stop_count: stops.len() as f32,
+        stops_back: (header - first_stop) as f32,
+        padding: [0.0; 2],
+        geometry: packed.geometry,
+        focal: packed.focal,
+    };
+    table.extend_from_slice(&mut segment.budget, &entry.into_stops());
+    Some(PlacedHeader {
+        first_stop,
+        header: header as u32,
+    })
 }
 
 /// Checked indexing for the immutable table; failures remain authoritative at seal.

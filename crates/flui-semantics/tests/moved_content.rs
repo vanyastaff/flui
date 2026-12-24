@@ -488,7 +488,7 @@ fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
         let config = list.config_mut();
         config.set_role(SemanticsRole::None);
         config.set_label("");
-        config.add_custom_action("Undo", Rc::new(|_| {}));
+        config.add_custom_action("Undo", flui_semantics::SemanticsActionHandler::new(|_| {}));
         config.set_blocks_user_actions(is_barred);
     };
     let changes: [(Change<'_>, Change<'_>); 4] = [

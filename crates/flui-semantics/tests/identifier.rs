@@ -210,7 +210,7 @@ fn the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins() {
                 row.set_label("Row 7");
                 row.add_action(
                     flui_semantics::SemanticsAction::Click,
-                    std::rc::Rc::new(|_| {}),
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
                 );
                 let mut toggle = SemanticsConfiguration::new();
                 toggle.set_label("Wi-Fi");

@@ -643,6 +643,7 @@ mod tests {
                 slot: RecencyList::new().push_newest(()),
                 generation: GenerationMint::default().next().expect("a fresh mint"),
                 geometry: crate::record::command_ir::PathGeometry::Mesh,
+                fill: crate::record::command_ir::PathFill::Color,
                 mesh_bounds: [0.0, 0.0, 1.0, 1.0],
                 pipeline_key: PipelineKey::with_blend(BlendMode::SrcOver),
                 scissor,

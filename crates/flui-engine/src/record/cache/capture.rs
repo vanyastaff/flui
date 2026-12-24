@@ -672,6 +672,15 @@ impl DrawSegment {
                 glyph.with_stops_from(stops_mark)
             })?
         };
+        // So does a path.
+        let mesh_draws = resident_mesh_instances.get(mark.resident_mesh_instances..)?;
+        let mesh_draws = if stops.is_empty() {
+            mesh_draws.to_vec()
+        } else {
+            rebased(None, mesh_draws, |draw: &ResidentMeshDraw| {
+                draw.with_stops_from(stops_mark)
+            })?
+        };
         let mesh_indices = rebased(
             None,
             gradient_mesh_indices.get(mark.mesh_indices..)?,
@@ -819,9 +828,7 @@ impl DrawSegment {
             indices: new_indices,
             tess_batches: batches,
             grown_batch,
-            resident_mesh_instances: resident_mesh_instances
-                .get(mark.resident_mesh_instances..)?
-                .to_vec(),
+            resident_mesh_instances: mesh_draws,
             resident_mesh_batches: captured_resident_batches,
             grown_resident_batch,
             glyph_scissors: capture_regions(glyph_scissors, mark.glyph_scissors, mark.glyphs)?,

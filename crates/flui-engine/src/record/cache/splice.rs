@@ -6,8 +6,8 @@ use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
-    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ScissorRect, ShaderFill,
-    TessellatedBatch,
+    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ResidentMeshDraw,
+    ScissorRect, ShaderFill, TessellatedBatch,
 };
 use crate::record::ink::PixelBox;
 use crate::record::instancing::GlyphInstance;
@@ -364,12 +364,18 @@ impl DrawSegment {
             &mut self.budget,
             indices.iter().map(|&index| index + vertex_base),
         );
-        extend_moved(
-            &mut self.budget,
-            &mut self.resident_mesh_instances,
-            resident_mesh_instances,
-            shift,
-        );
+        if headers_stay {
+            extend_moved(
+                &mut self.budget,
+                &mut self.resident_mesh_instances,
+                resident_mesh_instances,
+                shift,
+            );
+        } else {
+            let placed = |&draw: &ResidentMeshDraw| moved(draw, shift).with_stops_after(stop_base);
+            self.resident_mesh_instances
+                .extend(&mut self.budget, resident_mesh_instances.iter().map(placed));
+        }
         self.cached_images.extend(
             &mut self.budget,
             cached_images.iter().map(|draw| CachedImageDraw {

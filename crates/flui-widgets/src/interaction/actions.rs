@@ -39,7 +39,8 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{EventContext, EventOutcome, Provided, ProvidedValue};
 
-use flui_view::handler::{RefCallback, ref_callback};
+pub use flui_semantics::ActionOutcome;
+use flui_view::handler::Handler;
 
 /// A marker for "something the user wants to happen".
 /// Carries the operation's parameters; an [`Action`] bound to its type
@@ -62,27 +63,6 @@ use flui_view::handler::{RefCallback, ref_callback};
     note = "declare the operation as a type (`struct Archive; impl Intent for Archive {{}}`) and bind what it does with `Actions`, so its key, assistive-technology and pointer paths perform the same intent"
 )]
 pub trait Intent: Any {}
-
-/// What an [`Action::invoke`] did, threaded through to
-/// [`Action::to_key_event_result`], where `NextFocusAction` maps "focus
-/// actually moved" onto the key result.
-///
-/// What a key-dispatched action can say is *whether it did anything*. (ADR-0023 dropped the
-/// return value entirely — "until a non-key caller needs one". The Tab
-/// intents are that caller, and ADR-0026's review chose the breaking
-/// signature over a second parallel method: two methods that must agree is a
-/// permanent hazard, a break today is one afternoon. Prime Directive #2.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum ActionOutcome {
-    /// The action ran and did its thing.
-    #[default]
-    Performed,
-    /// The action ran but changed nothing — a `Tab` at a `Stop` edge with
-    /// nowhere to go. On the key path this reports the event **unconsumed**,
-    /// so an outer handler may still see it.
-    NotPerformed,
-}
 
 /// Performs the operation an intent of type `T` describes.
 pub trait Action<T: Intent> {
@@ -127,9 +107,9 @@ pub trait Action<T: Intent> {
     /// agree would disagree the moment an action's key result depends on its
     /// work, as the focus-traversal actions' does.)
     ///
-    /// The default consumes the key when the action did something, and reports
-    /// it unconsumed when the action declined — so an action that changed
-    /// nothing lets the event keep bubbling.
+    /// The default consumes the key when the action did what was asked. When it did not, no handler
+    /// further out in this view hears the key either, since the binding that resolved it is the
+    /// nearest, and the platform gets it unconsumed for its own default ([`KeyEventResult::SkipRemainingHandlers`]).
     fn to_key_event_result(&self, intent: &T, outcome: ActionOutcome) -> KeyEventResult {
         let _ = intent;
         match outcome {
@@ -142,8 +122,9 @@ pub trait Action<T: Intent> {
 /// An [`Action`] from a closure.
 ///
 /// The closure receives the key event's [`EventContext`] and the intent, and may
-/// return `()` or a `Result` whose refusal is reported at the dispatch
-/// boundary (ADR-0086):
+/// return `()`, a `Result` whose refusal is reported at the dispatch
+/// boundary (ADR-0086), or the [`ActionOutcome`]: a closure that did not do it
+/// says so, and whoever asked is told:
 ///
 /// ```rust
 /// # use flui_view::{Signal, SignalWriteExt};
@@ -156,19 +137,26 @@ pub trait Action<T: Intent> {
 /// }
 /// ```
 pub struct CallbackAction<T: Intent> {
-    on_invoke: RefCallback<T>,
+    on_invoke: OnInvoke<T>,
 }
 
+/// What a [`CallbackAction`] keeps of its closure.
+type OnInvoke<T> = Rc<dyn Fn(&mut EventContext<'_>, &T) -> ActionOutcome>;
+
 impl<T: Intent> CallbackAction<T> {
-    /// An always-enabled, key-consuming action calling `on_invoke`.
+    /// An always-enabled action calling `on_invoke`, which consumes its key unless `on_invoke`
+    /// answers [`ActionOutcome::NotPerformed`].
     #[track_caller]
     pub fn new<F, R>(on_invoke: F) -> Self
     where
         F: for<'a> Fn(&mut EventContext<'_>, &'a T) -> R + 'static,
         R: EventOutcome,
     {
+        let on_invoke = Handler::new(on_invoke);
         Self {
-            on_invoke: ref_callback(on_invoke),
+            on_invoke: Rc::new(move |ctx: &mut EventContext<'_>, intent: &T| {
+                on_invoke.enter(ctx)(ctx, intent).report()
+            }),
         }
     }
 }
@@ -183,8 +171,7 @@ impl<T: Intent> std::fmt::Debug for CallbackAction<T> {
 
 impl<T: Intent> Action<T> for CallbackAction<T> {
     fn invoke(&self, ctx: &mut EventContext<'_>, intent: &T) -> ActionOutcome {
-        (self.on_invoke)(ctx, intent);
-        ActionOutcome::Performed
+        (self.on_invoke)(ctx, intent)
     }
 }
 
@@ -737,9 +724,9 @@ impl Intent for PreviousFocusIntent {}
 
 /// Advances the focus through the active scope's traversal order.
 ///
-/// The key result is **what the traversal did**: `Handled` when focus moved,
-/// `SkipRemainingHandlers` when it did not (a `Stop` edge with nowhere to go),
-/// so an unmoved Tab keeps bubbling instead of being swallowed (`:2340-2348`).
+/// The key result is **what the traversal did**: `Handled` when focus moved, `SkipRemainingHandlers` when it
+/// did not (a `Stop` edge with nowhere to go), so the key goes to no handler further up, and the platform
+/// may still use it.
 #[derive(Debug, Clone)]
 pub struct NextFocusAction {
     focus_manager: Rc<FocusManager>,
@@ -755,11 +742,7 @@ impl NextFocusAction {
 
 impl Action<NextFocusIntent> for NextFocusAction {
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &NextFocusIntent) -> ActionOutcome {
-        if self.focus_manager.focus_next() {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.focus_manager.focus_next())
     }
 }
 
@@ -780,11 +763,7 @@ impl PreviousFocusAction {
 
 impl Action<PreviousFocusIntent> for PreviousFocusAction {
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &PreviousFocusIntent) -> ActionOutcome {
-        if self.focus_manager.focus_previous() {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.focus_manager.focus_previous())
     }
 }
 
@@ -815,11 +794,7 @@ impl Action<DirectionalFocusIntent> for DirectionalFocusAction {
         _ctx: &mut EventContext<'_>,
         intent: &DirectionalFocusIntent,
     ) -> ActionOutcome {
-        if self.focus_manager.focus_in_direction(intent.0) {
-            ActionOutcome::Performed
-        } else {
-            ActionOutcome::NotPerformed
-        }
+        ActionOutcome::performed_if(self.focus_manager.focus_in_direction(intent.0))
     }
 }
 

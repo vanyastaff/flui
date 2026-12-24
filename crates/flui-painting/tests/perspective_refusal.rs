@@ -366,14 +366,14 @@ pub(crate) fn refused_ops_count_a_perspective_refusal_in_every_reader() {
     assert_eq!(list.refused().non_finite(), 0);
 
     let mut combined = DisplayList::new();
-    combined.append(under_camera());
-    combined.append_isolated(under_camera());
-    let refused_only = flui_painting::testing::record(|canvas| {
+    combined.append(&mut under_camera());
+    combined.append_isolated(&mut under_camera());
+    let mut refused_only = flui_painting::testing::record(|canvas| {
         canvas.transform(exact_perspective(1.0));
         canvas.draw_rect(rect(), &fill());
     });
     assert!(refused_only.is_empty());
-    combined.append_isolated(refused_only);
+    combined.append_isolated(&mut refused_only);
     assert_eq!(counts(&combined), (0, 0, 3), "appends sum the counts");
 
     let card = Card3d::try_from_picture(Arc::new(list), 10.0, 10.0, Matrix4::IDENTITY)
@@ -395,7 +395,7 @@ pub(crate) fn refused_ops_count_a_perspective_refusal_in_every_reader() {
     canvas.draw_rect(rect(), &fill());
     let room = canvas.display_list().room();
     let mut buffer = DisplayList::new();
-    buffer.append(flui_painting::testing::record(|canvas| {
+    buffer.append(&mut flui_painting::testing::record(|canvas| {
         for _ in 0..64 {
             canvas.draw_rect(rect(), &fill());
         }

@@ -6,19 +6,21 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use flui_driver::explore::{Act, Gesture, Mix, Step};
+use flui_driver::protocol::act::EffectKind;
 use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::input::InputPath;
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::tree::Node;
 use flui_driver::trace::{self, CodegenOptions, TraceOptions};
-use flui_driver::{Driver, Explore, Launch, Locator, Role};
+use flui_driver::{Driver, Error, Explore, Launch, Locator, Role};
 use flui_view::prelude::*;
 use flui_view::{EventContext, Signal, StatefulView, ViewState};
-use flui_widgets::prelude::*;
 use flui_widgets::{
-    Actions, Alternative, CallbackAction, Column, ControlSpec, DismissDirection, Dismissible,
-    GestureAlternatives, GestureCommand, Intent, SizedBox, Text,
+    ActionOutcome, Actions, Alternative, CallbackAction, Column, ControlSpec, DismissDirection,
+    Dismissible, GestureAlternatives, GestureCommand, Intent, Semantics, SizedBox, Text,
 };
+
+use serde_json::json;
 
 use crate::trace::{record, trace_dir};
 
@@ -115,6 +117,41 @@ fn a_row_is_archived_by_the_command_it_offers() {
         .settle(Duration::from_secs(1))
         .expect("the row leaves");
     assert_eq!(commands(&mut driver), ["Archive Bob"]);
+}
+
+/// An application that offers a command and does nothing when asked says so in the answer, which an agent would
+/// otherwise read as done, and the driver's own act fails. The element is found by the bare text of its name.
+#[test]
+fn a_command_that_did_nothing_is_declined() {
+    #[derive(Clone, StatelessView)]
+    struct Idle;
+    impl StatelessView for Idle {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            let row = Semantics::new().label("Alice");
+            row.custom_action("Archive Alice", |_| ActionOutcome::NotPerformed)
+                .child(SizedBox::new(80.0, 48.0))
+        }
+    }
+
+    let mut driver = Driver::launch(Launch::headless(|| Idle)).expect("the app starts");
+    let call = json!({
+        "target": { "locator": { "name": "Alice" } }, "action": "command", "command": "Archive Alice",
+    });
+    let answer = driver.call_value("element.perform_action", call);
+    let answer = answer.expect("the call is a right one");
+    assert_eq!(answer["effect"]["kind"], "declined", "{answer}");
+
+    let mut window = driver.main_window().expect("a window");
+    let refused = window
+        .locate(row_of("Alice"))
+        .command("Archive Alice")
+        .expect_err("it did not do it");
+    assert!(matches!(refused, Error::Declined { .. }), "{refused:?}");
+    assert!(!refused.may_have_run(), "{refused}");
+    assert_eq!(
+        refused.effect().map(|effect| effect.kind),
+        Some(EffectKind::Declined)
+    );
 }
 
 /// Only the application does a command, so none is asked of a pointer.

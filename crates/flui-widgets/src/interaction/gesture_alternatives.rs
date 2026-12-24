@@ -1369,9 +1369,7 @@ impl GestureAlternatives {
             semantics = semantics.custom_action_when(
                 command.label().to_owned(),
                 move || gate.is_offered_in(gate_chain.as_ref()),
-                move |ctx| {
-                    let _ = command.perform(ctx, chain.as_ref());
-                },
+                move |ctx| command.perform(ctx, chain.as_ref()),
             );
         }
 
