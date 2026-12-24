@@ -121,13 +121,16 @@ pub(crate) struct PreferenceSource {
 pub(crate) enum SmoothingWish {
     /// The portal, with GNOME's `font-antialiasing`.
     #[cfg_attr(
-        not(wayland_host),
+        not(any(wayland_host, test)),
         expect(dead_code, reason = "Wayland's host asks for it")
     )]
     Portal,
     /// The X resources, which the displays read (`Xft.antialias`, `Xft.rgba`). A desktop that is
     /// not GNOME sets those, and its portal may still answer with GNOME's default.
-    #[cfg_attr(not(x11_host), expect(dead_code, reason = "X11's host asks for it"))]
+    #[cfg_attr(
+        not(any(x11_host, test)),
+        expect(dead_code, reason = "X11's host asks for it")
+    )]
     Resources,
 }
 
