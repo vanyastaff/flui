@@ -125,8 +125,8 @@ impl RunOrder {
                     segment.runs.swap(last.place, index);
                     segment.runs[last.place].kind = segment.runs[last.place].kind.with_range(0..0);
                     moved = true;
-                    // Its boxes stay two: what lies between them in neither
-                    // may still join.
+                    // Two boxes: what lies between them in neither may still
+                    // join. One that goes on again is one box up to here.
                     let before = last.ink;
                     *last = Latest {
                         place: kept,

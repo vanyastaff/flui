@@ -1025,7 +1025,7 @@ fn a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip
     use flui_foundation::geometry::Point;
 
     let mut stage = Stage::new((512, 400));
-    let mut binds = |tests_depth: bool, side: f64, clipped: bool| {
+    let mut frame = |tests_depth: bool, side: f64, clipped: bool| {
         stage
             .frame(|painter| {
                 if tests_depth {
@@ -1058,8 +1058,11 @@ fn a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip
                 }
             })
             .expect("three cards fit a frame")
-            .work
-            .pipeline_binds
+    };
+    let mut binds = |tests_depth: bool, side: f64, clipped: bool| {
+        let rendered = frame(tests_depth, side, clipped);
+        assert_eq!(rendered.early_z_passes, usize::from(tests_depth));
+        rendered.work.pipeline_binds
     };
     for tests_depth in [false, true] {
         for (side, own) in [(40.0, 0), (280.0, 1)] {

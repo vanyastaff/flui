@@ -73,8 +73,8 @@ two others, and costs a sort of every instance each frame.
 A run goes back to the last run of its kind when it meets nothing drawn after that one. When it
 does, and that last run meets nothing drawn after itself, the last run goes on to it instead: a kind
 that is painted over another draws after it, once. The boxes of the two stay apart, so a draw that
-lies between the title of a page and the first title below it still joins. WebRender's
-`AlphaBatchList` looks back only.
+lies between the title of a page and the first title below it still joins; a run that goes on a
+second time is one box around all it held. WebRender's `AlphaBatchList` looks back only.
 
 ### §2 A joined run holds draws under different clips
 
