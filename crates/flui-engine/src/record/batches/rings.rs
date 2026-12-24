@@ -184,8 +184,8 @@ pub(super) fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
 mod tests {
     use flui_foundation::geometry::{Point, RRect, Radius, Rect};
 
-    use super::{fitted_rrect, ring_path};
-    use crate::record::state_stack::NotSnapped;
+    use super::{fitted_rrect, ring_path, rrect_strictly_nests};
+    use crate::{record::state_stack::NotSnapped, tests::support::Numbers};
 
     /// Whether the ring of the two boxes, `[left, top, width, height, radius]`
     /// each, holds each of `points`.
@@ -221,6 +221,127 @@ mod tests {
             ),
             [false, true, true, false, true, false]
         );
+    }
+
+    /// How far `at` lies outside `rrect`, less than zero inside, in units of about a
+    /// pixel near its edge.
+    fn outside(rrect: &RRect, at: Point<f64>) -> f64 {
+        let rect = rrect.rect;
+        let (left, top) = (at.x < rect.center().x, at.y < rect.center().y);
+        let radius = match (left, top) {
+            (true, true) => rrect.top_left,
+            (false, true) => rrect.top_right,
+            (false, false) => rrect.bottom_right,
+            (true, false) => rrect.bottom_left,
+        };
+        let across = if left {
+            rect.left() - at.x
+        } else {
+            at.x - rect.right()
+        };
+        let down = if top {
+            rect.top() - at.y
+        } else {
+            at.y - rect.bottom()
+        };
+        // Past the centre of the corner's arc on both axes the arc bounds the box.
+        let (x, y) = (across + radius.x, down + radius.y);
+        if x > 0.0 && y > 0.0 && radius.x > 0.0 && radius.y > 0.0 {
+            ((x / radius.x).hypot(y / radius.y) - 1.0) * radius.x.min(radius.y)
+        } else {
+            across.max(down)
+        }
+    }
+
+    /// A ring holds what its outer box holds and its inner one does not, and one
+    /// box is said to nest in another only where no point of its edge is outside:
+    /// wherever that is so, for circular corners no larger than the outer ones.
+    #[test]
+    fn a_ring_of_any_two_boxes_is_the_difference_of_them() {
+        let mut numbers = Numbers::new(0x5851_F42D_4C95_7F2D);
+        let mut below = |bound: u32| f64::from(numbers.below(bound * 16)) / 16.0;
+        let (mut nested, mut apart) = (0, 0);
+        for pair in 0..800 {
+            let is_circular = pair % 2 == 0;
+            let mut corners = |most: f64| {
+                [0; 4].map(|_| {
+                    let radius = below(5) * most / 4.0;
+                    let radius = if radius > most { 0.0 } else { radius };
+                    if is_circular {
+                        Radius::circular(radius)
+                    } else {
+                        Radius::elliptical(radius, below(4) * most / 4.0)
+                    }
+                })
+            };
+            let shape = |rect: Rect, [a, b, c, d]: [Radius<f64>; 4]| {
+                RRect::from_rect_and_corners(rect, a, b, c, d)
+            };
+            let outer = shape(Rect::from_ltrb(0.0, 0.0, 60.0, 50.0), corners(25.0));
+            let of_inner = corners(14.0);
+            // Mostly inside, at times past an edge.
+            let inset = [0; 4].map(|_| below(11) - 1.0);
+            let rect = Rect::from_ltrb(inset[0], inset[1], 60.0 - inset[2], 50.0 - inset[3]);
+            let inner = shape(rect, of_inner);
+
+            // The furthest out a point of the inner edge lies.
+            let furthest = (0..4 * 90)
+                .map(|step| {
+                    let (corner, turn) = (step / 90, f64::from(step % 90) / 89.0);
+                    let (sin, cos) = (turn * std::f64::consts::FRAC_PI_2).sin_cos();
+                    let (radius, x, y, sx, sy) = match corner {
+                        0 => (inner.top_left, rect.left(), rect.top(), 1.0, 1.0),
+                        1 => (inner.top_right, rect.right(), rect.top(), -1.0, 1.0),
+                        2 => (inner.bottom_right, rect.right(), rect.bottom(), -1.0, -1.0),
+                        _ => (inner.bottom_left, rect.left(), rect.bottom(), 1.0, -1.0),
+                    };
+                    let at = Point::new(
+                        x + sx * radius.x * (1.0 - cos),
+                        y + sy * radius.y * (1.0 - sin),
+                    );
+                    outside(&outer, at)
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            let nests = rrect_strictly_nests(&outer, &inner);
+            let is_tighter = [
+                (inner.top_left, outer.top_left),
+                (inner.top_right, outer.top_right),
+                (inner.bottom_right, outer.bottom_right),
+                (inner.bottom_left, outer.bottom_left),
+            ]
+            .iter()
+            .all(|(inner, outer)| inner.x <= outer.x);
+            assert!(
+                !nests || furthest < 1e-6,
+                "{inner:?} is {furthest} out of {outer:?}"
+            );
+            assert!(
+                nests || !(is_circular && is_tighter) || furthest > -1e-2,
+                "{inner:?} is {furthest} within {outer:?}"
+            );
+            nested += u32::from(nests);
+            apart += u32::from(!nests);
+
+            let ring = ring_path(&outer, &inner, Err(NotSnapped::Grid)).expect("a ring");
+            for _ in 0..12 {
+                // Near a corner, where the arcs are.
+                let [x, y] = [below(30), below(30)];
+                let at = Point::new(
+                    if below(2) < 1.0 { x } else { 60.0 - x },
+                    if below(2) < 1.0 { y } else { 50.0 - y },
+                );
+                let (out, hole) = (outside(&outer, at), outside(&inner, at));
+                if out.abs() > 0.1 && hole.abs() > 0.1 {
+                    let expected = out < 0.0 && hole > 0.0;
+                    assert_eq!(
+                        ring.contains(at),
+                        expected,
+                        "{at:?} of {outer:?} less {inner:?}"
+                    );
+                }
+            }
+        }
+        assert!(nested > 100 && apart > 100, "{nested} nested, {apart} not");
     }
 
     /// The corner of a hole that stands out of the outer box's arc is not filled.

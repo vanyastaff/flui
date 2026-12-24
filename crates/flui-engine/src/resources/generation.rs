@@ -18,7 +18,7 @@ use flui_foundation::{IdExhausted, IdMint};
 /// One placement of an entry's texels: an image entry or a tile of glyphs.
 /// Minted only by a [`GenerationMint`], so two placements of one holder
 /// never share one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Generation(NonZeroU64);
 
 /// The texture of one image atlas page. A page made after another went

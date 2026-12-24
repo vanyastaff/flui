@@ -12,7 +12,7 @@ use flui_painting::{
 };
 
 use super::path_tiles_readback::{Bench, polygon};
-use crate::painter::FramePainter;
+use crate::{painter::FramePainter, record::batches::FillRoute};
 
 /// Copies whose tiles list more than any frame of this size may.
 const MANY: u32 = 200;
@@ -144,6 +144,102 @@ fn fills_from_triangles_are_few_draws() {
     assert_eq!(bench.painter.batcher.path_cache.resident_count(), 1);
     // 296 instances of 40 bytes, 120 vertices of 32 and 120 indices.
     assert_eq!(work.uploaded_bytes, 296 * 40 + 120 * 32 + 120 * 4);
+}
+
+/// Shapes drawn once each are placed on the CPU in the frame that cuts them and
+/// kept on the GPU from the next: a warm frame uploads its instances and no
+/// vertex, and its image is the first frame's.
+#[test]
+fn shapes_drawn_again_come_from_the_gpu() {
+    let Some(mut bench) = Bench::new("shapes drawn again from triangles") else {
+        return;
+    };
+    let stars: Vec<Path> = (0..MANY)
+        .map(|copy| star(20 + copy % 7, 9.5, 21.25, 4.0 + f64::from(copy) * 0.01))
+        .collect();
+    let draw = |painter: &mut FramePainter| {
+        painter.follow_fills(Some(FillRoute::Triangles));
+        for (copy, star) in (0..).zip(&stars) {
+            painter.save();
+            painter.translate(place(copy));
+            painter.draw_path(
+                star,
+                &Paint::fill(Color::rgba(40 + copy as u8, 200, 90, 180)),
+            );
+            painter.restore();
+        }
+    };
+    let (cold, first) = bench.frame(draw);
+    assert_eq!(cold.draws, 1, "{cold:?}");
+    assert_eq!(bench.painter.batcher.path_cache.resident_count(), 0);
+
+    let (placed, second) = bench.frame(draw);
+    assert_eq!(
+        bench.painter.batcher.path_cache.resident_count(),
+        MANY as usize
+    );
+    let (warm, third) = bench.frame(draw);
+    let instances = u64::from(MANY) * 40;
+    assert!(placed.uploaded_bytes > instances, "{placed:?}");
+    assert_eq!(warm.uploaded_bytes, instances, "{warm:?}");
+    assert_eq!(warm.draws, u64::from(MANY), "{warm:?}");
+    assert_same_triangles(&second, &first, "the frame that places them");
+    assert!(third == second, "a warm frame draws what the last one did");
+}
+
+/// Triangles that are on the GPU already are drawn whatever the budget has
+/// become since: the frame asks for no memory.
+#[test]
+fn kept_triangles_are_drawn_past_the_limit() {
+    let Some(mut bench) = Bench::new("kept triangles past the limit") else {
+        return;
+    };
+    let warm = |painter: &mut FramePainter| {
+        painter.follow_fills(Some(FillRoute::Triangles));
+        draw(painter, MANY, false);
+    };
+    let _ = bench.frame(warm);
+    let (_, before) = bench.frame(warm);
+    let (work, after) = bench.frame(|painter| {
+        warm(painter);
+        painter.memory_mut().set_explicit_budget(Some(1024));
+    });
+    assert_eq!(work.multisample_passes, 1, "{work:?}");
+    assert!(after == before, "the image is the one before");
+}
+
+/// A shape of fewer than 16 vertices, all its copies counted, joins the draw of
+/// its neighbours in every frame; one of 16 is kept on the GPU once it is drawn
+/// again.
+#[test]
+fn a_shape_is_kept_on_the_gpu_from_sixteen_vertices_on() {
+    for (corners, copies, kept) in [(15, 1, 0), (16, 1, 1), (7, 2, 0), (8, 2, 1)] {
+        let Some(mut bench) = Bench::new("the bound of a kept shape") else {
+            return;
+        };
+        let points: Vec<(f64, f64)> = (0..corners)
+            .map(|corner| f64::from(corner) * std::f64::consts::TAU / f64::from(corners))
+            .map(|turn| (16.0 + 12.0 * turn.cos(), 16.0 + 12.0 * turn.sin()))
+            .collect();
+        let shape = polygon(&points, PathFillType::NonZero);
+        for frame in 0..3 {
+            let _ = bench.frame(|painter| {
+                painter.follow_fills(Some(FillRoute::Triangles));
+                for copy in 0..copies {
+                    painter.save();
+                    painter.translate(Offset::new(f64::from(copy) * 30.0, 0.0));
+                    painter.draw_path(&shape, &Paint::fill(Color::WHITE));
+                    painter.restore();
+                }
+            });
+            let on_gpu = bench.painter.batcher.path_cache.resident_count();
+            let expected = if frame == 0 { 0 } else { kept };
+            assert_eq!(
+                on_gpu, expected,
+                "{copies} of {corners} corners, frame {frame}"
+            );
+        }
+    }
 }
 
 /// The triangles of a shape are cut from where its contour starts, as its tiles
@@ -358,8 +454,8 @@ fn triangles_there_is_no_memory_for_leave_the_frame_its_tiles() {
     assert_eq!(work.uploaded_bytes, u64::from(MANY) * 40);
     assert_eq!(bench.painter.batcher.path_cache.resident_count(), 0);
 
-    // Room for the triangles of one shape of two is not taken: the tiles may
-    // need it.
+    // Room for the page of the positions and not for that of the indices is
+    // not taken: the tiles may need it.
     let two = [star(40, 9.5, 21.25, 6.0), star(41, 9.5, 21.25, 6.0)];
     let (work, _) = bench.frame(|painter| {
         for copy in 0..MANY {
@@ -370,7 +466,7 @@ fn triangles_there_is_no_memory_for_leave_the_frame_its_tiles() {
         }
         let ledger = painter.memory_mut();
         let mut budget = 0;
-        while !ledger.has_room(2000) {
+        while !ledger.has_room(40_000) {
             budget += 64;
             ledger.set_explicit_budget(Some(budget));
         }

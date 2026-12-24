@@ -12,7 +12,7 @@ use crate::{
     pipelines::variants::ShapeGeometry,
     record::{
         command_ir::{DrawSegment, PathFill, PathGeometry, ResidentMeshBatch, TessellatedBatch},
-        path_cache::{PathCache, ResidentMesh},
+        path_cache::{PathCache, PlacedMesh},
         path_tiles::pages::PlacedTiles,
         vertex::Vertex,
     },
@@ -53,7 +53,7 @@ struct BakedBatches {
 /// Where a resident batch's draw reads its geometry.
 pub(super) enum ResidentGeometry<'a> {
     Mesh {
-        mesh: &'a ResidentMesh,
+        mesh: PlacedMesh<'a>,
         instances: &'a wgpu::Buffer,
     },
     /// Triangles already placed by each instance's transform.
@@ -298,10 +298,8 @@ impl GpuReplay {
     ) {
         let mut bound = BoundPath::default();
         let mut instances_bound = false;
-        let mut baked_bound = false;
         let mut stops_bound = false;
-        // The pages of pieces, vertices and indices the last tiles drew from.
-        let mut tile_pages_bound = None;
+        let mut bound_geometry = None;
         let batches = &segment.resident_mesh_batches;
         let mut next = range.start;
         while next < range.end {
@@ -365,31 +363,34 @@ impl GpuReplay {
             open.pass.step_single_coverage(depth, open.size);
             match geometry {
                 DrawnPath::Mesh(ResidentGeometry::Mesh { mesh, instances }) => {
-                    open.pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                    if bound_geometry.replace(BoundGeometry::Mesh(mesh.pages))
+                        != Some(BoundGeometry::Mesh(mesh.pages))
+                    {
+                        open.pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                        open.pass
+                            .set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    }
                     if !std::mem::replace(&mut instances_bound, true) {
                         open.pass.set_vertex_buffer(1, instances.slice(..));
                     }
-                    open.pass
-                        .set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    baked_bound = false;
-                    tile_pages_bound = None;
-                    open.pass.draw_indexed(0..mesh.index_count, 0, covered);
+                    open.pass.draw_indexed(mesh.drawn, 0, covered);
                 }
                 DrawnPath::Mesh(ResidentGeometry::Baked {
                     vertex_buffer,
                     index_buffer,
                     indices,
                 }) => {
-                    if !std::mem::replace(&mut baked_bound, true) {
+                    if bound_geometry.replace(BoundGeometry::Baked) != Some(BoundGeometry::Baked) {
                         open.pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                         open.pass
                             .set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    tile_pages_bound = None;
                     open.pass.draw_indexed(indices, 0, 0..1);
                 }
                 DrawnPath::Tiles { tiles, instances } => {
-                    if tile_pages_bound.replace(tiles.pages) != Some(tiles.pages) {
+                    if bound_geometry.replace(BoundGeometry::Tiles(tiles.pages))
+                        != Some(BoundGeometry::Tiles(tiles.pages))
+                    {
                         open.pass.set_vertex_buffer(0, tiles.vertices.slice(..));
                         open.pass
                             .set_index_buffer(tiles.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -398,7 +399,6 @@ impl GpuReplay {
                     if !std::mem::replace(&mut instances_bound, true) {
                         open.pass.set_vertex_buffer(1, instances.slice(..));
                     }
-                    baked_bound = false;
                     open.pass.draw_indexed(tiles.drawn, 0, covered);
                 }
             }
@@ -416,6 +416,15 @@ const STOPS_GROUP: u32 = 2;
 
 /// The group of `path_tiles.wgsl` that binds the sheet of a page's pieces.
 const SHEET_GROUP: u32 = 3;
+
+/// Whose vertices and indices are bound, by the pages they lie in. Tiles bind
+/// their sheet beside them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundGeometry {
+    Baked,
+    Mesh([u16; 2]),
+    Tiles([u16; 3]),
+}
 
 /// What one batch draws from.
 enum DrawnPath<'a> {

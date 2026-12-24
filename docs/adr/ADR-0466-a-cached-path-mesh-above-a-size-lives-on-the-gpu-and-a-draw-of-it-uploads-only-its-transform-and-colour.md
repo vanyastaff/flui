@@ -2,6 +2,9 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-24 (§1: a resident mesh is a pair of spans in pages shared by all of them, where
+  it had two buffers of its own; a frame drawn from triangles by ADR-0515 keeps smaller meshes there
+  too, as its §2 says)
 - **Related:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   (a tessellated draw draws at four samples: kept),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
@@ -53,25 +56,31 @@ frame of a scroll.
 ### §1. The entry owns its GPU half
 
 A `CachedPath` (`record/path_cache.rs:162-177`) holds, beside its positions and indices,
-`gpu: Option<ResidentMesh>`:
+`gpu: Option<MeshPlacement>`, two spans of the cache's `MeshPages` (`record/path_cache/mesh_pages.rs`):
 
 ```rust
-pub(crate) struct ResidentMesh {
-    positions: wgpu::Buffer, // [f32; 2] per vertex, 8 bytes
-    indices: wgpu::Buffer,   // u32
-    index_count: u32,
-    generation: Generation,  // ADR-0461 §3
+struct MeshPlacement {
+    positions: Span, // [f32; 2] per vertex, 8 bytes
+    indices: Span,   // u32, counted from the start of the page of positions
 }
 ```
+
+A page is one buffer that many meshes share, of the shelves that hold the tiles too
+(`record/gpu_pages.rs`, ADR-0512): 32 KiB at first, doubled for each page made while others are in
+use, up to 4 MiB, and as large as its mesh for one that needs more, up to 32 MiB. It is never moved,
+and goes when nothing is placed in it. Draws of meshes that lie in one pair of pages bind it once.
+Indices count from the start of the page because WebGL2 has no draw with a base vertex.
 
 An entry becomes resident when it is hit on two consecutive ticks (ADR-0461 §2) and its vertex
 count reaches `RESIDENT_MESH_VERTICES`, so a mesh drawn once, or re-tessellated by a scale that
 crosses a bucket every frame, never is. Recording is device-free: it marks the entry wanted, with
-the box of its positions, and the replay's prepare, which holds the queue, creates and writes the
-buffers once. Each `ResidentMeshBatch` carries that box, so what sizes a layer's target or bounds a
-pass (ADR-0482) reads a resident draw from the recording alone, before any buffer exists. The entry's
-charge in the ledger counts both halves, and evicting the entry drops both; a hit marks the entry
-used at the current tick when it is recorded and when a cached recording that names it is spliced.
+the box of its positions, and the painter, once the frame is recorded, places what is wanted, makes
+the pages that are new and writes each mesh once (`PathCache::prepare_resident_meshes`). A mesh the
+ledger has no page for, or one larger than a page may be, is drawn baked. Each `ResidentMeshBatch`
+carries that box, so what sizes a layer's target or bounds a pass (ADR-0482) reads a resident draw
+from the recording alone, before any buffer exists. The ledger counts the CPU half by its entry and
+the pages whole, and evicting the entry gives its spans back; a hit marks the entry used at the
+current tick when it is recorded and when a cached recording that names it is spliced.
 
 ### §2. A draw of a resident mesh
 
@@ -96,10 +105,15 @@ gains `uploaded_bytes`, the bytes the frame writes to buffers.
   transform.
 - Good, because one entry owns a mesh's bytes, generation and age.
 - Bad, because each resident mesh is a draw call of its own.
+- Bad, because a page stays whole while one mesh lies in it: the first pair is 64 KiB for one small
+  mesh.
 - Bad, because the shape pipeline gains an instanced variant (ADR-0456's lists).
 
 ### Confirmation
 
+- `meshes_share_their_pages` (`src/record/path_cache.rs`): two meshes lie in one pair of pages, the
+  indices of the second count from where its positions start, and the pages go with the last of them.
+- `a_refused_mesh_takes_no_other_with_it`: a mesh there is no room for leaves the room to the others.
 - A counting test: a 10 000-vertex path drawn on 10 frames under 10 translations writes its
   positions once, on the second frame, and each later frame's `uploaded_bytes` for it is 40.
 - A readback test: the path drawn resident and drawn baked read back equal under a rotation and a
