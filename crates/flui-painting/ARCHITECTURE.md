@@ -22,7 +22,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,shape_cache,line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Parley shaping | `parley_text/{shape,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
@@ -245,18 +245,37 @@ shaping is kept with it and the fills it is in, so a later painter in those pain
 that `ShapedParagraph` instead of collecting its glyphs again, and one in others
 builds its own. The cache keeps a text the second time it is shaped, and a further
 layout of a kept text the second time it is asked for. Until then it is remembered by its hash
-alone (16 384 hashes, the least recently seen forgotten first), so a counter, the rows
-of a scrolled list or a text dragged through a hundred widths hold no paragraph for
-the cache. It holds at most 16 384 paragraphs and an estimate of
-32 MiB of their buffers and paintings, least recently used out, found by hash
-in constant time: the labels of a page of a few thousand rows, where Skia's
-128 entries hold a screen, so a page shown again shares every shaping of its
-last visit. The layout a text is found by leaves after its others, since they would be
-shaped again without it. A kept paragraph whose page is mounted is the `Arc` its painter
-holds, counted against the bound and held once. A registration (the
-collection's generation) and `reclaim` drop it.
+alone (`shape_cache/sightings.rs`: about 65 536 hashes of four bytes, in sets of a cache line that each
+forget their oldest), so a counter, the rows of a scrolled list or a text dragged through a hundred
+widths hold no paragraph for the cache.
+
+What a painter holds is not counted against the cache, since letting it go would give nothing
+back: a kept paragraph is the allocations its painters hold, and each hold is counted as it is
+taken and given back (`shape_cache/charge.rs`). A painter holds the paragraph for as long as it shares
+the shaping, its lines moved to another width or not, and lets go of it with a copy of its own. A
+shaping is counted apart from what each paragraph has beside it: a text cut to several boxes and
+kept in each shares one, which is counted once and is in use while a painter holds any of them. The
+bound is on what no painter holds, an estimate of 32 MiB of buffers and paintings. It holds when the
+context is trimmed (`TextContext::trim`), which a pipeline does once a frame's layout has settled,
+after a layout that failed, and when it goes, after its render objects. Until then what no painter
+holds may come to what the cache held in all at the last trim, where that is more: a page taken away
+has given its texts back before the page shown takes its own. Where a second window holds its own
+page meanwhile, that is as much again until the next trim.
+
+The layouts of one text stand together, 16 at most, and the text is found while any of them is kept: a page
+shown at another width takes its texts from the ones on screen, whichever box they were first laid out in.
+
+Past the bound a hand goes round the texts, as a CLOCK's does, and takes the layouts no painter holds
+that nothing has found since it last had them to take. So a page has the whole bound while another
+is shown, where a table that counted both would drop each page for the other. Two pages larger than
+the bound shown in turn each come back with the bound's worth of their texts: the ones that came back
+before outstay the ones shaped anew. Three share it. There are at most 65 536 paragraphs, their texts
+found by hash; past that many on screen a further text is shaped by each painter of it.
+
+A registration (the collection's generation) and `reclaim` drop them all.
 `shape_cache_contract` holds what a text is found by, the admission, the shared painting,
-that a kept text lays out what one shaped for its box does, and both resets.
+that a kept text lays out what one shaped for its box does, what leaves and what stays, and both
+resets; `a_page_taken_away_leaves_the_context_its_bound_of_texts` (`flui-rendering`) the trim.
 
 A shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
 reserves a glyph for every character though a cluster holds its own where it has one, at its

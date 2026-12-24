@@ -105,10 +105,15 @@ impl StableWidths {
         }
     }
 
+    /// Whether breaking at `width` is known to end every line where it ends now.
+    pub(super) fn holds(&self, width: f32) -> bool {
+        self.min <= width && width <= self.max
+    }
+
     /// Moves to `width` when breaking there ends every line where it ends now;
     /// `false`, with nothing changed, when it may not.
     pub(super) fn move_to(&mut self, width: f32) -> bool {
-        let holds = self.min <= width && width <= self.max;
+        let holds = self.holds(width);
         if holds {
             self.current = width;
         }

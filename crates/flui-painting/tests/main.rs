@@ -2322,8 +2322,60 @@ fn shape_cache_contract() {
                 sc::a_kept_label_shares_its_glyphs_in_every_box_it_fits,
             ),
             (
-                "a_text_leaves_after_its_other_layouts",
-                sc::a_text_leaves_after_its_other_layouts,
+                "a_text_is_found_while_any_of_its_layouts_is_kept",
+                sc::a_text_is_found_while_any_of_its_layouts_is_kept,
+            ),
+            (
+                "a_text_in_a_new_box_shares_the_layout_it_fits",
+                sc::a_text_in_a_new_box_shares_the_layout_it_fits,
+            ),
+            (
+                "a_text_is_kept_in_so_many_boxes",
+                sc::a_text_is_kept_in_so_many_boxes,
+            ),
+            (
+                "a_gradient_in_another_box_is_counted_too",
+                sc::a_gradient_in_another_box_is_counted_too,
+            ),
+            (
+                "pages_shown_in_turn_each_have_the_whole_bound",
+                sc::pages_shown_in_turn_each_have_the_whole_bound,
+            ),
+            (
+                "a_page_past_the_bound_comes_back_with_the_bounds_worth",
+                sc::a_page_past_the_bound_comes_back_with_the_bounds_worth,
+            ),
+            (
+                "pages_past_the_bound_shown_in_turn_each_keep_the_bounds_worth",
+                sc::pages_past_the_bound_shown_in_turn_each_keep_the_bounds_worth,
+            ),
+            (
+                "a_trim_comes_down_to_the_bound_past_a_page_on_screen",
+                sc::a_trim_comes_down_to_the_bound_past_a_page_on_screen,
+            ),
+            (
+                "texts_measured_and_dropped_do_not_pile_up_before_a_trim",
+                sc::texts_measured_and_dropped_do_not_pile_up_before_a_trim,
+            ),
+            (
+                "a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy",
+                sc::a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy,
+            ),
+            (
+                "a_shaping_kept_in_several_boxes_is_counted_once",
+                sc::a_shaping_kept_in_several_boxes_is_counted_once,
+            ),
+            (
+                "a_trim_takes_no_more_of_shared_shapings_than_it_has_to",
+                sc::a_trim_takes_no_more_of_shared_shapings_than_it_has_to,
+            ),
+            (
+                "a_paragraph_a_painter_holds_never_leaves",
+                sc::a_paragraph_a_painter_holds_never_leaves,
+            ),
+            (
+                "a_paragraph_past_the_count_waits_for_room",
+                sc::a_paragraph_past_the_count_waits_for_room,
             ),
             (
                 "a_registered_face_drops_the_kept_paragraphs",

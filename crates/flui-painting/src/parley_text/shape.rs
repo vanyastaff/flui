@@ -14,7 +14,7 @@ use super::caret::PlacedLine;
 use super::glyph_fills::GlyphFills;
 use super::line_ends::{Lines, lines_reach};
 use super::once_bool::OnceBool;
-use super::shape_cache::{Held, Shaping, SharedPainting};
+use super::shape_cache::{Held, KeptShaping, LentParagraph, Shaping};
 use super::stable_widths::{StableWidths, break_lines, steps_back};
 use crate::display_list::{GenericFamily as Generic, ShapedFamily, SpanDescription};
 use crate::display_list::{OwnFill, ShapedParagraph};
@@ -139,9 +139,10 @@ pub struct ParagraphLayout {
     /// paragraph shares with the shape cache: an `Arc` and not an `Rc`, since the render object
     /// whose painter holds it moves between threads.
     pub(super) shaping: Arc<Shaping>,
-    /// What its lines were painted as, which every layout that shares them paints again;
-    /// `None` where none does.
-    painting: Option<Arc<SharedPainting>>,
+    /// A painter's hold on the paragraph of the shape cache whose shaping it shares, for as long as it
+    /// does, so that the cache knows what it holds alone. `None` where it shares none, in the kept
+    /// paragraph itself and in a copy made [`to_measure`](Self::to_measure).
+    lent: Option<LentParagraph>,
     pub(super) lines: KeptLines,
     alignment_width: f32,
     /// How the box's width places the lines; `None` where it places none, as in
@@ -150,6 +151,8 @@ pub struct ParagraphLayout {
     /// How many lines are kept at most, and whether there are any past them.
     max_lines: Option<NonZeroUsize>,
     dropped: bool,
+    /// Whether its lines are the ones of that paragraph, so that it is painted as they were.
+    stands_as_lent: bool,
     /// Whether lines break at the width of the box.
     wrap: bool,
     /// What cuts the lines to the box; `None` where no ellipsis does.
@@ -369,10 +372,16 @@ impl ParagraphLayout {
                 ..KeptLines::of(layout, count, &[], self.lines.reach, self.lines.line_height)
             }
         };
-        self.painting = None;
+        self.forget_lines();
+        true
+    }
+
+    /// Lets go of what was read and painted of the lines, which now end or stand elsewhere. The
+    /// shaping is the one it was, and so is the hold on the kept paragraph that shares it.
+    fn forget_lines(&mut self) {
+        self.stands_as_lent = false;
         self.placed = OnceLock::new();
         self.line_layouts = OnceLock::new();
-        true
     }
 
     /// The width a painting of the lines holds: the box's where it places
@@ -450,9 +459,9 @@ impl ParagraphLayout {
     /// layout of it that paints alike.
     pub(crate) fn painted(&self, fills: &GlyphFills) -> Arc<ShapedParagraph> {
         let paint = || self.shaped_with(fills, None);
-        match &self.painting {
-            Some(shared) => shared.with(fills, paint),
-            None => Arc::new(paint()),
+        match &self.lent {
+            Some(lent) if self.stands_as_lent => lent.painted(fills, paint),
+            _ => Arc::new(paint()),
         }
     }
 
@@ -644,12 +653,17 @@ impl ParagraphLayout {
         }
     }
 
+    /// What stands with the shaping in the shape cache, where it shares a kept paragraph's.
+    pub(super) fn kept_shaping(&self) -> Option<Arc<KeptShaping>> {
+        self.lent.as_ref().map(LentParagraph::shaping)
+    }
+
     /// A copy to measure in other boxes, which shares the shaping: its lines are counted where
     /// this paragraph's are, and it was painted as nothing.
     pub(crate) fn to_measure(&self) -> Self {
         Self {
             shaping: Arc::clone(&self.shaping),
-            painting: None,
+            lent: None,
             lines: self.lines,
             alignment_width: self.alignment_width,
             alignment: self.alignment,
@@ -657,6 +671,7 @@ impl ParagraphLayout {
             wrap: self.wrap,
             cutting: self.cutting.clone(),
             dropped: self.dropped,
+            stands_as_lent: false,
             kept_text: self.kept_text,
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),
@@ -669,13 +684,14 @@ impl ParagraphLayout {
         }
     }
 
-    /// A copy of this paragraph that shares its shaping, which is shared from
-    /// now on (the context's shape cache keeps one), and what it is painted as. Its lines
+    /// A copy of this paragraph that shares its shaping and is painted as `lent` is: the shape
+    /// cache's for a painter, or a painter's own once the cache keeps it. Its lines
     /// [`stand`](Self::stand): the caret and line queries are built again on the copy's
     /// first use.
-    pub(super) fn share(&mut self) -> Self {
+    pub(super) fn sharing(&self, lent: LentParagraph) -> Self {
         Self {
-            painting: Some(Arc::clone(self.painting.get_or_insert_default())),
+            lent: Some(lent),
+            stands_as_lent: true,
             ..self.to_measure()
         }
     }
@@ -1392,7 +1408,7 @@ impl TextContext {
         }
         let layout = ParagraphLayout {
             shaping,
-            painting: None,
+            lent: None,
             lines,
             alignment_width,
             alignment,
@@ -1400,6 +1416,7 @@ impl TextContext {
             wrap: paragraph.wrap,
             cutting,
             dropped: kept.dropped,
+            stands_as_lent: false,
             kept_text: kept.text,
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),

@@ -6,8 +6,10 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_painting::parley_text::ParagraphSpec;
-use flui_painting::styling::Color;
-use flui_painting::testing::{bound_shape_cache, text_context_shapings};
+use flui_painting::styling::{Color, LinearGradient};
+use flui_painting::testing::{
+    bound_shape_cache, idle_text_bytes, kept_text_bytes, text_context_shapings,
+};
 use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextSpan, TextStyle};
 
 use flui_painting::{FontCollection, TextContext, TextLayoutResult, TextPainter};
@@ -103,12 +105,12 @@ pub(crate) fn a_paragraph_seen_once_is_not_kept() {
     bound_shape_cache(&mut context, 128, usize::MAX, 64);
     let spans = plain(TEXT);
     let paragraph = spec(&spans);
-    let rows: Vec<_> = (0..100).map(|row| plain(&format!("Row {row}"))).collect();
+    let rows: Vec<_> = (0..600).map(|row| plain(&format!("Row {row}"))).collect();
     for _ in 0..3 {
         let (_, shaped) = lay_out(&mut context, &paragraph);
         assert_eq!(
             shaped, 1,
-            "a paragraph between a hundred others is shaped again"
+            "a paragraph between hundreds of others is shaped again"
         );
         for row in &rows {
             lay_out(&mut context, &spec(row));
@@ -525,7 +527,7 @@ pub(crate) fn a_paragraph_whose_painting_passes_the_entry_size_is_not_kept() {
     );
 }
 
-/// Past the count the context keeps, the paragraph used longest ago leaves
+/// Past the count the context keeps, the paragraph kept longest ago that was not found since leaves
 /// first, and the one used since stays.
 pub(crate) fn the_least_recently_used_paragraph_leaves_first() {
     let mut context = TextContext::new(&fonts());
@@ -633,6 +635,7 @@ pub(crate) fn the_bytes_bound_evicts_before_the_count() {
     for paragraph in &paragraphs[1..] {
         keep(&mut context, &spec(paragraph));
     }
+    context.trim();
     for recent in [63, 62] {
         assert_eq!(
             lay_out(&mut context, &spec(&paragraphs[recent])).1,
@@ -836,10 +839,9 @@ pub(crate) fn a_kept_label_shares_its_glyphs_in_every_box_it_fits() {
     }
 }
 
-/// A text stays as long as one of its layouts is kept: the one the others are found by leaves
-/// after them, whether they were laid out again since or not, and one that takes its room
-/// takes its place.
-pub(crate) fn a_text_leaves_after_its_other_layouts() {
+/// A text is found in a box it was not laid out in by any of its kept layouts, the first of them or
+/// not, and its layouts leave one by one.
+pub(crate) fn a_text_is_found_while_any_of_its_layouts_is_kept() {
     let spans = plain(TEXT);
     let within = |width| ParagraphSpec {
         max_width: Some(width),
@@ -888,6 +890,420 @@ pub(crate) fn a_text_leaves_after_its_other_layouts() {
         0,
         "the text is found by its layout in the second box"
     );
+
+    // The second box on screen while other pages come and go: the layout of the first leaves.
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, usize::MAX, 64 * 1024, 4096);
+    let first = [200.0; 2].map(|width| painted(&cut(&mut context, 0, width)));
+    cut(&mut context, 0, 110.0);
+    let _shown = cut(&mut context, 0, 110.0);
+    for _ in 0..4 {
+        page(&mut context, "Orders", 200);
+        context.trim();
+    }
+    let before = text_context_shapings(&context);
+    let third = cut(&mut context, 0, 150.0);
+    let again = painted(&cut(&mut context, 0, 200.0));
+    assert!(!Arc::ptr_eq(&again, &first[1]), "the first box's has left");
+    assert_eq!(
+        text_context_shapings(&context),
+        before,
+        "the text is found by the layout on screen"
+    );
+    assert!(third.width() <= 150.0);
+}
+
+/// A text kept both on several lines and on one is laid out in another box from the one its lines fit
+/// there, and shares its painting, whichever was kept first.
+pub(crate) fn a_text_in_a_new_box_shares_the_layout_it_fits() {
+    let within = |context: &mut TextContext, width: f64| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::new(TEXT))
+            .with_text_direction(TextDirection::Ltr);
+        painter.layout(context, 0.0, width).expect("lays out");
+        painter
+    };
+    for boxes in [[90.0, 400.0], [400.0, 90.0]] {
+        let mut context = TextContext::new(&fonts());
+        for width in boxes {
+            within(&mut context, width);
+            within(&mut context, width);
+        }
+        let kept = kept_text_bytes(&context);
+        let on_one_line = painted(&within(&mut context, 400.0));
+        for width in [380.0, 380.0, 500.0, 500.0] {
+            let shown = painted(&within(&mut context, width));
+            assert!(
+                Arc::ptr_eq(&shown, &on_one_line),
+                "{boxes:?}: {width} wide, it is on one line"
+            );
+        }
+        assert_eq!(kept_text_bytes(&context), kept, "{boxes:?}: none is made");
+    }
+}
+
+/// A text is kept in sixteen boxes at the most, however many it is shown in, and shaped for none of
+/// the others: where painters hold them all its layout in one more is each painter's own, and the one
+/// kept first goes for it once none holds that.
+pub(crate) fn a_text_is_kept_in_so_many_boxes() {
+    const KEPT: usize = 16;
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, usize::MAX, usize::MAX, 4096);
+    let in_column = |context: &mut TextContext, column: usize| {
+        let width = 100.0 + 10.0 * column as f64;
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::new("Paid"))
+            .with_text_align(TextAlign::Right)
+            .with_text_direction(TextDirection::Ltr);
+        painter.layout(context, width, width).expect("lays out");
+        painter
+    };
+    let in_one_painting = |context: &mut TextContext, column: usize| {
+        let [one, other] = [0; 2].map(|_| painted(&in_column(context, column)));
+        Arc::ptr_eq(&one, &other)
+    };
+    in_column(&mut context, 0);
+    let on_screen: Vec<TextPainter> = (0..KEPT)
+        .map(|column| {
+            in_column(&mut context, column);
+            in_column(&mut context, column)
+        })
+        .collect();
+    let kept = kept_text_bytes(&context);
+    let shapings = text_context_shapings(&context);
+    for column in KEPT..2 * KEPT {
+        in_column(&mut context, column);
+        assert!(!in_one_painting(&mut context, column), "{column}: no room");
+    }
+    for column in 0..KEPT {
+        assert!(in_one_painting(&mut context, column), "{column} is kept");
+    }
+    assert_eq!(kept_text_bytes(&context), kept, "painters hold them all");
+
+    drop(on_screen);
+    for column in KEPT..2 * KEPT {
+        in_column(&mut context, column);
+        assert!(in_one_painting(&mut context, column), "{column} is kept");
+        assert!(
+            in_one_painting(&mut context, KEPT - 1),
+            "{column}: the last"
+        );
+        assert_eq!(kept_text_bytes(&context), kept, "{column}: in one's place");
+        if column == 2 * KEPT - 2 {
+            break;
+        }
+    }
+    assert_eq!(text_context_shapings(&context), shapings, "nothing shapes");
+}
+
+/// The gradient of a text in a further box is counted there as it is in the first: what fills the text
+/// is in no key, so it may be another.
+pub(crate) fn a_gradient_in_another_box_is_counted_too() {
+    let added = |styles: [TextStyle; 2]| {
+        let mut context = TextContext::new(&fonts());
+        let mut before = 0;
+        [(200.0, &styles[0]), (110.0, &styles[1])].map(|(width, style)| {
+            for _ in 0..2 {
+                let mut painter = TextPainter::new()
+                    .with_text(TextSpan::styled(TEXT, style.clone()))
+                    .with_text_direction(TextDirection::Ltr);
+                painter.layout(&mut context, 0.0, width).expect("lays out");
+            }
+            let added = kept_text_bytes(&context) - before;
+            before += added;
+            added
+        })
+    };
+    let filled =
+        |colors: [Color; 3]| TextStyle::new().with_gradient(LinearGradient::horizontal(colors));
+    let warm = filled([Color::RED, Color::YELLOW, Color::RED]);
+    let cold = filled([Color::BLUE, Color::GREEN, Color::BLUE]);
+    let plain = added([TextStyle::new(), TextStyle::new()]);
+    let filled = added([warm, cold]);
+    assert!(filled[0] > plain[0], "a gradient has bytes");
+    assert_eq!(filled[1] - plain[1], filled[0] - plain[0]);
+}
+
+/// A trim comes down to the bound past a page on screen, whose texts the hand goes by, and through one
+/// that was found for as long as it was shown.
+pub(crate) fn a_trim_comes_down_to_the_bound_past_a_page_on_screen() {
+    const LABELS: usize = 200;
+    let whole = bytes_of_a_page(LABELS);
+    let label = whole / LABELS * 2;
+    for share in [2, 4, 16] {
+        let room = whole / share;
+        let mut context = TextContext::new(&fonts());
+        bound_shape_cache(&mut context, usize::MAX, room, 4096);
+        page(&mut context, "Orders", LABELS);
+        let _shown = page(&mut context, "Orders", LABELS);
+        page(&mut context, "Clients", LABELS);
+        let kept = page(&mut context, "Clients", LABELS);
+        let found = page(&mut context, "Clients", LABELS);
+        drop((kept, found));
+        assert!(idle_text_bytes(&context) > whole * 9 / 10, "both are kept");
+        context.trim();
+        let idle = idle_text_bytes(&context);
+        assert!(
+            idle <= room && idle + label > room,
+            "{idle} idle bytes left of {whole}, in the room of {room}"
+        );
+    }
+}
+
+/// The painters of a page of `labels` rows named `page`.
+fn page(context: &mut TextContext, page: &str, labels: usize) -> Vec<TextPainter> {
+    (0..labels)
+        .map(|row| laid_out(context, TextSpan::new(format!("{page} number {row}"))))
+        .collect()
+}
+
+/// How many bytes the context keeps of a page of `labels` once nothing shows it.
+fn bytes_of_a_page(labels: usize) -> usize {
+    let mut context = TextContext::new(&fonts());
+    for _ in 0..2 {
+        page(&mut context, "Orders", labels);
+    }
+    idle_text_bytes(&context)
+}
+
+/// Two pages shown in turn shape nothing from their third visit, where the bound has room for one:
+/// the page shown is held by its painters and takes none of it, whether it is laid out before the
+/// other is taken away or after.
+pub(crate) fn pages_shown_in_turn_each_have_the_whole_bound() {
+    const LABELS: usize = 200;
+    let room = bytes_of_a_page(LABELS) * 5 / 4;
+    for before_the_other_goes in [false, true] {
+        let mut context = TextContext::new(&fonts());
+        bound_shape_cache(&mut context, usize::MAX, room, 4096);
+        let mut shown = Vec::new();
+        let mut shapings = Vec::new();
+        for visit in 0..8 {
+            if !before_the_other_goes {
+                shown.clear();
+            }
+            let before = text_context_shapings(&context);
+            let name = ["Orders", "Customers"][visit % 2];
+            shown = page(&mut context, name, LABELS);
+            shapings.push(text_context_shapings(&context) - before);
+            context.trim();
+            assert!(idle_text_bytes(&context) <= room, "{name}, visit {visit}");
+        }
+        assert_eq!(
+            shapings,
+            [200, 200, 200, 200, 0, 0, 0, 0],
+            "laid out before the other goes: {before_the_other_goes}"
+        );
+        drop(shown);
+    }
+}
+
+/// A page twice as long as the bound has room for comes back with the bound's worth of its labels
+/// each time, rather than with none; and what no painter holds is within the bound once the
+/// context trims it.
+pub(crate) fn a_page_past_the_bound_comes_back_with_the_bounds_worth() {
+    const LABELS: usize = 400;
+    let room = bytes_of_a_page(LABELS) / 2;
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, usize::MAX, room, 4096);
+    let mut shapings = Vec::new();
+    for _ in 0..8 {
+        let before = text_context_shapings(&context);
+        let shown = page(&mut context, "Orders", LABELS);
+        shapings.push(text_context_shapings(&context) - before);
+        drop(shown);
+        context.trim();
+        assert!(
+            idle_text_bytes(&context) <= room,
+            "{} idle bytes in the room of {room}",
+            idle_text_bytes(&context)
+        );
+    }
+    assert_eq!(shapings[..2], [400, 400]);
+    assert!(
+        shapings[2..]
+            .iter()
+            .all(|shaped| (190..=210).contains(shaped)),
+        "{shapings:?} of {LABELS} labels were shaped, visit by visit"
+    );
+}
+
+/// Two pages twice as large as the bound, shown in turn, each come back with the bound's worth of
+/// their labels at every visit: the page shown shapes the rest, whatever the other one left.
+pub(crate) fn pages_past_the_bound_shown_in_turn_each_keep_the_bounds_worth() {
+    const LABELS: usize = 400;
+    let room = bytes_of_a_page(LABELS) / 2;
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, usize::MAX, room, 4096);
+    let mut shown = Vec::new();
+    let mut shapings = Vec::new();
+    for visit in 0..16 {
+        shown.clear();
+        let before = text_context_shapings(&context);
+        shown = page(&mut context, ["Orders", "Clients"][visit % 2], LABELS);
+        shapings.push(text_context_shapings(&context) - before);
+        context.trim();
+        assert!(idle_text_bytes(&context) <= room, "visit {visit}");
+    }
+    drop(shown);
+    assert_eq!(shapings[..4], [400; 4], "a text is kept the second time");
+    assert!(
+        shapings[4..]
+            .iter()
+            .all(|shaped| (190..=210).contains(shaped)),
+        "{shapings:?} of {LABELS} labels were shaped, visit by visit"
+    );
+}
+
+/// Until the context is trimmed, what no painter holds is within the bound or, where that is more,
+/// what the context kept in all when it last was.
+pub(crate) fn texts_measured_and_dropped_do_not_pile_up_before_a_trim() {
+    const LABELS: usize = 200;
+    let whole = bytes_of_a_page(LABELS);
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, usize::MAX, whole / 2, 4096);
+    let measured = |context: &mut TextContext, within: usize| {
+        for name in ["Orders", "Orders", "Clients", "Clients", "Carts", "Carts"] {
+            for row in 0..LABELS {
+                laid_out(context, TextSpan::new(format!("{name} number {row}")));
+            }
+            // The last one laid out comes after the look at the bound.
+            let idle = idle_text_bytes(context);
+            let last = whole / LABELS * 2;
+            assert!(idle <= within + last, "{name}: {idle} within {within}");
+        }
+    };
+    measured(&mut context, whole / 2);
+
+    context.trim();
+    page(&mut context, "Goods", LABELS);
+    let shown = page(&mut context, "Goods", LABELS);
+    context.trim();
+    let held = kept_text_bytes(&context);
+    assert!(held > whole, "the page shown and the bound");
+    drop(shown);
+    let before = text_context_shapings(&context);
+    page(&mut context, "Goods", LABELS);
+    assert_eq!(
+        text_context_shapings(&context),
+        before,
+        "nothing of a page left for a moment is let go"
+    );
+    measured(&mut context, held);
+    assert_eq!(
+        kept_text_bytes(&context),
+        idle_text_bytes(&context),
+        "what left is counted no more, and nothing holds the rest"
+    );
+}
+
+/// A painter whose lines moved holds the shaping it had, and the paragraph kept from it is none the
+/// more idle; so does one laid out from it in a box of its own. It lets go once it has a copy, which
+/// lines counted at the new width are placed in where something reads them.
+pub(crate) fn a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy() {
+    type Case = (&'static str, bool, fn(TextPainter) -> TextPainter);
+    let cases: [Case; 4] = [
+        ("wrapped", true, |text| text),
+        ("at the right", true, |text| {
+            text.with_text_align(TextAlign::Right)
+        }),
+        ("cut", false, |text| {
+            text.with_wrap(false).with_overflow(TextOverflow::Ellipsis)
+        }),
+        ("cut in the middle", false, |text| {
+            text.with_wrap(false)
+                .with_overflow(TextOverflow::MiddleEllipsis)
+        }),
+    ];
+    for (name, copies, styled) in cases {
+        let mut context = TextContext::new(&fonts());
+        let within = |context: &mut TextContext, width| {
+            let mut painter = styled(
+                TextPainter::new()
+                    .with_text(TextSpan::new(TEXT))
+                    .with_text_direction(TextDirection::Ltr),
+            );
+            painter.layout(context, 0.0, width).expect("lays out");
+            painter
+        };
+        within(&mut context, 200.0);
+        let kept = within(&mut context, 200.0);
+        let others = idle_text_bytes(&context);
+        drop(kept);
+        let idle = idle_text_bytes(&context);
+        assert!(idle > others, "{name}: the text is kept");
+        // The first width that moves the lines of a shaping copies it.
+        let mut first = within(&mut context, 200.0);
+        first.layout(&mut context, 0.0, 190.0).expect("lays out");
+        drop(first);
+        assert_eq!(idle_text_bytes(&context), idle, "{name}");
+
+        let narrow = within(&mut context, 110.0);
+        assert_eq!(
+            idle_text_bytes(&context),
+            others,
+            "{name}: in another box from the first"
+        );
+        drop(narrow);
+        let mut shown = within(&mut context, 200.0);
+        for width in [150.0, 120.0, 90.0] {
+            shown.layout(&mut context, 0.0, width).expect("lays out");
+            assert_eq!(idle_text_bytes(&context), others, "{name}: {width}");
+        }
+        painted(&shown);
+        shown.layout(&mut context, 0.0, 150.0).expect("lays out");
+        assert_eq!(
+            idle_text_bytes(&context),
+            if copies { idle } else { others },
+            "{name}: read, and moved again"
+        );
+        drop(shown);
+        assert_eq!(idle_text_bytes(&context), idle, "{name}: none holds it");
+    }
+}
+
+/// What a painter holds stays whatever else comes and goes: a later painter shares its glyphs.
+/// Its bytes count as idle from the time its last painter goes.
+pub(crate) fn a_paragraph_a_painter_holds_never_leaves() {
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, usize::MAX, 64 * 1024, 4096);
+    laid_out(&mut context, TextSpan::new(TEXT));
+    let shown = laid_out(&mut context, TextSpan::new(TEXT));
+    let again = laid_out(&mut context, TextSpan::new(TEXT));
+    let held = kept_text_bytes(&context);
+    assert!(held > 0, "the text is kept");
+    assert_eq!(idle_text_bytes(&context), 0, "and two painters hold it");
+
+    for _ in 0..3 {
+        page(&mut context, "Orders", 200);
+        context.trim();
+    }
+    drop(again);
+    let before = text_context_shapings(&context);
+    let last = laid_out(&mut context, TextSpan::new(TEXT));
+    assert_eq!(text_context_shapings(&context), before, "it is kept yet");
+    assert!(Arc::ptr_eq(&painted(&shown), &painted(&last)));
+
+    let idle = idle_text_bytes(&context);
+    drop(shown);
+    assert_eq!(idle_text_bytes(&context), idle, "one painter holds it");
+    drop(last);
+    assert_eq!(idle_text_bytes(&context), idle + held, "none does");
+}
+
+/// Where as many paragraphs are kept as may be and painters hold them all, one more is not kept,
+/// and is once some of them go.
+pub(crate) fn a_paragraph_past_the_count_waits_for_room() {
+    let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 8, usize::MAX, 64);
+    page(&mut context, "Orders", 8);
+    let shown = page(&mut context, "Orders", 8);
+    let late = plain(TEXT);
+    for _ in 0..4 {
+        assert_eq!(lay_out(&mut context, &spec(&late)).1, 1, "no room");
+    }
+    drop(shown);
+    keep(&mut context, &spec(&late));
+    assert_eq!(lay_out(&mut context, &spec(&late)).1, 0, "it is kept");
 }
 
 /// Paragraphs with identical text and size that differ in font weight or
@@ -939,4 +1355,87 @@ pub(crate) fn oversized_offer_does_not_evict_live_entries() {
         still_cached, 0,
         "an entry larger than the byte budget must not evict live entries"
     );
+}
+
+/// The text of `row`, cut to `width`: it shares its shaping with the one it is cut from, whatever
+/// width that was laid out at.
+fn cut(context: &mut TextContext, row: usize, width: f64) -> TextPainter {
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::new(format!("{TEXT} In row {row}.")))
+        .with_text_direction(TextDirection::Ltr)
+        .with_wrap(false)
+        .with_overflow(TextOverflow::Ellipsis);
+    painter.layout(context, 0.0, width).expect("lays out");
+    painter
+}
+
+/// The paragraphs a cut text is kept as in several boxes share its shaping, which is counted once, and
+/// is in use while any of them is shown.
+pub(crate) fn a_shaping_kept_in_several_boxes_is_counted_once() {
+    const WIDTHS: [f64; 4] = [200.0, 110.0, 130.0, 90.0];
+    let mut context = TextContext::new(&fonts());
+    // The mark a text is cut with is kept beside it.
+    cut(&mut context, 1, 200.0);
+    cut(&mut context, 1, 200.0);
+    let mut whole = idle_text_bytes(&context);
+    let added = WIDTHS.map(|width| {
+        cut(&mut context, 0, width);
+        cut(&mut context, 0, width);
+        let added = idle_text_bytes(&context) - whole;
+        whole += added;
+        added
+    });
+    assert_eq!(kept_text_bytes(&context), whole, "nothing is shown");
+    let first = added[0];
+    for (width, added) in WIDTHS.into_iter().zip(added).skip(1) {
+        assert!(added > 0, "{width}: a paragraph of its own");
+        assert!(
+            added * 2 < first,
+            "{width}: {added} beside a shaping, {first} with one"
+        );
+    }
+
+    let in_use = WIDTHS.map(|width| {
+        let shown = cut(&mut context, 0, width);
+        let in_use = whole - idle_text_bytes(&context);
+        drop(shown);
+        assert_eq!(idle_text_bytes(&context), whole, "{width}: given back");
+        in_use
+    });
+    assert_eq!(in_use[0], first, "the box it was shaped for");
+    let shapings = [1, 2, 3].map(|at| in_use[at] - added[at]);
+    assert_eq!(shapings, [shapings[0]; 3], "one shaping in every box");
+    assert!(shapings[0] * 2 > first, "{} of {first}", shapings[0]);
+}
+
+/// A trim takes what is over the bound and little more, also where the texts share their shapings
+/// from box to box.
+pub(crate) fn a_trim_takes_no_more_of_shared_shapings_than_it_has_to() {
+    const ROWS: usize = 40;
+    let shown = |context: &mut TextContext| -> Vec<TextPainter> {
+        [200.0, 200.0, 110.0, 110.0, 110.0]
+            .into_iter()
+            .flat_map(|width| (0..ROWS).map(move |row| (row, width)))
+            .map(|(row, width)| cut(context, row, width))
+            .collect()
+    };
+    let mut context = TextContext::new(&fonts());
+    drop(shown(&mut context));
+    let whole = idle_text_bytes(&context);
+    let text = whole / ROWS;
+    for bound in [whole - 1, whole / 2, whole / 4] {
+        bound_shape_cache(&mut context, usize::MAX, bound, 4096);
+        drop(shown(&mut context));
+        assert_eq!(
+            idle_text_bytes(&context),
+            whole,
+            "all of it stays while it is shown"
+        );
+        context.trim();
+        let left = idle_text_bytes(&context);
+        assert!(
+            left <= bound && left + text > bound,
+            "{left} left of {whole}, with {bound} to keep"
+        );
+    }
 }

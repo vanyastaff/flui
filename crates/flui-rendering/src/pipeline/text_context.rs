@@ -129,6 +129,36 @@ impl fmt::Debug for TextContextHandle {
     }
 }
 
+/// A pipeline's hold on its UI runtime's text context, for as long as it has render objects that
+/// measure through it. Dropped after them, it has the context let go of the texts they gave back:
+/// no frame of theirs follows to do it, and another presentation's may not come for long.
+pub(super) struct PipelineText(TextContextHandle);
+
+impl PipelineText {
+    pub(super) fn new(text: TextContextHandle) -> Self {
+        Self(text)
+    }
+
+    /// [`TextContext::trim`], unless the context is lent: the next frame's trim does it then.
+    pub(super) fn trim(&self) {
+        self.0.try_with(TextContext::trim);
+    }
+}
+
+impl Deref for PipelineText {
+    type Target = TextContextHandle;
+
+    fn deref(&self) -> &TextContextHandle {
+        &self.0
+    }
+}
+
+impl Drop for PipelineText {
+    fn drop(&mut self) {
+        self.trim();
+    }
+}
+
 /// A pipeline's device pixel ratio and the record its reads go into (ADR-0425 §5).
 #[derive(Clone, Copy)]
 pub(crate) struct RatioLender<'a> {

@@ -1316,6 +1316,14 @@ impl TextContext {
         }
     }
 
+    /// Lets go of the laid-out paragraphs nothing shows, past as many as the context keeps for a page
+    /// that comes back. For the end of a frame's layout, and for when the painters of a tree go: until
+    /// it is called the context may keep as many as it did in all the last time, since the texts of a
+    /// page taken away are nobody's before those of the page shown in its place are taken back.
+    pub fn trim(&mut self) {
+        self.shape_cache.trim();
+    }
+
     /// Records one measurement made through this context. Counted only in
     /// test builds, where it shows which context a layout measured on.
     #[inline]
