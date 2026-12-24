@@ -38,9 +38,8 @@ impl SharedScissor {
 
     /// The scissor both share, or `None` where they need one each.
     fn with(self, next: Self) -> Option<Self> {
-        let scissor = if self.scissor == next.scissor {
-            self.scissor
-        } else if !next.cuts && holds(self.scissor, next.ink) {
+        let holds_next = !next.cuts && holds(self.scissor, next.ink);
+        let scissor = if self.scissor == next.scissor || holds_next {
             self.scissor
         } else if !self.cuts && holds(next.scissor, self.ink) {
             next.scissor
