@@ -26,7 +26,7 @@ use crate::{
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind},
     record::state_stack::GpuStateStack,
-    resources::glyph_atlas::{GlyphSlotKind, TextAtlas},
+    resources::glyph_atlas::{GLYPH_BORDER, GlyphSlotKind, TextAtlas},
 };
 
 impl DrawBatcher {
@@ -254,8 +254,8 @@ impl DrawBatcher {
                             // sampling instead of being cut where the quad
                             // ends (ADR-0454 §6).
                             GlyphSlotKind::Mask | GlyphSlotKind::Color => GlyphInstance::with_rgba(
-                                gutter_quad(dst_rect, slot.pad),
-                                slot.texel.map(|texel| texel.saturating_sub(slot.pad)),
+                                gutter_quad(dst_rect),
+                                slot.texel.map(|texel| texel - GLYPH_BORDER),
                                 slot_page(slot.kind),
                                 rgba,
                             ),
@@ -369,16 +369,16 @@ fn field_edge_bias(synthesis: Synthesis, font_size: f32, linear: [f32; 4]) -> f3
     ((at_device - synthesis.embolden_width(canonical)) / 2.0).max(0.0)
 }
 
-/// `quad` (`[x, y, w, h]` in a slot's texels) grown by the slot's `pad`
-/// gutter texels on each side.
-fn gutter_quad(quad: [f32; 4], pad: u32) -> [f32; 4] {
-    let pad = pad as f32;
+/// `quad` (`[x, y, w, h]` in a slot's texels) grown by the clear texels on
+/// each side of the slot.
+fn gutter_quad(quad: [f32; 4]) -> [f32; 4] {
+    let border = GLYPH_BORDER as f32;
     let [x, y, width, height] = quad;
     [
-        x - pad,
-        y - pad,
-        2.0f32.mul_add(pad, width),
-        2.0f32.mul_add(pad, height),
+        x - border,
+        y - border,
+        2.0f32.mul_add(border, width),
+        2.0f32.mul_add(border, height),
     ]
 }
 

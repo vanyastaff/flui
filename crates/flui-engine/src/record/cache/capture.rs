@@ -108,8 +108,8 @@ pub(crate) struct ChunkRecording {
     /// How far from the origin of the device the farthest position it holds
     /// lies along either axis, in pixels.
     pub(super) farthest: f32,
-    /// The glyphs the recording placed, each with the generation of its
-    /// placement, which a splice checks and keeps placed (ADR-0461 §3).
+    /// The tiles the recording's glyphs lie on, each at its generation,
+    /// which a splice checks and keeps in place (ADR-0511 §4).
     pub(super) glyph_placements: GlyphPlacements,
     /// What the glyphs it holds on the device grid cover, which a splice
     /// tests against the entry scissor before it tests each glyph; `None`
@@ -149,7 +149,7 @@ impl ChunkRecording {
         Some(moved.within(scissor))
     }
 
-    /// The glyphs the recording placed, at the generation of each placement.
+    /// The tiles the recording's glyphs lie on, each at its generation.
     pub(crate) fn glyph_placements(&self) -> &GlyphPlacements {
         &self.glyph_placements
     }

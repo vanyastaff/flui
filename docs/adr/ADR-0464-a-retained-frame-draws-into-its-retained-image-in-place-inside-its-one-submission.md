@@ -2,6 +2,9 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
+- **Superseded-by:** [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  for the clause of "Consequences" that a second submission inside a frame would break §2 only: one
+  that writes no window's image does not, and a glyph page that changes its size makes one.
 - **Supersedes:**
   - [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md) Decision paragraph 2 for the
     distinct candidate seeded from the committed image and promoted on commit only: a retained frame

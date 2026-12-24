@@ -242,7 +242,7 @@ impl<S: FrameSteps> Drop for FrameCleanup<'_, S> {
     }
 }
 
-pub(crate) use crate::painter::FontSource;
+pub(crate) use crate::resources::glyph_atlas::FontSource;
 
 /// The texture a frame ends in: the surface's view and texture, and the
 /// working format and size its content renders in, which a retained frame's
@@ -315,12 +315,11 @@ impl FrameProtocol {
         self.overlays
     }
 
-    /// Selects a font namespace before damage planning or frame recording.
-    /// The painter replaces its faces and atlas when it serves another
-    /// namespace ([`FramePainter::select_font_source`]); a change of the
-    /// namespace this presentation's last frame drew with, or a reset,
-    /// also owes a full repaint, since the pixels left on screen came from a
-    /// scene of another namespace or an earlier load.
+    /// Selects a font namespace before damage planning or frame recording
+    /// ([`FramePainter::select_font_source`]). A change of the namespace this
+    /// presentation's last frame drew with, or a reset, owes a full repaint,
+    /// since the pixels left on screen came from a scene of another namespace
+    /// or an earlier load.
     ///
     /// [`FramePainter::select_font_source`]: crate::painter::FramePainter::select_font_source
     pub(crate) fn select_font_source(
@@ -596,8 +595,9 @@ impl FrameProtocol {
         // validation, clearing `retained.valid` immediately before submission
         // and restoring it only after the error-scope verdict holds no fault
         // guarantees a half-written retained image is never presented again
-        // before a full redraw replaces it. No second submission may occur
-        // inside this frame path.
+        // before a full redraw replaces it. No other submission may write a
+        // window's image inside this frame path: the one the glyph pages make
+        // of a page's copies runs ahead of the frame's (ADR-0511 §3).
         let mut owed = self.damage.take_owed();
         if matches!(plan, FramePlan::Skip) {
             return Ok((PresentDamage::FULL, owed));
@@ -671,6 +671,10 @@ impl FrameProtocol {
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;
+        drop(cleanup);
+        if steps.painter().owes_glyphs() {
+            owed.owe_next(RASTER_RESET);
+        }
         Ok((presented, owed))
     }
 
@@ -764,7 +768,8 @@ impl FrameProtocol {
 }
 
 /// The full repaint owed once the raster side no longer holds what the screen
-/// shows: a lent frame, a change of font namespace.
+/// shows: a lent frame, a change of font namespace, a glyph left out of a
+/// frame that has room now.
 const RASTER_RESET: flui_layer::FullReason =
     flui_layer::FullReason::Resync(flui_layer::ResyncReason::RasterReset);
 

@@ -7,6 +7,7 @@ use crate::{
         batches::GRADIENT_STOPS_PER_SEGMENT, budget::RecordingBudget, command_ir::DrawItem,
         effects::GradientStop,
     },
+    resources::memory::{MemoryClass, MemoryHolder},
     tests::support::shaped_paragraph,
 };
 use flui_foundation::{
@@ -102,6 +103,8 @@ fn a_paragraph_goes_on_in_the_next_segment_where_its_stops_find_no_room() {
 
 /// The group a gradient text reads the atlas and the stops through is held for the next frame,
 /// and goes with the pages of the atlas: it would keep them alive in the device.
+///
+/// Red-check: let go of the group before the smaller pages have their textures.
 #[test]
 fn the_group_over_the_glyph_pages_goes_when_they_do() {
     let text = words();
@@ -116,9 +119,14 @@ fn the_group_over_the_glyph_pages_goes_when_they_do() {
         );
     };
     drawn(&mut stage);
-    // The stops stay: only the pages go, as where the budget takes the atlas's.
+    // The stops stay: only the pages get smaller, as where the budget takes
+    // the atlas's, and the textures follow in the memory pass.
     let painter = stage.painter();
-    painter.glyph_atlas.reset();
+    let after = painter.memory_mut().tick().next();
+    let went = painter
+        .glyph_atlas
+        .evict_oldest(MemoryClass::Cache, after, u64::MAX);
+    assert!(went.bytes > 0, "precondition");
     painter.memory_pass();
     let stops = &painter.replay.gradient_stops;
     assert!(stops.held_bytes() > 0, "the stops are held");

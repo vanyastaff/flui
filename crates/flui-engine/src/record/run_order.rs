@@ -451,14 +451,8 @@ mod tests {
     /// pixel keep the order they were recorded in.
     #[test]
     fn draws_that_meet_keep_their_order() {
-        // xorshift64: the same scenes on every run.
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut below = |bound: u16| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state % u64::from(bound)) as u16
-        };
+        let mut numbers = crate::tests::support::Numbers::new(0x9E37_79B9_7F4A_7C15);
+        let mut below = |bound: u16| numbers.below(u32::from(bound)) as u16;
         let mut saved = 0;
         // From crowded scenes, where most draws meet, to sparse ones.
         for side in [24, 64, 256, 1024] {

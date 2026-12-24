@@ -23,6 +23,9 @@
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §4's kernel (one device pixel added for a paragraph
   and for each moving translation on a chain) and its stored bound under a scale below 1, and §9's
   bits of `RasterKey` only.
+  [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md) for §9's clause
+  that a font-source switch advances `ResourceEpoch` only: each source has an epoch, which a reset of
+  its fonts advances.
 - **Amends:** [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) §1 and §6 (a chunk's IR outlives the
   frame under a recording key; replay determinism becomes load-bearing and gains its test);
   [ADR-0276](ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)

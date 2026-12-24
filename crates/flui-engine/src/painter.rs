@@ -18,7 +18,7 @@ use crate::{
     replay::GpuReplay,
     replay::pipeline_library::PipelineLibrary,
     resources::GpuResources,
-    resources::glyph_atlas::{GlyphAtlas, TextAtlas},
+    resources::glyph_atlas::{FontSource, GlyphAtlas, TextAtlas},
 };
 
 /// The painter's fields a draw records with, borrowed apart: the batcher, the
@@ -32,9 +32,9 @@ struct RecordBorrows<'a> {
     resources: &'a mut GpuResources,
 }
 
-/// Context-wide report counts carried across a glyph-atlas replacement or a
-/// dry overlay-inspection walk so `PainterReports` neither loses earlier
-/// ungathered work nor counts dry-walk side effects.
+/// Context-wide report counts carried across a dry overlay-inspection walk, so
+/// `PainterReports` neither loses earlier ungathered work nor counts the
+/// walk's side effects.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct PendingReportCounts {
     ktx2_levels_decoded: u64,
@@ -43,22 +43,6 @@ pub(crate) struct PendingReportCounts {
     svg_glyphs_drawn_as_fallback: u64,
     dashed_strokes_drawn_solid: u64,
     scene3d_viewports_clamped: u64,
-}
-
-/// Font blob ids are local to the image that shapes a scene.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FontSource {
-    Ordinary,
-    Plugin,
-}
-
-impl FontSource {
-    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::FontRasterizer {
-        match self {
-            Self::Ordinary => flui_painting::glyphs::FontRasterizer::new(),
-            Self::Plugin => flui_painting::glyphs::FontRasterizer::with_owned_fonts(),
-        }
-    }
 }
 
 /// GPU painter for wgpu-based rendering.
@@ -125,11 +109,7 @@ pub struct FramePainter {
     /// The rasterised-glyph cache paragraphs are recorded against and the
     /// glyph pipeline samples. One per painter whatever formats it draws to.
     glyph_atlas: TextAtlas,
-    /// The namespace of font blob ids the atlas's rasterizer serves
-    /// ([`Self::select_font_source`]).
-    font_source: FontSource,
-    /// Context-wide report counts carried over from a replaced glyph atlas or
-    /// saved around a dry overlay-inspection walk.
+    /// Context-wide report counts saved around a dry overlay-inspection walk.
     pending_reports: PendingReportCounts,
 
     // ===== GPU Draw-State Stack =====
@@ -588,12 +568,11 @@ impl FramePainter {
         // Glyph bitmaps come from `FontRasterizer` over the faces each paragraph's
         // runs carry (ADR-0416 §5): the atlas owns its rasterizer and the
         // registry of faces it has drawn, and shares no font state.
-        let font_source = FontSource::Ordinary;
         let glyph_atlas = GlyphAtlas::new(
             Arc::clone(&device),
             Arc::clone(&queue),
             &library.current().glyph_atlas_bind_group_layout,
-            font_source.rasterizer(),
+            FontSource::Ordinary.rasterizer(),
         );
 
         // ===== Resource managers =====
@@ -616,7 +595,6 @@ impl FramePainter {
             replay,
             batcher: crate::record::batches::DrawBatcher::new(),
             glyph_atlas,
-            font_source,
             pending_reports: PendingReportCounts::default(),
             state: GpuStateStack::new(),
             compositor: LayerCompositor::new(),
@@ -642,50 +620,33 @@ impl FramePainter {
         }
     }
 
-    /// Serve scenes whose font blob ids belong to `source` from now on: when
-    /// the atlas serves another namespace, or `reset_fonts` retires the
-    /// faces an earlier scene of the same one registered, the font faces and
-    /// cached glyph bitmaps are replaced. Called before recording a frame,
-    /// after the previous frame's commands have been submitted or discarded;
-    /// submitted GPU work owns its resources.
+    /// Serve scenes whose font blob ids belong to `source` from now on. Each
+    /// source keeps its faces, its glyphs and its recordings while another is
+    /// served; `reset_fonts` drops those of `source`, whose faces an earlier
+    /// scene of it registered. Called before recording a frame, after the
+    /// previous frame's commands have been submitted or discarded.
     ///
     /// The painter holds the namespace because every window of a
     /// `GpuContext` draws through one painter, and a rebuilt painter starts
     /// on [`FontSource::Ordinary`]:
     /// a window's record of the source its last frame used says nothing of
-    /// the atlas another window or a rebuild left.
+    /// the one another window or a rebuild left.
     pub(crate) fn select_font_source(&mut self, source: FontSource, reset_fonts: bool) {
-        if self.font_source == source && !reset_fonts {
-            return;
+        if reset_fonts {
+            // The count is the painter's work since its last report, which
+            // the dropped rasterizer must not take with it.
+            self.pending_reports.svg_glyphs_drawn_as_fallback =
+                self.take_svg_glyphs_drawn_as_fallback();
         }
-        // The count is the painter's work since its last report, which the
-        // replaced atlas must not take with it.
-        let unplaced = self.glyph_atlas.take_color_glyphs_unplaced();
-        self.pending_reports.svg_glyphs_drawn_as_fallback = self
-            .pending_reports
-            .svg_glyphs_drawn_as_fallback
-            .saturating_add(
-                self.glyph_atlas
-                    .rasterizer_mut()
-                    .take_svg_glyphs_drawn_as_fallback(),
-            );
-        self.glyph_atlas = GlyphAtlas::new(
-            Arc::clone(&self.device),
-            Arc::clone(&self.queue),
-            &self.pipelines.current().glyph_atlas_bind_group_layout,
-            source.rasterizer(),
-        );
-        self.glyph_atlas.count_color_glyphs_unplaced(unplaced);
-        self.font_source = source;
-        // A new atlas packs from its first texel: a kept recording names
-        // texels of the old one.
-        self.recording_cache.advance_epoch();
+        self.glyph_atlas
+            .select_source(source, reset_fonts, || source.rasterizer());
+        self.recording_cache.select_source(source, reset_fonts);
     }
 
     /// The namespace of font blob ids the painter serves now.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn font_source(&self) -> FontSource {
-        self.font_source
+        self.glyph_atlas.source()
     }
 
     /// Draw the next frames into targets of `format`.
@@ -918,7 +879,7 @@ impl FramePainter {
         );
 
         self.finish_current_segment();
-        self.glyph_atlas.flush_uploads();
+        encoder.count_work(self.send_glyphs()?);
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
         self.segment_pool.join_runs(&mut items);
 
@@ -972,6 +933,32 @@ impl FramePainter {
         result?;
 
         Ok(())
+    }
+
+    /// Whether the last frame left out a glyph there is room for now, which
+    /// its window's next frame draws (ADR-0511 §2).
+    pub(crate) fn owes_glyphs(&self) -> bool {
+        self.glyph_atlas.owes_repaint()
+    }
+
+    /// Brings the glyph pages' textures to the glyphs placed so far, a page
+    /// of another size in a submission of its own (ADR-0511 §3), and answers
+    /// the work that submission did.
+    ///
+    /// # Errors
+    /// The domain's refusal of the submission, which leaves the glyph atlas
+    /// empty.
+    fn send_glyphs(&mut self) -> crate::error::Result<crate::device::encoder::GpuWork> {
+        let domain = &self.domain;
+        let mut copied = crate::device::encoder::GpuWork::default();
+        self.glyph_atlas.send(|copies| {
+            copied = copies.work();
+            let permits = crate::device::domain::SubmissionPermits::new();
+            let prepared = domain.prepare(copies.finish(), permits)?;
+            let _index = domain.submit(prepared)?;
+            Ok(())
+        })?;
+        Ok(copied)
     }
 
     /// Convenience wrapper: render to a plain `TextureView` with no backdrop
@@ -1542,12 +1529,13 @@ impl FramePainter {
 
     /// The `SVG ` glyphs drawn as their outline since the last call, each
     /// counted once per entry of the conversion cache (ADR-0476 §4), those
-    /// of a replaced atlas's rasterizer included.
+    /// of a dropped rasterizer included.
     pub(crate) fn take_svg_glyphs_drawn_as_fallback(&mut self) -> u64 {
-        std::mem::take(&mut self.pending_reports.svg_glyphs_drawn_as_fallback).saturating_add(
-            self.glyph_atlas
-                .rasterizer_mut()
-                .take_svg_glyphs_drawn_as_fallback(),
+        self.glyph_atlas.rasterizers_mut().fold(
+            std::mem::take(&mut self.pending_reports.svg_glyphs_drawn_as_fallback),
+            |drawn, rasterizer| {
+                drawn.saturating_add(rasterizer.take_svg_glyphs_drawn_as_fallback())
+            },
         )
     }
 

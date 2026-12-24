@@ -16,6 +16,7 @@ mod elliptical_corners;
 mod external_surface;
 mod frame_graph;
 mod glyph_coverage;
+mod glyph_page_growth;
 mod glyph_route;
 mod gradient_text;
 mod image_boundary;
@@ -3534,9 +3535,10 @@ enum FontsDisplaced {
 }
 
 /// A window whose painter was rebuilt for a new device domain or working
-/// format, or switched by another window's frame, draws its next frame with
-/// its own namespace's policy, though the frame asks for no reset: its real
-/// atlas, including opaque source retirement.
+/// format draws its next frame with its own namespace's policy, though the
+/// frame asks for no reset. One whose painter another window's frame switched
+/// finds its own faces, and a reset drops them: its real atlas, including
+/// opaque source retirement.
 fn window_keeps_its_font_policy(
     source: crate::frame::protocol::FontSource,
     displaced: FontsDisplaced,
@@ -3609,11 +3611,27 @@ fn window_keeps_its_font_policy(
                 other,
                 false,
             );
+            painter
+                .glyph_atlas
+                .rasterizer_mut()
+                .fonts_mut()
+                .register_face(face, Arc::new(flui_painting::fonts::ROBOTO_REGULAR))
+                .expect("a face key names another face in another namespace");
         }
     }
     // The window's next frame names its namespace with no reset, as a warm
     // plugin frame does: the painter it finds must serve that namespace.
     frame.select_font_source(&mut painter, source, false);
+    if displaced == FontsDisplaced::OtherWindow {
+        let kept = painter
+            .glyph_atlas
+            .rasterizer_mut()
+            .fonts_mut()
+            .register_face(face, Arc::new(flui_painting::fonts::ROBOTO_REGULAR));
+        assert!(kept.is_err(), "the window's faces waited for it");
+        // Its scene is loaded anew, with the blob ids of the last one.
+        frame.select_font_source(&mut painter, source, true);
+    }
     let reads = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let backing = Arc::new(Source {
@@ -4743,7 +4761,7 @@ fn transient_reclaim_keeps_the_texture_cache_and_trims_luts_moderately() {
     );
 
     // 2. Moderate reclaim trims caches (including LUTs) down to half the budget.
-    painter.memory_mut().set_explicit_budget(Some(2048));
+    painter.memory_mut().set_explicit_budget(Some(1024));
     painter.reclaim(MemoryPressureLevel::Moderate);
     let after_moderate = painter.memory_snapshot();
     assert_eq!(

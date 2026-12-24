@@ -4,7 +4,11 @@
 - **Date:** 2026-12-16
 - **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   for a window's candidate and spare in §1 and §4 only: a shown window holds one retained image
-  (ADR-0464 §1), with no spare to drop or hold under pressure.
+  (ADR-0464 §1), with no spare to drop or hold under pressure;
+  [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  for the pinned class of the glyph pages in §1, and the eviction and the generations of glyphs and
+  the epoch a new font source advances in §3 only: the pages are cache whole and get smaller by moving
+  tiles, a tile, not a glyph, carries the generation, and each font source has an epoch.
 - **Supersedes:**
   - [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md) for its byte quotas only:
     the GPU bytes of the listed prepared resources, the 128 MiB of CPU bookkeeping bytes and the
@@ -18,8 +22,6 @@
     ages by this ledger's draw tick (§2), and only the current turn's entries are immune (§3).
 - **Related:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) decision 9 (pressure reaches
   every receiver: kept; this record says what the engine's receiver frees),
-  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
-  (how a glyph page grows and what it evicts; its growth is this ledger's cache class),
   [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md) (no
   allocation on a warm frame), [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md)
   (rows: the replay's reclaim keeps its scratch release, and its pools are holders here),
@@ -390,11 +392,10 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   frame); a recording over an image placed again since, on the atlas over another image's texels
   and standalone, records again and draws it
   (`a_recording_over_an_image_placed_again_records_again_and_draws_it`), and a replayed draw of
-  another placement takes no texture (`a_draw_of_another_placement_takes_no_texture`); a glyph
-  placed again takes a new generation and a grown page keeps it
-  (`a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`), and a kept text
-  recording records again once its glyphs were evicted or placed again
-  (`a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`); the image no
+  another placement takes no texture (`a_draw_of_another_placement_takes_no_texture`); a recording
+  over glyphs is kept while their page grows and records again once their tile went or moved
+  (`a_recording_is_kept_until_its_tile_goes_or_moves`,
+  `a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`); the image no
   draw used longest goes first (`the_image_not_drawn_longest_is_evicted_first`), and an atlas page
   is charged, and its bind group goes with it
   (`an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it` and
@@ -405,9 +406,9 @@ frame's report cannot show: it is taken after the next frame filled the caches a
 - The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
   carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes
   and the overrun reach the capture and the trace).
-- The glyph atlas: its first pages pinned and its growth freed whole only after a draw that used
-  none of its glyphs (`a_grown_page_is_freed_whole_only_after_a_draw_that_uses_none_of_its_glyphs`),
-  its own frame counter closed by each frame's pass
+- The glyph atlas: its pages, which [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  made cache whole (`the_pages_are_reported_as_cache_and_a_dropped_texture_as_retiring`), and its own
+  frame counter, closed by each frame's pass
   (`a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`).
 - `rg` finds none of `DEFAULT_IDLE_BUDGET_BYTES`, `DEFAULT_BUDGET_BYTES`, `MAX_MESH_CACHE_BYTES`,
   `end_frame_maintenance`, `settle_recording_cache`, `reclaim_transient_pools`, `ReclaimMode` or

@@ -66,35 +66,19 @@ fn recorded(
     position: Point<f64>,
     set_up: impl FnOnce(&mut FramePainter),
 ) -> Recorded {
-    record_frame(
-        paragraph,
-        position,
-        |painter| {
-            set_up(painter);
-            painter.glyph_atlas.log_slots();
-        },
-        |painter| {
-            let placements = painter
-                .glyph_atlas
-                .take_slot_log()
-                .expect("no glyph missed for a full page");
-            let keys = painter.glyph_atlas.keys_of(&placements);
-            Recorded {
-                instances: painter.current_glyph_instances().to_vec(),
-                slots: keys
-                    .into_iter()
-                    .map(|key| {
-                        let slot = painter
-                            .glyph_atlas
-                            .slot(key)
-                            .expect("a logged key is placed");
-                        (key, slot)
-                    })
-                    .collect(),
-                misses: painter.glyph_churn().misses,
-            }
-        },
-    )
+    record_frame(paragraph, position, set_up, |painter| Recorded {
+        instances: painter.current_glyph_instances().to_vec(),
+        slots: painter
+            .glyph_atlas
+            .placed_keys()
+            .into_iter()
+            .map(|key| {
+                let slot = painter.glyph_atlas.slot(key).expect("the glyph is placed");
+                (key, slot)
+            })
+            .collect(),
+        misses: painter.glyph_churn().misses,
+    })
 }
 
 fn scaling(scale: f64) -> Matrix4 {
@@ -489,44 +473,16 @@ fn a_resting_colour_glyph_outside_the_scissor_is_not_rasterized() {
     assert_eq!(drawn.misses, 1, "only the glyph inside is rasterized");
 }
 
-/// The resting colour glyphs the atlas could not place are counted by the
-/// painter, not by the atlas that counted them: replacing the atlas for
-/// another font namespace keeps the count for the frame's report.
+/// The `SVG ` glyphs the rasterizers of both font sources refused are counted
+/// by the painter once read, and a rasterizer a font reset drops leaves its
+/// count behind (ADR-0476 §4).
+///
+/// Red-check: count the refusals of the first source alone, or drop a
+/// rasterizer without reading it.
 #[test]
-fn an_unplaced_count_outlives_the_atlas_a_font_source_replaces() {
-    let paragraph = colr_test("A");
-    let (device, queue) = test_device_and_queue();
-    let draw = |painter: &mut FramePainter, layer: TransformLayer| {
-        let depth = painter.state.depth();
-        painter.save();
-        painter.open_transform_layer(&layer);
-        painter.draw_paragraph(&paragraph, Point::new(0.0, 0.0), Color::BLACK);
-        while painter.state.depth() > depth {
-            painter.restore();
-        }
-    };
-    let mut counts = None;
-    render_to_rgba(&device, &queue, 128, wgpu::Color::WHITE, |painter| {
-        // A zoom places the field image; at rest, held full, the atlas
-        // cannot place the 128 px image, and the field image draws.
-        draw(painter, TransformLayer::moving(scaling(4.0)));
-        painter.hold_glyph_atlas_full(true);
-        draw(painter, TransformLayer::at_rest(scaling(4.0)));
-        let kept = painter.take_color_glyphs_unplaced();
-        draw(painter, TransformLayer::at_rest(scaling(4.0)));
-        painter.select_font_source(crate::frame::protocol::FontSource::Ordinary, true);
-        counts = Some((kept, painter.take_color_glyphs_unplaced()));
-    });
-    let (kept, carried) = counts.expect("the frame draws");
-    assert_eq!(kept, 1, "precondition: the unplaced glyph is counted");
-    assert_eq!(carried, 1, "the count survives the atlas's replacement");
-}
+fn an_svg_refusal_count_outlives_the_rasterizer_a_font_reset_drops() {
+    use crate::frame::protocol::FontSource;
 
-/// The `SVG ` glyphs the atlas's rasterizer refused are counted by the
-/// painter once read: replacing the atlas for another font namespace keeps a
-/// refusal no report read yet (ADR-0476 §4).
-#[test]
-fn an_svg_refusal_count_outlives_the_atlas_a_font_source_replaces() {
     let refused = r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph1"><filter id="f"/><rect width="10" height="10"/></g></svg>"#;
     let paragraph = colour_paragraph(
         svg_glyph_font(&[SvgDocument::plain(1..=1, refused)], &[]),
@@ -540,14 +496,16 @@ fn an_svg_refusal_count_outlives_the_atlas_a_font_source_replaces() {
     render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
         painter.draw_paragraph(&paragraph, Point::new(0.0, 0.0), Color::BLACK);
         painter.draw_paragraph(&paragraph, Point::new(0.0, 0.0), Color::BLACK);
-        painter.select_font_source(crate::frame::protocol::FontSource::Ordinary, true);
+        painter.select_font_source(FontSource::Plugin, false);
+        painter.draw_paragraph(&paragraph, Point::new(0.0, 0.0), Color::BLACK);
+        painter.select_font_source(FontSource::Ordinary, true);
         let carried = painter.take_svg_glyphs_drawn_as_fallback();
         let taken = painter.take_svg_glyphs_drawn_as_fallback();
         counts = Some((carried, taken));
     });
     assert_eq!(
         counts,
-        Some((1, 0)),
-        "(the refusal carried past the replacement, a second read)"
+        Some((2, 0)),
+        "(a refusal of each source, a second read)"
     );
 }

@@ -522,11 +522,11 @@ impl MemoryHolderKind {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct EngineMemory {
-    /// What the open frame reads, the layer textures lent to it, and what
-    /// every frame binds, the glyph atlas's pages at their first size.
+    /// What the open frame reads: the layer textures lent to it, multisampled
+    /// attachments and admitted 3D images.
     pub pinned: u64,
     /// What a later frame reuses and could rebuild: recordings, paths,
-    /// images, glyph pages past their first size, colour tables, 3D meshes.
+    /// images, glyph pages, colour tables, 3D meshes.
     pub cache: u64,
     /// What only saves an allocation: pooled buffers and uniform rings, idle
     /// layer textures, depth and 3D attachments.
