@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-08-24)
 - **Date:** 2026-08-24
-- **Revised:** 2026-12-24: §2 and §3 say that a child that left the tree keeps its record, which the verification passes over, where the text had a withdrawal of the reservation; §2b says that a robbery is passed over there too when its victim declared the key, in whichever order
+- **Revised:** 2026-12-24: §2 and §3 say that a child that left the tree keeps its record, which the verification passes over, where the text had a withdrawal of the reservation; §2b says that a robbery is passed over there too when its victim declared the key, in whichever order, and that a lazy host consents to one when it goes through its items
 - **Supersedes in part:** ADR-0043 §2 (hash-keyed `GlobalKey` authorities become key-identity-keyed)
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md) (the two `GlobalKey` authorities — this ADR corrects its "key hash → …" wording to "key → …" and adds the per-frame ledgers alongside them); [ADR-0027](ADR-0027-owner-affine-ui-realms.md) (owner-affine UI runtimes)
 - **Issue:** #531 — verify GlobalKey reservations by identity at frame finalization
@@ -45,7 +45,7 @@ Every path where a parent declares a child carrying a `GlobalKey` records `paren
 
 - a fresh mount (`ElementTree::insert`),
 - a graft (`insert`'s retake branch),
-- an in-place update of a keyed child the parent already had (`id_reconcile::Pass::update`).
+- an in-place update of a keyed child the parent already had (`id_reconcile::Pass::update`). An item a lazy list keeps in place is not recorded yet (#4398).
 
 The third is not optional. A parent that keeps its keyed child across a rebuild is still claiming the key this frame; without that record, a second parent grafting the element would look like a lone, legal reparent. Flutter records from `Element.updateChild`, which covers update and inflate alike.
 
