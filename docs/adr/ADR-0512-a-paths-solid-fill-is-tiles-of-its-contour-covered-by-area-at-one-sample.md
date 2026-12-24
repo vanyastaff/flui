@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4).
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §4 only, and only for the fills §4 below draws as tiles: that such a fill is tessellated and
   draws in a four-sample pass, and that two of them drawn in one pass leave no seam. Every other

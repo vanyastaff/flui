@@ -97,17 +97,23 @@ impl GpuContext {
     /// Queues `orders` for the warm-up, which the device's first order makes
     /// (ADR-0513 §4); nothing while the device is lost or being replaced.
     pub(super) fn order(&mut self, orders: impl IntoIterator<Item = Order>) {
-        if self.rebuilding || self.domain.is_lost() {
+        // A warm-up keeps the driver's cache it was made with, which may be
+        // loaded after a program is registered: with nothing to order there
+        // is none yet.
+        let mut orders = orders.into_iter().peekable();
+        if orders.peek().is_none() || self.rebuilding || self.domain.is_lost() {
             return;
         }
         if self.warmup.is_none() {
-            let warmup = self.new_warmup();
+            #[cfg_attr(
+                not(all(test, not(target_arch = "wasm32"))),
+                expect(unused_mut, reason = "a test has its threads refused")
+            )]
+            let mut warmup = self.new_warmup();
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            let warmup = if self.faults.worker_thread_refused {
-                warmup.without_threads()
-            } else {
-                warmup
-            };
+            if self.faults.warmup_threads_refused {
+                warmup.refuse_threads();
+            }
             self.warmup = Some(warmup);
         }
         let Some(warmup) = self.warmup.as_mut() else {

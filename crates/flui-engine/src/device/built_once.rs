@@ -95,6 +95,10 @@ impl<T: Clone + Send> BuiltOnce<T> {
         (built, Found::Built)
     }
 
+    fn is_empty(&self) -> bool {
+        matches!(*self.place.lock(), Place::Empty)
+    }
+
     /// Puts `built` in a place that is empty; one a thread builds for, or that holds an object,
     /// stays as it is.
     pub(crate) fn offer(&self, built: T) {
@@ -141,9 +145,23 @@ impl<K: Send, T: Send> Default for Interned<K, T> {
 
 impl<K: Eq + Hash + Send, T: Clone + Send> Interned<K, T> {
     /// The object made from `key`, built by `build` the first time any thread asks for it.
+    ///
+    /// A key whose object the device refused goes with it: the keys of what is made from a
+    /// refused part name that part, and each try makes another.
     pub(crate) fn get_or_build(&self, key: K, build: impl FnOnce() -> T) -> (T, Found) {
         let place = Arc::clone(self.places.lock().entry(key).or_default());
-        place.get_or_build(build)
+        let answer = place.get_or_build(build);
+        if answer.1 == Found::Built && place.is_empty() {
+            drop(place);
+            // One held by a thread that waits for it, or builds, stays.
+            let unused: Vec<_> = self
+                .places
+                .lock()
+                .extract_if(|_, place| Arc::strong_count(place) == 1 && place.is_empty())
+                .collect();
+            drop(unused);
+        }
+        answer
     }
 
     /// Lets every object go: what asks next builds its own anew, and what was handed out stays.
@@ -226,6 +244,34 @@ mod tests {
         assert_eq!(place.get(), None);
         assert_eq!(place.get_or_build(|| "whole"), ("whole", Found::Built));
         assert_eq!(place.get_or_build(|| "late"), ("whole", Found::Ready));
+    }
+
+    /// A layout or a module the device refuses is another handle at each try, and what is made
+    /// from it has a key of its own: a table that kept those keys would grow with every try.
+    ///
+    /// Red-check: leave the empty places in `Interned::get_or_build` and there are three; take
+    /// every place that is empty and the thread that waits builds a pipeline nobody finds.
+    #[test]
+    fn a_refused_object_leaves_no_key_behind() {
+        let (device, queue) = support::noop_device_and_queue();
+        let _domain = DeviceDomain::new(Arc::clone(&device), queue);
+        let table = Interned::<u32, u32>::default();
+        for refused in 0..3 {
+            let (_, found) = table.get_or_build(refused, || {
+                support::refused_allocation(&device);
+                refused
+            });
+            assert_eq!(found, Found::Built);
+        }
+        assert!(table.places.lock().is_empty());
+
+        let awaited = Arc::clone(table.places.lock().entry(7).or_default());
+        table.get_or_build(8, || {
+            support::refused_allocation(&device);
+            8
+        });
+        assert_eq!(awaited.get_or_build(|| 7), (7, Found::Built));
+        assert_eq!(table.get_or_build(7, || 0), (7, Found::Ready));
     }
 
     /// A build that unwinds leaves its place to the next that asks, one that waits for it

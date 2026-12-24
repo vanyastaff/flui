@@ -9,6 +9,8 @@
   memory ledger bounds.
 - **Revised:** 2026-12-24: `ResidentMesh` and the `GradientGlyph` of ADR-0509 are named among the kinds §1 builds at
   both counts.
+- **Revised:** 2026-12-24: the `Four` pipelines are placed in the warm-up's lists (ADR-0513 §4), where a first
+  set and a deferred list held them.
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
     for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's

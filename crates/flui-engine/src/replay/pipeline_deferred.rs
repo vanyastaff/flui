@@ -578,10 +578,9 @@ mod tests {
     }
 
     /// The list a one-source device that isolates and filters builds beside the likely ones
-    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer pipelines, its folded
-    /// modes sharing one, and more entries: unclipped `Clear` and `Src` are idempotent and
-    /// clipped ones divert to the isolation pass where a device has one source, which has no
-    /// four-sample `SingleCoverage` pipelines of the shape for them.
+    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, its folded modes
+    /// sharing one: its only ones more are the shape's four-sample `SingleCoverage` pipelines of
+    /// `Clear` and `Src`, which a device with one source isolates.
     const UNLIKELY_ENTRIES: usize = 391;
     const UNLIKELY_PIPELINES: u32 = 409;
 
@@ -682,7 +681,7 @@ mod tests {
     /// the other tests of the list count builds on wgpu's no-op backend, which compiles none.
     /// A pipeline the driver refuses is an uncaptured error, which panics. A device with two
     /// blend sources has its list built by the warm-up in `gpu_context::warm_up_tests`'s
-    /// `the_adapter_draws_through_every_cache_with_what_the_worker_built`.
+    /// `the_adapter_draws_through_every_cache_with_what_the_threads_built`.
     #[test]
     fn the_adapter_builds_every_pipeline_of_a_one_source_device() {
         let Some((device, _queue)) = support::try_test_device_and_queue("one blend source") else {

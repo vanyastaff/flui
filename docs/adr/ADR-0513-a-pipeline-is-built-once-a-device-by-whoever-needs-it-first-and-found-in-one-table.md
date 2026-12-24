@@ -29,7 +29,7 @@
 ## Context and problem statement
 
 ADR-0456 gives a window's format to a worker, which builds 23 pipelines as one value, the first set, and
-hands it over. The rest of the format's 395 pipelines follow in copies of that set. The first frame waits
+hands it over. The format's other 387 or 410 pipelines (ADR-0456 §2) follow in copies of that set. The first frame waits
 for the whole first set.
 
 Measured on a UHD 770 under Direct3D 12 with the driver's cache warm (2026-12-24, one process a run):
@@ -59,7 +59,7 @@ Targets, each held by a test:
 | Target | Bar | Held by |
 |---|---|---|
 | Pipelines a frame waits for | those it draws with | `a_frame_waits_for_no_pipeline_it_does_not_draw_with`, `a_first_frame_builds_only_what_it_draws_with` |
-| Times a pipeline is created on a device, whoever asks and however many sets, formats and threads | 1 | `a_worker_and_its_frames_build_each_pipeline_once`, `threads_that_ask_for_one_pipeline_get_the_one_that_was_built` |
+| Times a pipeline is created on a device, whoever asks and however many sets, formats and threads | 1 | `a_warm_up_and_its_frames_build_each_pipeline_once`, `threads_that_ask_for_one_pipeline_get_the_one_that_was_built` |
 | Frames a pipeline the device refused fails | the one that asked | `a_pipeline_the_device_refused_is_not_kept` |
 | `pipeline_builds` of a warmed format's first frame through every cache | 0, as before | `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` |
 | Pipelines a registration builds on the thread that registers | 0 (every one of the program, before) | `a_registration_builds_nothing_itself` |
@@ -147,6 +147,7 @@ tiles) and `PipelineKey`. The set keeps a handle of each pipeline it was asked f
 table once a pipeline and a painter, and a warm frame takes no lock. There is no first set and no method
 that merges two sets. A painter that unwound takes its set with it: the next one finds the pipelines in the
 table.
+
 ### §3. A frame builds what is missing and counts it
 
 `RasterCounters::pipeline_builds` counts the pipelines that were not ready when a frame asked for them,
@@ -193,19 +194,22 @@ impl PipelineWarmup {
   entry out of turn builds it.
 - **Threads live while there is work.** An order starts as many as the entries left and the machine allow:
   every core but one, up to eight, for the first two lists, and a quarter of the cores, up to four, for the
-  rest; one on OpenGL, whose context is current on one thread at a time. A thread that finds nothing to do
+  rest; one on OpenGL, whose context is current on one thread at a time. A thread that builds an entry of
+  the rest, or saves, is not one of those the first two lists get. A thread that finds nothing to do
   ends, and the last to end says so in the log. An entry waits while another compiles its shaders, because
   Direct3D 12 compiles a shader once for each of two pipelines that ask at the same time.
 - **A window's formats are ordered at its attach**, on a restored surface, on a change of its colour and
   for each slot of a rebuilt device, and every window frame orders the formats it draws in, which costs a
-  few comparisons where they were ordered. An offscreen slot orders the registered programs alone, and a
-  headless renderer names its format as it is made for the same: a test or a capture draws a few frames
-  and builds what else they use. On a lost device, and while its replacement is installed, nothing is
-  ordered.
+  few comparisons where they were ordered. An offscreen slot orders the registered programs and what draws
+  its debug overlays, and a headless renderer names its format as it is made for the programs' sake: a test
+  or a capture draws a few frames and builds what else they use. On a lost device, and while its
+  replacement is installed, nothing is ordered.
 - **A format no slot draws any more leaves the queue** at the detach or the colour change that let it go,
   and is ordered anew if a slot takes it up again.
 - **The driver's pipeline cache is saved** when the likely list ends, after each 64 pipelines, and when
   nothing is left; one save at a time, by a thread of the warm-up.
+  The first order that names a pipeline makes the warm-up, with the cache the context has by then, so
+  the cache may be loaded after a program is registered and before the first slot attaches.
 
 ### §5. An application's program is found in one list, with its pipelines
 
@@ -248,11 +252,14 @@ are not walked, and an empty queue answers without an allocation.
   before the create and after it (`frame_errors::raised_on_this_thread`), so it knows without a scope of its
   own. The caller gets the invalid object, the error goes to that thread's frame as before (`FrameErrors`),
   or to the log where no frame is open, and the table keeps nothing: whoever waited builds it for itself
-  and has a refusal of its own. The frame's painter goes with it, and the presentation blitter, so nothing
-  keeps a handle of the invalid object.
+  and has a refusal of its own. The key goes too, since each try to make a refused layout or module leaves
+  another handle for the next keys to name. The frame's painter goes with it, and the presentation blitter,
+  and on a warm-up's thread the sets it asked, so nothing keeps a handle of the invalid object.
 - *A browser answers late.* There the errors of a frame are read from scopes after it (ADR-0460 §1), so a
   refused object may be in the table by then. Such a fault lets the warm-up go, empties the table and the
   programs' built pipelines, and orders anew what the slots drew in. There is one thread to agree with.
+  What `step_warmup` builds there is under no scope: a refusal is logged, and the first frame that draws
+  with the refused pipeline fails and starts the table anew.
 - *A build panics* (a `tracing` subscriber, a caller's error handler). On a warm-up's thread the panic is
   logged and discarded and the thread takes the next entry; a frame that waited builds the pipeline
   itself, and a panic there is that frame's own (ADR-0305 §7). On a frame's thread it unwinds the frame,
@@ -268,7 +275,8 @@ are not walked, and an empty queue answers without an allocation.
 - *The owner waits for a raster thread that waits for a build* (ADR-0305 §9). The seam beats after every
   wait that ends, as after every build, so the thread shows a sign of life a pipeline; and the join of a
   drop lives by the beats of the warm-up's threads.
-- *The device is lost.* The threads take no further entry and save nothing.
+- *The device is lost.* The threads take no further entry and save nothing: what is queued goes with the
+  warm-up as the next device is asked for.
 - *The system refuses a thread.* The threads that did start take the work; with none, §6.
 - *The storage panics on a save.* The save is lost, and the warm-up goes on.
 
@@ -305,15 +313,26 @@ are not walked, and an empty queue answers without an allocation.
   pipelines), `equal_layouts_are_one_object_until_the_table_is_emptied`,
   `a_build_that_panics_is_built_by_the_next_that_asks`, `a_wait_for_another_threads_build_is_a_beat`,
   `an_entry_waits_for_the_build_that_compiles_its_shaders`, `what_presents_a_frame_is_built_first`,
-  `a_panic_in_a_build_costs_that_entry_alone`, `a_format_no_slot_draws_leaves_the_queue`,
-  `a_dropped_warm_up_builds_nothing_more`, `a_registered_program_has_a_pipeline_a_format`,
-  `an_unregistered_programs_pipeline_leaves_the_table`,
+  `an_urgent_order_waits_for_no_busy_thread`, `a_program_is_queued_once_however_often_the_list_changes`,
+  `a_panic_in_a_build_costs_that_entry_alone`, `a_refusal_costs_the_sets_that_may_hold_it`,
+  `a_refused_object_leaves_no_key_behind`, `a_format_no_slot_draws_leaves_the_queue`,
+  `a_dropped_warm_up_builds_nothing_more`, `a_lost_device_is_ordered_no_pipelines`,
+  `a_lost_device_ends_the_threads_with_the_queue_as_it_is`,
+  `a_cache_loaded_after_a_registration_is_the_warm_ups`,
+  `a_slot_that_turns_its_overlays_on_is_ordered_their_pipeline`,
+  `a_registered_program_has_a_pipeline_a_format`, `an_unregistered_programs_pipeline_leaves_the_table`,
   `a_presentation_pipeline_the_device_refused_does_not_outlive_its_frame`,
   `a_fault_a_browser_reports_late_has_every_pipeline_built_anew`.
+- §6: `step_warmup_builds_the_queue_in_bounded_slices`, whose system refuses every thread, and
+  `step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work`.
 - The key space (ADR-0456 §2) from both sides: `building_every_deferred_pipeline_leaves_none_to_build` finds
-  each entry of the list once, and `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` with
-  `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for` draw scenes that ask for every
-  pipeline the warm-up built and for no other.
+  each entry of the list once. `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` and
+  `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for` draw scenes that ask for no pipeline
+  the warm-up did not build, and list those it built that no scene asks for: the shapes only a pass
+  short of a four-sample target or a mesh drawn on two frames in a row draws, two formats of a mip level and
+  the clear of a partial frame's part. `the_adapter_draws_through_every_cache_with_what_the_threads_built`
+  builds the key space on the adapter's driver, and `a_release_build_makes_every_pipeline_on_direct3d_12`
+  on Direct3D 12's compiler as a release build asks it.
 
 ## Pros and cons of the options
 

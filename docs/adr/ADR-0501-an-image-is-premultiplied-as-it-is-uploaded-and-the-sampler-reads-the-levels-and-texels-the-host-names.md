@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-24: the two routes' pipelines are placed in the warm-up's lists (ADR-0513 §4), where a
+  first set and a worker's list held them.
 - **Supersedes:** [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
   for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
   each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1);

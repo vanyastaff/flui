@@ -1701,6 +1701,12 @@ fn a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipeli
         "no frame draws in the swapchain's format"
     );
     assert!(!warmup.has_ordered(Order::Presentation(formats.working)));
+    assert!(!warmup.has_ordered(Order::Overlays(formats.presented)));
+
+    RasterBackend::set_debug_overlays(&mut context, slot, flui_foundation::DebugOverlays::ALL)
+        .expect("the slot is attached");
+    let warmup = context.warmup.as_ref().expect("the warm-up goes on");
+    assert!(warmup.has_ordered(Order::Overlays(formats.presented)));
 }
 
 /// A panic while a slot's pipelines are ordered is no failure of the

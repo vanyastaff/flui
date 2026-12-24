@@ -10,6 +10,8 @@
 //! wasm32 has no thread to build on: there the context takes entries of the same queue between
 //! frames ([`PipelineWarmup::step`]).
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread::JoinHandle;
 use std::{collections::VecDeque, sync::Arc};
 
 use flui_foundation::{
@@ -24,6 +26,7 @@ use crate::{
     blit::PresentPipeline,
     device::{
         domain::DeviceDomain,
+        frame_errors,
         pipeline_device::{BuildCount, PipelineSource},
     },
     pipelines::{discard_logged, fragment_program::ProgramPipelineKey, registered::ProgramTable},
@@ -239,15 +242,18 @@ impl Queue {
         if waits { Next::Wait } else { Next::End }
     }
 
-    /// `entry` is built, or failed, and `built` pipelines were not ready before it.
-    fn ends(&mut self, entry: Entry, built: u32) {
+    /// `entry` is built, and `built` pipelines were not ready before it; `None` where it failed,
+    /// which may have left its shaders uncompiled.
+    fn ends(&mut self, entry: Entry, built: Option<u32>) {
         let index = self.under_way.iter().position(|busy| *busy == entry);
         if let Some(index) = index {
             self.under_way.swap_remove(index);
         }
-        self.compiled.insert(entry.shaders());
-        self.unsaved += built as usize;
-        self.owes_a_save |= built > 0;
+        if let Some(built) = built {
+            self.compiled.insert(entry.shaders());
+            self.unsaved += built as usize;
+            self.owes_a_save |= built > 0;
+        }
         let is_likely = |busy: &Entry| match busy {
             Entry::Frame(_, which) => DeferredPipeline::LIKELY.contains(which),
             Entry::Present(..) | Entry::Mipmap(MipmapPipeline::Plain) => true,
@@ -257,6 +263,18 @@ impl Queue {
             && is_likely(&entry)
             && self.likely.is_empty()
             && !self.under_way.iter().any(is_likely);
+    }
+
+    /// How many threads to start beside those there are: one for each entry a first frame may
+    /// wait for, on top of the threads that are busy, and for the rest what `limits` leaves it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn threads_to_start(&self, limits: ThreadLimits) -> usize {
+        let busy = self.under_way.len() + usize::from(self.saving);
+        let soon = self.programs.len() + self.likely.len();
+        let wanted = (busy + soon)
+            .min(limits.likely)
+            .max((busy + self.rest.len()).min(limits.rest));
+        wanted.saturating_sub(self.threads)
     }
 
     fn is_empty(&self) -> bool {
@@ -308,10 +326,13 @@ impl Asker {
         &mut self.sets[index]
     }
 
-    /// Asks for `entry`, and answers how many of its pipelines were not ready.
-    fn ask(&mut self, shared: &Shared, entry: Entry) -> u32 {
+    /// Asks for `entry`, and answers how many of its pipelines were not ready; `None` where the
+    /// device refused something. A set keeps the layouts it was made with, a refused one too,
+    /// so the sets go with it and the next entry is asked of a new one.
+    fn ask(&mut self, shared: &Shared, entry: Entry) -> Option<u32> {
         let device = shared.domain.device();
-        match entry {
+        let raised = frame_errors::raised_on_this_thread();
+        let built = match entry {
             Entry::Frame(format, which) => {
                 let set = self.set(shared, format);
                 set.find(device, which);
@@ -332,23 +353,31 @@ impl Asker {
                 _ = which.find(shared.source.on_frame(device, &asked));
                 asked.take()
             }
+        };
+        if frame_errors::raised_on_this_thread() == raised {
+            Some(built)
+        } else {
+            self.sets.clear();
+            None
         }
     }
 }
 
 impl Shared {
-    /// Builds `entry`, which [`Queue::next`] took from the queue. A panic (a tracing subscriber,
-    /// wgpu's error handler) costs that entry alone: the frame that needs it builds it.
-    fn build(&self, asker: &mut Asker, entry: Entry) -> u32 {
+    /// Builds `entry`, which [`Queue::next`] took from the queue, and answers whether a pipeline
+    /// of it was not ready. A panic (a tracing subscriber, wgpu's error handler) and a refusal
+    /// cost that entry alone: the frame that needs it builds it.
+    fn build(&self, asker: &mut Asker, entry: Entry) -> bool {
         #[cfg(test)]
         let panics = std::mem::take(&mut self.queue.lock().panics);
         let mut caught = FirstPanic::new();
-        let built = caught.contain(|| {
-            #[cfg(test)]
-            assert!(!panics, "injected panic in a pipeline warm-up");
-            asker.ask(self, entry)
-        });
-        let built = built.unwrap_or(0);
+        let built = caught
+            .contain(|| {
+                #[cfg(test)]
+                assert!(!panics, "injected panic in a pipeline warm-up");
+                asker.ask(self, entry)
+            })
+            .flatten();
         self.queue.lock().ends(entry, built);
         self.changed.notify_all();
         if let Some(payload) = caught.into_payload() {
@@ -357,7 +386,7 @@ impl Shared {
                 "building a pipeline ahead of the frames panicked; the frame that needs it builds it",
             );
         }
-        built
+        built != Some(0)
     }
 
     /// Saves the driver's pipeline cache, which [`Queue::next`] asked for.
@@ -433,7 +462,10 @@ pub(crate) struct PipelineWarmup {
     can_mipmap_wide: bool,
     mipmaps_ordered: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    threads: Vec<std::thread::JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
+    /// Every thread this asks the system for is refused.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    refuses_threads: bool,
     /// What [`Self::step`] asks, until the queue is empty.
     stepping: Asker,
 }
@@ -470,6 +502,8 @@ impl PipelineWarmup {
             mipmaps_ordered: false,
             #[cfg(not(target_arch = "wasm32"))]
             threads: Vec::new(),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            refuses_threads: false,
             stepping: Asker::default(),
         }
     }
@@ -493,8 +527,13 @@ impl PipelineWarmup {
         }
         let (programs, likely, rest) = self.entries(order);
         if let Order::Programs(format, _) = order {
+            // The list it names holds what is left of the one before.
             self.ordered
                 .retain(|older| !matches!(older, Order::Programs(of, _) if *of == format));
+            let mut queue = self.shared.queue.lock();
+            queue
+                .programs
+                .retain(|entry| entry.format() != Some(format));
         }
         self.ordered.push(order);
         if programs.is_empty() && likely.is_empty() && rest.is_empty() {
@@ -578,25 +617,18 @@ impl PipelineWarmup {
     #[cfg(not(target_arch = "wasm32"))]
     fn start_threads(&mut self) {
         self.threads.retain(|thread| !thread.is_finished());
-        let limits = self.shared.limits;
         let mut starting = {
             let mut queue = self.shared.queue.lock();
-            let soon = queue.programs.len() + queue.likely.len();
-            let wanted = soon
-                .min(limits.likely)
-                .max(queue.rest.len().min(limits.rest));
-            let starting = wanted.saturating_sub(queue.threads);
+            let starting = queue.threads_to_start(self.shared.limits);
             queue.threads += starting;
             starting
         };
         while starting > 0 {
             let shared = Arc::clone(&self.shared);
-            let started = std::thread::Builder::new()
-                .name("flui-pipeline-warmup".to_owned())
-                .spawn(move || {
-                    shared.pulse.is_of_this_thread();
-                    shared.work();
-                });
+            let started = self.spawn(move || {
+                shared.pulse.is_of_this_thread();
+                shared.work();
+            });
             let Ok(thread) = started else {
                 self.shared.queue.lock().threads -= starting;
                 return;
@@ -604,6 +636,22 @@ impl PipelineWarmup {
             self.threads.push(thread);
             starting -= 1;
         }
+    }
+
+    /// Starts one thread of the warm-up.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "a test's warm-up refuses threads")
+    )]
+    fn spawn(&self, work: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+        #[cfg(test)]
+        if self.refuses_threads {
+            return Err(std::io::Error::other("injected refusal of a thread"));
+        }
+        std::thread::Builder::new()
+            .name("flui-pipeline-warmup".to_owned())
+            .spawn(work)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -634,7 +682,7 @@ impl PipelineWarmup {
                 queue.next(shared.limits)
             };
             match next {
-                Next::Build(entry) => built |= shared.build(&mut self.stepping, entry) > 0,
+                Next::Build(entry) => built |= shared.build(&mut self.stepping, entry),
                 Next::Save => shared.save(),
                 Next::Wait | Next::End => break,
             }
@@ -678,6 +726,12 @@ impl PipelineWarmup {
 
 #[cfg(test)]
 impl PipelineWarmup {
+    /// Has the system refuse every thread this asks for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn refuse_threads(&mut self) {
+        self.refuses_threads = true;
+    }
+
     /// Makes the next entry a thread takes panic.
     pub(crate) fn panic_in_next_entry(&self) {
         self.shared.queue.lock().panics = true;
@@ -713,7 +767,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use flui_painting::paint::BlendMode;
+    use flui_painting::paint::{BlendMode, FragmentProgram};
 
     use super::{
         Entry, MipmapPipeline, Next, Order, PipelineWarmup, Queue, SAVE_EVERY, ThreadLimits,
@@ -725,7 +779,10 @@ mod tests {
             pipeline_device::PipelineSource,
             samples::{PassDepth, Samples},
         },
-        pipelines::{registered::ProgramTable, variants::ShapeGeometry},
+        pipelines::{
+            registered::{ProgramDraws, ProgramTable},
+            variants::ShapeGeometry,
+        },
         pulse::Pulse,
         replay::pipeline_deferred::DeferredPipeline,
         shaders::keys::PipelineKey,
@@ -807,7 +864,7 @@ mod tests {
         assert_eq!(queue.next(limits), Next::Build(plus));
         assert_eq!(queue.next(limits), Next::Build(shadow));
         assert_eq!(queue.next(limits), Next::Wait);
-        queue.ends(plus, 1);
+        queue.ends(plus, Some(1));
         assert_eq!(queue.next(limits), Next::Build(modulate));
         assert_eq!(queue.next(limits), Next::Build(clear), "side by side");
         assert_eq!(queue.next(limits), Next::End, "nothing is left to take");
@@ -852,14 +909,14 @@ mod tests {
             ..Queue::default()
         };
         assert_eq!(queue.next(ONE_THREAD), Next::Build(likely));
-        queue.ends(likely, 1);
+        queue.ends(likely, Some(1));
         assert_eq!(queue.next(ONE_THREAD), Next::Save);
         assert!(
             matches!(queue.next(ONE_THREAD), Next::Build(_)),
             "no second"
         );
         let first = *queue.under_way.first().expect("it was taken");
-        queue.ends(first, 1);
+        queue.ends(first, Some(1));
         queue.saving = false;
 
         let mut saved_after = Vec::new();
@@ -868,7 +925,7 @@ mod tests {
             match queue.next(ONE_THREAD) {
                 Next::Build(entry) => {
                     built += 1;
-                    queue.ends(entry, 1);
+                    queue.ends(entry, Some(1));
                 }
                 Next::Save => {
                     saved_after.push(built);
@@ -880,7 +937,7 @@ mod tests {
         }
         assert_eq!(saved_after, [SAVE_EVERY, SAVE_EVERY + 10]);
         // An entry that was ready changes nothing the driver holds.
-        queue.ends(first, 0);
+        queue.ends(first, Some(0));
         assert_eq!(queue.next(ONE_THREAD), Next::End);
     }
 
@@ -934,6 +991,107 @@ mod tests {
         warmup.shared.queue.lock().threads = 1;
         warmup.shared.queue.lock().stopped = true;
         assert_eq!(lines_of_a_thread(), 0, "the owner stopped it");
+    }
+
+    /// What a first frame may wait for gets threads of its own, whatever the ones there are do:
+    /// a program registered while the rest is built or saved waits for neither.
+    ///
+    /// Red-check: leave `busy` out of the first sum in `Queue::threads_to_start` and the program
+    /// gets no thread; leave it out of the second and nor does the second entry of the rest.
+    #[test]
+    fn an_urgent_order_waits_for_no_busy_thread() {
+        let [slow, next] = [DeferredPipeline::PathShadow, DeferredPipeline::ClipMasks].map(frame);
+        let urgent = Entry::Present(FORMAT, PresentPipeline::Overlay);
+        let limits = ThreadLimits { likely: 3, rest: 1 };
+        let to_start = |queue: Queue, limits| queue.threads_to_start(limits);
+
+        let builds_the_rest = |likely: &[Entry], rest: &[Entry]| Queue {
+            likely: likely.to_vec().into(),
+            rest: rest.to_vec().into(),
+            under_way: vec![slow],
+            threads: 1,
+            ..Queue::default()
+        };
+        assert_eq!(to_start(builds_the_rest(&[urgent], &[next]), limits), 1);
+        assert_eq!(to_start(builds_the_rest(&[], &[next]), limits), 0);
+        let two_for_the_rest = ThreadLimits { likely: 3, rest: 2 };
+        assert_eq!(to_start(builds_the_rest(&[], &[next]), two_for_the_rest), 1);
+        let saves = Queue {
+            likely: [urgent].into(),
+            saving: true,
+            threads: 1,
+            ..Queue::default()
+        };
+        assert_eq!(to_start(saves, limits), 1);
+        let idle = Queue {
+            likely: [urgent].into(),
+            threads: 1,
+            ..Queue::default()
+        };
+        assert_eq!(to_start(idle, limits), 0, "the thread there is takes it");
+    }
+
+    /// A set keeps the layouts it was made with, so once the device refused something the next
+    /// entry is asked of a set made anew, and the shaders of the refused entry do not count as
+    /// compiled.
+    ///
+    /// Red-check: leave the sets as they are in `Asker::ask` and the set with what was refused
+    /// serves on; take the shaders in `Queue::ends` whatever came of the entry.
+    #[test]
+    fn a_refusal_costs_the_sets_that_may_hold_it() {
+        let (mut warmup, domain) = warmup_on(ThreadLimits::NONE);
+        let first = DeferredPipeline::LIKELY[0];
+        let watch = domain.pipeline_table().watch.clone();
+        warmup.order([Order::Frames(FORMAT)]);
+        watch.refuse("Instanced Rect Opaque Early-Z Pipeline");
+        assert!(warmup.step(Duration::ZERO), "more is left");
+        assert_eq!(watch.begun(), ["Instanced Rect Opaque Early-Z Pipeline"]);
+        assert!(warmup.stepping.sets.is_empty());
+        let shaders = frame(first).shaders();
+        assert!(!warmup.shared.queue.lock().compiled.contains(&shaders));
+
+        assert!(warmup.step(Duration::ZERO), "more is left");
+        assert_eq!(warmup.stepping.sets.len(), 1);
+        assert_eq!(warmup.shared.queue.lock().compiled.len(), 1);
+    }
+
+    /// The threads leave a lost device alone: it refuses every create, and what is queued is the
+    /// next device's.
+    ///
+    /// Red-check: answer `false` for `lost` in `Shared::work` and the thread builds them all.
+    #[test]
+    fn a_lost_device_ends_the_threads_with_the_queue_as_it_is() {
+        let (mut warmup, domain) = warmup_on(ThreadLimits::NONE);
+        warmup.order([Order::Frames(FORMAT)]);
+        warmup.shared.queue.lock().threads = 1;
+        domain.mark_lost();
+        warmup.shared.work();
+        assert_eq!(domain.pipeline_table().watch.begun(), [""; 0]);
+        let queue = warmup.shared.queue.lock();
+        assert!(!queue.is_empty());
+        assert_eq!(queue.threads, 0);
+    }
+
+    /// Each registration orders the whole list anew, and what the one before queued goes: a
+    /// format has a program's pipeline in the queue once.
+    ///
+    /// Red-check: leave the queued programs in place in `PipelineWarmup::enqueue` and three
+    /// registrations queue six entries.
+    #[test]
+    fn a_program_is_queued_once_however_often_the_list_changes() {
+        let (mut warmup, _domain) = warmup_on(ThreadLimits::NONE);
+        let programs = warmup.shared.programs.clone();
+        for name in ["first", "second", "third"] {
+            let red = "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }";
+            let program = FragmentProgram::try_new(name, red, 0).expect("a valid program");
+            programs
+                .register(ProgramDraws::new(program))
+                .expect("the list has room");
+            let orders = [FORMAT, wgpu::TextureFormat::Bgra8Unorm]
+                .map(|format| Order::Programs(format, programs.version()));
+            warmup.order(orders);
+        }
+        assert_eq!(warmup.shared.queue.lock().programs.len(), 2 * 3);
     }
 
     /// A warm-up dropped with its queue half built starts no further pipeline and waits for the

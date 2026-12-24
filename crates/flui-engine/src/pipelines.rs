@@ -1,7 +1,9 @@
-//! Render pipelines: the per-key variants of the shape pipeline, the set of
-//! pipelines a painter owns, the gradient and shadow pipelines, the device
-//! they are created on, and the driver's pipeline cache that is stored between
-//! runs and warmed on a worker.
+//! What the pipelines of each kind of draw are made from: the shape's per
+//! blend mode, geometry and sample count, the runs', the gradients', the
+//! textures', an application's programs' with the table of the registered
+//! ones, and the driver's pipeline cache kept between runs. The set a painter
+//! finds them through is `replay`'s, the device's table `device`'s, and the
+//! threads that build ahead `gpu_context`'s.
 
 pub(crate) mod effects;
 pub(crate) mod external_yuv;

@@ -3,8 +3,8 @@
 //!
 //! Each test draws offscreen slots of one context and reads
 //! `RasterCounters::pipeline_builds` from the frame's report. An offscreen
-//! slot orders the registered programs alone, so a test that wants what a
-//! window orders asks for it with `Order::Frames`.
+//! slot orders the registered programs and what draws its debug overlays, so
+//! a test that wants what a window orders asks for it with `Order::Frames`.
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
@@ -628,7 +628,7 @@ fn lend_nv12_stream(context: &mut GpuContext, slot: SlotId) {
 ///
 /// Its tests count the pipelines a context builds and read no pixel, so they need no GPU: a
 /// software rasterizer takes minutes to compile what they count. That a driver takes every
-/// pipeline is held by `the_adapter_draws_through_every_cache_with_what_the_worker_built`.
+/// pipeline is held by `the_adapter_draws_through_every_cache_with_what_the_threads_built`.
 fn two_source_context() -> GpuContext {
     let (mut context, _factory) =
         super::tests::noop_context_with(wgpu::Features::DUAL_SOURCE_BLENDING);
@@ -752,8 +752,8 @@ fn undrawn_but_for_shapes(baked: usize, resident: usize) -> [(&'static str, usiz
 /// through every cache of the set builds no pipeline: clips, gradients,
 /// filtered images, every blend mode, 3D and a registered program are all
 /// ahead of it. The frames of a context that warmed nothing ask for every
-/// pipeline of the queue but the ones listed, so the queue holds none that no
-/// frame can ask for.
+/// pipeline of the queue but those `undrawn_but_for_shapes` lists, each with
+/// the frame that would draw it.
 ///
 /// Red-check: drop an entry from `DeferredPipeline::unlikely` and the warmed
 /// frame builds that one; add an entry no draw reaches and it is among the
@@ -799,7 +799,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
 ///
 /// Red-check: create a pipeline of the key space with three samples and the log names it.
 #[test]
-fn the_adapter_draws_through_every_cache_with_what_the_worker_built() {
+fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
     let Some(context) = context_or_skip() else {
         return;
     };
@@ -872,7 +872,7 @@ fn a_frame_waits_for_no_pipeline_it_does_not_draw_with() {
 /// built; let a thread build in `BuiltOnce::get_or_build` while another does
 /// and some are begun twice.
 #[test]
-fn a_worker_and_its_frames_build_each_pipeline_once() {
+fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     let (mut context, rgba, mut mint) = context_and_slot();
     let bgra = mint.mint().expect("a slot id");
     context
@@ -989,7 +989,7 @@ fn a_lost_device_is_ordered_no_pipelines() {
 #[test]
 fn a_format_no_slot_draws_leaves_the_queue() {
     let (mut context, _rgba, mut mint) = context_and_slot();
-    context.refuse_worker_thread();
+    context.refuse_warmup_threads();
     context.warmup = None;
     let bgra = mint.mint().expect("a slot id");
     context
@@ -1019,7 +1019,7 @@ fn a_format_no_slot_draws_leaves_the_queue() {
 /// all the same, at the end of their queue; leave out the save after the last entry and nothing
 /// is stored.
 #[test]
-fn the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
+fn the_warm_up_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
     use crate::pipelines::store::{PIPELINE_CACHE, decode};
 
     const OVERWRITTEN: &[u8] = b"written over the first save";
@@ -1045,6 +1045,51 @@ fn the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
         .expect("the envelope holds the cache's data");
 }
 
+/// The driver's cache may be loaded after a program is registered, as long as no slot is
+/// attached: the warm-up builds into it and saves it.
+///
+/// Red-check: make the warm-up in `GpuContext::order` with nothing to order, and it keeps the
+/// context without a cache it was made from: nothing is stored.
+#[test]
+fn a_cache_loaded_after_a_registration_is_the_warm_ups() {
+    use crate::pipelines::store::PIPELINE_CACHE;
+
+    let storage = flui_platform::testing::MemoryStorage::new();
+    let Some((mut context, _key)) = super::tests::cached_context_or_skip(&storage) else {
+        return;
+    };
+    context.pipeline_store = None;
+    context
+        .register_fragment_program(ProgramDraws::new(program()))
+        .expect("the program compiles");
+    context.start_pipeline_cache_cold(std::sync::Arc::new(storage.clone()));
+    let (mut context, _slot, _mint) = with_slot(context);
+    context.finish_warmup();
+    assert_eq!(context.programs.built(FORMAT).len(), 1);
+    assert!(storage.contents(&PIPELINE_CACHE).is_some());
+}
+
+/// The pipeline that draws the debug overlays is ordered as a slot turns them on, an offscreen
+/// one too.
+///
+/// Red-check: leave the overlays out of what `GpuContext::order_formats` orders.
+#[test]
+fn a_slot_that_turns_its_overlays_on_is_ordered_their_pipeline() {
+    use flui_foundation::DebugOverlays;
+
+    use crate::executor::RasterBackend;
+
+    let (mut context, slot, _mint) = context_and_slot();
+    let has_ordered = |context: &GpuContext| {
+        let warmup = context.warmup.as_ref();
+        warmup.is_some_and(|warmup| warmup.has_ordered(Order::Overlays(FORMAT)))
+    };
+    assert!(!has_ordered(&context));
+    RasterBackend::set_debug_overlays(&mut context, slot, DebugOverlays::ALL)
+        .expect("the slot is attached");
+    assert!(has_ordered(&context));
+}
+
 /// The pipelines [`every_cache_scene`]'s program is drawn with: a rectangle and a stroke.
 const PROGRAM_PIPELINES: u32 = 2;
 
@@ -1056,7 +1101,7 @@ const PROGRAM_PIPELINES: u32 = 2;
 #[test]
 fn a_registration_builds_nothing_itself() {
     let (mut context, slot, _mint) = context_and_slot();
-    context.refuse_worker_thread();
+    context.refuse_warmup_threads();
     context.warmup = None;
     context.order([Order::Frames(FORMAT)]);
     let program = program();
@@ -1168,7 +1213,7 @@ fn an_unregistered_programs_pipeline_leaves_the_table() {
 #[test]
 fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_draws() {
     let (mut context, slot, _mint) = context_and_slot();
-    context.refuse_worker_thread();
+    context.refuse_warmup_threads();
     context.warmup = None;
     let program = program();
     assert_eq!(builds_of(&mut context, slot, &program_scene(&program)), 1);
@@ -1201,7 +1246,7 @@ fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_dra
 /// the one past the bound is refused with a typed error and registers
 /// nothing, and an unregistration then lets a program in again.
 ///
-/// Red-check: drop the bound in `Programs::with`.
+/// Red-check: drop the bound in `registered::Programs::with`.
 #[test]
 fn a_registration_past_the_bound_is_refused_until_another_is_unregistered() {
     let (mut context, _slot, _mint) = context_and_slot();
@@ -1245,7 +1290,7 @@ fn a_registration_past_the_bound_is_refused_until_another_is_unregistered() {
 #[test]
 fn step_warmup_builds_the_queue_in_bounded_slices() {
     let (mut context, rgba, mut mint) = context_and_slot();
-    context.refuse_worker_thread();
+    context.refuse_warmup_threads();
     context.warmup = None;
     let program = program();
     context
@@ -1313,7 +1358,7 @@ fn a_wide_image_with_mipmaps_builds_no_pipeline_after_the_warm_up() {
     assert_eq!(builds_of(&mut warmed, slot, &scene), 0);
 
     let (mut stepped, slot, _mint) = context_and_slot();
-    stepped.refuse_worker_thread();
+    stepped.refuse_warmup_threads();
     stepped.warmup = None;
     stepped.order([Order::Frames(FORMAT)]);
     while stepped.step_warmup(web_time::Duration::ZERO) {}
@@ -1392,7 +1437,7 @@ fn step_warmup_saves_the_pipeline_cache_once_an_order_and_a_rebuild_keeps_it() {
             .expect("the cache's data")
             .len()
     };
-    stepped.refuse_worker_thread();
+    stepped.refuse_warmup_threads();
     let slot = SlotMint::default().mint().expect("a slot id");
     stepped
         .attach_offscreen(slot, (SIDE, SIDE), FORMAT)

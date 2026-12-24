@@ -10,6 +10,7 @@
   for §4's `PointMode::Lines` segment-by-segment dispatch when `points.len() >= 4` and the paint
   classifies as `SingleCoverage::Required` only: those pairs fold into one multi-subpath stroked
   `Path` so crossing segments share one depth step and blend once.
+- **Revised:** 2026-12-24: no first set is named in the consequences, since there is none (ADR-0513).
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (analytic SDF instances),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)

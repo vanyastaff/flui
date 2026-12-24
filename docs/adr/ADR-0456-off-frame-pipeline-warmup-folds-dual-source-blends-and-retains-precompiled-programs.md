@@ -338,7 +338,7 @@ impl PipelineSet {
     pub(crate) fn absorb(&mut self, other: Self);
 }
 
-// crates/flui-engine/src/gpu_context/pipeline_warmup.rs
+// crates/flui-engine/src/replay/pipeline_warmup.rs
 pub(crate) enum WarmupStart {
     Library,
     Set(Option<GpuMipmapGenerator>),
@@ -554,7 +554,7 @@ Failure paths:
   `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` (frames that draw every
   blend mode over shapes, paths, gradients, images, filtered images and image shaders, the three
   clip masks, the isolated forms, a 3D card scene and a registered program report zero builds
-  warmed, and ask for every pipeline the warm-up built),
+  warmed, and ask for every pipeline the warm-up built but those the test lists),
   `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for` (the same on a device
   without the second blend source).
 - `crates/flui-engine/src/replay/pipeline_deferred.rs`:

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-24: the Confirmation says what a fault leaves of the pipelines (ADR-0513, Failure paths).
 - **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   for the retained candidate and spare in §1 and §2 only: a fault leaves the single retained image
   invalid (ADR-0464 §2), and streak 1 drops that one image.

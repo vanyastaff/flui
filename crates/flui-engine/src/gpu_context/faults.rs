@@ -35,7 +35,7 @@ pub(super) struct ContextFaults {
     panic_in_warmup: bool,
     panic_in_slot_warmup: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) worker_thread_refused: bool,
+    pub(super) warmup_threads_refused: bool,
     panic_in_next_cleanup: bool,
     panic_in_next_detach: bool,
     rebuilds_failing: u32,
@@ -77,7 +77,7 @@ impl ContextFaults {
             panic_in_warmup: false,
             panic_in_slot_warmup: false,
             #[cfg(not(target_arch = "wasm32"))]
-            worker_thread_refused: false,
+            warmup_threads_refused: false,
             panic_in_next_cleanup: false,
             panic_in_next_detach: false,
             rebuilds_failing: 0,
@@ -273,8 +273,8 @@ impl GpuContext {
     }
 
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-    pub(crate) fn refuse_worker_thread(&mut self) {
-        self.faults.worker_thread_refused = true;
+    pub(crate) fn refuse_warmup_threads(&mut self) {
+        self.faults.warmup_threads_refused = true;
     }
 
     pub(crate) fn panic_in_next_cleanup(&mut self) {

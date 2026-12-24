@@ -332,7 +332,7 @@ fn a_presentation_pipeline_the_device_refused_does_not_outlive_its_frame() {
     const BLIT: &str = "Intermediate Blit Pipeline";
     let mut rig = Rig::new();
     // No worker builds the pipeline before the frame does.
-    rig.context.refuse_worker_thread();
+    rig.context.refuse_warmup_threads();
     rig.context.warmup = None;
     rig.context.blit = None;
     let table = rig.context.domain.pipeline_table().clone();

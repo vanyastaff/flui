@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-20
+- **Revised:** 2026-12-24: §4 names the warm-up's list of ADR-0513 in place of a set's deferred pipelines.
 - **Supersedes:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
     for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
@@ -301,7 +302,7 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
 - **Single-coverage stroke pipelines** (`depth_write_enabled: true`,
   `depth_compare: CompareFunction::Greater`):
   - `PipelineVariants` shape and `GradientPipelines` mesh at `Samples::Four` (and at `Samples::One`
-    on demand when a pass downgrades, alongside `ADR-0454`'s `DOWNGRADED_SHAPES`);
+    on demand when a pass downgrades);
   - `ShapeIsolation` and `GradientIsolation` at `Samples::One` (`isolation_pass`);
   - `ImageShader` with `ShaderGeometryKind::Mesh` at `Samples::One` for every `mode` in
     `PORTER_DUFF_MODES` where `!coverage_must_not_fold(mode)` (`SrcOver`, `Dst`, `DstOver`,
@@ -312,7 +313,7 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
     distinguish a stroked mesh (`StrokeDepth::Present`) from a filled mesh (`StrokeDepth::Absent`).
 - **Passthrough pipelines** (`depth_write_enabled: false`,
   `depth_compare: CompareFunction::Always`), bound by non-stroke draws sharing a four-sample
-  `StrokeDepth::Present` pass: `FourSample` seed and empty draw, `RunPipelines`,
+  `StrokeDepth::Present` pass: its seed and its closing draw, `RunPipelines`,
   `TextureComposite`, `ExternalYuv`, quad gradients, and `SingleCoverage::NotNeeded` shape/gradient
   meshes at `Samples::Four` (and at `Samples::One` on demand when downgraded).
 
