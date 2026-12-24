@@ -1403,7 +1403,7 @@ fn disabled_ancestor_refuses_descendant_user_actions_in_owner_and_agent() {
         f.owner
             .resolve_action(SemanticsActionRequest::new(
                 child_node_id,
-                ActionCall::Click
+                ActionCall::click()
             ))
             .err(),
         Some(SemanticsActionError::Disabled {

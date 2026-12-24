@@ -125,6 +125,8 @@ mod open_container;
 #[path = "page_transitions.rs"]
 mod page_transitions;
 
+mod performs;
+
 #[path = "progress_indicator.rs"]
 mod progress_indicator;
 

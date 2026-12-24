@@ -452,7 +452,7 @@ fn an_action_of_a_widget_that_has_left_is_not_performed() {
             )
             .boxed(),
             Action::Click,
-            ActionCall::Click,
+            ActionCall::click(),
         ),
         (
             "a focus",
@@ -533,7 +533,7 @@ fn an_action_whose_callback_was_taken_away_is_not_performed() {
             named(tap().on_tap(move |_| tapped())).boxed(),
             named(tap()).boxed(),
             Action::Click,
-            ActionCall::Click,
+            ActionCall::click(),
         ),
     ];
     for (what, with, without, action, call) in cases {

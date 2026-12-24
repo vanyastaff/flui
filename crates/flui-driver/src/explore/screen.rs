@@ -9,11 +9,13 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash as _, Hasher as _};
 
+use flui_protocol::arguments::ArgumentForm;
 use flui_protocol::input::Direction;
 use flui_protocol::tree::{ElementId, Node, Rect, Tree};
 use flui_protocol::wire::{ActionName, Role};
 
-use super::step::Gesture;
+use super::sample::Sample;
+use super::step::{Gesture, Operation, arguments_of};
 
 /// Texts that fields are seen to go wrong on, beside a plain one: none, a long one, digits past
 /// what an integer holds, a right-to-left one, a letter of two scalars, a figure of several joined
@@ -73,7 +75,9 @@ pub struct Mix {
     pub type_text: u32,
     /// Keys pressed to whatever holds the focus.
     pub press: u32,
-    /// Commands of an element, done as an assistive technology does them.
+    /// Commands of an element, done as an assistive technology does them, and the presses of what takes
+    /// arguments, done as an agent does them. Half of the time a command is done as it is filled; a press that is, is
+    /// a tap.
     pub command: u32,
 }
 
@@ -130,6 +134,24 @@ pub(super) struct Move {
     pub(super) deed: Deed,
 }
 
+impl Move {
+    /// `operation` on this kind of element, whatever it is given.
+    pub(super) fn whatever_given(self, operation: Operation<'_>) -> Self {
+        Self {
+            deed: Deed::of(&operation),
+            ..self
+        }
+    }
+}
+
+impl Deed {
+    fn of(what: &impl std::fmt::Debug) -> Self {
+        let mut hasher = DefaultHasher::new();
+        format!("{what:?}").hash(&mut hasher);
+        Self(hasher.finish())
+    }
+}
+
 /// Which of the elements of a kind one is, in this run of the app and in another: its name, less the
 /// numbers in it, and its place among those of that name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -177,9 +199,22 @@ pub(super) enum Offered {
     DragToAnother,
     /// The command at this place among those one of its elements offers: `Archive Alice` of one row and
     /// `Archive Bob` of the next are one. Off a row what it is called is a part of it.
-    Command { nth: usize, called: Option<String> },
+    Command {
+        nth: usize,
+        called: Option<String>,
+        given: Option<Given>,
+    },
+    /// This action of one of its elements, with arguments. Without any it is the tap.
+    Action { action: ActionName, given: Given },
     /// A key chord to whatever holds the focus.
     Press(&'static str),
+}
+
+/// The argument an operation is tried on, each sample of each in turn: the others are drawn beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Given {
+    pub(super) name: String,
+    pub(super) sample: Sample,
 }
 
 /// What a window shows, as an exploration reads it.
@@ -373,7 +408,16 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Sh
             {
                 let called = (!in_row).then(|| without_digits(label));
                 let weight = share(mix.command, node.commands.len());
-                offers.join(on, Offered::Command { nth, called }, weight);
+                let tries = tries_of(node, (ActionName::Command, Some(label)));
+                let (filled, tried) = shares(weight, tries.len());
+                let offered = |given| {
+                    let called = called.clone();
+                    Offered::Command { nth, called, given }
+                };
+                offers.join(on, offered(None), filled);
+                for given in tries {
+                    offers.join(on, offered(Some(given)), tried);
+                }
             }
         }
         if place.depth() == 0 {
@@ -410,6 +454,15 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Sh
 /// What `node`, of `kind` and below a `parent`, offers.
 fn offer(offers: &mut Offers, node: &Node, on: On, parent: Option<Role>, is_leaf: bool, mix: &Mix) {
     let does = |action| node.actions.contains(&action);
+    // Of two names for its one click the first is asked for.
+    if let Some(press) = node.forms.iter().find(|form| form.command.is_none()) {
+        let tries = tries_of(node, (press.action, None));
+        let (_, weight) = shares(f64::from(mix.command), tries.len());
+        for given in tries {
+            let action = press.action;
+            offers.join(on, Offered::Action { action, given }, weight);
+        }
+    }
     let is_field = matches!(node.role, Role::TextInput | Role::PasswordInput);
     if is_field {
         offers.add(on, Gesture::Tap, share(mix.tap, 4));
@@ -547,6 +600,29 @@ fn meet(one: Rect, other: Rect) -> bool {
         && overlap(one.y, one.height, other.y, other.height)
 }
 
+/// Each argument of an operation of `node` with each sample worth trying of it.
+fn tries_of(node: &Node, operation: Operation<'_>) -> Vec<Given> {
+    let of = |form: &ArgumentForm| {
+        let name = form.name.to_string();
+        let given = move |sample| Given {
+            name: name.clone(),
+            sample,
+        };
+        Sample::all_of(form).into_iter().map(given)
+    };
+    arguments_of(node, operation).iter().flat_map(of).collect()
+}
+
+/// What of `weight` an operation gets as it is filled, and each of its `tries`.
+fn shares(weight: f64, tries: usize) -> (f64, f64) {
+    let each = u32::try_from(tries).unwrap_or(u32::MAX);
+    if each == 0 {
+        (weight, 0.0)
+    } else {
+        (weight / 2.0, weight / 2.0 / f64::from(each))
+    }
+}
+
 /// The part of `weight` each of `among` alike gets.
 fn share(weight: u32, among: usize) -> f64 {
     f64::from(weight) / f64::from(u32::try_from(among).unwrap_or(u32::MAX))
@@ -575,11 +651,9 @@ impl Offers {
     }
 
     fn join(&mut self, on: On, act: Offered, weight: f64) {
-        let mut hasher = DefaultHasher::new();
-        format!("{act:?}").hash(&mut hasher);
         let of = Move {
             on: on.kind,
-            deed: Deed(hasher.finish()),
+            deed: Deed::of(&act),
         };
         let Self { list, at } = self;
         let place = *at.entry(of).or_insert_with(|| {

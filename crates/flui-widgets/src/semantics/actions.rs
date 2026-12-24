@@ -18,9 +18,9 @@ use flui_view::handler::ValueCallback;
 /// payload included, answered with what it did.
 pub(super) type EventActionHandler = Rc<dyn Fn(&mut EventContext<'_>, ActionCall) -> ActionOutcome>;
 
-/// What a labelled custom action does: it reads the fields of its operation a call sets otherwise, or
+/// What a click or a labelled custom action does: it reads the fields of its operation a call sets otherwise, or
 /// refuses them and does nothing.
-pub(super) type CustomActionHandler =
+pub(super) type ArgumentsHandler =
     Rc<dyn Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>>;
 
 /// The owner-local action handlers one [`Semantics`](super::Semantics) registered, in
@@ -32,17 +32,27 @@ pub(super) struct EventActions {
     /// Two are held inline: a control advertises its activation and, when
     /// it takes focus, the focus request.
     pub(super) handlers: smallvec::SmallVec<[(SemanticsAction, EventActionHandler); 2]>,
+    /// The click, where it takes arguments: in place of one among the handlers.
+    pub(super) click: Option<ClickEntry>,
     pub(super) custom: Vec<CustomEntry>,
     /// Told when the assistive technology's cursor enters (`true`) or leaves
     /// the node's subtree.
     pub(super) assistive_focus: Option<ValueCallback<bool>>,
 }
 
+/// A click that takes arguments.
+#[derive(Clone)]
+pub(super) struct ClickEntry {
+    pub(super) handler: ArgumentsHandler,
+    /// What an agent reads that it takes.
+    pub(super) arguments: ArgumentForms,
+}
+
 /// One labelled custom action, offered while its gate (if any) holds.
 #[derive(Clone)]
 pub(super) struct CustomEntry {
     pub(super) label: String,
-    pub(super) handler: CustomActionHandler,
+    pub(super) handler: ArgumentsHandler,
     /// What an agent reads that it takes.
     pub(super) arguments: ArgumentForms,
     pub(super) enabled: Option<Rc<dyn Fn() -> bool>>,
@@ -56,10 +66,19 @@ impl CustomEntry {
 
 impl EventActions {
     pub(super) fn insert(&mut self, action: SemanticsAction, handler: EventActionHandler) {
+        if action == SemanticsAction::Click {
+            self.click = None;
+        }
         match self.handlers.iter_mut().find(|(known, _)| *known == action) {
             Some((_, slot)) => *slot = handler,
             None => self.handlers.push((action, handler)),
         }
+    }
+
+    pub(super) fn insert_click(&mut self, click: ClickEntry) {
+        let is_other = |(action, _): &mut (SemanticsAction, _)| *action != SemanticsAction::Click;
+        self.handlers.retain(is_other);
+        self.click = Some(click);
     }
 
     pub(super) fn get(&self, action: SemanticsAction) -> Option<EventActionHandler> {
@@ -70,9 +89,13 @@ impl EventActions {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.handlers.is_empty() && self.custom.is_empty() && self.assistive_focus.is_none()
+        self.handlers.is_empty()
+            && self.click.is_none()
+            && self.custom.is_empty()
+            && self.assistive_focus.is_none()
     }
 
+    /// The actions with a handler, less a click that takes arguments.
     pub(super) fn actions(&self) -> impl Iterator<Item = SemanticsAction> + '_ {
         self.handlers.iter().map(|(action, _)| *action)
     }
@@ -82,6 +105,7 @@ impl std::fmt::Debug for EventActions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EventActions")
             .field("handlers", &self.actions().collect::<Vec<_>>())
+            .field("click_with_arguments", &self.click.is_some())
             .field("assistive_focus", &self.assistive_focus.is_some())
             .field(
                 "custom",
@@ -136,7 +160,7 @@ pub(super) fn deliver_assistive_focus(target: LocalPayloadTarget, within: bool) 
 ///
 /// # Errors
 ///
-/// [`WrongArguments`] where a custom action does not take the values the call gives it.
+/// [`WrongArguments`] where the click or a custom action does not take the values the call gives it.
 pub(super) fn deliver(
     target: LocalPayloadTarget,
     call: ActionCall,
@@ -173,7 +197,10 @@ pub(super) fn deliver(
             .filter(|entry| entry.is_offered())
             .map(|entry| Rc::clone(&entry.handler));
         handler.map(|handler| cell.writer.write(|ctx| handler(ctx, arguments)))
+    } else if let (ActionCall::Click { arguments }, Some(click)) = (&call, &cell.actions.click) {
+        Some(cell.writer.write(|ctx| (click.handler)(ctx, arguments)))
     } else {
+        call.gives_no_arguments()?;
         let handler = cell.actions.get(action);
         handler.map(|handler| Ok(cell.writer.write(|ctx| handler(ctx, call))))
     };

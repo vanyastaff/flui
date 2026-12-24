@@ -234,4 +234,6 @@ tier-kind = "internal"
 order = 3
 # The headless test driver sits above this crate and wraps it (ADR-0083 §4):
 # it reaches this crate only through dev edges, never the other way round.
-reach-forbid = ["flui-testing"]
+# A reader of JSON belongs to an agent's host above this crate, so an intent with arguments brings none into a
+# binary that serves no agent (ADR-0526 §4).
+reach-forbid = ["flui-testing", "serde_json"]

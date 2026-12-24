@@ -33,6 +33,7 @@ use flui_platform::EventTime;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerSource};
 use flui_semantics::ActionOutcome;
+use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_view::prelude::*;
 
 use super::raw_gesture_detector::{
@@ -1382,6 +1383,39 @@ pub(super) trait PressSource {
     /// The recognizers [`callbacks`](Self::callbacks) would mount, read
     /// without cloning them.
     fn shape(&self) -> PressShape;
+
+    /// The tap that assistive technology or an agent asks for, whose callback runs with the source borrowed by
+    /// nobody. A source with only callbacks takes no arguments and answers that it did what was asked.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`] where the tap does not take a value: nothing was done.
+    fn click(
+        &self,
+        ctx: &mut EventContext<'_>,
+        given: &ArgumentValues,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        click_callback(self.callbacks().tap, ctx, given)
+    }
+
+    /// What an agent reads that [`click`](Self::click) takes.
+    fn click_arguments(&self) -> ArgumentForms {
+        ArgumentForms::default()
+    }
+}
+
+/// The click of a control that has a callback alone: it takes no arguments, and did what it was asked for.
+///
+/// # Errors
+///
+/// [`WrongArguments`] where the call gives any: nothing was done.
+pub(super) fn click_callback(
+    tap: Option<EventCallback>,
+    ctx: &mut EventContext<'_>,
+    given: &ArgumentValues,
+) -> Result<ActionOutcome, WrongArguments> {
+    given.none_is_known::<()>()?;
+    Ok(run(tap, ctx))
 }
 
 /// What a control's tap reads at event time. The one cell is the control's
@@ -1481,17 +1515,24 @@ impl TapSlot {
     #[track_caller]
     pub(super) fn click(
         &self,
-    ) -> impl Fn(&mut EventContext<'_>) -> ActionOutcome + 'static + use<> {
+    ) -> impl Fn(&mut EventContext<'_>, &ArgumentValues) -> Result<ActionOutcome, WrongArguments>
+    + 'static
+    + use<> {
         let live = Rc::clone(&self.live);
-        move |ctx| {
-            let callback = live
-                .0
-                .borrow()
-                .tap
-                .as_deref()
-                .and_then(|source| source.callbacks().tap);
-            run(callback, ctx)
+        move |ctx, given| {
+            let source = live.0.borrow().tap.clone();
+            source.map_or(Ok(ActionOutcome::NotPerformed), |source| {
+                source.click(ctx, given)
+            })
         }
+    }
+
+    /// What an agent reads that [`click`](Self::click) takes.
+    pub(super) fn click_arguments(&self) -> ArgumentForms {
+        let live = self.live.0.borrow();
+        live.tap
+            .as_deref()
+            .map_or_default(PressSource::click_arguments)
     }
 
     /// Whether the slot's source has a tap handler: assistive technology

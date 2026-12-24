@@ -231,7 +231,7 @@ fn an_exploration_does_commands() {
         panic!("{explored}");
     };
     assert_eq!(found.steps.len(), 2, "{explored}");
-    let does = |step: &Step| matches!(&step.act, Act::On(_, Gesture::Command(_)));
+    let does = |step: &Step| matches!(&step.act, Act::On(_, Gesture::Command { .. }));
     assert!(found.steps.iter().all(does), "{explored}");
     let test = found.to_test(&CodegenOptions::new("the_last_one", "inbox()"));
     let test = test.expect("a test");
