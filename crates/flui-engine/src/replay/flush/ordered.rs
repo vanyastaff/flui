@@ -99,6 +99,10 @@ pub(super) struct PreparedSegment<'a> {
     pub(super) segment: &'a DrawSegment,
     pub(super) tess: Option<&'a PreparedTess>,
     pub(super) resident_meshes: Option<&'a PreparedResidentMeshes<'a>>,
+    /// What the tiles of fills draw from: the uploads of `resident_meshes`.
+    /// A pass that leaves the edges of triangles to its rects drops that
+    /// field and keeps this one, since a fill's tiles have no such edge.
+    pub(super) path_tiles: Option<&'a PreparedResidentMeshes<'a>>,
     cached_images: Option<&'a super::PreparedCachedImages>,
     external_images_buffer: Option<&'a wgpu::Buffer>,
     pub(super) buffers: &'a [Option<wgpu::Buffer>; 9],
@@ -118,6 +122,7 @@ impl PreparedSegment<'_> {
         match &run.kind {
             DrawRun::Tess(_) => self.tess.is_some(),
             DrawRun::ResidentMesh(_) => self.resident_meshes.is_some(),
+            DrawRun::PathTiles(_) => self.path_tiles.is_some(),
             DrawRun::CachedImage(range) => {
                 self.cached_images.is_some()
                     && self.segment.cached_images[range.clone()]
@@ -134,6 +139,7 @@ impl PreparedSegment<'_> {
         let uploaded = match run {
             DrawRun::Tess(_) => self.tess.is_some(),
             DrawRun::ResidentMesh(_) => self.resident_meshes.is_some(),
+            DrawRun::PathTiles(_) => self.path_tiles.is_some(),
             _ => self.gradient_mesh.is_some(),
         };
         uploaded && self.segment.run_draws_tessellated_edges(run)
@@ -860,6 +866,7 @@ fn ensure_pass_runs(
             | DrawRun::Shadow(_)
             | DrawRun::Tess(_)
             | DrawRun::ResidentMesh(_)
+            | DrawRun::PathTiles(_)
             | DrawRun::Glyph(_) => {}
             DrawRun::GradientGlyph(_) => {
                 let _ = pipelines.glyph_gradient(device, samples, stroke_depth);
@@ -904,6 +911,9 @@ fn check_coverage_blends(
                     check(mode, needs_portable(device, mode))?;
                 }
             }
+            // A fill is recorded as tiles only under a mode its coverage
+            // folds into (`DrawBatcher::draw_path`).
+            DrawRun::PathTiles(_) => {}
             gradient => {
                 for (_, span) in segment.gradient_spans(gradient) {
                     check(span.blend, needs_portable(device, span.blend))?;
@@ -1011,6 +1021,7 @@ impl GpuReplay {
             segment,
             tess: tess.as_ref(),
             resident_meshes: resident_meshes.as_ref(),
+            path_tiles: resident_meshes.as_ref(),
             cached_images: cached_images.as_ref(),
             external_images_buffer: external_images_buffer.as_ref(),
             buffers: &buffers,
@@ -1624,6 +1635,7 @@ impl GpuReplay {
             segment,
             tess,
             resident_meshes,
+            path_tiles,
             cached_images,
             external_images_buffer,
             buffers,
@@ -1668,6 +1680,12 @@ impl GpuReplay {
                 DrawRun::ResidentMesh(range) => {
                     if let Some(resident) = resident_meshes {
                         self.replay_resident_meshes(segment, range.clone(), resident, &mut open);
+                        state = QuadReplayState::default();
+                    }
+                }
+                DrawRun::PathTiles(range) => {
+                    if let Some(tiles) = path_tiles {
+                        self.replay_resident_meshes(segment, range.clone(), tiles, &mut open);
                         state = QuadReplayState::default();
                     }
                 }

@@ -1223,6 +1223,52 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
 
+### A path's fill as tiles: what is left
+
+> **Environments:** all · **Who it hurts:** An application that draws many paths: icons, charts, illustrations · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
+
+A solid anti-aliased fill of a path is drawn as tiles of its contour at one sample
+([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
+What still draws from `lyon`'s triangles in a four-sample pass, and what the tiles cost:
+
+- a stroke and a dashed stroke, a path filled with a gradient, an image or a fragment program, a
+  path's shadow, a masked fill and an aliased one. `lyon` leaves the engine when these are tiles;
+- a fill in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and `Masking` modes,
+  the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
+- a crowded fill, more than eight pieces to a tile of its box (`CROWDED` in
+  `record/path_tiles.rs`): a letter drawn as a path, a shape of a few pixels with many edges. The
+  bound is set from one run on two adapters and no perf scenario holds it. A mask cut on the CPU
+  into an atlas (ADR-0512, option 9) would draw these at one sample;
+- a fill whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
+  samples (ADR-0512, option 7) would fill a shared edge without triangles;
+- a fill whose transform leans the path's axes more than 30 degrees from a right angle, a shear
+  past 0.58 or a turn under an uneven scale: the box a pixel is given lies along the path's axes.
+  Up to that lean a pixel is off by up to an eighth, and under a turn alone by up to 6 %. The box
+  of the pixel itself needs the winding of its corner by a ray in tile space and the area in
+  device space, two predicates that must agree to the bit;
+- in a pass that is at four samples for another draw, a pixel a side of a tile splits is off by up
+  to a fifth where the contour runs within a pixel of it (0.17 is the worst found): the tile
+  without the pixel's centre gives its samples the box of its own nearest point. A four-sample
+  variant of the tile pipeline whose quads are a reach wider, and which draws a pixel only from
+  the tile that holds its centre, would give every sample the pixel's box;
+- fills of different shapes in one run are a draw each, where triangles of several paths were one:
+  an illustration of 500 shapes is 500 draws. A vertex-rate twin of the tile pipeline, fed the
+  small fills of a run in one buffer, would draw them once;
+- a pixel in which a contour crosses itself or another is given the fill rule of its mean winding,
+  not the mean of the rule;
+- the tiles of a large fill hold about fifty times its mesh (157 kB at 900 px), most of it the quads
+  of covered cells, which a row of cells could share. Pages are not compacted: a page with one
+  fill left in it stays. The room a fill is cut in, up to some 30 MB after a fill at its bounds,
+  is CPU scratch the ledger does not count;
+- a placement the pages have no room for is remembered as a refusal until the entry ages out;
+- the tiles have been drawn on lavapipe alone. Owed: the engine's readback tests of
+  `path_tiles_readback.rs` on Direct3D 12, Metal, a mobile Vulkan driver and WebGL2, where the
+  sheet is a float texture read with `texelFetch`; and the times of the route in the engine's own
+  frames beside its four-sample pass bounded to rects (ADR-0482), since the numbers of ADR-0512
+  are of a bench outside it.
+
+The entry closes when each line is built, measured, or stated as the rule in an ADR.
+
 ### The engine's limits its code does not lift yet
 
 > **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device · **Parity:** none (the engine)

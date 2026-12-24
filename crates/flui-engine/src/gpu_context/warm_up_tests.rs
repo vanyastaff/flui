@@ -491,13 +491,13 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// twelve of those a 3D scene draws with.
 const FIRST_SET_PIPELINES: u32 = 23;
 /// Deferred pipelines on a two-source device.
-const DEFERRED_PIPELINES: u32 = 372;
+const DEFERRED_PIPELINES: u32 = 387;
 const SCENE3D_PIPELINES: u32 = 12;
 /// Deferred pipelines on a one-source device, where no Porter-Duff modes fold into
 /// one pipeline; unclipped `Clear` and `Src` are idempotent there and clipped ones
 /// divert to `isolation_pass`, so their four-sample `SingleCoverage` shape pipelines
 /// are unreachable (ADR-0456 §2, ADR-0466, ADR-0481 §4).
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 392;
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 410;
 /// The background clear of a partial frame (ADR-0469): the scenes here are drawn whole.
 const PARTIAL_FRAME: u32 = 1;
 /// The shapes other than `SrcOver` at one sample: a tessellated shape draws
@@ -513,6 +513,13 @@ const ONE_SOURCE_DOWNGRADED_SHAPES: u32 = 13;
 /// builds none.
 const RESIDENT_SHAPES: u32 = 38;
 const ONE_SOURCE_RESIDENT_SHAPES: u32 = 60;
+/// The tiles of a path's fill under the modes other than `SrcOver` its
+/// coverage folds into, at three pairs of sample count and depth each
+/// (ADR-0512 §4): the scenes here fill their paths under `SrcOver`, and
+/// `every_blend_mode_covers_a_path_edge` draws the others. Five modes, two of
+/// which share a pipeline where the device blends from two sources.
+const TILE_MODES: u32 = 12;
+const ONE_SOURCE_TILE_MODES: u32 = 15;
 
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
@@ -555,7 +562,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     assert_eq!(cards, SCENE3D_PIPELINES);
     assert_eq!(
         unwarmed + cards,
-        DEFERRED_PIPELINES - PARTIAL_FRAME - DOWNGRADED_SHAPES - RESIDENT_SHAPES + 2,
+        DEFERRED_PIPELINES - PARTIAL_FRAME - DOWNGRADED_SHAPES - RESIDENT_SHAPES - TILE_MODES + 2,
         "the unwarmed frames build the worker's whole list, and the program's quad and stroked-mesh pipelines"
     );
 }
@@ -953,6 +960,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
             - PARTIAL_FRAME
             - ONE_SOURCE_DOWNGRADED_SHAPES
             - ONE_SOURCE_RESIDENT_SHAPES
+            - ONE_SOURCE_TILE_MODES
             + 2,
         "the unwarmed frames build the one-source list, and the program's quad and stroked-mesh pipelines"
     );

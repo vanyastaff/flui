@@ -195,7 +195,16 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     bolt.line_to(Point::new(0.0, 640.0));
     bolt.line_to(Point::new(440.0, 520.0));
     bolt.close();
-    base_canvas.draw_path(&bolt, &Paint::fill(Color::rgb(40, 120, 220)));
+    base_canvas.draw_path(
+        &bolt,
+        &Paint::fill(Color::rgb(40, 120, 220)).with_shared_edges(true),
+    );
+    // The same fill as tiles -> a page of pieces, of vertices and of indices
+    // (ADR-0512).
+    base_canvas.save();
+    base_canvas.translate(12.5, 7.25);
+    base_canvas.draw_path(&bolt, &Paint::fill(Color::rgba(220, 120, 40, 120)));
+    base_canvas.restore();
 
     // Opacity layer of two draws that overlap -> pooled layer texture
     // (1024x512 = 2 MiB).

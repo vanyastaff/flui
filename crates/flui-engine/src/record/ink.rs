@@ -415,7 +415,7 @@ impl DrawSegment {
                     self.visit_tess_box(batch, visit)?;
                 }
             }
-            DrawRun::ResidentMesh(range) => {
+            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
                 for batch in &self.resident_mesh_batches[range.clone()] {
                     self.visit_resident_mesh_boxes(batch, visit)?;
                 }

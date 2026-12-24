@@ -164,7 +164,7 @@ fn page(painter: &mut FramePainter) {
 }
 
 fn translucent() -> Paint {
-    Paint::fill(Color::rgba(20, 140, 60, 170))
+    Paint::fill(Color::rgba(20, 140, 60, 170)).with_shared_edges(true)
 }
 
 #[track_caller]
@@ -183,7 +183,32 @@ fn assert_same(name: &str, whole: &[[u8; 4]], rects: &[[u8; 4]]) {
 /// One frame each: what it draws, and the four-sample passes its rects take.
 type Case = (&'static str, u64, fn(&mut FramePainter));
 
-const CASES: [Case; 12] = [
+const CASES: [Case; 13] = [
+    // The fill's tiles have no edge of triangles: they are drawn at one
+    // sample outside the wedge's rect and at four inside it. Its corners
+    // and the sides of its tiles lie on whole pixels, where one sample and
+    // four give the same.
+    (
+        "a fill's tiles under a path and away from it",
+        1,
+        |painter| {
+            page(painter);
+            let mut piece = Path::new();
+            piece.move_to(Point::new(20.0, 20.0));
+            for (x, y) in [
+                (300.0, 20.0),
+                (300.0, 120.0),
+                (120.0, 120.0),
+                (120.0, 300.0),
+                (20.0, 300.0),
+            ] {
+                piece.line_to(Point::new(x, y));
+            }
+            piece.close();
+            painter.draw_path(&piece, &Paint::fill(Color::rgba(90, 20, 160, 200)));
+            wedge_at(painter, 40.0, 30.0, &translucent());
+        },
+    ),
     ("a path over a page", 1, |painter| {
         page(painter);
         wedge_at(painter, 40.0, 30.0, &translucent());
@@ -441,7 +466,12 @@ fn a_refused_rect_draws_its_edges_at_one_sample() {
         .set_explicit_budget(Some(8 * 1024));
     *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
     let work = bench.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), &|painter| {
-        wedge_at(painter, 8.0, 8.0, &Paint::fill(Color::BLUE));
+        wedge_at(
+            painter,
+            8.0,
+            8.0,
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
+        );
     });
     assert_eq!(work.sample_downgrades, 1);
     assert_eq!(work.multisample_passes, 0);
@@ -471,7 +501,12 @@ fn a_refused_scratch_draws_its_edges_at_one_sample() {
         .set_explicit_budget(Some(19 * 1024));
     *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
     let work = bench.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), &|painter| {
-        wedge_at(painter, 8.0, 8.0, &Paint::fill(Color::BLUE));
+        wedge_at(
+            painter,
+            8.0,
+            8.0,
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
+        );
     });
     assert_eq!(work.texture_creations, 1, "precondition: the attachment");
     assert_eq!(work.sample_downgrades, 1);
@@ -517,7 +552,7 @@ fn window_scene(caret: Color) -> Scene {
     );
     canvas.draw_path(
         &wedge(Rect::from_xywh(420.0, 400.0, 40.0, 40.0)),
-        &Paint::fill(caret),
+        &Paint::fill(caret).with_shared_edges(true),
     );
     canvas.draw_rect(
         Rect::from_xywh(100.0, 380.0, 400.0, 40.0),

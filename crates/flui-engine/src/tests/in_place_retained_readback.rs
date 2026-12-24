@@ -45,7 +45,7 @@ fn caret_scene(size: (u32, u32), caret_rect: Rect<f64>, caret_color: Color) -> S
         caret_rect.bottom() - 1.0,
     ));
     path.close();
-    canvas.draw_path(&path, &Paint::fill(caret_color));
+    canvas.draw_path(&path, &Paint::fill(caret_color).with_shared_edges(true));
 
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
@@ -588,7 +588,7 @@ fn a_clipped_partial_four_sample_frame_compiles_its_clip_mask_once() {
         p1.line_to(Point::new(96.0, 76.0));
         p1.line_to(Point::new(78.0, 96.0));
         p1.close();
-        canvas.draw_path(&p1, &Paint::fill(color));
+        canvas.draw_path(&p1, &Paint::fill(color).with_shared_edges(true));
 
         canvas.draw_circle(Point::new(88.0, 88.0), 8.0, &Paint::fill(Color::GREEN));
 
@@ -597,7 +597,7 @@ fn a_clipped_partial_four_sample_frame_compiles_its_clip_mask_once() {
         p2.line_to(Point::new(104.0, 84.0));
         p2.line_to(Point::new(86.0, 104.0));
         p2.close();
-        canvas.draw_path(&p2, &Paint::fill(Color::BLUE));
+        canvas.draw_path(&p2, &Paint::fill(Color::BLUE).with_shared_edges(true));
         canvas.restore();
 
         let mut builder = SceneBuilder::new();

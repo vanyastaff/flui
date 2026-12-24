@@ -960,10 +960,24 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   concentric band on circular corners a `RectInstance` (`bands.rs`), any other stroke on corners
   all rounded or under a round join, and any other ring whose inner shape nests in the outer one,
   an `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
-  (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Other paths, strokes
-  and paints keep tessellation
+  (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Another solid fill is tiles of its
+  contour (below); other strokes and paints keep tessellation
   (`rounded_rect_route_quality`,
   `a_path_of_radii_past_its_sides_draws_the_fitted_shape`).
+- **A solid fill of a path is tiles of its contour, covered by area at one sample**
+  ([ADR-0512](../../docs/adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
+  `DrawBatcher::draw_path` gives an anti-aliased solid fill in a mode `PipelineKey::for_tiles` has
+  a key for to `FillTiler` (`record/path_tiles.rs`), unless its paint sets `Paint::shares_edges`.
+  The fill is cut once for its fill rule, its scale of two and its commands from the start of its
+  first contour (`ShapeFrom`, `record/path_cache.rs`): a tile of four units lists the pieces of
+  the contour within its reach and the winding of the reach's corner, and the fragment stage of
+  `shaders/path_tiles.wgsl` adds up the area of the pixel's box. The tiles lie in pages the memory
+  ledger admits (`record/path_tiles/pages.rs`), a draw is a 40-byte `ResidentMeshDraw`, the run
+  is a `DrawRun::PathTiles` that opens no four-sample pass, and batches of one entry that follow
+  each other under one scissor and one clip are one draw. A fill with no area, past a grid's
+  bounds, with more than eight pieces to a tile of its box, or under a transform that leans its
+  axes past 30 degrees is drawn from triangles
+  (`path_tiles_readback.rs`; `a_shape_has_one_set_of_tiles_wherever_it_starts`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
   batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment

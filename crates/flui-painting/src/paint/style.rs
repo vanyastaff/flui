@@ -178,6 +178,23 @@ pub struct Paint {
     /// Anti-aliasing enabled.
     pub anti_alias: bool,
 
+    /// Draws a filled path so that fills that share an edge leave no seam
+    /// (default `false`).
+    ///
+    /// The edge of a fill is smoothed by the exact share of each pixel the
+    /// fill covers. Two fills that share an edge, drawn one after the other,
+    /// then let a hairline of what lies under them through, since each
+    /// blends its own share of a pixel. With this set the edge is smoothed by
+    /// four samples a pixel, in five steps, and the two fills cover the
+    /// pixels of their edge between them: the slices of a chart, the regions
+    /// of a map. Each of the fills that meet sets it. It is read for an
+    /// anti-aliased fill of a path, and for nothing else: an aliased fill
+    /// has no part pixel, and a rectangle or a circle drawn as itself keeps
+    /// its own edge. On a device or a target format without four samples
+    /// the fill is drawn with an aliased edge.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shares_edges: bool,
+
     /// How an image this paint draws is sampled: [`FilterQuality::None`]
     /// reads the nearest texel, [`FilterQuality::Low`] filters bilinearly,
     /// and [`FilterQuality::Medium`] and [`FilterQuality::High`] read a mip
@@ -213,6 +230,7 @@ impl Paint {
             stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            shares_edges: false,
             filter_quality: FilterQuality::Low,
             shader: None,
             mask_filter: None,
@@ -237,6 +255,7 @@ impl Paint {
             stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            shares_edges: false,
             filter_quality: FilterQuality::Low,
             shader: None,
             mask_filter: None,
@@ -324,6 +343,15 @@ impl Paint {
     #[inline]
     pub const fn with_anti_alias(mut self, aa: bool) -> Self {
         self.anti_alias = aa;
+        self
+    }
+
+    /// Sets whether a filled path is drawn so that fills sharing an edge
+    /// leave no seam ([`Self::shares_edges`]).
+    #[must_use]
+    #[inline]
+    pub const fn with_shared_edges(mut self, shares_edges: bool) -> Self {
+        self.shares_edges = shares_edges;
         self
     }
 
@@ -527,6 +555,15 @@ impl PaintBuilder {
     #[inline]
     pub const fn anti_alias(mut self, aa: bool) -> Self {
         self.paint.anti_alias = aa;
+        self
+    }
+
+    /// Sets whether a filled path is drawn so that fills sharing an edge
+    /// leave no seam ([`Paint::shares_edges`]).
+    #[must_use]
+    #[inline]
+    pub const fn shares_edges(mut self, shares_edges: bool) -> Self {
+        self.paint.shares_edges = shares_edges;
         self
     }
 

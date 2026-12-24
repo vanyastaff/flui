@@ -421,7 +421,7 @@ impl DrawSegment {
         let leads = grown_batch.is_some()
             || matches!(first_kind, Some(DrawRun::Tess(range)) if range.start == 0);
         let leads_resident = grown_resident_batch.is_some()
-            || matches!(first_kind, Some(DrawRun::ResidentMesh(range)) if range.start == 0);
+            || matches!(first_kind, Some(DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range)) if range.start == 0);
         // How many of the recording's batches are appended, and how many of
         // those a batch before them absorbed, each moving every later batch
         // down one.
@@ -448,11 +448,13 @@ impl DrawSegment {
         } else if leads_resident && let Some(first) = resident_mesh_batches.first() {
             let mut ink = grown_resident_batch.and_then(ink_here);
             if grown_resident_batch.is_none()
-                && let Some((DrawRun::ResidentMesh(range), reach)) = captured_runs.next()
+                && let Some((run @ (DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_)), reach)) =
+                    captured_runs.next()
             {
                 ink = reach;
+                let range = run.range();
                 if range.end > 1 {
-                    pending = Some((DrawRun::ResidentMesh(1..range.end), reach));
+                    pending = Some((run.with_range(1..range.end), reach));
                 }
             }
             if !self.push_resident_mesh_batch_apart(
@@ -495,7 +497,7 @@ impl DrawSegment {
                     );
                     appended = end;
                 }
-            } else if let DrawRun::ResidentMesh(range) = &mut run {
+            } else if let DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) = &mut run {
                 let end = range.end.min(resident_mesh_batches.len());
                 if after_cull && range.start == resident_appended && resident_appended < end {
                     if !self.push_resident_mesh_batch_apart(
@@ -619,7 +621,7 @@ fn rebased_run(
     let base = bases.of(run);
     let (start, end) = match run {
         DrawRun::Tess(_) => (range.start + base - absorbed, range.end + base - absorbed),
-        DrawRun::ResidentMesh(_) => (
+        DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => (
             range.start + base - resident_absorbed,
             range.end + base - resident_absorbed,
         ),

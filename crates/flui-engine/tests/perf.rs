@@ -380,7 +380,9 @@ fn resident_path_mesh() {
             (SIZE, SIZE),
         );
         let path = polygon_of_vertices(128.0, 128.0, 64.0, sides);
-        let paint = Paint::fill(Color::rgb(200, 60, 40));
+        // The fill says it shares edges, so it is drawn from the mesh this
+        // scenario measures and not as tiles (ADR-0512 §5).
+        let paint = Paint::fill(Color::rgb(200, 60, 40)).with_shared_edges(true);
         let mut work = GpuWork::default();
         for frame in 0..3_u32 {
             let mut canvas = Canvas::new();

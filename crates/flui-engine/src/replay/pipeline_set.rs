@@ -58,6 +58,8 @@ use crate::{
 pub(crate) struct PipelineSet {
     pub(super) shape_cache: PipelineVariants,
     pub(super) resident_shape_cache: PipelineVariants,
+    /// The pipelines that draw path fills as tiles (ADR-0512).
+    pub(super) path_tile_cache: PipelineVariants,
 
     /// The run pipelines of a one-sample pass, built with the set.
     pub(super) runs: RunPipelines,
@@ -526,6 +528,19 @@ impl PipelineSet {
             .get_or_create(gpu, key, samples, depth)
     }
 
+    /// The pipeline that draws path fills as tiles under `key` at `samples`
+    /// and `depth` (ADR-0512).
+    pub(crate) fn path_tile_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        key: PipelineKey,
+        samples: Samples,
+        depth: PassDepth,
+    ) -> &wgpu::RenderPipeline {
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
+        self.path_tile_cache.get_or_create(gpu, key, samples, depth)
+    }
+
     /// Ensures the shape pipeline that isolates source and coverage, with or
     /// without single-coverage `Depth16Unorm`.
     pub(crate) fn ensure_shape_isolation(
@@ -674,6 +689,13 @@ impl PipelineSet {
         let resident_shape_cache = PipelineVariants::new_instanced(
             device,
             crate::shaders::SHAPE_INSTANCED,
+            surface_format,
+            shape_cache.viewport_bind_group_layout().clone(),
+            shape_cache.clip_bind_group_layout().clone(),
+        );
+        let path_tile_cache = PipelineVariants::new_tiles(
+            device,
+            crate::shaders::PATH_TILES,
             surface_format,
             shape_cache.viewport_bind_group_layout().clone(),
             shape_cache.clip_bind_group_layout().clone(),
@@ -933,6 +955,7 @@ impl PipelineSet {
         Some(Self {
             shape_cache,
             resident_shape_cache,
+            path_tile_cache,
             runs: built.runs,
             runs_stroke_depth: None,
             four_sample: [None, None],

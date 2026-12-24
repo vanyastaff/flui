@@ -85,6 +85,8 @@ mod path_coverage_readback;
 #[cfg(feature = "testing")]
 mod path_shadow_readback;
 #[cfg(feature = "testing")]
+mod path_tiles_readback;
+#[cfg(feature = "testing")]
 mod projective_layer_readback;
 #[cfg(feature = "testing")]
 mod resident_path_readback;
