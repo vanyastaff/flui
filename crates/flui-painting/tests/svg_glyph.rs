@@ -186,6 +186,54 @@ pub(crate) fn an_svg_glyph_matches_its_reference() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// The arcs of a path in a glyph draw the circle they are parts of, whether each flag stands
+/// apart or packed, however the radii are given: ones far too small are scaled up until they reach,
+/// and an arc between equal ends draws nothing.
+pub(crate) fn an_arc_in_an_svg_glyph_draws_its_circle() {
+    let circle = document(r##"<circle id="glyph1" cx="450" cy="-400" r="400" fill="#f00"/>"##);
+    let of = |shape: &str| {
+        let mut raster = rasterizer(svg_glyph_font(&[SvgDocument::plain(1..=1, shape)], &[]));
+        draw(&mut raster, 1, 48.0)
+    };
+    let expected = of(&circle);
+    for data in [
+        "M50 -400A400 400 0 0 1 850 -400A400 400 0 0 1 50 -400z",
+        "M50-400a400 400 0 01800 0 400 400 0 01-800 0z",
+        "M450 0a400 400 0 11.001 0z",
+        "M50 -400a4e-3 4e-3 45 0 1 800 0 1 1 0 0 1 -800 0z",
+        "M50 -400a4e-7 4e-7 45 0 1 800 0 1 1 0 0 1 -800 0z",
+        "M50 -400a9 9 0 1 1 0 0A400 400 0 0 1 850 -400A400 400 0 0 1 50 -400z",
+    ] {
+        let drawn = of(&document(&format!(
+            r##"<path id="glyph1" fill="#f00" d="{data}"/>"##
+        )));
+        assert_eq!(
+            (
+                drawn.content(),
+                drawn.left(),
+                drawn.top(),
+                drawn.width(),
+                drawn.height()
+            ),
+            (
+                expected.content(),
+                expected.left(),
+                expected.top(),
+                expected.width(),
+                expected.height()
+            ),
+            "{data}"
+        );
+        let worst = drawn
+            .data()
+            .iter()
+            .zip(expected.data())
+            .map(|(got, want)| got.abs_diff(*want))
+            .max();
+        assert!(worst <= Some(2), "{data}: a channel off by {worst:?}");
+    }
+}
+
 /// A glyph painting `currentColor` takes the colour of the run that draws
 /// it: the key carries the run's colour, and the raster resolves it, so one
 /// converted glyph draws red for a red run and blue for a blue one.

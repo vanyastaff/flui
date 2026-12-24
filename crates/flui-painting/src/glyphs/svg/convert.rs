@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use kurbo::PathEl;
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
 use rustc_hash::FxHashMap;
 use zeno::{Point, Verb};
@@ -22,6 +23,7 @@ use super::{
     SvgGradient, SvgGradientShape, SvgOp, SvgPaint, SvgPath, SvgPen, SvgShape, SvgSpread, SvgStop,
 };
 use crate::glyphs::colr::{Affine2d, MAX_COLR_CLIPS, MAX_COLR_LAYERS};
+use crate::paint::{SvgPathError, read_curves};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -1285,6 +1287,12 @@ fn finite_affine(affine: Affine2d) -> Converted<Affine2d> {
     }
 }
 
+impl From<SvgPathError> for SvgGlyphRefusal {
+    fn from(_: SvgPathError) -> Self {
+        MALFORMED
+    }
+}
+
 /// The path a basic shape draws, in its local space: `None` for one that
 /// draws nothing.
 fn build_path(node: Node<'_, '_>, viewport: f32) -> Converted<Option<SvgPath>> {
@@ -1298,24 +1306,21 @@ fn build_path(node: Node<'_, '_>, viewport: f32) -> Converted<Option<SvgPath>> {
             let Some(data) = node.attribute("d") else {
                 return Ok(None);
             };
-            for segment in svgtypes::SimplifyingPathParser::from(data) {
-                match segment.map_err(|_| MALFORMED)? {
-                    svgtypes::SimplePathSegment::MoveTo { x, y } => path.move_to(x, y)?,
-                    svgtypes::SimplePathSegment::LineTo { x, y } => path.line_to(x, y)?,
-                    svgtypes::SimplePathSegment::Quadratic { x1, y1, x, y } => {
-                        path.quad_to(x1, y1, x, y)?;
-                    }
-                    svgtypes::SimplePathSegment::CurveTo {
-                        x1,
-                        y1,
-                        x2,
-                        y2,
-                        x,
-                        y,
-                    } => path.curve_to([x1, y1, x2, y2, x, y])?,
-                    svgtypes::SimplePathSegment::ClosePath => path.close(),
+            read_curves(data, |element| {
+                if path.path.verbs.len() >= MAX_SVG_GLYPH_SEGMENTS {
+                    return Err(TOO_COMPLEX);
                 }
-            }
+                match element {
+                    PathEl::MoveTo(p) => path.move_to(p.x, p.y),
+                    PathEl::LineTo(p) => path.line_to(p.x, p.y),
+                    PathEl::QuadTo(c, p) => path.quad_to(c.x, c.y, p.x, p.y),
+                    PathEl::CurveTo(c1, c2, p) => path.curve_to([c1.x, c1.y, c2.x, c2.y, p.x, p.y]),
+                    PathEl::ClosePath => {
+                        path.close();
+                        Ok(())
+                    }
+                }
+            })?;
         }
         "rect" => {
             let (width, height) = (read("width")?, read("height")?);
