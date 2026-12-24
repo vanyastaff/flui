@@ -18,10 +18,11 @@ use smallvec::SmallVec;
 use crate::{
     device::{
         built_once::BuiltOnce, pipeline_device::PipelineDevice, pipeline_table::PipelineLayout,
+        shader::Shader,
     },
     error::{Error, Result},
     pipelines::fragment_program::{
-        ProgramGeometry, ProgramPipelineKey, ProgramUse, create_program_pipeline, program_module,
+        ProgramGeometry, ProgramPipelineKey, ProgramUse, create_program_pipeline, program_shader,
         shader_fill_draw_mode,
     },
 };
@@ -206,7 +207,7 @@ struct SharedPrograms {
     /// from here, so a warm frame takes no lock.
     version: AtomicU64,
     /// ADR-0323 §2's `handle`: the raster thread and the threads of the warm-up meet here. Held
-    /// for a lookup and never while a pipeline is built.
+    /// for a lookup and never while a shader is compiled or a pipeline is built.
     state: CrossThreadMutex<RegisteredPrograms>,
 }
 
@@ -216,12 +217,11 @@ struct RegisteredPrograms {
     /// Every pipeline `list` asks for.
     wanted: Arc<FxHashSet<ProgramPipelineKey>>,
     pipelines: FxHashMap<(wgpu::TextureFormat, ProgramPipelineKey), PipelinePlace>,
-    /// By the program's id: one module serves every pipeline of its program.
-    modules: FxHashMap<u64, ModulePlace>,
+    /// By the program's id: one shader serves every pipeline of its program.
+    shaders: FxHashMap<u64, Shader>,
 }
 
 type PipelinePlace = Arc<BuiltOnce<wgpu::RenderPipeline>>;
-type ModulePlace = Arc<BuiltOnce<wgpu::ShaderModule>>;
 
 impl ProgramTable {
     /// Lists `draws` in place of earlier draws of the same program, whose pipelines `draws`
@@ -254,7 +254,7 @@ impl ProgramTable {
                 .extract_if(|(_, key), _| !wanted.contains(key))
                 .collect::<Vec<_>>(),
             state
-                .modules
+                .shaders
                 .extract_if(|id, _| !of_registered(id))
                 .collect::<Vec<_>>(),
         );
@@ -284,7 +284,7 @@ impl ProgramTable {
         let mut state = self.0.state.lock();
         let gone = (
             std::mem::take(&mut state.pipelines),
-            std::mem::take(&mut state.modules),
+            std::mem::take(&mut state.shaders),
         );
         self.0.version.fetch_add(1, Ordering::Release);
         drop(state);
@@ -331,22 +331,20 @@ impl ProgramTable {
         key: ProgramPipelineKey,
     ) -> Option<wgpu::RenderPipeline> {
         let started = web_time::Instant::now();
-        let ((program, module), place) = self.places(format, key)?;
-        let (pipeline, found) = place.get_or_build(|| {
-            let (module, _) = module.get_or_build(|| program_module(gpu, &program));
-            create_program_pipeline(gpu, &program, &module, layout, format, key)
-        });
-        gpu.report(Some(program.label()), found, started);
+        let ((program, shader), place) = self.places(format, key)?;
+        let (pipeline, found) = place
+            .get_or_build(|| create_program_pipeline(gpu, &program, &shader, layout, format, key));
+        gpu.report(program.label(), found, started);
         Some(pipeline)
     }
 
-    /// The program of `key`, the place of its module and the place of its pipeline over
+    /// The program of `key`, its shader and the place of its pipeline over
     /// `format`; `None` where the list does not ask for it.
     fn places(
         &self,
         format: wgpu::TextureFormat,
         key: ProgramPipelineKey,
-    ) -> Option<((FragmentProgram, ModulePlace), PipelinePlace)> {
+    ) -> Option<((FragmentProgram, Shader), PipelinePlace)> {
         let mut state = self.0.state.lock();
         if !state.wanted.contains(&key) {
             return None;
@@ -358,10 +356,14 @@ impl ProgramTable {
             .map(ProgramDraws::program)
             .find(|program| program.id().get() == key.0)?
             .clone();
-        let module = Arc::clone(state.modules.entry(key.0).or_default());
+        let shader = state
+            .shaders
+            .entry(key.0)
+            .or_insert_with(|| program_shader(&program))
+            .clone();
         let pipeline = Arc::clone(state.pipelines.entry((format, key)).or_default());
         drop(state);
-        Some(((program, module), pipeline))
+        Some(((program, shader), pipeline))
     }
 
     /// The registered pipelines built over `format`, by key.

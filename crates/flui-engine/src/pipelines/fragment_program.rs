@@ -11,9 +11,11 @@ use super::samplers::Tiling;
 use super::variants::blend_state_for;
 use crate::device::{
     built_once::Found,
+    pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::PipelineDevice,
     pipeline_table::{GroupLayout, PipelineLayout},
     samples::{PassDepth, StrokeDepth},
+    shader::Shader,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::Error;
@@ -209,6 +211,8 @@ const fn shader_geometry_vertex_buffers(
 #[derive(Clone)]
 struct CachedFragmentPipeline {
     pipeline: wgpu::RenderPipeline,
+    /// The program's, which every pipeline of the program here is created from.
+    shader: Shader,
     last_used: u64,
 }
 
@@ -445,13 +449,12 @@ impl FragmentProgramPipelines {
         self.image_shader_pipelines
             .entry((mode, geometry, stroke_depth))
             .or_insert_with(|| {
-                let module =
-                    gpu.shader_module("FLUI ImageShader Module", crate::shaders::IMAGE_SHADER);
+                let shader = gpu.shader("FLUI ImageShader Module", crate::shaders::IMAGE_SHADER);
                 gpu.render_pipeline(
                     &self.image_shader_pipe_layout,
                     &shader_fill_descriptor(
                         "FLUI ImageShader Pipeline",
-                        &module,
+                        &shader,
                         &[Some(fill_target(self.surface_format, mode))],
                         shader_geometry_vertex_buffers(geometry),
                         geometry,
@@ -494,21 +497,28 @@ impl FragmentProgramPipelines {
                 self.fragment_pipelines.remove(&lru_key);
             }
             let started = web_time::Instant::now();
-            validate_program(program)?;
-            let module = program_module(gpu, program);
+            let mut of_program = self.fragment_pipelines.iter();
+            let shader = match of_program.find(|(held, _)| held.0 == key.0) {
+                Some((_, held)) => held.shader.clone(),
+                None => {
+                    validate_program(program)?;
+                    program_shader(program)
+                }
+            };
             let pipeline = create_program_pipeline(
                 gpu,
                 program,
-                &module,
+                &shader,
                 &self.host_pipe_layout,
                 self.surface_format,
                 key,
             );
-            gpu.report(Some(program.label()), Found::Built, started);
+            gpu.report(program.label(), Found::Built, started);
             self.fragment_pipelines.insert(
                 key,
                 CachedFragmentPipeline {
                     pipeline,
+                    shader,
                     last_used: serial,
                 },
             );
@@ -591,61 +601,38 @@ fn fill_target(format: wgpu::TextureFormat, mode: BlendMode) -> wgpu::ColorTarge
     }
 }
 
-/// A pipeline that fills `geometry` with the colour of `module`'s `fs_main`,
+/// A pipeline that fills `geometry` with the colour of `shader`'s `fs_main`,
 /// an image shader's or an application's program.
 fn shader_fill_descriptor<'a>(
     label: &'a str,
-    module: &'a wgpu::ShaderModule,
+    shader: &'a Shader,
     targets: &'a [Option<wgpu::ColorTargetState>],
     buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     geometry: ShaderGeometryKind,
     depth: PassDepth,
-) -> wgpu::RenderPipelineDescriptor<'a> {
-    wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some(shader_geometry_entry_point(geometry)),
-            buffers,
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("fs_main"),
-            targets,
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
+) -> PipelineDescriptor<'a> {
+    PipelineDescriptor {
+        label,
+        vertex: Stage::new(shader, shader_geometry_entry_point(geometry)),
+        buffers,
+        fragment: Some((Stage::new(shader, "fs_main"), targets)),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: depth.state(),
         multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
     }
 }
 
-/// The module of `program` between the host's prefix and suffix. It goes with
-/// whoever holds it, never into the table of the engine's own shaders.
-pub(super) fn program_module(
-    gpu: PipelineDevice<'_>,
-    program: &FragmentProgram,
-) -> wgpu::ShaderModule {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0456 §5: an application's program is evicted and unregistered with its module"
-    )]
-    gpu.device()
-        .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(program.label()),
-            source: wgpu::ShaderSource::Wgsl(host_module_source(program).into()),
-        })
+/// The shader of `program`, between the host's prefix and suffix. It goes with whoever holds it,
+/// never into the table of the engine's own.
+pub(super) fn program_shader(program: &FragmentProgram) -> Shader {
+    Shader::new(program.label(), host_module_source(program).into())
 }
 
-/// Creates the pipeline of `key` over `format` from `program`'s `module`.
+/// Creates the pipeline of `key` over `format` from the program's `shader`.
 pub(super) fn create_program_pipeline(
     gpu: PipelineDevice<'_>,
     program: &FragmentProgram,
-    module: &wgpu::ShaderModule,
+    shader: &Shader,
     layout: &PipelineLayout,
     format: wgpu::TextureFormat,
     (_, mode, geometry, program_use): ProgramPipelineKey,
@@ -653,37 +640,28 @@ pub(super) fn create_program_pipeline(
     match program_use {
         ProgramUse::Filter => gpu.create(
             layout,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some(program.label()),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs_filter"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some("fs_filter"),
-                    targets: &[Some(wgpu::ColorTargetState {
+            &PipelineDescriptor {
+                label: program.label(),
+                vertex: Stage::new(shader, "vs_filter"),
+                buffers: &[],
+                fragment: Some((
+                    Stage::new(shader, "fs_filter"),
+                    &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(wgpu::BlendState::REPLACE),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
+                )),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
             },
         ),
         ProgramUse::Paint | ProgramUse::Mask => gpu.create(
             layout,
             &shader_fill_descriptor(
                 program.label(),
-                module,
+                shader,
                 &[Some(fill_target(format, mode))],
                 shader_geometry_vertex_buffers(geometry.kind()),
                 geometry.kind(),
@@ -918,6 +896,44 @@ mod tests {
         }
         assert_eq!(draw(&programs[1]), 1);
         assert_eq!(cache.program_pipelines(), MAX_FRAGMENT_PIPELINES);
+    }
+
+    /// A program is validated and compiled once however many pipelines draw it.
+    ///
+    /// Red-check: make the shader anew for each pipeline in
+    /// `FragmentProgramPipelines::fragment_program`.
+    #[test]
+    fn a_program_drawn_under_two_modes_is_compiled_once() {
+        let device = crate::tests::support::noop_device();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let set = crate::tests::support::pipeline_set(&device, format);
+        let source = PipelineSource::default();
+        let gpu = source.ahead(&device);
+        let mut cache = FragmentProgramPipelines::new(
+            gpu,
+            format,
+            set.viewport_bind_group_layout(),
+            &ProgramTable::default(),
+        );
+        let program = FragmentProgram::try_new(
+            "two modes",
+            "fn flui_fragment(coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return uv.xyxy; }",
+            0,
+        )
+        .expect("the program is valid");
+        for mode in [BlendMode::SrcOver, BlendMode::Plus] {
+            cache
+                .fragment_program(
+                    gpu,
+                    &program,
+                    mode,
+                    ProgramGeometry::Quad,
+                    ProgramUse::Paint,
+                )
+                .expect("the program is drawn");
+        }
+        assert_eq!(cache.program_pipelines(), 2);
+        assert_eq!(source.table().watch.take_compiled().len(), 1);
     }
 
     /// The names the host declares at module scope around a program: each

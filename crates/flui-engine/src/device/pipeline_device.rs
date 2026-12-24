@@ -1,11 +1,13 @@
-//! The one seam through which layouts, shader modules and render pipelines are created
+//! The one seam through which layouts, shaders and render pipelines are created
 //! (ADR-0513 §1, ADR-0456 §5, ADR-0458 §3 M7).
 
 use std::{borrow::Cow, cell::Cell};
 
 use crate::device::{
     built_once::Found,
+    pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
+    shader::Shader,
 };
 
 /// What the pipelines of one device are created from: the driver's pipeline cache, where the
@@ -69,16 +71,10 @@ impl PipelineSource {
         }
     }
 
-    /// What the device has of layouts, modules and pipelines.
+    /// What the device has of layouts, shaders and pipelines.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn table(&self) -> &PipelineTable {
         &self.table
-    }
-
-    /// The shader modules compiled so far.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn modules(&self) -> &crate::device::shader_modules::ShaderModules {
-        self.table.modules()
     }
 }
 
@@ -86,7 +82,7 @@ impl PipelineSource {
 /// had to wait for is counted: [`PipelineSource::ahead`] and
 /// [`PipelineSource::on_frame`].
 ///
-/// Every layout, module and pipeline of the engine is asked for here, so none
+/// Every layout, shader and pipeline of the engine is asked for here, so none
 /// is created twice on a device, and none outside the driver's cache or the
 /// frame's count; clippy refuses the direct calls (`clippy.toml`,
 /// `disallowed-methods`).
@@ -111,17 +107,11 @@ impl<'a> PipelineDevice<'a> {
         self.source.clone()
     }
 
-    /// The module of `wgsl`, one of the engine's own shaders: compiled under
-    /// `label` the first time any pipeline of the device asks for it.
-    pub(crate) fn shader_module(
-        self,
-        label: &str,
-        wgsl: impl Into<Cow<'static, str>>,
-    ) -> wgpu::ShaderModule {
-        self.source
-            .table
-            .modules()
-            .module(self.device, label, wgsl.into())
+    /// The shader of `wgsl`, one of the engine's own: the same one whichever pipeline of the
+    /// device asks, called `label` by the first. It is compiled with the first pipeline created
+    /// from it.
+    pub(crate) fn shader(self, label: &str, wgsl: impl Into<Cow<'static, str>>) -> Shader {
+        self.source.table.shaders().shader(label, wgsl.into())
     }
 
     /// The layout of a bind group of `entries`: created under `label` the
@@ -149,13 +139,10 @@ impl<'a> PipelineDevice<'a> {
     /// The pipeline `descriptor` describes over `layout`: the one the device
     /// has, or a new one created through its pipeline cache. Where another
     /// thread is creating it, this one waits for that.
-    ///
-    /// The layout and the cache are this seam's to name: a descriptor leaves
-    /// both fields `None`, and what it holds there is replaced.
     pub(crate) fn render_pipeline(
         self,
         layout: &PipelineLayout,
-        descriptor: &wgpu::RenderPipelineDescriptor<'_>,
+        descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         let started = web_time::Instant::now();
         let (pipeline, found) = self.source.table.render_pipeline(layout, descriptor, || {
@@ -182,17 +169,44 @@ impl<'a> PipelineDevice<'a> {
     pub(crate) fn create(
         self,
         layout: &PipelineLayout,
-        descriptor: &wgpu::RenderPipelineDescriptor<'_>,
+        descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         debug_assert!(
             targets_blend_alike(descriptor),
             "BUG: the targets of {:?} blend apart, which GLES 3.0 and WebGL2 refuse",
             descriptor.label,
         );
+        let module_of = |stage: Stage<'_>| {
+            let (module, _found) = stage.shader.module(self.device);
+            #[cfg(all(test, feature = "testing"))]
+            if _found == Found::Built {
+                self.source.table.watch.compiled(stage.shader.wgsl());
+            }
+            module
+        };
+        let vertex_module = module_of(descriptor.vertex);
+        let fragment_module = descriptor.fragment.map(|(stage, _)| module_of(stage));
+        let fragment = descriptor.fragment.zip(fragment_module.as_ref());
         let descriptor = wgpu::RenderPipelineDescriptor {
+            label: Some(descriptor.label),
             layout: Some(&layout.0),
+            vertex: wgpu::VertexState {
+                module: &vertex_module,
+                entry_point: Some(descriptor.vertex.entry_point),
+                compilation_options: descriptor.vertex.options(),
+                buffers: descriptor.buffers,
+            },
+            fragment: fragment.map(|((stage, targets), module)| wgpu::FragmentState {
+                module,
+                entry_point: Some(stage.entry_point),
+                compilation_options: stage.options(),
+                targets,
+            }),
+            primitive: descriptor.primitive,
+            depth_stencil: descriptor.depth_stencil.clone(),
+            multisample: descriptor.multisample,
+            multiview_mask: None,
             cache: self.source.cache.as_ref(),
-            ..descriptor.clone()
         };
         #[expect(
             clippy::disallowed_methods,
@@ -205,7 +219,7 @@ impl<'a> PipelineDevice<'a> {
     /// frame, or the warm-up, took to have it. It runs once the pipeline is
     /// there and its place is let go: a subscriber is an application's code.
     /// A create that unwinds (wgpu's error handler) is not counted.
-    pub(crate) fn report(self, label: Option<&str>, found: Found, started: web_time::Instant) {
+    pub(crate) fn report(self, label: &str, found: Found, started: web_time::Instant) {
         if found == Found::Ready {
             return;
         }
@@ -226,11 +240,11 @@ impl<'a> PipelineDevice<'a> {
 
 /// Whether every target of `descriptor` has the first one's blend state and
 /// write mask.
-fn targets_blend_alike(descriptor: &wgpu::RenderPipelineDescriptor<'_>) -> bool {
+fn targets_blend_alike(descriptor: &PipelineDescriptor<'_>) -> bool {
     let mut targets = descriptor
         .fragment
         .iter()
-        .flat_map(|fragment| fragment.targets.iter().flatten())
+        .flat_map(|(_, targets)| targets.iter().flatten())
         .map(|target| (target.blend, target.write_mask));
     let first = targets.next();
     targets.all(|target| Some(target) == first)
@@ -238,14 +252,14 @@ fn targets_blend_alike(descriptor: &wgpu::RenderPipelineDescriptor<'_>) -> bool 
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use super::PipelineSource;
+    use super::{PipelineDescriptor, PipelineSource, Stage};
 
     /// Builds a pipeline over two targets that blend by `blends`.
     fn build_over_two_targets(blends: [wgpu::BlendState; 2]) {
         let (device, _queue) = crate::tests::support::noop_device_and_queue();
         let source = PipelineSource::default();
         let gpu = source.ahead(&device);
-        let module = gpu.shader_module(
+        let shader = gpu.shader(
             "two targets",
             "struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }
                 @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
@@ -260,26 +274,14 @@ mod tests {
         });
         let _pipeline = gpu.render_pipeline(
             &gpu.pipeline_layout("two targets", &[]),
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("two targets"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs"),
-                    targets: &targets,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
+            &PipelineDescriptor {
+                label: "two targets",
+                vertex: Stage::new(&shader, "vs"),
+                buffers: &[],
+                fragment: Some((Stage::new(&shader, "fs"), &targets)),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
             },
         );
     }

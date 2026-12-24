@@ -664,7 +664,7 @@ mod tests {
             for which in every_entry(&device) {
                 source.table().forget();
                 set_of(&source, &device).find(&device, which);
-                let texts = source.modules().texts();
+                let texts = FxHashSet::from_iter(source.table().watch.take_compiled());
                 for (other, others) in &compiled {
                     let common = texts.intersection(others).count();
                     assert!(
@@ -707,10 +707,12 @@ mod tests {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let source = PipelineSource::default();
             let mut set = set_of(&source, &device);
-            assert_eq!(source.modules().created(), 0, "a set alone compiles none");
+            let watch = &source.table().watch;
+            assert_eq!(watch.take_compiled(), [""; 0], "a set alone compiles none");
             find_all(&mut set, &device, DeferredPipeline::LIKELY);
-            let modules = source.modules();
-            assert_eq!(modules.created(), LIKELY_SHADERS, "{features:?}");
+            let compiled = watch.take_compiled();
+            assert_eq!(compiled.len(), LIKELY_SHADERS, "{features:?}");
+            let holds = |wgsl: &str| compiled.iter().any(|text| text == wgsl);
             for sources in [
                 crate::shaders::SHAPE,
                 crate::shaders::SHAPE_INSTANCED,
@@ -718,11 +720,11 @@ mod tests {
                 crate::shaders::RADIAL_GRADIENT,
                 crate::shaders::SWEEP_GRADIENT,
             ] {
-                assert!(!modules.holds(sources.isolation), "{features:?}");
-                assert!(!modules.holds(sources.second_source), "{features:?}");
+                assert!(!holds(sources.isolation), "{features:?}");
+                assert!(!holds(sources.second_source), "{features:?}");
             }
-            assert!(!modules.holds(crate::shaders::SHAPE_INSTANCED.folded));
-            assert!(!modules.holds(crate::shaders::CLIP_MASK));
+            assert!(!holds(crate::shaders::SHAPE_INSTANCED.folded));
+            assert!(!holds(crate::shaders::CLIP_MASK));
         }
     }
 
@@ -730,16 +732,18 @@ mod tests {
     /// (ADR-0481 §4), is created from one module of its shader, and a second
     /// format's pipelines from the same ones.
     ///
-    /// Red-check: compile in `PipelineDevice::shader_module` without asking
-    /// the table and the set creates a module a pipeline.
+    /// Red-check: compile in `PipelineDevice::shader` without asking the
+    /// table and the set creates a module a pipeline.
     #[test]
     fn a_shader_is_compiled_once_for_every_pipeline_of_every_format() {
         for features in DEVICES {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let source = PipelineSource::default();
             assert!(find_all(&mut set_of(&source, &device), &device, every_entry(&device)) > 0);
-            let created = source.modules().created();
-            assert_eq!(created, source.modules().sources(), "{features:?}");
+            let watch = &source.table().watch;
+            let compiled = watch.take_compiled();
+            let texts: FxHashSet<_> = compiled.iter().collect();
+            assert_eq!(compiled.len(), texts.len(), "{features:?}");
 
             let mut second = PipelineSet::new(
                 source.ahead(&device),
@@ -747,7 +751,7 @@ mod tests {
                 &ProgramTable::default(),
             );
             assert!(find_all(&mut second, &device, every_entry(&device)) > 0);
-            assert_eq!(source.modules().created(), created, "{features:?}");
+            assert_eq!(watch.take_compiled(), [""; 0], "{features:?}");
         }
     }
 }

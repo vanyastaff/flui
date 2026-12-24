@@ -20,6 +20,7 @@ use rustc_hash::FxHashMap;
 use flui_painting::paint::{BlendMode, CoverageClass};
 use wgpu::RenderPipeline;
 
+use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::pipeline_table::GroupLayout;
 use crate::device::samples::{PassDepth, Samples, StrokeDepth};
@@ -643,7 +644,7 @@ impl PipelineVariants {
             };
             (assembly.wgsl, vec![Some(target)], assembly.constants)
         };
-        let shader = gpu.shader_module(self.geometry.shader_label(), wgsl);
+        let shader = gpu.shader(self.geometry.shader_label(), wgsl);
 
         let instances = || Some(crate::record::command_ir::ResidentMeshDraw::instance_layout());
         let buffers = match self.geometry {
@@ -661,24 +662,14 @@ impl PipelineVariants {
         // Create specialized pipeline
         gpu.render_pipeline(
             &layout,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some(self.geometry.pipeline_label()),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(if isolation { "vs_isolation" } else { "vs_main" }),
-                    buffers: &buffers,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &targets,
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants,
-                        ..Default::default()
-                    },
-                }),
+            &PipelineDescriptor {
+                label: self.geometry.pipeline_label(),
+                vertex: Stage::new(&shader, if isolation { "vs_isolation" } else { "vs_main" }),
+                buffers: &buffers,
+                fragment: Some((
+                    Stage::new(&shader, "fs_main").with_constants(constants),
+                    &targets,
+                )),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     strip_index_format: None,
@@ -694,8 +685,6 @@ impl PipelineVariants {
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
-                multiview_mask: None,
-                cache: None,
             },
         )
     }

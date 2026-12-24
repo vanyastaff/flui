@@ -885,7 +885,11 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     context.finish_warmup();
     let table = context.domain.pipeline_table();
     assert_eq!(context.builds().pipelines, table.pipelines());
-    assert_eq!(table.modules().created(), table.modules().sources());
+    let mut compiled = table.watch.take_compiled();
+    // A program nobody registered is compiled by each set that draws it.
+    compiled.retain(|text| !text.starts_with(crate::shaders::FRAGMENT_PROGRAM_PREFIX));
+    let texts: rustc_hash::FxHashSet<_> = compiled.iter().collect();
+    assert_eq!(compiled.len(), texts.len(), "a shader compiled twice");
 }
 
 /// One pipeline draws an image of bytes at every quality, its mip chain made

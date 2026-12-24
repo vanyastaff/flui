@@ -16,6 +16,7 @@ pub(crate) mod encoder;
 pub(crate) mod error_scopes;
 pub(crate) mod frame_errors;
 pub(crate) mod phases;
+pub(crate) mod pipeline_descriptor;
 pub(crate) mod pipeline_device;
 pub(crate) mod pipeline_table;
 pub(crate) mod readback;
@@ -24,7 +25,7 @@ pub(crate) mod render_target;
 pub(crate) mod report;
 pub(crate) mod request;
 pub(crate) mod samples;
-pub(crate) mod shader_modules;
+pub(crate) mod shader;
 pub(crate) mod slot;
 pub(crate) mod timestamps;
 #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
