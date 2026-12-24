@@ -17,6 +17,7 @@ use std::{
 };
 
 use flui_foundation::{Leaf, geometry::Size};
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
 use flui_rendering::testing::SceneHost;
 use flui_rendering::{
@@ -690,7 +691,11 @@ pub(crate) fn a_relocated_child_leaves_its_old_offset_behind() {
         padding,
         Box::new(RenderColoredBox::red(20.0, 20.0)),
     );
-    let opacity = insert(&mut owner, root, Box::new(RenderOpacity::new(0.5)));
+    let opacity = insert(
+        &mut owner,
+        root,
+        Box::new(Mounted::new(RenderOpacity::new(0.5))),
+    );
     let mut owner = crate::common::laid_out_tight_300x100(owner, root);
     assert_eq!(
         render_offset(&owner, moved),

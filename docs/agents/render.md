@@ -10,6 +10,12 @@ A pull request here says in its body which it is: it closes an item of
 accepted decisions and names the targets it holds, or makes a decision and carries its ADR. A change
 that needs a decision no accepted ADR makes does not land ahead of that ADR.
 
+## Current forms
+
+| Need | Use | Not |
+|------|-----|-----|
+| A render object that lays its one child out in its own constraints, at its origin, and its view | a `#[derive(RenderConfig)]` struct whose `Render::Children` is `Through`, and a `ConfiguredView` (ADR-0521; `RenderOpacity` and `Opacity`) | a `RenderBox` or a `RenderSliver` with setters that answer an impact, or a twin for the other protocol; [the wrappers left](../gaps.md#accepted-adr-sections-not-built-yet) move by ADR-0521 §8 |
+
 ## Rules a reader holds
 
 - **Bounds agree with what is drawn.** Damage, cull and ink bounds are checked against the drawing

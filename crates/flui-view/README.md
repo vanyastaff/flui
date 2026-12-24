@@ -133,7 +133,7 @@ preserve state across inactive retake and active-to-active reparent paths.
 ## Important Modules
 
 - `view/` - public `View`, `StatelessView`, `StatefulView`, `ViewState`,
-  `RenderView`, `InheritedView`, `ProxyView`, `ParentDataView`, `IntoView`,
+  `RenderView`, `ConfiguredView`, `InheritedView`, `ProxyView`, `ParentDataView`, `IntoView`,
   `BoxedView`.
 - `element/` - `ElementKind`, arity markers, generic element core, behavior
   dispatch, lifecycle, and render-object element adapters.

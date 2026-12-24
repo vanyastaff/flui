@@ -23,6 +23,7 @@ use flui_objects::{
 use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Shader};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DrawOp};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -722,7 +723,7 @@ pub(crate) fn a_boundary_left_out_at_one_place_is_placed_at_another() {
 pub(crate) fn a_row_whose_boundary_moved_its_ink_is_walked_again() {
     let row = |i: usize, strip: TreeNode| {
         if i == 0 {
-            box_node(RenderOpacity::new(1.0)).child(
+            box_node(Mounted::new(RenderOpacity::new(1.0))).child(
                 box_node(RenderRepaintBoundary::new())
                     .child(box_node(RenderRepaintBoundary::new()).child(strip)),
             )
@@ -856,7 +857,7 @@ pub(crate) fn a_clip_that_does_not_bound_the_children_hides_none_of_them() {
 pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 4 {
-            box_node(RenderOpacity::new(0.5))
+            box_node(Mounted::new(RenderOpacity::new(0.5)))
                 .label("opacity")
                 .child(strip)
         } else {
@@ -870,7 +871,9 @@ pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_vie
         .labels
         .get("opacity")
         .expect("the opacity is labelled");
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     assert_eq!(
         stage.frame(),
         shown,
@@ -896,7 +899,9 @@ pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_vie
         vec![strip_at(2, 45.0), strip_at(3, 45.0), strip_at(4, 45.0)],
     );
 
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.75));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.75))
+    });
     let tree = stage
         .scene
         .run_frame(&mut stage.owner)
@@ -988,7 +993,7 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
         let strip = strips.next();
         window = window.child(if i == 4 {
             box_node(Tight::default()).child(
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(strip),
             )
@@ -1007,8 +1012,8 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
         .expect("the opacity is labelled");
     for (alpha, paints) in [(0.25, 2), (0.75, 3)] {
         let wakes = stage.wakes();
-        update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| {
-            let impact = o.set_opacity(alpha);
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+            let impact = o.update(&mut RenderOpacity::new(alpha));
             if route == Route::Update {
                 impact
             } else {
@@ -1332,7 +1337,7 @@ pub(crate) fn a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_chi
 pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
     let mut stage = Stage::mount(far(), |i, strip| {
         if i == 4 {
-            box_node(RenderOpacity::new(0.5))
+            box_node(Mounted::new(RenderOpacity::new(0.5)))
                 .child(box_node(RenderRepaintBoundary::new()).child(strip))
         } else {
             strip
@@ -1422,7 +1427,7 @@ pub(crate) fn a_strip_that_fills_a_clip_of_its_own_is_left_out() {
 pub(crate) fn a_child_left_out_at_one_place_is_painted_with_its_effect_at_another() {
     let mut stage = Stage::mount(Window::shaped(Shape::LastTwice), |i, strip| {
         if i == 4 {
-            box_node(RenderOpacity::new(0.5)).child(strip)
+            box_node(Mounted::new(RenderOpacity::new(0.5))).child(strip)
         } else {
             strip
         }
@@ -1467,7 +1472,7 @@ pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
         for i in 0..STRIPS {
             let strip = strips.next();
             window = window.child(if i == 4 {
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(strip)
             } else {
@@ -1491,7 +1496,9 @@ pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
             .labels
             .get("opacity")
             .expect("the opacity is labelled");
-        update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+            o.update(&mut RenderOpacity::new(0.25))
+        });
         let tree = stage.tree();
         assert_eq!(
             inspect::opacity_alphas(&tree)
@@ -1960,7 +1967,7 @@ pub(crate) fn a_hidden_group_stays_while_a_child_of_it_is_not_laid_out() {
             if i == 4 {
                 box_node(Tight::default()).child(
                     box_node(Faulty::sound()).child(
-                        box_node(RenderOpacity::new(alpha))
+                        box_node(Mounted::new(RenderOpacity::new(alpha)))
                             .label("opacity")
                             .child(strip),
                     ),
@@ -1978,7 +1985,9 @@ pub(crate) fn a_hidden_group_stays_while_a_child_of_it_is_not_laid_out() {
             assert_eq!(stage.frame(), seen);
         }
         let opacity = stage.labels.get("opacity").expect("it is labelled");
-        update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+            o.update(&mut RenderOpacity::new(0.25))
+        });
         assert_eq!(
             stage.frame(),
             seen,
@@ -2153,7 +2162,7 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
         let strip = strips.next();
         window = window.child(if i == 0 {
             box_node(Tight::default()).child(
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(strip),
             )
@@ -2170,7 +2179,9 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
         .labels
         .get("opacity")
         .expect("the opacity is labelled");
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     update_render_object::<Strip>(&mut stage.owner, stage.strips[3], |_| {
         RenderUpdateImpact::PAINT
     });
@@ -2192,7 +2203,9 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
         "the retry walked every strip, the hidden ones included",
     );
 
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.75));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.75))
+    });
     assert_eq!(stage.frame(), shown);
     assert_eq!(
         stage.paints()[0],

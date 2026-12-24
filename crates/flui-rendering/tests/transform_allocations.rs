@@ -6,6 +6,7 @@ use std::hint::black_box;
 use flui_foundation::geometry::Size;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{constraints::BoxConstraints, pipeline::PipelineOwner, testing::SceneHost};
 
 #[global_allocator]
@@ -320,7 +321,7 @@ fn a_warm_leader_watch_check_allocates_nothing() {
             &mut owner,
             box_node(RenderFlex::row())
                 .child(
-                    box_node(RenderOpacity::new(0.5))
+                    box_node(Mounted::new(RenderOpacity::new(0.5)))
                         .label("over the leader")
                         .child(
                             box_node(RenderLeaderLayer::new(link))
@@ -328,7 +329,7 @@ fn a_warm_leader_watch_check_allocates_nothing() {
                         ),
                 )
                 .child(
-                    box_node(RenderOpacity::new(0.5))
+                    box_node(Mounted::new(RenderOpacity::new(0.5)))
                         .label("beside it")
                         .child(box_node(RenderColoredBox::red(10.0, 10.0))),
                 ),
@@ -346,7 +347,9 @@ fn a_warm_leader_watch_check_allocates_nothing() {
             .collect();
         let mut fade = |alpha: f64| {
             cell.with_mut(|owner| {
-                update_render_object::<RenderOpacity>(owner, faded, |op| op.set_opacity(alpha));
+                update_render_object::<Mounted<RenderOpacity>>(owner, faded, |op| {
+                    op.update(&mut RenderOpacity::new(alpha))
+                });
             });
             host.run_cell_frame(&cell).expect("the frame runs");
         };
@@ -402,7 +405,7 @@ fn a_frame_lets_go_of_the_leaders_nobody_watches() {
             box_node(RenderFlex::row())
                 .children(links.iter().map(leader))
                 .child(
-                    box_node(RenderOpacity::new(0.5))
+                    box_node(Mounted::new(RenderOpacity::new(0.5)))
                         .label("fade")
                         .child(box_node(RenderColoredBox::red(10.0, 10.0))),
                 ),
@@ -419,13 +422,17 @@ fn a_frame_lets_go_of_the_leaders_nobody_watches() {
             .collect();
         for alpha in [0.5, 0.4, 0.6, 0.3] {
             cell.with_mut(|owner| {
-                update_render_object::<RenderOpacity>(owner, fade, |op| op.set_opacity(alpha));
+                update_render_object::<Mounted<RenderOpacity>>(owner, fade, |op| {
+                    op.update(&mut RenderOpacity::new(alpha))
+                });
             });
             host.run_cell_frame(&cell).expect("the frame runs");
         }
         let held = (!watches_end).then_some(watches);
         cell.with_mut(|owner| {
-            update_render_object::<RenderOpacity>(owner, fade, |op| op.set_opacity(0.7));
+            update_render_object::<Mounted<RenderOpacity>>(owner, fade, |op| {
+                op.update(&mut RenderOpacity::new(0.7))
+            });
         });
         let (heap, frame) = HeapCounts::during(|| host.run_cell_frame(&cell));
         frame.expect("the frame runs");

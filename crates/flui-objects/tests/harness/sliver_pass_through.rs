@@ -1,6 +1,6 @@
 //! Rows of the slivers that pass layout through to one child
 //! (`crates/flui-objects/src/sliver/pass_through.rs`): `RenderSliverSemanticsAnnotations`,
-//! `RenderSliverIgnorePointer`, `RenderSliverOpacity`, `RenderSliverOffstage`,
+//! `RenderSliverIgnorePointer`, a sliver `RenderOpacity`, `RenderSliverOffstage`,
 //! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClipRect`,
 //! `RenderSliverClipRRect`, `RenderDecoratedSliver`, `RenderSliverLayoutBuilder` and
 //! `RenderSliverSubtreeAnchor`. The rows of what each adds stay in the root's families; the rows
@@ -15,14 +15,15 @@ use std::rc::Rc;
 use flui_animation::{ConstantAnimation, ProxyAnimation};
 use flui_foundation::geometry::Size;
 use flui_objects::{
-    RenderColoredBox, RenderDecoratedSliver, RenderSliverAnimatedOpacity, RenderSliverClipRRect,
-    RenderSliverClipRect, RenderSliverConstrainedCrossAxis, RenderSliverIgnorePointer,
-    RenderSliverLayoutBuilder, RenderSliverOffstage, RenderSliverOpacity,
+    RenderColoredBox, RenderDecoratedSliver, RenderOpacity, RenderSliverAnimatedOpacity,
+    RenderSliverClipRRect, RenderSliverClipRect, RenderSliverConstrainedCrossAxis,
+    RenderSliverIgnorePointer, RenderSliverLayoutBuilder, RenderSliverOffstage,
     RenderSliverSemanticsAnnotations, RenderSliverSubtreeAnchor, RenderSliverToBoxAdapter,
     RenderViewport, SliverBuildInput, SliverConstraintsCell, SubtreeAnchor,
 };
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::view::{ScrollPosition, ViewportOffset};
 
@@ -48,13 +49,13 @@ fn passing_proxies() -> [(&'static str, TreeNode, bool); 13] {
             false,
         ),
         (
-            "RenderSliverOpacity at 0.5",
-            sliver_node(RenderSliverOpacity::new(0.5)),
+            "RenderOpacity at 0.5",
+            sliver_node(Mounted::new(RenderOpacity::new(0.5))),
             false,
         ),
         (
-            "RenderSliverOpacity at 0",
-            sliver_node(RenderSliverOpacity::new(0.0)),
+            "RenderOpacity at 0",
+            sliver_node(Mounted::new(RenderOpacity::new(0.0))),
             false,
         ),
         (
@@ -122,8 +123,8 @@ fn childless_proxies() -> [(&'static str, TreeNode); 12] {
             sliver_node(RenderSliverIgnorePointer::new(false)),
         ),
         (
-            "RenderSliverOpacity",
-            sliver_node(RenderSliverOpacity::new(0.5)),
+            "RenderOpacity",
+            sliver_node(Mounted::new(RenderOpacity::new(0.5))),
         ),
         (
             "RenderSliverOffstage onstage",

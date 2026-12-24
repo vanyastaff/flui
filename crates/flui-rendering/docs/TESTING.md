@@ -142,12 +142,13 @@ the boxes it asked, those it left stale and those never laid out.
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderOpacity};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{BoxQueryRun, RenderTester, box_node};
 use flui_foundation::geometry::Size;
 
 let constraints = flui_rendering::constraints::BoxConstraints::new(0.0, 200.0, 0.0, 200.0);
 let mut run = RenderTester::mount(
-    box_node(RenderOpacity::opaque())
+    box_node(Mounted::new(RenderOpacity::opaque()))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
 )
 .with_constraints(constraints)
@@ -268,7 +269,7 @@ assert_eq!(
 );
 
 // Opacity — assert via layer tree
-run.advance_paint::<RenderOpacity>(fade, |o| o.set_opacity(0.5));
+run.advance_paint::<Mounted<RenderOpacity>>(fade, |o| o.update(&mut RenderOpacity::new(0.5)));
 assert!(run.structure().contains(&"Opacity"));
 assert_eq!(run.paint().opacities(), [0.5]);
 ```

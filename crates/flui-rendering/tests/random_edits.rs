@@ -25,6 +25,7 @@ use flui_objects::{RenderOpacity, RenderRepaintBoundary, RenderTransform};
 use flui_painting::DrawOp;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
     DrawList, SceneHost, TreeNode, box_node, tree, update_render_object,
@@ -199,7 +200,7 @@ impl Model {
                 ..strip(0.0, None)
             }),
             Kind::Boundary => box_node(RenderRepaintBoundary::new()),
-            Kind::Opacity { alpha } => box_node(RenderOpacity::new(*alpha)),
+            Kind::Opacity { alpha } => box_node(Mounted::new(RenderOpacity::new(*alpha))),
             Kind::Scaled { scale } => box_node(RenderTransform::new(scaling(*scale))),
             Kind::Window { scroll } => box_node(Window {
                 scroll: *scroll,
@@ -346,9 +347,11 @@ impl Retained {
             .pick(|item| matches!(item.kind, Kind::Opacity { .. }))?;
         let alpha = self.model.one_of(ALPHAS);
         self.model.items[item].kind = Kind::Opacity { alpha };
-        update_render_object::<RenderOpacity>(&mut self.owner, self.model.live(item), |opacity| {
-            opacity.set_opacity(alpha)
-        });
+        update_render_object::<Mounted<RenderOpacity>>(
+            &mut self.owner,
+            self.model.live(item),
+            |opacity| opacity.update(&mut RenderOpacity::new(alpha)),
+        );
         Some(format!("fade {item} to {alpha}"))
     }
 

@@ -382,6 +382,7 @@ pub mod rendering {
     pub use flui_rendering::delegates::MultiChildLayoutContext;
     pub use flui_rendering::delegates::MultiChildLayoutDelegate;
     pub use flui_rendering::delegates::SingleChildLayoutDelegate;
+    pub use flui_rendering::layout;
     pub use flui_rendering::parent_data::TableCellVerticalAlignment;
     pub use flui_rendering::protocol::BoxProtocol;
     pub use flui_rendering::traits::{Motion, PaintTransform};

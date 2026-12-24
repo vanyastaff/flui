@@ -15,6 +15,7 @@ use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{TextConstraints, TextPainter};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -343,7 +344,7 @@ pub(crate) fn a_hidden_row_with_an_invisible_child_is_measured() {
     let row = drawn(only_children)
         .label("row")
         .child(
-            box_node(RenderOpacity::new(0.0))
+            box_node(Mounted::new(RenderOpacity::new(0.0)))
                 .label("opacity")
                 .child(strips.next()),
         )
@@ -360,7 +361,9 @@ pub(crate) fn a_hidden_row_with_an_invisible_child_is_measured() {
     assert_eq!(work(&mut stage), (1 + 1, 1 + 1));
 
     let opacity = stage.labels.get("opacity").expect("it is labelled");
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(1.0));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(1.0))
+    });
     stage.update_window(|window| window.scroll = FAR);
     assert_eq!(
         stage.frame(),
@@ -918,7 +921,7 @@ pub(crate) fn a_child_too_far_to_keep_is_not_measured_again() {
 /// Fails against a paint that takes the mark for a change since the measure.
 pub(crate) fn a_pending_layer_update_is_measured_once() {
     let mut strips = Strips::default();
-    let faded = box_node(RenderOpacity::new(0.5))
+    let faded = box_node(Mounted::new(RenderOpacity::new(0.5)))
         .label("opacity")
         .child(strips.next());
     // Hidden with its box, and its line in the window.
@@ -939,7 +942,9 @@ pub(crate) fn a_pending_layer_update_is_measured_once() {
         .labels
         .get("opacity")
         .expect("the opacity is labelled");
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     stage.owner.mark_needs_paint(stage.strips[1]);
     let paints = stage.paints();
     assert_eq!(

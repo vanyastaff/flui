@@ -486,7 +486,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Whether this render object should suppress all child painting.
     ///
     /// Returns `true` when the node is fully transparent and no children
-    /// should be painted (e.g. `RenderOpacity` / `RenderSliverOpacity`
+    /// should be painted (e.g. `RenderOpacity`
     /// at `alpha == 0`).
     ///
     /// A paint takes the subtree for one that draws nothing and does not ask

@@ -60,7 +60,7 @@ Chosen option: 3, because the bit has no reader and its one effect is a mark its
 - `RenderUpdateImpact` is `LAYOUT`, `PAINT`, `SEMANTICS` and `COMPOSITED_LAYER_UPDATE`. A setter that
   adds or removes a layer returns `PAINT`. One that only changes a value of a layer that stays returns
   `COMPOSITED_LAYER_UPDATE`, which is about the layers a node pushes and not about the deleted bit.
-- `RenderOpacity` and `RenderSliverOpacity` push a layer at an alpha between 0 and 1 and only there;
+- `RenderOpacity` pushes a layer at an alpha between 0 and 1 and only there, in a box and a sliver tree;
   the switch that forced one at either end is gone, and so is `RenderTransform`'s, which nothing read.
 - `flui_devtools::Phase` has no `Compositing`, since no span carries that name.
 
@@ -78,7 +78,7 @@ Chosen option: 3, because the bit has no reader and its one effect is a mark its
 
 - The compiler: the hook, the constant and the pass do not exist, so an override or a use is an error.
   `crates/flui-rendering/tests/compile_pass/pipeline_phases.rs` holds the order of a frame.
-- `harness_static_opacity_setters_report_their_exact_impact` (`flui-objects`) states the impact of
+- `harness_static_opacity_changes_report_their_exact_impact` (`flui-objects`) states the impact of
   every kind of alpha change on both protocols, and `harness_opacity_paints_with_alpha_layer` and its
   sliver twin state which alphas push a layer, after each update.
 - `a_retained_scene_is_a_fresh_one_after_random_edits` (`flui-rendering`) compares a retained frame

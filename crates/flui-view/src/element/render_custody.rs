@@ -28,6 +28,7 @@ use crate::{
     RenderObjectContext,
     owner::LifecycleHook,
     tree::{ElementTree, RenderPlace, contain_cleanup},
+    view::Replaced,
 };
 
 /// Creates the element's render object with `create`, configured in full, and
@@ -265,6 +266,9 @@ fn created_without_render_parent(
 /// element with the registered `ErrorView` (ADR-0287) and the half-applied
 /// render object goes with it; the impact of a failed update is not applied.
 /// With no handoff armed the unwind reaches the caller's own containment window.
+///
+/// What a [`ConfiguredView`](crate::ConfiguredView) replaced is dropped last, with the object
+/// back in its slot, its impact applied and no borrow held ([`drop_replaced`]).
 pub(crate) fn push<V, A, R>(
     render_id: RenderId,
     core: &ElementCore<V, A>,
@@ -278,7 +282,8 @@ pub(crate) fn push<V, A, R>(
     let pipeline_owner = core
         .pipeline_owner()
         .expect("BUG: an element that owns a render object has a PipelineOwner");
-    let ctx = context(core.state(), owner);
+    let replaced = Replaced::default();
+    let ctx = context(core.state(), owner).replacing(&replaced);
     let mut caught = FirstPanic::new();
     // `PipelineCell::update_render_object` checks the render object out of its
     // tree slot before invoking `update`, so application code inside `update`
@@ -305,6 +310,30 @@ pub(crate) fn push<V, A, R>(
             &caught,
         );
         caught.resume();
+    }
+    drop_replaced(core.state(), owner, TypeId::of::<V>(), replaced);
+}
+
+/// Drops what an update replaced. The update is complete by then, so a panicking `Drop` is
+/// recorded and the element stays, configured by its new view.
+#[inline(never)]
+fn drop_replaced(
+    core: &CoreState,
+    owner: &mut crate::ElementOwner<'_>,
+    view_type: TypeId,
+    replaced: Replaced,
+) {
+    let mut caught = FirstPanic::new();
+    caught.contain(|| drop(replaced));
+    if let Some(payload) = caught.held() {
+        owner.record_hook_panic(
+            core.self_id,
+            core.site,
+            view_type,
+            LifecycleHook::Update,
+            payload,
+            "dropping what an update of RenderElement replaced",
+        );
     }
 }
 

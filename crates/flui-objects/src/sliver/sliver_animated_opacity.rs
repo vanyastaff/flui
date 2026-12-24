@@ -10,7 +10,7 @@
 //! predicate, and the *Retargeting* section explaining why no
 //! re-subscription is needed here: the proxy absorbs it on the widget
 //! side). This module only restates the sliver-specific contract surface
-//! (`RenderSliverOpacity`'s layout/hit-test passthrough).
+//! (the layout and hit-test passthrough of a sliver `RenderOpacity`).
 //!
 //! `flui-widgets`' `SliverFadeTransition` owns a stable proxy and retargets its
 //! parent when the supplied animation changes. The render subscription ends on
@@ -41,9 +41,8 @@ use super::pass_through;
 /// A sliver render object that applies a continuously-animated transparency
 /// to its single sliver child.
 ///
-/// Mirrors [`RenderAnimatedOpacity`](crate::RenderAnimatedOpacity) over
-/// [`RenderSliverOpacity`](crate::RenderSliverOpacity)'s contract instead of
-/// `RenderOpacity`'s. See the module docs.
+/// Mirrors [`RenderAnimatedOpacity`](crate::RenderAnimatedOpacity) in a sliver tree. See the
+/// module docs.
 pub struct RenderSliverAnimatedOpacity {
     /// The composed animation driving alpha. Constructor-injected only —
     /// see [`RenderAnimatedOpacity`](crate::RenderAnimatedOpacity)'s field
@@ -144,7 +143,7 @@ impl RenderSliver for RenderSliverAnimatedOpacity {
         &self,
         ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
     ) -> bool {
-        // Same as `RenderSliverOpacity` — hit-tests regardless of alpha.
+        // Hit-tests regardless of alpha, as `RenderOpacity` does.
         pass_through::hit_test_child(ctx)
     }
 

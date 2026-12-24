@@ -24,7 +24,6 @@ mod sliver_layout_builder;
 mod sliver_list;
 mod sliver_main_axis_group;
 mod sliver_offstage;
-mod sliver_opacity;
 mod sliver_padding;
 mod sliver_persistent_header;
 mod sliver_semantics;
@@ -66,7 +65,6 @@ pub use sliver_layout_builder::RenderSliverLayoutBuilder;
 pub use sliver_list::*;
 pub use sliver_main_axis_group::*;
 pub use sliver_offstage::*;
-pub use sliver_opacity::*;
 pub use sliver_padding::*;
 pub use sliver_persistent_header::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, OverScrollHeaderStretchConfiguration,

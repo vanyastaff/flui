@@ -155,3 +155,6 @@ mod virtualizer;
 
 #[path = "frame_reads.rs"]
 mod frame_reads;
+
+#[path = "configured_objects.rs"]
+mod configured_objects;
