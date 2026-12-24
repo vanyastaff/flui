@@ -214,7 +214,7 @@ impl Artifact {
     fn to_json(&self) -> serde_json::Value {
         let mut json = serde_json::json!({
             "kind": self.kind,
-            "path": self.path.display().to_string(),
+            "path": ui::path(&self.path),
             "size_bytes": self.size_bytes,
         });
         if let Some(signing) = self.signing {

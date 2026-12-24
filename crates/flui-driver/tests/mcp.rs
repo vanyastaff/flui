@@ -32,7 +32,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use serde_json::{Value, json};
 
 /// How long a test waits for what it expects before it fails.
-const LIMIT: Duration = Duration::from_secs(20);
+pub(super) const LIMIT: Duration = Duration::from_secs(20);
 
 /// How many answers a client's pipe holds that it has not read.
 const ANSWERS_KEPT: usize = 1024;
@@ -235,6 +235,16 @@ impl Client {
         ended.expect("the server ends as it is told");
     }
 
+    /// Closes the input, as one that leaves, and goes on reading.
+    pub(super) fn leaves(&mut self) {
+        self.lines = None;
+    }
+
+    /// The role the server said hello in to the `nth` of the client's agents.
+    pub(super) fn role_of(&self, nth: usize) -> Option<ClientRole> {
+        self.agents.lock()[nth].role()
+    }
+
     /// Takes no answer any more, as one whose process is gone. The server hears of it as it writes the
     /// next, and ends with that failure, which this gives.
     pub(super) fn goes(mut self) -> io::Error {
@@ -245,7 +255,8 @@ impl Client {
         ended.expect_err("nobody reads")
     }
 
-    fn answer(&self) -> Value {
+    /// The next line the server writes.
+    pub(super) fn answer(&self) -> Value {
         self.answers
             .recv_timeout(LIMIT)
             .expect("the server answers in time")
@@ -326,7 +337,7 @@ fn placed(depth: u32, mut node: Value) -> Value {
 }
 
 /// The answer's text: the last of a result's blocks that is one.
-fn text_of(result: &Value) -> &str {
+pub(super) fn text_of(result: &Value) -> &str {
     let blocks = result["content"].as_array().expect("a result has content");
     let last = blocks.iter().rfind(|block| block["type"] == "text");
     let text = last.and_then(|block| block["text"].as_str());
@@ -1245,7 +1256,9 @@ fn a_long_text_leaves_room_for_the_other_elements() {
             }),
         })
     };
-    let mut client = Client::start(Grant::default(), vec![app(answer.clone()), app(answer)]);
+    // One for each connection: what reads, what waits, what acts.
+    let agents = vec![app(answer.clone()), app(answer.clone()), app(answer)];
+    let mut client = Client::start(Grant::default(), agents);
     let of_role = json!({ "role": "button" });
     let calls = [
         ("window_snapshot", json!({})),

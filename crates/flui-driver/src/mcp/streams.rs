@@ -124,7 +124,7 @@ impl Output {
 
 /// Runs `run` on a thread named `name`. The stream it is at is the caller's own code, whose panic goes
 /// to `events`.
-fn spawn(
+pub(super) fn spawn(
     name: &str,
     events: SyncSender<Event>,
     run: impl FnOnce(&SyncSender<Event>) + Send + 'static,

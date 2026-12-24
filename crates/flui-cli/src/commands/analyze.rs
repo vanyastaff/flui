@@ -115,7 +115,7 @@ pub(crate) fn report_skills(report: &skills::Report) -> CliResult<bool> {
         ui::emit(
             "analyze.skill",
             &json!({
-                "path": finding.path.display().to_string(),
+                "path": ui::path(&finding.path),
                 "message": finding.message,
             }),
         );
@@ -152,7 +152,7 @@ fn report_dependency_skills(root: &Path) -> CliResult<bool> {
         ui::emit(
             "analyze.skill",
             &json!({
-                "path": finding.path.display().to_string(),
+                "path": ui::path(&finding.path),
                 "message": finding.message,
             }),
         );

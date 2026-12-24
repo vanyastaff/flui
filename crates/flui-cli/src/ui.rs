@@ -29,6 +29,7 @@ use serde::Serialize;
 use std::cell::RefCell;
 use std::fmt::Display;
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -172,6 +173,12 @@ fn apply_color(choice: ColorChoice) {
 // ============================================================================
 // JSON events
 // ============================================================================
+
+/// `path` as an event holds it: JSON is text, so what is not Unicode in a file's name is `U+FFFD`
+/// there. `json!` of the path itself panics on such a name.
+pub(crate) fn path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
 
 /// Emit one NDJSON event on stdout. A no-op in human mode.
 ///

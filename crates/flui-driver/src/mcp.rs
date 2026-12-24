@@ -12,13 +12,19 @@
 //!   it. A call that only reads goes over an observer's connection. One that broke is replaced at
 //!   the next call, and the next result says so.
 //! - **Traces.** Where the [`Grant`] asks for them, every call is made over one connection, and a
-//!   trace of each connection is kept: `flui_driver::trace::codegen` writes a test from it.
+//!   trace of each connection is kept: `flui_driver::trace::codegen` writes a test from it. A trace is
+//!   one line of steps, so a wait then holds up the calls after it as every other call does.
 //! - **Revisions.** A request that names 2026-07-28 in its `_meta` is served by it, and an
 //!   `initialize` selects one of the revisions before it. The tools and their results are the
 //!   same in both.
-//! - **One call at a time**, in the order they came, on a thread of its own: every other request is
-//!   answered while a call is made. A call the client cancels is not answered. Before its turn it is
-//!   never made, and after it is [withdrawn](Interrupt), so the next one is made within a moment.
+//! - **Calls in their order**, each once the one before it was answered, on a thread of their own: every
+//!   other request is answered while a call is made. A call the client cancels is not answered. Before
+//!   its turn it is never made, and after it is [withdrawn](Interrupt), so the next one is made within a
+//!   moment.
+//! - **A wait holds up no other call.** `wait_until` and its like are made in their turn too, over a
+//!   connection of their own, and the calls after one are made while it waits.
+//! - **A long call says that it goes on**, every two seconds, to a client that gave it a
+//!   `progressToken`.
 //! - **The end.** Once the client closes the input, the calls it asked for are answered while each
 //!   answer comes, and is read, within `ENDING`, and then what is left of them is withdrawn, the
 //!   traces end, and the server with them. A process that is told to end, or whose client reads no
@@ -38,10 +44,11 @@ mod session;
 mod streams;
 mod tool;
 mod traces;
+mod turns;
+mod waits;
 
 pub use grant::{Grant, IDLE_TIMEOUT, groups};
 
-use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -57,16 +64,14 @@ use crate::rows::schema::Shape;
 use crate::trace::{TraceOptions, TraceSummary};
 use crate::{Endpoint, Interrupt};
 use budget::Budget;
-use calls::{Call, Calls, Made, receive};
+use calls::{Call, Calls, CameTo, Made, receive};
 use message::{Era, Message, Refusal, Request, code};
 use session::News;
 use streams::{Input, Output};
+use turns::{CALLS_WAITING, Caller, Turns};
 
 /// How many events wait for the server before what sends them does.
 const EVENTS_WAITING: usize = 64;
-
-/// How many calls wait for their turn. One more is refused, so the server goes on reading.
-const CALLS_WAITING: usize = 64;
 
 /// How long each answer is still waited for after the client closed the input, for one whose lines
 /// come from a pipe. A client that went without a word holds its seat in the app no longer, and one
@@ -150,15 +155,14 @@ pub fn serve(
             listed: grant.listed(),
             traces: grant.traces.clone(),
         },
-        under_way: UnderWay::Nothing,
-        waiting: VecDeque::new(),
+        turns: Turns::default(),
         news: News::default(),
         left: None,
     };
     let mut end = Ok(());
     while !server.is_done() {
         server.go_on();
-        match receive(&events, server.left.map(Left::until)) {
+        match receive(&events, server.until()) {
             Ok(event) => {
                 if let Err(error) = server.take(event) {
                     // The client's end of the streams is gone, and the client with it.
@@ -166,8 +170,19 @@ pub fn serve(
                     server.leave();
                 }
             }
-            Err(RecvTimeoutError::Timeout) if !server.is_leaving() => server.leave(),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) if server.is_overdue() => {
+                if server.is_leaving() {
+                    break;
+                }
+                server.leave();
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if let Err(error) = server.say_what_goes_on() {
+                    end = Err(error);
+                    server.leave();
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     end
@@ -200,7 +215,11 @@ enum Event {
     Stopped,
     /// The client took a line, or its end of the output is gone.
     Written(io::Result<()>),
-    /// The call under way came to this.
+    /// What happened to the connections before the call that is made now.
+    News(News),
+    /// The app is being asked for the wait of this ticket, which holds up no call from here on.
+    Asked(u64),
+    /// A call ended.
     Made(Made),
     /// The thread that makes the calls is gone. Unless none was to come, it panicked.
     CallsEnded,
@@ -220,32 +239,14 @@ fn hear_of(stop: Interrupt, events: SyncSender<Event>) -> io::Result<()> {
     Ok(())
 }
 
-/// Who asked for a call.
-#[derive(Debug)]
-struct Caller {
-    id: Value,
-    era: Era,
-}
-
-/// The call being made.
-#[derive(Debug)]
-enum UnderWay {
-    Nothing,
-    /// Asked for by this caller, who may withdraw it.
-    For(Caller, Interrupt),
-    /// Withdrawn, and at its end within a moment.
-    ForNobody,
-}
-
 /// The server's side of one client.
 struct Server {
     input: Input,
     output: Output,
     calls: Calls,
     tools: Tools,
-    under_way: UnderWay,
-    /// The calls that wait for their turn, the next first.
-    waiting: VecDeque<(Caller, Call)>,
+    /// The calls it is to be answered.
+    turns: Turns,
     /// What happened to the connections, while no result that was sent has said so.
     news: News,
     /// Once the client left, or the process was told to end.
@@ -266,24 +267,57 @@ impl Server {
     /// Does what is next: makes the next call, reads the next message, or ends the calls. A client that
     /// does not read has one answer waiting at most when a call is made for it.
     fn go_on(&mut self) {
-        if matches!(self.under_way, UnderWay::Nothing) {
-            if self.output.unwritten() <= 1
-                && let Some((caller, call)) = self.waiting.pop_front()
-            {
-                self.under_way = UnderWay::For(caller, call.interrupt.clone());
-                self.calls.make(call);
-            } else if self.left.is_some() && self.waiting.is_empty() {
-                self.calls.close();
-            }
+        if self.output.unwritten() <= 1
+            && let Some(turn) = self.turns.next()
+        {
+            self.calls.make(turn);
+        }
+        if self.left.is_some() && self.turns.is_empty() {
+            self.calls.close();
         }
         self.input.read_on(&self.output);
     }
 
+    /// Until when it waits for an event.
+    fn until(&self) -> Option<Instant> {
+        let left = self.left.map(Left::until);
+        left.into_iter().chain(self.to_be_said_at()).min()
+    }
+
+    /// Whether a client that left is waited for no longer.
+    fn is_overdue(&self) -> bool {
+        self.left.is_some_and(|left| Instant::now() >= left.until())
+    }
+
+    /// When the client is next to hear of a call that takes long: only once it read what it was sent,
+    /// and never once it left, since a line it takes is what the server waits for then.
+    fn to_be_said_at(&self) -> Option<Instant> {
+        let is_heard = self.left.is_none() && self.output.unwritten() == 0;
+        is_heard.then(|| self.turns.to_be_said_at())?
+    }
+
+    /// Tells the client of each call that takes long that it goes on.
+    fn say_what_goes_on(&mut self) -> io::Result<()> {
+        if self.to_be_said_at().is_none() {
+            return Ok(());
+        }
+        let said = self.turns.say(Instant::now());
+        said.iter().try_for_each(|line| self.output.send(line))
+    }
+
     fn take(&mut self, event: Event) -> io::Result<()> {
         match event {
+            Event::News(news) => {
+                self.news.add(news);
+                Ok(())
+            }
+            Event::Asked(ticket) => {
+                self.turns.stands_apart(ticket);
+                Ok(())
+            }
             Event::Made(made) => {
                 self.renew();
-                self.answer_call(made)
+                self.end(made)
             }
             Event::CallsEnded => {
                 self.calls.end();
@@ -322,7 +356,7 @@ impl Server {
     fn hear(&mut self, message: Message) -> io::Result<()> {
         let request = match message {
             Message::Cancelled(id) => {
-                self.cancel(&id);
+                self.turns.withdraw(&id);
                 return Ok(());
             }
             Message::Malformed(id, refusal) => {
@@ -336,12 +370,13 @@ impl Server {
         };
         let outcome = if request.method == "tools/call" {
             match self.tools.call(&request.params) {
-                Ok(call) if self.waiting.len() < CALLS_WAITING => {
-                    let id = request.id;
-                    self.waiting.push_back((Caller { id, era }, call));
-                    return Ok(());
+                Ok(call) => {
+                    let caller = Caller::of(&request, era);
+                    match self.turns.ask(caller, call) {
+                        Ok(()) => return Ok(()),
+                        Err(call) => Ok(too_many(&call)),
+                    }
                 }
-                Ok(call) => Ok(too_many(&call)),
                 Err(NoCall::Refused(result)) => Ok(result),
                 Err(NoCall::Malformed(refusal)) => Err(refusal),
             }
@@ -352,40 +387,29 @@ impl Server {
             .send(&message::answer(&request.id, era, outcome))
     }
 
-    /// Lets the call of request `id` go: one whose turn has not come is never made. What was
-    /// answered already is no longer here.
-    fn cancel(&mut self, id: &Value) {
-        self.waiting.retain(|(caller, _)| caller.id != *id);
-        if let UnderWay::For(caller, interrupt) = &self.under_way
-            && caller.id == *id
-        {
-            interrupt.raise();
-            self.under_way = UnderWay::ForNobody;
-        }
-    }
-
     /// Lets every call go, and what the thread of the calls does between two: nobody waits for them.
     fn leave(&mut self) {
-        self.waiting.clear();
-        if let UnderWay::For(_, interrupt) = &self.under_way {
-            interrupt.raise();
-            self.under_way = UnderWay::ForNobody;
-        }
+        self.turns.withdraw_all();
         self.calls.leave();
         self.left = Some(Left::Withdrawn(Instant::now() + LEAVING));
     }
 
-    /// Answers the call under way with what it came to.
-    fn answer_call(&mut self, made: Made) -> io::Result<()> {
-        let Made { mut result, news } = made;
-        self.news.add(news);
-        let answered = std::mem::replace(&mut self.under_way, UnderWay::Nothing);
-        let UnderWay::For(Caller { id, era }, _) = answered else {
+    /// Ends a call: answers whoever still waits for it, or has it made anew.
+    fn end(&mut self, Made { ticket, came_to }: Made) -> io::Result<()> {
+        let Some(caller) = self.turns.ended(ticket) else {
             return Ok(());
+        };
+        let mut result = match came_to {
+            CameTo::Result(result) => result,
+            CameTo::Again(call) => {
+                self.turns.ask_again(caller, call);
+                return Ok(());
+            }
         };
         let news = std::mem::take(&mut self.news);
         result::say(&mut result, news, self.tools.lists("session.holds"));
-        self.output.send(&message::answer(&id, era, Ok(result)))
+        self.output
+            .send(&message::answer(&caller.id, caller.era, Ok(result)))
     }
 }
 
@@ -486,6 +510,9 @@ impl Tools {
                 arguments,
                 budget,
                 interrupt: Interrupt::new(),
+                // A trace is one line of steps, each made after the one before it.
+                only_waits: row.only_waits() && self.traces.is_none(),
+                goes_again: true,
             }),
             Err(why) => {
                 let error = ErrorObject::new(ErrorCode::InvalidArgument, why);
