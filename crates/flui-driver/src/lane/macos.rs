@@ -253,6 +253,8 @@ mod lane {
             if self.target != Some(target) {
                 let began = Instant::now();
                 let rest = || {
+                    // No guard listens yet: it is armed for the events, after the window is located.
+                    undisturbed(safety::LANE, None)?;
                     std::thread::sleep(MOMENT);
                     Ok(began.elapsed())
                 };
