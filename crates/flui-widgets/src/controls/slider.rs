@@ -4,8 +4,8 @@ use crate::support::{command_modifiers, retirement::Terminal};
 use crate::{
     CustomPaint, Directionality, DragSlot, Focus, GestureDetector, LayoutBuilder, Semantics,
 };
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::{
     events::{Key, KeyState, NamedKey},
@@ -35,6 +35,8 @@ pub struct Slider {
     direction: Option<TextDirection>,
     identifier: Option<Arc<str>>,
     on_changed: Terminal<Option<ValueCallback<f64>>>,
+    #[view(site)]
+    site: CreationSite,
 }
 impl Clone for Slider {
     fn clone(&self) -> Self {
@@ -44,6 +46,7 @@ impl Clone for Slider {
             direction: self.direction,
             identifier: self.identifier.clone(),
             on_changed,
+            site: self.site,
         }
     }
 }
@@ -54,18 +57,20 @@ impl std::fmt::Debug for Slider {
             .field("direction", &self.direction)
             .field("identifier", &self.identifier)
             .field("enabled", &self.on_changed.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 impl Slider {
     /// Creates a disabled slider. Its immutable range validates value, bounds and step.
     #[must_use]
+    #[track_caller]
     pub fn new(range: NumericRange) -> Self {
         Self {
             range,
             direction: None,
             identifier: None,
             on_changed: Terminal::new(None),
+            site: CreationSite::here(),
         }
     }
     /// Receives proposals inside the event's write context, without committing them.

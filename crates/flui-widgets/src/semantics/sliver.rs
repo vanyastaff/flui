@@ -20,32 +20,28 @@ pub struct SliverSemantics {
 }
 
 impl Default for SliverSemantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(SemanticsConfiguration::default(), CreationSite::here())
+        Self::from_configuration(SemanticsConfiguration::default())
     }
 }
 
 impl SliverSemantics {
-    fn at(configuration: SemanticsConfiguration, site: CreationSite) -> Self {
-        Self {
-            configuration,
-            exclude_descendants: false,
-            child: Child::empty(),
-            site,
-        }
-    }
-
     /// Creates an empty sliver annotation.
     #[track_caller]
     pub fn new() -> Self {
-        Self::at(SemanticsConfiguration::default(), CreationSite::here())
+        Self::from_configuration(SemanticsConfiguration::default())
     }
 
     /// Creates an annotation from a complete configuration.
     #[track_caller]
     pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
-        Self::at(configuration, CreationSite::here())
+        Self {
+            configuration,
+            exclude_descendants: false,
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
     /// Supplies the accessible label.
     #[must_use]

@@ -1,6 +1,7 @@
 //! [`SliverIgnorePointer`] — a sliver that makes its subtree invisible to
 //! pointer events.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderSliverIgnorePointer;
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
@@ -20,6 +21,7 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 pub struct SliverIgnorePointer {
     ignoring: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl SliverIgnorePointer {
@@ -27,10 +29,12 @@ impl SliverIgnorePointer {
     ///
     /// When `ignoring = true` all pointer events pass through this sliver.
     /// When `ignoring = false` the child receives events normally.
+    #[track_caller]
     pub fn new(ignoring: bool) -> Self {
         Self {
             ignoring,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -66,4 +70,4 @@ impl RenderView for SliverIgnorePointer {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverIgnorePointer);
+impl_render_view!(SliverIgnorePointer, site = site);

@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Point, Size};
 use flui_foundation::panic::commit;
-use flui_foundation::{Listenable, Subscription};
+use flui_foundation::{CreationSite, Listenable, Subscription};
 use flui_layer::LayerLink;
 use flui_rendering::pipeline::{LeaderGeometry, LeaderWatch};
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
@@ -104,6 +104,8 @@ impl ObservedGeometry {
 pub struct GeometryObserver {
     on_change: ValueCallback<ObservedGeometry>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl GeometryObserver {
@@ -119,6 +121,7 @@ impl GeometryObserver {
         Self {
             on_change: value_callback(on_change),
             child: Child::some(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 }

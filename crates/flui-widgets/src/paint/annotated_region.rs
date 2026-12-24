@@ -3,6 +3,7 @@
 
 use std::{fmt, sync::Arc};
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderAnnotatedRegion;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, IntoView, RenderView};
@@ -20,14 +21,17 @@ use flui_view::{Child, IntoView, RenderView};
 pub struct AnnotatedRegion<T> {
     value: Arc<T>,
     child: Child,
+    site: CreationSite,
 }
 
 impl<T> AnnotatedRegion<T> {
     /// Annotates `child`'s box with `value`.
+    #[track_caller]
     pub fn new(value: T, child: impl IntoView) -> Self {
         Self {
             value: Arc::new(value),
             child: Child::some(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 }
@@ -37,6 +41,7 @@ impl<T> Clone for AnnotatedRegion<T> {
         Self {
             value: Arc::clone(&self.value),
             child: self.child.clone(),
+            site: self.site,
         }
     }
 }
@@ -85,5 +90,9 @@ where
 
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::render_variable(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }

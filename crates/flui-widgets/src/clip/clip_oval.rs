@@ -20,26 +20,22 @@ pub struct ClipOval {
 }
 
 impl Default for ClipOval {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipOval {
-    fn at(site: CreationSite) -> Self {
+    /// Create an oval clip with the default `AntiAlias` behavior.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             clip_behavior: Clip::AntiAlias,
             clip_shape: None,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Create an oval clip with the default `AntiAlias` behavior.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// Set the clip behavior (anti-aliasing / save-layer policy).

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use flui_sdk::animation::MotionPolicy;
-use flui_sdk::foundation::ChangeNotifier;
+use flui_sdk::foundation::{ChangeNotifier, CreationSite};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, EventContext};
@@ -88,16 +88,20 @@ use crate::tab_controller::{
 pub struct TabBarView {
     children: Vec<BoxedView>,
     controller: Option<TabController>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl TabBarView {
     /// A `TabBarView` over `children` — one child per tab, resolved against
     /// an explicit or ambient [`TabController`] (see [`controller`](Self::controller)).
     #[must_use]
+    #[track_caller]
     pub fn new(children: Vec<BoxedView>) -> Self {
         Self {
             children,
             controller: None,
+            site: CreationSite::here(),
         }
     }
 

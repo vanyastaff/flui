@@ -6,9 +6,9 @@ use std::{any::Any, any::TypeId, rc::Rc};
 
 use smallvec::SmallVec;
 
-use flui_foundation::ViewKey;
 use flui_foundation::geometry::Axis;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{CreationSite, ViewKey};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::pointer::{EventPropagation, PanZoomDispatch, SmartZoomDispatch};
 use flui_interaction::{
@@ -285,6 +285,8 @@ pub struct RawGestureDetector {
     smart_zoom_claim: Option<SmartZoomClaim>,
     admission: Option<ContactAdmission>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// The arbitrated native pan-zoom handler a detector registers beside its
@@ -296,6 +298,7 @@ type PanZoomClaim = Rc<dyn Fn(PanZoomDispatch<'_>) -> EventPropagation>;
 type SmartZoomClaim = Rc<dyn Fn(SmartZoomDispatch, &WriterSource) -> EventPropagation>;
 
 impl Default for RawGestureDetector {
+    #[track_caller]
     fn default() -> Self {
         Self {
             factories: Vec::new(),
@@ -305,6 +308,7 @@ impl Default for RawGestureDetector {
             smart_zoom_claim: None,
             admission: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -321,6 +325,7 @@ impl std::fmt::Debug for RawGestureDetector {
 impl RawGestureDetector {
     /// A detector with no recognizers.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }

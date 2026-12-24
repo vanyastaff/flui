@@ -5,7 +5,7 @@ use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::{Animation, ProxyAnimation};
-use flui_foundation::TextDirection;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::TransformMotion;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -22,14 +22,18 @@ use super::transform_view::AnimatedTransformView;
 pub struct RotationTransition {
     turns: std::rc::Rc<dyn Animation<f64>>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl RotationTransition {
     /// A rotation driven by `turns` (1.0 = a full revolution), with no child yet.
+    #[track_caller]
     pub fn new(turns: std::rc::Rc<dyn Animation<f64>>) -> Self {
         Self {
             turns,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

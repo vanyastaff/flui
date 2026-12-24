@@ -12,6 +12,7 @@
 //! | [`SliverFillRemainingWithScrollable`] | `RenderSliverFillRemainingWithScrollable` | self-contained scroller |
 //! | [`SliverFillRemainingAndOverscroll`]  | `RenderSliverFillRemainingAndOverscroll`  | non-scrollable box, also fills overscroll |
 
+use flui_foundation::CreationSite;
 use flui_objects::{
     RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
     RenderSliverFillRemainingWithScrollable,
@@ -36,15 +37,27 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 ///
 /// [`SingleChildScrollView`]: crate::SingleChildScrollView
 /// [`ListView`]: crate::ListView
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SliverFillRemaining {
     child: Child,
+    site: CreationSite,
+}
+
+impl Default for SliverFillRemaining {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SliverFillRemaining {
     /// Create a fill-remaining sliver with no child yet.
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the box child to fill remaining viewport space.
@@ -78,7 +91,7 @@ impl RenderView for SliverFillRemaining {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverFillRemaining);
+impl_render_view!(SliverFillRemaining, site = site);
 
 // ============================================================================
 // SliverFillRemainingWithScrollable
@@ -94,15 +107,27 @@ impl_render_view!(SliverFillRemaining);
 ///
 /// [`SingleChildScrollView`]: crate::SingleChildScrollView
 /// [`ListView`]: crate::ListView
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SliverFillRemainingWithScrollable {
     child: Child,
+    site: CreationSite,
+}
+
+impl Default for SliverFillRemainingWithScrollable {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SliverFillRemainingWithScrollable {
     /// Create a fill-remaining-with-scrollable sliver with no child yet.
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the scrollable box child.
@@ -136,7 +161,7 @@ impl RenderView for SliverFillRemainingWithScrollable {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverFillRemainingWithScrollable);
+impl_render_view!(SliverFillRemainingWithScrollable, site = site);
 
 // ============================================================================
 // SliverFillRemainingAndOverscroll
@@ -148,15 +173,27 @@ impl_render_view!(SliverFillRemainingWithScrollable);
 ///
 /// Like [`SliverFillRemaining`] the child is a non-scrollable box; the
 /// difference is the extra overscroll extent it also fills.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SliverFillRemainingAndOverscroll {
     child: Child,
+    site: CreationSite,
+}
+
+impl Default for SliverFillRemainingAndOverscroll {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SliverFillRemainingAndOverscroll {
     /// Create an overscroll-aware fill-remaining sliver with no child yet.
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the box child to fill the remaining viewport space (plus overscroll).
@@ -190,4 +227,4 @@ impl RenderView for SliverFillRemainingAndOverscroll {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverFillRemainingAndOverscroll);
+impl_render_view!(SliverFillRemainingAndOverscroll, site = site);

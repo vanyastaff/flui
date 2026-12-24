@@ -1,6 +1,7 @@
 //! [`DecoratedSliver`]: paints a [`BoxDecoration`] behind or in front of a sliver, over
 //! everything the sliver can paint.
 
+use flui_foundation::CreationSite;
 use flui_objects::{DecorationPosition, RenderDecoratedSliver};
 use flui_painting::styling::BoxDecoration;
 use flui_rendering::RenderUpdateImpact;
@@ -22,15 +23,18 @@ pub struct DecoratedSliver {
     decoration: BoxDecoration,
     position: DecorationPosition,
     child: Child,
+    site: CreationSite,
 }
 
 impl DecoratedSliver {
     /// Paints `decoration` behind the sliver [`child`](Self::child).
+    #[track_caller]
     pub fn new(decoration: BoxDecoration) -> Self {
         Self {
             decoration,
             position: DecorationPosition::Background,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -71,4 +75,4 @@ impl RenderView for DecoratedSliver {
     flui_view::single_child_view_children!();
 }
 
-flui_view::impl_render_view!(DecoratedSliver);
+flui_view::impl_render_view!(DecoratedSliver, site = site);

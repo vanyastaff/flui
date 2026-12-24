@@ -1,5 +1,6 @@
 //! [`PlatformConvention`]: the platform whose conventions a subtree follows.
 
+use flui_foundation::CreationSite;
 use flui_platform::TargetPlatform;
 
 use crate::impl_inherited_view;
@@ -23,15 +24,18 @@ use crate::prelude::*;
 pub struct PlatformConvention {
     platform: TargetPlatform,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl PlatformConvention {
     /// Wrap `child` in a subtree that follows `platform`'s conventions.
     #[must_use]
+    #[track_caller]
     pub fn new(platform: TargetPlatform, child: impl IntoView) -> Self {
         Self {
             platform,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -70,4 +74,4 @@ impl InheritedView for PlatformConvention {
     }
 }
 
-impl_inherited_view!(PlatformConvention);
+impl_inherited_view!(PlatformConvention, site = site);

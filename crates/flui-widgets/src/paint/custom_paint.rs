@@ -26,28 +26,24 @@ pub struct CustomPaint {
 }
 
 impl Default for CustomPaint {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl CustomPaint {
-    fn at(site: CreationSite) -> Self {
+    /// Creates a `CustomPaint` with no painters, a zero preferred size, and
+    /// no child.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             painter: None,
             foreground_painter: None,
             size: Size::default(),
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Creates a `CustomPaint` with no painters, a zero preferred size, and
-    /// no child.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// Sets the painter that draws behind the child.

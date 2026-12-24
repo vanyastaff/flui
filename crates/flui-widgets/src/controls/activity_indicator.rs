@@ -9,8 +9,8 @@ use flui_animation::{
     Animatable, Animation, AnimationController, Cubic, DrivenController, Keyframes, Linear,
     RepeatMode,
 };
-use flui_foundation::Listenable;
 use flui_foundation::geometry::{Rect, Size};
+use flui_foundation::{CreationSite, Listenable};
 use flui_painting::{paint::Paint, paint::StrokeCap, styling::Color};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::SemanticsRole;
@@ -71,9 +71,12 @@ const DEFAULT_COLOR: Color = Color::rgb(38, 102, 192);
 pub struct ActivityIndicator {
     color: Color,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for ActivityIndicator {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -82,10 +85,12 @@ impl Default for ActivityIndicator {
 impl ActivityIndicator {
     /// An indicator in the default color, labelled "Loading".
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             color: DEFAULT_COLOR,
             label: "Loading".to_owned(),
+            site: CreationSite::here(),
         }
     }
 
@@ -123,6 +128,7 @@ pub struct ActivityArc {
 }
 
 impl Default for ActivityArc {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

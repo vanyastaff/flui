@@ -166,17 +166,7 @@ macro_rules! impl_stateful_render_view {
             None
         }
     };
-    ($ty:ty) => {
-        impl $crate::View for $ty {
-            $crate::__adopt_element!($crate::element::StatefulRenderElement<Self>);
-
-            fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
-                $crate::element::ElementKind::stateful_render(self)
-            }
-        }
-        $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
-    };
-    ($ty:ty, site = $field:ident $(, $compared:ident)?) => {
+    ($ty:ty $(, site = $field:ident $(, $compared:ident)?)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::StatefulRenderElement<Self>);
 
@@ -184,11 +174,17 @@ macro_rules! impl_stateful_render_view {
                 $crate::element::ElementKind::stateful_render(self)
             }
 
-            fn creation_site(&self) -> $crate::__private::CreationSite {
-                self.$field
+            fn declared_at(&self) -> $crate::__private::CreationSite {
+                $crate::__private::CreationSite::here()
             }
 
-            $($crate::impl_stateful_render_view!(@$compared);)?
+            $(
+                fn creation_site(&self) -> $crate::__private::CreationSite {
+                    self.$field
+                }
+
+                $($crate::impl_stateful_render_view!(@$compared);)?
+            )?
         }
         $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
     };

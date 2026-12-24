@@ -6,8 +6,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_animation::MotionPolicy;
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{CrossAxisAlignment, StackFit};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, WriterSource};
@@ -168,6 +168,8 @@ pub struct SwipeActions {
     full_leading: bool,
     full_trailing: bool,
     host: Host,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SwipeActions {
@@ -182,6 +184,7 @@ impl SwipeActions {
     ///
     /// [`SwipeActionsError::NoActions`] for no action on either edge;
     /// [`SwipeActionsError::Alternatives`] for an empty or repeated label.
+    #[track_caller]
     pub fn try_new(
         child: impl IntoView,
         leading: impl IntoIterator<Item = SwipeAction>,
@@ -224,6 +227,7 @@ impl SwipeActions {
             full_leading: false,
             full_trailing: false,
             host,
+            site: CreationSite::here(),
         })
     }
 

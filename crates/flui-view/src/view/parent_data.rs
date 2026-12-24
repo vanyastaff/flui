@@ -182,16 +182,29 @@ pub trait ParentDataView: Clone + 'static + Sized {
 ///     fn apply_parent_data(&self, data: &mut Self::ParentData) -> RenderUpdateImpact { ... }
 /// }
 /// impl_parent_data_view!(Positioned);
+///
+/// // A view with a `CreationSite` field reports it through `View::creation_site`:
+/// impl_parent_data_view!(Positioned, site = site);
 /// ```
 #[macro_export]
 macro_rules! impl_parent_data_view {
-    ($ty:ty) => {
+    ($ty:ty $(, site = $field:ident)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::ParentDataElement<Self>);
 
             fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
                 $crate::element::ElementKind::parent_data(self)
             }
+
+            fn declared_at(&self) -> $crate::__private::CreationSite {
+                $crate::__private::CreationSite::here()
+            }
+
+            $(
+                fn creation_site(&self) -> $crate::__private::CreationSite {
+                    self.$field
+                }
+            )?
         }
         $crate::__adopter_entry!($ty, $crate::element::ParentDataElement<$ty>);
     };

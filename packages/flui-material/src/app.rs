@@ -12,6 +12,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::styling::{Color, OpaqueColor};
 use flui_sdk::painting::typography::{FontWeight, TextFill, TextStyle};
 use flui_sdk::platform::{Brightness, Locale};
@@ -205,6 +206,8 @@ pub struct MaterialApp {
     locale: Option<Locale>,
     supported_locales: Vec<Locale>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for MaterialApp {
@@ -219,6 +222,7 @@ impl fmt::Debug for MaterialApp {
 }
 
 impl MaterialApp {
+    #[track_caller]
     fn bare() -> Self {
         Self {
             routing: Routing::Builder,
@@ -231,6 +235,7 @@ impl MaterialApp {
             locale: None,
             supported_locales: vec![Locale::en_us()],
             localizations_delegates: Vec::new(),
+            site: CreationSite::here(),
         }
     }
 
@@ -238,6 +243,7 @@ impl MaterialApp {
     /// with no URL, on which popups open — see `WidgetsApp::new` for the
     /// seeding contract.
     #[must_use]
+    #[track_caller]
     pub fn new(home: impl IntoView) -> Self {
         Self {
             routing: Routing::Home(home.into_view().boxed()),
@@ -271,6 +277,7 @@ impl MaterialApp {
     /// # let _ = app;
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn router<R: Routable>(router: Router<R>) -> Self {
         Self {
             routing: Routing::Router(Box::new(WidgetsApp::router(router))),
@@ -282,6 +289,7 @@ impl MaterialApp {
     /// supplies the whole subtree — see `WidgetsApp::with_builder`. The
     /// Material bands ([`Theme`](crate::Theme), [`ScaffoldMessenger`]) still wrap it.
     #[must_use]
+    #[track_caller]
     pub fn with_builder(
         builder: impl Fn(&dyn BuildContext, Option<BoxedView>) -> BoxedView + 'static,
     ) -> Self {

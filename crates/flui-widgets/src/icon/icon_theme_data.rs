@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use flui_foundation::CreationSite;
 use flui_painting::styling::{Color, Shadow};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
@@ -199,16 +200,19 @@ pub struct IconTheme {
     data: IconThemeData,
     /// The single child subtree this node wraps.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl IconTheme {
     /// Wrap `child` in an `IconTheme` that provides `data` to all
     /// descendants.
     #[must_use]
+    #[track_caller]
     pub fn new(data: IconThemeData, child: impl IntoView) -> Self {
         Self {
             data,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -257,4 +261,4 @@ impl InheritedView for IconTheme {
     }
 }
 
-impl_inherited_view!(IconTheme);
+impl_inherited_view!(IconTheme, site = site);

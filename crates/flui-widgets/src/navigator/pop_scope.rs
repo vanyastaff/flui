@@ -20,6 +20,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_view::element::ElementKind;
 use flui_view::handler::value_callback;
 use flui_view::impl_inherited_view;
@@ -184,6 +185,7 @@ pub struct PopScope {
     child: crate::navigator::lifecycle::Terminal<BoxedView>,
     can_pop: bool,
     on_pop_invoked: Option<PopInvokedCallback>,
+    site: CreationSite,
 }
 
 impl Clone for PopScope {
@@ -192,6 +194,7 @@ impl Clone for PopScope {
             child: crate::navigator::lifecycle::Terminal::new(self.child.clone()),
             can_pop: self.can_pop,
             on_pop_invoked: self.on_pop_invoked.clone(),
+            site: self.site,
         }
     }
 }
@@ -207,11 +210,13 @@ impl Drop for PopScope {
 impl PopScope {
     /// A scope that allows popping — `can_pop` defaults to `true`, so a bare
     /// `PopScope` only observes.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: crate::navigator::lifecycle::Terminal::new(BoxedView::new(child.into_view())),
             can_pop: true,
             on_pop_invoked: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -246,6 +251,10 @@ impl std::fmt::Debug for PopScope {
 impl View for PopScope {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

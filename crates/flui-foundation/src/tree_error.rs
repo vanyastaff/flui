@@ -50,12 +50,19 @@ impl fmt::Display for PathEntry {
 
 /// Where in a tree something happened: the path from the node up through its ancestors, capped at
 /// [`TREE_CONTEXT_DEPTH`] entries, and where the node was created.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TreeContext {
     path: Vec<PathEntry>,
     truncated: bool,
     site: CreationSite,
+}
+
+/// A context that says nothing.
+impl Default for TreeContext {
+    fn default() -> Self {
+        Self::new([], CreationSite::unknown())
+    }
 }
 
 impl TreeContext {

@@ -65,7 +65,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::BuildPhase;
+use flui_foundation::{BuildPhase, CreationSite};
 use flui_painting::typography::TextStyle;
 use flui_platform::Locale;
 use flui_view::BoxedView;
@@ -131,6 +131,8 @@ pub struct WidgetsApp {
     supported_locales: Vec<Locale>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
     text_style: Option<TextStyle>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for WidgetsApp {
@@ -153,6 +155,7 @@ impl WidgetsApp {
     /// named `/`. An app with more than one page roots itself in a
     /// [`Router`] with [`router`](Self::router).
     #[must_use]
+    #[track_caller]
     pub fn new(home: impl IntoView) -> Self {
         Self::shell(Some(home.into_view().boxed()), None, None)
     }
@@ -160,6 +163,7 @@ impl WidgetsApp {
     /// An app shell with no routing: `builder` receives `None` and supplies
     /// the whole subtree.
     #[must_use]
+    #[track_caller]
     pub fn with_builder(
         builder: impl Fn(&dyn BuildContext, Option<BoxedView>) -> BoxedView + 'static,
     ) -> Self {
@@ -191,10 +195,12 @@ impl WidgetsApp {
     /// # let _ = app;
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn router<R: Routable>(router: Router<R>) -> Self {
         Self::shell(None, Some(router.boxed()), None)
     }
 
+    #[track_caller]
     fn shell(
         home: Option<BoxedView>,
         router: Option<BoxedView>,
@@ -208,6 +214,7 @@ impl WidgetsApp {
             supported_locales: vec![Locale::en_us()],
             localizations_delegates: Vec::new(),
             text_style: None,
+            site: CreationSite::here(),
         }
     }
 

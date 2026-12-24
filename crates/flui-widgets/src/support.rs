@@ -49,18 +49,6 @@ pub(crate) fn has_any_command_modifier(modifiers: Modifiers) -> bool {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __generic_render_view_element {
-    ($ty:ident) => {
-        impl<C> ::flui_view::View for $ty<C>
-        where
-            C: ::flui_view::ViewSeq + ::core::clone::Clone + 'static,
-        {
-            ::flui_view::__adopt_element!(::flui_view::element::RenderElement<Self>);
-
-            fn create_element(self: std::rc::Rc<Self>) -> ::flui_view::element::ElementKind {
-                ::flui_view::element::ElementKind::render_variable(self)
-            }
-        }
-    };
     ($ty:ident, site = $field:ident) => {
         impl<C> ::flui_view::View for $ty<C>
         where
@@ -74,6 +62,10 @@ macro_rules! __generic_render_view_element {
 
             fn creation_site(&self) -> ::flui_foundation::CreationSite {
                 self.$field
+            }
+
+            fn declared_at(&self) -> ::flui_foundation::CreationSite {
+                ::flui_foundation::CreationSite::here()
             }
         }
     };

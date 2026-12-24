@@ -34,9 +34,9 @@ use std::time::Duration;
 use flui_animation::{
     Animation, AnimationController, DrivenController, Interval, MotionPolicy, Vsync, curves,
 };
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, Offset, Rect, Size};
 use flui_foundation::{ChangeNotifier, Listenable, Subscription};
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::events::{PointerEvent, PointerEventExt as _};
 use flui_interaction::pointer::EventPropagation;
 use flui_interaction::pointer::HitTestBehavior;
@@ -158,6 +158,8 @@ pub struct Scrollbar {
     child: BoxedView,
     followed: Option<ObservedScroll>,
     knobs: Knobs,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for Scrollbar {
@@ -182,11 +184,13 @@ impl Scrollbar {
 
     /// A bar over the scroll view in `child`.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: BoxedView::new(child.into_view()),
             followed: None,
             knobs: Knobs::default(),
+            site: CreationSite::here(),
         }
     }
 
@@ -194,6 +198,7 @@ impl Scrollbar {
     /// form a [`ScrollBehavior::build_scrollbar`](super::ScrollBehavior::build_scrollbar)
     /// returns.
     #[must_use]
+    #[track_caller]
     pub fn for_scrollable(details: &ScrollableDetails, child: impl IntoView) -> Self {
         Self::new(child).controller(details.controller().clone(), details.axis_direction())
     }

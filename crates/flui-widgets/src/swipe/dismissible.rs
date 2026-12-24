@@ -31,8 +31,8 @@ use flui_animation::{
     Animation, AnimationController, DrivenController, MotionPolicy, Vsync, VsyncUpdate, curves,
 };
 use flui_animation::{Curve, Interval};
-use flui_foundation::Listenable;
 use flui_foundation::geometry::{Axis, Size};
+use flui_foundation::{CreationSite, Listenable};
 use flui_objects::StackFit;
 use flui_painting::paint::Clip;
 use flui_scheduler::PostFrameHandle;
@@ -260,6 +260,8 @@ pub struct Dismissible {
     resize_duration: Option<Duration>,
     dismiss_thresholds: DismissThresholds,
     alternatives: GestureAlternatives,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Dismissible {
@@ -271,6 +273,7 @@ impl Dismissible {
     /// custom action, the command's keys while the row has focus, and the
     /// visible control or context menu (ADR-0216). Those reach the same model
     /// effect with no slide and no collapse.
+    #[track_caller]
     pub fn new(alternatives: GestureAlternatives, child: impl IntoView) -> Self {
         Self {
             alternatives,
@@ -283,6 +286,7 @@ impl Dismissible {
             direction: DismissDirection::Horizontal,
             resize_duration: Some(Duration::from_millis(300)),
             dismiss_thresholds: DismissThresholds::default(),
+            site: CreationSite::here(),
         }
     }
 

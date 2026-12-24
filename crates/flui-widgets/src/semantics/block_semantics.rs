@@ -1,5 +1,6 @@
 //! `BlockSemantics`: hides the semantics of what was painted before its child.
 
+use flui_foundation::CreationSite;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
@@ -23,9 +24,12 @@ use super::Semantics;
 pub struct BlockSemantics {
     blocking: bool,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for BlockSemantics {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -34,10 +38,12 @@ impl Default for BlockSemantics {
 impl BlockSemantics {
     /// A barrier that blocks: `blocking` defaults to `true`.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             blocking: true,
             child: None,
+            site: CreationSite::here(),
         }
     }
 

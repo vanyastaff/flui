@@ -6,8 +6,8 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 
 use flui_animation::{Animation, AnimationController, DrivenController, MotionPolicy, Simulation};
-use flui_foundation::Listenable;
 use flui_foundation::geometry::Point;
+use flui_foundation::{CreationSite, Listenable};
 use flui_painting::paint::BlendMode;
 use flui_view::prelude::*;
 
@@ -49,6 +49,8 @@ pub struct ParticleEmitter {
     config: ParticleConfig,
     controller: Option<ParticleController>,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for ParticleEmitter {
@@ -57,18 +59,20 @@ impl fmt::Debug for ParticleEmitter {
             .field("config", &self.config)
             .field("has_controller", &self.controller.is_some())
             .field("has_child", &self.child.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl ParticleEmitter {
     /// An emitter of `config`'s particles.
     #[must_use]
+    #[track_caller]
     pub fn new(config: ParticleConfig) -> Self {
         Self {
             config,
             controller: None,
             child: None,
+            site: CreationSite::here(),
         }
     }
 

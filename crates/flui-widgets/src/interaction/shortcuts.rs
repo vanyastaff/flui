@@ -25,6 +25,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{
@@ -343,14 +344,17 @@ fn trigger_matches(trigger: &Key, pressed: &Key) -> bool {
 pub struct CallbackShortcuts {
     bindings: Vec<(SingleActivator, ShortcutCallback)>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl CallbackShortcuts {
     /// A shortcut boundary around `child` with no bindings yet.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             bindings: Vec::new(),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -387,6 +391,10 @@ impl std::fmt::Debug for CallbackShortcuts {
 impl View for CallbackShortcuts {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateless(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -445,16 +453,20 @@ pub struct Shortcuts {
     /// Bindings resolved by the focused widget's convention, and the
     /// platform they follow where the focused node records none.
     by_convention: Option<(Rc<ConventionBindings>, TargetPlatform)>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Shortcuts {
     /// A shortcut boundary around `child` with no bindings yet.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             bindings: Vec::new(),
             child: BoxedView::new(child.into_view()),
             focus_node: None,
             by_convention: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -635,14 +647,18 @@ impl ViewState<Shortcuts> for ShortcutsState {
 #[derive(Clone, Debug, StatefulView)]
 pub struct DefaultFocusTraversal {
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl DefaultFocusTraversal {
     /// Wrap `child` in the standard traversal shortcuts and actions.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }

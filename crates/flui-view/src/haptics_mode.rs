@@ -1,5 +1,7 @@
 //! [`HapticsMode`]: switch haptics off for a subtree (ADR-0210 §10).
 
+use flui_foundation::CreationSite;
+
 use crate::context::{BuildContext, BuildContextExt};
 use crate::element::ElementKind;
 use crate::view::{BoxedView, InheritedView, IntoView, StatelessView, View};
@@ -25,6 +27,7 @@ use crate::view::{BoxedView, InheritedView, IntoView, StatelessView, View};
 pub struct HapticsMode {
     child: BoxedView,
     enabled: bool,
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for HapticsMode {
@@ -37,10 +40,12 @@ impl std::fmt::Debug for HapticsMode {
 
 impl HapticsMode {
     /// A haptics switch around `child`, on by default.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: BoxedView::new(child.into_view()),
             enabled: true,
+            site: CreationSite::here(),
         }
     }
 
@@ -71,6 +76,10 @@ impl StatelessView for HapticsMode {
 impl View for HapticsMode {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateless(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

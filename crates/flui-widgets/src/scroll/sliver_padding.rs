@@ -1,5 +1,6 @@
 //! [`SliverPadding`] — insets a sliver child within a scroll viewport.
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::RenderSliverPadding;
 use flui_rendering::protocol::SliverProtocol;
@@ -14,18 +15,22 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 pub struct SliverPadding {
     padding: EdgeInsets,
     child: Child,
+    site: CreationSite,
 }
 
 impl SliverPadding {
     /// Pad a sliver child by explicit [`EdgeInsets`].
+    #[track_caller]
     pub fn new(padding: EdgeInsets) -> Self {
         Self {
             padding,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
     /// Uniform padding on all four sides.
+    #[track_caller]
     pub fn all(value: f64) -> Self {
         Self::new(EdgeInsets::all(value))
     }
@@ -62,4 +67,4 @@ impl RenderView for SliverPadding {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverPadding);
+impl_render_view!(SliverPadding, site = site);

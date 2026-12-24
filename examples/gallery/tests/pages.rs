@@ -6,11 +6,14 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use flui::cupertino::CupertinoActivityIndicator;
+use flui::foundation::CreationSite;
 use flui::prelude::*;
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
-use flui::testing::scenario::{InspectLevel, TestError, TestWindow, Tester, WindowSpec, find};
+use flui::testing::scenario::{
+    InspectLevel, InspectValue, TestError, TestWindow, Tester, WindowSpec, find,
+};
 use flui::widgets::AnimatedOpacity;
 use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};
@@ -56,6 +59,42 @@ fn every_render_object_has_its_widget(t: &mut Tester) -> Result<(), String> {
             node.id,
             left.count()
         )),
+    }
+}
+
+/// Refuses a page with a widget it shows that does not name the line of the gallery it was made
+/// on: an inspector, a rebuild profile and an error then name its type alone, or a line of the
+/// library its constructor is written on. A name the page's tree holds no element of is a value
+/// or a widget its first frame does not build.
+fn every_widget_names_where_it_was_made(t: &mut Tester, page: &Page) -> Result<(), String> {
+    if !CreationSite::KEPT {
+        return Ok(());
+    }
+    let widgets = t
+        .try_inspect_widget_tree(InspectLevel::Debug)
+        .map_err(text)?;
+    let mut lost = BTreeSet::new();
+    for name in page.shows.names() {
+        let mut made_at = widgets
+            .nodes
+            .iter()
+            .filter(|node| node.kind.as_str() == *name)
+            .map(|node| {
+                let made_at = node.fields.iter().find(|field| field.name == "created_at");
+                match made_at.map(|field| &field.value) {
+                    Some(InspectValue::Str(at)) => at.replace('\\', "/"),
+                    _ => "nowhere".to_owned(),
+                }
+            })
+            .peekable();
+        if made_at.peek().is_some() && !made_at.any(|at| at.starts_with("examples/gallery/src/")) {
+            lost.insert(*name);
+        }
+    }
+    if lost.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("no line of the page is named by {lost:?}"))
     }
 }
 
@@ -187,6 +226,7 @@ fn open(page: &'static Page) -> Result<(), String> {
             t.try_expect(&find::text(story.name), exists())
                 .map_err(text)?;
         }
+        every_widget_names_where_it_was_made(&mut t, page)?;
         created_in_full(&mut t)?;
         check_stories(&mut t)
     })();

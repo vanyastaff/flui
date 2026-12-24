@@ -16,13 +16,13 @@ use flui_semantics::SemanticsConfiguration;
 use flui_view::{BoxedView, View};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, BackdropFilter, BackdropGroup,
-    ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColoredBox, Column, CustomPaint,
-    DecoratedBox, DefaultSelectionControls, EditableText, ExcludeSemantics, Flex, IconData,
-    IgnorePointer, Image, IndexedSemantics, MergeSemantics, Opacity, PhysicalModel, PhysicalShape,
-    RawTextField, RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer, Semantics,
-    SliverSemantics, Spacer, Text, TextEditingController, Texture, ToolbarItems, ToolbarPages,
-    Wrap,
+    AnimateExt, AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, BackdropFilter,
+    BackdropGroup, ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColoredBox, Column,
+    CustomPaint, DecoratedBox, DefaultSelectionControls, EditableText, Effects, ExcludeSemantics,
+    Flex, IconData, IgnorePointer, Image, IndexedSemantics, MergeSemantics, Opacity, PhysicalModel,
+    PhysicalShape, RawTextField, RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer,
+    Semantics, SliverSemantics, Spacer, Stack, Text, TextEditingController, Texture, ToolbarItems,
+    ToolbarPages, Wrap,
 };
 
 /// Where the widget says it was made, as `(file, line)`.
@@ -595,4 +595,30 @@ fn every_exclude_semantics_constructor_records_its_caller() {
         return;
     }
     assert_caller(line!(), &ExcludeSemantics::new());
+}
+
+/// The constructors that are not `new`: a trait's, one that makes another widget, and a method of
+/// the child.
+#[test]
+fn a_widget_made_by_another_constructor_records_its_caller() {
+    if !CreationSite::KEPT {
+        return;
+    }
+    assert_caller(line!(), &Container::default());
+    assert_caller(line!(), &Positioned::directional(SizedBox::shrink()));
+    assert_caller(line!(), &SizedBox::shrink().animate(Effects::new()));
+}
+
+/// A widget generic over its children says which line of the library its type is written on.
+#[test]
+fn a_generic_widget_says_where_its_type_is_written() {
+    let written = Stack::new(()).declared_at();
+    if CreationSite::KEPT {
+        assert!(
+            written
+                .file()
+                .is_some_and(|file| file.ends_with("stack.rs")),
+            "{written} is the line of the macro that makes `Stack` a view"
+        );
+    }
 }

@@ -18,9 +18,10 @@
 //! `#[view(...)]` fills the rest of `View` from the type itself: `inspect` on
 //! the type forwards `View::inspect` to its `Inspect`, `key` on a field makes
 //! that field the view's `View::key`, and `site` on a field returns that field
-//! from `View::creation_site`. A view skips the rebuild of an equal view, by its
-//! `PartialEq` where it has one (ADR-0412) and else field by field (ADR-0448),
-//! and `always_rebuild` on the type declines that.
+//! from `View::creation_site`. `View::declared_at` answers the line of the
+//! derive. A view skips the rebuild of an equal view, by its `PartialEq` where
+//! it has one (ADR-0412) and else field by field (ADR-0448), and
+//! `always_rebuild` on the type declines that.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -284,6 +285,13 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
             });
         }
     }
+
+    // Expanded here, `here` names the line of the derive: where the view's type is written.
+    methods.extend(quote! {
+        fn declared_at(&self) -> #runtime::__private::CreationSite {
+            #runtime::__private::CreationSite::here()
+        }
+    });
 
     // A view type with `PartialEq` skips the rebuild of an equal view by it (ADR-0412); one
     // without compares field by field (ADR-0448). Both lookups resolve at the derive's type:

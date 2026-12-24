@@ -33,26 +33,22 @@ pub struct RepaintBoundary {
 }
 
 impl Default for RepaintBoundary {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl RepaintBoundary {
-    fn at(site: CreationSite) -> Self {
+    /// Create a repaint boundary with no child yet.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             child: Child::empty(),
             salted_child_key: None,
             salts_child_key: false,
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Create a repaint boundary with no child yet.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// Set the isolated child.

@@ -1,6 +1,7 @@
 //! [`SliverResizingHeader`]: a pinned sliver header that shrinks from a
 //! maximum to a minimum extent measured from children.
 
+use flui_foundation::CreationSite;
 use flui_objects::{HeaderFrameRecord, HeaderPrototypes, RenderSliverResizingHeader};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
@@ -35,17 +36,20 @@ pub struct SliverResizingHeader {
     child: BoxedView,
     min_extent_prototype: Option<BoxedView>,
     max_extent_prototype: Option<BoxedView>,
+    site: CreationSite,
 }
 
 impl SliverResizingHeader {
     /// A resizing header over the box `child`, with no prototypes: its
     /// minimum is zero and its maximum the child's intrinsic extent.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
             min_extent_prototype: None,
             max_extent_prototype: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -76,6 +80,10 @@ impl std::fmt::Debug for SliverResizingHeader {
 impl View for SliverResizingHeader {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

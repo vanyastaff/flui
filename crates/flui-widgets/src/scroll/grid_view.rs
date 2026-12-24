@@ -4,6 +4,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_foundation::CreationSite;
 use flui_rendering::delegates::{
     SliverGridDelegate, SliverGridDelegateWithFixedCrossAxisCount,
     SliverGridDelegateWithMaxCrossAxisExtent,
@@ -80,6 +81,8 @@ pub struct GridView {
     /// Slides moved items into their new places (a reorderable list's
     /// rows); only the lazy variant honours it.
     placement: Option<flui_objects::Placement>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl GridView {
@@ -90,6 +93,7 @@ impl GridView {
     /// viewport-visible (plus cache margin) window is actually materialized
     /// — the same [`SliverGrid`] request strategy [`GridView::builder`] uses
     /// (ADR-0053).
+    #[track_caller]
     pub fn count(cross_axis_count: usize, children: impl ViewSeq) -> Self {
         let delegate = SliverGridDelegateWithFixedCrossAxisCount::new(cross_axis_count);
         Self {
@@ -104,6 +108,7 @@ impl GridView {
             focusable: false,
             empty_label: None,
             placement: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -115,6 +120,7 @@ impl GridView {
     /// cross-axis evenly. Only the viewport-visible (plus cache margin)
     /// window is actually materialized (ADR-0053), as for
     /// [`GridView::count`].
+    #[track_caller]
     pub fn extent(max_cross_axis_extent: f64, children: impl ViewSeq) -> Self {
         let delegate = SliverGridDelegateWithMaxCrossAxisExtent::new(max_cross_axis_extent);
         Self {
@@ -129,6 +135,7 @@ impl GridView {
             focusable: false,
             empty_label: None,
             placement: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -139,6 +146,7 @@ impl GridView {
     /// disposed.  The `builder` closure receives a logical index and returns
     /// the tile view, or `None` when the index is at or past the end of the
     /// data source.
+    #[track_caller]
     pub fn builder<F>(
         grid_delegate: impl SliverGridDelegate + 'static,
         item_count: usize,
@@ -159,6 +167,7 @@ impl GridView {
             focusable: false,
             empty_label: None,
             placement: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -268,7 +277,7 @@ impl fmt::Debug for GridView {
                     &self.children_in_boundaries.get().map(|c| c.len()),
                 );
         }
-        s.finish()
+        s.finish_non_exhaustive()
     }
 }
 

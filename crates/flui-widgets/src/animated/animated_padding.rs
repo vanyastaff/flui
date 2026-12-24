@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use flui_animation::{AnimatedValueView, Animation, MotionSpec};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -18,15 +19,19 @@ pub struct AnimatedPadding {
     padding: EdgeInsets,
     motion: MotionSpec,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedPadding {
     /// Animate these insets with a 200 ms ease-in-out transition.
+    #[track_caller]
     pub fn new(padding: EdgeInsets) -> Self {
         Self {
             padding,
             motion: MotionSpec::default(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

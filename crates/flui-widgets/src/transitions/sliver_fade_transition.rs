@@ -1,5 +1,6 @@
 //! An animation-driven fade over a sliver subtree.
 
+use flui_foundation::CreationSite;
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 
@@ -22,14 +23,18 @@ use super::proxy_slot::ProxySlot;
 pub struct SliverFadeTransition {
     opacity: Rc<dyn Animation<f64>>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SliverFadeTransition {
     /// Fades a sliver by the caller-owned opacity animation, with no sliver yet.
+    #[track_caller]
     pub fn new(opacity: Rc<dyn Animation<f64>>) -> Self {
         Self {
             opacity,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

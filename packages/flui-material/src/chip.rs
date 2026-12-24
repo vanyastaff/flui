@@ -23,6 +23,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::paint::{Paint, Path};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
 use flui_sdk::painting::typography::TextStyle;
@@ -394,6 +395,8 @@ pub struct Chip {
     on_deleted: Option<ChipTapCallback>,
     enabled: bool,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Chip {
@@ -410,6 +413,7 @@ impl std::fmt::Debug for Chip {
 impl Chip {
     /// A `Chip` showing `label`, enabled, with no avatar, press handler, or
     /// delete handler.
+    #[track_caller]
     pub fn new(label: impl IntoView) -> Self {
         Self {
             label: BoxedView::new(label.into_view()),
@@ -418,6 +422,7 @@ impl Chip {
             on_deleted: None,
             enabled: true,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -620,6 +625,8 @@ pub struct FilterChip {
     on_selected: Option<FilterChipSelectCallback>,
     on_deleted: Option<ChipTapCallback>,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for FilterChip {
@@ -636,6 +643,7 @@ impl std::fmt::Debug for FilterChip {
 impl FilterChip {
     /// A `FilterChip` showing `label`, unselected, disabled (no
     /// [`Self::on_selected`] set yet), with no avatar or delete handler.
+    #[track_caller]
     pub fn new(label: impl IntoView) -> Self {
         Self {
             label: BoxedView::new(label.into_view()),
@@ -644,6 +652,7 @@ impl FilterChip {
             on_selected: None,
             on_deleted: None,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 

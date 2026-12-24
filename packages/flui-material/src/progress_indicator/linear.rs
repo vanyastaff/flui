@@ -17,8 +17,8 @@ use flui_sdk::animation::{
     Animatable, Animation, AnimationController, Cubic, DrivenController, Keyframes, RepeatMode,
     Vsync,
 };
-use flui_sdk::foundation::Listenable;
 use flui_sdk::foundation::TextDirection;
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
@@ -73,9 +73,12 @@ pub(super) const STILL_SPAN: (f64, f64) = (0.375, 0.625);
 pub struct LinearProgressIndicator {
     value: Option<f64>,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for LinearProgressIndicator {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -84,10 +87,12 @@ impl Default for LinearProgressIndicator {
 impl LinearProgressIndicator {
     /// An indeterminate indicator labelled "Loading".
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             value: None,
             label: "Loading".to_owned(),
+            site: CreationSite::here(),
         }
     }
 

@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use flui_animation::Animation;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
 use flui_rendering::delegates::SliverGridDelegate;
 
@@ -55,6 +56,7 @@ use super::types::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
 #[derive(Clone)]
 pub struct ReorderableGrid {
     config: Config,
+    site: CreationSite,
 }
 
 impl fmt::Debug for ReorderableGrid {
@@ -95,6 +97,7 @@ impl ReorderableGrid {
         };
         Self {
             config: Config::new(layout, item_count, key, item, on_reorder),
+            site: CreationSite::here(),
         }
     }
 
@@ -199,6 +202,10 @@ impl fmt::Debug for ReorderableGridState {
 impl View for ReorderableGrid {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

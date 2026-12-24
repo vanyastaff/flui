@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_view::prelude::*;
 
@@ -51,6 +52,8 @@ pub struct RawButton {
     identifier: Option<std::sync::Arc<str>>,
     states: Option<WidgetStatesController>,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for RawButton {
@@ -65,12 +68,14 @@ impl RawButton {
     /// A button showing `child`, disabled until it has an
     /// [`on_pressed`](Self::on_pressed) callback.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             on_pressed: None,
             identifier: None,
             states: None,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

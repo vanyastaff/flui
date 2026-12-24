@@ -18,8 +18,8 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::drag::{
     DragAndDrop, DragIdentity, DragPoint, DragView, DropReceiver, DropReceiverSlot, SpringLoading,
 };
@@ -90,6 +90,8 @@ pub struct DropTarget {
     on_leave: Option<LeaveFn>,
     spring_loading: Option<SpringLoading>,
     on_spring_loaded: Option<SpringFn>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for DropTarget {
@@ -141,6 +143,7 @@ impl DropTarget {
     /// # Errors
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a paste without a label.
+    #[track_caller]
     pub fn try_new(
         commands: DropCommands,
         accept: impl Fn(&DragView<'_>) -> Option<TransferActions> + 'static,
@@ -154,11 +157,13 @@ impl DropTarget {
             on_leave: None,
             spring_loading: None,
             on_spring_loaded: None,
+            site: CreationSite::here(),
         })
     }
 
     /// A target without commands of its own: the widget around it mounts the
     /// alternatives its drops need (a reorderable row's moves).
+    #[track_caller]
     pub(crate) fn bare(
         accept: impl Fn(&DragView<'_>) -> Option<TransferActions> + 'static,
         builder: impl Fn(DropHover) -> BoxedView + 'static,
@@ -171,6 +176,7 @@ impl DropTarget {
             on_leave: None,
             spring_loading: None,
             on_spring_loaded: None,
+            site: CreationSite::here(),
         }
     }
 

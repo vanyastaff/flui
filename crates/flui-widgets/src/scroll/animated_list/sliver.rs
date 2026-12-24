@@ -14,7 +14,7 @@ use std::rc::Rc;
 use flui_animation::{
     AnimationController, DrivenController, MotionSpec, Stagger, Vsync, VsyncUpdate,
 };
-use flui_foundation::{ValueKey, ViewKey};
+use flui_foundation::{CreationSite, ValueKey, ViewKey};
 use flui_objects::{Placement, PlacementSlot};
 use flui_rendering::delegates::SliverGridDelegate;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
@@ -122,6 +122,8 @@ pub struct SliverAnimatedList<T, K> {
     builder: ItemBuilder<T>,
     motion: ListMotion,
     layout: SliverLayout,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl<T, K> Clone for SliverAnimatedList<T, K> {
@@ -131,6 +133,7 @@ impl<T, K> Clone for SliverAnimatedList<T, K> {
             builder: Rc::clone(&self.builder),
             motion: self.motion.clone(),
             layout: self.layout.clone(),
+            site: self.site,
         }
     }
 }
@@ -145,6 +148,7 @@ where
     /// # Panics
     ///
     /// When two items share a key, with a `BUG:` message naming it.
+    #[track_caller]
     pub fn new<V: IntoView>(
         items: impl IntoIterator<Item = T>,
         key: impl Fn(&T) -> K,
@@ -161,6 +165,7 @@ where
     }
 
     /// The grid form [`AnimatedGrid`](super::AnimatedGrid) builds on.
+    #[track_caller]
     pub(super) fn grid<V: IntoView>(
         grid_delegate: impl SliverGridDelegate + 'static,
         items: impl IntoIterator<Item = T>,
@@ -175,6 +180,7 @@ where
         )
     }
 
+    #[track_caller]
     fn with_layout<V: IntoView>(
         items: impl IntoIterator<Item = T>,
         key: impl Fn(&T) -> K,
@@ -186,6 +192,7 @@ where
             builder: Rc::new(move |item| builder(item).into_view().boxed()),
             motion: ListMotion::default(),
             layout,
+            site: CreationSite::here(),
         }
     }
 

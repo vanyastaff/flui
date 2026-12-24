@@ -3,6 +3,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Radius};
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::{BorderRadius, Color};
@@ -83,6 +84,8 @@ pub struct CarouselView {
     shape: Option<MaterialShape>,
     overlay_color: Option<WidgetStateProperty<Option<Color>>>,
     padding: Option<EdgeInsets>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for CarouselView {
@@ -99,6 +102,7 @@ impl fmt::Debug for CarouselView {
 
 impl CarouselView {
     /// `count` items; `builder` builds an item's content, which the view puts on its card.
+    #[track_caller]
     pub fn builder<F, V>(count: usize, builder: F) -> Self
     where
         F: Fn(&dyn BuildContext, &CarouselItemScope, usize) -> V + 'static,
@@ -120,6 +124,7 @@ impl CarouselView {
             shape: None,
             overlay_color: None,
             padding: None,
+            site: CreationSite::here(),
         }
     }
 

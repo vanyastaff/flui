@@ -1,6 +1,7 @@
 //! The interface level a subtree is drawn at: [`CupertinoUserInterfaceLevel`]
 //! and the level it publishes, [`CupertinoUserInterfaceLevelData`].
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, InheritedView, impl_inherited_view};
 
@@ -56,15 +57,18 @@ pub enum CupertinoUserInterfaceLevelData {
 pub struct CupertinoUserInterfaceLevel {
     level: CupertinoUserInterfaceLevelData,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl CupertinoUserInterfaceLevel {
     /// Wrap `child` in a subtree drawn at `level`.
     #[must_use]
+    #[track_caller]
     pub fn new(level: CupertinoUserInterfaceLevelData, child: impl IntoView) -> Self {
         Self {
             level,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -109,4 +113,4 @@ impl InheritedView for CupertinoUserInterfaceLevel {
     }
 }
 
-impl_inherited_view!(CupertinoUserInterfaceLevel);
+impl_inherited_view!(CupertinoUserInterfaceLevel, site = site);
