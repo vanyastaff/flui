@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24: §1 names a pipeline's shaders and not their modules, which are compiled where a pipeline
+  is created from the text, and §4 what is saved on Direct3D 12 as well (ADR-0519)
 - **Supersedes:**
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   §1 for who builds a registered program's pipelines, and when, only; §3 in full (the first set);
@@ -97,7 +99,7 @@ asks for the pipelines first.
 ```rust
 // crates/flui-engine/src/device/pipeline_table.rs
 #[derive(Clone, Default)]
-pub(crate) struct PipelineTable { /* Arc: shader modules, group layouts, pipeline layouts, pipelines */ }
+pub(crate) struct PipelineTable { /* Arc: shaders, group layouts, pipeline layouts, pipelines */ }
 /// Layouts the table made: nothing else can make one.
 pub(crate) struct GroupLayout(wgpu::BindGroupLayout);
 pub(crate) struct PipelineLayout(wgpu::PipelineLayout);
@@ -113,19 +115,22 @@ impl PipelineDevice<'_> {
     pub(crate) fn pipeline_layout(
         self, label: &str, groups: &[Option<&GroupLayout>],
     ) -> PipelineLayout;
+    /// The shader of `wgsl`, compiled with the first pipeline created from it.
+    pub(crate) fn shader(self, label: &str, wgsl: impl Into<Cow<'static, str>>) -> Shader;
     /// The pipeline `descriptor` describes over `layout`: the one the device has, or a new one.
     pub(crate) fn render_pipeline(
-        self, layout: &PipelineLayout, descriptor: &wgpu::RenderPipelineDescriptor<'_>,
+        self, layout: &PipelineLayout, descriptor: &PipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline;
 }
 ```
 
-- The table lives in `DeviceDomain` and holds the shader modules (`ShaderModules`) too, so a device's
-  pipelines go with the device.
-- A pipeline's key is its descriptor without the labels: the handles of its layout and its modules, the
-  entry points, the constants (a float by its bits), the vertex buffers, and the primitive, depth,
-  multisample and target states. A handle in the key can be equal only where the object is the same one,
-  so modules and layouts are interned first, layouts by their entries.
+- The table lives in `DeviceDomain` and holds the engine's shaders (`Shaders`) too, so a device's pipelines go
+  with the device.
+- A pipeline is described by a `PipelineDescriptor`, `wgpu`'s with a `Shader` in place of a module. Its key is that
+  description without the labels: the handles of its layout and its shaders, the entry points, the constants (a float
+  by its bits), the vertex buffers, and the primitive, depth, multisample and target states. A handle in the key can be
+  equal only where the object is the same one, so shaders are interned first, by their text, and layouts by their
+  entries.
 - An entry is a place (`BuiltOnce`): empty, being built, or holding the pipeline. The first asker marks it,
   builds on its own thread with no lock held, and leaves it filled. Another that asks meanwhile waits on the
   place's condition variable for that build and for no other. Where the build unwinds, or the device
@@ -206,10 +211,10 @@ impl PipelineWarmup {
   replacement is installed, nothing is ordered.
 - **A format no slot draws any more leaves the queue** at the detach or the colour change that let it go,
   and is ordered anew if a slot takes it up again.
-- **The driver's pipeline cache is saved** when the likely list ends, after each 64 pipelines, and when
-  nothing is left; one save at a time, by a thread of the warm-up.
-  The first order that names a pipeline makes the warm-up, with the cache the context has by then, so
-  the cache may be loaded after a program is registered and before the first slot attaches.
+- **What is kept between runs is saved** (the driver's pipeline cache on Vulkan, bytecode on Direct3D 12:
+  ADR-0519 §4) when the likely list ends, after each 64 pipelines, and when nothing is left; one save at a time,
+  by a thread of the warm-up. The first order that names a pipeline makes the warm-up, with what the context
+  keeps by then, so it may be loaded after a program is registered and before the first slot attaches.
 
 ### §5. An application's program is found in one list, with its pipelines
 
@@ -304,8 +309,8 @@ are not walked, and an empty queue answers without an allocation.
 
 - The compiler: only the table makes a `GroupLayout` or a `PipelineLayout`, and a pipeline is created over
   those alone, so a layout from beside the table, the generated filter bindings' included, does not
-  compile. The key's constructor destructures `wgpu`'s descriptors, so a field a later `wgpu` adds does not
-  compile until the key holds it.
+  compile. The key's constructor destructures the descriptor and `wgpu`'s types in it, so a field a later
+  `wgpu` adds to one does not compile until the key holds it.
 - clippy: `create_render_pipeline` and `create_shader_module` under `disallowed-methods`, as before, and
   `create_bind_group_layout` and `create_pipeline_layout` beside them.
 - The tests the targets name, with a hold a test puts on one pipeline at the seam in place of timing, and

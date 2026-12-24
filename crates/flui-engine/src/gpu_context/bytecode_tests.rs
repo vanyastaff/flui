@@ -1,4 +1,4 @@
-//! The bytecode kept of the engine's shaders, on Direct3D 12 (ADR-0518).
+//! The bytecode kept of the engine's shaders, on Direct3D 12 (ADR-0519).
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -132,7 +132,7 @@ fn pixels_of_every_scene(context: GpuContext) -> (GpuContext, Vec<Vec<u8>>) {
             let _ = builds_of(&mut context, slot, scene);
             let texture = match &context.slots.get(slot).expect("attached").target {
                 ContextSlot::Offscreen(entry) => entry.texture.clone().expect("drawn"),
-                _ => panic!("the slot is offscreen"),
+                ContextSlot::Window(_) => panic!("the slot is offscreen"),
             };
             let (device, queue) = (context.domain.device(), context.domain.queue());
             readback_bytes(device, queue, &texture, SIDE, SIDE)

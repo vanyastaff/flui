@@ -151,6 +151,10 @@ fn write(
     })
 }
 
+/// The register comparison samplers start at, after as many of the others as Direct3D has places
+/// for in a heap of samplers.
+const COMPARISON_SAMPLERS: u32 = 2048;
+
 /// How the HLSL of a pipeline that binds `groups` is written: the register of each binding, and
 /// the checks wgpu has naga write into a shader whose text it was given.
 fn options(groups: &[Group]) -> Result<hlsl::Options, NotWritten> {
@@ -158,6 +162,14 @@ fn options(groups: &[Group]) -> Result<hlsl::Options, NotWritten> {
         shader_model: SHADER_MODEL,
         // A binding the layout lacks is an error and no register of naga's own choice.
         fake_missing_bindings: false,
+        // One heap of samplers, seen from two runs of registers.
+        sampler_heap_target: hlsl::SamplerHeapBindTargets {
+            standard_samplers: hlsl::BindTarget::default(),
+            comparison_samplers: hlsl::BindTarget {
+                register: COMPARISON_SAMPLERS,
+                ..hlsl::BindTarget::default()
+            },
+        },
         ..hlsl::Options::default()
     };
     // Registers are counted by kind, across every group.

@@ -216,6 +216,11 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         view_dimension: wgpu::TextureViewDimension::D2,
         multisampled: false,
     };
+    let shadow = BindingType::Texture {
+        sample_type: TextureSampleType::Depth,
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
     let sampler = BindingType::Sampler(SamplerBindingType::Filtering);
     let groups: Vec<Group> = vec![
         // Out of order, as a layout may name them.
@@ -230,7 +235,9 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
             entry(0, texture),
             entry(1, uniform(false)),
             entry(2, sampler),
+            entry(3, shadow),
             entry(4, sampler),
+            entry(5, BindingType::Sampler(SamplerBindingType::Comparison)),
         ])),
     ];
     let shader = Shader::new(
@@ -243,12 +250,15 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         @group(2) @binding(0) var second: texture_2d<f32>;
         @group(2) @binding(1) var<uniform> last: vec4<f32>;
         @group(2) @binding(2) var second_sampler: sampler;
+        @group(2) @binding(3) var shadow: texture_depth_2d;
         @group(2) @binding(4) var third_sampler: sampler;
+        @group(2) @binding(5) var shadow_sampler: sampler_comparison;
         @fragment fn fs() -> @location(0) vec4<f32> {
             return moved + fixed + last
                 + textureSample(first, first_sampler, vec2<f32>(0.5))
                 + textureSample(second, second_sampler, vec2<f32>(0.5))
-                + textureSample(second, third_sampler, vec2<f32>(0.5));
+                + textureSample(second, third_sampler, vec2<f32>(0.5))
+                + textureSampleCompareLevel(shadow, shadow_sampler, vec2<f32>(0.5), 0.5);
         }"
         .into(),
     );
@@ -272,10 +282,17 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         ("Texture2D<float4> first", "register(t0)"),
         ("nagaGroup0SamplerIndexArray :", "register(t1)"),
         ("Texture2D<float4> second", "register(t2)"),
-        ("nagaGroup2SamplerIndexArray :", "register(t3)"),
+        ("Texture2D<float> shadow", "register(t3)"),
+        ("nagaGroup2SamplerIndexArray :", "register(t4)"),
         ("first_sampler =", "nagaGroup0SamplerIndexArray[0]"),
         ("second_sampler =", "nagaGroup2SamplerIndexArray[0]"),
         ("third_sampler =", "nagaGroup2SamplerIndexArray[1]"),
+        ("shadow_sampler =", "nagaGroup2SamplerIndexArray[2]"),
+        ("SamplerState nagaSamplerHeap", "register(s0)"),
+        (
+            "SamplerComparisonState nagaComparisonSamplerHeap",
+            "register(s2048)",
+        ),
     ] {
         let line = line_of(what);
         // `register(b1)` or `register(b1, space0)`, which are the same.

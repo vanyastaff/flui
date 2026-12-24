@@ -3,13 +3,16 @@
 
 use std::{borrow::Cow, cell::Cell};
 
-#[cfg(any(windows, test))]
-use crate::device::bytecode::Bytecode;
 use crate::device::{
     built_once::Found,
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
     shader::Shader,
+};
+#[cfg(any(windows, test))]
+use crate::device::{
+    bytecode::{Bytecode, Stages},
+    frame_errors,
 };
 
 /// The compiled code of a device's pipelines that is kept from one run to the next. A clone
@@ -17,6 +20,10 @@ use crate::device::{
 #[derive(Clone, Debug)]
 pub(crate) enum KeptCode {
     /// The driver keeps it, on Vulkan.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a browser keeps the code of its pipelines itself")
+    )]
     Driver(wgpu::PipelineCache),
     /// The engine keeps it, on Direct3D 12.
     #[cfg(any(windows, test))]
@@ -102,7 +109,7 @@ pub(super) struct Modules {
 /// [`PipelineSource::on_frame`].
 ///
 /// Every layout, shader and pipeline of the engine is asked for here, so none
-/// is created twice on a device, and none outside the driver's cache or the
+/// is created twice on a device, and none outside what is kept between runs or the
 /// frame's count; clippy refuses the direct calls (`clippy.toml`,
 /// `disallowed-methods`).
 #[derive(Clone, Copy)]
@@ -156,7 +163,7 @@ impl<'a> PipelineDevice<'a> {
     }
 
     /// The pipeline `descriptor` describes over `layout`: the one the device
-    /// has, or a new one created through its pipeline cache. Where another
+    /// has, or a new one created with what is kept between runs. Where another
     /// thread is creating it, this one waits for that.
     pub(crate) fn render_pipeline(
         self,
@@ -196,9 +203,20 @@ impl<'a> PipelineDevice<'a> {
             descriptor.label,
         );
         #[cfg(any(windows, test))]
-        if let Some(pipeline) = self.create_from_bytecode(layout, descriptor) {
-            return pipeline;
+        if let Some(KeptCode::Bytecode(bytecode)) = &self.source.kept
+            && let Some(stages) = self.bytecode_of(bytecode, layout, descriptor)
+        {
+            return self.create_from_bytecode(bytecode, &stages, layout, descriptor);
         }
+        self.create_from_text(layout, descriptor)
+    }
+
+    /// Creates the pipeline from the text of its shaders, which wgpu compiles.
+    fn create_from_text(
+        self,
+        layout: &PipelineLayout,
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> wgpu::RenderPipeline {
         let module_of = |stage: Stage<'_>| {
             let made = stage.shader.module(self.device);
             #[cfg(all(test, feature = "testing"))]
@@ -214,20 +232,16 @@ impl<'a> PipelineDevice<'a> {
         self.create_from(&modules, layout, descriptor)
     }
 
-    /// Creates the pipeline from the bytecode of its stages, where the engine keeps bytecode and
-    /// has or can compile theirs. `None` leaves the pipeline to wgpu, as does a pipeline
-    /// Direct3D refuses: what is wrong with one, wgpu says of its text.
+    /// The bytecode of the pipeline's stages, kept or compiled now; `None` where a stage has none.
     #[cfg(any(windows, test))]
-    fn create_from_bytecode(
+    fn bytecode_of(
         self,
+        bytecode: &Bytecode,
         layout: &PipelineLayout,
         descriptor: &PipelineDescriptor<'_>,
-    ) -> Option<wgpu::RenderPipeline> {
-        let Some(KeptCode::Bytecode(bytecode)) = &self.source.kept else {
-            return None;
-        };
+    ) -> Option<Stages> {
         let groups = self.source.table.groups_of(layout)?;
-        let stages = bytecode
+        bytecode
             .stages(&groups, descriptor)
             .inspect_err(|error| {
                 #[cfg(all(test, feature = "testing"))]
@@ -238,7 +252,22 @@ impl<'a> PipelineDevice<'a> {
                     "a pipeline is compiled by wgpu: its shaders were not written as HLSL"
                 );
             })
-            .ok()??;
+            .ok()?
+    }
+
+    /// Creates the pipeline from `stages`, or from the text where the device refuses that.
+    ///
+    /// The bytecode is at fault where the device then takes the text, and is not used again. A
+    /// device that takes neither is lost, out of memory or asked for what it cannot do: the
+    /// bytecode stays, and what is wrong wgpu says of the text.
+    #[cfg(any(windows, test))]
+    fn create_from_bytecode(
+        self,
+        bytecode: &Bytecode,
+        stages: &Stages,
+        layout: &PipelineLayout,
+        descriptor: &PipelineDescriptor<'_>,
+    ) -> wgpu::RenderPipeline {
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let modules = stages.modules(self.device, descriptor);
@@ -249,15 +278,19 @@ impl<'a> PipelineDevice<'a> {
             pollster::block_on(internal.pop()),
         ];
         let Some(error) = refused.into_iter().flatten().next() else {
-            return Some(pipeline);
+            return pipeline;
         };
-        bytecode.refuse(&stages);
-        tracing::warn!(
-            %error,
-            label = descriptor.label,
-            "the kept bytecode of a pipeline is refused; wgpu compiles its shaders"
-        );
-        None
+        let raised = frame_errors::raised_on_this_thread();
+        let pipeline = self.create_from_text(layout, descriptor);
+        if frame_errors::raised_on_this_thread() == raised {
+            bytecode.refuse(stages);
+            tracing::warn!(
+                %error,
+                label = descriptor.label,
+                "the device refused the kept bytecode of a pipeline and took its text"
+            );
+        }
+        pipeline
     }
 
     /// Creates the pipeline of `modules`, which are `descriptor`'s shaders.
@@ -337,11 +370,14 @@ fn targets_blend_alike(descriptor: &PipelineDescriptor<'_>) -> bool {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use super::{PipelineDescriptor, PipelineSource, Stage};
+    use std::sync::Arc;
+
+    use super::{Bytecode, KeptCode, PipelineDescriptor, PipelineSource, PipelineTable, Stage};
+    use crate::{device::domain::DeviceDomain, tests::support};
 
     /// Builds a pipeline over two targets that blend by `blends`.
     fn build_over_two_targets(blends: [wgpu::BlendState; 2]) {
-        let (device, _queue) = crate::tests::support::noop_device_and_queue();
+        let (device, _queue) = support::noop_device_and_queue();
         let source = PipelineSource::default();
         let gpu = source.ahead(&device);
         let shader = gpu.shader(
@@ -376,6 +412,57 @@ mod tests {
         build_over_two_targets([wgpu::BlendState::REPLACE; 2]);
     }
 
+    /// Bytecode the device refuses goes, unless the device refuses the text as well: then the
+    /// pipeline or the device is at fault, and the next launch still has the bytecode. The
+    /// device here takes no bytecode at all, and no pipeline of three samples.
+    ///
+    /// Red-check: call `Bytecode::refuse` whatever the text came to, and nothing is left to save
+    /// after the pipeline of three samples.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bytecode_is_at_fault_only_where_the_device_takes_the_text() {
+        let (device, queue) =
+            support::noop_device_and_queue_with(wgpu::Features::PASSTHROUGH_SHADERS);
+        let domain = DeviceDomain::new(Arc::clone(&device), queue);
+        for (samples, at_fault) in [(3, false), (1, true)] {
+            let bytecode = Bytecode::empty(|hlsl| Ok(hlsl.source.as_bytes().into()));
+            let source = PipelineSource::new(
+                Some(KeptCode::Bytecode(bytecode.clone())),
+                &PipelineTable::default(),
+            );
+            let gpu = source.ahead(&device);
+            let shader = gpu.shader(
+                "samples",
+                "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }",
+            );
+            let _pipeline = gpu.render_pipeline(
+                &gpu.pipeline_layout("samples", &[]),
+                &PipelineDescriptor {
+                    label: "samples",
+                    vertex: Stage::new(&shader, "vs"),
+                    buffers: &[],
+                    fragment: None,
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth16Unorm,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                },
+            );
+            let raised = domain.frame_errors().take_log();
+            assert_eq!(raised.is_empty(), at_fault, "{samples} samples: {raised:?}");
+            let saved = bytecode.unsaved_payload().expect("the stage was compiled");
+            assert_eq!(saved.is_empty(), at_fault, "{samples} samples");
+        }
+    }
+
     /// Each pipeline a raster thread builds shows its owner that it gets on: a
     /// first frame on Direct3D 12 builds them for seconds.
     ///
@@ -385,7 +472,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn a_pipeline_a_raster_thread_builds_is_a_beat() {
         const BEFORE: std::time::Duration = std::time::Duration::from_millis(20);
-        let pulse = std::sync::Arc::new(crate::pulse::Pulse::default());
+        let pulse = Arc::new(crate::pulse::Pulse::default());
         let asked = web_time::Instant::now();
         std::thread::sleep(BEFORE);
         std::thread::scope(|threads| {

@@ -6,7 +6,7 @@
 //! of their own; Android's Vulkan drivers do not, and there every launch would compile every
 //! pipeline again. On Direct3D 12 the slow part is not the driver's: wgpu compiles each shader
 //! to bytecode with a system library, at every launch, so the engine keeps that bytecode
-//! (`crate::device::bytecode`, ADR-0518). Every other backend keeps nothing here.
+//! (`crate::device::bytecode`, ADR-0519). Every other backend keeps nothing here.
 //!
 //! [`PipelineStore::load`] seeds a context with what the last run saved, and
 //! [`PipelineStore::save`] writes it back from the pipeline warm-up, off the frame path: after

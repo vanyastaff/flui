@@ -1,4 +1,4 @@
-//! The engine's shaders as Direct3D bytecode, compiled once and kept between runs (ADR-0518).
+//! The engine's shaders as Direct3D bytecode, compiled once and kept between runs (ADR-0519).
 //!
 //! wgpu compiles a shader for Direct3D 12 with FXC, which takes from tens of milliseconds to a
 //! second each, and keeps nothing of it: every launch compiles every shader again. Here a stage
@@ -242,17 +242,19 @@ impl Bytecode {
         let fragment = fragment
             .map(|fragment| hlsl::fragment(groups, fragment, multisampled))
             .transpose()?;
-        let Some(vertex) = self.code(&vertex) else {
-            return Ok(None);
-        };
-        let fragment = match fragment {
-            None => None,
-            Some(fragment) => match self.code(&fragment) {
-                None => return Ok(None),
-                code => code,
-            },
-        };
-        Ok(Some(Stages { vertex, fragment }))
+        let vertex = self.code(&vertex);
+        let fragment = fragment.map(|hlsl| self.code(&hlsl));
+        Ok(match (vertex, fragment) {
+            (Some(vertex), None) => Some(Stages {
+                vertex,
+                fragment: None,
+            }),
+            (Some(vertex), Some(Some(fragment))) => Some(Stages {
+                vertex,
+                fragment: Some(fragment),
+            }),
+            (None, _) | (_, Some(None)) => None,
+        })
     }
 
     /// The bytecode of `hlsl`: what an earlier run or this one kept, or compiled now. `None`

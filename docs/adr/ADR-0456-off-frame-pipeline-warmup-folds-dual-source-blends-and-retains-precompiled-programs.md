@@ -15,6 +15,8 @@
     `step_warmup` walks in §4; what a frame's count holds and where a second asker finds a pipeline in
     §5; and §6 but for its list of the closed key space (the worker's orders, answers, hand-overs and
     panics).
+  - [ADR-0519](ADR-0519-on-direct3d-12-the-engine-compiles-its-shaders-itself-and-keeps-their-bytecode-between-runs.md)
+    for option 11, not chosen here, which it builds.
 - **Supersedes:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
   in full: its creation seam is §5 here, its worker §6, and its first set, wasm32 clause and
   program rule are replaced by §1, §3 and §4;
@@ -43,7 +45,9 @@
   2026-12-23: the worker builds with several threads and stops between two builds (§5, §6, option 3,
   Consequences), and option 11 is weighed.
 - **Revised:** 2026-12-24: the counts hold the pipeline of a text in a gradient (ADR-0509 §5); §1, §4, §5
-  and Confirmation state what stands beside ADR-0513.
+  and Confirmation state what stands beside ADR-0513; §5 and Consequences state what is kept between runs
+  on Direct3D 12 as well, and that a shader is compiled with the first pipeline created from its text
+  (ADR-0519).
 - **Sources:** `crates/flui-engine/src/pipelines.rs`,
   `crates/flui-engine/src/replay/pipeline_deferred.rs`,
   `crates/flui-engine/src/gpu_context/pipeline_warmup.rs`,
@@ -272,7 +276,7 @@ drew. A context whose threads take the queue builds nothing here and answers `fa
 ```rust
 // crates/flui-engine/src/device/pipeline_device.rs
 #[derive(Clone, Default)]
-pub(crate) struct PipelineSource { /* cache: Option<wgpu::PipelineCache>, table: PipelineTable */ }
+pub(crate) struct PipelineSource { /* kept: Option<KeptCode>, table: PipelineTable */ }
 
 impl PipelineSource {
     /// Asked ahead of the frame that draws with the pipeline.
@@ -289,34 +293,28 @@ impl PipelineSource {
 pub(crate) struct PipelineDevice<'a> { /* device, source, demanded: Option<&'a BuildCount> */ }
 
 impl PipelineDevice<'_> {
-    /// The module of one of the engine's own shaders.
-    pub(crate) fn shader_module(
-        self,
-        label: &str,
-        wgsl: impl Into<Cow<'static, str>>,
-    ) -> wgpu::ShaderModule;
-    // The layouts and the pipelines: ADR-0513 §1.
+    // The shaders, the layouts and the pipelines: ADR-0513 §1.
 }
 ```
 
 `PipelineDevice` is the only caller of `wgpu::Device::create_render_pipeline`, which `clippy.toml` lists
-under `disallowed-methods`. The cache is the seam's to name: a descriptor leaves its `cache` field `None`
-and the seam fills it with the device's pipeline cache. A site states whether a frame waits by the
-constructor it calls, `ahead` or `on_frame`, and cannot build outside the cache, the table or the count.
+under `disallowed-methods`. What is kept between runs is the seam's to name: a description has no place for a
+cache, and the seam gives `wgpu` the driver's on Vulkan and kept bytecode on Direct3D 12 (ADR-0519). A site states
+whether a frame waits by the constructor it calls, `ahead` or `on_frame`, and cannot build outside what is kept, the
+table or the count.
 What a frame's count holds is ADR-0513 §3's. A create that unwinds counts nothing.
 Each pipeline that was not ready is a `tracing` debug event too, with its label, whether a frame counts it
 and the time it took, so a log of a start on any machine says what its driver spends.
 
-A shader is compiled by the first pipeline that asks for it and shared by the rest
-(`ShaderModules`, one store in each device's table, keyed by the source text): every blend mode,
+A pipeline names its shaders (`Shader`), and `wgpu` compiles one with the first pipeline that is created from its text;
+the rest share the module (`Shaders`, one store in each device's table, keyed by the text): every blend mode,
 sample count, depth mode and target format of a primitive takes one module, whichever of the
 warm-up, a frame or the presentation blit asks first. The store's lock is held for a lookup and never while a
 source compiles: a thread waits for a source another thread is compiling, and for no other. The modules
-live as long as the domain,
-which costs little beside the pipelines, since wgpu keeps a pipeline's module with it; one the device
-refused is not kept.
-`create_shader_module` is a disallowed method too. An application's `FragmentProgram` compiles its
-own module, which goes when its pipelines are evicted or it is unregistered.
+live as long as the domain, which costs little beside the pipelines, since `wgpu` keeps a pipeline's module with
+it; one the device refused is not kept.
+`create_shader_module` is a disallowed method too. An application's `FragmentProgram` has a shader of its own, which
+goes when its pipelines are evicted or it is unregistered.
 
 ### §6. The context's worker builds each format's set, then what the set leaves to first use
 
@@ -506,10 +504,9 @@ Failure paths:
   every target or registered at runtime through `AppHandle::register_fragment_program` on desktop,
   are built before the frames that draw them, in every format, stay built through memory pressure
   and device loss, and are bounded.
-- Good, because on Vulkan, where wgpu has a pipeline cache, the saved cache covers the whole key
-  space for the next launch. No second launch has been timed, and a create served from the cache
-  still validates its descriptor and, on some backends, translates its shader again (option 8).
-- Good, because a frame is served whatever path gave its slot a surface: the frame orders for
+- Good, because what is kept between runs covers the whole key space for the next launch: the driver's
+  cache on Vulkan, where no second launch has been timed and a create served from it still validates its
+  descriptor and writes its SPIR-V again (option 8), and bytecode on Direct3D 12 (ADR-0519).
   itself, and a library or a set the context lost comes back from the worker.
 - Good, because a Web context stops building its key space on the frames that first draw it.
 - Bad, because a window's context holds every keyed pipeline of its format where it held the
@@ -548,7 +545,7 @@ Failure paths:
   one `#[expect]` at `PipelineDevice::create`, and `create_mesh_pipeline` (a render pipeline too) and
   `create_compute_pipeline` beside it: the engine creates neither, and the first of each comes with a
   method of the seam. `create_shader_module` is refused the same way, with an `#[expect]` at
-  `ShaderModules::module` and one at an application's program. The engine's tests are exempt from the
+  `Shader::module`, an application's program included. The engine's tests are exempt from the
   lint (`lib.rs`), so a test may create a pipeline or a module of its own.
 - `crates/flui-engine/src/gpu_context/warm_up_tests.rs`:
   `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` (frames that draw every
@@ -782,8 +779,8 @@ answered and hand it back.
 - Bad, because the first start after an installation, an update or a change of adapter is as long as
   before.
 
-Not chosen: threads shorten every start, the first among them, and depend on nothing private. Open as an
-addition, best made in wgpu, which knows the layout.
+Not chosen here: threads shorten every start, the first among them, and depend on nothing private. ADR-0519 builds
+it on top of them, with the registers held against `wgpu`'s own by a test.
 
 ## More information
 

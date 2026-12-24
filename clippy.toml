@@ -62,7 +62,8 @@ disallowed-methods = [
     # compiled once a device, whichever pipelines ask for it.
     { path = "wgpu::Device::create_pipeline_layout", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::pipeline_layout, which makes equal layouts one" },
     { path = "wgpu::Device::create_bind_group_layout", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::bind_group_layout, which makes equal layouts one" },
-    { path = "wgpu::Device::create_shader_module", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::shader_module, which compiles each of the engine's shaders once a device" },
+    { path = "wgpu::Device::create_shader_module", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::shader, which is compiled once a device, with the first pipeline created from it" },
+    { path = "wgpu::Device::create_shader_module_passthrough", reason = "ADR-0519 §3: describe the pipeline by its shaders; flui-engine's PipelineDevice hands wgpu the bytecode kept of them" },
     { path = "wgpu::RenderPass::set_scissor_rect", reason = "a pass takes its scissor as flui-engine's TexelRect through CountedPass::set_scissor: the texels of its own attachment, which RootRect::in_attachment alone derives from a recorded scissor" },
 ]
 
